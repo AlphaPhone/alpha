@@ -499,9 +499,9 @@ export function startupSignIn(enabled: boolean) {
           signedInBy === undefined && model.step !== "Closed" && (model.step !== "Choose" || model.work !== "Resting")
         ) return
         if (try Ref.getAndSet(checking, true)) return
-        try publishEngagement()
         try ensuring(
           effect {
+            try publishEngagement()
             const storedAiMode = parseAiMode(store.get(AI_MODE_KEY) catch () => undefined)
             if (storedAiMode === "local" || !registered("ElizaSignIn") || (try launcher.presentation()).assistant) {
               const currentModel = try signIn.get()

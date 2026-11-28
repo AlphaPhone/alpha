@@ -145,28 +145,33 @@ final class LauncherUpdatePolicy {
   for (int hop = 0; hop <= MAX_UPDATE_REDIRECTS; hop++) {
    checkOfferDeadline(deadline);
    HttpsURLConnection connection = (HttpsURLConnection) current.toURL().openConnection();
-   if (tlsFactory != null) connection.setSSLSocketFactory(tlsFactory);
-   connection.setInstanceFollowRedirects(false);
-   connection.setConnectTimeout(connectMillis);
-   connection.setReadTimeout(readMillis);
-   connection.setUseCaches(false);
-   if (noCache) connection.setRequestProperty("Cache-Control", "no-cache");
-   if (rangeStart > 0) connection.setRequestProperty("Range", "bytes=" + rangeStart + "-");
-   if (track != null) track.accept(connection);
-   int status = connection.getResponseCode();
-   checkOfferDeadline(deadline);
-   if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-    String location = connection.getHeaderField("Location");
+   try {
+    if (tlsFactory != null) connection.setSSLSocketFactory(tlsFactory);
+    connection.setInstanceFollowRedirects(false);
+    connection.setConnectTimeout(connectMillis);
+    connection.setReadTimeout(readMillis);
+    connection.setUseCaches(false);
+    if (noCache) connection.setRequestProperty("Cache-Control", "no-cache");
+    if (rangeStart > 0) connection.setRequestProperty("Range", "bytes=" + rangeStart + "-");
+    if (track != null) track.accept(connection);
+    int status = connection.getResponseCode();
+    checkOfferDeadline(deadline);
+    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+     String location = connection.getHeaderField("Location");
+     connection.disconnect();
+     if (location == null || location.isBlank() || hop == MAX_UPDATE_REDIRECTS)
+      throw new IOException("Update redirect refused");
+     final URI next;
+     try { next = current.resolve(location.trim()); }
+     catch (IllegalArgumentException invalid) { throw new IOException("Update redirect invalid", invalid); }
+     current = requireHttpsUpdateUri(next.toString());
+     continue;
+    }
+    return connection;
+   } catch (IOException | RuntimeException failed) {
     connection.disconnect();
-    if (location == null || location.isBlank() || hop == MAX_UPDATE_REDIRECTS)
-     throw new IOException("Update redirect refused");
-    final URI next;
-    try { next = current.resolve(location.trim()); }
-    catch (IllegalArgumentException invalid) { throw new IOException("Update redirect invalid", invalid); }
-    current = requireHttpsUpdateUri(next.toString());
-    continue;
+    throw failed;
    }
-   return connection;
   }
   throw new IOException("Update redirect refused");
  }
@@ -436,6 +441,8 @@ final class LauncherUpdatePolicy {
   * or different sha256 is never blocked, and manual install clears the record.
   */
  static final class FailureQuarantine {
+  private static final Object LOCK = new Object();
+
   private record Entry(long versionCode, String sha256, int failures) {}
 
   private final Path file;
@@ -444,35 +451,41 @@ final class LauncherUpdatePolicy {
    this.file = Objects.requireNonNull(file).toAbsolutePath().normalize();
   }
 
-  synchronized int failureCount(long versionCode, String sha256) {
-   if (versionCode < 1 || !AlphaUtil.isSha256Hex(sha256)) return 0;
-   Entry current = read();
-   if (current == null || current.versionCode() != versionCode || !current.sha256().equals(sha256)) return 0;
-   return current.failures();
+  int failureCount(long versionCode, String sha256) {
+   synchronized (LOCK) {
+    if (versionCode < 1 || !AlphaUtil.isSha256Hex(sha256)) return 0;
+    Entry current = read();
+    if (current == null || current.versionCode() != versionCode || !current.sha256().equals(sha256)) return 0;
+    return current.failures();
+   }
   }
 
-  synchronized boolean isQuarantined(long versionCode, String sha256) {
+  boolean isQuarantined(long versionCode, String sha256) {
    return backgroundQuarantined(failureCount(versionCode, sha256));
   }
 
-  synchronized int recordFailure(long versionCode, String sha256) throws IOException {
-   if (versionCode < 1 || !AlphaUtil.isSha256Hex(sha256))
-    throw new IllegalArgumentException("Invalid quarantine target");
-   Entry current = read();
-   int next = current != null && current.versionCode() == versionCode && current.sha256().equals(sha256)
-    ? Math.min(current.failures() + 1, 1000)
-    : 1;
-   write(new Entry(versionCode, sha256, next));
-   return next;
+  int recordFailure(long versionCode, String sha256) throws IOException {
+   synchronized (LOCK) {
+    if (versionCode < 1 || !AlphaUtil.isSha256Hex(sha256))
+     throw new IllegalArgumentException("Invalid quarantine target");
+    Entry current = read();
+    int next = current != null && current.versionCode() == versionCode && current.sha256().equals(sha256)
+     ? Math.min(current.failures() + 1, 1000)
+     : 1;
+    write(new Entry(versionCode, sha256, next));
+    return next;
+   }
   }
 
-  synchronized void clear() throws IOException {
-   Files.deleteIfExists(file);
-   Path parent = file.getParent();
-   if (parent != null && Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)) {
-    try (FileChannel channel = FileChannel.open(parent, StandardOpenOption.READ)) {
-     channel.force(true);
-    } catch (IOException ignored) {}
+  void clear() throws IOException {
+   synchronized (LOCK) {
+    Files.deleteIfExists(file);
+    Path parent = file.getParent();
+    if (parent != null && Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS)) {
+     try (FileChannel channel = FileChannel.open(parent, StandardOpenOption.READ)) {
+      channel.force(true);
+     } catch (IOException ignored) {}
+    }
    }
   }
 

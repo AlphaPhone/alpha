@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { elizaCloudRoutes, tableProblems } from "@repo/cloud";
 import { afterAll, describe, expect, it } from "vitest";
 import capacitorConfig from "../capacitor.config.ts";
+import { type BackgroundEnv, backgroundAdmitted, backgroundQuarantined, maxBackgroundFailures } from "../gen/app__update.ts";
 
 const androidApp = join(import.meta.dirname, "../android/app");
 const host = join(androidApp, "src/main/java/ai/alphacompute/alphaphone");
@@ -85,25 +86,26 @@ public final class Driver {
 const BACKGROUND_ADMISSION_DRIVER = `package ai.alphacompute.alphaphone;
 public final class Driver {
  public static void main(String[] args) {
-  int matches = 0;
-  int admitted = 0;
+  StringBuilder bits = new StringBuilder(256);
   for (int mask = 0; mask < 256; mask++) {
-   boolean sdk31Plus = (mask & 1) != 0;
-   boolean booted30s = (mask & 2) != 0;
-   boolean unlocked = (mask & 4) != 0;
-   boolean screenOff = (mask & 8) != 0;
-   boolean audioQuiet = (mask & 16) != 0;
-   boolean inCall = (mask & 32) != 0;
-   boolean capturing = (mask & 64) != 0;
-   boolean silentEligible = (mask & 128) != 0;
    var env = new LauncherUpdatePolicy.BackgroundEnv(
-    sdk31Plus, booted30s, unlocked, screenOff, audioQuiet, inCall, capturing, silentEligible);
-   boolean expected = sdk31Plus && booted30s && unlocked && screenOff && audioQuiet && !inCall && !capturing && silentEligible;
-   boolean actual = LauncherUpdatePolicy.backgroundAdmitted(env);
-   if (actual == expected) matches++;
-   if (actual) admitted++;
+    (mask & 1) != 0,
+    (mask & 2) != 0,
+    (mask & 4) != 0,
+    (mask & 8) != 0,
+    (mask & 16) != 0,
+    (mask & 32) != 0,
+    (mask & 64) != 0,
+    (mask & 128) != 0);
+   bits.append(LauncherUpdatePolicy.backgroundAdmitted(env) ? '1' : '0');
   }
-  System.out.println("parity " + matches + " " + admitted + " " + LauncherUpdatePolicy.backgroundAdmitted(null));
+  StringBuilder quarantine = new StringBuilder(6);
+  for (int f = 0; f < 6; f++) {
+   quarantine.append(LauncherUpdatePolicy.backgroundQuarantined(f) ? '1' : '0');
+  }
+  System.out.println(bits);
+  System.out.println("null " + LauncherUpdatePolicy.backgroundAdmitted(null));
+  System.out.println("quarantine " + LauncherUpdatePolicy.MAX_BACKGROUND_FAILURES + " " + quarantine);
  }
 }
 `;
@@ -450,8 +452,26 @@ describe("Reach the phone's native capabilities", () => {
 describe("Native launcher OTA policy, staging, quarantine, barrier and durable pause", () => {
   const otaSources = ["AlphaUtil.java", "runtime/RuntimeUpdatePause.java", "LauncherUpdatePolicy.java"] as const;
 
-  it.skipIf(!jdk)("matches backgroundAdmitted across all 256 BackgroundEnv flag combinations and rejects null", () => {
-    expect(runJava(otaSources, BACKGROUND_ADMISSION_DRIVER, [])).toEqual(["parity 256 1 false"]);
+  it.skipIf(!jdk)("matches gen/app__update.ts backgroundAdmitted across all 256 BackgroundEnv flag combinations, backgroundQuarantined across 0..5, and rejects null", () => {
+    const [javaBits, nullLine, quarantineLine] = runJava(otaSources, BACKGROUND_ADMISSION_DRIVER, []);
+    const specBits = Array.from({ length: 256 }, (_, mask) => {
+      const env: BackgroundEnv = {
+        sdk31Plus: (mask & 1) !== 0,
+        booted30s: (mask & 2) !== 0,
+        unlocked: (mask & 4) !== 0,
+        screenOff: (mask & 8) !== 0,
+        audioQuiet: (mask & 16) !== 0,
+        inCall: (mask & 32) !== 0,
+        capturing: (mask & 64) !== 0,
+        silentEligible: (mask & 128) !== 0,
+      };
+      return backgroundAdmitted(env) ? "1" : "0";
+    }).join("");
+    const specQuarantine = Array.from({ length: 6 }, (_, failures) => (backgroundQuarantined(failures) ? "1" : "0")).join("");
+    expect(javaBits).toBe(specBits);
+    expect((specBits.match(/1/g) ?? []).length).toBe(1);
+    expect(nullLine).toBe("null false");
+    expect(quarantineLine).toBe(`quarantine ${maxBackgroundFailures} ${specQuarantine}`);
   });
 
   it.skipIf(!jdk)("stages updates resumably with HTTP 206 Range, verifies SHA-256, reuses cached APKs, handles HTTP 200 fallback, rejects tampered bytes and checks free-space headroom", () => {

@@ -131,12 +131,8 @@ final class LauncherUpdateCoordinator {
  /** Records a hard install failure against the candidate's quarantine counter. */
  static void recordHardInstallFailure(Context context, long versionCode, String sha256) {
   try {
-   quarantineFile(context).recordFailure(versionCode, sha256);
+   get(context).quarantine().recordFailure(versionCode, sha256);
   } catch (Exception ignored) {}
- }
-
- private static FailureQuarantine quarantineFile(Context context) {
-  return new FailureQuarantine(new File(context.getNoBackupFilesDir(), QUARANTINE_FILE_NAME).toPath());
  }
 
  /** The image's INSTALL_SELF_UPDATES grant, or the owner's install-unknown-apps consent. */
@@ -264,17 +260,27 @@ final class LauncherUpdateCoordinator {
   }
 
   static void acquire(String id, int session, long version, String sha, int boot) throws Exception {
-   liveOwner = id;
-   heldCode = version;
-   heldDigest = sha;
    store().acquire(new RuntimeUpdatePause.Record(
     id, session, boot, BuildConfig.VERSION_CODE, digest(executingApk), version, sha, appSigner(context), false));
+   liveOwner = id;
   }
 
-  static void stop() throws Exception {
-   ai.eliza.os.agent.UpdateHold.holdForUpdate(context, heldCode, heldDigest);
-   if (!ai.eliza.os.agent.UpdateHold.awaitHeld(context, heldCode, heldDigest, 20_000)) {
-    throw new IOException("Update shutdown unconfirmed");
+  static void stop(long version, String sha) throws Exception {
+   heldCode = version;
+   heldDigest = sha;
+   try {
+    ai.eliza.os.agent.UpdateHold.holdForUpdate(context, version, sha);
+    if (!ai.eliza.os.agent.UpdateHold.awaitHeld(context, version, sha, 20_000)) {
+     throw new IOException("Update shutdown unconfirmed");
+    }
+   } catch (Exception failed) {
+    try {
+     ai.eliza.os.agent.UpdateHold.releaseUpdate(
+      context, BuildConfig.VERSION_CODE, digest(executingApk), true);
+    } catch (Exception ignored) {}
+    heldCode = -1;
+    heldDigest = null;
+    throw failed;
    }
   }
 
@@ -319,6 +325,7 @@ final class LauncherUpdateCoordinator {
  }
 
  private final Context context;
+ private final FailureQuarantine failureQuarantine;
  private final ExecutorService checkWorker = Executors.newSingleThreadExecutor();
  private final ExecutorService installWorker = Executors.newSingleThreadExecutor();
  private final AtomicBoolean updating = new AtomicBoolean();
@@ -348,6 +355,8 @@ final class LauncherUpdateCoordinator {
 
  private LauncherUpdateCoordinator(Context applicationContext) {
   this.context = applicationContext;
+  this.failureQuarantine = new FailureQuarantine(
+   new File(applicationContext.getNoBackupFilesDir(), QUARANTINE_FILE_NAME).toPath());
   if (UpdatePause.context == null) UpdatePause.configure(applicationContext);
   ContextCompat.registerReceiver(applicationContext, statusReceiver,
    new IntentFilter(UPDATE_STATUS), ContextCompat.RECEIVER_NOT_EXPORTED);
@@ -358,7 +367,7 @@ final class LauncherUpdateCoordinator {
  }
 
  private FailureQuarantine quarantine() {
-  return quarantineFile(context);
+  return failureQuarantine;
  }
 
  private static JSObject preparationPayload(UpdateBarrier.Preparation<BridgeClient> pending, String bridgeId) {
@@ -629,9 +638,9 @@ final class LauncherUpdateCoordinator {
        }
        BARRIER.seal(preparation);
        throwIfDestroyed(bridge);
-       pauseOwned = true;
        UpdatePause.acquire(preparation.id, sessionId, versionCode, sha256, updateBoot());
-       UpdatePause.stop();
+       pauseOwned = true;
+       UpdatePause.stop(versionCode, sha256);
        throwIfDestroyed(bridge);
        if (automatic && !bridge.automaticUpdateReady()) throw new IOException("Automatic update deferred");
        requireCurrentUpdateOffer(manifestSha256, apkUrl, sha256, size, versionCode, signer);
@@ -642,7 +651,6 @@ final class LauncherUpdateCoordinator {
        }
        UpdatePause.committing(preparation.id);
        IntentSender status = AlphaUpdateStatusReceiver.sender(context, preparation.id, sessionId);
-       session.setStagingProgress(1f);
        synchronized (uiLock) {
         updateAutomatic = automatic;
         updateOwner = Thread.currentThread().isInterrupted() || bridge.isDestroyed() ? null : bridge;
@@ -653,8 +661,8 @@ final class LauncherUpdateCoordinator {
         updateOpen = false;
         updateAsked = System.nanoTime();
        }
-       commitAttempted = true;
        session.commit(status);
+       commitAttempted = true;
        updatesCommitted.incrementAndGet();
       } catch (Exception failed) {
        if (!commitAttempted) {
@@ -779,9 +787,9 @@ final class LauncherUpdateCoordinator {
     }
     BARRIER.seal(preparation);
 
-    pauseOwned = true;
     UpdatePause.acquire(preparation.id, sessionId, offer.versionCode(), offer.sha256(), updateBoot());
-    UpdatePause.stop();
+    pauseOwned = true;
+    UpdatePause.stop(offer.versionCode(), offer.sha256());
 
     requireCurrentUpdateOffer(manifestSha256, offer.apkUrl(), offer.sha256(), offer.sizeBytes(), offer.versionCode(), signer);
     BackgroundOutcome beforeCommit = gateBackgroundCommit();
@@ -789,7 +797,6 @@ final class LauncherUpdateCoordinator {
 
     UpdatePause.committing(preparation.id);
     IntentSender status = AlphaUpdateStatusReceiver.sender(context, preparation.id, sessionId);
-    session.setStagingProgress(1f);
     synchronized (uiLock) {
      updateAutomatic = true;
      updateOwner = null;
@@ -800,8 +807,8 @@ final class LauncherUpdateCoordinator {
      updateOpen = false;
      updateAsked = System.nanoTime();
     }
-    commitAttempted = true;
     session.commit(status);
+    commitAttempted = true;
     updatesCommitted.incrementAndGet();
     return BackgroundOutcome.COMMITTED;
    } catch (BackgroundDeferred deferred) {
@@ -840,7 +847,7 @@ final class LauncherUpdateCoordinator {
  private BackgroundOutcome gateBackgroundCommit() {
   BackgroundEnv env = readBackgroundEnv(context);
   if (LauncherUpdatePolicy.backgroundAdmitted(env)) return null;
-  if (!env.silentEligible() || !env.sdk31Plus() || !env.screenOff()) {
+  if (!env.silentEligible() || !env.sdk31Plus()) {
    return BackgroundOutcome.CACHED_NEEDS_FOREGROUND;
   }
   return BackgroundOutcome.DEFERRED_RETRYABLE;
@@ -968,7 +975,7 @@ final class LauncherUpdateCoordinator {
   }
  }
 
- private void onStatusBroadcast(Intent intent) {
+ void onStatusBroadcast(Intent intent) {
   int id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
   boolean needsOwner;
   synchronized (uiLock) { needsOwner = updateOwner == null; }

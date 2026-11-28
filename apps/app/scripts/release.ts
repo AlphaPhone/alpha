@@ -2,7 +2,8 @@
 // spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Qualify and publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, copyFileSync, createWriteStream, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import https from "node:https";
 import { homedir, tmpdir } from "node:os";
 import { gunzipSync } from "node:zlib";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -62,7 +63,7 @@ const USAGE = [
   "pnpm release os-sign --plan FILE --plan-sha256 HEX --target-files FILE --ota-tools FILE --work NEW_DIR [--scratch TMPFS_DIR]",
   "pnpm release os-manifest --ota FILE --asset NAME --out NEW_FILE [--receipt FILE] [--tag TAG]",
   "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--execute]",
-  "pnpm release os-status",
+  "pnpm release os-status [--run FILE] [--min-timestamp N]",
 ].join("\n");
 
 /** The manifest phones read, at the release of the channel's tag. */
@@ -251,10 +252,14 @@ export interface ChannelPort {
   readonly listed: Effect.Effect<readonly string[], ReleaseRefused>;
   readonly upload: (file: string, name: string, clobber: boolean) => Effect.Effect<unknown, ReleaseRefused>;
   readonly read: (url: string, bound: number) => Effect.Effect<Served, ReleaseRefused>;
+  readonly download?: (url: string, bound: number, destination: string) => Effect.Effect<Served, ReleaseRefused>;
   readonly recordFile: string;
 }
 
 const refused = (cause: unknown) => new ReleaseRefused({ message: cause instanceof Error ? cause.message : String(cause) });
+
+const IDLE_TIMEOUT_MS = 30_000;
+const OS_ALLOWED_HOSTS = new Set(Os.pinned.hosts.split(" "));
 
 /** Whether `url` is read anonymously: HTTPS, with neither a user nor a password. */
 const anonymous = (url: string) => {
@@ -262,35 +267,112 @@ const anonymous = (url: string) => {
   return at !== undefined && at.protocol === "https:" && at.username === "" && at.password === "";
 };
 
+function singleAnonymousHop(
+  url: string,
+  bound: number,
+  destination?: string,
+): Promise<{ readonly statusCode: number; readonly location: string | null; readonly served?: Served }> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const req = https.request(
+      url,
+      { method: "GET", headers: { "cache-control": "no-store", "accept-encoding": "identity" }, timeout: IDLE_TIMEOUT_MS },
+      (res) => {
+        const statusCode = res.statusCode ?? 0;
+        const location = typeof res.headers.location === "string" ? res.headers.location : null;
+        if (statusCode >= 300 && statusCode < 400 && location !== null) {
+          res.resume();
+          resolvePromise({ statusCode, location });
+          return;
+        }
+        if (statusCode < 200 || statusCode >= 300) {
+          res.resume();
+          rejectPromise(new Error(`${url} answered ${statusCode}`));
+          return;
+        }
+        const hash = createHash("sha256");
+        const kept: Uint8Array[] = [];
+        const sink = destination !== undefined ? createWriteStream(destination, { flags: "wx", mode: 0o600 }) : undefined;
+        let size = 0;
+        let settled = false;
+        const fail = (err: Error) => {
+          if (settled) return;
+          settled = true;
+          req.destroy();
+          sink?.destroy();
+          if (destination !== undefined) rmSync(destination, { force: true });
+          rejectPromise(err);
+        };
+        sink?.on("error", (err) => fail(err));
+        res.on("data", (chunk: Buffer) => {
+          if (settled) return;
+          size += chunk.length;
+          if (size > bound) {
+            fail(new Error(`${url} serves more than ${bound} bytes`));
+            return;
+          }
+          hash.update(chunk);
+          if (sink !== undefined) {
+            if (!sink.write(chunk)) {
+              res.pause();
+              sink.once("drain", () => { if (!settled) res.resume(); });
+            }
+          } else if (bound <= MANIFEST_BYTES) {
+            kept.push(chunk);
+          }
+        });
+        res.on("end", () => {
+          if (settled) return;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            resolvePromise({ statusCode, location, served: { size, sha256: hash.digest("hex"), bytes: Buffer.concat(kept) } });
+          };
+          if (sink !== undefined) {
+            sink.end(finish);
+          } else {
+            finish();
+          }
+        });
+        res.on("error", (err) => fail(err));
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error(`${url} stalled for more than ${IDLE_TIMEOUT_MS}ms`)));
+    req.on("error", (err) => {
+      if (destination !== undefined) rmSync(destination, { force: true });
+      rejectPromise(err);
+    });
+    req.end();
+  });
+}
+
 /**
- * What `url` serves to anyone: over HTTPS only, through at most five redirects that stay HTTPS and carry no
- * credentials, hashed as it streams and refused once it passes `bound` bytes.
+ * What `url` serves to anyone: over HTTPS only, through at most `maxHops` redirects that stay HTTPS, carry no
+ * credentials, and stay within `allowedHosts` when given, hashed as it streams with an idle socket timeout.
  */
-const anonymousRead = (url: string, bound: number) => Effect.tryPromise({
+const anonymousRead = (
+  url: string,
+  bound: number,
+  options: { readonly allowedHosts?: ReadonlySet<string>; readonly maxHops?: number; readonly destination?: string } = {},
+) => Effect.tryPromise({
   try: async () => {
+    const maxHops = options.maxHops ?? REDIRECTS;
     let at = url;
-    for (let hop = 0; hop <= REDIRECTS; hop++) {
+    for (let hop = 0; hop <= maxHops; hop++) {
       if (!anonymous(at)) throw new Error(`${at} is not an anonymous HTTPS address`);
-      const response = await fetch(at, { redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(30_000) });
-      const next = response.headers.get("location");
-      if (response.status >= 300 && response.status < 400 && next !== null) {
-        await response.body?.cancel();
-        at = new URL(next, at).href;
+      const parsed = new URL(at);
+      if (options.allowedHosts !== undefined && !options.allowedHosts.has(parsed.hostname.toLowerCase())) {
+        throw new Error(`${parsed.hostname} is outside the allowed channel host set`);
+      }
+      const answer = await singleAnonymousHop(at, bound, options.destination);
+      if (answer.statusCode >= 300 && answer.statusCode < 400 && answer.location !== null) {
+        if (hop === maxHops) throw new Error(`${url} redirects more than ${maxHops} times`);
+        at = new URL(answer.location, at).href;
         continue;
       }
-      if (!response.ok || response.body === null) throw new Error(`${at} answered ${response.status}`);
-      const hash = createHash("sha256");
-      const kept: Uint8Array[] = [];
-      let size = 0;
-      for await (const chunk of response.body) {
-        size += chunk.length;
-        if (size > bound) throw new Error(`${at} serves more than ${bound} bytes`);
-        hash.update(chunk);
-        if (bound <= MANIFEST_BYTES) kept.push(chunk);
-      }
-      return { size, sha256: hash.digest("hex"), bytes: Buffer.concat(kept), redirects: hop };
+      if (answer.served === undefined) throw new Error(`${at} returned no body`);
+      return { ...answer.served, redirects: hop };
     }
-    throw new Error(`${url} redirects more than ${REDIRECTS} times`);
+    throw new Error(`${url} redirects more than ${maxHops} times`);
   },
   catch: refused,
 });
@@ -338,11 +420,12 @@ function stageAssetFile(source: string, name: string): { readonly path: string; 
   };
 }
 
-/** A GitHub release channel port pinned to `repo`, `repoId`, and `tag`, staging uploads under `name` so `gh release upload` sets the downloadable filename. */
+/** A GitHub release channel port pinned to `repo`, `repoId`, `tag`, and optional host allowlist, staging uploads under `name`. */
 export function githubChannelFor(
   tag: string,
   repo: string = channelRepository,
   repoId: number = channelRepositoryId,
+  allowedHosts?: ReadonlySet<string>,
   runGh: (...args: string[]) => Effect.Effect<string, ReleaseRefused> = gh,
 ): ChannelPort {
   const repoFlag = `--repo=${repo}`;
@@ -364,20 +447,21 @@ export function githubChannelFor(
         (staged) => Effect.sync(() => { staged.cleanup(); }),
       );
     }),
-    read: anonymousRead,
+    read: (url, bound) => anonymousRead(url, bound, { allowedHosts }),
+    download: (url, bound, destination) => anonymousRead(url, bound, { allowedHosts, destination }),
     recordFile: SIGNER,
   };
 }
 
 /** Builds the launcher GitHub release channel over `runGh`. */
 export function createGithubChannel(runGh: (...args: string[]) => Effect.Effect<string, ReleaseRefused> = gh): ChannelPort {
-  return githubChannelFor(channelTag, channelRepository, channelRepositoryId, runGh);
+  return githubChannelFor(channelTag, channelRepository, channelRepositoryId, undefined, runGh);
 }
 
 /** The launcher channel on GitHub: its stable release through `gh`, and what anyone downloads from it. */
 export const githubChannel: ChannelPort = createGithubChannel();
 /** The OS channel on GitHub: its `os-pilot` release through `gh`, and what anyone downloads from it. */
-export const githubOsChannel: ChannelPort = githubChannelFor(osChannelTag, osChannelRepository, osChannelRepositoryId);
+export const githubOsChannel: ChannelPort = githubChannelFor(osChannelTag, osChannelRepository, osChannelRepositoryId, OS_ALLOWED_HOSTS);
 
 const text = (served: Served) => new TextDecoder().decode(served.bytes);
 
@@ -462,7 +546,6 @@ export interface OsManifestWire {
 }
 
 const OS_ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/;
-const OS_ALLOWED_HOSTS = new Set(Os.pinned.hosts.split(" "));
 
 const osRunOf = (file: string) => ledger<Os.Os, Os.Event>(Os, file);
 
@@ -580,6 +663,64 @@ export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, mani
   yield* attempt(() => run.take(move));
   const after = yield* osNamedTimestamp(port);
   return yield* attempt(() => run.take({ type: "readBackOs", namedTimestamp: after }));
+});
+
+/** Verifies the live OS channel manifest, anonymous archive download, whole-file CMS signer, metadata, redirect cap, and timestamp floor. */
+export const checkOsChannelStatus = ({ port, minTimestamp = 0, expectedCert = Os.pinned.certificate }: {
+  readonly port: ChannelPort;
+  readonly minTimestamp?: number;
+  readonly expectedCert?: string;
+}) => Effect.gen(function* () {
+  const manifestRead = yield* port.read(osManifestUrl(), MANIFEST_BYTES);
+  const manifestRedirects = manifestRead.redirects ?? 0;
+  const manifest = yield* attempt(() => JSON.parse(text(manifestRead)) as Partial<OsManifestWire>);
+  const assetName = typeof manifest.url === "string" ? manifest.url.split("/").at(-1) ?? "" : "";
+  const keptAsset = OS_ASSET_NAME.test(assetName) && osKept(manifest.url ?? "", assetName);
+  const scratch = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-os-status-")));
+  try {
+    const archiveFile = join(scratch, "ota.zip");
+    const served = port.download !== undefined
+      ? yield* port.download(manifest.url ?? "", maxOsBytes, archiveFile)
+      : yield* port.read(manifest.url ?? "", maxOsBytes);
+    if (port.download === undefined) {
+      if (served.bytes.length !== served.size) {
+        return yield* new ReleaseRefused({ message: "OS channel port returned no archive bytes to verify whole-file signature" });
+      }
+      yield* attempt(() => writeFileSync(archiveFile, served.bytes));
+    }
+    const archiveRedirects = served.redirects ?? 0;
+    const exact = served.size === manifest.sizeBytes && served.sha256 === manifest.sha256;
+    const inspected = yield* attempt(() => inspectOsOtaArchive(archiveFile, expectedCert));
+    const verifiedArchive = exact
+      && inspected.enrolled
+      && inspected.abType
+      && inspected.preDevice === Os.pinned.device
+      && inspected.postBuild === manifest.buildFingerprint
+      && inspected.postTimestamp === manifest.buildTimestamp;
+    const worstRedirects = Math.max(manifestRedirects, archiveRedirects);
+    const facts = osManifestFacts(manifest, worstRedirects, verifiedArchive, inspected.wipes, inspected.downgrades);
+    const healthy = keptAsset && verifiedArchive && osChannelHealthy(facts, minTimestamp);
+    if (!healthy) {
+      return yield* new ReleaseRefused({
+        message: `the OS channel is not healthy: ${JSON.stringify({ keptAsset, exact, verifiedArchive, minTimestamp, manifestRedirects, archiveRedirects, facts })}`,
+      });
+    }
+    return {
+      product: manifest.product,
+      device: manifest.device,
+      buildFingerprint: manifest.buildFingerprint,
+      buildTimestamp: manifest.buildTimestamp,
+      assetName,
+      sizeBytes: manifest.sizeBytes,
+      sha256: manifest.sha256,
+      signer: inspected.signer,
+      manifestRedirects,
+      archiveRedirects,
+      healthy: true,
+    };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 const commands = {
@@ -888,34 +1029,18 @@ const commands = {
     const run = yield* attempt(() => osRunOf(file));
     return { plan, executed: true, state: yield* publishOsRelease({ run, port: osPort, ota, manifestFile, assetName, manifest, modelManifest }) };
   }),
-  "os-status": (_argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
-    const osPort = port === githubChannel ? githubOsChannel : port;
-    const manifestRead = yield* osPort.read(osManifestUrl(), MANIFEST_BYTES);
-    const manifestRedirects = manifestRead.redirects ?? 0;
-    const manifest = yield* attempt(() => JSON.parse(text(manifestRead)) as Partial<OsManifestWire>);
-    const assetName = typeof manifest.url === "string" ? manifest.url.split("/").at(-1) ?? "" : "";
-    const keptAsset = OS_ASSET_NAME.test(assetName) && osKept(manifest.url ?? "", assetName);
-    const served = yield* osPort.read(manifest.url ?? "", maxOsBytes);
-    const archiveRedirects = served.redirects ?? 0;
-    const exact = served.size === manifest.sizeBytes && served.sha256 === manifest.sha256;
-    const worstRedirects = Math.max(manifestRedirects, archiveRedirects);
-    const facts = osManifestFacts(manifest, worstRedirects, keptAsset && exact);
-    const healthy = keptAsset && exact && osChannelHealthy(facts, manifest.buildTimestamp ?? 0);
-    if (!healthy) {
-      return yield* new ReleaseRefused({ message: `the OS channel is not healthy: ${JSON.stringify({ keptAsset, exact, manifestRedirects, archiveRedirects, facts })}` });
+  "os-status": (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
+    const found = yield* attempt(() => flags(argv, ["run", "min-timestamp"]));
+    let minTimestamp = 0;
+    if (found.values.run !== undefined) {
+      const runState = yield* attempt(() => osRunOf(found.values.run ?? "").state);
+      minTimestamp = Math.max(minTimestamp, runState.channel.pointerTimestamp);
     }
-    return {
-      product: manifest.product,
-      device: manifest.device,
-      buildFingerprint: manifest.buildFingerprint,
-      buildTimestamp: manifest.buildTimestamp,
-      assetName,
-      sizeBytes: manifest.sizeBytes,
-      sha256: manifest.sha256,
-      manifestRedirects,
-      archiveRedirects,
-      healthy: true,
-    };
+    if (found.values["min-timestamp"] !== undefined) {
+      minTimestamp = Math.max(minTimestamp, yield* attempt(() => whole(found.values["min-timestamp"] ?? "", "min-timestamp")));
+    }
+    const osPort = port === githubChannel ? githubOsChannel : port;
+    return yield* checkOsChannelStatus({ port: osPort, minTimestamp, expectedCert: Os.pinned.certificate });
   }),
 } as const;
 
@@ -1110,7 +1235,7 @@ export function readBack({ adb, offer, before }: { readonly adb: Adb; readonly o
   const home = homeOf(adb, user);
   const observed: Observed = {
     offer, versionCode: facts.versionCode, identity: facts.identity,
-    initiator: /installInitiatingPackageName=([^\s,}]+)/.exec(dump)?.[1] ?? "",
+    initiator: /(?:installInitiatingPackageName|initiatingPackageName)=([^\s,}]+)/.exec(dump)?.[1] ?? "",
     sha256: path === "" ? "" : /^([0-9a-f]{64})\b/.exec(adb(["shell", "sha256sum", path]).trim())?.[1] ?? "",
     home: { holders: home.holders, activity: home.activity },
   };

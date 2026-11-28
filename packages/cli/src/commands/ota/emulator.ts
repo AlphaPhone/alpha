@@ -1,12 +1,14 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { scheduler } from "node:timers/promises";
+import { promisify } from "node:util";
 
-export type E2eMode = "silent" | "prompt" | "negative" | "all";
+export type E2eMode = "silent" | "background" | "prompt" | "negative" | "all";
 
 export interface ScenarioResult {
   readonly scenario: string;
@@ -24,12 +26,20 @@ export interface EmulatorE2eReport {
   readonly scenarios: readonly ScenarioResult[];
 }
 
+export interface LocalOtaServerStats {
+  readonly manifestRequests: number;
+  readonly manifest404Requests: number;
+  readonly apkRequests: number;
+  readonly rangeRequests: number;
+}
+
 const PACKAGE = "ai.alphacompute.alphaphone";
 const HOME_ROLE = "android.app.role.HOME";
-const PAUSE_CELL = new Int32Array(new SharedArrayBuffer(4));
+const SAFE_PRIVATE_PATH = /^[A-Za-z0-9._/-]+$/;
+const execFileAsync = promisify(execFile);
 
-function sleepMs(ms: number): void {
-  Atomics.wait(PAUSE_CELL, 0, 0, ms);
+function sleepMs(ms: number): Promise<void> {
+  return scheduler.wait(ms);
 }
 
 function sha256File(filePath: string): string {
@@ -68,11 +78,24 @@ function opensslBin(): string {
   return "openssl";
 }
 
-function adb(serial: string, args: readonly string[], timeout = 120_000): string {
-  return execFileSync(adbBin(), ["-s", serial, ...args], { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"] });
+async function adb(serial: string, args: readonly string[], timeout = 120_000): Promise<string> {
+  const { stdout } = await execFileAsync(adbBin(), ["-s", serial, ...args], {
+    encoding: "utf8",
+    timeout,
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  return stdout;
 }
 
-function inspectApk(filePath: string): { readonly versionCode: number; readonly versionName: string; readonly signerSha256: string; readonly sizeBytes: number; readonly sha256: string } {
+interface ApkMeta {
+  readonly versionCode: number;
+  readonly versionName: string;
+  readonly signerSha256: string;
+  readonly sizeBytes: number;
+  readonly sha256: string;
+}
+
+function inspectApk(filePath: string): ApkMeta {
   const badging = execFileSync(buildTool("aapt"), ["dump", "badging", filePath], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
   const match = /^package: name='([^']+)' versionCode='(\d+)' versionName='([^']*)'/m.exec(badging);
   if (!match || match[1] !== PACKAGE) {
@@ -92,19 +115,23 @@ function inspectApk(filePath: string): { readonly versionCode: number; readonly 
   };
 }
 
-/** Generates an ephemeral CA and localhost TLS certificate for local HTTPS OTA tests. */
+/** Generates an ephemeral v3 CA and localhost TLS certificate for local HTTPS OTA tests. */
 export function generateLocalTlsCerts(dir: string): { readonly caCertPath: string; readonly caCertPem: Buffer; readonly keyPem: Buffer; readonly certPem: Buffer } {
   const caKey = path.join(dir, "ca.key");
+  const caCsr = path.join(dir, "ca.csr");
   const caCert = path.join(dir, "ca.pem");
+  const caExt = path.join(dir, "ca.ext");
   const serverKey = path.join(dir, "server.key");
   const serverCsr = path.join(dir, "server.csr");
   const serverCert = path.join(dir, "server.pem");
   const extFile = path.join(dir, "san.ext");
-  fs.writeFileSync(extFile, "subjectAltName=IP:127.0.0.1,DNS:localhost\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n");
+  fs.writeFileSync(caExt, "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n");
+  fs.writeFileSync(extFile, "subjectAltName=IP:127.0.0.1,DNS:localhost\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid,issuer\n");
   const ssl = opensslBin();
-  execFileSync(ssl, ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", caKey, "-out", caCert, "-subj", "/CN=Alpha Local OTA Test CA", "-days", "2"], { stdio: "ignore" });
-  execFileSync(ssl, ["req", "-newkey", "rsa:2048", "-nodes", "-keyout", serverKey, "-out", serverCsr, "-subj", "/CN=127.0.0.1"], { stdio: "ignore" });
-  execFileSync(ssl, ["x509", "-req", "-in", serverCsr, "-CA", caCert, "-CAkey", caKey, "-CAcreateserial", "-out", serverCert, "-days", "2", "-extfile", extFile], { stdio: "ignore" });
+  execFileSync(ssl, ["req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", caKey, "-out", caCsr, "-subj", "/CN=Alpha Local OTA Test CA"], { stdio: "ignore" });
+  execFileSync(ssl, ["x509", "-req", "-in", caCsr, "-signkey", caKey, "-out", caCert, "-days", "2", "-sha256", "-extfile", caExt], { stdio: "ignore" });
+  execFileSync(ssl, ["req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", serverKey, "-out", serverCsr, "-subj", "/CN=127.0.0.1"], { stdio: "ignore" });
+  execFileSync(ssl, ["x509", "-req", "-in", serverCsr, "-CA", caCert, "-CAkey", caKey, "-CAcreateserial", "-out", serverCert, "-days", "2", "-sha256", "-extfile", extFile], { stdio: "ignore" });
   return {
     caCertPath: caCert,
     caCertPem: fs.readFileSync(caCert),
@@ -117,22 +144,34 @@ type ServerFeed =
   | { readonly kind: "manifest"; readonly payload: Record<string, unknown> }
   | { readonly kind: "withdrawn" };
 
+interface LocalOtaServer {
+  readonly port: number;
+  readonly setFeed: (feed: ServerFeed) => void;
+  readonly setTruncateNextApkBytes: (bytes: number | null) => void;
+  readonly stats: () => LocalOtaServerStats;
+  readonly resetStats: () => void;
+  readonly close: () => Promise<void>;
+}
+
 /** Starts a local HTTPS OTA manifest and Range-capable APK server on 127.0.0.1. */
 export async function startLocalOtaServer(options: {
   readonly keyPem: Buffer;
   readonly certPem: Buffer;
   readonly apkFiles: ReadonlyMap<string, string>;
-}): Promise<{
-  readonly port: number;
-  readonly setFeed: (feed: ServerFeed) => void;
-  readonly close: () => Promise<void>;
-}> {
+}): Promise<LocalOtaServer> {
   let feed: ServerFeed = { kind: "withdrawn" };
+  let truncateNextApkBytes: number | null = null;
+  let manifestRequests = 0;
+  let manifest404Requests = 0;
+  let apkRequests = 0;
+  let rangeRequests = 0;
   const server = https.createServer({ key: options.keyPem, cert: options.certPem }, (req, res) => {
     const reqUrl = URL.parse(req.url ?? "/", "https://127.0.0.1");
     const pathname = reqUrl?.pathname ?? "/";
     if (pathname === "/alpha-update-stable.json") {
+      manifestRequests++;
       if (feed.kind === "withdrawn") {
+        manifest404Requests++;
         res.writeHead(404, { "content-type": "text/plain" }).end("Not Found");
         return;
       }
@@ -151,6 +190,7 @@ export async function startLocalOtaServer(options: {
       res.writeHead(404, { "content-type": "text/plain" }).end("Not Found");
       return;
     }
+    apkRequests++;
     const total = fs.statSync(filePath).size;
     const rangeHeader = req.headers.range;
     if (typeof rangeHeader === "string") {
@@ -159,6 +199,7 @@ export async function startLocalOtaServer(options: {
         const start = Number(match[1]);
         const end = match[2] ? Math.min(Number(match[2]), total - 1) : total - 1;
         if (start >= 0 && start <= end && end < total) {
+          rangeRequests++;
           res.writeHead(206, {
             "content-type": "application/vnd.android.package-archive",
             "accept-ranges": "bytes",
@@ -173,6 +214,21 @@ export async function startLocalOtaServer(options: {
           return;
         }
       }
+    }
+    if (truncateNextApkBytes !== null && truncateNextApkBytes > 0 && truncateNextApkBytes < total && req.method !== "HEAD") {
+      const limit = truncateNextApkBytes;
+      truncateNextApkBytes = null;
+      res.writeHead(200, {
+        "content-type": "application/vnd.android.package-archive",
+        "accept-ranges": "bytes",
+        "content-length": String(total),
+      });
+      const partialStream = fs.createReadStream(filePath, { start: 0, end: limit - 1 });
+      partialStream.on("end", () => {
+        res.destroy();
+      });
+      partialStream.pipe(res, { end: false });
+      return;
     }
     res.writeHead(200, {
       "content-type": "application/vnd.android.package-archive",
@@ -195,6 +251,17 @@ export async function startLocalOtaServer(options: {
     setFeed: (next) => {
       feed = next;
     },
+    setTruncateNextApkBytes: (bytes) => {
+      truncateNextApkBytes = bytes;
+    },
+    stats: () => ({ manifestRequests, manifest404Requests, apkRequests, rangeRequests }),
+    resetStats: () => {
+      manifestRequests = 0;
+      manifest404Requests = 0;
+      apkRequests = 0;
+      rangeRequests = 0;
+      truncateNextApkBytes = null;
+    },
     close: () => new Promise<void>((resolve) => {
       server.close(() => resolve());
       server.closeAllConnections();
@@ -202,9 +269,9 @@ export async function startLocalOtaServer(options: {
   };
 }
 
-function listConnectedDevices(): readonly string[] {
-  const output = execFileSync(adbBin(), ["devices"], { encoding: "utf8" });
-  return output
+async function listConnectedDevices(): Promise<readonly string[]> {
+  const { stdout } = await execFileAsync(adbBin(), ["devices"], { encoding: "utf8", timeout: 15_000 });
+  return stdout
     .split(/\r?\n/)
     .slice(1)
     .map((line) => line.trim().split(/\s+/))
@@ -213,114 +280,401 @@ function listConnectedDevices(): readonly string[] {
     .filter((serial) => serial.length > 0);
 }
 
-function resolveOrBootEmulator(serial: string | undefined, avd: string | undefined): { readonly serial: string; readonly spawnedPid: number | null } {
-  if (serial) return { serial, spawnedPid: null };
-  const connected = listConnectedDevices();
-  if (connected.length > 0 && connected[0]) return { serial: connected[0], spawnedPid: null };
+async function runningAvdName(serial: string): Promise<string | null> {
+  try {
+    const out = await adb(serial, ["emu", "avd", "name"], 5_000);
+    const first = out.split(/\r?\n/).map((line) => line.trim()).find((line) => line.length > 0 && line !== "OK");
+    return first ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveOrBootEmulator(serial: string | undefined, avd: string | undefined): Promise<{ readonly serial: string; readonly spawnedPid: number | null; readonly bootedByUs: boolean }> {
+  if (serial) return { serial, spawnedPid: null, bootedByUs: false };
+  const emulators = (await listConnectedDevices()).filter((id) => id.startsWith("emulator-"));
+  if (avd) {
+    for (const id of emulators) {
+      if ((await runningAvdName(id)) === avd) return { serial: id, spawnedPid: null, bootedByUs: false };
+    }
+  } else if (emulators.length > 0 && emulators[0]) {
+    return { serial: emulators[0], spawnedPid: null, bootedByUs: false };
+  }
   if (!avd) {
     throw new Error("No booted Android emulator found; pass --serial <id> or --avd <name>");
   }
+  const before = new Set(emulators);
   const emulatorBin = path.join(androidSdkDir(), "emulator/emulator");
   const child = spawn(emulatorBin, ["-avd", avd, "-no-window", "-no-audio", "-no-boot-anim", "-gpu", "swiftshader_indirect"], {
     detached: true,
     stdio: "ignore",
   });
   child.unref();
-  for (let attempt = 0; attempt < 90; attempt++) {
-    sleepMs(2_000);
-    const ready = listConnectedDevices().find((id) => {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    await sleepMs(2_000);
+    const candidates = (await listConnectedDevices()).filter((id) => id.startsWith("emulator-") && !before.has(id));
+    for (const id of candidates) {
       try {
-        return adb(id, ["shell", "getprop", "sys.boot_completed"], 10_000).trim() === "1";
+        if ((await adb(id, ["shell", "getprop", "sys.boot_completed"], 10_000)).trim() === "1") {
+          return { serial: id, spawnedPid: child.pid ?? null, bootedByUs: true };
+        }
       } catch {
-        return false;
+        void 0;
       }
-    });
-    if (ready) return { serial: ready, spawnedPid: child.pid ?? null };
+    }
   }
-  throw new Error(`Emulator AVD ${avd} did not finish booting within 180 seconds`);
+  if (child.pid !== undefined) {
+    try {
+      process.kill(-child.pid, "SIGTERM");
+    } catch {
+      void 0;
+    }
+  }
+  throw new Error(`Emulator AVD ${avd} did not finish booting within 240 seconds`);
 }
 
-function readPackageSnapshot(serial: string): {
+interface PackageSnapshot {
   readonly versionCode: number;
   readonly uid: string;
   readonly firstInstallTime: string;
   readonly initiator: string;
   readonly apkSha256: string;
   readonly homeHolders: readonly string[];
-} {
-  const dump = adb(serial, ["shell", "dumpsys", "package", PACKAGE]);
+}
+
+async function readPackageSnapshot(serial: string): Promise<PackageSnapshot> {
+  const dump = await adb(serial, ["shell", "dumpsys", "package", PACKAGE]);
   const versionCode = Number(/versionCode=(\d+)/.exec(dump)?.[1] ?? "0");
   const uid = /userId=([^\s]+)/.exec(dump)?.[1] ?? "";
   const firstInstallTime = /firstInstallTime=([^\r\n]+)/.exec(dump)?.[1]?.trim() ?? "";
-  const initiator = /installInitiatingPackageName=([^\s,}]+)/.exec(dump)?.[1] ?? "";
-  const apkPath = /^package:(\/\S+\.apk)$/m.exec(adb(serial, ["shell", "pm", "path", PACKAGE]))?.[1] ?? "";
-  const apkSha256 = apkPath ? (/^([0-9a-f]{64})\b/.exec(adb(serial, ["shell", "sha256sum", apkPath]).trim())?.[1] ?? "") : "";
-  const homeHolders = adb(serial, ["shell", "cmd", "role", "get-role-holders", "--user", "0", HOME_ROLE])
+  const initiator = /(?:installInitiatingPackageName|initiatingPackageName)=([^\s,}]+)/.exec(dump)?.[1] ?? "";
+  const apkPath = /^package:(\/\S+\.apk)$/m.exec(await adb(serial, ["shell", "pm", "path", PACKAGE]))?.[1] ?? "";
+  const apkSha256 = apkPath ? (/^([0-9a-f]{64})\b/.exec((await adb(serial, ["shell", "sha256sum", apkPath])).trim())?.[1] ?? "") : "";
+  const homeHolders = (await adb(serial, ["shell", "cmd", "role", "get-role-holders", "--user", "0", HOME_ROLE]))
     .trim()
     .split(/[;\s]+/)
     .filter(Boolean);
   return { versionCode, uid, firstInstallTime, initiator, apkSha256, homeHolders };
 }
 
-function waitForVersion(serial: string, targetVersion: number, maxWaitSeconds: number): boolean {
+async function waitUntil(check: () => Promise<boolean>, maxWaitSeconds: number): Promise<boolean> {
   for (let elapsed = 0; elapsed < maxWaitSeconds; elapsed += 2) {
-    const snap = readPackageSnapshot(serial);
-    if (snap.versionCode === targetVersion) return true;
-    sleepMs(2_000);
+    if (await check()) return true;
+    await sleepMs(2_000);
   }
-  return false;
+  return check();
 }
 
 function xmlEscape(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-function uninstallIfPresent(serial: string): void {
+async function uninstallIfPresent(serial: string): Promise<void> {
   try {
-    adb(serial, ["uninstall", PACKAGE]);
+    await adb(serial, ["uninstall", PACKAGE]);
   } catch {
     void 0;
   }
 }
 
-function writeDebugManifestOverride(serial: string, manifestUrl: string): void {
+async function writeDebugManifestOverride(serial: string, manifestUrl: string): Promise<void> {
   const xml = `<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n  <string name="manifestUrl">${xmlEscape(manifestUrl)}</string>\n</map>\n`;
   const b64 = Buffer.from(xml, "utf8").toString("base64");
-  adb(serial, [
+  await adb(serial, [
     "shell",
-    "run-as",
-    PACKAGE,
-    "sh",
-    "-c",
-    `mkdir -p shared_prefs && printf '%s' '${b64}' | base64 -d > shared_prefs/alpha-debug-update.xml`,
+    `run-as ${PACKAGE} sh -c 'mkdir -p shared_prefs && printf %s ${b64} | base64 -d > shared_prefs/alpha-debug-update.xml'`,
   ]);
 }
 
-function installEphemeralUserCa(serial: string, caCertPath: string): string | null {
+async function hasPrivateFile(serial: string, relativePath: string): Promise<boolean> {
+  if (!SAFE_PRIVATE_PATH.test(relativePath)) {
+    throw new Error(`Unsafe relative path: ${relativePath}`);
+  }
   try {
-    const hash = execFileSync(opensslBin(), ["x509", "-inform", "PEM", "-subject_hash_old", "-in", caCertPath, "-noout"], { encoding: "utf8" }).trim();
-    if (!/^[0-9a-f]{8}$/i.test(hash)) return null;
-    adb(serial, ["root"], 20_000);
-    sleepMs(1_500);
-    const remotePath = `/data/misc/user/0/cacerts-added/${hash}.0`;
-    adb(serial, ["shell", "mkdir", "-p", "/data/misc/user/0/cacerts-added"]);
-    adb(serial, ["push", caCertPath, remotePath]);
-    adb(serial, ["shell", "chmod", "644", remotePath]);
-    return remotePath;
+    const out = (await adb(serial, [
+      "shell",
+      `run-as ${PACKAGE} sh -c 'test -f "${relativePath}" && echo yes || echo no'`,
+    ], 15_000)).trim();
+    return out === "yes";
   } catch {
-    return null;
+    return false;
   }
 }
 
-function prepareScenarioApp(serial: string, apkPath: string, manifestUrl: string, selfOwned: boolean): void {
-  uninstallIfPresent(serial);
-  const installArgs = selfOwned ? ["install", "-r", "-i", PACKAGE, apkPath] : ["install", "-r", apkPath];
-  adb(serial, installArgs, 300_000);
-  if (selfOwned) {
-    adb(serial, ["shell", "appops", "set", PACKAGE, "REQUEST_INSTALL_PACKAGES", "allow"]);
-    adb(serial, ["shell", "cmd", "role", "add-role-holder", "--user", "0", HOME_ROLE, PACKAGE]);
+async function installEphemeralUserCa(serial: string, caCertPath: string): Promise<string> {
+  const hash = execFileSync(opensslBin(), ["x509", "-inform", "PEM", "-subject_hash_old", "-in", caCertPath, "-noout"], { encoding: "utf8" }).trim();
+  if (!/^[0-9a-f]{8}$/i.test(hash)) {
+    throw new Error(`Failed to compute OpenSSL subject_hash_old for ${caCertPath}`);
   }
-  writeDebugManifestOverride(serial, manifestUrl);
+  await adb(serial, ["root"], 20_000);
+  await adb(serial, ["wait-for-device"], 30_000);
+  const identity = await adb(serial, ["shell", "id"], 10_000);
+  if (!identity.includes("uid=0")) {
+    throw new Error(`Emulator ${serial} did not grant adb root (${identity.trim()}); cannot install ephemeral local CA`);
+  }
+  const remotePath = `/data/misc/user/0/cacerts-added/${hash}.0`;
+  await adb(serial, ["shell", "mkdir", "-p", "/data/misc/user/0/cacerts-added"]);
+  await adb(serial, ["push", caCertPath, remotePath]);
+  await adb(serial, ["shell", "chmod", "644", remotePath]);
+  try {
+    await adb(serial, ["shell", "chown", "system:system", remotePath], 10_000);
+  } catch {
+    void 0;
+  }
+  try {
+    await adb(serial, ["shell", "restorecon", remotePath], 10_000);
+  } catch {
+    void 0;
+  }
+  return remotePath;
+}
+
+async function wakeAndUnlock(serial: string): Promise<void> {
+  try {
+    await adb(serial, ["shell", "input", "keyevent", "224"], 10_000);
+    await adb(serial, ["shell", "wm", "dismiss-keyguard"], 10_000);
+  } catch {
+    void 0;
+  }
+}
+
+async function sleepScreen(serial: string): Promise<boolean> {
+  try {
+    await adb(serial, ["shell", "input", "keyevent", "223"], 10_000);
+  } catch {
+    return false;
+  }
+  return waitUntil(async () => {
+    try {
+      const power = await adb(serial, ["shell", "dumpsys", "power"], 10_000);
+      return /mWakefulness=(?:Asleep|Dozing)|Display Power: state=OFF/.test(power);
+    } catch {
+      return false;
+    }
+  }, 15);
+}
+
+async function findWorkManagerJobIds(serial: string): Promise<readonly string[]> {
+  const dump = await adb(serial, ["shell", "dumpsys", "jobscheduler"], 20_000);
+  const ids: string[] = [];
+  const pattern = /JOB #u\d+a\d+\/(\d+):[^\n]*ai\.alphacompute\.alphaphone\/androidx\.work\.impl\.background\.systemjob\.SystemJobService/g;
+  for (const match of dump.matchAll(pattern)) {
+    const id = match[1];
+    if (id && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+async function triggerWorkManagerJobs(serial: string): Promise<readonly string[]> {
+  const ids = await findWorkManagerJobIds(serial);
+  for (const id of ids) {
+    try {
+      await adb(serial, ["shell", "cmd", "jobscheduler", "run", "-f", PACKAGE, id], 15_000);
+    } catch {
+      void 0;
+    }
+  }
+  return ids;
+}
+
+async function prepareScenarioApp(serial: string, apkPath: string, manifestUrl: string, selfOwned: boolean, grantInstallOp: boolean): Promise<void> {
+  await uninstallIfPresent(serial);
+  const installArgs = selfOwned ? ["install", "-r", "-i", PACKAGE, apkPath] : ["install", "-r", apkPath];
+  await adb(serial, installArgs, 300_000);
+  if (grantInstallOp) {
+    await adb(serial, ["shell", "appops", "set", PACKAGE, "REQUEST_INSTALL_PACKAGES", "allow"]);
+  }
+  if (selfOwned) {
+    await adb(serial, ["shell", "cmd", "role", "add-role-holder", "--user", "0", HOME_ROLE, PACKAGE]);
+  }
+  await writeDebugManifestOverride(serial, manifestUrl);
+  await wakeAndUnlock(serial);
+}
+
+async function shutdownEmulator(serial: string, spawnedPid: number | null): Promise<void> {
+  try {
+    await adb(serial, ["emu", "kill"], 15_000);
+  } catch {
+    if (spawnedPid !== null) {
+      try {
+        process.kill(-spawnedPid, "SIGTERM");
+      } catch {
+        void 0;
+      }
+    }
+  }
+}
+
+interface ScenarioContext {
+  readonly serial: string;
+  readonly server: LocalOtaServer;
+  readonly manifestUrl: string;
+  readonly validManifest: Record<string, unknown>;
+  readonly v1Path: string;
+  readonly v1: ApkMeta;
+  readonly v2: ApkMeta;
+  readonly userCaInstalled: boolean;
+}
+
+async function runSilentScenario(ctx: ScenarioContext): Promise<ScenarioResult> {
+  ctx.server.resetStats();
+  ctx.server.setFeed({ kind: "manifest", payload: ctx.validManifest });
+  await prepareScenarioApp(ctx.serial, ctx.v1Path, ctx.manifestUrl, true, true);
+  const before = await readPackageSnapshot(ctx.serial);
+  await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
+  const upgraded = await waitUntil(async () => (await readPackageSnapshot(ctx.serial)).versionCode === ctx.v2.versionCode, 180);
+  if (upgraded) {
+    await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
+  }
+  const pauseCleared = upgraded && await waitUntil(async () => !(await hasPrivateFile(ctx.serial, "no_backup/app-update-pause")), 20);
+  const after = await readPackageSnapshot(ctx.serial);
+  const traffic = ctx.server.stats();
+  const passed = upgraded
+    && pauseCleared
+    && traffic.manifestRequests > 0
+    && traffic.apkRequests > 0
+    && after.uid === before.uid
+    && after.firstInstallTime === before.firstInstallTime
+    && after.apkSha256 === ctx.v2.sha256
+    && after.initiator === PACKAGE
+    && after.homeHolders.includes(PACKAGE);
+  return {
+    scenario: "silent-auto-update",
+    ok: passed,
+    detail: passed
+      ? `Upgraded in place from v${before.versionCode} to v${after.versionCode} with initiator=${after.initiator}, RuntimeUpdatePause cleared, and HOME retained`
+      : `Observed v${after.versionCode} (expected v${ctx.v2.versionCode}), pauseCleared=${String(pauseCleared)}, initiator=${after.initiator}, shaMatch=${String(after.apkSha256 === ctx.v2.sha256)}, manifestReqs=${traffic.manifestRequests}, apkReqs=${traffic.apkRequests}`,
+    observed: { before, after, pauseCleared, traffic, userCaInstalled: ctx.userCaInstalled },
+  };
+}
+
+async function runBackgroundRangeScenario(ctx: ScenarioContext): Promise<ScenarioResult> {
+  ctx.server.resetStats();
+  ctx.server.setFeed({ kind: "withdrawn" });
+  await prepareScenarioApp(ctx.serial, ctx.v1Path, ctx.manifestUrl, true, true);
+  const before = await readPackageSnapshot(ctx.serial);
+  await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
+  await waitUntil(async () => (await findWorkManagerJobIds(ctx.serial)).length > 0, 30);
+  const asleep = await sleepScreen(ctx.serial);
+  ctx.server.resetStats();
+  ctx.server.setFeed({ kind: "manifest", payload: ctx.validManifest });
+  ctx.server.setTruncateNextApkBytes(262_144);
+  const firstJobs = await triggerWorkManagerJobs(ctx.serial);
+  const partialWritten = await waitUntil(
+    () => hasPrivateFile(ctx.serial, `no_backup/ota-stage/${ctx.v2.sha256}.partial`),
+    45,
+  );
+  await sleepMs(3_000);
+  const secondJobs = await triggerWorkManagerJobs(ctx.serial);
+  const upgraded = await waitUntil(async () => (await readPackageSnapshot(ctx.serial)).versionCode === ctx.v2.versionCode, 180);
+  await wakeAndUnlock(ctx.serial);
+  if (upgraded) {
+    await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
+  }
+  const pauseCleared = upgraded && await waitUntil(async () => !(await hasPrivateFile(ctx.serial, "no_backup/app-update-pause")), 20);
+  const after = await readPackageSnapshot(ctx.serial);
+  const traffic = ctx.server.stats();
+  const passed = asleep
+    && partialWritten
+    && upgraded
+    && pauseCleared
+    && traffic.rangeRequests >= 1
+    && after.uid === before.uid
+    && after.firstInstallTime === before.firstInstallTime
+    && after.apkSha256 === ctx.v2.sha256
+    && after.initiator === PACKAGE
+    && after.homeHolders.includes(PACKAGE);
+  return {
+    scenario: "background-worker-range-silent-update",
+    ok: passed,
+    detail: passed
+      ? `Screen-off LauncherUpdateWorker resumed partial via HTTP 206 (${traffic.rangeRequests} Range req) and silently upgraded v${before.versionCode}->v${after.versionCode}`
+      : `Background worker failed: asleep=${String(asleep)}, partial=${String(partialWritten)}, rangeReqs=${traffic.rangeRequests}, v=${after.versionCode}, pauseCleared=${String(pauseCleared)}`,
+    observed: { before, after, asleep, partialWritten, pauseCleared, firstJobs, secondJobs, traffic },
+  };
+}
+
+async function runPromptScenario(ctx: ScenarioContext): Promise<ScenarioResult> {
+  ctx.server.resetStats();
+  ctx.server.setFeed({ kind: "withdrawn" });
+  await prepareScenarioApp(ctx.serial, ctx.v1Path, ctx.manifestUrl, false, true);
+  const before = await readPackageSnapshot(ctx.serial);
+  await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
+  await waitUntil(async () => (await findWorkManagerJobIds(ctx.serial)).length > 0, 30);
+  const asleep = await sleepScreen(ctx.serial);
+  ctx.server.resetStats();
+  ctx.server.setFeed({ kind: "manifest", payload: ctx.validManifest });
+  const bgJobs = await triggerWorkManagerJobs(ctx.serial);
+  const backgroundCached = await waitUntil(
+    () => hasPrivateFile(ctx.serial, `no_backup/ota-stage/${ctx.v2.sha256}.apk`),
+    120,
+  );
+  await sleepMs(3_000);
+  const pauseAbsentAfterBg = !(await hasPrivateFile(ctx.serial, "no_backup/app-update-pause"));
+  const afterBg = await readPackageSnapshot(ctx.serial);
+
+  await wakeAndUnlock(ctx.serial);
+  await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
+  const confirmationCaptured = await waitUntil(
+    () => hasPrivateFile(ctx.serial, "no_backup/app-update-confirmation"),
+    120,
+  );
+  await sleepMs(4_000);
+  const after = await readPackageSnapshot(ctx.serial);
+  const traffic = ctx.server.stats();
+  const stayedSafe = asleep
+    && backgroundCached
+    && pauseAbsentAfterBg
+    && afterBg.versionCode === ctx.v1.versionCode
+    && confirmationCaptured
+    && traffic.manifestRequests > 0
+    && traffic.apkRequests > 0
+    && after.versionCode === ctx.v1.versionCode
+    && after.uid === before.uid;
+  return {
+    scenario: "prompt-fallback-without-installer-ownership",
+    ok: stayedSafe,
+    detail: stayedSafe
+      ? `Background worker cached verified v${ctx.v2.versionCode} without pausing agent; foreground entered STATUS_PENDING_USER_ACTION with confirmation receipt while v${ctx.v1.versionCode} stayed installed`
+      : `Prompt fallback failed: asleep=${String(asleep)}, backgroundCached=${String(backgroundCached)}, pauseAbsentAfterBg=${String(pauseAbsentAfterBg)}, confirmationCaptured=${String(confirmationCaptured)}, v=${after.versionCode}`,
+    observed: { before, afterBg, after, asleep, backgroundCached, pauseAbsentAfterBg, confirmationCaptured, bgJobs, traffic },
+  };
+}
+
+async function runNegativeScenario(ctx: ScenarioContext): Promise<ScenarioResult> {
+  const badSha = "0".repeat(64);
+  ctx.server.resetStats();
+  ctx.server.setFeed({ kind: "manifest", payload: { ...ctx.validManifest, sha256: badSha } });
+  await prepareScenarioApp(ctx.serial, ctx.v1Path, ctx.manifestUrl, true, true);
+  const before = await readPackageSnapshot(ctx.serial);
+  await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
+  const tamperedFetched = await waitUntil(() => Promise.resolve(ctx.server.stats().apkRequests > 0), 90);
+  await sleepMs(6_000);
+  const tamperedStats = ctx.server.stats();
+  const tamperedPromoted = await hasPrivateFile(ctx.serial, `no_backup/ota-stage/${badSha}.apk`);
+  const afterTampered = await readPackageSnapshot(ctx.serial);
+
+  ctx.server.resetStats();
+  ctx.server.setFeed({ kind: "withdrawn" });
+  await adb(ctx.serial, ["shell", "am", "force-stop", PACKAGE]);
+  await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
+  const withdrawnFetched = await waitUntil(() => Promise.resolve(ctx.server.stats().manifest404Requests > 0), 60);
+  await sleepMs(3_000);
+  const withdrawnStats = ctx.server.stats();
+  const afterWithdrawn = await readPackageSnapshot(ctx.serial);
+  const ok = tamperedFetched
+    && !tamperedPromoted
+    && withdrawnFetched
+    && afterTampered.versionCode === before.versionCode
+    && afterWithdrawn.versionCode === before.versionCode;
+  return {
+    scenario: "negative-tampered-sha256-and-404-withdrawn",
+    ok,
+    detail: ok
+      ? `Rejected tampered SHA-256 (fetched & discarded) and 404 withdrawn offers; remained on v${before.versionCode}`
+      : `Negative check failed: tamperedFetched=${String(tamperedFetched)}, tamperedPromoted=${String(tamperedPromoted)}, withdrawnFetched=${String(withdrawnFetched)}, versions=${before.versionCode}->${afterTampered.versionCode}->${afterWithdrawn.versionCode}`,
+    observed: { before, afterTampered, afterWithdrawn, tamperedPromoted, tamperedStats, withdrawnStats },
+  };
 }
 
 /** Runs real local HTTPS + Android emulator launcher OTA verification scenarios. */
@@ -367,79 +721,32 @@ export async function runEmulatorE2e(options: {
     sizeBytes: v2.sizeBytes,
   };
   let emulatorSerial = "";
+  let spawnedPid: number | null = null;
+  let bootedByUs = false;
   let remoteCaPath: string | null = null;
   try {
-    const resolved = resolveOrBootEmulator(options.serial, options.avd);
+    const resolved = await resolveOrBootEmulator(options.serial, options.avd);
     emulatorSerial = resolved.serial;
-    remoteCaPath = installEphemeralUserCa(emulatorSerial, tls.caCertPath);
-    adb(emulatorSerial, ["reverse", `tcp:${server.port}`, `tcp:${server.port}`]);
+    spawnedPid = resolved.spawnedPid;
+    bootedByUs = resolved.bootedByUs;
+    remoteCaPath = await installEphemeralUserCa(emulatorSerial, tls.caCertPath);
+    await adb(emulatorSerial, ["reverse", `tcp:${server.port}`, `tcp:${server.port}`]);
+    const ctx: ScenarioContext = {
+      serial: emulatorSerial,
+      server,
+      manifestUrl,
+      validManifest,
+      v1Path,
+      v1,
+      v2,
+      userCaInstalled: true,
+    };
     const scenarios: ScenarioResult[] = [];
-    const want = (name: "silent" | "prompt" | "negative") => options.mode === "all" || options.mode === name;
-
-    if (want("silent")) {
-      server.setFeed({ kind: "manifest", payload: validManifest });
-      prepareScenarioApp(emulatorSerial, v1Path, manifestUrl, true);
-      const before = readPackageSnapshot(emulatorSerial);
-      adb(emulatorSerial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
-      const upgraded = waitForVersion(emulatorSerial, v2.versionCode, 90);
-      const after = readPackageSnapshot(emulatorSerial);
-      const passed = upgraded
-        && after.uid === before.uid
-        && after.firstInstallTime === before.firstInstallTime
-        && after.apkSha256 === v2.sha256
-        && after.initiator === PACKAGE
-        && after.homeHolders.includes(PACKAGE);
-      scenarios.push({
-        scenario: "silent-auto-update",
-        ok: passed,
-        detail: passed
-          ? `Upgraded in place from v${before.versionCode} to v${after.versionCode} with initiator=${after.initiator} and HOME retained`
-          : `Observed v${after.versionCode} (expected v${v2.versionCode}), initiator=${after.initiator}, shaMatch=${String(after.apkSha256 === v2.sha256)}`,
-        observed: { before, after, userCaInstalled: remoteCaPath !== null },
-      });
-    }
-
-    if (want("prompt")) {
-      server.setFeed({ kind: "manifest", payload: validManifest });
-      prepareScenarioApp(emulatorSerial, v1Path, manifestUrl, false);
-      const before = readPackageSnapshot(emulatorSerial);
-      adb(emulatorSerial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
-      sleepMs(10_000);
-      const after = readPackageSnapshot(emulatorSerial);
-      const stayedSafe = after.versionCode === v1.versionCode && after.uid === before.uid;
-      scenarios.push({
-        scenario: "prompt-fallback-without-installer-ownership",
-        ok: stayedSafe,
-        detail: stayedSafe
-          ? `Without self installer ownership, v${v1.versionCode} stayed installed pending explicit user confirmation`
-          : `Unexpected version transition to v${after.versionCode} without installer ownership`,
-        observed: { before, after },
-      });
-    }
-
-    if (want("negative")) {
-      server.setFeed({ kind: "manifest", payload: { ...validManifest, sha256: "0".repeat(64) } });
-      prepareScenarioApp(emulatorSerial, v1Path, manifestUrl, true);
-      const before = readPackageSnapshot(emulatorSerial);
-      adb(emulatorSerial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
-      sleepMs(8_000);
-      const afterTampered = readPackageSnapshot(emulatorSerial);
-      server.setFeed({ kind: "withdrawn" });
-      adb(emulatorSerial, ["shell", "am", "force-stop", PACKAGE]);
-      adb(emulatorSerial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
-      sleepMs(5_000);
-      const afterWithdrawn = readPackageSnapshot(emulatorSerial);
-      const ok = afterTampered.versionCode === before.versionCode && afterWithdrawn.versionCode === before.versionCode;
-      scenarios.push({
-        scenario: "negative-tampered-sha256-and-404-withdrawn",
-        ok,
-        detail: ok
-          ? `Rejected tampered SHA-256 and 404 withdrawn offers; remained on v${before.versionCode}`
-          : `Version changed unexpectedly during negative scenarios (${before.versionCode} -> ${afterTampered.versionCode} -> ${afterWithdrawn.versionCode})`,
-        observed: { before, afterTampered, afterWithdrawn },
-      });
-    }
-
+    const want = (name: "silent" | "background" | "prompt" | "negative") => options.mode === "all" || options.mode === name;
+    if (want("silent")) scenarios.push(await runSilentScenario(ctx));
+    if (want("background")) scenarios.push(await runBackgroundRangeScenario(ctx));
+    if (want("prompt")) scenarios.push(await runPromptScenario(ctx));
+    if (want("negative")) scenarios.push(await runNegativeScenario(ctx));
     return {
       ok: scenarios.length > 0 && scenarios.every((item) => item.ok),
       serial: emulatorSerial,
@@ -451,17 +758,20 @@ export async function runEmulatorE2e(options: {
   } finally {
     if (emulatorSerial && remoteCaPath) {
       try {
-        adb(emulatorSerial, ["shell", "rm", "-f", remoteCaPath], 10_000);
+        await adb(emulatorSerial, ["shell", "rm", "-f", remoteCaPath], 10_000);
       } catch {
         void 0;
       }
     }
     if (emulatorSerial) {
       try {
-        adb(emulatorSerial, ["reverse", "--remove", `tcp:${server.port}`], 10_000);
+        await adb(emulatorSerial, ["reverse", "--remove", `tcp:${server.port}`], 10_000);
       } catch {
         void 0;
       }
+    }
+    if (bootedByUs && emulatorSerial) {
+      await shutdownEmulator(emulatorSerial, spawnedPid);
     }
     await server.close();
     fs.rmSync(certDir, { recursive: true, force: true });

@@ -11,7 +11,7 @@ function parseChannelKind(value: string | undefined): ChannelKind | undefined {
 
 function parseE2eMode(value: string | undefined): E2eMode | undefined {
   if (value === undefined || value === "all") return "all";
-  if (value === "silent" || value === "prompt" || value === "negative") return value;
+  if (value === "silent" || value === "background" || value === "prompt" || value === "negative") return value;
   return undefined;
 }
 
@@ -59,7 +59,7 @@ export const otaCommand = defineCommand({
     },
     mode: {
       kind: "string",
-      description: "Emulator E2E scenario mode: silent, prompt, negative, or all (default: all)",
+      description: "Emulator E2E scenario mode: silent, background, prompt, negative, or all (default: all)",
     },
   },
   run: async ({ flags, positionals }, ctx) => {
@@ -84,6 +84,9 @@ export const otaCommand = defineCommand({
         if (!kind) {
           return { ok: false, message: `Invalid --kind "${String(flags.kind)}". Expected launcher, os, or all.`, exitCode: 2 };
         }
+        if (kind === "all" && flags["manifest-url"] !== undefined) {
+          return { ok: false, message: "--manifest-url requires --kind launcher or --kind os, not --kind all.", exitCode: 2 };
+        }
         const result = await runVerifyChannel({
           rootDir: ctx.rootDir,
           kind,
@@ -106,7 +109,7 @@ export const otaCommand = defineCommand({
       case "emulator-e2e": {
         const mode = parseE2eMode(flags.mode);
         if (!mode) {
-          return { ok: false, message: `Invalid --mode "${String(flags.mode)}". Expected silent, prompt, negative, or all.`, exitCode: 2 };
+          return { ok: false, message: `Invalid --mode "${String(flags.mode)}". Expected silent, background, prompt, negative, or all.`, exitCode: 2 };
         }
         const report = await runEmulatorE2e({
           rootDir: ctx.rootDir,

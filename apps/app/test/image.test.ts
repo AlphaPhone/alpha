@@ -10,7 +10,7 @@ import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import {
-  type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, apkUrl, avbMetadata, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osArchiveUrl, osBuildOf,
+  type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osArchiveUrl, osBuildOf,
   osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, readBack, release,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
@@ -541,7 +541,7 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
       phone.sent.push(line);
       return replyFor([
         [/^shell am get-current-user$/, () => "0"],
-        [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  userId=10234\n  firstInstallTime=2026-11-01 10:00:00\n  installInitiatingPackageName=${phone.initiator}`],
+        [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  userId=10234\n  firstInstallTime=2026-11-01 10:00:00\n  initiatingPackageName=${phone.initiator}`],
         [/^shell pm path /, () => "package:/data/app/alpha/base.apk"],
         [/^shell sha256sum /, () => `${phone.apk}  /data/app/alpha/base.apk`],
         [/^shell cmd role get-role-holders /, () => PACKAGE],
@@ -715,17 +715,48 @@ describe("Publish a signed OS update", () => {
     return { assets, uploads, port };
   };
 
+  const signWholeOtaZip = (directory: string, name: string, metadata: string, keyPath: string, certPath: string) => {
+    const entriesDir = join(directory, `${name}-src`);
+    mkdirSync(join(entriesDir, "META-INF/com/android"), { recursive: true });
+    writeFileSync(join(entriesDir, "META-INF/com/android/metadata"), metadata);
+    writeFileSync(join(entriesDir, "payload.bin"), `payload-${name}`);
+    const unsignedZip = join(directory, `${name}-unsigned.zip`);
+    execFileSync("zip", ["-qrX", unsignedZip, "."], { cwd: entriesDir });
+    const raw = readFileSync(unsignedZip);
+    const body = raw.subarray(0, raw.length - 2);
+    const contentFile = join(directory, `${name}-content.bin`);
+    const sigFile = join(directory, `${name}-sig.der`);
+    writeFileSync(contentFile, body);
+    execFileSync("openssl", ["cms", "-sign", "-binary", "-in", contentFile, "-signer", certPath, "-inkey", keyPath, "-outform", "DER", "-out", sigFile, "-noattr"], { stdio: "ignore" });
+    const sig = readFileSync(sigFile);
+    const commentLength = sig.length + 6;
+    const header = Buffer.alloc(2);
+    header.writeUInt16LE(commentLength, 0);
+    const footer = Buffer.alloc(6);
+    footer.writeUInt16LE(commentLength, 0);
+    footer.writeUInt16LE(0xffff, 2);
+    footer.writeUInt16LE(commentLength, 4);
+    const signedZip = join(directory, `${name}.zip`);
+    writeFileSync(signedZip, Buffer.concat([body, header, sig, footer]));
+    return signedZip;
+  };
+
   it("uploads an immutable OS archive, verifies anonymous download within three redirects, moves the manifest, and supports repair and health checks", async () => {
     const directory = scratch();
+    const keyPath = join(directory, "ota-release.key");
+    const certPath = join(directory, "ota-release.pem");
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath, "-out", certPath, "-subj", "/CN=Alpha OS Test", "-days", "1"], { stdio: "ignore" });
+    const certDer = execFileSync("openssl", ["x509", "-in", certPath, "-outform", "DER"]);
+    const enrolledCertSha = digestOf(certDer);
+    const fp1 = "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha_os_20261128_1:user/release-keys";
     const firstAsset = "alpha-os-20261128-1.zip";
     const secondAsset = "alpha-os-20261128-2.zip";
-    const ota1 = join(directory, firstAsset);
-    writeFileSync(ota1, "signed os archive 1");
+    const ota1 = signWholeOtaZip(directory, "alpha-os-20261128-1", `ota-type=AB\npre-device=stallion\npost-build=${fp1}\npost-timestamp=1796000001\n`, keyPath, certPath);
     const bytes1 = readFileSync(ota1);
     const manifest1: OsManifestWire = {
       schema: 1, product: Os.pinned.product, device: Os.pinned.device, url: osArchiveUrl(firstAsset),
       sha256: digestOf(bytes1), sizeBytes: bytes1.length,
-      buildFingerprint: "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha_os_20261128_1:user/release-keys",
+      buildFingerprint: fp1,
       buildTimestamp: 1796000001,
     };
     const manifest1File = write(directory, "manifest1.json", manifest1);
@@ -752,10 +783,25 @@ describe("Publish a signed OS update", () => {
     }
     expect(channel.uploads).toEqual([firstAsset, "alpha-os-update.json"]);
     // spec/release/os.md, "The OS channel is healthy only when its live manifest is valid and at least the last observed timestamp"
-    expect(await releasedOver(channel.port)("os-status")).toMatchObject({ ok: true, value: { buildTimestamp: 1796000001, healthy: true } });
+    const healthy = await Effect.runPromiseExit(checkOsChannelStatus({ port: channel.port, minTimestamp: 1796000001, expectedCert: enrolledCertSha }));
+    expect(Exit.isSuccess(healthy)).toBe(true);
+    if (Exit.isSuccess(healthy)) {
+      expect(healthy.value).toMatchObject({ buildTimestamp: 1796000001, signer: enrolledCertSha, healthy: true });
+    }
+    const staleFloor = await Effect.runPromiseExit(checkOsChannelStatus({ port: channel.port, minTimestamp: 1796000002, expectedCert: enrolledCertSha }));
+    expect(Exit.isFailure(staleFloor)).toBe(true);
+    const wrongSigner = await Effect.runPromiseExit(checkOsChannelStatus({ port: channel.port, minTimestamp: 1796000001, expectedCert: "f".repeat(64) }));
+    expect(Exit.isFailure(wrongSigner)).toBe(true);
 
     const tooManyRedirects = osChannelAt(channel.assets, () => 4);
-    expect(await releasedOver(tooManyRedirects.port)("os-status")).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+    const redirectFail = await Effect.runPromiseExit(checkOsChannelStatus({ port: tooManyRedirects.port, minTimestamp: 1796000001, expectedCert: enrolledCertSha }));
+    expect(Exit.isFailure(redirectFail)).toBe(true);
+
+    const wipingOta = signWholeOtaZip(directory, "alpha-os-wiping", `ota-type=AB\npre-device=stallion\npost-build=${fp1}\npost-timestamp=1796000001\nota-wipe=yes\n`, keyPath, certPath);
+    const wipingBytes = readFileSync(wipingOta);
+    const wipingManifest: OsManifestWire = { ...manifest1, sha256: digestOf(wipingBytes), sizeBytes: wipingBytes.length };
+    const wipingChannel = osChannelAt({ "alpha-os-update.json": json(wipingManifest), [firstAsset]: wipingBytes });
+    expect(Exit.isFailure(await Effect.runPromiseExit(checkOsChannelStatus({ port: wipingChannel.port, minTimestamp: 1796000001, expectedCert: enrolledCertSha })))).toBe(true);
 
     // spec/release/os.md, "The anonymous OS download must verify exact size, digest and enrolled certificate before the manifest pointer moves, and an unverified upload can be abandoned"
     const ota2 = join(directory, secondAsset);

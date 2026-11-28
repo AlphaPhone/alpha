@@ -54,7 +54,7 @@ public final class AlphaUpdateStatusReceiver extends BroadcastReceiver {
     .putExtra(PackageInstaller.EXTRA_SESSION_ID, session).putExtra(PackageInstaller.EXTRA_STATUS, status)
     .putExtra(RECEIPT_REQUIRED, true);
    if (confirmation != null) forwarded.putExtra(Intent.EXTRA_INTENT, confirmation);
-   context.sendBroadcast(forwarded);
+   LauncherUpdateCoordinator.get(context).onStatusBroadcast(forwarded);
   } catch (Exception unavailable) {}
  }
 }

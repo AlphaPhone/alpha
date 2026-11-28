@@ -226,8 +226,12 @@ function selectLauncherRelease(raw: unknown, expectedSigner: string | undefined)
     return { error: `Launcher manifest must list 1..16 releases, found ${candidates.length}` };
   }
   const rows: LauncherRow[] = [];
+  const seenKinds = new Set<string>();
   for (const item of candidates) {
     if (!isLauncherRow(item)) return { error: "Launcher manifest contains a malformed release entry" };
+    const key = `${item.variant}:${item.signerSha256}`;
+    if (seenKinds.has(key)) return { error: `Launcher manifest repeats variant/signer entry ${key}` };
+    seenKinds.add(key);
     rows.push(item);
   }
   const match = rows.find((row) => row.variant === "launcher" && (expectedSigner === undefined || row.signerSha256 === expectedSigner));
@@ -331,7 +335,9 @@ async function verifyArtifact(options: {
       ca: options.ca,
     });
     const observedBytes = options.download ? probe.bytesRead : probe.contentLength;
-    if (observedBytes !== null && observedBytes !== options.expectedBytes) {
+    if (!options.download && observedBytes === null) {
+      errors.push(`${options.label} HEAD response omitted Content-Length; rerun with --download to verify size`);
+    } else if (observedBytes !== null && observedBytes !== options.expectedBytes) {
       errors.push(`${options.label} size mismatch: expected ${options.expectedBytes}, observed ${observedBytes}`);
     }
     if (options.download && probe.sha256 !== options.expectedSha256) {
