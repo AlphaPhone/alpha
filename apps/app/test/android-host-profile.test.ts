@@ -40,6 +40,7 @@ describe("Android host profile manifest placeholders (spec/app/image/index.md, \
 
     const fields = profile.buildConfigFields as readonly { readonly name: string; readonly type: string; readonly value: unknown }[];
     const updateUrlFields = fields.filter((field) => field.name === "ALPHA_UPDATE_MANIFEST_URL");
+    expect(updateManifestUrl).toBe("https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json");
     expect(updateUrlFields).toEqual([{ name: "ALPHA_UPDATE_MANIFEST_URL", type: "String", value: updateManifestUrl }]);
     expect(fields.filter((field) => field.name === "CLOUD_API_ORIGIN")).toEqual([{ name: "CLOUD_API_ORIGIN", type: "String", value: production.cloud }]);
     expect(fields.filter((field) => field.name === "CLOUD_APP_LINK_HOST")).toEqual([{ name: "CLOUD_APP_LINK_HOST", type: "String", value: production.appLinkHost }]);

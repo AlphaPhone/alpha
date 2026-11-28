@@ -1,8 +1,12 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
+import https from "node:https";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
+import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
 import {
   REQUIRED_CORE_COMPONENTS,
   WALKTHROUGH_VIEWS,
@@ -146,7 +150,7 @@ describe("project CLI", () => {
     };
     expect(helpPayload.ok).toBe(true);
     expect(helpPayload.command).toBe("help");
-    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "alpha-next"]);
+    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "alpha-next", "ota"]);
     expect(helpPayload.data.commands[0]).toEqual({
       name: "status",
       summary: "Inspect workspace packages, specs, and generated outputs",
@@ -894,5 +898,147 @@ describe("project CLI", () => {
     expect(payload.ok).toBe(true);
     expect(payload.data.mode).toBe("dry-run");
     expect(payload.data.executed).toBe(false);
+  });
+
+  test("ota doctor verifies aligned monorepo OTA invariants with JSON output", async () => {
+    const rec = createRecorder();
+    expect(await runCli({ argv: ["ota", "doctor", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: rec.io })).toBe(0);
+    const parsed = parseJson(rec.out()) as {
+      readonly ok: boolean;
+      readonly command: string;
+      readonly data: {
+        readonly ok: boolean;
+        readonly failed: number;
+        readonly checks: readonly { readonly id: string; readonly status: string }[];
+      };
+    };
+    expect(parsed.ok).toBe(true);
+    expect(parsed.command).toBe("ota");
+    expect(parsed.data.ok).toBe(true);
+    expect(parsed.data.failed).toBe(0);
+    const statuses = Object.fromEntries(parsed.data.checks.map((check) => [check.id, check.status]));
+    expect(statuses["launcher-channel-url"]).toBe("pass");
+    expect(statuses["os-channel-url"]).toBe("pass");
+    expect(statuses["producer-repo-id"]).toBe("pass");
+    expect(statuses["release-signer-record"]).toBe("pass");
+    expect(statuses["release-workflow"]).toBe("pass");
+    expect(statuses["os-publish-workflow"]).toBe("pass");
+  });
+
+  test("ota verify-channel validates launcher and OS channels over real local HTTPS, rejecting tampered hashes and excessive redirects", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-cli-ota-test-"));
+    try {
+      const tls = generateLocalTlsCerts(tempDir);
+      const signerDoc = JSON.parse(fs.readFileSync(path.join(templateRoot, "apps/app/aosp/signing/release-signer.json"), "utf8")) as { readonly signerSha256: string };
+      const apkPath = path.join(tempDir, "alpha-phone-125.apk");
+      const apkBytes = Buffer.from("signed alpha launcher payload bytes");
+      fs.writeFileSync(apkPath, apkBytes);
+      const apkSha256 = createHash("sha256").update(apkBytes).digest("hex");
+
+      const server = await startLocalOtaServer({
+        keyPem: tls.keyPem,
+        certPem: tls.certPem,
+        apkFiles: new Map([["alpha-phone-125.apk", apkPath]]),
+      });
+      try {
+        const base = `https://127.0.0.1:${server.port}`;
+        server.setFeed({
+          kind: "manifest",
+          payload: {
+            schema: "alpha-update/v1",
+            versionCode: 125,
+            versionName: "0.1.0",
+            variant: "launcher",
+            signerSha256: signerDoc.signerSha256,
+            apkUrl: `${base}/alpha-phone-125.apk`,
+            sha256: apkSha256,
+            sizeBytes: apkBytes.length,
+          },
+        });
+        const passRec = createRecorder();
+        const passCode = await runCli({
+          argv: ["ota", "verify-channel", "--kind", "launcher", "--manifest-url", `${base}/alpha-update-stable.json`, "--ca-cert", tls.caCertPath, "--download", "--json"],
+          commands,
+          rootDir: templateRoot,
+          cwd: templateRoot,
+          io: passRec.io,
+        });
+        expect(passCode).toBe(0);
+        const passJson = parseJson(passRec.out()) as {
+          readonly ok: boolean;
+          readonly data: { readonly reports: readonly { readonly ok: boolean; readonly version: number; readonly observedSha256: string }[] };
+        };
+        expect(passJson.ok).toBe(true);
+        expect(passJson.data.reports[0]?.version).toBe(125);
+        expect(passJson.data.reports[0]?.observedSha256).toBe(apkSha256);
+
+        server.setFeed({
+          kind: "manifest",
+          payload: {
+            schema: "alpha-update/v1",
+            versionCode: 125,
+            versionName: "0.1.0",
+            variant: "launcher",
+            signerSha256: signerDoc.signerSha256,
+            apkUrl: `${base}/alpha-phone-125.apk`,
+            sha256: "f".repeat(64),
+            sizeBytes: apkBytes.length,
+          },
+        });
+        const badRec = createRecorder();
+        expect(await runCli({
+          argv: ["ota", "verify-channel", "--kind", "launcher", "--manifest-url", `${base}/alpha-update-stable.json`, "--ca-cert", tls.caCertPath, "--download", "--json"],
+          commands,
+          rootDir: templateRoot,
+          cwd: templateRoot,
+          io: badRec.io,
+        })).toBe(1);
+      } finally {
+        await server.close();
+      }
+
+      const osZipBytes = Buffer.from("signed os ota zip payload");
+      const osZipSha = createHash("sha256").update(osZipBytes).digest("hex");
+      const osServer = https.createServer({ key: tls.keyPem, cert: tls.certPem }, (req, res) => {
+        if (req.url === "/os-manifest.json") {
+          const port = (osServer.address() as AddressInfo).port;
+          const body = JSON.stringify({
+            schema: 1,
+            product: "alpha_stallion_phone",
+            device: "stallion",
+            url: `https://127.0.0.1:${port}/hop-1`,
+            sha256: osZipSha,
+            sizeBytes: osZipBytes.length,
+            buildFingerprint: "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/test:user/release-keys",
+            buildTimestamp: 1796000010,
+          });
+          res.writeHead(200, { "content-type": "application/json" }).end(body);
+          return;
+        }
+        if (req.url === "/hop-1") { res.writeHead(302, { location: "/hop-2" }).end(); return; }
+        if (req.url === "/hop-2") { res.writeHead(302, { location: "/hop-3" }).end(); return; }
+        if (req.url === "/hop-3") { res.writeHead(302, { location: "/hop-4" }).end(); return; }
+        if (req.url === "/hop-4") { res.writeHead(302, { location: "/ota.zip" }).end(); return; }
+        if (req.url === "/ota.zip") { res.writeHead(200, { "content-length": String(osZipBytes.length) }).end(osZipBytes); return; }
+        res.writeHead(404).end();
+      });
+      await new Promise<void>((resolve) => osServer.listen(0, "127.0.0.1", () => resolve()));
+      try {
+        const osPort = (osServer.address() as AddressInfo).port;
+        const redirectRec = createRecorder();
+        expect(await runCli({
+          argv: ["ota", "verify-channel", "--kind", "os", "--manifest-url", `https://127.0.0.1:${osPort}/os-manifest.json`, "--ca-cert", tls.caCertPath, "--download", "--json"],
+          commands,
+          rootDir: templateRoot,
+          cwd: templateRoot,
+          io: redirectRec.io,
+        })).toBe(1);
+        expect(redirectRec.out()).toContain("exceeded redirect limit 3");
+      } finally {
+        await new Promise<void>((resolve) => { osServer.close(() => resolve()); osServer.closeAllConnections(); });
+      }
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });
