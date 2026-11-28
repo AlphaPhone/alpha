@@ -12,6 +12,8 @@ Maps and comes back to it.
   changes it makes only after the owner approves the card that shows them
 - [Google link](./link.md): the agent's Calendar linked to the owner's
   Google calendar, set up and paused from Calendar's Google row
+- [Sharing](./sharing.md): what a reviewed read of the phone's calendar may
+  tell the agent, and which of its Calendar actions the phone offers
 - [Presentation](./presentation.md): how times, days, replies and the
   calendars hidden are shown
 - [Writing](./writing.md): what a form may set, which events Alpha may change

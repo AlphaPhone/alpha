@@ -644,7 +644,7 @@ describe("Home on a phone", () => {
     await pressCard("4 unread");
     await showing("Inbox");
 
-    // spec/app/digests/index.md, "Home shows the newest kept result of the owner that ran, finished or failed, through a restart; a result that did not run never replaces it, and a page of another owner never reaches it"
+    // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
     await keepDigests(alpha, digestScope({ agentId: world.notes.owner, identityId: world.notes.ownerIdentity }), [digestResult(1, "failed", "The morning brief could not run.")]);
     await hardware("home");
     await showing();
@@ -818,7 +818,7 @@ describe("Home on a phone", () => {
 });
 
 describe("Home in a browser", () => {
-  // spec/app/digests/index.md, "Home shows the newest kept result of the owner that ran, finished or failed, through a restart; a result that did not run never replaces it, and a page of another owner never reaches it"
+  // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
   it("Shows the current owner's retained brief after restart (spec/app/digests/index.md, \"Story: Receive results without losing or repeating one\")", async () => {
     const world = scene();
     const setup = await open(world);

@@ -374,7 +374,7 @@ describe("The Browser on a phone", () => {
     await until(alpha, runtime, Share, (s) => s.notice === "Copied");
     expect(world.settings.copied).toEqual(["https://news.example/on-device-agents"]);
 
-    // spec/app/browser/site.md, "Clearing a site's data needs a loaded site, and runs one at a time"; spec/app/browser/site.md, "Cleared data forgets the answers given to that site; a clearing that fails forgets nothing"
+    // spec/app/browser/site.md, "Clearing a site's data needs a loaded site, and runs one at a time"; spec/app/browser/site.md, "Cleared data remembers the site that was cleared; a clearing that fails changes nothing"
     await press("Menu");
     await press("Clear site data");
     expect(world.browser.calls.includes("clearSiteData")).toBe(false);

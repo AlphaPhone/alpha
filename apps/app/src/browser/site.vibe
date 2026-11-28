@@ -1,4 +1,4 @@
-// spec/app/browser/site.md, "Clearing a site's data needs a loaded site, and runs one at a time"; spec/app/browser/site.md, "Cleared data forgets the answers given to that site; a clearing that fails forgets nothing"
+// spec/app/browser/site.md, "Clearing a site's data needs a loaded site, and runs one at a time"; spec/app/browser/site.md, "Cleared data remembers the site that was cleared; a clearing that fails changes nothing"
 import type { BrowserPageBinding } from "@elizaos/os-bridges"
 import { Machine as Tabs } from "../../gen/app__browser.effect.vibe"
 import * as Site from "../../gen/app__browser__site.effect.vibe"

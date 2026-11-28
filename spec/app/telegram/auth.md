@@ -3,7 +3,7 @@
 Signing in to the owner's own Telegram user account on Alpha: phone number,
 verification code and optional two-factor cloud password, or QR login. Bot
 tokens are never admitted anywhere. Every secret (verification codes, two-factor
-passwords, QR login tokens and session tokens) is typed as a Quint secret so it
+passwords and session tokens) is typed as a Quint secret so it
 can never reach public state, logs or Ask Alpha context. Every non-authenticated
 screen is marked sensitive so Ask Alpha withholds ambient observation while
 signing in. A registered Alpha client sends phone, two-factor and QR authorization over MTProto directly to Telegram, after checking the application ID with Alpha Cloud. A phone without the application registration opens Telegram Web in the external browser. Telegram owns that session and its chats stay outside Alpha.
@@ -17,7 +17,7 @@ signing in. A registered Alpha client sends phone, two-factor and QR authorizati
 ### Authentication holds the step, in-flight request ticket, flood-wait deadline, account kind, credential revision, trouble and clock
 
 Account 0 is none; credential revision 0 is unauthenticated. Verification codes,
-two-factor passwords, QR tokens and session tokens are secrets and never stored
+two-factor passwords and session tokens are secrets and never stored
 in public state.
 
 ```quint

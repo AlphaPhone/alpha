@@ -9,7 +9,7 @@ rules.
 - [Home](./home/): the launcher, its tiles and the cards
 - [Assistant](./assistant/): Ask Alpha, its conversation, composer and cards
 - [Voice](./voice/): voice sessions, listening, speech recognition and spoken turns
-- [Browser](./browser/): tabs, navigation, bookmarks, downloads and agent browsing
+- [Browser](./browser/): tabs, navigation, bookmarks and agent browsing
 - [Digests](./digests/): scheduled digest inbox and delivered summaries
 - [Notices](./notices/): in-app alerts, unread counts and dismissal
 - [Approvals](./approvals/): owner review of agent proposals and leases

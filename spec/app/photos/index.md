@@ -17,9 +17,14 @@ where; Notices shows Undo and says when it is gone.
 A photo opened full screen fades in over the grid and an album rises over the
 albums, as Alpha's earlier build drew them; Back takes them away at once.
 Before Photos has its first answer, it shows its header, never a blank
-screen or a spinner. Scanning text from a selected image opens the on-device
-[scan review](../files/scan.md) over Photos and returns to the same library
-when dismissed.
+screen or a spinner.
+
+## Story: Scan text from a selected image
+
+> As the owner, I want to read text from one image I choose, with on-device
+> recognition and a review over Photos. Dismissing the review returns to the
+> same library. The image is only used in the [scan review](../files/scan.md)
+> unless I explicitly save something from it.
 
 ### Scanning a selected image runs on-device review over Photos without saving until the owner chooses
 
