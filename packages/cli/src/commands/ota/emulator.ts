@@ -218,16 +218,26 @@ export async function startLocalOtaServer(options: {
     if (truncateNextApkBytes !== null && truncateNextApkBytes > 0 && truncateNextApkBytes < total && req.method !== "HEAD") {
       const limit = truncateNextApkBytes;
       truncateNextApkBytes = null;
+      const slice = Buffer.alloc(limit);
+      const fd = fs.openSync(filePath, "r");
+      let filled = 0;
+      try {
+        while (filled < limit) {
+          const read = fs.readSync(fd, slice, filled, limit - filled, filled);
+          if (read <= 0) break;
+          filled += read;
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
       res.writeHead(200, {
         "content-type": "application/vnd.android.package-archive",
         "accept-ranges": "bytes",
         "content-length": String(total),
       });
-      const partialStream = fs.createReadStream(filePath, { start: 0, end: limit - 1 });
-      partialStream.on("end", () => {
-        res.destroy();
+      res.write(slice.subarray(0, filled), () => {
+        res.socket?.destroy();
       });
-      partialStream.pipe(res, { end: false });
       return;
     }
     res.writeHead(200, {
@@ -401,6 +411,25 @@ async function hasPrivateFile(serial: string, relativePath: string): Promise<boo
   }
 }
 
+const CLEARED_PAUSE_JOURNAL_B64 = Buffer.from([0x52, 0x55, 0x50, 0x31, 0x00]).toString("base64");
+
+async function isRuntimeUpdatePauseCleared(serial: string): Promise<boolean> {
+  try {
+    const out = (await adb(serial, [
+      "shell",
+      `run-as ${PACKAGE} sh -c 'if [ ! -f no_backup/app-update-pause/pause ]; then echo absent; else base64 no_backup/app-update-pause/pause | tr -d "\\n\\r"; fi'`,
+    ], 15_000)).trim();
+    return out === "absent" || out === CLEARED_PAUSE_JOURNAL_B64;
+  } catch {
+    return false;
+  }
+}
+
+async function clearWebViewState(serial: string): Promise<void> {
+  await adb(serial, ["shell", "am", "force-stop", PACKAGE]);
+  await adb(serial, ["shell", `run-as ${PACKAGE} sh -c 'rm -rf app_webview'`]);
+}
+
 async function installEphemeralUserCa(serial: string, caCertPath: string): Promise<string> {
   const hash = execFileSync(opensslBin(), ["x509", "-inform", "PEM", "-subject_hash_old", "-in", caCertPath, "-noout"], { encoding: "utf8" }).trim();
   if (!/^[0-9a-f]{8}$/i.test(hash)) {
@@ -526,7 +555,7 @@ async function runSilentScenario(ctx: ScenarioContext): Promise<ScenarioResult> 
   if (upgraded) {
     await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
   }
-  const pauseCleared = upgraded && await waitUntil(async () => !(await hasPrivateFile(ctx.serial, "no_backup/app-update-pause")), 20);
+  const pauseCleared = upgraded && await waitUntil(() => isRuntimeUpdatePauseCleared(ctx.serial), 20);
   const after = await readPackageSnapshot(ctx.serial);
   const traffic = ctx.server.stats();
   const passed = upgraded
@@ -571,7 +600,7 @@ async function runBackgroundRangeScenario(ctx: ScenarioContext): Promise<Scenari
   if (upgraded) {
     await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
   }
-  const pauseCleared = upgraded && await waitUntil(async () => !(await hasPrivateFile(ctx.serial, "no_backup/app-update-pause")), 20);
+  const pauseCleared = upgraded && await waitUntil(() => isRuntimeUpdatePauseCleared(ctx.serial), 20);
   const after = await readPackageSnapshot(ctx.serial);
   const traffic = ctx.server.stats();
   const passed = asleep
@@ -610,9 +639,10 @@ async function runPromptScenario(ctx: ScenarioContext): Promise<ScenarioResult> 
     120,
   );
   await sleepMs(3_000);
-  const pauseAbsentAfterBg = !(await hasPrivateFile(ctx.serial, "no_backup/app-update-pause"));
+  const pauseAbsentAfterBg = await isRuntimeUpdatePauseCleared(ctx.serial);
   const afterBg = await readPackageSnapshot(ctx.serial);
 
+  await clearWebViewState(ctx.serial);
   await wakeAndUnlock(ctx.serial);
   await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
   const confirmationCaptured = await waitUntil(
@@ -656,7 +686,7 @@ async function runNegativeScenario(ctx: ScenarioContext): Promise<ScenarioResult
 
   ctx.server.resetStats();
   ctx.server.setFeed({ kind: "withdrawn" });
-  await adb(ctx.serial, ["shell", "am", "force-stop", PACKAGE]);
+  await clearWebViewState(ctx.serial);
   await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
   const withdrawnFetched = await waitUntil(() => Promise.resolve(ctx.server.stats().manifest404Requests > 0), 60);
   await sleepMs(3_000);

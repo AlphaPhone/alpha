@@ -273,6 +273,8 @@ function singleAnonymousHop(
   destination?: string,
 ): Promise<{ readonly statusCode: number; readonly location: string | null; readonly served?: Served }> {
   return new Promise((resolvePromise, rejectPromise) => {
+    let settled = false;
+    let sink: ReturnType<typeof createWriteStream> | undefined;
     const req = https.request(
       url,
       { method: "GET", headers: { "cache-control": "no-store", "accept-encoding": "identity" }, timeout: IDLE_TIMEOUT_MS },
@@ -281,27 +283,21 @@ function singleAnonymousHop(
         const location = typeof res.headers.location === "string" ? res.headers.location : null;
         if (statusCode >= 300 && statusCode < 400 && location !== null) {
           res.resume();
-          resolvePromise({ statusCode, location });
+          if (!settled) {
+            settled = true;
+            resolvePromise({ statusCode, location });
+          }
           return;
         }
         if (statusCode < 200 || statusCode >= 300) {
           res.resume();
-          rejectPromise(new Error(`${url} answered ${statusCode}`));
+          fail(new Error(`${url} answered ${statusCode}`));
           return;
         }
         const hash = createHash("sha256");
         const kept: Uint8Array[] = [];
-        const sink = destination !== undefined ? createWriteStream(destination, { flags: "wx", mode: 0o600 }) : undefined;
+        sink = destination !== undefined ? createWriteStream(destination, { flags: "wx", mode: 0o600 }) : undefined;
         let size = 0;
-        let settled = false;
-        const fail = (err: Error) => {
-          if (settled) return;
-          settled = true;
-          req.destroy();
-          sink?.destroy();
-          if (destination !== undefined) rmSync(destination, { force: true });
-          rejectPromise(err);
-        };
         sink?.on("error", (err) => fail(err));
         res.on("data", (chunk: Buffer) => {
           if (settled) return;
@@ -333,14 +329,22 @@ function singleAnonymousHop(
             finish();
           }
         });
+        res.on("close", () => {
+          if (!settled && !res.complete) fail(new Error(`${url} connection closed prematurely`));
+        });
         res.on("error", (err) => fail(err));
       },
     );
-    req.on("timeout", () => req.destroy(new Error(`${url} stalled for more than ${IDLE_TIMEOUT_MS}ms`)));
-    req.on("error", (err) => {
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      req.destroy();
+      sink?.destroy();
       if (destination !== undefined) rmSync(destination, { force: true });
       rejectPromise(err);
-    });
+    };
+    req.on("timeout", () => fail(new Error(`${url} stalled for more than ${IDLE_TIMEOUT_MS}ms`)));
+    req.on("error", (err) => fail(err));
     req.end();
   });
 }
