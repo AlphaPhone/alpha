@@ -736,6 +736,10 @@ describe("The Browser on a phone", () => {
     await askResetBrowserData(alpha, runtime);
     await press("Clear data");
     await until(alpha, runtime, Tabs, (s) => s.erasing === "Kept" && s.privates.length === 1 && s.kept.length === 0);
+    const link = "https://news.example/on-device-agents";
+    await drawn(() => world.browser.openWebLink?.(link));
+    await expect.poll(() => committedAddress(runtime, world.browser.tabs)).toBe(link);
+    expect([...world.browser.tabs.values()].map((tab) => [tab.private, tab.history.length])).toEqual([[true, 1], [false, 1]]);
   });
 
   it('Hides the native page while Clear browsing data is open (spec/app/browser/index.md, "Story: Clear all browsing data")', async () => {

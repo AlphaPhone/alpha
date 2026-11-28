@@ -83,6 +83,10 @@ pure val weight_restored = 4
 Not while the saved session is being read or browsing data is being
 cleared.
 
+A web link handed to the standalone Android Browser opens in a normal
+tab under the same limit, after the first attempt to read the saved
+session settles.
+
 ```quint
 pure def canOpenTab(s: Browser, kind: Kind): bool = steady(s) and s.open.size() < maxTabs
 

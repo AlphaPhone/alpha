@@ -6,6 +6,7 @@ import ai.eliza.plugins.browsersurface.BrowserSessionStore;
 import ai.eliza.plugins.browsersurface.BrowserTabHostConfig;
 import ai.eliza.plugins.browsersurface.BrowserTabHostPlugin;
 import android.content.Context;
+import android.content.Intent;
 import android.os.Build;
 import androidx.annotation.RequiresApi;
 import com.getcapacitor.JSObject;
@@ -48,6 +49,18 @@ public final class ThinBrowserPlugin extends BrowserTabHostPlugin {
             context.getSharedPreferences(SESSION_PREFERENCES, Context.MODE_PRIVATE),
             new KeystoreSealedText(SESSION_KEY_ALIAS, 2_000_000)
         );
+    }
+
+    @Override protected void handleOnNewIntent(Intent intent) {
+        super.handleOnNewIntent(intent);
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())
+                || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        var address = intent.getData();
+        if (address == null || !("https".equalsIgnoreCase(address.getScheme()) || "http".equalsIgnoreCase(address.getScheme()))) return;
+        String url = address.toString();
+        if (url.length() > 8192) return;
+        intent.setData(null);
+        getBridge().execute(() -> notifyListeners("openWebLink", new JSObject().put("url", url), true));
     }
 
     @PluginMethod public void setDesktopSite(PluginCall call) {
