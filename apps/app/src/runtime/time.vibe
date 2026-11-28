@@ -53,7 +53,11 @@ export function timeOver(resumed: Stream.Stream<unknown>) {
       return latest
     }
     effect function until(at: number): void!! {
-      for (let left = at - (try now()); left > 0; left = at - (try now())) try race(sleep(left), wake)
+      const wait = effect {
+        const left = at - (try now())
+        if (left > 0) try sleep(left)
+      }
+      for (let left = at - (try now()); left > 0; left = at - (try now())) try race(wait, wake)
     }
     return { now, latest: () => sync(() => latest), until }
   })
