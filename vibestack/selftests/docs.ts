@@ -142,7 +142,7 @@ describe("the documents name what exists", () => {
       assert.deepEqual(["//#build", ...releasePrerequisites ?? []].sort(), JSON.parse(read("turbo.json")).tasks["//#selftest:tools:a"].dependsOn.toSorted(), "pack and the release tasks materialize every prerequisite before using the isolated CI shard cache");
     } else {
       assert.match(release, /^ +- run: pnpm --filter @repo\/app android build --release$/m);
-      assert.match(release, /^ +pnpm android verify$/m);
+      assert.match(release, /^ +pnpm android verify(?: --release-only)?$/m);
     }
     const fuzz = read(".github/workflows/fuzz.yml");
     const nightly = fuzz.match(/^  vibestack-nightly-check:\n((?: {4}.*\n|\n)*)/m)?.[1] ?? "";
