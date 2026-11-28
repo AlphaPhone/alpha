@@ -8,6 +8,7 @@ import {
 } from "@elizaos/os-bridges"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
+import type { SignInCard } from "../../gen/app__update.effect.vibe"
 import * as Page from "../../gen/app__update__page.effect.vibe"
 import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, Device, LOCAL_MODEL_KEY, Launcher, SystemSettings, CLOUD_ENVIRONMENT, WiFi, parseAiMode, registered, signInAccounts, syncNativeLocalLlmMode } from "../platform/index.vibe"
 import { type Shelf, createShelf } from "../runtime/index.vibe"
@@ -387,11 +388,13 @@ export function startupSignIn(enabled: boolean) {
       const reports = try SubscriptionRef.make<FirstRun>(initial)
       const reportsShelf = createShelf<FirstRun>(initial, { reset: () => initial })
       const clockShelf = createShelf<number>(0, { reset: () => 0 })
-      try Effect.addFinalizer(() => sync(() => { reportsShelf.reset(); clockShelf.reset() }))
+      try Effect.addFinalizer(() => effect {
+        try sync(() => { reportsShelf.reset(); clockShelf.reset() })
+        try ignore(engaged.report("startup/sign-in", { card: "NoCard", connecting: false }))
+      })
       const checking = try Ref.make(false)
+      const acting = try Ref.make(false)
       const commands = try Semaphore.make(1)
-      const exclusive = (work: boolean!!) =>
-        Effect.map(commands.withPermitsIfAvailable(1)(work), (result) => Option.getOrElse(result, () => false))
       let nativeAttempt: SignInAttempt | undefined
       let signedInBy: CredentialId | undefined
       let touched = false
@@ -404,6 +407,34 @@ export function startupSignIn(enabled: boolean) {
         try SubscriptionRef.set(reports, reported)
         try sync(() => reportsShelf.set(reported))
       }
+      const publishEngagement = () => effect {
+        const state = try current()
+        const model = try signIn.get()
+        const busy = state.stage === "Checking"
+          || (try Ref.get(checking))
+          || (try Ref.get(acting))
+          || model.work !== "Resting"
+          || model.step === "Browser"
+        const card: SignInCard = state.stage === "Required" ? (touched ? "Touched" : "Resting") : "NoCard"
+        try engaged.report("startup/sign-in", { card, connecting: busy })
+      }
+      const exclusive = (work: boolean!!) =>
+        Effect.map(
+          commands.withPermitsIfAvailable(1)(
+            ensuring(
+              effect {
+                try Ref.set(acting, true)
+                try publishEngagement()
+                return try work
+              },
+              effect {
+                try Ref.set(acting, false)
+                try publishEngagement()
+              },
+            ),
+          ),
+          (result) => Option.getOrElse(result, () => false),
+        )
       const nowMs = effect {
         return try time.now()
       }
@@ -416,6 +447,8 @@ export function startupSignIn(enabled: boolean) {
       }
       const networkWarning = Effect.provideService(networkWarningOf(), WiFi, wifi)
       const move = (event: SignIn.Event) => Effect.option(signIn.send(event))
+
+      try publishEngagement()
 
       effect function reported(reply: SignInStatus | undefined): void!! {
         const connection = (try current()).connection
@@ -451,7 +484,7 @@ export function startupSignIn(enabled: boolean) {
           phone: readiness.methodsKnown && readiness.sms,
           google: readiness.methodsKnown && readiness.google,
         })
-        try engaged.report("startup/sign-in", { card: touched ? "Touched" : "Resting", connecting: false })
+        try publishEngagement()
       }
 
       const check = () => effect {
@@ -466,6 +499,7 @@ export function startupSignIn(enabled: boolean) {
           signedInBy === undefined && model.step !== "Closed" && (model.step !== "Choose" || model.work !== "Resting")
         ) return
         if (try Ref.getAndSet(checking, true)) return
+        try publishEngagement()
         try ensuring(
           effect {
             const storedAiMode = parseAiMode(store.get(AI_MODE_KEY) catch () => undefined)
@@ -479,14 +513,17 @@ export function startupSignIn(enabled: boolean) {
             }
             try reported(try status(before.stage !== "Checking"))
           },
-          Ref.set(checking, false),
+          effect {
+            try Ref.set(checking, false)
+            try publishEngagement()
+          },
         )
       }
 
       const ownerTouch = () => effect {
         if ((try current()).stage !== "Required") return
         touched = true
-        try engaged.report("startup/sign-in", { card: "Touched" })
+        try publishEngagement()
       }
 
       const openNetwork = () => effect {
@@ -513,7 +550,10 @@ export function startupSignIn(enabled: boolean) {
         exclusive,
         ownerTouch,
         move,
-        setUnavailable: () => effect { try set({ ...empty, stage: "Unavailable", connection: try networkWarning }) },
+        setUnavailable: () => effect {
+          try set({ ...empty, stage: "Unavailable", connection: try networkWarning })
+          try publishEngagement()
+        },
         admitted,
         getAttempt: () => nativeAttempt,
         setAttempt: (next) => { nativeAttempt = next },
