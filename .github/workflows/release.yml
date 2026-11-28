@@ -1,26 +1,45 @@
 name: release
 
 # Alpha's launcher release (spec/release/index.md, `pnpm release` in apps/app). A branch push builds
-# an unsigned candidate, mirrors it privately with its signing plan, and stops. The release
-# owner reads the plan and dispatches this workflow with the candidate's run and the plan's digest: the
-# protected `release` environment signs exactly that plan's APK with Alpha's one key, delivers it with a
-# receipt, records its voice qualification, and publishes the APK first, its anonymous download verified,
-# before the manifest phones read moves. The run's ledger travels with the candidate and refuses every step
-# the spec does not allow.
+# an unsigned candidate, mirrors it privately with its signing plan, and stops. The release owner reads
+# the plan and dispatches `operation: deliver` on main with the candidate's run and the plan's digest:
+# the protected `release` environment signs exactly that plan's APK with Alpha's one key, verifies it,
+# delivers it with a receipt, stores the signed APK privately in GCS without overwriting existing
+# objects, and uploads only non-secret receipts and the run ledger. After voice qualification on that
+# exact signed APK, the release owner dispatches `operation: publish` on main with `delivery-run` and
+# `qualification`: the protected `release` environment fetches the delivered APK by exact generation
+# from private GCS, re-verifies it, records qualification, and publishes the APK first, its anonymous
+# download verified, before the manifest phones read moves. The run's ledger travels across runs and
+# refuses every step the spec does not allow.
 on:
   push:
     branches: [main, develop]
   workflow_dispatch:
     inputs:
+      operation:
+        description: Release operation to run (deliver signs and stores the APK privately; publish qualifies a delivered APK and updates the public channel)
+        type: choice
+        options:
+          - deliver
+          - publish
+        default: deliver
+        required: true
       candidate:
-        description: The run id of the candidate's build on main
-        required: true
+        description: The run id of the candidate's build on main (required for deliver; optional cross-check for publish)
+        required: false
+        type: string
       plan-sha256:
-        description: The SHA-256 of the signing plan you reviewed
-        required: true
+        description: The SHA-256 of the signing plan you reviewed (required for deliver)
+        required: false
+        type: string
       qualification:
-        description: The voice qualification evidence file, as a URL the runner can read
-        required: true
+        description: The voice qualification evidence file, as an https URL the runner can read (required for publish)
+        required: false
+        type: string
+      delivery-run:
+        description: The run id of a completed deliver run whose privately stored signed APK is being qualified and published (required for publish)
+        required: false
+        type: string
 
 concurrency:
   group: release
@@ -31,6 +50,7 @@ permissions:
 
 env:
   TURBO_TELEMETRY_DISABLED: "1"
+  STORAGE: https://storage.googleapis.com
 
 jobs:
   candidate:
@@ -99,50 +119,296 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  publish:
-    if: github.event_name == 'workflow_dispatch'
+  deliver:
+    if: github.event_name == 'workflow_dispatch' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.operation == 'deliver'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: release
     permissions:
-      contents: write
+      contents: read
       actions: read
+      id-token: write
     steps:
+      - name: Validate deliver inputs
+        shell: bash
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          PLAN_SHA256: ${{ inputs.plan-sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE" =~ ^[1-9][0-9]*$ ]] || { echo 'The candidate input must be a positive workflow run id.' >&2; exit 1; }
+          [[ "$PLAN_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo 'The plan-sha256 input must be a 64-character lowercase hex SHA-256.' >&2; exit 1; }
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: ./.github/actions/setup
         with:
-          job: release-publish
+          job: release-deliver
           verification: "false"
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: platform-tools build-tools;36.0.0
+          log-accepted-android-sdk-licenses: false
+      - name: Prepare the pinned Eliza packages
+        run: |
+          pnpm eliza
       - uses: actions/download-artifact@v5
         with:
           name: release-candidate
           path: ${{ runner.temp }}/candidate
           run-id: ${{ inputs.candidate }}
           github-token: ${{ github.token }}
-      - name: Review, sign, deliver, qualify and publish
+      - name: Review, sign, verify and stage private delivery
         working-directory: apps/app
         env:
           ALPHA_APP_RELEASE_KEYSTORE_B64: ${{ secrets.ALPHA_APP_RELEASE_KEYSTORE_B64 }}
           ALPHA_APP_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ALPHA_APP_RELEASE_KEYSTORE_PASSWORD }}
-          GH_TOKEN: ${{ github.token }}
           PLAN_SHA256: ${{ inputs.plan-sha256 }}
-          QUALIFICATION: ${{ inputs.qualification }}
         run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          ulimit -c 0
           private="$RUNNER_TEMP/candidate"
           run="$private/run.json"
           unsigned=("$private"/alpha-phone-*-unsigned.apk)
-          [[ ${#unsigned[@]} == 1 && -f ${unsigned[0]} ]] || { echo 'Expected one unsigned launcher APK'; exit 1; }
+          [[ ${#unsigned[@]} == 1 && -f ${unsigned[0]} ]] || { echo 'Expected one unsigned launcher APK' >&2; exit 1; }
           keys="$RUNNER_TEMP/keys"
           install -d -m 700 "$keys"
+          trap 'rm -rf "$keys"' EXIT
           printf '%s' "$ALPHA_APP_RELEASE_KEYSTORE_B64" | base64 -d > "$keys/release.p12"
           chmod 600 "$keys/release.p12"
+          mkdir -p artifacts
           apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           pnpm -s release review --run "$run" --plan "$private/plan.json" --plan-sha256 "$PLAN_SHA256"
           pnpm -s release sign --run "$run" --plan "$private/plan.json" --apk "${unsigned[0]}" --out artifacts/launcher-release.apk --keystore "$keys/release.p12" --key-label alpha-release --apksigner "$apksigner"
           rm -rf "$keys"
-          pnpm android verify
+          pnpm android verify --release-only
           pnpm -s release deliver --run "$run" --apk artifacts/launcher-release.apk --apk-manifest artifacts/apk-manifest.json --to "$RUNNER_TEMP/delivered"
-          curl -fsSL --proto '=https' -o "$RUNNER_TEMP/qualification.json" "$QUALIFICATION"
+      - id: storage_auth
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: alpha-aosp-lab-20261024
+          workload_identity_provider: projects/484320254111/locations/global/workloadIdentityPools/alpha-github-release/providers/github
+          service_account: alpha-release-artifacts@alpha-aosp-lab-20261024.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_lifetime: 3600s
+          access_token_scopes: https://www.googleapis.com/auth/devstorage.read_write
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Upload the signed APK to private storage, never over an existing object
+        shell: bash
+        env:
+          TOKEN: ${{ steps.storage_auth.outputs.access_token }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          delivered="$RUNNER_TEMP/delivered"
+          receipt="$delivered/receipt.json"
+          number=$(node -p 'require(process.argv[1]).number' "$receipt")
+          [[ "$number" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid release number in receipt.json' >&2; exit 1; }
+          apk_file="$delivered/alpha-phone-${number}.apk"
+          [[ -f "$apk_file" ]] || { echo "Missing delivered APK: $apk_file" >&2; exit 1; }
+          test "$(sha256sum "$apk_file" | cut -d ' ' -f 1)" = "$(node -p 'require(process.argv[1]).sha256' "$receipt")"
+          bucket="alpha-aosp-lab-20261024-private-apks"
+          object_path="delivered/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/alpha-phone-${number}.apk"
+          encoded_object=$(node -p 'encodeURIComponent(process.argv[1])' "$object_path")
+          curl -fsS --proto '=https' --max-redirs 0 \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            -X POST --upload-file "$apk_file" \
+            -o "$RUNNER_TEMP/private-storage.json" \
+            "$STORAGE/upload/storage/v1/b/$bucket/o?uploadType=media&name=$encoded_object&ifGenerationMatch=0"
+          node -e '
+            const fs = require("node:fs");
+            const [receiptFile, storedFile, expectedBucket, expectedObject, candidateRunId, outFile] = process.argv.slice(1);
+            const r = JSON.parse(fs.readFileSync(receiptFile, "utf8"));
+            const s = JSON.parse(fs.readFileSync(storedFile, "utf8"));
+            if (s.bucket !== expectedBucket || s.name !== expectedObject || Number(s.size) !== r.sizeBytes || typeof s.generation !== "string" || s.generation === "") {
+              console.error("Private storage response mismatch");
+              process.exit(1);
+            }
+            const out = {
+              public: false,
+              bucket: s.bucket,
+              object: s.name,
+              generation: s.generation,
+              bytes: Number(s.size),
+              sha256: r.sha256,
+              number: r.number,
+              candidateRunId: Number(candidateRunId),
+            };
+            fs.writeFileSync(outFile, JSON.stringify(out, null, 2) + "\n");
+          ' "$receipt" "$RUNNER_TEMP/private-storage.json" "$bucket" "$object_path" "$CANDIDATE_RUN_ID" "$delivered/private-storage-receipt.json"
+          receipts_dir="$RUNNER_TEMP/delivery-receipts"
+          mkdir -p "$receipts_dir"
+          cp "$delivered/private-storage-receipt.json" "$delivered/receipt.json" "$RUNNER_TEMP/candidate/run.json" "$RUNNER_TEMP/candidate/upstream.json" "$receipts_dir/"
+          test "$(find "$receipts_dir" -maxdepth 1 -type f | wc -l)" -eq 4
+          test "$(find "$receipts_dir" -type f -name '*.apk' | wc -l)" -eq 0
+          rm -f "$apk_file" apps/app/artifacts/launcher-release.apk
+          {
+            echo "Delivered release \`$number\` privately to \`gs://$bucket/$object_path\`."
+            echo "Signed APK SHA-256: \`$(node -p 'require(process.argv[1]).sha256' "$receipts_dir/private-storage-receipt.json")\`"
+            echo "Delivery run id: \`${GITHUB_RUN_ID}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: release-delivery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/delivery-receipts
+          retention-days: 14
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.operation == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    steps:
+      - name: Validate publish inputs
+        shell: bash
+        env:
+          DELIVERY_RUN: ${{ inputs.delivery-run }}
+          QUALIFICATION: ${{ inputs.qualification }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          set -euo pipefail
+          [[ "$DELIVERY_RUN" =~ ^[1-9][0-9]*$ ]] || { echo 'The delivery-run input must be the positive workflow run id of a completed deliver run.' >&2; exit 1; }
+          [[ "$QUALIFICATION" == https://* ]] || { echo 'The qualification input must be a non-empty https:// URL.' >&2; exit 1; }
+          if [[ -n "$CANDIDATE" && ! "$CANDIDATE" =~ ^[1-9][0-9]*$ ]]; then
+            echo 'When provided, the candidate input must be a positive workflow run id.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: release-publish
+          verification: "false"
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: platform-tools build-tools;36.0.0
+          log-accepted-android-sdk-licenses: false
+      - name: Prepare the pinned Eliza packages
+        run: |
+          pnpm eliza
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: release-delivery-${{ inputs.delivery-run }}-*
+          path: ${{ runner.temp }}/delivery
+          run-id: ${{ inputs.delivery-run }}
+          github-token: ${{ github.token }}
+      - id: storage_auth
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: alpha-aosp-lab-20261024
+          workload_identity_provider: projects/484320254111/locations/global/workloadIdentityPools/alpha-github-release/providers/github
+          service_account: alpha-release-artifacts@alpha-aosp-lab-20261024.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_lifetime: 3600s
+          access_token_scopes: https://www.googleapis.com/auth/devstorage.read_only
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Pull the delivered signed APK from private storage and verify its receipt
+        shell: bash
+        env:
+          TOKEN: ${{ steps.storage_auth.outputs.access_token }}
+          DELIVERY_RUN: ${{ inputs.delivery-run }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          mapfile -t dirs < <(find "$RUNNER_TEMP/delivery" -mindepth 1 -maxdepth 1 -type d -name "release-delivery-${DELIVERY_RUN}-*" | sort -V)
+          if [[ ${#dirs[@]} -eq 1 ]]; then
+            delivery_dir="${dirs[0]}"
+          elif [[ ${#dirs[@]} -eq 0 && -f "$RUNNER_TEMP/delivery/private-storage-receipt.json" ]]; then
+            delivery_dir="$RUNNER_TEMP/delivery"
+          else
+            echo "Expected one release-delivery artifact for run $DELIVERY_RUN, found ${#dirs[@]} directories" >&2
+            exit 1
+          fi
+          ledger_dir="$RUNNER_TEMP/ledger"
+          mkdir -p "$ledger_dir" apps/app/artifacts
+          cp "$delivery_dir/run.json" "$delivery_dir/upstream.json" "$delivery_dir/receipt.json" "$delivery_dir/private-storage-receipt.json" "$ledger_dir/"
+          node -e '
+            const fs = require("node:fs");
+            const [privateFile, receiptFile, runFile, expectedDeliveryRun, expectedCandidate] = process.argv.slice(1);
+            const p = JSON.parse(fs.readFileSync(privateFile, "utf8"));
+            const r = JSON.parse(fs.readFileSync(receiptFile, "utf8"));
+            const run = JSON.parse(fs.readFileSync(runFile, "utf8"));
+            if (!Number.isSafeInteger(r.number) || r.number <= 0 || !Number.isSafeInteger(r.sizeBytes) || r.sizeBytes <= 0 || typeof r.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(r.sha256)) {
+              console.error("Invalid delivery receipt fields");
+              process.exit(1);
+            }
+            if (p.public !== false || p.bucket !== "alpha-aosp-lab-20261024-private-apks") {
+              console.error("Unexpected private storage bucket or visibility");
+              process.exit(1);
+            }
+            const expectedPattern = new RegExp("^delivered/" + expectedDeliveryRun + "-[1-9][0-9]*/alpha-phone-" + r.number + "\\.apk$");
+            if (typeof p.object !== "string" || !expectedPattern.test(p.object)) {
+              console.error("Unexpected private storage object path");
+              process.exit(1);
+            }
+            if (typeof p.generation !== "string" || !/^[0-9]+$/.test(p.generation)) {
+              console.error("Invalid private storage generation");
+              process.exit(1);
+            }
+            if (p.sha256 !== r.sha256 || p.bytes !== r.sizeBytes || p.number !== r.number) {
+              console.error("Private storage receipt does not match delivery receipt");
+              process.exit(1);
+            }
+            if (run.state?.stage !== "Delivered" || run.state?.number !== r.number) {
+              console.error("Delivery ledger is not at Delivered stage for this release number");
+              process.exit(1);
+            }
+            if (expectedCandidate !== "" && String(p.candidateRunId) !== expectedCandidate) {
+              console.error("Candidate run id does not match private storage receipt");
+              process.exit(1);
+            }
+          ' "$ledger_dir/private-storage-receipt.json" "$ledger_dir/receipt.json" "$ledger_dir/run.json" "$DELIVERY_RUN" "$CANDIDATE"
+          bucket=$(node -p 'require(process.argv[1]).bucket' "$ledger_dir/private-storage-receipt.json")
+          object=$(node -p 'encodeURIComponent(require(process.argv[1]).object)' "$ledger_dir/private-storage-receipt.json")
+          generation=$(node -p 'require(process.argv[1]).generation' "$ledger_dir/private-storage-receipt.json")
+          expected_sha=$(node -p 'require(process.argv[1]).sha256' "$ledger_dir/private-storage-receipt.json")
+          expected_bytes=$(node -p 'require(process.argv[1]).bytes' "$ledger_dir/private-storage-receipt.json")
+          curl -fsS --proto '=https' --max-redirs 0 \
+            -H "Authorization: Bearer $TOKEN" \
+            -o "apps/app/artifacts/launcher-release.apk" \
+            "$STORAGE/storage/v1/b/$bucket/o/$object?generation=$generation&alt=media"
+          actual_sha=$(sha256sum "apps/app/artifacts/launcher-release.apk" | cut -d ' ' -f 1)
+          actual_bytes=$(wc -c < "apps/app/artifacts/launcher-release.apk" | tr -d '[:space:]')
+          [[ "$actual_sha" == "$expected_sha" && "$actual_bytes" == "$expected_bytes" ]] || {
+            echo "Downloaded signed APK digest or size did not match private-storage-receipt.json" >&2
+            rm -f "apps/app/artifacts/launcher-release.apk"
+            exit 1
+          }
+      - name: Verify, qualify and publish the delivered release
+        working-directory: apps/app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALIFICATION: ${{ inputs.qualification }}
+        run: |
+          set -euo pipefail
+          run="$RUNNER_TEMP/ledger/run.json"
+          pnpm android verify --release-only
+          curl -fsSL --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/qualification.json" "$QUALIFICATION"
           pnpm -s release qualify --run "$run" --apk artifacts/launcher-release.apk --evidence "$RUNNER_TEMP/qualification.json"
           number=$(node -p 'require(process.argv[1]).state.number' "$run")
           pnpm -s release manifest --apk artifacts/launcher-release.apk --version "$number" --out "$RUNNER_TEMP/alpha-update-stable.json"
@@ -152,6 +418,6 @@ jobs:
         with:
           name: release-ledger
           path: |
-            ${{ runner.temp }}/candidate/run.json
-            ${{ runner.temp }}/candidate/upstream.json
+            ${{ runner.temp }}/ledger/run.json
+            ${{ runner.temp }}/ledger/upstream.json
           retention-days: 90
