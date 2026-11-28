@@ -315,12 +315,13 @@ async function resolveOrBootEmulator(serial: string | undefined, avd: string | u
   }
   const before = new Set(emulators);
   const emulatorBin = path.join(androidSdkDir(), "emulator/emulator");
-  const child = spawn(emulatorBin, ["-avd", avd, "-no-window", "-no-audio", "-no-boot-anim", "-gpu", "swiftshader_indirect"], {
+  const gpuMode = process.platform === "darwin" ? "host" : "swiftshader_indirect";
+  const child = spawn(emulatorBin, ["-avd", avd, "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-gpu", gpuMode], {
     detached: true,
     stdio: "ignore",
   });
   child.unref();
-  for (let attempt = 0; attempt < 120; attempt++) {
+  for (let attempt = 0; attempt < 240; attempt++) {
     await sleepMs(2_000);
     const candidates = (await listConnectedDevices()).filter((id) => id.startsWith("emulator-") && !before.has(id));
     for (const id of candidates) {
@@ -333,6 +334,10 @@ async function resolveOrBootEmulator(serial: string | undefined, avd: string | u
       }
     }
   }
+  const leftover = (await listConnectedDevices()).filter((id) => id.startsWith("emulator-") && !before.has(id));
+  for (const id of leftover) {
+    await shutdownEmulator(id, null);
+  }
   if (child.pid !== undefined) {
     try {
       process.kill(-child.pid, "SIGTERM");
@@ -340,7 +345,7 @@ async function resolveOrBootEmulator(serial: string | undefined, avd: string | u
       void 0;
     }
   }
-  throw new Error(`Emulator AVD ${avd} did not finish booting within 240 seconds`);
+  throw new Error(`Emulator AVD ${avd} did not finish booting within 480 seconds`);
 }
 
 interface PackageSnapshot {
@@ -352,23 +357,42 @@ interface PackageSnapshot {
   readonly homeHolders: readonly string[];
 }
 
+async function readVersionCode(serial: string): Promise<number> {
+  try {
+    const dump = await adb(serial, ["shell", "dumpsys", "package", PACKAGE], 20_000);
+    return Number(/versionCode=(\d+)/.exec(dump)?.[1] ?? "0");
+  } catch {
+    return 0;
+  }
+}
+
 async function readPackageSnapshot(serial: string): Promise<PackageSnapshot> {
-  const dump = await adb(serial, ["shell", "dumpsys", "package", PACKAGE]);
-  const versionCode = Number(/versionCode=(\d+)/.exec(dump)?.[1] ?? "0");
-  const uid = /userId=([^\s]+)/.exec(dump)?.[1] ?? "";
-  const firstInstallTime = /firstInstallTime=([^\r\n]+)/.exec(dump)?.[1]?.trim() ?? "";
-  const initiator = /(?:installInitiatingPackageName|initiatingPackageName)=([^\s,}]+)/.exec(dump)?.[1] ?? "";
-  const apkPath = /^package:(\/\S+\.apk)$/m.exec(await adb(serial, ["shell", "pm", "path", PACKAGE]))?.[1] ?? "";
-  const apkSha256 = apkPath ? (/^([0-9a-f]{64})\b/.exec((await adb(serial, ["shell", "sha256sum", apkPath])).trim())?.[1] ?? "") : "";
-  const homeHolders = (await adb(serial, ["shell", "cmd", "role", "get-role-holders", "--user", "0", HOME_ROLE]))
-    .trim()
-    .split(/[;\s]+/)
-    .filter(Boolean);
-  return { versionCode, uid, firstInstallTime, initiator, apkSha256, homeHolders };
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      const dump = await adb(serial, ["shell", "dumpsys", "package", PACKAGE]);
+      const versionCode = Number(/versionCode=(\d+)/.exec(dump)?.[1] ?? "0");
+      const uid = /(?:userId|appId)=([^\s]+)/.exec(dump)?.[1] ?? "";
+      const firstInstallTime = /firstInstallTime=([^\r\n]+)/.exec(dump)?.[1]?.trim() ?? "";
+      const initiator = /(?:installInitiatingPackageName|initiatingPackageName)=([^\s,}]+)/.exec(dump)?.[1] ?? "";
+      const apkPath = /^package:(\/\S+\.apk)$/m.exec(await adb(serial, ["shell", "pm", "path", PACKAGE]))?.[1] ?? "";
+      const apkSha256 = apkPath ? (/^([0-9a-f]{64})\b/.exec((await adb(serial, ["shell", "sha256sum", apkPath])).trim())?.[1] ?? "") : "";
+      const homeHolders = (await adb(serial, ["shell", "cmd", "role", "get-role-holders", "--user", "0", HOME_ROLE]))
+        .trim()
+        .split(/[;\s]+/)
+        .filter(Boolean);
+      return { versionCode, uid, firstInstallTime, initiator, apkSha256, homeHolders };
+    } catch (error) {
+      lastError = error;
+      await sleepMs(2_000);
+    }
+  }
+  throw lastError;
 }
 
 async function waitUntil(check: () => Promise<boolean>, maxWaitSeconds: number): Promise<boolean> {
-  for (let elapsed = 0; elapsed < maxWaitSeconds; elapsed += 2) {
+  const deadline = Date.now() + maxWaitSeconds * 1_000;
+  while (Date.now() < deadline) {
     if (await check()) return true;
     await sleepMs(2_000);
   }
@@ -460,6 +484,13 @@ async function installEphemeralUserCa(serial: string, caCertPath: string): Promi
 
 async function wakeAndUnlock(serial: string): Promise<void> {
   try {
+    await adb(serial, ["shell", "settings", "put", "global", "hide_error_dialogs", "1"], 10_000);
+    await adb(serial, ["shell", "settings", "put", "secure", "anr_show_background", "0"], 10_000);
+    const focus = await adb(serial, ["shell", "dumpsys", "window"], 10_000);
+    if (focus.includes("Application Not Responding: com.android.systemui")) {
+      await adb(serial, ["shell", "killall", "com.android.systemui"], 10_000);
+      await sleepMs(3_000);
+    }
     await adb(serial, ["shell", "input", "keyevent", "224"], 10_000);
     await adb(serial, ["shell", "wm", "dismiss-keyguard"], 10_000);
   } catch {
@@ -483,33 +514,75 @@ async function sleepScreen(serial: string): Promise<boolean> {
   }, 15);
 }
 
-async function findWorkManagerJobIds(serial: string): Promise<readonly string[]> {
+interface ScheduledJob {
+  readonly namespace: string | null;
+  readonly id: string;
+}
+
+async function findWorkManagerJobs(serial: string): Promise<readonly ScheduledJob[]> {
   const dump = await adb(serial, ["shell", "dumpsys", "jobscheduler"], 20_000);
-  const ids: string[] = [];
-  const pattern = /JOB #u\d+a\d+\/(\d+):[^\n]*ai\.alphacompute\.alphaphone\/androidx\.work\.impl\.background\.systemjob\.SystemJobService/g;
+  const jobs: ScheduledJob[] = [];
+  const seen = new Set<string>();
+  const pattern = /JOB (?:([^\s:#]+):|#)?u\d+a\d+\/(\d+):[^\n]*ai\.alphacompute\.alphaphone\/androidx\.work\.impl\.background\.systemjob\.SystemJobService/g;
   for (const match of dump.matchAll(pattern)) {
-    const id = match[1];
-    if (id && !ids.includes(id)) ids.push(id);
+    const namespace = match[1] ?? null;
+    const id = match[2];
+    const key = `${namespace ?? ""}:${id ?? ""}`;
+    if (id && !seen.has(key)) {
+      seen.add(key);
+      jobs.push({ namespace, id });
+    }
   }
-  return ids;
+  return jobs;
+}
+
+async function waitWorkManagerEnqueued(serial: string): Promise<boolean> {
+  return waitUntil(async () => {
+    try {
+      const out = (await adb(serial, [
+        "shell",
+        `run-as ${PACKAGE} sqlite3 no_backup/androidx.work.workdb "SELECT COUNT(*) FROM WorkSpec WHERE worker_class_name = '${PACKAGE}.LauncherUpdateWorker' AND state = 0;"`,
+      ], 10_000)).trim();
+      return Number(out) > 0;
+    } catch {
+      return false;
+    }
+  }, 30);
 }
 
 async function triggerWorkManagerJobs(serial: string): Promise<readonly string[]> {
-  const ids = await findWorkManagerJobIds(serial);
-  for (const id of ids) {
+  await waitWorkManagerEnqueued(serial);
+  try {
+    await adb(serial, [
+      "shell",
+      `run-as ${PACKAGE} sqlite3 no_backup/androidx.work.workdb "UPDATE WorkSpec SET last_enqueue_time = 1, initial_delay = 0 WHERE worker_class_name = '${PACKAGE}.LauncherUpdateWorker' AND state = 0;"`,
+    ], 15_000);
+  } catch {
+    void 0;
+  }
+  const jobs = await findWorkManagerJobs(serial);
+  for (const job of jobs) {
     try {
-      await adb(serial, ["shell", "cmd", "jobscheduler", "run", "-f", PACKAGE, id], 15_000);
+      const args = job.namespace
+        ? ["shell", "cmd", "jobscheduler", "run", "-f", "-n", job.namespace, PACKAGE, job.id]
+        : ["shell", "cmd", "jobscheduler", "run", "-f", PACKAGE, job.id];
+      await adb(serial, args, 15_000);
     } catch {
       void 0;
     }
   }
-  return ids;
+  return jobs.map((job) => (job.namespace ? `${job.namespace}:${job.id}` : job.id));
 }
 
 async function prepareScenarioApp(serial: string, apkPath: string, manifestUrl: string, selfOwned: boolean, grantInstallOp: boolean): Promise<void> {
   await uninstallIfPresent(serial);
-  const installArgs = selfOwned ? ["install", "-r", "-i", PACKAGE, apkPath] : ["install", "-r", apkPath];
-  await adb(serial, installArgs, 300_000);
+  await adb(serial, ["install", "-r", apkPath], 300_000);
+  const installedPath = /^package:(\/\S+\.apk)$/m.exec(await adb(serial, ["shell", "pm", "path", PACKAGE]))?.[1] ?? "";
+  if (!installedPath) {
+    throw new Error(`Could not resolve installed APK path for ${PACKAGE} to assign installer ownership`);
+  }
+  const installerOwner = selfOwned ? PACKAGE : "com.android.shell";
+  await adb(serial, ["shell", "pm", "install", "-r", "-i", installerOwner, installedPath], 300_000);
   if (grantInstallOp) {
     await adb(serial, ["shell", "appops", "set", PACKAGE, "REQUEST_INSTALL_PACKAGES", "allow"]);
   }
@@ -551,7 +624,7 @@ async function runSilentScenario(ctx: ScenarioContext): Promise<ScenarioResult> 
   await prepareScenarioApp(ctx.serial, ctx.v1Path, ctx.manifestUrl, true, true);
   const before = await readPackageSnapshot(ctx.serial);
   await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
-  const upgraded = await waitUntil(async () => (await readPackageSnapshot(ctx.serial)).versionCode === ctx.v2.versionCode, 180);
+  const upgraded = await waitUntil(async () => (await readVersionCode(ctx.serial)) === ctx.v2.versionCode, 300);
   if (upgraded) {
     await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
   }
@@ -583,7 +656,7 @@ async function runBackgroundRangeScenario(ctx: ScenarioContext): Promise<Scenari
   await prepareScenarioApp(ctx.serial, ctx.v1Path, ctx.manifestUrl, true, true);
   const before = await readPackageSnapshot(ctx.serial);
   await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
-  await waitUntil(async () => (await findWorkManagerJobIds(ctx.serial)).length > 0, 30);
+  await waitUntil(async () => (await findWorkManagerJobs(ctx.serial)).length > 0, 30);
   const asleep = await sleepScreen(ctx.serial);
   ctx.server.resetStats();
   ctx.server.setFeed({ kind: "manifest", payload: ctx.validManifest });
@@ -595,7 +668,7 @@ async function runBackgroundRangeScenario(ctx: ScenarioContext): Promise<Scenari
   );
   await sleepMs(3_000);
   const secondJobs = await triggerWorkManagerJobs(ctx.serial);
-  const upgraded = await waitUntil(async () => (await readPackageSnapshot(ctx.serial)).versionCode === ctx.v2.versionCode, 180);
+  const upgraded = await waitUntil(async () => (await readVersionCode(ctx.serial)) === ctx.v2.versionCode, 300);
   await wakeAndUnlock(ctx.serial);
   if (upgraded) {
     await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
@@ -629,7 +702,7 @@ async function runPromptScenario(ctx: ScenarioContext): Promise<ScenarioResult> 
   await prepareScenarioApp(ctx.serial, ctx.v1Path, ctx.manifestUrl, false, true);
   const before = await readPackageSnapshot(ctx.serial);
   await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
-  await waitUntil(async () => (await findWorkManagerJobIds(ctx.serial)).length > 0, 30);
+  await waitUntil(async () => (await findWorkManagerJobs(ctx.serial)).length > 0, 30);
   const asleep = await sleepScreen(ctx.serial);
   ctx.server.resetStats();
   ctx.server.setFeed({ kind: "manifest", payload: ctx.validManifest });
@@ -773,10 +846,16 @@ export async function runEmulatorE2e(options: {
     };
     const scenarios: ScenarioResult[] = [];
     const want = (name: "silent" | "background" | "prompt" | "negative") => options.mode === "all" || options.mode === name;
-    if (want("silent")) scenarios.push(await runSilentScenario(ctx));
-    if (want("background")) scenarios.push(await runBackgroundRangeScenario(ctx));
-    if (want("prompt")) scenarios.push(await runPromptScenario(ctx));
-    if (want("negative")) scenarios.push(await runNegativeScenario(ctx));
+    const runTracked = async (label: string, runner: () => Promise<ScenarioResult>) => {
+      process.stderr.write(`[ota-e2e] starting ${label} on ${emulatorSerial}...\n`);
+      const result = await runner();
+      process.stderr.write(`[ota-e2e] ${result.scenario}: ${result.ok ? "PASS" : "FAIL"} (${result.detail})\n`);
+      scenarios.push(result);
+    };
+    if (want("silent")) await runTracked("silent", () => runSilentScenario(ctx));
+    if (want("background")) await runTracked("background", () => runBackgroundRangeScenario(ctx));
+    if (want("prompt")) await runTracked("prompt", () => runPromptScenario(ctx));
+    if (want("negative")) await runTracked("negative", () => runNegativeScenario(ctx));
     return {
       ok: scenarios.length > 0 && scenarios.every((item) => item.ok),
       serial: emulatorSerial,

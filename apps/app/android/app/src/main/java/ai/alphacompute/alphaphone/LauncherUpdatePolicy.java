@@ -493,7 +493,7 @@ final class LauncherUpdatePolicy {
    try {
     BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
     if (!attrs.isRegularFile() || attrs.size() > 512) return null;
-    String text = Files.readString(file, StandardCharsets.UTF_8).trim();
+    String text = new String(Files.readAllBytes(file), StandardCharsets.UTF_8).trim();
     Matcher match = FAILURE_JSON.matcher(text);
     if (!match.matches()) return null;
     return new Entry(Long.parseLong(match.group(1)), match.group(2), Integer.parseInt(match.group(3)));

@@ -328,19 +328,20 @@ describe("Updates", () => {
       const opened = await open(world, settingsMounts);
       await until(opened.alpha, opened.alpha.runtime, Page.Machine, (s) => s.mount === "Mounted");
       await until(opened.alpha, home.runtime(opened.alpha), Home, (s) => s.tiles.load.status === "Loaded");
+      await vi.waitFor(() => expect(button("Settings")).toBeDefined(), { timeout: 15_000 });
       await general(opened.alpha);
       return opened;
     };
     const withoutUpdater = { ...scene(), phone: true };
-    const first = await openGeneral(withoutUpdater);
+    await openGeneral(withoutUpdater);
     expect(rowButton("System update")).toBeUndefined();
-    await first.close();
+    await closeAll();
 
     const browserWorld = { ...scene(), phone: false };
     browserWorld.settings.hostFacts.systemUpdaterAvailable = true;
-    const browser = await openGeneral(browserWorld);
+    await openGeneral(browserWorld);
     expect(rowButton("System update")).toBeUndefined();
-    await browser.close();
+    await closeAll();
 
     const withUpdater = { ...scene(), phone: true };
     withUpdater.settings.hostFacts.systemUpdaterAvailable = true;
