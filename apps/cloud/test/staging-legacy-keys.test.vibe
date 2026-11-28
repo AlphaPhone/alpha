@@ -107,7 +107,7 @@ const syntheticProvided = {
   GOOGLE_MAPS_API_KEY: "synthetic-maps-key",
 } as const
 
-describe(`Staging unpadded base64url key compatibility (spec/cloud/rollout.md, "Story: Keep every secret private and fitting its environment")`, () => {
+describe(`Unpadded base64url key compatibility for staging and production (spec/cloud/rollout.md, "Story: Keep every secret private and fitting its environment")`, () => {
   it.effect("canonically converts 43-char unpadded base64url sealing and Google token keys while preserving the exact 32 raw bytes", () => effect {
     for (const vector of syntheticKeyVectors()) {
       const convertedSealing = canonicalUnpaddedSealingKey(vector.unpaddedBase64url)
@@ -160,10 +160,12 @@ describe(`Staging unpadded base64url key compatibility (spec/cloud/rollout.md, "
     }
   })
 
-  it.effect("applies conversion to staging alone, leaves every other input and production behavior unchanged, rejects malformed keys, and leaks no secret values", () => effect {
+  it.effect("applies conversion to both staging and production without mutating env files, enforces Stripe mode and malformed key rejection, and leaks no secret values", () => effect {
     const files = try FileSystem.FileSystem
     const path = try Path.Path
-    const directory = try files.makeTempDirectoryScoped({ prefix: "alpha-staging-compat-" })
+    const directory = try files.makeTempDirectoryScoped({ prefix: "alpha-legacy-key-compat-" })
+    const cloud = try Effect.try(() => prepared().cloud)
+    const { sealWith, unsealWith } = try tryPromise(() => loadCloudWorkerSealing(cloud))
 
     const vectors = syntheticKeyVectors()
     const sealingVector = vectors[2]
@@ -180,93 +182,12 @@ describe(`Staging unpadded base64url key compatibility (spec/cloud/rollout.md, "
     const emailCodeSecret = randomKey()
     const entitlement = entitlementKey()
     const extraSentinel = randomKey()
-
-    const priorStaging: Record<string, string> = {
-      ...syntheticProvided,
-      CLOUD_DIGEST_KEY: digestKey,
-      CLOUD_SEALING_KEY: priorSealing,
-      CLOUD_ENTITLEMENT_KEY: entitlement,
-      EMAIL_CODE_SECRET: emailCodeSecret,
-      GOOGLE_CONNECT_TOKEN_KEY: priorGoogle,
-      EXTRA_SYNTHETIC_KEY: extraSentinel,
-    }
-
-    const rawProblems = secretProblems(priorStaging, "staging")
-    const convertedStaging = stagingCompatibleSecrets(priorStaging, "staging")
     const uppercaseHex = (googleVector?.canonicalHex ?? "").toUpperCase()
-    const canonicalStaging = { ...priorStaging, CLOUD_SEALING_KEY: sealingKey(), GOOGLE_CONNECT_TOKEN_KEY: uppercaseHex }
 
-    try holds(() => {
-      assert.ok(rawProblems.some((problem) => problem.includes("CLOUD_SEALING_KEY")))
-      assert.ok(rawProblems.some((problem) => problem.includes("GOOGLE_CONNECT_TOKEN_KEY")))
-      assert.deepStrictEqual(secretProblems(convertedStaging, "staging"), [])
-      assert.strictEqual(convertedStaging.CLOUD_SEALING_KEY, sealingVector?.canonicalBase64)
-      assert.strictEqual(convertedStaging.GOOGLE_CONNECT_TOKEN_KEY, googleVector?.canonicalHex)
-      for (const [name, value] of Object.entries(priorStaging)) {
-        if (name === "CLOUD_SEALING_KEY" || name === "GOOGLE_CONNECT_TOKEN_KEY") continue
-        assert.strictEqual(convertedStaging[name], value, `${name} must remain unchanged`)
-      }
-      assert.deepStrictEqual(stagingCompatibleSecrets(canonicalStaging, "staging"), canonicalStaging)
-    })
-
-    const stagingFile = path.join(directory, "staging-prior.env")
-    const stagingText = Object.entries(priorStaging).map(([name, value]) => `${name}=${value}`).join("\n") + "\n"
-    try files.writeFileString(stagingFile, stagingText, { mode: 0o600 })
-
-    const frozenStaging = try effect {
-      provide rollout() {
-        const machine = try Rollout
-        try machine.send({ type: "freeze" })
-        const settled = try settledSecrets(stagingFile, "staging")
-        return { settled, state: try machine.get() }
-      }
-    }
-    const stagingFileAfter = try files.readFileString(stagingFile)
-    const commandOutput = try operate("secrets", ["--environment", "staging", "--env-file", stagingFile, "--frozen"])
-    const commandJson = JSON.stringify(commandOutput)
-
-    try holds(() => {
-      assert.strictEqual(frozenStaging.state.vault, "Complete")
-      assert.strictEqual(frozenStaging.state.generated, false)
-      assert.strictEqual(stagingFileAfter, stagingText)
-      const deployed = workerSecrets(frozenStaging.settled.values)
-      assert.strictEqual(deployed.CLOUD_SEALING_KEY, sealingVector?.canonicalBase64)
-      assert.strictEqual(deployed.GOOGLE_CONNECT_TOKEN_KEY, googleVector?.canonicalHex)
-      assert.strictEqual(deployed.CLOUD_DIGEST_KEY, digestKey)
-      assert.strictEqual(deployed.EMAIL_CODE_SECRET, emailCodeSecret)
-      assert.strictEqual(deployed.CARTESIA_API_KEY, syntheticProvided.CARTESIA_API_KEY)
-      for (const secretValue of Object.values(priorStaging)) {
-        assert.ok(!commandJson.includes(secretValue), "command output must never contain a secret value")
-      }
-      assert.ok(!commandJson.includes(sealingVector?.canonicalBase64 ?? ""))
-      assert.ok(!commandJson.includes(googleVector?.canonicalHex ?? ""))
-    })
-
-    const priorProduction = { ...priorStaging, STRIPE_SECRET_KEY: "sk_live_synthetic_production_key" }
-    const productionFile = path.join(directory, "production-prior.env")
-    try files.writeFileString(productionFile, Object.entries(priorProduction).map(([name, value]) => `${name}=${value}`).join("\n") + "\n", { mode: 0o600 })
-
-    const frozenProduction = try effect {
-      provide rollout() {
-        const machine = try Rollout
-        try machine.send({ type: "freeze" })
-        const failure = (settledSecrets(productionFile, "production") catch (error) => error._tag === "OperatorFailed" ? error.problem : error._tag)
-        return { failure, vault: (try machine.get()).vault }
-      }
-    }
-    const productionCommandFailure = operate("secrets", ["--environment", "production", "--env-file", productionFile, "--frozen"]) catch (error) => error._tag === "OperatorFailed" ? error.problem : error._tag
-    const canonicalProductionFile = path.join(directory, "production-canonical.env")
-    const canonicalProduction = { ...canonicalStaging, STRIPE_SECRET_KEY: "sk_live_synthetic_production_key" }
-    try files.writeFileString(canonicalProductionFile, Object.entries(canonicalProduction).map(([name, value]) => `${name}=${value}`).join("\n") + "\n", { mode: 0o600 })
-    const canonicalProductionResult = try operate("secrets", ["--environment", "production", "--env-file", canonicalProductionFile, "--frozen"])
-
-    try holds(() => {
-      assert.deepStrictEqual(stagingCompatibleSecrets(priorProduction, "production"), priorProduction)
-      assert.strictEqual(frozenProduction.vault, "Incomplete")
-      assert.ok(typeof frozenProduction.failure === "string" && frozenProduction.failure.includes("CLOUD_SEALING_KEY") && frozenProduction.failure.includes("GOOGLE_CONNECT_TOKEN_KEY"))
-      assert.ok(typeof productionCommandFailure === "string" && productionCommandFailure.includes("CLOUD_SEALING_KEY") && productionCommandFailure.includes("GOOGLE_CONNECT_TOKEN_KEY"))
-      assert.strictEqual((canonicalProductionResult as { readonly complete?: boolean }).complete, true)
-    })
+    const cases = [
+      { environment: "staging" as const, stripeKey: "sk_test_synthetic_staging_key", wrongStripeKey: "sk_live_synthetic_wrong_for_staging", expectedStripeError: "STRIPE_SECRET_KEY must be a test key in staging" },
+      { environment: "production" as const, stripeKey: "sk_live_synthetic_production_key", wrongStripeKey: "sk_test_synthetic_wrong_for_production", expectedStripeError: "STRIPE_SECRET_KEY must be a live key in production" },
+    ] as const
 
     const malformed = [
       "",
@@ -280,15 +201,103 @@ describe(`Staging unpadded base64url key compatibility (spec/cloud/rollout.md, "
       "0".repeat(63),
       "g".repeat(64),
     ]
-    for (const bad of malformed) {
+
+    for (const entry of cases) {
+      const priorValues: Record<string, string> = {
+        ...syntheticProvided,
+        STRIPE_SECRET_KEY: entry.stripeKey,
+        CLOUD_DIGEST_KEY: digestKey,
+        CLOUD_SEALING_KEY: priorSealing,
+        CLOUD_ENTITLEMENT_KEY: entitlement,
+        EMAIL_CODE_SECRET: emailCodeSecret,
+        GOOGLE_CONNECT_TOKEN_KEY: priorGoogle,
+        EXTRA_SYNTHETIC_KEY: extraSentinel,
+      }
+      const rawProblems = secretProblems(priorValues, entry.environment)
+      const converted = stagingCompatibleSecrets(priorValues, entry.environment)
+      const canonicalValues = { ...priorValues, CLOUD_SEALING_KEY: sealingKey(), GOOGLE_CONNECT_TOKEN_KEY: uppercaseHex }
+
       try holds(() => {
-        assert.strictEqual(canonicalUnpaddedSealingKey(bad), undefined, `malformed sealing input must not convert: ${JSON.stringify(bad)}`)
-        assert.strictEqual(canonicalUnpaddedHexKey(bad), undefined, `malformed hex input must not convert: ${JSON.stringify(bad)}`)
-        const badStaging = stagingCompatibleSecrets({ ...canonicalStaging, CLOUD_SEALING_KEY: bad, GOOGLE_CONNECT_TOKEN_KEY: bad }, "staging")
-        const problems = secretProblems(badStaging, "staging")
-        assert.ok(problems.some((problem) => problem.includes("CLOUD_SEALING_KEY")), `malformed sealing must still fail: ${JSON.stringify(bad)}`)
-        assert.ok(problems.some((problem) => problem.includes("GOOGLE_CONNECT_TOKEN_KEY")), `malformed hex must still fail: ${JSON.stringify(bad)}`)
+        assert.ok(rawProblems.some((problem) => problem.includes("CLOUD_SEALING_KEY")), entry.environment)
+        assert.ok(rawProblems.some((problem) => problem.includes("GOOGLE_CONNECT_TOKEN_KEY")), entry.environment)
+        assert.deepStrictEqual(secretProblems(converted, entry.environment), [], entry.environment)
+        assert.strictEqual(converted.CLOUD_SEALING_KEY, sealingVector?.canonicalBase64, entry.environment)
+        assert.strictEqual(converted.GOOGLE_CONNECT_TOKEN_KEY, googleVector?.canonicalHex, entry.environment)
+        assert.strictEqual(base64MatchesUnpaddedBytes(converted.CLOUD_SEALING_KEY ?? "", priorSealing), true, entry.environment)
+        assert.strictEqual(hexMatchesUnpaddedBytes(converted.GOOGLE_CONNECT_TOKEN_KEY ?? "", priorGoogle), true, entry.environment)
+        for (const [name, value] of Object.entries(priorValues)) {
+          if (name === "CLOUD_SEALING_KEY" || name === "GOOGLE_CONNECT_TOKEN_KEY") continue
+          assert.strictEqual(converted[name], value, `${entry.environment} ${name} must remain unchanged`)
+        }
+        assert.deepStrictEqual(stagingCompatibleSecrets(canonicalValues, entry.environment), canonicalValues, entry.environment)
       })
+
+      const envFile = path.join(directory, `${entry.environment}-prior.env`)
+      const envText = Object.entries(priorValues).map(([name, value]) => `${name}=${value}`).join("\n") + "\n"
+      try files.writeFileString(envFile, envText, { mode: 0o600 })
+
+      const frozen = try effect {
+        provide rollout() {
+          const machine = try Rollout
+          try machine.send({ type: "freeze" })
+          const settled = try settledSecrets(envFile, entry.environment)
+          return { settled, state: try machine.get() }
+        }
+      }
+      const envFileAfter = try files.readFileString(envFile)
+      const commandOutput = try operate("secrets", ["--environment", entry.environment, "--env-file", envFile, "--frozen"])
+      const commandJson = JSON.stringify(commandOutput)
+
+      const sealedBefore = try Effect.try(() => sealWith(priorSealing, "device-key", `prior-${entry.environment}-row`))
+      const openedAfter = try Effect.try(() => unsealWith(frozen.settled.values.CLOUD_SEALING_KEY ?? "", "device-key", sealedBefore.iv, sealedBefore.tag, sealedBefore.data))
+
+      try holds(() => {
+        assert.strictEqual(frozen.state.vault, "Complete", entry.environment)
+        assert.strictEqual(frozen.state.generated, false, entry.environment)
+        assert.strictEqual(envFileAfter, envText, entry.environment)
+        assert.strictEqual((commandOutput as { readonly complete?: boolean }).complete, true, entry.environment)
+        assert.strictEqual(openedAfter, `prior-${entry.environment}-row`, entry.environment)
+        const deployed = workerSecrets(frozen.settled.values)
+        assert.strictEqual(deployed.CLOUD_SEALING_KEY, sealingVector?.canonicalBase64, entry.environment)
+        assert.strictEqual(deployed.GOOGLE_CONNECT_TOKEN_KEY, googleVector?.canonicalHex, entry.environment)
+        assert.strictEqual(deployed.CLOUD_DIGEST_KEY, digestKey, entry.environment)
+        assert.strictEqual(deployed.EMAIL_CODE_SECRET, emailCodeSecret, entry.environment)
+        assert.strictEqual(deployed.CARTESIA_API_KEY, syntheticProvided.CARTESIA_API_KEY, entry.environment)
+        for (const secretValue of Object.values(priorValues)) {
+          assert.ok(!commandJson.includes(secretValue), `${entry.environment} command output must never contain a secret value`)
+        }
+        assert.ok(!commandJson.includes(sealingVector?.canonicalBase64 ?? ""), entry.environment)
+        assert.ok(!commandJson.includes(googleVector?.canonicalHex ?? ""), entry.environment)
+      })
+
+      const canonicalFile = path.join(directory, `${entry.environment}-canonical.env`)
+      try files.writeFileString(canonicalFile, Object.entries(canonicalValues).map(([name, value]) => `${name}=${value}`).join("\n") + "\n", { mode: 0o600 })
+      const canonicalResult = try operate("secrets", ["--environment", entry.environment, "--env-file", canonicalFile, "--frozen"])
+      try holds(() => assert.strictEqual((canonicalResult as { readonly complete?: boolean }).complete, true, entry.environment))
+
+      const wrongStripeFile = path.join(directory, `${entry.environment}-wrong-stripe.env`)
+      const wrongStripeValues = { ...priorValues, STRIPE_SECRET_KEY: entry.wrongStripeKey }
+      try files.writeFileString(wrongStripeFile, Object.entries(wrongStripeValues).map(([name, value]) => `${name}=${value}`).join("\n") + "\n", { mode: 0o600 })
+      const wrongStripeFailure = operate("secrets", ["--environment", entry.environment, "--env-file", wrongStripeFile, "--frozen"]) catch (error) => error._tag === "OperatorFailed" ? error.problem : error._tag
+      try holds(() => {
+        assert.ok(typeof wrongStripeFailure === "string" && wrongStripeFailure.includes(entry.expectedStripeError), `${entry.environment} must reject wrong Stripe mode`)
+        assert.ok(!String(wrongStripeFailure).includes(entry.wrongStripeKey), `${entry.environment} Stripe failure must not leak key value`)
+      })
+
+      for (const bad of malformed) {
+        try holds(() => {
+          assert.strictEqual(canonicalUnpaddedSealingKey(bad), undefined, `malformed sealing input must not convert: ${JSON.stringify(bad)}`)
+          assert.strictEqual(canonicalUnpaddedHexKey(bad), undefined, `malformed hex input must not convert: ${JSON.stringify(bad)}`)
+          const badValues = stagingCompatibleSecrets({ ...canonicalValues, CLOUD_SEALING_KEY: bad, GOOGLE_CONNECT_TOKEN_KEY: bad }, entry.environment)
+          const problems = secretProblems(badValues, entry.environment)
+          assert.ok(problems.some((problem) => problem.includes("CLOUD_SEALING_KEY")), `${entry.environment} malformed sealing must still fail: ${JSON.stringify(bad)}`)
+          assert.ok(problems.some((problem) => problem.includes("GOOGLE_CONNECT_TOKEN_KEY")), `${entry.environment} malformed hex must still fail: ${JSON.stringify(bad)}`)
+          if (bad.length > 0) {
+            const joined = problems.join("\n")
+            assert.ok(!joined.includes(bad), `${entry.environment} malformed key failure must not echo secret input`)
+          }
+        })
+      }
     }
   } |> scoped(%) |> Effect.provide(%, [NodeServices.layer, FetchHttpClient.layer]))
 })

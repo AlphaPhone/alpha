@@ -146,11 +146,10 @@ export function workerSecrets(values: Readonly<Record<string, string>>): Record<
 
 /**
  * Converts the two earlier 43-character unpadded base64url internal keys created before the
- * strict base64 and 64-hex checks into their canonical encodings for staging alone, preserving
- * the exact 32 key bytes. Production and every other secret pass through unchanged.
+ * strict base64 and 64-hex checks into their canonical encodings in memory for staging and
+ * production, preserving the exact 32 key bytes. Every other secret passes through unchanged.
  */
-export function stagingCompatibleSecrets(values: Readonly<Record<string, string>>, environment: CloudEnvironment): Record<string, string> {
-  if (environment !== "staging") return { ...values }
+export function stagingCompatibleSecrets(values: Readonly<Record<string, string>>, _environment?: CloudEnvironment): Record<string, string> {
   const next = { ...values }
   const convertedSealing = next.CLOUD_SEALING_KEY ? canonicalUnpaddedSealingKey(next.CLOUD_SEALING_KEY) : undefined
   if (convertedSealing !== undefined) next.CLOUD_SEALING_KEY = convertedSealing
