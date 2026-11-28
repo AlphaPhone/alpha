@@ -5,11 +5,12 @@ import type * as Call from "../../gen/app__startup__call.ts"
 import type * as Recovery from "../../gen/app__startup__recovery.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import { Agent, Device, native, testMocks, SystemSettings } from "../platform/index.vibe"
-import { type Job, answer, contained, due, reacting, run, started, together, untimed, Time } from "../runtime/index.vibe"
+import { type Job, type Shelf, answer, contained, due, reacting, run, started, together, untimed, Time } from "../runtime/index.vibe"
 import { startupInstance } from "./instance.vibe"
 import { startupJournal } from "./journal.vibe"
 import { closeAssistantSurface, startupRecovery } from "./recovery.vibe"
 import { beginWalkthrough, startupReview } from "./settingsAccess.vibe"
+import { StartupSignIn, type FirstRun } from "./signIn.vibe"
 
 /** Phone facts returned by a Startup read. */
 export interface StartupFacts {
@@ -39,6 +40,7 @@ export interface StartupHostSnapshot {
   readonly retrying: boolean
   readonly retryBackoffMs: number
   readonly agentHealthy: boolean | undefined
+  readonly probingAfterSignIn: boolean
 }
 
 /** Optional hooks for testing or native integration of Startup reads, flags, and agent health. */
@@ -66,6 +68,7 @@ export interface StartupDeskService {
   recordRaise(call: RaisedCall): void!!
   beginRetry(): number
   finishRetry(outcome: Startup.Outcome): void
+  setProbingAfterSignIn(waiting: boolean): void
 }
 
 export service StartupDesk: StartupDeskService {}
@@ -99,6 +102,7 @@ const initialHost: StartupHostSnapshot = {
   retrying: false,
   retryBackoffMs: 0,
   agentHealthy: undefined,
+  probingAfterSignIn: false,
 }
 
 const startupDesk = Layer.sync(StartupDesk, () => {
@@ -166,7 +170,10 @@ const startupDesk = Layer.sync(StartupDesk, () => {
       return retryBackoffMs
     },
     finishRetry(outcome: Startup.Outcome): void {
-      emit({ ...state, retrying: false, agentHealthy: outcome === "Connected" })
+      emit({ ...state, retrying: false, agentHealthy: outcome === "Connected", probingAfterSignIn: false })
+    },
+    setProbingAfterSignIn(waiting: boolean): void {
+      if (state.probingAfterSignIn !== waiting) emit({ ...state, probingAfterSignIn: waiting })
     },
   }
 })
@@ -306,16 +313,41 @@ export effect function closeAssistant(): boolean!!Startup.Machine {
   return try contained(boot.send({ type: "leave" }), "closing assistant surface")
 }
 
+const signInActiveStage = (stage: FirstRun["stage"]): boolean => stage !== "Disabled" && stage !== "Admitted"
+
+/** Wait until first-run sign-in finishes when active, without failing if StartupSignIn is absent or still building. */
+effect function waitForSignInAdmission(desk: StartupDeskService): void!! {
+  const found = try Effect.serviceOption(StartupSignIn)
+  if (Option.isNone(found)) return
+  let shelf: Shelf<FirstRun> | undefined
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const read = try Effect.exit(found.value.shelf())
+    if (Exit.isSuccess(read)) {
+      shelf = read.value
+      break
+    }
+    try Effect.yieldNow
+  }
+  if (shelf === undefined || !signInActiveStage(shelf.snapshot().stage)) return
+  desk.setProbingAfterSignIn(true)
+  try Stream.runHead(Stream.filter(
+    Stream.concat(Stream.fromEffect(sync(() => shelf.snapshot())), found.value.changes),
+    (state) => !signInActiveStage(state.stage),
+  ))
+}
+
 // spec/app/startup/index.md, "The connection resolves once: connected, unreachable, offline or being recovered, each said on Home"
 const probing = started(effect {
   const boot = try Startup.Machine
   const desk = try StartupDesk
   try Stream.runHead(Stream.filter(boot.changes, (state) => state.facts.status !== "Idle"))
+  try waitForSignInAdmission(desk)
   const outcome = try desk.checkAgent()
   if (outcome !== "Pending" && Startup.canResolve(try boot.get(), outcome)) {
     try ignore(boot.send({ type: "resolve", how: outcome }))
-    desk.finishRetry(outcome)
   }
+  if (outcome !== "Pending") desk.finishRetry(outcome)
+  else desk.setProbingAfterSignIn(false)
 }, "probing resident agent connection")
 
 /** Startup core machines without Access.Machine (safe alongside existing `startupReview` in resident.vibe). */

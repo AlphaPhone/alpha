@@ -27,10 +27,11 @@ import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/accou
 import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileShelf } from "../src/account/profile.vibe";
 import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LOCAL_MODEL_KEY } from "../src/platform/index.vibe";
+import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
 import { rooted, together, untimed, whole } from "../src/runtime/index.vibe";
-import { SignIn as StartupSignInView } from "../src/startup/SignIn.tsx";
-import { StartupSignIn, signInShelf, startupSignIn } from "../src/startup/signIn.vibe";
+import { SignIn as StartupSignInView, useFirstRun } from "../src/startup/SignIn.tsx";
+import { StartupSignIn, checkSignIn, signInClock, signInShelf, startupSignIn } from "../src/startup/signIn.vibe";
 import { engagements } from "../src/update/activity.vibe";
 import { closeAll, drawn, press, seen, underAct } from "./alpha.tsx";
 import { type AccountScene, accountPlatform, accountScene, makeSnapshot } from "./fakes/account.ts";
@@ -43,6 +44,45 @@ afterEach(async () => {
   for (const dispose of disposers.splice(0)) await dispose();
   await closeAll();
 });
+
+function LiveFirstRunSignIn({ alpha }: { readonly alpha: Alpha }) {
+  const { read, flow } = useFirstRun(alpha, true);
+  return <StartupSignInView alpha={alpha} read={read} state={flow} />;
+}
+
+async function bootStartupSignIn(platform: Layer.Layer<Platform | TestClock.TestClock>) {
+  const startupLayer = Layer.provideMerge(
+    startupSignIn(true),
+    Layer.mergeAll(UpdatePage.machine(), engagements),
+  );
+  const startupRoot = rooted(Layer.provideMerge(whole(startupLayer), platform));
+  await startupRoot.runtime.runPromise(Effect.flatMap(UpdatePage.Machine, (m) => m.send({
+    type: "endUpdate",
+    activation: 0,
+    bridge: 0,
+    ending: "Gone",
+    resume: false,
+    idle: true,
+  })));
+  await startupRoot.runtime.runPromise(checkSignIn);
+  const startupAlpha: Alpha = {
+    runtime: startupRoot.runtime as unknown as ManagedRuntime.ManagedRuntime<RootResident, unknown>,
+    over: (layer) => startupRoot.over(layer as never),
+    slot: () => null,
+    back: () => Promise.resolve(undefined),
+    taking: () => undefined,
+    requiresSignIn: true,
+    dispose: startupRoot.dispose,
+  };
+  const container = document.body.appendChild(document.createElement("div"));
+  const reactRoot = createRoot(container);
+  disposers.push(async () => {
+    await drawn(() => reactRoot.unmount());
+    container.remove();
+    await startupRoot.dispose();
+  });
+  return { startupRoot, startupAlpha, container, reactRoot };
+}
 
 async function waitFor<I, S>(
   runtime: ManagedRuntime.ManagedRuntime<I, unknown>,
@@ -406,42 +446,7 @@ describe("Account", () => {
     );
     const scene = accountScene({ signedIn: false });
     const platform = Layer.mergeAll(accountPlatform(scene), persistedStore);
-    const startupLayer = Layer.provideMerge(
-      startupSignIn(true),
-      Layer.mergeAll(UpdatePage.machine(), engagements),
-    );
-    const startupBase = Layer.provideMerge(
-      whole(startupLayer),
-      platform,
-    );
-    const startupRoot = rooted(startupBase);
-    await startupRoot.runtime.runPromise(UpdatePage.Machine.use((m) => m.send({
-      type: "endUpdate",
-      activation: 0,
-      bridge: 0,
-      ending: "Gone",
-      resume: false,
-      idle: true,
-    })));
-
-    const container = document.body.appendChild(document.createElement("div"));
-    const reactRoot = createRoot(container);
-    disposers.push(async () => {
-      await drawn(() => reactRoot.unmount());
-      container.remove();
-      await startupRoot.dispose();
-    });
-
-    await startupRoot.runtime.runPromise(StartupSignIn.use((s) => s.check()));
-    const startupAlpha: Alpha = {
-      runtime: startupRoot.runtime as unknown as ManagedRuntime.ManagedRuntime<RootResident, unknown>,
-      over: (layer) => startupRoot.over(layer as never),
-      slot: () => null,
-      back: () => Promise.resolve(undefined),
-      taking: () => undefined,
-      requiresSignIn: true,
-      dispose: startupRoot.dispose,
-    };
+    const { startupRoot, startupAlpha, container, reactRoot } = await bootStartupSignIn(platform);
     const initialRead = await startupRoot.runtime.runPromise(Effect.map(signInShelf, (s) => s.snapshot()));
     const initialSignInState = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
     expect(initialRead.stage).toBe("Required");
@@ -467,20 +472,7 @@ describe("Account", () => {
     expect(storeMap.get(AI_MODE_KEY)).toBe("local");
     expect(storeMap.get(LOCAL_MODEL_KEY)).toBe(DEFAULT_LOCAL_MODEL_ID);
 
-    const restartedRoot = rooted(Layer.provideMerge(
-      whole(startupLayer),
-      platform,
-    ));
-    disposers.push(() => restartedRoot.dispose());
-    await restartedRoot.runtime.runPromise(UpdatePage.Machine.use((m) => m.send({
-      type: "endUpdate",
-      activation: 0,
-      bridge: 0,
-      ending: "Gone",
-      resume: false,
-      idle: true,
-    })));
-    await restartedRoot.runtime.runPromise(StartupSignIn.use((s) => s.check()));
+    const { startupRoot: restartedRoot } = await bootStartupSignIn(platform);
     const restartedRead = await restartedRoot.runtime.runPromise(Effect.map(signInShelf, (s) => s.snapshot()));
     expect(restartedRead.stage).toBe("Admitted");
     expect(restartedRead.accountConfirmed).toBe(false);
@@ -510,6 +502,77 @@ describe("Account", () => {
       await coldRoot.runtime.runPromise(Effect.map(profileShelf, (shelf) => { shelf.publish({ tag: "SignInRequired" }); }));
     });
     await vi.waitFor(() => expect(coldHost.textContent).toContain("On-device AI"));
+  });
+
+  it("counts down first-run sign-in resend from 60s in milliseconds, unlocks resend after 60s, and expires verification after 10 minutes (spec/app/account/signIn.md, \"Story: Sign in with a code\")", async () => {
+    const startNow = 1_700_000_000_000;
+    const scene = accountScene({ now: startNow, signedIn: false });
+    const { startupRoot, startupAlpha, container, reactRoot } = await bootStartupSignIn(accountPlatform(scene));
+    const advance = async (ms: number) => {
+      scene.now += ms;
+      await drawn(() => startupRoot.runtime.runPromise(TestClock.adjust(ms)));
+    };
+
+    await drawn(async () => {
+      reactRoot.render(<LiveFirstRunSignIn alpha={startupAlpha} />);
+      await startupRoot.runtime.runPromise(Effect.void);
+    });
+
+    let sent = false;
+    await drawn(async () => {
+      sent = await startupRoot.runtime.runPromise(StartupSignIn.use((s) => s.send("email", "owner@alpha.test")));
+    });
+    expect(sent).toBe(true);
+    const afterSend = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
+    expect(afterSend.step).toBe("Code");
+    expect(afterSend.resendAt).toBe(startNow + 60_000);
+    expect(afterSend.expiresAt).toBe(startNow + 600_000);
+
+    const findResendButton = () => Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent?.startsWith("Resend"));
+    const findVerifyButton = () => Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent === "Verify");
+    await vi.waitFor(async () => {
+      const ticked = await startupRoot.runtime.runPromise(Effect.map(signInClock, (s) => s.snapshot()));
+      expect(ticked).toBe(startNow);
+      const btn = findResendButton();
+      expect(btn?.textContent).toBe("Resend · 60s");
+      expect(btn?.disabled).toBe(true);
+      expect(findVerifyButton()?.disabled).toBe(false);
+    });
+    await drawn(() => startupRoot.runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 5 })));
+
+    await advance(15_000);
+    await vi.waitFor(() => {
+      const btn = findResendButton();
+      expect(btn?.textContent).toBe("Resend · 45s");
+      expect(btn?.disabled).toBe(true);
+    });
+    expect(await startupRoot.runtime.runPromise(StartupSignIn.use((s) => s.resend()))).toBe(false);
+
+    await advance(45_000);
+    await vi.waitFor(() => {
+      const btn = findResendButton();
+      expect(btn?.textContent).toBe("Resend");
+      expect(btn?.disabled).toBe(false);
+    });
+
+    let resent = false;
+    await drawn(async () => {
+      resent = await startupRoot.runtime.runPromise(StartupSignIn.use((s) => s.resend()));
+    });
+    expect(resent).toBe(true);
+    const afterResend = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
+    expect(afterResend.attempt).toBe(2);
+    expect(afterResend.resendAt).toBe(startNow + 120_000);
+    await vi.waitFor(() => {
+      expect(findResendButton()?.textContent).toBe("Resend · 60s");
+    });
+    await drawn(() => startupRoot.runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 5 })));
+
+    await advance(600_000);
+    await vi.waitFor(() => {
+      expect(findVerifyButton()?.disabled).toBe(true);
+    });
+    expect(await startupRoot.runtime.runPromise(StartupSignIn.use((s) => s.verify("123456")))).toBe(false);
   });
 
   it("exposes 3-way AI mode switcher, Gemma 4 catalog, and Billing review-to-Stripe checkout inside AccountPanel (spec/app/account/billing.md, \"Story: Pay in the browser\")", async () => {

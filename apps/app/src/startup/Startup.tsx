@@ -9,7 +9,7 @@ import {
   StartupJournal,
   StartupMark,
 } from "@repo/ui";
-import { Effect, type ManagedRuntime } from "effect";
+import { Effect, Exit, Option, type ManagedRuntime } from "effect";
 import { RefreshCw, X } from "lucide-react";
 import { useMemo, useSyncExternalStore } from "react";
 import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
@@ -33,6 +33,22 @@ import { useTimed } from "../runtime/ui.tsx";
 import { untimed, Time } from "../runtime/index.vibe";
 import { StartupDesk, retryAgentConnection } from "./boot.vibe";
 import { AccessDesk } from "./settingsAccess.vibe";
+import { StartupSignIn, type FirstRun } from "./signIn.vibe";
+
+interface SignInShelfRead {
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly snapshot: () => FirstRun | undefined;
+}
+
+const noFirstRunShelf: SignInShelfRead = {
+  subscribe: () => () => {},
+  snapshot: () => undefined,
+};
+
+const optionalSignInShelf: Effect.Effect<SignInShelfRead> = Effect.flatMap(
+  Effect.serviceOption(StartupSignIn),
+  (found): Effect.Effect<SignInShelfRead> => (Option.isSome(found) ? found.value.shelf() : Effect.succeed(noFirstRunShelf)),
+);
 
 const ordered: readonly Key[] = ["Notifications", "Microphone", "Camera", "Location", "Calendar", "Photos", "Files"];
 
@@ -130,6 +146,12 @@ export function StartupOverlay({
   const desk = useMemo(() => runtime.runSync(Effect.flatMap(StartupDesk, (found) => Effect.succeed(found))), [runtime]);
   const accessDesk = useMemo(() => runtime.runSync(Effect.flatMap(AccessDesk, (found) => Effect.succeed(found))), [runtime]);
   const host = useSyncExternalStore((listener) => desk.subscribe(listener), () => desk.snapshot(), () => desk.snapshot());
+  const firstRunShelf = useMemo(() => {
+    const result = runtime.runSyncExit(optionalSignInShelf);
+    return Exit.isSuccess(result) ? result.value : noFirstRunShelf;
+  }, [runtime]);
+  const firstRun = useSyncExternalStore(firstRunShelf.subscribe, firstRunShelf.snapshot, firstRunShelf.snapshot);
+  const signInActive = firstRun !== undefined && firstRun.stage !== "Disabled" && firstRun.stage !== "Admitted";
 
   const bootState = boot.state;
   const accessState = access.state;
@@ -195,10 +217,10 @@ export function StartupOverlay({
     );
   }
 
-  const showMark = bootState !== undefined && shows(bootState, "Mark");
+  const showMark = !signInActive && bootState !== undefined && shows(bootState, "Mark");
   const accessPanel = accessState && accessDesk.hasHooks() ? panel(accessState) : "Hidden";
   const onHome = shell.state !== undefined && shell.state.trail.length === 0;
-  const connectionMessage = onHome && bootState && shows(bootState, "Home") && bootState.connection !== "Pending" && bootState.connection !== "Connected" && !host.agentHealthy
+  const connectionMessage = !signInActive && !host.probingAfterSignIn && onHome && bootState && shows(bootState, "Home") && bootState.connection !== "Pending" && bootState.connection !== "Connected" && !host.agentHealthy
     ? connectionMessages[bootState.connection]
     : undefined;
 

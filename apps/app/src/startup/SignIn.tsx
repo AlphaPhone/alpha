@@ -10,7 +10,7 @@ import {
   checkSignIn,
   chooseGoogleSignIn,
   chooseLocalMode,
-  latestSignInSeconds,
+  latestSignInMillis,
   openSignInNetwork,
   resendSignInCode,
   sendSignInCode,
@@ -72,9 +72,9 @@ export function SignIn({ alpha, read, state }: { alpha: Alpha; read?: FirstRun; 
     const result = alpha.runtime.runSyncExit(signInClock);
     return Exit.isSuccess(result) ? result.value : noClockShelf;
   }, [alpha.runtime, loaded]);
-  const now = useSyncExternalStore(clockShelf.subscribe, clockShelf.snapshot, clockShelf.snapshot);
-  const clock = () => {
-    const result = alpha.runtime.runSyncExit(latestSignInSeconds);
+  const nowMs = useSyncExternalStore(clockShelf.subscribe, clockShelf.snapshot, clockShelf.snapshot);
+  const clockMs = () => {
+    const result = alpha.runtime.runSyncExit(latestSignInMillis);
     return Exit.isSuccess(result) ? result.value : 0;
   };
   if (!read || read.stage === "Checking" || !state) return null;
@@ -111,8 +111,9 @@ export function SignIn({ alpha, read, state }: { alpha: Alpha; read?: FirstRun; 
   );
   const busy = state.work !== "Resting";
   const issue = messages[state.trouble];
+  const currentMs = Math.max(nowMs, clockMs());
   const onBack = canLeaveSignInStep(read, state) ? () => { alpha.runtime.runFork(cancelSignInStep); } : undefined;
-  const onVerify = online && !busy && !state.spent && Math.max(now, clock()) < state.expiresAt
+  const onVerify = online && !busy && !state.spent && currentMs < state.expiresAt
     ? (code: string) => { alpha.runtime.runFork(verifySignInCode(code)); } : undefined;
   const method = state.method === "Phone" ? "phone" : "email";
   if (state.step === "Browser") return <SignInScreen stage="Browser" connection={connection} />;
@@ -122,7 +123,7 @@ export function SignIn({ alpha, read, state }: { alpha: Alpha; read?: FirstRun; 
         {state.step === "Code" ? (
           <SignInScreen stage="Code" attempt={state.attempt} method={method} address={state.address} busy={busy} problem={issue} connection={connection}
             onVerify={onVerify} onBack={onBack}
-            resendIn={Math.max(0, state.resendAt - Math.max(now, clock()))} onResend={online ? () => { alpha.runtime.runFork(resendSignInCode); } : undefined} />
+            resendIn={Math.ceil(Math.max(0, state.resendAt - currentMs) / 1000)} onResend={online ? () => { alpha.runtime.runFork(resendSignInCode); } : undefined} />
         ) : state.step === "Second" ? (
           <SignInScreen stage="Second" attempt={state.attempt} factor={state.factor === "Sms" ? "sms" : "totp"}
             busy={busy} problem={issue} connection={connection} onVerify={onVerify} onBack={onBack} />
