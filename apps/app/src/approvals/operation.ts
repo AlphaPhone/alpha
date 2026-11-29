@@ -92,7 +92,7 @@ export function describeProposal(detail: ProposalDetail): ProposalCardSummary {
   if (emergency(detail.operation)) {
     return {
       title: detail.title || "Emergency call",
-      summary: detail.detail || "Alpha cannot place emergency calls. Dial emergency services yourself.",
+      summary: detail.detail || "Dial emergency services yourself.",
       actionLabel: "Dial yourself",
       danger: true,
     };

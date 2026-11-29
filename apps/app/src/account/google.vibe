@@ -300,11 +300,17 @@ function googleTimers(state: Google.Google) {
 const resumeGoogleConsent = started(effect {
   const device = try Device
   const google = try Google.Machine
+  const session = try Session.Machine
   const reauth = try GoogleConnectReauth
   try Stream.runForEach(Stream.filter(device.visible, (shown) => shown), effect () => {
     const current = try google.get()
     if (Google.canResumed(current) && (try reauth.isConsentOpened(current.tab.number))) {
       try contained(google.send({ type: "resumed" }), "google consent resumed")
+      return
+    }
+    const signIn = Session.currentSignIn(try session.get())
+    if (signIn > 0 && !current.tab.open && (current.list.status === "Failed" || current.note === "Unconfirmed") && Google.canRefresh(current, signIn)) {
+      try contained(google.send({ type: "refresh", signIn }), "auto refresh google on resume")
     }
   })
 }, "google consent resume watcher")

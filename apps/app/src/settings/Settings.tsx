@@ -257,7 +257,7 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
         }}
         onCancel={closeDialog}
       >
-        Ask before Alpha acts, Inbox images and what Alpha may share go back to how a new phone has them.
+        Resets review, Inbox images, and sharing to defaults.
       </ConfirmDialog>
     ),
   };
@@ -545,10 +545,10 @@ function Activity({ runtime, alpha, common }: PageProps) {
       onRecover={canRecover ? () => void send(recovery) : undefined}
       onHandOver={common.onHandOver}
     >
-      {needsPhoneRestart ? <Banner variant="warn">Alpha couldn’t confirm the archive. Restart your phone before trying again.</Banner> : null}
+      {needsPhoneRestart ? <Banner variant="warn">Archive unconfirmed. Restart your phone.</Banner> : null}
       {review.showing && !canConfirm && !archiving ? (
         <Banner variant={review.review.status === "Loading" ? "info" : "warn"}>
-          {review.review.status === "Loading" ? "Checking retained records…" : "Alpha couldn’t confirm the recovery. Close this review and try again."}
+          {review.review.status === "Loading" ? "Checking records…" : "Alpha couldn’t confirm the recovery."}
           <Button variant="ghost" size="sm" onClick={dismiss}>Close review</Button>
         </Banner>
       ) : null}
@@ -561,7 +561,7 @@ function Activity({ runtime, alpha, common }: PageProps) {
         onConfirm={() => { if (canConfirm) void records.send(archive); }}
         onCancel={dismiss}
       >
-        Archive {review.kept} {review.kept === 1 ? "record" : "records"} held by the failed agent and restart it.
+        Archive {review.kept} {review.kept === 1 ? "record" : "records"} and restart.
       </ConfirmDialog>
       {alpha.slot("settings/activity")}
     </SettingsActivityPage>
@@ -657,7 +657,7 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
       <div className="flex items-center">
         <AppBack alpha={alpha} />
       </div>
-      <Banner variant="destructive">Alpha could not open Settings</Banner>
+      <Banner variant="destructive">Couldn’t open Settings</Banner>
     </div>
   );
   if (!state) return <section aria-label="Settings" aria-busy className="relative flex h-full min-h-0 flex-col"><SettingsPage title="Settings" top leading={<AppBack alpha={alpha} firstPage />} /></section>;
@@ -704,7 +704,7 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   };
   return (
     <section aria-label="Settings" className="relative flex h-full min-h-0 flex-col">
-      {state.phone && facts.state?.read.read.status === "Failed" && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">The phone did not answer</Banner> : null}
+      {state.phone && facts.state?.read.read.status === "Failed" && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">Phone didn’t respond</Banner> : null}
       <Layers>{pagesTo(page).map(layer)}</Layers>
       <AccessReview runtime={runtime} />
       {accountPanel && layers.state && listed(layers.state, accountLayer) ? (

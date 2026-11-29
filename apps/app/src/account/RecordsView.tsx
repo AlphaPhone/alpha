@@ -68,7 +68,7 @@ export function RecordsView({ runtime }: { readonly runtime: AccountRuntime }) {
         ) : null}
         {phoneMustRestart(recState) ? (
           <Banner variant="destructive">
-            Alpha couldn’t confirm archiving the kept records. Restart your phone before starting again.
+            Archive unconfirmed. Restart your phone.
           </Banner>
         ) : null}
       </Card>
@@ -87,8 +87,8 @@ export function RecordsView({ runtime }: { readonly runtime: AccountRuntime }) {
         }}
       >
         {recState.review.status === "Loaded"
-          ? `The previous failure kept ${recState.kept} ${recState.kept === 1 ? "record" : "records"}. Archiving them clears recovery and restarts the agent.`
-          : "Reading kept records from the device…"}
+          ? `${recState.kept} ${recState.kept === 1 ? "record" : "records"} kept. Archive and restart.`
+          : "Reading records…"}
       </ConfirmDialog>
     </div>
   );

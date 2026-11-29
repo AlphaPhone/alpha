@@ -1,5 +1,6 @@
 // spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/session.md, "Story: Sign out"; spec/app/account/session.md, "Story: Renew my sign-in"
 import { Banner, Button, Card, CardTitle, ConfirmDialog, Spinner, StatusDot, Tabs, TabsContent, TabsList, TabsTrigger } from "@repo/ui";
+import { Cpu } from "lucide-react";
 import { renewOffered, type Trouble as SessionTrouble } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
@@ -14,10 +15,10 @@ import { SignInView } from "./SignInView.tsx";
 import { type AccountRuntime, currentMillis, setAccountAiMode, useAccountShelf, useAccountTimed } from "./useAccount.ts";
 
 const sessionTroubles: Partial<Record<SessionTrouble, string>> = {
-  NotStored: "Couldn’t store that sign-in. Your previous session was kept.",
-  NotSignedOut: "Couldn’t sign out right now. You’re still signed in.",
-  NotRead: "Couldn’t read your saved sign-in from the device.",
-  Unconfirmed: "Couldn’t confirm the account change. Checking saved sign-in…",
+  NotStored: "Couldn’t save sign-in",
+  NotSignedOut: "Couldn’t sign out",
+  NotRead: "Couldn’t read sign-in",
+  Unconfirmed: "Rechecking sign-in…",
 };
 
 /** Verified Cloud profile read summary matching Settings's account read contract. */
@@ -28,13 +29,13 @@ function VerifiedProfileSummary({ profile, aiMode }: { readonly profile: Profile
     case "SignInRequired":
       return (
         <p role="status" className="text-sm text-muted-foreground">
-          {aiMode === "local" ? "On-device AI active · Alpha Cloud sign-in optional" : "Sign-in required"}
+          {aiMode === "local" ? "On-device AI" : "Sign-in required"}
         </p>
       );
     case "Unavailable":
       return (
         <p role="status" className="text-sm text-muted-foreground">
-          {aiMode === "local" ? "On-device AI active · Alpha Cloud offline" : "Couldn’t read your account"}
+          {aiMode === "local" ? "On-device AI · Cloud offline" : "Account unavailable"}
         </p>
       );
     case "Read": {
@@ -82,7 +83,7 @@ export function AccountPanel({
           variant="info"
           action={<Button size="sm" variant="ghost" onClick={() => { void session.send({ type: "dismissNotice" }); }}>Dismiss</Button>}
         >
-          You’ve signed out of Alpha Cloud.
+          Signed out
         </Banner>
       ) : null}
 
@@ -91,7 +92,7 @@ export function AccountPanel({
           variant="warn"
           action={<Button size="sm" variant="ghost" onClick={() => { void session.send({ type: "dismissNotice" }); }}>Dismiss</Button>}
         >
-          Your Alpha Cloud sign-in ended. Sign in again to continue using Cloud services.
+          Sign-in ended
         </Banner>
       ) : null}
 
@@ -100,7 +101,7 @@ export function AccountPanel({
           variant="warn"
           action={<Button size="sm" variant="ghost" onClick={() => { void session.send({ type: "dismissDevices" }); }}>Dismiss</Button>}
         >
-          Your earlier sign-in couldn’t be confirmed as ended. Check your signed-in devices.
+          Earlier sign-in unconfirmed
         </Banner>
       ) : null}
 
@@ -139,10 +140,13 @@ export function AccountPanel({
               {signedIn && profile.tag !== "SignInRequired" && shelf.identity ? (
                 <p className="text-sm text-muted-foreground">{shelf.identity.email || shelf.identity.phone || shelf.identity.userId}</p>
               ) : localMode ? (
-                <p className="text-sm text-muted-foreground">Running locally on this phone with {shelf.localModel}. Sign in to Alpha Cloud anytime for Cloud models or billing.</p>
+                <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                  <Cpu aria-hidden className="size-4 shrink-0" />
+                  <span className="truncate">{shelf.localModel}</span>
+                </p>
               ) : null}
               {showRenew ? (
-                <Banner variant="warn">Your sign-in expires soon. Renew it to stay connected.</Banner>
+                <Banner variant="warn">Sign-in expires soon</Banner>
               ) : null}
               <div className="flex flex-wrap gap-2">
                 {!signedIn || showRenew ? (
@@ -172,11 +176,6 @@ export function AccountPanel({
                     onClick={() => { void session.send({ type: "askSignOut" }); }}
                   >
                     Sign out
-                  </Button>
-                ) : null}
-                {onRefresh ? (
-                  <Button size="sm" variant="ghost" onClick={onRefresh}>
-                    Refresh
                   </Button>
                 ) : null}
               </div>
@@ -209,7 +208,7 @@ export function AccountPanel({
         }}
         onCancel={() => { void session.send({ type: "keepSignedIn" }); }}
       >
-        Signing out stops the resident agent briefly and removes your saved Alpha Cloud sign-in from this phone.
+        Removes saved Alpha Cloud sign-in.
       </ConfirmDialog>
     </div>
   );

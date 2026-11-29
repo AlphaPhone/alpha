@@ -292,13 +292,13 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
           ...state,
           busyModelId: undefined,
           meteredPromptModelId: modelId,
-          notice: "You’re on a metered network. Connect to Wi-Fi or confirm downloading over cellular.",
+          notice: "Metered network · Wi-Fi recommended",
         });
       } else if (!result.ok) {
         setState({
           ...state,
           busyModelId: undefined,
-          notice: result.error ?? "Couldn’t start model download.",
+          notice: result.error ?? "Couldn’t start download",
         });
       } else {
         setState({ ...state, busyModelId: undefined });
@@ -319,7 +319,7 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
       setState({
         ...state,
         busyModelId: undefined,
-        ...(ok ? {} : { notice: "Couldn’t activate that local model. Verify it is downloaded." }),
+        ...(ok ? {} : { notice: "Couldn’t activate model" }),
       });
       refresh();
       return ok;
