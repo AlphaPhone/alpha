@@ -89,9 +89,10 @@ Framework source: `frameworks/base@94b4c163b7dfe5ce3607f7bb8456f9573f7de57d`,
 The stock LatinIME microphone dispatches `CODE_SHORTCUT` to
 `RichInputMethodManager.switchToShortcutIme()`, which returns silently when no auxiliary IME is
 installed (`packages/inputmethods/LatinIME@afe0d5c261c3a0c88b38894981a7b332da93e7dd`). The
-launcher APK is expected to supply `AlphaKeyboardDictationService` (along with `AlphaAssistActivity`,
-`AlphaPowerVoiceActivity`, and `AlphaQuickSettingsTile` for the other AOSP entry points) once ported
-from `legacy/android/` into `apps/app/android/`; standalone APKs do not register it.
+launcher APK supplies `AlphaKeyboardDictationService` and `AlphaQuickSettingsTile` under
+`apps/app/android/app/src/launcher/` (alongside `AlphaAssistActivity` and
+`AlphaPowerVoiceActivity` in `apps/app/android/app/src/main/`); standalone APKs do not
+register the launcher-only tile or dictation service.
 
 The framework overlay `alpha-keyboard-dictation.xml` sets the system voice package. The pinned
 framework's `updateDefaultVoiceImeIfNeededLocked()` (`InputMethodManagerService.java`) enables
