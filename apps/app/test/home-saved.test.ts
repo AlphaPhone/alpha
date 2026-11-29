@@ -1,11 +1,11 @@
 // spec/app/home/tiles.md, "What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults"
 import { Effect } from "effect";
 import { expect, it } from "vitest";
-import { parsedTiles } from "../src/home/saved.vibe";
+import { parsedTiles, savedKey, written } from "../src/home/saved.vibe";
 
 it("Uses Home defaults to complete older launcher records while preserving the owner's explicit tiles", async () => {
-  const legacy = (keys: readonly string[]) => Effect.runPromise(parsedTiles((key) =>
-    Effect.succeed(key === "alpha.launcher.favorites.v1" ? JSON.stringify({ version: 1, keys }) : undefined)));
+  const legacy = (keys: readonly string[], version: 1 | 2 = 1) => Effect.runPromise(parsedTiles((key) =>
+    Effect.succeed(key === "alpha.launcher.favorites.v1" ? JSON.stringify({ version, keys }) : undefined)));
 
   const supplemental = await legacy(["alpha:settings", "com.example.reader", "alpha:notes"]);
   expect(supplemental.found).toBe("Saved");
@@ -30,4 +30,62 @@ it("Uses Home defaults to complete older launcher records while preserving the o
 
   const sunday = await legacy(["alpha:files", "alpha:inventory", "alpha:automations"]);
   expect(sunday.tiles.slice(0, 3)).toEqual([{ tag: "Own", view: "Files" }, { tag: "Own", view: "Wallet" }, { tag: "Own", view: "Workflows" }]);
+
+  const legacyV2 = await legacy(["alpha:inbox", "alpha:calendar", "alpha:notes"], 2);
+  expect(legacyV2).toEqual({
+    found: "Saved",
+    tiles: [
+      { tag: "Own", view: "Inbox" },
+      { tag: "Own", view: "Calendar" },
+      { tag: "Own", view: "Clock" },
+      { tag: "Own", view: "Reminders" },
+      { tag: "Own", view: "Notes" },
+    ],
+  });
+
+  const saved = (raw: string) => Effect.runPromise(parsedTiles((key) => Effect.succeed(key === savedKey ? raw : undefined)));
+
+  const preClockV1 = await saved(JSON.stringify({
+    version: 1,
+    tiles: [{ tag: "Own", view: "Inbox" }, { tag: "Own", view: "Calendar" }, { tag: "Own", view: "Notes" }],
+  }));
+  expect(preClockV1).toEqual({
+    found: "Saved",
+    tiles: [
+      { tag: "Own", view: "Inbox" },
+      { tag: "Own", view: "Calendar" },
+      { tag: "Own", view: "Clock" },
+      { tag: "Own", view: "Reminders" },
+      { tag: "Own", view: "Notes" },
+    ],
+  });
+
+  const noCalendarV1 = await saved(JSON.stringify({
+    version: 1,
+    tiles: [{ tag: "Own", view: "Notes" }, { tag: "Own", view: "Files" }],
+  }));
+  expect(noCalendarV1).toEqual({
+    found: "Saved",
+    tiles: [
+      { tag: "Own", view: "Notes" },
+      { tag: "Own", view: "Files" },
+      { tag: "Own", view: "Clock" },
+      { tag: "Own", view: "Reminders" },
+    ],
+  });
+
+  const explicitV2 = await saved(written([{ tag: "Own", view: "Notes" }]));
+  expect(explicitV2).toEqual({ found: "Saved", tiles: [{ tag: "Own", view: "Notes" }] });
+
+  const emptyV2 = await saved(written([]));
+  expect(emptyV2).toEqual({ found: "Saved", tiles: [] });
+
+  const dupV1 = await saved(JSON.stringify({
+    version: 1,
+    tiles: [{ tag: "Own", view: "Notes" }, { tag: "Own", view: "Notes" }],
+  }));
+  expect(dupV1).toEqual({
+    found: "Saved",
+    tiles: [{ tag: "Own", view: "Notes" }, { tag: "Own", view: "Notes" }],
+  });
 });

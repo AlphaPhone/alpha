@@ -491,6 +491,29 @@ const syncOnBootAndForeground = started(effect {
   try Stream.runForEach(Stream.filter((try Device).visible, (shown) => shown), () => syncClockNow())
 }, "syncing Clock from agent on boot and resume")
 
+const syncWhileClockOpen = started(effect {
+  const device = try Device
+  const shell = Context.getOption(try Effect.context<never>(), Shell.Machine)
+  const shellStream = Option.isSome(shell) ? shell.value.changes : Stream.concat(Stream.succeed(undefined), Stream.never)
+  const visibleStream = Stream.concat(Stream.succeed(try device.showing()), device.visible)
+  const active = Stream.changes(
+    Stream.map(
+      Stream.zipLatest(visibleStream, shellStream),
+      ([visible, shellState]) => visible && (shellState === undefined || Shell.showing(shellState, "Clock")),
+    ),
+  )
+  try Stream.runDrain(Stream.switchMap(active, (open) => {
+    if (!open) return Stream.empty
+    return Stream.fromEffectDrain(effect {
+      try syncClockNow()
+      for (;;) {
+        try sleep(30_000)
+        try syncClockNow()
+      }
+    })
+  }))
+}, "auto-polling Clock from agent while open")
+
 const pushOnLocalMutation = started(effect {
   const coordinator = try activeSyncCoordinator()
   const records = try activeClockRecords()
@@ -539,7 +562,7 @@ const openInstalledClock = started(effect {
   })
 }, "using the installed Clock app")
 
-const clockSync = together(syncOnBootAndForeground, pushOnLocalMutation)
+const clockSync = together(syncOnBootAndForeground, syncWhileClockOpen, pushOnLocalMutation)
 
 /** Resident Clock machines and services, ready for a single-line mount in `apps/app/src/resident.vibe`. */
 export const clockResident = together(

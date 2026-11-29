@@ -39,11 +39,11 @@ export function ListEditorDialog({
             </span>
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="reminder-list-name">List name</Label>
+            <Label htmlFor="reminder-list-name">Name</Label>
             <Input
               id="reminder-list-name"
               value={name}
-              placeholder="Groceries, Work, Errands…"
+              placeholder="List name"
               onChange={(event) => setName(event.target.value)}
               onKeyDown={(event) => { if (event.key === "Enter") handleSave(); }}
             />
@@ -118,13 +118,13 @@ export function DeleteListDialog({
   if (list === null) return null;
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent closeLabel="Cancel delete list">
+      <DialogContent closeLabel="Cancel delete list" {...(itemCount === 0 ? { "aria-describedby": undefined } : {})}>
         <DialogTitle>Delete “{list.name}”?</DialogTitle>
-        <DialogDescription>
-          {itemCount > 0
-            ? `This list has ${itemCount} ${itemCount === 1 ? "reminder" : "reminders"}. Move them to Reminders or delete them with the list.`
-            : "This list is empty and will be removed."}
-        </DialogDescription>
+        {itemCount > 0 ? (
+          <DialogDescription>
+            {`${itemCount} ${itemCount === 1 ? "reminder" : "reminders"}`}
+          </DialogDescription>
+        ) : null}
         <div className="flex flex-col gap-2 pt-2">
           {itemCount > 0 ? (
             <Button

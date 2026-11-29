@@ -37,9 +37,9 @@ export function StopwatchTab({ runtime }: StopwatchTabProps) {
   const resetEvent = { type: "reset" } as const;
 
   return (
-    <section aria-label="Stopwatch" className="flex flex-col gap-5">
-      <Card className="items-center gap-2 py-8 rounded-tile border-0 bg-secondary">
-        <span aria-label="Stopwatch elapsed time" className="font-mono text-4xl font-light tracking-tight tabular-nums text-foreground">
+    <section aria-label="Stopwatch" className="flex flex-col gap-4">
+      <Card className="items-center gap-2 rounded-home-card border-0 bg-secondary py-10">
+        <span aria-label="Stopwatch elapsed time" className="font-mono text-recorder-clock font-light tracking-tight tabular-nums text-foreground">
           {formatStopwatch(totalElapsed)}
         </span>
         {state.laps.length > 0 && (
@@ -51,30 +51,30 @@ export function StopwatchTab({ runtime }: StopwatchTabProps) {
 
       <div className="grid grid-cols-2 gap-3">
         {state.status === "Paused" ? (
-          <Button variant="secondary" disabled={!sw.can(resetEvent)} onClick={() => void sw.send(resetEvent)}>
+          <Button variant="secondary" className="min-h-12 rounded-full" disabled={!sw.can(resetEvent)} onClick={() => void sw.send(resetEvent)}>
             <Undo2 aria-hidden className="size-4.5" />
             Reset
           </Button>
         ) : (
-          <Button variant="secondary" disabled={!sw.can(lapEvent)} onClick={() => void sw.send(lapEvent)}>
+          <Button variant="secondary" className="min-h-12 rounded-full" disabled={!sw.can(lapEvent)} onClick={() => void sw.send(lapEvent)}>
             Lap
           </Button>
         )}
 
         {state.status === "Reset" && (
-          <Button disabled={!sw.can(startEvent)} onClick={() => void sw.send(startEvent)}>
+          <Button className="min-h-12 rounded-full" disabled={!sw.can(startEvent)} onClick={() => void sw.send(startEvent)}>
             <Play aria-hidden className="size-4.5" />
             Start
           </Button>
         )}
         {state.status === "Running" && (
-          <Button variant="destructive" disabled={!sw.can(pauseEvent)} onClick={() => void sw.send(pauseEvent)}>
+          <Button variant="destructive" className="min-h-12 rounded-full" disabled={!sw.can(pauseEvent)} onClick={() => void sw.send(pauseEvent)}>
             <Pause aria-hidden className="size-4.5" />
             Pause
           </Button>
         )}
         {state.status === "Paused" && (
-          <Button disabled={!sw.can(resumeEvent)} onClick={() => void sw.send(resumeEvent)}>
+          <Button className="min-h-12 rounded-full" disabled={!sw.can(resumeEvent)} onClick={() => void sw.send(resumeEvent)}>
             <Play aria-hidden className="size-4.5" />
             Resume
           </Button>
@@ -82,13 +82,13 @@ export function StopwatchTab({ runtime }: StopwatchTabProps) {
       </div>
 
       {reversedLaps.length > 0 && (
-        <Card className="gap-2 p-0 rounded-tile border-0 bg-secondary">
-          <div className="grid grid-cols-3 border-b border-border px-4 py-2 text-xs font-semibold text-muted-foreground">
+        <Card className="gap-0 overflow-hidden rounded-tile border-0 bg-secondary p-0">
+          <div className="grid grid-cols-3 border-b border-border/60 px-4 py-2 text-xs font-medium text-muted-foreground">
             <span>Lap</span>
             <span className="text-right">Split</span>
             <span className="text-right">Total</span>
           </div>
-          <ul className="divide-y divide-border" aria-label="Recorded laps">
+          <ul className="divide-y divide-border/60" aria-label="Recorded laps">
             {reversedLaps.map((entry) => {
               const idx = entry.number - 1;
               const isBest = idx === bestIdx;

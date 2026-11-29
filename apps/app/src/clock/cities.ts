@@ -15,6 +15,7 @@ export interface CityClockReading {
   readonly offsetLabel: string;
   readonly dayDelta: "Today" | "Tomorrow" | "Yesterday";
   readonly zoneAbbr: string;
+  readonly isDaytime: boolean;
 }
 
 const RAW_CITIES: ReadonlyArray<readonly [string, string, string]> = [
@@ -271,13 +272,13 @@ function offsetMinutesFromParts(zoned: ZonedParts, roundedNowMs: number): number
 }
 
 function formatRelativeOffset(diffMinutes: number): string {
-  if (diffMinutes === 0) return "Same time";
+  if (diffMinutes === 0) return "0h";
   const sign = diffMinutes > 0 ? "+" : "−";
   const abs = Math.abs(diffMinutes);
   const hours = Math.floor(abs / 60);
   const mins = abs % 60;
-  if (mins === 0) return `${sign}${hours} hr`;
-  return `${sign}${hours} hr ${mins} min`;
+  if (mins === 0) return `${sign}${hours}h`;
+  return `${sign}${hours}h ${mins}m`;
 }
 
 /** Precomputed host-zone reference snapshot for formatting multiple world cities in one pass. */
@@ -319,5 +320,6 @@ export function formatCityClock(
   const targetDay = Date.UTC(target.year, target.month - 1, target.day);
   const dayDelta = targetDay > ref.localDay ? "Tomorrow" : targetDay < ref.localDay ? "Yesterday" : "Today";
   const diffMinutes = offsetMinutesFromParts(target, ref.roundedNowMs) - ref.localOffsetMinutes;
-  return { time, period, offsetLabel: formatRelativeOffset(diffMinutes), dayDelta, zoneAbbr };
+  const isDaytime = target.hour >= 6 && target.hour < 19;
+  return { time, period, offsetLabel: formatRelativeOffset(diffMinutes), dayDelta, zoneAbbr, isDaytime };
 }
