@@ -111,7 +111,7 @@ function Plans({ runtime, shelf, canSubscribe, subscription }: {
                   <strong className="text-lg font-semibold">{offer.name}</strong>
                   <span className="text-sm">{price(offer.amountCents)}<span className="text-muted-foreground">/month</span></span>
                 </div>
-                {Number.isFinite(allowance) ? <p className="text-sm text-muted-foreground">{price(Math.round(allowance * 100))} of AI usage each month</p> : null}
+                {Number.isFinite(allowance) ? <p className="text-sm text-muted-foreground">{price(Math.round(allowance * 100))}/mo allowance</p> : null}
                 {canSubscribe && catalog?.buyer && !shown && can(review)
                   ? <Button className="mt-2" aria-label={`Review ${offer.name} subscription`} onClick={() => void send(review)}>Subscribe</Button> : null}
               </li>
@@ -381,12 +381,12 @@ function AccountCodes({ runtime }: Pick<Shown<Resident | CheckoutRuntime | CodeR
   const ownCodeExit = state.referral.status === "Loaded" ? runtime.runSyncExit(referralCode(state.authority)) : undefined;
   const ownCode = ownCodeExit && Exit.isSuccess(ownCodeExit) ? ownCodeExit.value : undefined;
   const busy = sending || state.unsettled || billing.unsettled || billing.pending || billing.visit.open || billing.visit.orphan;
-  const message = state.notice === "Redeemed" ? "Code redeemed" : state.notice === "NotRedeemed" ? "The code couldn’t be redeemed."
-    : state.notice === "ReferralApplied" ? "Referral applied."
-    : state.notice === "ReferralInvalid" ? "That referral code is invalid."
-    : state.notice === "ReferralUsed" ? "A referral was already applied."
-    : state.notice === "ReferralRefused" ? "The referral couldn’t be applied."
-    : state.notice === "OutcomeUnknown" ? "Alpha couldn’t confirm the outcome. Check your plan before using another code." : "";
+  const message = state.notice === "Redeemed" ? "Code redeemed" : state.notice === "NotRedeemed" ? "Couldn’t redeem code"
+    : state.notice === "ReferralApplied" ? "Referral applied"
+    : state.notice === "ReferralInvalid" ? "Invalid referral code"
+    : state.notice === "ReferralUsed" ? "Referral already applied"
+    : state.notice === "ReferralRefused" ? "Couldn’t apply referral"
+    : state.notice === "OutcomeUnknown" ? "Status unconfirmed · Check plan" : "";
   return (
     <details className="rounded-lg border px-3 py-2">
       <summary className="flex min-h-9 cursor-pointer items-center gap-2 rounded-sm text-sm font-medium">

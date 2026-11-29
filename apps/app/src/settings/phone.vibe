@@ -5,7 +5,7 @@ import * as Pages from "../../gen/app__settings.effect.vibe"
 import { CarrierSetup } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { type Nearby, WiFi } from "../platform/index.vibe"
-import { type Due, type Job, answer, applying, due, following, hearing, reacting, together, untimed } from "../runtime/index.vibe"
+import { type Due, type Job, answer, applying, contained, due, following, hearing, reacting, started, together, untimed } from "../runtime/index.vibe"
 import { type Shelf, createShelf } from "../runtime/index.vibe"
 
 /** The networks the last scan found, kept beside the machine that counts them: the rows of the Network page. */
@@ -66,11 +66,32 @@ function networkTimers(state: Network.Network): ReadonlyArray<Due<Network.Event,
   return waits.flatMap(([busy, key, at, event]) => (busy ? [due<Network.Event, []>(key, at, event)] : []))
 }
 
+const pollNetwork = started(effect {
+  const machine = try Network.Machine
+  const pages = try Pages.Machine
+  const device = try Device
+  const active = Stream.changes(Stream.map(
+    Stream.zipLatest(
+      Stream.map(pages.changes, (state) => state.page === "NetworkPage"),
+      Stream.concat(Stream.fromEffect(device.showing()), device.visible),
+    ),
+    ([onNetwork, shown]) => onNetwork && shown,
+  ))
+  const ticks = Stream.switchMap(active, (on) => on ? Stream.fromSchedule(Schedule.spaced("15 seconds")) : Stream.empty)
+  try Stream.runForEach(ticks, effect () => {
+    const state = try machine.get()
+    if ((try pages.get()).page === "NetworkPage" && (try device.showing()) && Network.canRescan(state, untimed)) {
+      try contained(machine.send({ type: "rescan", at: untimed }), "auto rescan nearby networks")
+    }
+  })
+}, "network nearby auto rescan")
+
 const network = Layer.provideMerge(together(
   reacting(Network, { carry: carryNetwork, timers: networkTimers }),
   // spec/app/settings/network.md, "Opening the page scans and reads whether the phone is online, each unless already asked, with ten seconds to answer"; spec/app/settings/network.md, "Leaving the page retires what it asked and forgets what it found; a join in flight is Android's and goes on"
   following(Pages.Machine, (state) => state.page === "NetworkPage", Network.Machine, (shown): Network.Event => (shown ? { type: "opened", at: untimed } : { type: "leave" })),
   applying(Network.Machine, (state) => state.found === 0, effect (empty) => { if (empty) try (try Found).set([]) }),
+  pollNetwork,
 ), found)
 
 // spec/app/settings/carrier.md, "Only the newest read's answer is shown; a read that failed or was not answered in time shows nothing"

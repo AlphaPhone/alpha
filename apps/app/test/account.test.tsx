@@ -709,11 +709,7 @@ describe("Account", () => {
     expect(document.body.textContent).toContain("On-device AI");
     expect(document.body.textContent).not.toContain("No active plan (AI off)");
 
-    const loadPlansBtn = Array.from(document.querySelectorAll("button")).find((btn) => btn.textContent === "Load plans & invoices");
-    await drawn(async () => {
-      loadPlansBtn?.click();
-      await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
-    });
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
     const subscribeBtn = Array.from(document.querySelectorAll("button")).find((btn) => btn.textContent === "Subscribe");
     expect(subscribeBtn).toBeDefined();
     expect(subscribeBtn?.disabled).toBe(false);

@@ -350,12 +350,38 @@ const probing = started(effect {
   else desk.setProbingAfterSignIn(false)
 }, "probing resident agent connection")
 
+const autoReconnect = started(effect {
+  const boot = try Startup.Machine
+  const desk = try StartupDesk
+  const device = try Device
+  const needPoll = Stream.changes(Stream.map(
+    Stream.zipLatest(
+      boot.changes,
+      Stream.concat(Stream.fromEffect(device.showing()), device.visible),
+    ),
+    ([state, shown]) => shown && (state.connection === "Unreachable" || state.connection === "Offline"),
+  ))
+  const ticks = Stream.switchMap(needPoll, (active) => active
+    ? Stream.merge(
+      Stream.as(Stream.filter(device.visible, (shown) => shown), undefined),
+      Stream.as(Stream.fromSchedule(Schedule.spaced("15 seconds")), undefined),
+    )
+    : Stream.empty)
+  try Stream.runForEach(ticks, effect () => {
+    const snap = desk.snapshot()
+    if (snap.agentHealthy === true || snap.retrying || snap.probingAfterSignIn) return
+    const outcome = try desk.checkAgent()
+    if (outcome === "Connected") desk.finishRetry(outcome)
+  })
+}, "auto reconnecting resident agent")
+
 /** Startup core machines without Access.Machine (safe alongside existing `startupReview` in resident.vibe). */
 export const startupCore = together(
   startupDesk,
   bootMachine,
   resuming,
   probing,
+  autoReconnect,
   startupInstance,
   startupJournal,
   startupRecovery,
