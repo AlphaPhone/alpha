@@ -280,7 +280,7 @@ describe("Updates", () => {
     expect(world.update.installs[0]?.automatic).toBe(true);
   });
 
-  it("Connecting engagement from account session blocks automatic updates until settled (spec/app/update/index.md, \"Alpha holds what the phone reports, the owner's activity, the check, the saved offer and whether an install is under way\")", async () => {
+  it(`Connecting engagement from account session blocks automatic updates until settled (spec/app/update/index.md, "Alpha holds what the phone reports, the owner's activity, the check, the saved offer and whether an install is under way")`, async () => {
     const world = phoneWith([release(121)]);
     world.update.permission = "permission-required";
     const { alpha } = await open(world, only("home", "overlay", "notice"));
@@ -322,7 +322,7 @@ describe("Updates", () => {
     expect(world.update.installs).toHaveLength(2);
   });
 
-  it("System update Settings row shows only on a phone with a system updater and hands off to Android (spec/app/settings/android.md, \"Each Android page is offered on the Settings page it belongs to\"; spec/app/settings/android.md, \"Android says whether it opened that page, a nearby one, or none\")", async () => {
+  it('System update Settings row shows only on a phone with a system updater and hands off to Android (spec/app/settings/android.md, "Each Android page is offered on the Settings page it belongs to"; spec/app/settings/android.md, "Android says whether it opened that page, a nearby one, or none")', async () => {
     const settingsMounts = only("home", "view:Settings", "settings/update", "overlay", "notice");
     const openGeneral = async (world: ReturnType<typeof scene>) => {
       const opened = await open(world, settingsMounts);
