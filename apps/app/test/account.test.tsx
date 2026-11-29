@@ -33,7 +33,7 @@ import { rooted, together, untimed, whole } from "../src/runtime/index.vibe";
 import { SignIn as StartupSignInView, useFirstRun } from "../src/startup/SignIn.tsx";
 import { StartupSignIn, checkSignIn, signInClock, signInShelf, startupSignIn } from "../src/startup/signIn.vibe";
 import { engagements } from "../src/update/activity.vibe";
-import { closeAll, drawn, press, seen, underAct } from "./alpha.tsx";
+import { closeAll, drawn, fill, press, seen, underAct } from "./alpha.tsx";
 import { type AccountScene, accountPlatform, accountScene, makeSnapshot } from "./fakes/account.ts";
 
 underAct();
@@ -389,7 +389,7 @@ describe("Account", () => {
     // spec/app/account/google.md, "Story: Connect a Google account"
     await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: false, send: false, signIn, origin: "ByOwner", now: untimed })));
     await waitFor(runtime, Google.Machine, (g) => g.tab.open);
-    expect(scene.openedExternalUrls.some((u) => u.includes("accounts.google.test"))).toBe(true);
+    expect(scene.openedExternalUrls.some((u) => u.startsWith("https://accounts.google.com/o/oauth2/v2/auth"))).toBe(true);
     const existingGoogle = scene.googleAccounts[0];
     scene.googleAccounts = [{ ...existingGoogle, grantedCapabilities: ["google.basic_identity", "google.gmail.triage"] }];
     await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "stopWaiting" })));
@@ -403,6 +403,109 @@ describe("Account", () => {
     const shelfAfter = runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot())));
     expect(shelfAfter.pausedSyncAccounts).toContain(firstId);
     expect(shelfAfter.forgottenMailAccounts).toContain(firstId);
+  });
+
+  it("reauthenticates and opens Google consent when Connect Google requires a fresh phone session (spec/app/account/google.md, \"Story: Connect a Google account\")", async () => {
+    const { scene, runtime } = await bootAccount({
+      signedIn: true,
+      googleAccounts: [],
+      googleConnectReauthRequired: true,
+      googleReauthOutcome: "confirmed",
+    });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 0);
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed })));
+    await vi.waitFor(() => {
+      expect(scene.googleReauthCalls).toEqual([{ method: "google" }]);
+      expect(scene.openedExternalUrls).toEqual(["https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test"]);
+    });
+    expect((await runtime.runPromise(Google.Machine.use((m) => m.get()))).tab.open).toBe(true);
+
+    scene.googleAccounts = [{
+      connected: true,
+      identity: { email: "owner@gmail.com" },
+      grantedCapabilities: ["google.basic_identity", "google.gmail.triage", "google.gmail.mailbox", "google.gmail.manage", "google.gmail.send", "google.calendar.read", "google.calendar.write"],
+      connectionId: "conn-new",
+      linkedAt: "2026-11-28T00:00:00Z",
+    }];
+    await seen(false);
+    await seen(true);
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
+  });
+
+  it("closes the waiting banner and reports failure or denial when Google connect cannot open or reauth is cancelled (spec/app/account/google.md, \"Story: Connect a Google account\")", async () => {
+    const { scene, runtime } = await bootAccount({
+      signedIn: true,
+      googleAccounts: [],
+      googleConnectReauthRequired: true,
+      googleReauthOutcome: "cancelled",
+    });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded");
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed })));
+    await waitFor(runtime, Google.Machine, (g) => !g.tab.open && g.note === "Denied" && g.list.status === "Loaded");
+    expect(scene.openedExternalUrls).toEqual([]);
+
+    scene.googleConnectReauthRequired = false;
+    scene.googleConnectStatus = 503;
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed })));
+    await waitFor(runtime, Google.Machine, (g) => !g.tab.open && g.note === "Failed" && g.list.status === "Loaded");
+    expect(scene.openedExternalUrls).toEqual([]);
+
+    scene.googleConnectStatus = 200;
+    scene.googleConnectAuthUrl = "https://evil.example/oauth";
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed })));
+    await waitFor(runtime, Google.Machine, (g) => !g.tab.open && g.note === "Failed" && g.list.status === "Loaded");
+    expect(scene.openedExternalUrls).toEqual([]);
+
+    scene.googleConnectAuthUrl = "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test";
+    scene.openExternalFails = true;
+    await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed })));
+    await waitFor(runtime, Google.Machine, (g) => !g.tab.open && g.note === "Failed" && g.list.status === "Loaded");
+    expect(scene.openedExternalUrls).toEqual([]);
+  });
+
+  it("confirms via email code in Account Google view when Google reauth is unavailable (spec/app/account/google.md, \"Story: Connect a Google account\")", async () => {
+    const { alpha, scene, runtime } = await bootAccount({
+      signedIn: true,
+      googleAccounts: [],
+      methods: { email: true, sms: false, google: false },
+      googleConnectReauthRequired: true,
+    });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded");
+    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
+
+    const googleTab = [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent === "Google");
+    expect(googleTab).toBeDefined();
+    await drawn(() => {
+      googleTab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      googleTab?.click();
+    });
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Connect Google"));
+
+    await press("Connect Google");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Confirm it’s you"));
+    expect(scene.googleReauthCalls).toEqual([{ method: "email", email: "owner@alpha.test" }]);
+    expect(scene.openedExternalUrls).toEqual([]);
+
+    await press("Not now");
+    await waitFor(runtime, Google.Machine, (g) => !g.tab.open && g.note === "Denied" && g.list.status === "Loaded");
+    expect(scene.signInCancelledAttempts.length).toBeGreaterThan(0);
+
+    await press("Connect Google");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Confirm it’s you"));
+    await fill("Confirmation code", "000000");
+    await press("Verify code");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Check the code and try again."));
+    expect(scene.openedExternalUrls).toEqual([]);
+
+    await fill("Confirmation code", "123456");
+    await press("Verify code");
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test"]));
+    expect(document.body.textContent).toContain("Finish connecting Google in your browser");
   });
 
   it("reviews and archives kept records after an agent storage failure and renders Account sheet UI (spec/app/account/records.md, \"Story: Restart after a failure that kept records\")", async () => {
