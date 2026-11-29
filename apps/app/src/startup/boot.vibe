@@ -364,7 +364,7 @@ const autoReconnect = started(effect {
   const ticks = Stream.switchMap(needPoll, (active) => active
     ? Stream.merge(
       Stream.as(Stream.filter(device.visible, (shown) => shown), undefined),
-      Stream.as(Stream.fromSchedule(Schedule.spaced("15 seconds")), undefined),
+      Stream.as(Stream.take(Stream.fromSchedule(Schedule.exponential("5 seconds")), 6), undefined),
     )
     : Stream.empty)
   try Stream.runForEach(ticks, effect () => {

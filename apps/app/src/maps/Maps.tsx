@@ -331,7 +331,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     ...(disclosing ? ["Maps uses your location for positioning and routing. Your agent isn't told your location."] : []),
     ...(needsCredits ? [creditsNotice] : []),
     ...(state.link.unoffered && !seen.insufficientCredits ? ["Maps unavailable"] : []),
-    ...(retryMap ? ["Map unavailable"] : []),
+    ...(retryMap ? ["Map render failed"] : []),
     ...(refused ? ["Location permission needed"] : []),
     ...(state.link.coverage.status === "Failed" && !holding(state.link) ? ["Maps unreachable"] : []),
     ...(holding(state.link) && !seen.insufficientCredits ? [waitNotice(state.link.wait, state.link.held)] : []),

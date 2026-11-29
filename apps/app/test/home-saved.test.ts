@@ -31,17 +31,16 @@ it("Uses Home defaults to complete older launcher records while preserving the o
   const sunday = await legacy(["alpha:files", "alpha:inventory", "alpha:automations"]);
   expect(sunday.tiles.slice(0, 3)).toEqual([{ tag: "Own", view: "Files" }, { tag: "Own", view: "Wallet" }, { tag: "Own", view: "Workflows" }]);
 
+  const upgradedTiles = [
+    { tag: "Own", view: "Inbox" },
+    { tag: "Own", view: "Calendar" },
+    { tag: "Own", view: "Clock" },
+    { tag: "Own", view: "Reminders" },
+    { tag: "Own", view: "Notes" },
+  ];
+
   const legacyV2 = await legacy(["alpha:inbox", "alpha:calendar", "alpha:notes"], 2);
-  expect(legacyV2).toEqual({
-    found: "Saved",
-    tiles: [
-      { tag: "Own", view: "Inbox" },
-      { tag: "Own", view: "Calendar" },
-      { tag: "Own", view: "Clock" },
-      { tag: "Own", view: "Reminders" },
-      { tag: "Own", view: "Notes" },
-    ],
-  });
+  expect(legacyV2).toEqual({ found: "Saved", tiles: upgradedTiles });
 
   const saved = (raw: string) => Effect.runPromise(parsedTiles((key) => Effect.succeed(key === savedKey ? raw : undefined)));
 
@@ -49,16 +48,7 @@ it("Uses Home defaults to complete older launcher records while preserving the o
     version: 1,
     tiles: [{ tag: "Own", view: "Inbox" }, { tag: "Own", view: "Calendar" }, { tag: "Own", view: "Notes" }],
   }));
-  expect(preClockV1).toEqual({
-    found: "Saved",
-    tiles: [
-      { tag: "Own", view: "Inbox" },
-      { tag: "Own", view: "Calendar" },
-      { tag: "Own", view: "Clock" },
-      { tag: "Own", view: "Reminders" },
-      { tag: "Own", view: "Notes" },
-    ],
-  });
+  expect(preClockV1).toEqual({ found: "Saved", tiles: upgradedTiles });
 
   const noCalendarV1 = await saved(JSON.stringify({
     version: 1,

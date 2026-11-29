@@ -100,7 +100,7 @@ function ClockTabs({ isDisabled }: { isDisabled?: (tab: Tab) => boolean }) {
       {TABS.map((item) => {
         const Icon = item.icon;
         return (
-          <TabsTrigger key={item.value} value={item.value} disabled={isDisabled?.(item.value)} className="gap-1.5 px-2 text-xs sm:px-3 sm:text-sm">
+          <TabsTrigger key={item.value} value={item.value} disabled={isDisabled?.(item.value)} className="inline-flex items-center justify-center gap-1 whitespace-nowrap px-2 text-xs sm:gap-1.5 sm:px-3 sm:text-sm">
             <Icon aria-hidden className="size-3.5 shrink-0" />
             {item.label}
           </TabsTrigger>

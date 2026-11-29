@@ -645,7 +645,7 @@ describe("Notes", () => {
     await fill("Summary", "The door closes at dusk on Thursday.");
     await fill("Action items", "Check the door");
     await pressOnTop("Save recording summary");
-    await rendered(() => expect(document.body.textContent).toContain("Recording summary saved."));
+    await rendered(() => expect(document.body.textContent).toContain("Saved to Notes"));
     expect(world.notes.notes.find((one) => one.id === noteId)).toMatchObject({
       title: before?.title, body: before?.body,
       format: { kind: "voice", data: { ...before?.format?.data, summary: ["The door closes at dusk on Thursday."], actions: [{ t: "Check the door", done: false }] } },

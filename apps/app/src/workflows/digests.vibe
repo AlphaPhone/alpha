@@ -446,7 +446,10 @@ const liveSync = started(effect {
     if (state.open && Plan.canRefresh(state)) try ignore(plan.send({ type: "refresh" }))
   }
   const resumed = Stream.filter(device.visible, (visible) => visible)
-  const periodic = Stream.fromSchedule(Schedule.spaced("30 seconds"))
+  const periodic = Stream.switchMap(
+    Stream.changes(Stream.map(plan.changes, (s) => s.open)),
+    (open) => open ? Stream.fromSchedule(Schedule.spaced("30 seconds")) : Stream.empty,
+  )
   try Stream.runForEach(Stream.merge(resumed, periodic), () => triggerRefresh)
 }, "refreshing digests on return and periodically")
 

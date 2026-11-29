@@ -248,7 +248,8 @@ const liveSync = started(effect {
   const device = try Device
   const shell = try Shell
   const list = try List.Machine
-  const periodic = Stream.fromSchedule(Schedule.spaced("30 seconds"))
+  const inFront = Stream.changes(Stream.map(shell.changes, (where) => place(where) === "Workflows" && where.assistant === "Bar"))
+  const periodic = Stream.switchMap(inFront, (visible) => visible ? Stream.fromSchedule(Schedule.spaced("30 seconds")) : Stream.empty)
   try Stream.runForEach(periodic, () => effect {
     if (!(try device.showing())) return
     const where = try shell.get()

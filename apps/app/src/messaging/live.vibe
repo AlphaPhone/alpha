@@ -1,0 +1,31 @@
+// spec/app/slack/index.md, "Story: Switch workspaces and browse Slack conversations with strict isolation"; spec/app/telegram/index.md, "Story: Browse and search my Telegram chats"
+import * as Shell from "../../gen/app__shell.effect.vibe"
+import { Device } from "../platform/index.vibe"
+import { started } from "../runtime/index.vibe"
+
+/** Refreshes a messaging view on foreground return, view return, and every 30s while active. */
+export function liveMessagingRefresh<R>(
+  view: Shell.View,
+  label: string,
+  active: Stream.Stream<boolean, never, R>,
+  refresh: void!!R,
+) {
+  return started(effect {
+    const device = try Device
+    const shell = Option.getOrUndefined(try Effect.serviceOption(Shell.Machine))
+    const resumed = Stream.filter(device.visible, (front) => front)
+    const returned = shell
+      ? Stream.drop(Stream.filter(Stream.changes(Stream.map(shell.changes, (s) => Shell.showing(s, view))), (on) => on), 1)
+      : Stream.empty
+    const periodic = Stream.switchMap(
+      Stream.changes(active),
+      (on) => on ? Stream.fromSchedule(Schedule.spaced("30 seconds")) : Stream.empty,
+    )
+    const triggers = Stream.merge(Stream.merge(resumed, returned), periodic)
+    try Stream.runForEach(triggers, () => effect {
+      if (!(try device.showing())) return
+      if (shell && !Shell.showing(try shell.get(), view)) return
+      try refresh
+    })
+  }, label)
+}

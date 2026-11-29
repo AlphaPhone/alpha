@@ -151,7 +151,8 @@ const resumed = started(effect {
 const liveSync = started(effect {
   const device = try Device
   const wallet = try Wallet.Machine
-  const periodic = Stream.fromSchedule(Schedule.spaced("20 seconds"))
+  const showingWallet = Stream.changes(Stream.map(wallet.changes, (s) => s.showing && (s.custody === "Ready" || s.custody === "Unavailable")))
+  const periodic = Stream.switchMap(showingWallet, (ready) => ready ? Stream.fromSchedule(Schedule.spaced("20 seconds")) : Stream.empty)
   try Stream.runForEach(periodic, () => effect {
     if (!(try device.showing())) return
     const state = try wallet.get()

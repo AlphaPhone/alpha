@@ -162,7 +162,7 @@ describe("Files on a phone", () => {
     world.files.listMost = 0;
     await choose("Refresh");
     await until(alpha, runtime, Browser, (s) => s.listing.status === "Loaded" && s.items.length === 0);
-    expect([document.body.textContent?.includes("Nothing here"), document.body.textContent?.includes("Only part of this place could be read")]).toEqual([false, true]);
+    expect([document.body.textContent?.includes("Nothing here"), document.body.textContent?.includes("Partial listing")]).toEqual([false, true]);
     world.files.listMost = 5_000;
 
     // spec/app/files/index.md, "The place showing is read again when asked, and only its newest answer is taken; a folder that no longer exists brings the owner back to the top and says so, never that the storage is unavailable"

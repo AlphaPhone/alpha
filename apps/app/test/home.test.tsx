@@ -720,12 +720,13 @@ describe("Home on a phone", () => {
 
     const started = native.manualLeases.length;
     native.incoming = [initial, missed, refreshed];
-    await press("Refresh digests");
+    await later(alpha, 30_000);
     await vi.waitFor(() => expect(results()).toHaveLength(3), { timeout: 5_000 });
     expect(native.manualLeases.slice(started)).toEqual([native.snapshot.lease]);
 
+    const refreshedLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(Date.parse(refreshed.scheduledAt));
     await drawn(() => {
-      const row = results().find((item) => item.textContent?.includes(new Date(refreshed.scheduledAt).toLocaleString()));
+      const row = results().find((item) => item.textContent?.includes(refreshedLabel));
       if (row === undefined) throw new Error("Refreshed digest unavailable");
       row.click();
     });

@@ -613,7 +613,7 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(listening()?.getAttribute("aria-checked")).toBe("false"));
     expect(button(/^Microphone may be on/)).toBeUndefined();
     await press("Listening settings");
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Listening settings are unavailable"));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Listening settings unavailable"));
     listener.openSettings = true;
     await tap("Listening");
     await vi.waitFor(() => expect(world.settings.opened).toEqual(["home", "sense-settings"]));
