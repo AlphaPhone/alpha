@@ -12,24 +12,48 @@ import android.os.Bundle;
  * and returning focus to whichever Alpha app initiated checkout without spawning the monolith launcher.
  */
 public final class AlphaBillingReturnActivity extends Activity {
+    private static final String SETTINGS_PACKAGE = "ai.alphacompute.settings";
+
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         boolean captured = BillingReturn.capture(getIntent());
         if (captured) {
             MainActivity.notifyBillingReturn();
             String callerPkg = BillingReturn.consumeCheckoutCaller();
-            if (callerPkg != null
-                && !AlphaIpcContract.CORE_PACKAGE.equals(callerPkg)
-                && AlphaIpcContract.hasCoreSignature(this, callerPkg)) {
-                bringPackageToFront(callerPkg);
-            } else if (MainActivity.isLive()) {
-                bringPackageToFront(getPackageName());
-            } else if (AlphaIpcContract.hasCoreSignature(this, "ai.alphacompute.settings")) {
-                bringPackageToFront("ai.alphacompute.settings");
+            boolean callerTrusted = callerPkg != null && AlphaIpcContract.hasCoreSignature(this, callerPkg);
+            boolean settingsInstalled = AlphaIpcContract.hasCoreSignature(this, SETTINGS_PACKAGE);
+            String target = resolveReturnPackage(
+                callerPkg,
+                callerTrusted,
+                MainActivity.isLive(),
+                settingsInstalled,
+                getPackageName()
+            );
+            if (target != null && !target.isBlank()) {
+                bringPackageToFront(target);
             }
         }
         finish();
         overridePendingTransition(0, 0);
+    }
+
+    static String resolveReturnPackage(
+        String callerPkg,
+        boolean callerTrusted,
+        boolean mainLive,
+        boolean settingsInstalled,
+        String corePackage
+    ) {
+        if (callerPkg != null && !AlphaIpcContract.CORE_PACKAGE.equals(callerPkg) && callerTrusted) {
+            return callerPkg;
+        }
+        if (mainLive) {
+            return corePackage;
+        }
+        if (settingsInstalled) {
+            return SETTINGS_PACKAGE;
+        }
+        return corePackage;
     }
 
     private void bringPackageToFront(String packageName) {

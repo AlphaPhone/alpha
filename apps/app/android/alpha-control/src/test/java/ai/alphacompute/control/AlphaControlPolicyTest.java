@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONObject;
 import org.junit.Test;
@@ -392,8 +393,8 @@ public final class AlphaControlPolicyTest {
                 return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(StandardCharsets.UTF_8)));
             },
             null,
-            null,
-            () -> false,
+            (includeNonInteractive, maxNodes, shot) -> 0,
+            () -> true,
             0L
         );
         try {
@@ -407,6 +408,57 @@ public final class AlphaControlPolicyTest {
         }
     }
 
+    /** Verify disconnected TierNone does not poll `/api/alpha-control/next` until a control service connects, and halts polling on disconnect. */
+    @Test
+    public void testIdleTierNoneSkipsPollingUntilConnected() throws Exception {
+        AtomicBoolean live = new AtomicBoolean(false);
+        AtomicInteger pollCount = new AtomicInteger(0);
+        CountDownLatch connectedPoll = new CountDownLatch(1);
+        CountDownLatch connectedPush = new CountDownLatch(1);
+        CountDownLatch disableInterrupt = new CountDownLatch(1);
+        AlphaUiControlExecutor executor = new AlphaUiControlExecutor(
+            null,
+            (method, path, body) -> {
+                if ("GET".equals(method) && "/api/alpha-control/next".equals(path)) {
+                    pollCount.incrementAndGet();
+                    connectedPoll.countDown();
+                }
+                if ("POST".equals(method) && "/api/alpha-control/interrupt".equals(path)) {
+                    disableInterrupt.countDown();
+                }
+                return CompletableFuture.completedFuture(
+                    new AlphaUiControlExecutor.TransportResponse(200, "{\"op\":null}".getBytes(StandardCharsets.UTF_8))
+                );
+            },
+            null,
+            (includeNonInteractive, maxNodes, shot) -> {
+                connectedPush.countDown();
+                return 1;
+            },
+            live::get,
+            0L
+        );
+        try {
+            executor.start();
+            check(!connectedPoll.await(650, TimeUnit.MILLISECONDS), "disconnected TierNone must not poll /api/alpha-control/next");
+            check(pollCount.get() == 0, "idle poll count must remain zero while disconnected");
+
+            live.set(true);
+            executor.onServiceStateChanged(true);
+            check(connectedPush.await(2, TimeUnit.SECONDS), "connecting service must push an observation");
+            check(connectedPoll.await(2, TimeUnit.SECONDS), "connecting service must wake polling");
+
+            live.set(false);
+            executor.onServiceStateChanged(false);
+            check(disableInterrupt.await(2, TimeUnit.SECONDS), "disconnecting service must emit service_disabled interrupt");
+            int pollsAfterDisconnect = pollCount.get();
+            Thread.sleep(650);
+            check(pollCount.get() == pollsAfterDisconnect, "polling must stay stopped after service disconnects");
+        } finally {
+            executor.stop();
+        }
+    }
+
     /** Standalone JVM entry point for fast verification without Gradle overhead. */
     public static void main(String[] args) throws Exception {
         AlphaControlPolicyTest suite = new AlphaControlPolicyTest();
@@ -414,5 +466,6 @@ public final class AlphaControlPolicyTest {
         suite.testExecutorRefusals();
         suite.testExecutorExceptionReceiptDeduplicationAndLifecycle();
         suite.testStartupPushPostActuationSnapshotAndDedicatedInterruptWorker();
+        suite.testIdleTierNoneSkipsPollingUntilConnected();
     }
 }

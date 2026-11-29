@@ -411,22 +411,22 @@ pure def channelHealthy(c: Served): bool =
 pure def lawAnotherSignerIsUnhealthy(served: Served): bool = not(channelHealthy({ ...served, signer: false }))
 ```
 
-### Phones read the launcher channel from the stable release of Alpha's repository, eliza-research/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid
+### Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid
 
 The manifest is `alpha-update-stable.json` under the release tagged
 `app-stable-alphacompute`, and each APK is `alpha-phone-<version>.apk`
 beside it. A manifest still names an APK by an address of
-eliza-research/alphaphone, alphacompute/alpha or alphacompute/alphaphone
-where an earlier writer kept one, and the retired `app-stable` tag is read
-for those phones only.
+eliza-research/alpha, eliza-research/alphaphone, alphacompute/alpha or
+alphacompute/alphaphone where an earlier writer kept one, and the retired
+`app-stable` tag is read for those phones only.
 
 ```quint
-pure val channelRepository = "eliza-research/alpha"
+pure val channelRepository = "AlphaPhone/alpha"
 pure val channelRepositoryId = 1396333361
 pure val channelTag = "app-stable-alphacompute"
 pure val retiredTag = "app-stable"
 pure val channelManifest = "alpha-update-stable.json"
-pure val earlierRepositories = Set("eliza-research/alphaphone", "alphacompute/alpha", "alphacompute/alphaphone")
+pure val earlierRepositories = Set("eliza-research/alpha", "eliza-research/alphaphone", "alphacompute/alpha", "alphacompute/alphaphone")
 
 pure def keptBy(repository: str): bool = repository == channelRepository or earlierRepositories.contains(repository)
 ```

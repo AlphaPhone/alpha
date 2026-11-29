@@ -37,6 +37,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
@@ -618,6 +619,22 @@ public final class AlphaCorePluginDispatch {
                 if ("system".equals(page)) {
                     try {
                         context.startActivity(AlphaDevicePlugin.handOff(new Intent(Settings.ACTION_SETTINGS)));
+                        resolve.accept(new JSONObject().put("status", "opened").put("page", page).put("specific", true));
+                    } catch (JSONException | RuntimeException unavailable) {
+                        reject.accept("UNAVAILABLE", "This Android settings page is unavailable");
+                    }
+                    return;
+                }
+                if ("system-update".equals(page)) {
+                    try {
+                        Intent intent = new Intent(AlphaDevicePlugin.ACTION_SYSTEM_UPDATE_SETTINGS);
+                        ResolveInfo target = context.getPackageManager().resolveActivity(intent, PackageManager.MATCH_SYSTEM_ONLY);
+                        if (target == null || target.activityInfo == null) {
+                            reject.accept("UNAVAILABLE", "This Android settings page is unavailable");
+                            return;
+                        }
+                        intent.setPackage(target.activityInfo.packageName);
+                        context.startActivity(AlphaDevicePlugin.handOff(intent));
                         resolve.accept(new JSONObject().put("status", "opened").put("page", page).put("specific", true));
                     } catch (JSONException | RuntimeException unavailable) {
                         reject.accept("UNAVAILABLE", "This Android settings page is unavailable");
@@ -1521,6 +1538,7 @@ public final class AlphaCorePluginDispatch {
         JSObject out = new JSObject();
         out.put("androidRelease", Build.VERSION.RELEASE);
         out.put("startupPermissionDefaults", AlphaImageCapabilities.startupPermissionDefaults(context));
+        out.put("systemUpdaterAvailable", AlphaDevicePlugin.systemUpdaterAvailable(context));
         try {
             int boot = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
             if (boot >= 0) out.put("bootCount", boot);

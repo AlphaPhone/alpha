@@ -22,7 +22,7 @@ module held {
 
   interface SettingsHost {
     settingsFacts(): Promise<unknown>
-    openSettings(input: { page: "screen-lock" | "all-files" }): Promise<{ status: "opened"; specific: boolean }>
+    openSettings(input: { page: "screen-lock" | "all-files" | "system-update" }): Promise<{ status: "opened"; specific: boolean }>
     passwordProviderStatus(): Promise<unknown>
     openPasswordProvider(input: { action: PasswordProviderAction }): Promise<unknown>
     accessPermissionStatus(input: { permission: AppPermission }): Promise<unknown>
@@ -139,6 +139,8 @@ export service SystemSettings {
   askStartupAccess(access: Access): Option.Option<StartupAccessReading>!!
   /** Whether this verified Alpha image grants its startup permissions ahead. */
   startupPermissionDefaults(): boolean!!
+  /** Whether Android on this phone provides a system updater settings screen. */
+  systemUpdaterAvailable(): boolean!!
   /** Android's dialog for the Home role; returns when it closes. Whether Alpha holds the role is read again, never taken from the dialog. */
   requestHome(): void!!
   /** Android's own page for `target`, for Alpha itself where the page is about Alpha. */
@@ -197,6 +199,7 @@ function filesGrantOf(access: FilesAccess | undefined): Grant | undefined {
 const HostFacts = Schema.Struct({
   androidRelease: Schema.optionalKey(Schema.NonEmptyString),
   startupPermissionDefaults: Schema.optionalKey(Schema.Boolean),
+  systemUpdaterAvailable: Schema.optionalKey(Schema.Boolean),
   bootCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   permissions: Schema.optionalKey(Schema.Struct({
     Camera: Schema.optionalKey(Schema.Boolean),
@@ -414,8 +417,9 @@ effect function opening(target: Target, channel: string): Opened!! {
       const opened = try openCarrierSettings(target === "SimCards" ? "sim" : "apn")
       return opened === "exact" ? "Exactly" : opened === "nearby" ? "Nearby" : "NotAtAll"
     }
-    if (target === "ScreenLock" || target === "AllFilesAccess") {
-      const reply = try tryPromise(() => hostOf().openSettings({ page: target === "ScreenLock" ? "screen-lock" : "all-files" }))
+    if (target === "ScreenLock" || target === "AllFilesAccess" || target === "SystemUpdate") {
+      const page = target === "ScreenLock" ? "screen-lock" : target === "AllFilesAccess" ? "all-files" : "system-update"
+      const reply = try tryPromise(() => hostOf().openSettings({ page }))
       return reply.status === "opened" ? reply.specific ? "Exactly" : "Nearby" : "NotAtAll"
     }
     if (target === "PasswordAutofill") {
@@ -464,6 +468,7 @@ export const phoneSystemSettings = Layer.succeed(SystemSettings, {
   startupAccess: (access) => observedStartupAccess(access, false),
   askStartupAccess: askedStartupAccess,
   startupPermissionDefaults: () => Effect.map(hostFacts(), (facts) => Option.getOrUndefined(facts)?.startupPermissionDefaults === true),
+  systemUpdaterAvailable: () => Effect.map(hostFacts(), (facts) => Option.getOrUndefined(facts)?.systemUpdaterAvailable === true),
   requestHome: () => ignore(tryPromise(async () => (await systemOf()).requestRole({ role: "home" }))),
   open: opening,
   problems: () => Effect.map(settled(async () => (await systemOf()).crashLog()), Option.map((log) => log.entries.map(problemOf))),
@@ -481,6 +486,7 @@ export const browserSystemSettings = Layer.succeed(SystemSettings, {
   startupAccess: (access) => Effect.map(browserAccess(access), Option.map((read) => ({ ...read, requestable: false }))),
   askStartupAccess: () => succeed(Option.none<StartupAccessReading>()),
   startupPermissionDefaults: () => succeed(false),
+  systemUpdaterAvailable: () => succeed(false),
   requestHome: () => Effect.void,
   open: () => succeed<Opened>("NotAtAll"),
   problems: () => succeed(Option.none<ReadonlyArray<Problem>>()),

@@ -32,7 +32,7 @@ export interface SettingsScene {
   roles: AndroidRoleStatus[];
   launcher: boolean;
   version: string;
-  hostFacts: { androidRelease: string; startupPermissionDefaults?: boolean; permissions: { Camera?: boolean; Microphone?: boolean; Calendar?: boolean } };
+  hostFacts: { androidRelease: string; startupPermissionDefaults?: boolean; systemUpdaterAvailable?: boolean; permissions: { Camera?: boolean; Microphone?: boolean; Calendar?: boolean } };
   /** Reads of the phone's facts wait for this before they answer. */
   gate: Promise<unknown>;
   /** Android takes the Home role for Alpha when its dialog closes. */
@@ -366,8 +366,11 @@ export function settingsHost(scene: SettingsScene) {
       return Promise.resolve({ status: "opened" });
     },
     openSettings: async ({ page: target }: { page: string }) => {
+      if (target === "system-update" && scene.hostFacts.systemUpdaterAvailable !== true) {
+        throw rejection("System update settings unavailable");
+      }
       await page(scene, target);
-      return { status: "opened", specific: target === "all-files" };
+      return { status: "opened", specific: target === "all-files" || target === "system-update" };
     },
   };
 }

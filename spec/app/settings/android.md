@@ -14,7 +14,8 @@ it could not; Alpha says which.
 Android's settings home is offered on the first page, and the warning
 that its microphone may still be on can open it from Privacy.
 On a phone, General offers Wi-Fi, Bluetooth, mobile networks, airplane
-mode, the screen lock and default apps; Display offers Android's display and
+mode, the screen lock, default apps, and system updates when the phone
+provides a system updater; Display offers Android's display and
 brightness; Sound its sound and Do Not Disturb; Battery the battery saver;
 the Phone page default apps. Notifications offers Alpha's alerts, each of
 its channels and notification access; the Workflows page its own alerts.
@@ -37,13 +38,13 @@ import index as I from "./index"
 import read as R from "../../kit/read"
 import timed as T from "./timed"
 
-type Target = AndroidHome | AccountsSync | WifiNetworks | BluetoothDevices | MobileNetworks | AirplaneMode | ScreenLock | DefaultApps | PasswordAutofill | DisplaySettings | Brightness | SoundSettings | DoNotDisturb | BatterySaver | AlphaAlerts | AlertChannel | NotificationAccess | WorkflowAlerts | AppPermissions | PhotoPermissions | AllFilesAccess | LocationSettings | InternetPanel | SimCards | AccessPointNames | AboutPhone | DeveloperOptions
+type Target = AndroidHome | AccountsSync | WifiNetworks | BluetoothDevices | MobileNetworks | AirplaneMode | ScreenLock | DefaultApps | SystemUpdate | PasswordAutofill | DisplaySettings | Brightness | SoundSettings | DoNotDisturb | BatterySaver | AlphaAlerts | AlertChannel | NotificationAccess | WorkflowAlerts | AppPermissions | PhotoPermissions | AllFilesAccess | LocationSettings | InternetPanel | SimCards | AccessPointNames | AboutPhone | DeveloperOptions
 
 pure def offers(page: I::Page, target: Target): bool =
   if (page == I::Top or page == I::Privacy) target == AndroidHome
   else if (page == I::General)
     target == WifiNetworks or target == BluetoothDevices or target == MobileNetworks or target == AirplaneMode
-      or target == ScreenLock or target == DefaultApps
+      or target == ScreenLock or target == DefaultApps or target == SystemUpdate
   else if (page == I::Display) target == DisplaySettings or target == Brightness
   else if (page == I::Sound) target == SoundSettings or target == DoNotDisturb
   else if (page == I::Battery) target == BatterySaver

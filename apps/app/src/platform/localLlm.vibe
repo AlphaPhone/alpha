@@ -452,6 +452,18 @@ export effect function readLocalLlmCatalog(): LocalLlmCatalogSnapshot!!(KeyValue
   return { status, models }
 }
 
+/** Syncs `mode` and optional `modelId` to the native `AlphaLocalLlm` plugin when registered, without waiting on the resident agent. */
+export effect function syncNativeLocalLlmMode(
+  mode: AiMode,
+  modelId?: string,
+): void!! {
+  if (!registered(pluginName)) return
+  try ignore(timeout(
+    tryPromise(() => localLlmPlugin().setMode({ mode, ...(modelId === undefined ? {} : { modelId }) })),
+    "5 seconds",
+  ))
+}
+
 /** Switches the device AI mode across `AlphaPreferences`, `AlphaLocalLlm`, and the resident agent. */
 export effect function setLocalLlmMode(
   mode: AiMode,
@@ -462,9 +474,7 @@ export effect function setLocalLlmMode(
     try ignore(writeStoredLocalModel(modelId.trim()))
   }
   const selectedModel = modelId ?? (try readStoredLocalModel())
-  if (registered(pluginName)) {
-    try ignore(timeout(tryPromise(() => localLlmPlugin().setMode({ mode, modelId: selectedModel })), "5 seconds"))
-  }
+  try syncNativeLocalLlmMode(mode, selectedModel)
   const agent = try Agent
   try ignore(timeout(
     tryPromise(() => agent.runtime.request("/api/alpha/local-llm/mode", { mode, modelId: selectedModel })),
