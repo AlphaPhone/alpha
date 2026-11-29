@@ -8,6 +8,7 @@ interface TabEvents {
   tabClosed: { session: string; id: string };
   findResult: { session: string; id: string; navigation?: string; cleared?: boolean; index?: number; count?: number; done?: boolean };
   showDownloads: { session: string };
+  openWebLink: { url: string };
 }
 
 /** One native tab of the fake tab host: its web view's history and what it shows. */
@@ -52,6 +53,7 @@ export interface BrowserScene {
   readonly shared: BrowserPageGuard[];
   readonly handedOff: (BrowserPageGuard & { readonly privateConfirmed?: boolean })[];
   showInFiles: (() => void) | undefined;
+  openWebLink?: (url: string) => void;
   navigateFromPage?: (id: string, url: string) => void;
   /** Hosts whose pages fail: `unreachable` as the network fails, `insecure` as a site with no HTTPS connection. */
   readonly failing: Map<string, "unreachable" | "insecure">;
@@ -199,6 +201,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
   }, TabEvents>((emit, onUnplug) => {
     let session = "";
     let active = true;
+    world.openWebLink = (url) => emit("openWebLink", { url });
     const stateOf = (tab: Held): BrowserTabState => {
       const url = tab.history[tab.at];
       return {
@@ -241,6 +244,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
     onUnplug?.(() => {
       active = false;
       world.shown = undefined;
+      delete world.openWebLink;
       if (typeof document !== "undefined") document.querySelector(`[${surface}]`)?.remove();
     });
     const commit = (tab: Held, navigation: number) => void Promise.resolve().then(() => {
