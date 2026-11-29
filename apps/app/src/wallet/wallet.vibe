@@ -148,4 +148,17 @@ const resumed = started(effect {
   })
 }, "reading the wallet when the signed-in agent starts")
 
-export const wallet = together(kept, told, returned, resumed)
+const liveSync = started(effect {
+  const device = try Device
+  const wallet = try Wallet.Machine
+  const periodic = Stream.fromSchedule(Schedule.spaced("20 seconds"))
+  try Stream.runForEach(periodic, () => effect {
+    if (!(try device.showing())) return
+    const state = try wallet.get()
+    if (state.showing && (state.custody === "Ready" || state.custody === "Unavailable") && Wallet.canRefresh(state)) {
+      try ignore(wallet.send({ type: "refresh" }))
+    }
+  })
+}, "wallet periodic refresh")
+
+export const wallet = together(kept, told, returned, resumed, liveSync)

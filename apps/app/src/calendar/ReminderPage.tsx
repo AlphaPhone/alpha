@@ -24,10 +24,10 @@ const hour = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-di
 const date = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric" });
 
 function noteFor(item: ReminderItemRecord): string {
-  if (item.completed) return "Completed · no further alarm scheduled";
-  if (item.alertMinutes === null) return "No alert · saved on this device";
-  if (item.notifiedAtMs !== null) return "Notification posted";
-  return "Scheduled. Alerts may arrive a few minutes late.";
+  if (item.completed) return "Completed";
+  if (item.alertMinutes === null) return "No alert";
+  if (item.notifiedAtMs !== null) return "Notified";
+  return "Scheduled";
 }
 
 function alertCaption(minutes: number): string {
@@ -69,8 +69,7 @@ export function ReminderPage({ alpha, runtime, row, onBack }: { alpha: Alpha; ru
   ));
   const snoozed = !record.completed && record.notifiedAtMs === null && record.alertMinutes !== null && record.snoozedUntilMs !== null
     ? `Snoozed until ${new Date(record.snoozedUntilMs).toLocaleString()}` : "";
-  const repeats = oneTime ? "" : `${record.recurrence} · ${zone()}. ${record.alertMinutes === null
-    ? "Next occurrence is saved with no alert after Done." : "Next occurrence is scheduled after Done."}`;
+  const repeats = oneTime ? "" : `${record.recurrence} · ${zone()}`;
   const words = [record.notes, snoozed, repeats, noteFor(record)].filter(Boolean).join("\n");
   return (
     <CalendarEventPage className={launcherTop} title={record.title} when={`Due ${hour.format(begin)}`} day={date.format(begin)} source="Reminders" notes={words} onBack={onBack}

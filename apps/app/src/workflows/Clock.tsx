@@ -1,7 +1,7 @@
 // spec/app/workflows/clock.md, "Story: Describe an alarm for Clock"; spec/app/workflows/clock.md, "Story: Review, then hand over to Clock"; spec/app/workflows/clock.md, "Story: Know what happened"
 import { Effect, Exit } from "effect";
-import { Button, Dialog, DialogContent, DialogTitle, Input, Spinner, aboveDock, cn, dockClearance } from "@repo/ui";
-import { ChevronLeft, Share2 } from "lucide-react";
+import { Button, Dialog, DialogContent, DialogTitle, EmptyState, Input, Spinner, aboveDock, cn, dockClearance } from "@repo/ui";
+import { ChevronLeft, Clock as ClockIcon, Share2 } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import { useMachine } from "../../gen/app__workflows__clock.react.ts";
@@ -32,19 +32,19 @@ function repeatDays(days: readonly number[]) {
 
 const receipts: Record<Receipt, string> = {
   NoReceipt: "",
-  NotSent: "The request wasn’t kept. Clock wasn’t opened.",
-  Withdrawn: "The review closed before Clock could open.",
-  ClockOpened: "Clock opened. Check Clock to see whether it kept the alarm.",
-  ClockUnavailable: "There’s no Clock app that can open this request.",
-  ClockDenied: "Android didn’t allow this request.",
-  ClockFailed: "Clock couldn’t open this request.",
-  Unclear: "Clock didn’t confirm that it opened. Check Clock before trying again.",
+  NotSent: "Not sent",
+  Withdrawn: "Review cancelled",
+  ClockOpened: "Opened in Clock",
+  ClockUnavailable: "No Clock app",
+  ClockDenied: "Permission denied",
+  ClockFailed: "Couldn’t open Clock",
+  Unclear: "Couldn’t confirm",
 };
 
 function reviewText(kind: Handoff, time: string, label: string, snooze: number, repeat: string) {
   if (kind === "SetAlarm") return [time, repeat, label].filter(Boolean).join(" · ");
-  if (kind === "Snooze") return `Snooze: ${snooze} min requested. Clock may use its default duration and affect all ringing alarms.`;
-  if (kind === "Dismiss") return "Dismiss alarm. Clock may ask which one. A one-time alarm is disabled; a repeating alarm skips its next occurrence.";
+  if (kind === "Snooze") return `Snooze: ${snooze} min requested`;
+  if (kind === "Dismiss") return "Dismiss alarm";
   return "";
 }
 
@@ -83,7 +83,7 @@ export function ClockPage({ runtime, container, restoreFocus }: ClockProps) {
         </Button>
         <DialogTitle className="font-display text-home-display leading-normal font-light">Alarms</DialogTitle>
       </header>
-      {!state.clock ? <p role="status" className="text-sm text-muted-foreground">Clock isn’t available on this device.</p> : <>
+      {!state.clock ? <EmptyState icon={<ClockIcon />} title="Clock unavailable" /> : <>
         <div className="mb-6 grid grid-cols-2 gap-2">
           {actions.map(([kind, title]) => {
             const pick = { type: "pick", wanted: kind } as const;
@@ -148,7 +148,7 @@ export function ClockPage({ runtime, container, restoreFocus }: ClockProps) {
             onClick={() => tell({ type: "cancelReview" })}>Cancel</Button>
         </section>}
         {disabled && <Spinner aria-label="Opening Clock" />}
-        <p role="status" className="mt-4.5 text-sm leading-relaxed">{receipts[receipt]}</p>
+        {receipt !== "NoReceipt" && <p role="status" className="mt-4.5 text-sm leading-relaxed">{receipts[receipt]}</p>}
       </>}
     </DialogContent>
   </Dialog>;

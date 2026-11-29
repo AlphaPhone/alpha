@@ -107,7 +107,7 @@ async function selectingNotes(world: Scene) {
 async function copyAfterChange(world: Scene, copy: MockInstance) {
   world.notes.revision++;
   await pressOnTop("Copy text");
-  await rendered(() => expect(document.body.textContent).toContain("Sharing is unavailable."));
+  await rendered(() => expect(document.body.textContent).toContain("Sharing unavailable"));
   expect(copy).toHaveBeenCalledTimes(1);
 }
 
@@ -348,7 +348,7 @@ describe("Notes", () => {
     const previouslyShown = saved();
     world.notes.revision++;
     await chooseNotesOption("More", "Pin", true);
-    await rendered(() => expect(document.body.textContent).toContain("The pin couldn’t be changed."));
+    await rendered(() => expect(document.body.textContent).toContain("Couldn't update pin"));
     expect(saved()).toEqual(previouslyShown);
   });
 

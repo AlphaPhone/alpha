@@ -226,7 +226,7 @@ function Body({ text, contents, images, onReview }: { text: string; contents: Re
   return <>
     {document
       ? <iframe ref={frameRef} title="Formatted email" sandbox="allow-same-origin" referrerPolicy="no-referrer" className="block h-96 w-full border-0" srcDoc={document} />
-      : <p className="whitespace-pre-wrap wrap-anywhere">{text || "(Empty message)"}</p>}
+      : <p className="whitespace-pre-wrap wrap-anywhere">{text || "No content"}</p>}
     {additional.length > 0
       ? formatted ? <details className="mt-4"><summary className="min-h-11 cursor-pointer content-center text-sm text-muted-foreground">Other links ({additional.length})</summary>{list}</details> : list
       : null}
@@ -380,7 +380,7 @@ function Opened({ runtime, list, onRefresh, onBegin }: { runtime: Runtime; list:
         onReplyAll={loaded && new Set([...(card?.to ?? []), ...(card?.cc ?? [])].map((one) => one.toLowerCase())).size > 1 ? onBegin({ kind: "ReplyAll", account: state.account, message: answered }) : undefined}
         onForward={loaded ? onBegin({ kind: "Forward", account: state.account, message: answered }) : undefined}
       >
-        {state.fromPhone ? <p className="whitespace-pre-wrap wrap-anywhere">{mail.savedBody(list, state.message) ?? "Message not saved on this device."}</p> : null}
+        {state.fromPhone ? <p className="whitespace-pre-wrap wrap-anywhere">{mail.savedBody(list, state.message) ?? "Not saved offline"}</p> : null}
         {loaded && contents ? (
           <Body text={read.bodyText} contents={contents} images={imagesLoad(state)} onReview={reviewLink} />
         ) : null}
@@ -474,7 +474,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const split = readerOpen && canvas?.split === true;
   const covered = composingNow || (readerOpen && !split);
   const { lastPaneRef, openingRowRef, listPaneRef, readerPaneRef } = useInboxPaneFocus({ readerOpen, split, covered });
-  if (cause) return <Alert variant="destructive" className="m-4">Alpha could not open Inbox</Alert>;
+  if (cause) return <Alert variant="destructive" className="m-4">Couldn't open Inbox</Alert>;
   if (!state || !message.state || !drafts.state) return null;
   const mail = runtime.runSync(Mail);
   const retryAccess = can({ type: "checkAccess" })
