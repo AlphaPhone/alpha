@@ -59,6 +59,7 @@ import {
   formatSlackTs,
   messageSenderName,
 } from "./ledger.vibe";
+import { reopenSlackOAuthBrowser } from "./auth.vibe";
 
 /** Minimum Effect runtime services required by `SlackScreen`. */
 export type SlackRuntime = ManagedRuntime.ManagedRuntime<
@@ -69,6 +70,7 @@ export type SlackRuntime = ManagedRuntime.ManagedRuntime<
 export interface SlackScreenProps {
   /** Runtime providing the Slack spec machines, non-secret ledger, and Alpha clock. */
   runtime: SlackRuntime;
+  onBack?: (() => void) | undefined;
 }
 
 const SLACK_CONSENT_SCOPES: AuthScopeItem[] = [
@@ -113,18 +115,23 @@ function messageReactions(msg: SlackMessage, ownerId: string) {
 }
 
 function SlackAuthView({
+  runtime,
   auth,
   ledger,
   hasExistingWorkspaces,
+  onBack,
 }: {
+  runtime: SlackRuntime;
   auth: ReturnType<typeof useAuth>;
   ledger: SlackLedgerStore;
   hasExistingWorkspaces: boolean;
+  onBack?: (() => void) | undefined;
 }) {
   const state = auth.state;
   if (!state) return null;
-  const troubleText = TROUBLE_MESSAGES[state.trouble];
+  const troubleText = ledger.authNotice() ?? TROUBLE_MESSAGES[state.trouble];
   const pending = ledger.pendingOAuth();
+  const backButton = onBack ? <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack}><ArrowLeft /></Button> : undefined;
 
   const authAttrs = {
     "data-alpha-slack-auth": state.step,
@@ -133,7 +140,7 @@ function SlackAuthView({
 
   if (state.step === "ScopeConsent") {
     return (
-      <Screen title="Slack" {...authAttrs}>
+      <Screen title="Slack" leading={backButton} {...authAttrs}>
         <AuthStepFrame
           platform="Slack"
           title="Review Slack user scopes"
@@ -157,7 +164,7 @@ function SlackAuthView({
 
   if (state.step === "BrowserOAuth") {
     return (
-      <Screen title="Slack" {...authAttrs}>
+      <Screen title="Slack" leading={backButton} {...authAttrs}>
         <AuthStepFrame
           platform="Slack"
           title="Continue in Slack"
@@ -172,9 +179,16 @@ function SlackAuthView({
           {pending && !native() ? (
             <Button asChild><a href={pending.authorizeUrl} target="_blank" rel="noopener noreferrer">Open Slack</a></Button>
           ) : (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Spinner size="sm" label={pending ? "Waiting for Slack" : "Preparing sign-in"} />
-              <span>{pending ? "Waiting for Slack" : "Preparing sign-in"}</span>
+            <div className="flex flex-col items-start gap-2">
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Spinner size="sm" label={pending ? "Waiting for Slack" : "Preparing sign-in"} />
+                <span>{pending ? "Waiting for Slack" : "Preparing sign-in"}</span>
+              </div>
+              {pending && native() ? (
+                <Button variant="secondary" onClick={() => { void runtime.runPromise(reopenSlackOAuthBrowser()); }}>
+                  Open Slack in browser
+                </Button>
+              ) : null}
             </div>
           )}
         </AuthStepFrame>
@@ -184,7 +198,7 @@ function SlackAuthView({
 
   if (state.step === "Exchanging") {
     return (
-      <Screen title="Slack" {...authAttrs}>
+      <Screen title="Slack" leading={backButton} {...authAttrs}>
         <AuthStepFrame
           platform="Slack"
           title="Verifying"
@@ -196,7 +210,7 @@ function SlackAuthView({
   }
 
   return (
-    <Screen title="Slack" {...authAttrs}>
+    <Screen title="Slack" leading={backButton} {...authAttrs}>
       <AuthStepFrame
         platform="Slack"
         title={hasExistingWorkspaces ? "Add workspace" : "Connect Slack"}
@@ -205,7 +219,10 @@ function SlackAuthView({
         primaryAction={{
           label: "Connect workspace",
           disabled: !auth.can({ type: "startConnect" }),
-          onClick: () => void auth.send({ type: "startConnect" }),
+          onClick: () => {
+            ledger.setAuthNotice(undefined);
+            void auth.send({ type: "startConnect" });
+          },
         }}
       >
         {state.trouble === "ExchangeFailed" ? (
@@ -505,6 +522,7 @@ function SlackWorkspaceListView({
   ownerId,
   rateNotice,
   noticeControls,
+  onBack,
   onOpenChannel,
 }: {
   auth: ReturnType<typeof useAuth>;
@@ -516,6 +534,7 @@ function SlackWorkspaceListView({
   ownerId: string;
   rateNotice: string | undefined;
   noticeControls: React.ReactNode;
+  onBack?: (() => void) | undefined;
   onOpenChannel: (workspace: number, channelNum: number, summary?: SlackChannelSummary) => void;
 }) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -534,6 +553,7 @@ function SlackWorkspaceListView({
   return (
     <Screen
       title={activeMeta?.name ?? "Slack"}
+      leading={onBack ? <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack}><ArrowLeft /></Button> : undefined}
       actions={(
         <div className="flex items-center gap-1">
           <Button variant="ghost" size="sm" aria-label="Switch workspace" onClick={() => setSwitcherOpen(true)}>
@@ -731,7 +751,7 @@ function SlackWorkspaceListView({
 }
 
 /** First-class multi-workspace Slack user-account screen driven strictly by the Slack spec machines. */
-export function SlackScreen({ runtime }: SlackScreenProps) {
+export function SlackScreen({ runtime, onBack }: SlackScreenProps) {
   const auth = useAuth(runtime);
   const workspaces = useWorkspaces(runtime);
   const conv = useConversation(runtime);
@@ -746,7 +766,7 @@ export function SlackScreen({ runtime }: SlackScreenProps) {
 
   if (!authState || !wsState || !convState || !compState) {
     return (
-      <Screen title="Slack">
+      <Screen title="Slack" leading={onBack ? <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack}><ArrowLeft /></Button> : undefined}>
         <div className="flex justify-center py-8">
           <Spinner label="Loading Slack" />
         </div>
@@ -756,7 +776,7 @@ export function SlackScreen({ runtime }: SlackScreenProps) {
 
   const connectedMetas = ledger.connectedMetas(authState.connected.map((w) => w.workspace));
   if (authState.connected.length === 0 || authState.step !== "Idle") {
-    return <SlackAuthView auth={auth} ledger={ledger} hasExistingWorkspaces={authState.connected.length > 0} />;
+    return <SlackAuthView runtime={runtime} auth={auth} ledger={ledger} hasExistingWorkspaces={authState.connected.length > 0} onBack={onBack} />;
   }
 
   const activeWorkspace = wsState.selected.workspace;
@@ -819,6 +839,7 @@ export function SlackScreen({ runtime }: SlackScreenProps) {
       ownerId={ownerId}
       rateNotice={rateNotice}
       noticeControls={noticeControls}
+      onBack={onBack}
       onOpenChannel={(workspace, channelNum, summary) => {
         const kind = summary ? convKindOf(summary) : "PublicChannel";
         if (conv.can({ type: "openChannel", workspace, channel: channelNum, kind, front: true })) {

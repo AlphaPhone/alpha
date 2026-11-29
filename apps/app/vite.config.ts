@@ -106,6 +106,7 @@ export default defineConfig(({ mode }) => ({
     "import.meta.env.VITE_ALPHA_SLACK_BROWSER_APIS": JSON.stringify(mode === "hosted-slack"
       ? Object.fromEntries([deployments.production, deployments.staging].map((row) => [`https://${row.appLinkHost}`, row.cloud]))
       : {}),
+    "import.meta.env.VITE_SLACK_CLIENT_ID": JSON.stringify(process.env.SLACK_CLIENT_ID ?? ""),
     "import.meta.env.VITE_TELEGRAM_API_ID": JSON.stringify(process.env.TELEGRAM_API_ID ?? ""),
     "import.meta.env.VITE_TELEGRAM_API_HASH": JSON.stringify(process.env.TELEGRAM_API_HASH ?? ""),
   },

@@ -391,7 +391,7 @@ describe("Home on a phone", () => {
     await press("Telegram");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Telegram");
     await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-auth]")?.textContent).toContain("Sign in to Telegram"));
-    await hardware("home");
+    await press("Back");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
     await press("Wallet");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Wallet");
@@ -399,6 +399,9 @@ describe("Home on a phone", () => {
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
     await press("Slack");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-slack-auth]")?.textContent).toContain("Connect Slack"));
+    await press("Back");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
   });
 
   it('Keeps underlying native app menu, App info and pin rules intact while Apps drawer UI is suppressed (spec/app/home/drawer.md, "Story: Act on an installed app from its menu")', async () => {
