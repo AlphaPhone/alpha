@@ -11,7 +11,7 @@ Settings, SystemUI, the keyguard, navigation controllers, permissions or account
 | Lock/Home wallpaper | Existing Alpha launcher mark and palette; Android WallpaperManager | True-black wallpaper with no artwork ("Ink"); native clock and notifications remain |
 | Native Settings, Wi-Fi, screen security | Complete AOSP Settings activities and preference hierarchy | DeviceDefault/Material color roles and app label |
 | Shade and Quick Settings | Complete AOSP SystemUI controllers, tiles and notification layouts | Shared system palette and Alpha labels |
-| Navigation | Existing Android navigation overlays and security gates | Gesture navigation selected at fresh Alpha setup; three buttons remain a Settings option and recovery fallback |
+| Navigation | Existing Android navigation overlays and security gates | Gesture navigation enabled as the OS boot default via `ro.boot.vendor.overlay.theme`; three buttons remain a Settings option and recovery fallback |
 | Keyboard | Complete AOSP LatinIME input engine, languages, suggestions and accessibility | Alpha light/dark colors; dark default when no theme preference has been saved |
 | First-run setup | Existing Provision enterprise branch, completion and disable logic; existing Alpha account/permission onboarding | An additive welcome step links to the full native Wi-Fi/security screens and then Alpha |
 
@@ -46,13 +46,16 @@ Never reset device provisioning or wipe the owner merely to preview the welcome 
 
 ## Home/Back and keyboard policy
 
-The Alpha OS welcome selects Android's standard gestural navigation overlay before
-presenting fresh primary-user setup (treating AOSP's pre-setup three-button boot default as
-unselected while `USER_SETUP_COMPLETE == 0`). Setup completion retries if the overlay service
-was unavailable at first. Any non-default enabled navigation mode is kept.
-Completed setup, managed profiles and secondary users keep their settings. Android owns the
-gesture regions and dimensions. Three-button navigation stays available in Settings
-and supplies the system fallback when gesture activation is unavailable.
+`branding.mk` sets `ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural`
+so OverlayManagerService activates Android's standard mutable gestural navigation overlay by
+default at boot whenever no navigation-mode overlay is enabled (covering both fresh installs
+and dirty flashes). The Alpha OS welcome also ensures the gestural overlay during fresh
+primary-user setup while `USER_SETUP_COMPLETE == 0` and retries at setup completion if the
+overlay service was unavailable at first. Any explicit navigation mode choice (including
+switching back to three-button navigation in Settings), managed profiles, and secondary users
+keep their settings. Android owns the gesture regions and dimensions; `AlphaFrameworkOverlay`
+keeps `config_navBarInteractionMode=0` as the recovery fallback when gesture activation is
+unavailable.
 `home-back-keyboard.patch` keeps its default-off Launcher3 product resource
 (`config_alpha_home_back_only`); Alpha's overlay leaves it `false`, so Recents and
 quick-switch work as in AOSP. A separate product resource (`config_alpha_hide_taskbar_handle`,
