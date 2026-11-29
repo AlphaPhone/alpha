@@ -1366,6 +1366,36 @@ describe("on a phone", () => {
     expect(world.calendar.writes.slice(5)).toEqual(["approve approval-4", "create ev-walk"]);
   });
 
+  it('Shows requested UTC dates on single-day and multi-day all-day approval cards (spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it")', async () => {
+    const { world, alpha, runtime, reread } = await onPhoneCalendar();
+    const utcDay = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+    const showAllDay = async (id: string, title: string, startAt: string, endAt: string, complete = true, timeZone = "America/Chicago") => {
+      world.calendar.approvals.push(agentRequest(id, {
+        action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
+        fields: { title, description: "", location: "", startAt, endAt, isAllDay: true, timeZone },
+      }));
+      await reread();
+      await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && a.complete === complete);
+      const when = [...document.querySelectorAll("section[aria-label='Calendar change'] dd")][1]?.textContent ?? "";
+      await press("Decline");
+      await until(alpha, runtime, Changes, (a) => a.result === "Declined");
+      return when;
+    };
+
+    const singleDay = await showAllDay("allday-1", "Holiday", "2026-12-01T00:00:00.000Z", "2026-12-02T00:00:00.000Z");
+    expect(singleDay).toBe(`${utcDay.formatRange(Date.parse("2026-12-01T00:00:00.000Z"), Date.parse("2026-12-01T23:59:59.999Z"))} · All day (America/Chicago)`);
+
+    const multiDayExclusive = await showAllDay("allday-2", "Offsite", "2026-12-01T00:00:00.000Z", "2026-12-04T00:00:00.000Z");
+    const expectedSpan = `${utcDay.formatRange(Date.parse("2026-12-01T00:00:00.000Z"), Date.parse("2026-12-03T23:59:59.999Z"))} · All day (America/Chicago)`;
+    expect(multiDayExclusive).toBe(expectedSpan);
+
+    const multiDayNonMidnight = await showAllDay("allday-3", "Retreat", "2026-12-01T00:00:00.000Z", "2026-12-03T23:59:59.999Z");
+    expect(multiDayNonMidnight).toBe(expectedSpan);
+
+    const invalidRange = await showAllDay("allday-4", "Inverted", "2026-12-04T00:00:00.000Z", "2026-12-01T00:00:00.000Z", false);
+    expect(invalidRange).toBe("No valid time");
+  });
+
   it('Clears hidden deletions after a dual-source phone and Google refresh (spec/app/calendar/deletions.md, "A refused send shows the event again and says it was not deleted, and whether it changed; a sent deletion hides it until a read no longer has it unchanged")', async () => {
     const world = morning(true);
     world.calendar.granted = true;
