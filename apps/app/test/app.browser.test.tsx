@@ -187,7 +187,7 @@ it("Checks for browser briefs only after the owner opts in", async () => {
     await page.getByRole("button", { name: "Add to Workflows" }).click();
     await page.getByRole("button", { name: "Scheduled digest", exact: true }).click();
   };
-  const toggle = () => page.getByRole("switch", { name: "Check for digests while Alpha is visible" });
+  const toggle = () => page.getByRole("switch", { name: "Live checks" });
 
   await until(alpha, alpha.runtime, Workflows, (state) => state.owner > 0 && state.list.status === "Loaded");
   await later(alpha, 60_001);
@@ -195,7 +195,7 @@ it("Checks for browser briefs only after the owner opts in", async () => {
   expect(localStorage.getItem(oldConsent)).toBe("on");
 
   await scheduled();
-  await expect.element(page.getByText("No digest results yet")).toBeVisible();
+  await expect.element(page.getByText("No digests yet")).toBeVisible();
   await expect.element(toggle()).not.toBeChecked();
   await toggle().click();
   await expect.element(toggle()).toBeChecked();
