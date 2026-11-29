@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { Cause, Effect, Exit } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
@@ -10,7 +10,7 @@ import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import {
-  type Adb, type ChannelPort, type Offer, type ToolsPin, ReleaseRefused, apkUrl, avbMetadata, compareUrl, compared, custodyProof, kept, ledger, manifestUrl, osBuildOf, osPlanOf, osSignedOf,
+  type Adb, type ChannelPort, type Offer, type ToolsPin, ReleaseRefused, apkUrl, avbMetadata, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osBuildOf, osPlanOf, osSignedOf,
   pilotUpdate, publishRelease, readBack, release,
 } from "../scripts/release.ts";
 
@@ -286,6 +286,70 @@ describe("Qualify and publish a release", () => {
     // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, eliza-research/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid": the Android build reads the manifest from the very address the release publishes.
     const host = JSON.parse(readFileSync(place("android/host.json"), "utf8")) as { buildConfigFields: { name: string; value: unknown }[] };
     expect(host.buildConfigFields.find((field) => field.name === "ALPHA_UPDATE_MANIFEST_URL")?.value).toBe(manifestUrl());
+  });
+
+  // spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"
+  it("stages renamed GitHub release uploads under the exact asset filename without a #label and always cleans up", async () => {
+    const directory = scratch();
+    const apk = join(directory, "launcher-release.apk");
+    writeFileSync(apk, "signed-apk-bytes");
+    const manifest = join(directory, "alpha-update-stable.json");
+    writeFileSync(manifest, "{\"versionCode\":1174}\n");
+
+    const calls: string[][] = [];
+    let observedUploadPath = "";
+    let observedTarget = "";
+    let observedContent = "";
+    let failUpload = false;
+
+    const channel = createGithubChannel((...args) => Effect.suspend(() => {
+      calls.push(args);
+      if (args[0] === "api") return Effect.succeed("1396333361\n");
+      if (args[0] === "release" && args[1] === "upload") {
+        observedUploadPath = args[args.length - 1] ?? "";
+        observedTarget = realpathSync(observedUploadPath);
+        observedContent = readFileSync(observedUploadPath, "utf8");
+        if (failUpload) return Effect.fail(new ReleaseRefused({ message: "upload boom" }));
+        return Effect.succeed("");
+      }
+      return Effect.fail(new ReleaseRefused({ message: `unexpected gh call: ${args.join(" ")}` }));
+    }));
+
+    const stagedExit = await Effect.runPromiseExit(channel.upload(apk, "alpha-phone-1174.apk", false));
+    expect(Exit.isSuccess(stagedExit)).toBe(true);
+    expect(calls[1]).toEqual([
+      "release", "upload", "app-stable-alphacompute", "--repo=eliza-research/alpha", "--", observedUploadPath,
+    ]);
+    expect(observedUploadPath).not.toContain("#");
+    expect(basename(observedUploadPath)).toBe("alpha-phone-1174.apk");
+    expect(observedTarget).toBe(realpathSync(apk));
+    expect(observedContent).toBe("signed-apk-bytes");
+    expect(existsSync(dirname(observedUploadPath))).toBe(false);
+    expect(existsSync(apk)).toBe(true);
+
+    calls.length = 0;
+    const directExit = await Effect.runPromiseExit(channel.upload(manifest, "alpha-update-stable.json", true));
+    expect(Exit.isSuccess(directExit)).toBe(true);
+    expect(calls[1]).toEqual([
+      "release", "upload", "app-stable-alphacompute", "--clobber", "--repo=eliza-research/alpha", "--", resolve(manifest),
+    ]);
+    expect(existsSync(manifest)).toBe(true);
+
+    calls.length = 0;
+    failUpload = true;
+    const failedExit = await Effect.runPromiseExit(channel.upload(apk, "alpha-phone-1174.apk", false));
+    expect(Exit.isFailure(failedExit)).toBe(true);
+    expect(basename(observedUploadPath)).toBe("alpha-phone-1174.apk");
+    expect(existsSync(dirname(observedUploadPath))).toBe(false);
+    expect(existsSync(apk)).toBe(true);
+
+    calls.length = 0;
+    failUpload = false;
+    for (const bad of ["", ".", "..", "../evil.apk", "sub/evil.apk", "sub\\evil.apk", "alpha-phone-1174.apk#label", "bad\nname.apk"]) {
+      const badExit = await Effect.runPromiseExit(channel.upload(apk, bad, false));
+      expect(Exit.isFailure(badExit)).toBe(true);
+    }
+    expect(calls).toEqual([]);
   });
 
   // spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"

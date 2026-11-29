@@ -2,10 +2,10 @@
 // spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Qualify and publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, eliza-research/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
-import { homedir } from "node:os";
+import { closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { gunzipSync } from "node:zlib";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -282,21 +282,74 @@ const anonymousRead = (url: string, bound: number) => Effect.tryPromise({
 const gh = (...args: string[]) => Effect.try({ try: () => execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }), catch: refused });
 const repository = `--repo=${channelRepository}`;
 
-/** The channel on GitHub: its stable release through `gh`, and what anyone downloads from it. */
-export const githubChannel: ChannelPort = {
-  listed: Effect.map(gh("release", "view", channelTag, repository, "--json", "assets", "--jq", ".assets[].name"), (names) => names.split("\n").filter((name) => name !== "")),
-  upload: (file, name, clobber) => Effect.gen(function* () {
-    const resolved = resolve(file);
-    if (resolved.includes("#")) return yield* new ReleaseRefused({ message: "upload file paths must not contain '#'" });
-    const repoId = Number((yield* gh("api", `repos/${channelRepository}`, "--jq", ".id")).trim());
-    if (repoId !== channelRepositoryId) {
-      return yield* new ReleaseRefused({ message: `${channelRepository} resolved to repository id ${repoId}, expected ${channelRepositoryId}` });
+/** The control characters a phone does not show in a version name. */
+const controlled = (name: string) => [...name].some((character) => (character.codePointAt(0) ?? 0) <= 0x1f || character.codePointAt(0) === 0x7f);
+
+const validAssetName = (name: string) =>
+  name !== "" &&
+  name !== "." &&
+  name !== ".." &&
+  basename(name) === name &&
+  !name.includes("/") &&
+  !name.includes("\\") &&
+  !name.includes("#") &&
+  !controlled(name);
+
+function stageAssetFile(source: string, name: string): { readonly path: string; readonly cleanup: () => void } {
+  if (!statSync(source, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error(`upload source is not a readable file: ${source}`);
+  }
+  if (basename(source) === name) return { path: source, cleanup: () => undefined };
+  const stageDir = mkdtempSync(join(tmpdir(), "alpha-release-upload-"));
+  const staged = join(stageDir, name);
+  try {
+    if (staged.includes("#")) throw new Error("staged upload path must not contain '#'");
+    try {
+      symlinkSync(source, staged);
+    } catch {
+      try {
+        linkSync(source, staged);
+      } catch {
+        copyFileSync(source, staged);
+      }
     }
-    return yield* gh("release", "upload", channelTag, ...(clobber ? ["--clobber"] : []), repository, "--", `${resolved}#${name}`);
-  }),
-  read: anonymousRead,
-  recordFile: SIGNER,
-};
+  } catch (cause) {
+    rmSync(stageDir, { recursive: true, force: true });
+    throw cause;
+  }
+  return {
+    path: staged,
+    cleanup: () => { rmSync(stageDir, { recursive: true, force: true }); },
+  };
+}
+
+/** Builds a GitHub release channel over `runGh`, staging uploads under `name` so `gh release upload` sets the asset's downloadable filename. */
+export function createGithubChannel(runGh: (...args: string[]) => Effect.Effect<string, ReleaseRefused> = gh): ChannelPort {
+  return {
+    listed: Effect.map(runGh("release", "view", channelTag, repository, "--json", "assets", "--jq", ".assets[].name"), (names) => names.split("\n").filter((name) => name !== "")),
+    upload: (file, name, clobber) => Effect.gen(function* () {
+      if (!validAssetName(name)) {
+        return yield* new ReleaseRefused({ message: `upload asset name must be a single clean filename: ${JSON.stringify(name)}` });
+      }
+      const resolved = resolve(file);
+      if (resolved.includes("#")) return yield* new ReleaseRefused({ message: "upload file paths must not contain '#'" });
+      const repoId = Number((yield* runGh("api", `repos/${channelRepository}`, "--jq", ".id")).trim());
+      if (repoId !== channelRepositoryId) {
+        return yield* new ReleaseRefused({ message: `${channelRepository} resolved to repository id ${repoId}, expected ${channelRepositoryId}` });
+      }
+      return yield* Effect.acquireUseRelease(
+        Effect.try({ try: () => stageAssetFile(resolved, name), catch: refused }),
+        (staged) => runGh("release", "upload", channelTag, ...(clobber ? ["--clobber"] : []), repository, "--", staged.path),
+        (staged) => Effect.sync(() => { staged.cleanup(); }),
+      );
+    }),
+    read: anonymousRead,
+    recordFile: SIGNER,
+  };
+}
+
+/** The channel on GitHub: its stable release through `gh`, and what anyone downloads from it. */
+export const githubChannel: ChannelPort = createGithubChannel();
 
 const text = (served: Served) => new TextDecoder().decode(served.bytes);
 
@@ -316,9 +369,6 @@ const named = (port: ChannelPort) => Effect.gen(function* () {
 /** The versions of the APKs the channel keeps, `alpha-phone-<version>.apk`, whoever uploaded them. */
 const retainedVersions = (names: readonly string[]) =>
   names.flatMap((name) => /^alpha-phone-([1-9][0-9]{0,8})\.apk$/.exec(name)?.[1] ?? []).map(Number);
-
-/** The control characters a phone does not show in a version name. */
-const controlled = (name: string) => [...name].some((character) => (character.codePointAt(0) ?? 0) <= 0x1f || character.codePointAt(0) === 0x7f);
 
 /** Whether a keystore is held as the protected environment holds it: an absolute, owner-only file outside every Git tree, with its password given. */
 function guardedKeystore(file: string) {
