@@ -277,7 +277,7 @@ describe("Updates", () => {
     // spec/app/update/index.md, "A signed-out phone resting on its untouched sign-in card is idle; a card touched in any way is an open screen"
     releaseStatus();
     await until(alpha, alpha.runtime, Updates.Machine, (s) => !s.activity.busy && !s.installing && world.update.installs.length === 1);
-    expect(world.update.installs).toHaveLength(1);
+    expect(world.update.installs[0]?.automatic).toBe(true);
   });
 
   it("Connecting engagement from account session blocks automatic updates until settled (spec/app/update/index.md, \"Alpha holds what the phone reports, the owner's activity, the check, the saved offer and whether an install is under way\")", async () => {

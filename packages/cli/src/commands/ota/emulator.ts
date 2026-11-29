@@ -618,19 +618,38 @@ interface ScenarioContext {
   readonly userCaInstalled: boolean;
 }
 
-async function runSilentScenario(ctx: ScenarioContext): Promise<ScenarioResult> {
-  ctx.server.resetStats();
-  ctx.server.setFeed({ kind: "manifest", payload: ctx.validManifest });
-  await prepareScenarioApp(ctx.serial, ctx.v1Path, ctx.manifestUrl, true, true);
-  const before = await readPackageSnapshot(ctx.serial);
-  await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
+async function settleUpgradeSnapshot(ctx: ScenarioContext, wakeFirst: boolean) {
   const upgraded = await waitUntil(async () => (await readVersionCode(ctx.serial)) === ctx.v2.versionCode, 300);
+  if (wakeFirst) await wakeAndUnlock(ctx.serial);
   if (upgraded) {
     await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
   }
   const pauseCleared = upgraded && await waitUntil(() => isRuntimeUpdatePauseCleared(ctx.serial), 20);
   const after = await readPackageSnapshot(ctx.serial);
   const traffic = ctx.server.stats();
+  return { upgraded, pauseCleared, after, traffic };
+}
+
+async function armBackgroundScenario(ctx: ScenarioContext, selfInstaller: boolean) {
+  ctx.server.resetStats();
+  ctx.server.setFeed({ kind: "withdrawn" });
+  await prepareScenarioApp(ctx.serial, ctx.v1Path, ctx.manifestUrl, selfInstaller, true);
+  const before = await readPackageSnapshot(ctx.serial);
+  await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
+  await waitUntil(async () => (await findWorkManagerJobs(ctx.serial)).length > 0, 30);
+  const asleep = await sleepScreen(ctx.serial);
+  ctx.server.resetStats();
+  ctx.server.setFeed({ kind: "manifest", payload: ctx.validManifest });
+  return { before, asleep };
+}
+
+async function runSilentScenario(ctx: ScenarioContext): Promise<ScenarioResult> {
+  ctx.server.resetStats();
+  ctx.server.setFeed({ kind: "manifest", payload: ctx.validManifest });
+  await prepareScenarioApp(ctx.serial, ctx.v1Path, ctx.manifestUrl, true, true);
+  const before = await readPackageSnapshot(ctx.serial);
+  await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
+  const { upgraded, pauseCleared, after, traffic } = await settleUpgradeSnapshot(ctx, false);
   const passed = upgraded
     && pauseCleared
     && traffic.manifestRequests > 0
@@ -651,15 +670,7 @@ async function runSilentScenario(ctx: ScenarioContext): Promise<ScenarioResult> 
 }
 
 async function runBackgroundRangeScenario(ctx: ScenarioContext): Promise<ScenarioResult> {
-  ctx.server.resetStats();
-  ctx.server.setFeed({ kind: "withdrawn" });
-  await prepareScenarioApp(ctx.serial, ctx.v1Path, ctx.manifestUrl, true, true);
-  const before = await readPackageSnapshot(ctx.serial);
-  await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
-  await waitUntil(async () => (await findWorkManagerJobs(ctx.serial)).length > 0, 30);
-  const asleep = await sleepScreen(ctx.serial);
-  ctx.server.resetStats();
-  ctx.server.setFeed({ kind: "manifest", payload: ctx.validManifest });
+  const { before, asleep } = await armBackgroundScenario(ctx, true);
   ctx.server.setTruncateNextApkBytes(262_144);
   const firstJobs = await triggerWorkManagerJobs(ctx.serial);
   const partialWritten = await waitUntil(
@@ -668,14 +679,7 @@ async function runBackgroundRangeScenario(ctx: ScenarioContext): Promise<Scenari
   );
   await sleepMs(3_000);
   const secondJobs = await triggerWorkManagerJobs(ctx.serial);
-  const upgraded = await waitUntil(async () => (await readVersionCode(ctx.serial)) === ctx.v2.versionCode, 300);
-  await wakeAndUnlock(ctx.serial);
-  if (upgraded) {
-    await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
-  }
-  const pauseCleared = upgraded && await waitUntil(() => isRuntimeUpdatePauseCleared(ctx.serial), 20);
-  const after = await readPackageSnapshot(ctx.serial);
-  const traffic = ctx.server.stats();
+  const { upgraded, pauseCleared, after, traffic } = await settleUpgradeSnapshot(ctx, true);
   const passed = asleep
     && partialWritten
     && upgraded
@@ -697,15 +701,7 @@ async function runBackgroundRangeScenario(ctx: ScenarioContext): Promise<Scenari
 }
 
 async function runPromptScenario(ctx: ScenarioContext): Promise<ScenarioResult> {
-  ctx.server.resetStats();
-  ctx.server.setFeed({ kind: "withdrawn" });
-  await prepareScenarioApp(ctx.serial, ctx.v1Path, ctx.manifestUrl, false, true);
-  const before = await readPackageSnapshot(ctx.serial);
-  await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
-  await waitUntil(async () => (await findWorkManagerJobs(ctx.serial)).length > 0, 30);
-  const asleep = await sleepScreen(ctx.serial);
-  ctx.server.resetStats();
-  ctx.server.setFeed({ kind: "manifest", payload: ctx.validManifest });
+  const { before, asleep } = await armBackgroundScenario(ctx, false);
   const bgJobs = await triggerWorkManagerJobs(ctx.serial);
   const backgroundCached = await waitUntil(
     () => hasPrivateFile(ctx.serial, `no_backup/ota-stage/${ctx.v2.sha256}.apk`),

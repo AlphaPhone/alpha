@@ -60,9 +60,14 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     // spec/app/image/index.md, "The first-boot grants are exactly the startup walkthrough's, Contacts and phone state, each revocable, and never messages, calls or call history"
     expect(await stageWith({ defaultPermissions: [...grants, "android.permission.READ_SMS"] }))
       .toMatchObject({ ok: false, tag: "StageRefused", problems: [expect.stringContaining("first-boot grants")] });
-    // spec/app/image/index.md, "On an image the launcher holds exactly two privileged permissions, its phone's own identifiers and the install of its own updates, or none": the identifiers alone are not Alpha's set.
+    // spec/app/image/index.md, "On an image the launcher holds exactly two privileged permissions, its phone's own identifiers and the install of its own updates, or none": the identifiers alone are not Alpha's set, while the full pair including INSTALL_SELF_UPDATES passes upstream validateDescriptor and Alpha's own admission.
+    expect(alphaPrivileged).toContain("android.permission.INSTALL_SELF_UPDATES");
     expect(await stageWith({ defaultPermissions: grants, privilegedPermissions: alphaPrivileged.slice(0, 1) }))
       .toMatchObject({ ok: false, tag: "StageRefused", problems: [expect.stringContaining("privileged permissions")] });
+    const admittedDescriptor = await stageWith({ defaultPermissions: grants, privilegedPermissions: alphaPrivileged });
+    expect(admittedDescriptor.tag).not.toBe("StageRefused");
+    expect(admittedDescriptor.tag).not.toBe("InvalidDescriptor");
+    expect(admittedDescriptor.said).not.toContain("INSTALL_SELF_UPDATES");
     expect(await stageWith({ packageName: "com.example.launcher", defaultPermissions: grants }))
       .toMatchObject({ ok: false, tag: "StageRefused", problems: [expect.stringContaining("not Alpha's launcher")] });
   });
@@ -156,7 +161,12 @@ const channelBase = manifestUrl().slice(0, manifestUrl().lastIndexOf("/") + 1);
  * Alpha's channel on GitHub as a journey keeps it: the stable release's assets by name, and what anyone downloads
  * from their addresses. An upload under a kept name fails unless it clobbers, as `gh release upload` does.
  */
-function channelAt(assets: Record<string, Uint8Array> = {}, recordFile = place("aosp/signing/release-signer.json")) {
+function channelAt(
+  assets: Record<string, Uint8Array> = {},
+  recordFile = place("aosp/signing/release-signer.json"),
+  base = channelBase,
+  redirectsFor?: (url: string) => number,
+) {
   const uploads: string[] = [];
   const port: ChannelPort = {
     listed: Effect.sync(() => Object.keys(assets)),
@@ -167,9 +177,11 @@ function channelAt(assets: Record<string, Uint8Array> = {}, recordFile = place("
       return Effect.void;
     }),
     read: (url, bound) => Effect.suspend(() => {
-      const bytes = assets[url.startsWith(channelBase) ? url.slice(channelBase.length) : url];
+      const key = url.startsWith(base) ? url.slice(base.length) : (base === channelBase ? url : undefined);
+      const bytes = key === undefined ? undefined : assets[key];
       if (bytes === undefined || bytes.length > bound) return Effect.fail(new ReleaseRefused({ message: `${url} answered 404` }));
-      return Effect.succeed({ size: bytes.length, sha256: digestOf(bytes), bytes });
+      const redirects = redirectsFor?.(url);
+      return Effect.succeed({ size: bytes.length, sha256: digestOf(bytes), bytes, ...(redirects === undefined ? {} : { redirects }) });
     }),
     recordFile,
   };
@@ -695,25 +707,8 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
 // spec/release/os.md, "Story: Publish a signed OS update"
 describe("Publish a signed OS update", () => {
   const osBase = osManifestUrl().slice(0, osManifestUrl().lastIndexOf("/") + 1);
-  const osChannelAt = (assets: Record<string, Uint8Array> = {}, redirectsFor: (url: string) => number = () => 1) => {
-    const uploads: string[] = [];
-    const port: ChannelPort = {
-      listed: Effect.sync(() => Object.keys(assets)),
-      upload: (file, name, clobber) => Effect.suspend(() => {
-        if (Object.hasOwn(assets, name) && !clobber) return Effect.fail(new ReleaseRefused({ message: `${name} already exists` }));
-        assets[name] = readFileSync(file);
-        uploads.push(name);
-        return Effect.void;
-      }),
-      read: (url, bound) => Effect.suspend(() => {
-        const bytes = url.startsWith(osBase) ? assets[url.slice(osBase.length)] : undefined;
-        if (bytes === undefined || bytes.length > bound) return Effect.fail(new ReleaseRefused({ message: `${url} answered 404` }));
-        return Effect.succeed({ size: bytes.length, sha256: digestOf(bytes), bytes, redirects: redirectsFor(url) });
-      }),
-      recordFile: place("aosp/signing/release-signer.json"),
-    };
-    return { assets, uploads, port };
-  };
+  const osChannelAt = (assets: Record<string, Uint8Array> = {}, redirectsFor: (url: string) => number = () => 1) =>
+    channelAt(assets, place("aosp/signing/release-signer.json"), osBase, redirectsFor);
 
   const signWholeOtaZip = (directory: string, name: string, metadata: string, keyPath: string, certPath: string) => {
     const entriesDir = join(directory, `${name}-src`);
