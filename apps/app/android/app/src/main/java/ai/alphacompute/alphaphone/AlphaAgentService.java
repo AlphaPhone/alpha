@@ -14,6 +14,8 @@ import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.inference.InferenceHost;
 import ai.eliza.voice.LocalInferenceHost;
 import ai.eliza.voice.VoiceAssets;
+import android.app.Notification;
+import android.app.NotificationChannel;
 import android.content.Context;
 import android.content.SharedPreferences;
 import java.io.File;
@@ -52,7 +54,16 @@ public final class AlphaAgentService extends AgentService {
 
   @Override public void onCreate() {
     super.onCreate();
+    AlphaNotificationChannels.describe(this);
     AlphaControlRuntimeBridge.attach(this);
+  }
+
+  @Override protected NotificationChannel runtimeNotificationChannel() {
+    return AlphaNotificationChannels.configureAgentStatusChannel(super.runtimeNotificationChannel());
+  }
+
+  @Override protected Notification runtimeNotification() {
+    return AlphaNotificationChannels.configureAgentStatusNotification(this, super.runtimeNotification());
   }
 
   @Override protected void configureLaunch(Map<String, String> variables) {
