@@ -197,13 +197,14 @@ because signed apps use them for sign-in and verified App Links.
   test webhook returns 200 and that Cloudflare Email Sending records the
   delivered code. Sign in, chat, talk and subscribe with a test card on a
   staging build.
-- **From GitHub:** Cloud release changes pushed to `vibestack-develop` deploy
-  both Workers in staging, check its public gates, and then deploy the same
-  commit in production. Public checks retry while routes and certificates
-  propagate. An active rollout finishes before the latest queued deploy
-  runs. For a manual bundle or component deploy, dispatch
+- **From GitHub:** Cloud release changes pushed to `main` deploy both Workers
+  in staging, check its public gates, and then deploy the same commit in
+  production. Public checks retry while routes and certificates propagate. An
+  active rollout finishes before the latest queued deploy runs. For a manual
+  bundle or component deploy, dispatch
   `.github/workflows/cloud-deploy.yml` from a branch admitted by the selected
-  GitHub environment. `bundle` needs only `ALPHA_CLOUD_PROFILE`. `deploy`
+  GitHub environment. Staging admits `develop` and `main`. Production admits
+  `main`. `bundle` needs only `ALPHA_CLOUD_PROFILE`. `deploy`
   also needs `ALPHA_CLOUD_ENV`, `CLOUDFLARE_API_TOKEN` and
   `ALPHA_CLOUD_DB_CA`, the dedicated PostgreSQL CA certificate for that
   environment. The database commands verify the server certificate against
