@@ -45,7 +45,7 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
   const named = noteAt(state.question === "AskErase" ? state.target : state.opened);
   const title = named === undefined ? "Untitled" : titleOf(named);
   const heading = full ? "Full" : emptying ? "Delete all?" : reviewing ? `Delete “${title}”?` : title;
-  const details = full ? "Recently deleted is full. Delete this note now?" : reviewing ? "This can’t be undone." : selected && deletionDate(selected.at);
+  const details = full ? "Trash full. Delete now?" : reviewing ? "Permanent." : selected && deletionDate(selected.at);
   const recover = { type: "recover", id: state.opened, now: untimed, storage: true } as const;
   const askErase = { type: "askErase", id: state.opened } as const;
   const showRecording = { type: "showRow", covered: reviewing || selected !== undefined } as const;
@@ -65,9 +65,9 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
       </AppHeader>
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-4", dockClearance)}>
         {state.read.status === "Loading" && <Spinner label="Reading deleted notes" />}
-        {state.read.status === "Failed" && <Alert variant="warn">Recently deleted is unavailable</Alert>}
-        {state.failed && <Alert variant="warn">Couldn't change Recently deleted</Alert>}
-        {state.unsure && <Alert variant="warn">Alpha couldn't confirm the last change</Alert>}
+        {state.read.status === "Failed" && <Alert variant="warn">Trash unavailable</Alert>}
+        {state.failed && <Alert variant="warn">Update failed</Alert>}
+        {state.unsure && <Alert variant="warn">Change unconfirmed</Alert>}
         {recordingNeedsReview && <Alert variant="warn">
           <span>Recording deletion needs review</span>
           <Button variant="ghost" size="sm" onClick={() => void recovery.send(showRecording, "Owner")}>Review</Button>
@@ -100,14 +100,14 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
           <Button size="lg" className={cn("text-base", contrast)} disabled={!can(recover)} onClick={() => send(recover)}>Recover</Button>
         </>}>
         {(state.failed || state.unsure) && <Alert variant="warn">
-          {state.unsure ? "Alpha couldn't confirm the last change" : "Couldn't change Recently deleted"}
+          {state.unsure ? "Change unconfirmed" : "Update failed"}
         </Alert>}
       </SheetContent>
     </Sheet>
     <Sheet open={reviewingRecording} onOpenChange={(open) => {
       if (!open && recovery.can(dismissRecording, "Owner")) void recovery.send(dismissRecording, "Owner");
     }}>
-      <SheetContent title="Delete the recording?" description="The note is gone. Alpha couldn’t confirm that its recording was deleted."
+      <SheetContent title="Delete the recording?" description="Recording deletion unconfirmed"
         actions={<>
           <Button variant="secondary" size="lg" disabled={!recovery.can(keepRecording, "Owner")}
             onClick={() => void recovery.send(keepRecording, "Owner")}>Keep recording</Button>

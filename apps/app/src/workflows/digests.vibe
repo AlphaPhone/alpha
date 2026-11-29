@@ -437,4 +437,17 @@ export effect function backDigests(): boolean!!Plan.Machine {
   return false
 }
 
-export const digests = together(reacting(Plan, { carry }), words, place, saving, sendingRunNow, clearReleased, digestClock)
+const liveSync = started(effect {
+  const plan = try Plan.Machine
+  const device = try Device
+  const triggerRefresh = effect {
+    if (!(try device.showing())) return
+    const state = try plan.get()
+    if (state.open && Plan.canRefresh(state)) try ignore(plan.send({ type: "refresh" }))
+  }
+  const resumed = Stream.filter(device.visible, (visible) => visible)
+  const periodic = Stream.fromSchedule(Schedule.spaced("30 seconds"))
+  try Stream.runForEach(Stream.merge(resumed, periodic), () => triggerRefresh)
+}, "refreshing digests on return and periodically")
+
+export const digests = together(reacting(Plan, { carry }), words, place, saving, sendingRunNow, clearReleased, digestClock, liveSync)

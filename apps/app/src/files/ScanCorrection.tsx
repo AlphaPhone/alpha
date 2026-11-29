@@ -97,7 +97,7 @@ export function ScanCorrection({ runtime }: Pick<Shown<Runtime>, "runtime">) {
             </div>
           </div>
         </div>
-        {state.failed && <Alert variant="destructive">Keep the corners in order and select a larger area.</Alert>}
+        {state.failed && <Alert variant="destructive">Invalid crop area</Alert>}
         <div className="flex flex-wrap justify-between gap-2">
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" className={scanButton} disabled={!canMove} onClick={() => apply({ ...draft, turns: (draft.turns + 1) % 4 })}><RotateCw />Rotate {draft.turns * 90}°</Button>

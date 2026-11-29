@@ -1,7 +1,7 @@
 // spec/app/passwords/index.md, "Story: Unlock my passwords"; spec/app/passwords/index.md, "Story: Add, change and delete a password"; spec/app/passwords/index.md, "Story: Recover a damaged vault"; spec/app/passwords/index.md, "Story: Fill passwords in"
 import { Banner, Button, Card, ConfirmDialog, EmptyState, ListGroup, ListRow, SearchField, Sheet, SheetContent, Spinner, StatusDot } from "@repo/ui";
 import { Effect } from "effect";
-import { KeyRound, Lock, Plus, RefreshCw, ShieldAlert, Unlock, X } from "lucide-react";
+import { KeyRound, Lock, Plus, ShieldAlert, Unlock, X } from "lucide-react";
 import { useMemo, useSyncExternalStore } from "react";
 import { useMachine as usePasswords } from "../../gen/app__passwords.react.ts";
 import { useMachine as useLayers } from "../../gen/app__shell__layers.react.ts";
@@ -12,21 +12,21 @@ import { PasswordVault, matchingPasswords, passwordsLayer } from "./passwords.vi
 
 const noticeText: Record<string, string | undefined> = {
   Quiet: undefined,
-  Expired: "Vault locked after timeout.",
-  Failed: "Could not read passwords.",
-  Saved: "Password saved.",
-  Removed: "Password deleted.",
-  ResetDone: "Vault reset. Saved passwords were erased.",
-  Unsure: "Alpha could not confirm whether the change finished.",
-  Filled: "Password filled.",
+  Expired: "Vault locked",
+  Failed: "Couldn’t read vault",
+  Saved: "Saved",
+  Removed: "Deleted",
+  ResetDone: "Vault reset",
+  Unsure: "Change unconfirmed",
+  Filled: "Filled",
 };
 
 const serviceLabel: Record<string, string> = {
   Unknown: "Checking autofill",
   Unsupported: "Autofill unsupported",
-  Alpha: "Alpha is your autofill service",
-  Other: "Another autofill service is active",
-  NoService: "No autofill service selected",
+  Alpha: "Alpha autofill",
+  Other: "Other autofill",
+  NoService: "Autofill off",
 };
 
 type PasswordsHook = ReturnType<typeof usePasswords>;
@@ -45,39 +45,26 @@ function PasswordsBody({ runtime, machine }: { runtime: Shown<Resident>["runtime
       {shownNotice ? <Banner variant={state.notice === "Failed" || state.notice === "Unsure" ? "warn" : "info"}>{shownNotice}</Banner> : null}
 
       {state.damaged ? (
-        <Card>
-          <div className="flex items-start gap-3">
-            <ShieldAlert className="mt-0.5 size-5 shrink-0 text-destructive" aria-hidden />
-            <div>
-              <p className="text-base font-medium text-foreground">Vault cannot be opened</p>
-              <p className="text-sm text-muted-foreground">
-                The device encryption key is no longer available. Resetting erases all saved passwords so you can start again.
-              </p>
-            </div>
-          </div>
+        <EmptyState icon={<ShieldAlert className="text-destructive" />} title="Vault key lost">
           {can({ type: "askReset" }) ? (
             <Button variant="destructive" onClick={() => void send({ type: "askReset" })}>Reset vault</Button>
           ) : null}
-        </Card>
+        </EmptyState>
       ) : null}
 
       <ConfirmDialog
         open={state.reset.showing}
         onCancel={() => { if (can({ type: "cancelReset" })) void send({ type: "cancelReset" }); }}
-        title="Reset password vault?"
+        title="Reset vault?"
         confirmLabel="Reset vault"
         destructive
         onConfirm={() => { if (can({ type: "confirmReset" })) void send({ type: "confirmReset" }); }}
       >
-        All saved passwords on this phone will be permanently erased.
+        Erases all saved passwords.
       </ConfirmDialog>
 
       {!state.damaged && state.lock !== "Unlocked" ? (
-        <Card className="items-start">
-          <div className="flex items-center gap-2">
-            <Lock className="size-4 text-muted-foreground" aria-hidden />
-            <p className="text-sm text-muted-foreground">Unlock to view or edit saved passwords.</p>
-          </div>
+        <EmptyState icon={<Lock />} title="Vault locked">
           {state.lock === "Unlocking" ? (
             <Spinner label="Unlocking vault" />
           ) : can({ type: "unlock" }) ? (
@@ -86,7 +73,7 @@ function PasswordsBody({ runtime, machine }: { runtime: Shown<Resident>["runtime
               Unlock passwords
             </Button>
           ) : null}
-        </Card>
+        </EmptyState>
       ) : null}
 
       {state.lock === "Unlocked" ? (
@@ -107,10 +94,8 @@ function PasswordsBody({ runtime, machine }: { runtime: Shown<Resident>["runtime
                 Lock
               </Button>
             ) : null}
-            {can({ type: "refresh" }) ? (
-              <Button variant="ghost" size="sm" aria-label="Refresh passwords" onClick={() => void send({ type: "refresh" })}>
-                <RefreshCw className="size-4" aria-hidden />
-              </Button>
+            {state.count > 0 ? (
+              <span className="ms-auto text-caption text-muted-foreground tabular-nums">{filtered.length}</span>
             ) : null}
           </div>
 
@@ -127,25 +112,21 @@ function PasswordsBody({ runtime, machine }: { runtime: Shown<Resident>["runtime
           ) : null}
 
           {state.listing.status === "Loading" ? (
-            <Spinner label="Loading saved passwords" />
+            <Spinner label="Loading saved passwords" className="self-center" />
           ) : (
             <>
               <SearchField
                 aria-label="Search passwords"
                 value={state.query}
                 onValueChange={(query) => { if (can({ type: "search", query })) void send({ type: "search", query }); }}
-                placeholder="Search passwords"
+                placeholder="Search"
               />
               {state.count === 0 ? (
-                <EmptyState icon={<KeyRound />} title="No saved passwords">
-                  <p className="text-sm text-muted-foreground">Add a password to fill it into sites automatically.</p>
-                </EmptyState>
+                <EmptyState icon={<KeyRound />} title="No saved passwords" />
               ) : filtered.length === 0 ? (
-                <EmptyState icon={<KeyRound />} title="No matching passwords">
-                  <p className="text-sm text-muted-foreground">Try a different name, username or website.</p>
-                </EmptyState>
+                <EmptyState icon={<KeyRound />} title="No matches" />
               ) : (
-                <ListGroup heading="Saved passwords">
+                <ListGroup aria-label="Saved passwords">
                   {filtered.map((entry) => (
                     <ListRow
                       key={entry.id}
@@ -168,7 +149,7 @@ function PasswordsBody({ runtime, machine }: { runtime: Shown<Resident>["runtime
 
       <Card className="flex-row items-center justify-between">
         <StatusDot
-          status={state.service === "Alpha" ? "ok" : "off"}
+          status={state.service === "Alpha" ? "ok" : state.service === "Unknown" ? "busy" : "off"}
           label={serviceLabel[state.service] ?? "Autofill"}
           showLabel
         />
@@ -194,9 +175,9 @@ export function AutofillPrompt({ runtime }: { runtime: Shown<Resident>["runtime"
   if (!can(fillEv)) return null;
   return (
     <div role="region" aria-label="Password autofill" className="fixed inset-x-4 bottom-20 z-toast flex items-center justify-between gap-3 rounded-tile bg-card px-4 py-3 text-card-foreground shadow-md">
-      <div className="flex items-center gap-2">
-        <KeyRound className="size-4 text-primary" aria-hidden />
-        <span className="text-sm">Fill password for {host}</span>
+      <div className="flex min-w-0 items-center gap-2">
+        <KeyRound className="size-4 shrink-0 text-primary" aria-hidden />
+        <span className="truncate text-sm font-medium">{host}</span>
       </div>
       <Button variant="primary" size="sm" onClick={() => void send(fillEv)}>Fill password</Button>
     </div>

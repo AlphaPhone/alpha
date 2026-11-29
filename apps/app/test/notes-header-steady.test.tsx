@@ -331,7 +331,7 @@ describe(`More keeps v119's Share, Pin and Delete in place while a save lands un
     await until(alpha, runtime, Editor, (state) => state.showing && state.draft.sync === "Edited");
     await choose("Share");
     await until(alpha, runtime, Editor, (state) => state.failed && !state.asked && state.draft.sync === "Edited");
-    await rendered(() => expect(document.body.textContent).toContain("Couldn't save the note"));
+    await rendered(() => expect(document.body.textContent).toContain("Couldn't save"));
     expect(button("Close share")).toBeUndefined();
     await openMore();
     await rendered(() => expect(rows()).toEqual([["Share", true], ["Pin", true], ["Delete", true]]));

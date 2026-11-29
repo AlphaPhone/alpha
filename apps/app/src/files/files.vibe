@@ -768,6 +768,22 @@ const binning = reacting({ ...Bin, stored: storedTrash }, {
 // spec/app/files/trash.md, "Looking at the Trash reads its list when it is free and Alpha may read the storage; leaving it, or losing access, drops the list but what a job or the moment to undo still holds"
 const trashAccess = following(Browser.Machine, Browser.allowed, Bin.Machine, (allowed): Bin.Event => ({ type: "accessReported", allowed }), "Phone")
 const trashShown = following(Browser.Machine, (state) => ({ shows: Browser.trashShows(state), allowed: Browser.allowed(state) }), Bin.Machine, ({ shows, allowed }): Bin.Event => (shows ? { type: "enter", allowed } : { type: "leave" }), "Phone")
+// spec/app/files/trash.md, "The list is read again when asked while the Trash is seen and free, and only its newest answer is taken"
+const trashChanges = hearing(
+  Stream.unwrap(effect {
+    const bin = try Bin.Machine
+    const canRefresh = () => Effect.map(bin.get(), (state) => state.open && state.allowed && Bin.canRefresh(state, "Phone"))
+    const resumed = Stream.filter((try Device).visible, (visible) => visible)
+    const periodic = Stream.switchMap(
+      Stream.changes(Stream.map(bin.changes, (state) => state.open && state.allowed)),
+      (open) => open ? Stream.fromSchedule(Schedule.spaced("30 seconds")) : Stream.empty,
+    )
+    return Stream.filterEffect(Stream.merge(Stream.merge((try Files).changed, resumed), periodic), canRefresh)
+  }),
+  Bin.Machine,
+  (): Bin.Event => ({ type: "refresh" }),
+  "Phone",
+)
 
 /** The place the phone watches for changes while Files shows it: a folder by its path, a category, or none at the top or away. */
 function watched(s: Browser.Files): { trail: ReadonlyArray<number>; category?: Kind } | undefined {
@@ -790,7 +806,7 @@ effect function watch(place: { trail: ReadonlyArray<number>; category?: Kind } |
 const watching = applying(Browser.Machine, watched, watch)
 
 /** Files and its Trash, kept across restarts, carried out through the phone's storage and told by the shell whether Files shows. */
-export const files = Layer.provideMerge(together(browsing, onScreen, access, changes, watching, binning, trashAccess, trashShown, preview, scan), Layer.mergeAll(handles, answers, categoryGroups, trashFacts, trashingShelf))
+export const files = Layer.provideMerge(together(browsing, onScreen, access, changes, watching, binning, trashAccess, trashShown, trashChanges, preview, scan), Layer.mergeAll(handles, answers, categoryGroups, trashFacts, trashingShelf))
 
 // spec/app/files/index.md, "Another area opens Files at Downloads: the Download folder of the main volume where the phone has one, else the Downloads category; the owner's own move to the top, a volume or a category ends that walk"
 /** Show Files at Downloads for another area, such as the Browser's Show in Files: Back from there returns to that area. */

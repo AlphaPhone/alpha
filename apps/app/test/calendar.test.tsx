@@ -427,7 +427,7 @@ describe("Calendar without a connected account", () => {
     expect(detail()).toContain("The first draft is inside.");
     expect(detail()).not.toContain("A different notebook.");
     await press("Complete reminder occurrence");
-    await vi.waitFor(() => expect(detail()).toContain("Completed · no further alarm scheduled"));
+    await vi.waitFor(() => expect(detail()).toContain("Completed"));
     expect(remindersStore.findItem(first.id)?.completed).toBe(true);
     expect(remindersStore.findItem(tomorrow.id)?.completed).toBe(false);
 
@@ -581,7 +581,7 @@ describe("Calendar without a connected account", () => {
     expect(await alpha.runtime.runPromise(Reminders.use((reminders) => reminders.get()))).toMatchObject({ undo: { holding: "Held" } });
     await later(alpha, 5_100);
     await until(alpha, alpha.runtime, Reminders, (state) => state.undo.holding !== "Held" && state.write.outcome === "Confirmed");
-    await vi.waitFor(() => expect(detail()).toContain("No alert · saved on this device"));
+    await vi.waitFor(() => expect(detail()).toContain("No alert"));
     expect(world.reminders.items.find((item) => item.id === selected.id)).toMatchObject({ completed: false, alertMinutes: null, dueMinute: 570 });
     expect(world.reminders.items.find((item) => item.id === other.id)).toMatchObject({ completed: false, alertMinutes: 0, revision: other.revision });
   });
@@ -626,7 +626,7 @@ describe("Calendar without a connected account", () => {
     await until(alpha, alpha.runtime, Reminders, (state) => state.write.outcome === "Confirmed");
     expect(detail()).toContain("Wednesday, Nov 25");
     expect(detail()).toContain(`Completed ${new Date(world.now).toLocaleString()} · due ${new Date(world.at(0, 9.5)).toLocaleString()}`);
-    expect(detail()).toContain("Next occurrence is scheduled after Done.");
+    expect(detail()).toContain("Scheduled");
     expect(button("Complete reminder occurrence")).toBeDefined();
     expect(world.reminders.items.find((item) => item.id === saved.id)).toMatchObject({ completed: false, dueDate: "2026-11-25", history: [
       { revision: saved.revision, dueAtMs: world.at(0, 9.5), completedAtMs: world.now },
@@ -1417,7 +1417,7 @@ describe("on a phone", () => {
     await press("Approve");
     await until(alpha, calendar.runtime(alpha), Changes, (a) => a.result === "Done");
     expect(world.calendar.writes).toEqual(["approve approval-1", "create ev-camera-setup"]);
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Done, and seen in your calendar."));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Saved"));
 
     world.ask.nextReplyChunks = ["You're welcome."];
     await send("Thanks.");
@@ -1853,7 +1853,7 @@ describe("on a phone", () => {
     await drawn(() => {});
     const rows = () => Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? "");
     const at = (text: string) => rows().findIndex((row) => row.includes(text));
-    const ended = "Sent, but Calendar could not find the change.";
+    const ended = "Sent, not yet visible";
     expect([at(ended) - at("I've proposed camera setup"), at("I've proposed lens check") > at(ended)]).toEqual([1, true]);
   });
 
@@ -1875,7 +1875,7 @@ describe("on a phone", () => {
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
     await drawn(() => {});
     const rows = Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? "");
-    expect(rows.at(-1)).toContain("Sent, but Calendar could not find the change.");
+    expect(rows.at(-1)).toContain("Sent, not yet visible");
   });
 
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"; spec/app/calendar/agent.md, "Only the owner approves, and approving sends the change once, under a new number"

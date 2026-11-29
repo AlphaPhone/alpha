@@ -2,7 +2,7 @@
 import type { WorkflowApproval } from "@elizaos/plugin-workflow-client";
 import { Effect } from "effect";
 import { useState, useSyncExternalStore } from "react";
-import { Alert, cn, focusRing } from "@repo/ui";
+import { Alert, Spinner, StatusDot, cn, focusRing } from "@repo/ui";
 import { useMachine } from "../../gen/app__workflows__approvals.react.ts";
 import type { Machine } from "../../gen/app__workflows__approvals.effect.vibe";
 import { type Resident, type Shown } from "../runtime/ui.tsx";
@@ -17,10 +17,10 @@ interface ApprovalProps extends Pick<Shown<Resident | Machine | ApprovalWords>, 
 }
 
 const noticeMessages = {
-  Gone: "This approval is no longer waiting.",
-  OtherAgent: "This approval belongs to another agent.",
-  Lapsed: "This approval expired before it could be opened.",
-  Unreadable: "The approval couldn’t be checked.",
+  Gone: "Approval closed",
+  OtherAgent: "Different agent",
+  Lapsed: "Approval expired",
+  Unreadable: "Couldn’t check approval",
 } as const;
 
 /** An exact, versioned approval the agent says is still waiting on this run. */
@@ -39,8 +39,11 @@ export function Approval({ runtime, run, owner, approvals }: ApprovalProps) {
   if (state.approval === "Waiting" && !approvals?.some((current) => current.status === "pending" && sameAsking(approval, current))) return null;
   const yes = { type: "decide", approve: true, now: untimed } as const;
   const no = { type: "decide", approve: false, now: untimed } as const;
-  const chip = state.approval === "Waiting" ? "Waiting" : state.approval === "Deciding" ? "Waiting for your agent…"
-    : state.approval === "Approved" ? "Approved" : state.approval === "Denied" ? "Denied" : "";
+  const chip = state.approval === "Waiting" ? { status: "warn" as const, label: "Waiting" }
+    : state.approval === "Deciding" ? { status: "busy" as const, label: "Sending…" }
+    : state.approval === "Approved" ? { status: "ok" as const, label: "Approved" }
+    : state.approval === "Denied" ? { status: "error" as const, label: "Denied" }
+    : undefined;
   const pill = cn(focusRing, "min-h-11 rounded-full px-4.5");
   return (
     <section aria-label="Workflow approval" className="mt-5.5 flex flex-col gap-3 rounded-panel bg-secondary px-5 py-4.5 text-base leading-transcript">
@@ -51,17 +54,15 @@ export function Approval({ runtime, run, owner, approvals }: ApprovalProps) {
         <summary className={cn(focusRing, "min-h-11 cursor-pointer py-3 font-semibold")}>Details</summary>
         <p className="whitespace-pre-wrap">{approval.summary}</p>
       </details>
-      {chip !== "" && <p role="status" className="inline-flex items-center gap-1.5 self-start rounded-sm bg-background px-2.5 py-0.5 text-caption font-semibold">
-        <span aria-hidden className="size-2 rounded-full bg-muted-foreground" />{chip}
-      </p>}
+      {chip !== undefined && <StatusDot role="status" status={chip.status} label={chip.label} showLabel className="self-start rounded-sm bg-background px-2.5 py-0.5 text-caption font-semibold" />}
       {(machine.can(no) || (approval.supported && machine.can(yes)) || machine.can({ type: "checkDecision" })) && <div className="flex flex-wrap gap-3">
         {machine.can(no) && <button type="button" className={cn(pill, "bg-background")} onClick={() => void machine.send(no)}>Deny</button>}
         {approval.supported && machine.can(yes) && <button type="button" className={cn(pill, "bg-primary text-primary-foreground")} onClick={() => void machine.send(yes)}>Approve</button>}
         {machine.can({ type: "checkDecision" }) && <button type="button" className={cn(pill, "bg-background")} onClick={() => void machine.send({ type: "checkDecision" })}>Check decision</button>}
       </div>}
-      {state.approval === "Expired" && <Alert variant="warn" role="status">The approval expired.</Alert>}
-      {state.approval === "NotApplied" && <Alert variant="warn" role="status">The agent didn’t apply the decision.</Alert>}
-      {state.approval === "Unsettled" && <Alert variant="warn" role="status">The agent didn’t confirm the decision.</Alert>}
+      {state.approval === "Expired" && <Alert variant="warn" role="status">Expired</Alert>}
+      {state.approval === "NotApplied" && <Alert variant="warn" role="status">Not applied</Alert>}
+      {state.approval === "Unsettled" && <Alert variant="warn" role="status">Unconfirmed</Alert>}
     </section>
   );
 }
@@ -111,14 +112,14 @@ export function WorkflowDeviceApproval({ runtime, run, owner }: ApprovalProps) {
           }}>Approve device action</button>}
         </div>
       )}
-      {state.phase === "DeviceSending" && <p role="status">Waiting for your phone…</p>}
+      {state.phase === "DeviceSending" && <Spinner size="sm" label="Running on phone" />}
       {state.phase === "DeviceSending" && approvedSpeech === shown.number && (
         <button type="button" className={cn(pill, "self-start bg-background")} onClick={() => {
           setApprovedSpeech(undefined);
           runtime.runFork(stopReviewedWorkflowSpeech(shown.number, owner, run));
         }}>Stop reading</button>
       )}
-      {state.phase === "DeviceUnconfirmed" && <Alert variant="warn" role="status">The outcome couldn’t be confirmed. Check the run before trying again.</Alert>}
+      {state.phase === "DeviceUnconfirmed" && <Alert variant="warn" role="status">Outcome unconfirmed</Alert>}
     </section>
   );
 }

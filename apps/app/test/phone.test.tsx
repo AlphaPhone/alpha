@@ -690,7 +690,7 @@ describe("Phone on an Alpha image", () => {
     await until(alpha, alpha.runtime, Voicemail, (state) => state.confirming);
     await confirm("Delete");
     await until(alpha, alpha.runtime, Voicemail, (state) => state.removal.outcome === "Unknown");
-    expect(document.body.textContent).toContain("Alpha cannot tell whether the voicemail was deleted");
+    expect(document.body.textContent).toContain("Deletion unconfirmed");
     expect(button("Undo")).toBeUndefined();
     expect(world.telephony.staged).toMatchObject([{ kind: "voicemail", phase: "queued", target: { id: "11" } }]);
     expect(world.telephony.deletionAttempts).toEqual(["voicemail:11"]);

@@ -1,11 +1,12 @@
 // spec/app/telegram/index.md, "Story: Browse and search my Telegram chats"
+import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as ChatList from "../../gen/app__telegram.effect.vibe"
 import type { Effect as Out, Event, Filter } from "../../gen/app__telegram.effect.vibe"
 import * as Auth from "../../gen/app__telegram__auth.effect.vibe"
 import * as Notices from "../../gen/app__telegram__notices.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import type { MessagingSessions } from "../platform/index.vibe"
-import { Telegram } from "../platform/index.vibe"
+import { Device, Telegram } from "../platform/index.vibe"
 import { type Job, answer, contained, following, reacting, started, together, untimed } from "../runtime/index.vibe"
 import { reportSessionRevoked, runPeerMutation } from "./auth.vibe"
 import {
@@ -167,5 +168,28 @@ const homeBadge = started(effect {
   }))
 }, "telegram home badge")
 
-/** Telegram chat list shell: filters, search, cursor pagination, mute attempts, and Home attention. */
-export const telegramChats = together(machine, authSync, homeBadge)
+const liveRefresh = started(effect {
+  const list = try ChatList.Machine
+  const device = try Device
+  const shell = Option.getOrUndefined(try Effect.serviceOption(Shell.Machine))
+  const resumed = Stream.filter(device.visible, (front) => front)
+  const returned = shell
+    ? Stream.drop(Stream.filter(Stream.changes(Stream.map(shell.changes, (s) => Shell.showing(s, "Telegram"))), (on) => on), 1)
+    : Stream.empty
+  const periodic = Stream.switchMap(
+    Stream.changes(Stream.map(list.changes, (s) => s.authenticated && s.selected.query === "" && s.pages <= 1)),
+    (active) => active ? Stream.fromSchedule(Schedule.spaced("30 seconds")) : Stream.empty,
+  )
+  const triggers = Stream.merge(Stream.merge(resumed, returned), periodic)
+  try Stream.runForEach(triggers, () => effect {
+    if (!(try device.showing())) return
+    if (shell && !Shell.showing(try shell.get(), "Telegram")) return
+    const state = try list.get()
+    if (state.authenticated && state.selected.query === "" && state.pages <= 1 && ChatList.canRefresh(state)) {
+      try contained(list.send({ type: "refresh" }), "auto-refreshing Telegram chats")
+    }
+  })
+}, "auto-refreshing Telegram chats")
+
+/** Telegram chat list shell: filters, search, cursor pagination, mute attempts, auto-refresh, and Home attention. */
+export const telegramChats = together(machine, authSync, homeBadge, liveRefresh)

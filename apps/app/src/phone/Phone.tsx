@@ -1,8 +1,8 @@
 // spec/app/phone/index.md, "Story: See my recent calls"; spec/app/phone/index.md, "Story: Give Alpha the call log"; spec/app/phone/index.md, "Story: Type a number"; spec/app/phone/index.md, "Story: Call a number"; spec/app/phone/voicemail.md, "Story: Listen to a voicemail"; spec/app/phone/voicemail.md, "Story: Delete a voicemail"
 import type { TelephonyCallLogEntry } from "@elizaos/os-bridges";
-import { Alert, Button, Chip, Input, Spinner, Tabs, TabsContent, cn, focusRing } from "@repo/ui";
+import { Alert, Banner, Button, Chip, EmptyState, Input, Spinner, Tabs, TabsContent, cn, focusRing } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
-import { Phone as Handset } from "lucide-react";
+import { History, Phone as Handset } from "lucide-react";
 import { memo, useCallback, useRef } from "react";
 import { Machine as PhoneMachine, type Tab } from "../../gen/app__phone.effect.vibe";
 import { dialable, historyFailed, logNeeded, noCalls, noMatchingCalls } from "../../gen/app__phone.ts";
@@ -70,7 +70,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
   const dialRecent = useCallback((number: string) => {
     void runtime.runPromiseExit(Effect.flatMap(PhoneMachine, (machine) => machine.send({ type: "dialRecent", number })));
   }, [runtime]);
-  if (phone.cause) return <Alert variant="destructive" className="m-4">Alpha could not open Phone</Alert>;
+  if (phone.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Phone</Alert>;
   const { state, can, send } = phone;
   if (!state) return null;
   const dialer = runtime.runSync(Effect.flatMap(Dialer, (held) => held.get()));
@@ -118,21 +118,22 @@ export function Phone({ runtime, alpha }: PhoneProps) {
       <Tabs value={state.tab} onValueChange={select} className="min-h-0 flex-1 gap-0">
         <PhoneTabs title={state.tab} contacts={shell.can(contacts)} voicemail={state.voicemail} unheard={(voicemail?.unheard ?? 0) > 0}
           onBack={firstPageBack ? () => void alpha.back() : undefined} />
-        {state.failedDial && <p role="status" className="mx-6 mb-2 text-center text-sm text-muted-foreground">Couldn’t open the dialer</p>}
-        {state.unsureDial && <p role="status" className="mx-6 mb-2 text-center text-sm text-muted-foreground">Alpha cannot tell whether the call started</p>}
+        {state.failedDial && <Banner variant="destructive" className="mx-4 mb-2">Couldn’t open dialer</Banner>}
+        {state.unsureDial && <Banner variant="warn" className="mx-4 mb-2">Call status unconfirmed</Banner>}
         <TabsContent value="Recents" data-alpha-phone-recents="" className="min-h-0 flex-1 overflow-y-auto rounded-none">
           {state.sought && dialer.filterLabel !== "" && <div className="px-4 pb-2"><Chip onClear={clearSearch} clearLabel={`Clear filter ${dialer.filterLabel}`}>{dialer.filterLabel}</Chip></div>}
           {state.recents.status === "Loading" && rows.length === 0 && <div className="flex justify-center p-5"><Spinner label="Reading recent calls" /></div>}
           {logNeeded(state) && state.recents.status !== "Loading" && (
-            <>
-              <p role="status" className="m-5 text-center text-muted-foreground">Off</p>
-              <div className="flex justify-center pb-5">
-                {can({ type: "allow" }) ? <Button className="h-13 bg-foreground px-7 text-lg text-background hover:bg-foreground/90" onClick={() => void send({ type: "allow" })}>Allow</Button> : can({ type: "goToSettings" }) && <Button variant="outline" onClick={() => void send({ type: "goToSettings" })}>Open Settings</Button>}
-              </div>
-            </>
+            <EmptyState icon={<History />} title="Call log off">
+              {can({ type: "allow" }) ? <Button className="h-13 bg-foreground px-7 text-lg text-background hover:bg-foreground/90" onClick={() => void send({ type: "allow" })}>Allow</Button> : can({ type: "goToSettings" }) && <Button variant="outline" onClick={() => void send({ type: "goToSettings" })}>Open Settings</Button>}
+            </EmptyState>
           )}
-          {historyFailed(state) && <div className="flex flex-col items-center gap-2 p-5"><p role="status" className="text-muted-foreground">Couldn’t load</p>{can({ type: "retry" }) && <Button variant="ghost" className="underline" onClick={() => void send({ type: "retry" })}>Retry call history</Button>}</div>}
-          {noCalls(state) && <p role="status" className="m-5 text-center text-muted-foreground">{noMatchingCalls(state) ? "No matching calls" : state.chip === "MissedCalls" ? "No missed calls" : "No recent calls."}</p>}
+          {historyFailed(state) && (
+            <EmptyState icon={<History />} title="Couldn’t load calls">
+              {can({ type: "retry" }) && <Button variant="outline" onClick={() => void send({ type: "retry" })}>Retry call history</Button>}
+            </EmptyState>
+          )}
+          {noCalls(state) && <EmptyState icon={<History />} title={noMatchingCalls(state) ? "No matching calls" : state.chip === "MissedCalls" ? "No missed calls" : "No recent calls"} />}
           {state.chip === "MissedCalls" && can({ type: "pickChip", chip: "AllCalls" }) && <div className="px-4 pb-2"><Chip clearLabel="Show all calls" onClear={() => void send({ type: "pickChip", chip: "AllCalls" })}>Missed</Chip></div>}
           {rows.length > 0 && <div role="group" aria-label="Recent calls">{rows.map((row, index) => <RecentRow key={row.id} row={row}
             now={now} enabled={can({ type: "dialRecent", number: row.number })} call={dialRecent} first={index === 0} />)}</div>}
@@ -150,7 +151,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
                 </Button>
               )}
               {state.carrier === "CarrierUnavailable" && state.numberKind === "OrdinaryNumber" && (
-                <p role="status" className="text-center text-sm text-muted-foreground">Only emergency calls are available.</p>
+                <p role="status" className="text-center text-sm text-muted-foreground">Emergency calls only</p>
               )}
             </div>
             <div className={sheet ? "flex min-h-[calc(264px_+_1rem)] flex-1 flex-col justify-end [container-type:size] [--dial-key:clamp(48px,min(18.93vw,calc((100cqh_-_1rem)/5.5)),4.875rem)]" : "contents"}>

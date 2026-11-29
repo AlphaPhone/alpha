@@ -1,5 +1,5 @@
 // spec/app/workflows/index.md, "Story: Change a workflow"
-import { Alert, Button, Input, Switch, WorkflowAction, WorkflowActions, cn, focusRing } from "@repo/ui";
+import { Alert, Button, Input, Spinner, Switch, WorkflowAction, WorkflowActions, cn, focusRing } from "@repo/ui";
 import { Pencil, Trash2 } from "lucide-react";
 import { type ReactNode, useState, useSyncExternalStore } from "react";
 import { useMachine } from "../../gen/app__workflows.react.ts";
@@ -20,13 +20,13 @@ const labels = { TurnOn: "Turn on", TurnOff: "Turn off", Rename: "Rename", Remov
 
 function reviewCopy(change: Change, outcomeUnknown: boolean, name: string) {
   switch (change) {
-    case "TurnOn": return "This schedule runs while this phone and its agent are on. Android can delay a run.";
-    case "Rename": return `The workflow will be named “${name}”.`;
+    case "TurnOn": return "Runs on schedule while device is on.";
+    case "Rename": return `Rename to “${name}”`;
     case "Remove": return outcomeUnknown
-      ? "A run was interrupted and its outcome is unknown. Removing keeps its history."
+      ? "Last run outcome unknown. Keeps history."
       : "Keeps history; stops future runs.";
     case "Restore": return "Restore paused; review before enabling.";
-    case "TurnOff": return "The schedule stops.";
+    case "TurnOff": return "Stops schedule.";
   }
 }
 
@@ -60,7 +60,7 @@ export function LifecycleReview({ runtime, row, owner, unfinished }: Pick<Lifecy
     <div role="group" aria-label="Review workflow change" className="mt-4.5 rounded-action bg-secondary p-4">
       <p className="text-base leading-chat">
         {state.change.offered
-          ? `Alpha will send the same change again. ${reviewCopy(state.proposed, state.unknownShown, reviewNameText)}`
+          ? `Resend: ${reviewCopy(state.proposed, state.unknownShown, reviewNameText)}`
           : reviewCopy(state.proposed, state.unknownShown, reviewNameText)}
       </p>
       <div className="mt-3.5 flex flex-wrap gap-2">
@@ -94,7 +94,7 @@ export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted,
   return (
     <section aria-label="Workflow controls">
       {state.detail.status === "Failed" && (
-        <Alert role="status" variant="warn" className="mt-3.5">The workflow couldn’t be opened.
+        <Alert role="status" variant="warn" className="mt-3.5">Couldn’t load workflow
           {model.can({ type: "readWorkflow" }) && <Button variant="secondary" size="sm" onClick={() => send({ type: "readWorkflow" })}>Retry</Button>}
         </Alert>
       )}
@@ -123,9 +123,9 @@ export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted,
           </div>
         </form>
       )}
-      {state.change.live && <p role="status" className="mt-3 text-sm text-muted-foreground">Waiting for your agent…</p>}
+      {state.change.live && <Spinner size="sm" label="Updating workflow" className="mt-3" />}
       {model.can({ type: "checkChange" }) && (
-        <Alert role="status" variant="warn" className="mt-3">Your agent didn’t confirm the change.
+        <Alert role="status" variant="warn" className="mt-3">Change unconfirmed
           <Button variant="secondary" size="sm" onClick={() => send({ type: "checkChange" })}>Check change</Button>
         </Alert>
       )}
@@ -140,7 +140,7 @@ export function Lifecycle({ runtime, row, owner, title, unfinished, interrupted,
         </div>
       )}
       {state.change.attempt.outcome === "Refused" && !state.change.offered && (
-        <p role="status" className="mt-3 text-sm text-muted-foreground">Your agent didn’t apply the change.</p>
+        <p role="status" className="mt-3 text-sm text-muted-foreground">Not applied</p>
       )}
     </section>
   );

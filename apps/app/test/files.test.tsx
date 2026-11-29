@@ -158,7 +158,7 @@ describe("Files on a phone", () => {
     await choose("Browse storage");
     await press("Internal storage");
     await until(alpha, runtime, Browser, (s) => s.listing.status === "Loaded" && s.trail.length === 1);
-    expect([listed().length, document.body.textContent?.includes("Only part of this place could be read")]).toEqual([1, true]);
+    expect([listed().length, document.body.textContent?.includes("Partial listing")]).toEqual([1, true]);
     world.files.listMost = 0;
     await choose("Refresh");
     await until(alpha, runtime, Browser, (s) => s.listing.status === "Loaded" && s.items.length === 0);
@@ -289,7 +289,7 @@ describe("Files on a phone", () => {
     const { alpha, runtime } = await onFiles(world);
     // spec/app/files/index.md, "Allow goes to the permission flow while Android was never asked, and to Android's Settings after"
     const reads = () => world.files.calls.filter((call) => ["storageList", "storageCategory", "storageQuery"].includes(call));
-    const prompt = () => [document.body.textContent?.includes("Allow all files access"), document.body.textContent?.includes("This place cannot be read now"), reads()];
+    const prompt = () => [document.body.textContent?.includes("Allow all files access"), document.body.textContent?.includes("Couldn't load folder"), reads()];
     await until(alpha, runtime, Browser, (s) => s.open && s.access === "Unasked");
     expect([Boolean(button("Allow")), ...prompt()]).toEqual([true, true, false, []]);
     await press("Allow");
@@ -447,7 +447,7 @@ describe("Files on a phone", () => {
     await until(alpha, runtime, Browser, (s) => s.change.panel !== 0);
     await select("beach.jpg");
     await until(alpha, runtime, Browser, (s) => s.change.panel === 0 && s.change.stale);
-    expect(document.body.textContent?.includes("The selection changed, so nothing was shared")).toBe(true);
+    expect(document.body.textContent?.includes("Selection changed")).toBe(true);
     await press("Cancel");
 
     // spec/app/files/index.md, "An approved request runs only in Files on screen, in the folder the owner approved, on a screen that is not protected, and on the item as it was shown; otherwise the agent is told it did not run"
@@ -507,7 +507,7 @@ describe("Files on a phone", () => {
     expect(shownText()).toBe("The words of notes.txt");
     // spec/app/files/preview.md, "The caption and Details show facts for the exact document held": v119's live facts line (selection-adapter.ts:282, files-browser-adapter.ts:1797-1804) with the 18px slot before the facts empty.
     const facts = document.querySelector("[data-facts-slot]")?.parentElement;
-    expect([facts?.querySelector("svg"), facts?.querySelector("[data-facts-slot]")?.childNodes.length, facts?.textContent]).toEqual([null, 0, "text/plain · selected on this device · Internal storage › Documents"]);
+    expect([facts?.querySelector("svg"), facts?.querySelector("[data-facts-slot]")?.childNodes.length, facts?.textContent]).toEqual([null, 0, "text/plain · Internal storage › Documents"]);
 
     // spec/app/files/preview.md, "The owner can share the readable file shown through Android using its own selected-document grant"
     await choose("Details", "File actions");
@@ -1218,7 +1218,7 @@ describe("Files on a phone", () => {
     await until(alpha, runtime, Bin, (s) => s.attempt.outcome === "Confirmed" && s.entries.length === 0 && s.listing.status === "Loaded");
     expect(world.files.trash).toEqual([]);
     // spec/app/files/trash.md, "The Trash is closed, without access, reading, unreadable, empty or listing"
-    expect(document.body.textContent?.includes("Trash is empty. Items in Trash are deleted after 30 days.")).toBe(true);
+    expect(document.body.textContent?.includes("Trash is empty")).toBe(true);
     await hardware("home");
   });
 
