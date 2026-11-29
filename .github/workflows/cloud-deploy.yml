@@ -1,8 +1,8 @@
 name: Cloud deploy
 run-name: Alpha Cloud ${{ github.event_name == 'push' && 'staging then production' || format('{0} ({1})', inputs.action, inputs.environment) }} on ${{ github.sha }}
 # Deploys Alpha Cloud (spec/cloud/rollout.md): the API Worker (apps/cloud/src/worker.vibe)
-# and the web host Worker (apps/cloud/src/edge.vibe), through `pnpm cloud`. Pushes on the branch below promote the same
-# commit only after staging passes. Manual runs follow the selected environment's deployment branch policy. Deploying the Cloud
+# and the web host Worker (apps/cloud/src/edge.vibe), through `pnpm cloud`. Pushes to main promote the same
+# commit after staging passes. Manual runs follow the selected environment's deployment branch policy. Deploying the Cloud
 # leaves the hosts bundled in each installed app in place.
 #
 # Each GitHub environment (alpha-cloud-staging, alpha-cloud-production) holds:
@@ -13,7 +13,7 @@ run-name: Alpha Cloud ${{ github.event_name == 'push' && 'staging then productio
 # Account and resource ids come from the committed apps/cloud/resources.json.
 on:
   push:
-    branches: [vibestack-develop]
+    branches: [main]
     paths:
       - apps/cloud/**
       - apps/app/**
@@ -178,7 +178,7 @@ jobs:
   production:
     needs: staging
     if: >-
-      ${{ !cancelled() && github.repository_id == '1396333361' &&
+      ${{ !cancelled() && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' &&
       ((github.event_name == 'push' && needs.staging.result == 'success') ||
       (github.event_name == 'workflow_dispatch' && inputs.environment == 'production')) }}
     runs-on: ubuntu-24.04
