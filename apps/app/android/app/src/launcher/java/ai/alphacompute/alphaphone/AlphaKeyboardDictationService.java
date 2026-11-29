@@ -1,0 +1,435 @@
+package ai.alphacompute.alphaphone;
+
+import ai.eliza.plugins.passwords.PasswordSurfaces;
+import ai.eliza.plugins.signin.CredentialReader;
+import ai.eliza.plugins.signin.DeviceCustody;
+import ai.eliza.voice.LocalVoiceRecording;
+import android.Manifest;
+import android.app.KeyguardManager;
+import android.content.ComponentName;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.inputmethodservice.InputMethodService;
+import android.media.AudioManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.ExtractedText;
+import android.view.inputmethod.ExtractedTextRequest;
+import android.view.inputmethod.InputConnection;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.io.File;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+
+/** LatinIME's auxiliary voice target. Never submits a message or opens conversation voice. */
+public final class AlphaKeyboardDictationService extends InputMethodService {
+    /** Characters each side of the cursor that must be unchanged when the transcript is inserted. */
+    private static final int FIELD_CONTEXT = 64;
+    private static final long TRANSCRIBE_DEADLINE_MS = 90_000L;
+    private static final long MONITOR_INTERVAL_MS = 250L;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final KeyboardDictationPolicy policy = new KeyboardDictationPolicy();
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private LocalVoiceRecording capture;
+    private CredentialReader credentialReader;
+    private AlphaCloudSpeechAuthority speechAuthority;
+    private KeyboardDictationCloud cloud;
+    private InputConnection target;
+    private EditorInfo editor;
+    private String before;
+    private String after;
+    private String selected;
+    private int selectionStart;
+    private int selectionEnd;
+    private long ticket;
+    private long authorityEpoch;
+    private TextView status;
+    private Button action;
+    private volatile boolean destroyed;
+    private boolean inputViewVisible;
+
+    private final Runnable monitor = new Runnable() {
+        @Override
+        public void run() {
+            if (!active()) return;
+            if (!allowedNow() || !sameAuthorityEpoch()) {
+                fail("Dictation stopped. Tap Start to try again.");
+                return;
+            }
+            main.postDelayed(this, MONITOR_INTERVAL_MS);
+        }
+    };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        capture = new LocalVoiceRecording(this, "alpha-keyboard-dictation-", event -> main.post(() -> {
+            if (!policy.ownsRecording(event.optString("recordingId"))) return;
+            if ("recorded".equals(event.optString("status"))) {
+                transcribe(event.optString("recordingId"));
+            } else {
+                fail("Microphone stopped. Tap Start to try again.");
+            }
+        }));
+    }
+
+    private boolean ensureCloudCustody() {
+        if (speechAuthority != null && credentialReader != null) {
+            return true;
+        }
+        String origin = BuildConfig.CLOUD_API_ORIGIN;
+        if (origin == null || origin.isBlank()) {
+            return false;
+        }
+        CredentialReader reader = DeviceCustody.reader(getApplicationContext(), origin);
+        AlphaCloudSpeechAuthority authority = new AlphaCloudSpeechAuthority(
+                Map.of(KeyboardDictationCloud.ENVIRONMENT, origin),
+                ignored -> reader,
+                PasswordSurfaces::visible
+        );
+        credentialReader = reader;
+        speechAuthority = authority;
+        return true;
+    }
+
+    @Override
+    public View onCreateInputView() {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        panel.setPadding(pad, pad, pad, pad);
+        boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        panel.setBackgroundColor(dark ? Color.rgb(20, 20, 20) : Color.WHITE);
+
+        TextView title = new TextView(this);
+        title.setText("Voice typing");
+        title.setTextSize(20);
+        title.setTextColor(dark ? Color.WHITE : Color.BLACK);
+        panel.addView(title);
+
+        status = new TextView(this);
+        status.setTextSize(15);
+        status.setPadding(0, pad / 2, 0, pad / 2);
+        status.setTextColor(dark ? Color.LTGRAY : Color.DKGRAY);
+        panel.addView(status);
+
+        LinearLayout controls = new LinearLayout(this);
+        action = new Button(this);
+        action.setText("Start");
+        action.setOnClickListener(view -> {
+            if (policy.state() == KeyboardDictationPolicy.State.RECORDING) {
+                try {
+                    transcribe(capture.stop().getString("recordingId"));
+                } catch (Exception error) {
+                    fail("Nothing was recorded. Tap Start to try again.");
+                }
+            } else {
+                start();
+            }
+        });
+        controls.addView(action, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+
+        Button cancel = new Button(this);
+        cancel.setText("Cancel");
+        cancel.setOnClickListener(view -> {
+            cancel();
+            keyboard();
+        });
+        controls.addView(cancel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        panel.addView(controls);
+
+        renderReady();
+        return panel;
+    }
+
+    @Override
+    public boolean onEvaluateInputViewShown() {
+        super.onEvaluateInputViewShown();
+        // A deliberately selected voice panel must remain visible with a hardware keyboard too.
+        return true;
+    }
+
+    @Override
+    public void onStartInputView(EditorInfo info, boolean restarting) {
+        super.onStartInputView(info, restarting);
+        inputViewVisible = true;
+    }
+
+    @Override
+    public void onWindowHidden() {
+        boolean wasVisible = inputViewVisible;
+        inputViewVisible = false;
+        cancel();
+        super.onWindowHidden();
+        // Back closes dictation and restores the normal IME for the next tap. A switch caused by
+        // Cancel already selected that keyboard and must keep its newly opening window visible.
+        String current = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+        ComponentName component = current == null ? null : ComponentName.unflattenFromString(current);
+        if (wasVisible && new ComponentName(this, AlphaKeyboardDictationService.class).equals(component)) {
+            keyboard();
+            requestHideSelf(0);
+        }
+    }
+
+    @Override
+    public void onStartInput(EditorInfo info, boolean restarting) {
+        cancel();
+        super.onStartInput(info, restarting);
+        editor = info;
+        target = getCurrentInputConnection();
+        selectionStart = info == null ? -1 : info.initialSelStart;
+        selectionEnd = info == null ? -1 : info.initialSelEnd;
+        policy.open();
+        renderReady();
+    }
+
+    private boolean active() {
+        return policy.state() == KeyboardDictationPolicy.State.RECORDING
+                || policy.state() == KeyboardDictationPolicy.State.TRANSCRIBING;
+    }
+
+    private boolean fieldAllowed() {
+        return editor != null && KeyboardDictationPolicy.permitted(editor.inputType, editor.imeOptions);
+    }
+
+    private boolean sameAuthorityEpoch() {
+        try {
+            return speechAuthority != null && authorityEpoch == speechAuthority.epoch();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private boolean allowedNow() {
+        KeyguardManager lock = getSystemService(KeyguardManager.class);
+        AudioManager audio = getSystemService(AudioManager.class);
+        PowerManager power = getSystemService(PowerManager.class);
+        return fieldAllowed()
+                && !destroyed
+                && getCurrentInputConnection() != null
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                && lock != null && !lock.isKeyguardLocked()
+                && power != null && power.isInteractive()
+                && audio != null && audio.getMode() == AudioManager.MODE_NORMAL
+                && !PasswordSurfaces.visible();
+    }
+
+    private void renderReady() {
+        if (status == null || action == null) return;
+        boolean permitted = allowedNow();
+        status.setText(!fieldAllowed() ? "Voice typing is unavailable in this field."
+                : checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                        ? "Allow microphone access in Alpha settings to use voice typing."
+                : !permitted ? "Voice typing is unavailable right now."
+                : "Uses your Alpha Cloud voice account to transcribe audio. Stop inserts text; it never sends it.");
+        action.setText("Start");
+        action.setEnabled(permitted);
+    }
+
+    private static String text(CharSequence value) {
+        return value == null ? "" : value.toString();
+    }
+
+    private void start() {
+        if (!allowedNow() || policy.state() != KeyboardDictationPolicy.State.READY) {
+            renderReady();
+            return;
+        }
+        try {
+            AudioManager audio = getSystemService(AudioManager.class);
+            if (audio == null || !audio.getActiveRecordingConfigurations().isEmpty()) {
+                fail("Stop the current recording before starting voice typing.");
+                return;
+            }
+            if (!ensureCloudCustody()) {
+                fail("Sign in to Alpha and allow microphone access to use voice typing.");
+                return;
+            }
+            target = getCurrentInputConnection();
+            if (target == null) {
+                renderReady();
+                return;
+            }
+            ExtractedText selection = target.getExtractedText(new ExtractedTextRequest(), 0);
+            if (selection != null) {
+                selectionStart = selection.startOffset + selection.selectionStart;
+                selectionEnd = selection.startOffset + selection.selectionEnd;
+            }
+            before = text(target.getTextBeforeCursor(FIELD_CONTEXT, 0));
+            after = text(target.getTextAfterCursor(FIELD_CONTEXT, 0));
+            selected = text(target.getSelectedText(0));
+            cloud = new KeyboardDictationCloud(speechAuthority, credentialReader);
+            authorityEpoch = cloud.admittedEpoch();
+            ticket = policy.start();
+            String recordingId = capture.start(LocalVoiceRecording.LONG_LIMIT_MS).getString("recordingId");
+            if (!policy.bindRecording(ticket, recordingId)) {
+                throw new IllegalStateException("Capture changed");
+            }
+            if (status != null) status.setText("Listening\u2026");
+            if (action != null) action.setText("Stop");
+            main.post(monitor);
+        } catch (Exception error) {
+            fail("Sign in to Alpha and allow microphone access to use voice typing.");
+        }
+    }
+
+    private boolean sameField() {
+        InputConnection current = getCurrentInputConnection();
+        return target != null
+                && current == target
+                && editor == getCurrentInputEditorInfo()
+                && allowedNow()
+                && Objects.equals(before, text(current.getTextBeforeCursor(FIELD_CONTEXT, 0)))
+                && Objects.equals(after, text(current.getTextAfterCursor(FIELD_CONTEXT, 0)))
+                && Objects.equals(selected, text(current.getSelectedText(0)));
+    }
+
+    private void transcribe(String recordingId) {
+        if (!policy.stop(ticket)) return;
+        final long owned = ticket;
+        final KeyboardDictationCloud request = cloud;
+        final File audio = capture.selected(recordingId);
+        if (audio == null || request == null) {
+            fail("Nothing was recorded. Tap Start to try again.");
+            return;
+        }
+        if (status != null) status.setText("Transcribing\u2026");
+        if (action != null) action.setEnabled(false);
+        // A bound deadline cancels transport and fences late callbacks without blocking the keyboard.
+        main.postDelayed(() -> {
+            if (policy.is(owned, KeyboardDictationPolicy.State.TRANSCRIBING)) {
+                fail("Dictation timed out. Tap Start to try again.");
+            }
+        }, TRANSCRIBE_DEADLINE_MS);
+        try {
+            worker.execute(() -> {
+                try {
+                    String result = request.transcribe(audio);
+                    main.post(() -> {
+                        if (!policy.is(owned, KeyboardDictationPolicy.State.TRANSCRIBING)) return;
+                        try {
+                            request.check();
+                            if (!sameField()) {
+                                fail("The text field changed. Please dictate again.");
+                                return;
+                            }
+                            if (result.isBlank()) {
+                                fail("No speech was heard. Tap Start to try again.");
+                                return;
+                            }
+                            if (!policy.finish(owned, true, sameAuthorityEpoch())) {
+                                fail("Your Alpha account changed. Please start again.");
+                                return;
+                            }
+                            target.finishComposingText();
+                            if (!target.commitText(result, 1)) {
+                                fail("Text could not be inserted. Please try again.");
+                                return;
+                            }
+                            cancel();
+                            keyboard();
+                        } catch (Exception error) {
+                            fail("Your Alpha account changed. Please start again.");
+                        }
+                    });
+                } catch (Exception error) {
+                    main.post(() -> {
+                        if (policy.is(owned, KeyboardDictationPolicy.State.TRANSCRIBING)) {
+                            fail("Could not transcribe. Check your Alpha voice settings and try again.");
+                        }
+                    });
+                } finally {
+                    capture.discard(recordingId);
+                }
+            });
+        } catch (RejectedExecutionException closed) {
+            request.cancel();
+            capture.discard(recordingId);
+            if (policy.is(owned, KeyboardDictationPolicy.State.TRANSCRIBING)) {
+                fail("Voice typing closed. Please start again.");
+            }
+        }
+    }
+
+    private void fail(String message) {
+        cancel();
+        policy.open();
+        if (status != null) status.setText(message);
+        if (action != null) {
+            action.setText("Start");
+            action.setEnabled(allowedNow());
+        }
+    }
+
+    private void cancel() {
+        policy.close();
+        main.removeCallbacks(monitor);
+        if (cloud != null) cloud.cancel();
+        cloud = null;
+        if (capture != null) capture.cancel();
+        before = null;
+        after = null;
+        selected = null;
+    }
+
+    private void keyboard() {
+        if (!switchToPreviousInputMethod() && !switchToNextInputMethod(false)) {
+            requestHideSelf(0);
+        }
+    }
+
+    @Override
+    public void onUpdateSelection(
+            int oldStart,
+            int oldEnd,
+            int newStart,
+            int newEnd,
+            int candidateStart,
+            int candidateEnd
+    ) {
+        super.onUpdateSelection(oldStart, oldEnd, newStart, newEnd, candidateStart, candidateEnd);
+        if (active() && (newStart != selectionStart || newEnd != selectionEnd)) {
+            fail("The text field changed. Please dictate again.");
+        }
+        selectionStart = newStart;
+        selectionEnd = newEnd;
+    }
+
+    @Override
+    public void onFinishInputView(boolean finishingInput) {
+        cancel();
+        super.onFinishInputView(finishingInput);
+    }
+
+    @Override
+    public void onFinishInput() {
+        cancel();
+        target = null;
+        editor = null;
+        super.onFinishInput();
+    }
+
+    @Override
+    public void onDestroy() {
+        destroyed = true;
+        cancel();
+        worker.shutdownNow();
+        if (speechAuthority != null) {
+            speechAuthority.close();
+            speechAuthority = null;
+        }
+        super.onDestroy();
+    }
+}
