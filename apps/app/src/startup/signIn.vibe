@@ -62,14 +62,14 @@ export const signInShelf = effect {
   return try (try StartupSignIn).shelf()
 }
 
-/** Read the runtime-scoped startup sign-in countdown clock shelf in whole seconds. */
+/** Read the runtime-scoped startup sign-in countdown clock shelf in milliseconds. */
 export const signInClock = effect {
   return try (try StartupSignIn).clock()
 }
 
-/** Read the runtime's current wall-clock timestamp in whole seconds synchronously inside a view. */
-export const latestSignInSeconds = effect {
-  return Math.floor((try (try Time).latest()) / 1000)
+/** Read the runtime's current wall-clock timestamp in milliseconds synchronously inside a view. */
+export const latestSignInMillis = effect {
+  return try (try Time).latest()
 }
 
 /** Record owner interaction on the sign-in screen. */
@@ -208,7 +208,7 @@ effect function startSignInWatchers(
   page: Page.Machine.Shape,
   device: Device.Shape,
   signIn: SignIn.Machine.Shape,
-  seconds: number!!,
+  nowMs: number!!,
   check: () => void!!,
   clockShelf: Shelf<number>,
 ) {
@@ -228,7 +228,7 @@ effect function startSignInWatchers(
   ))
   const ticks = Stream.switchMap(deadlines, (deadline) => deadline <= 0
     ? Stream.empty
-    : Stream.concat(Stream.fromEffect(seconds), Stream.fromEffectSchedule(seconds, Schedule.spaced("1 second"))))
+    : Stream.concat(Stream.fromEffect(nowMs), Stream.fromEffectSchedule(nowMs, Schedule.spaced("1 second"))))
   try fork.scoped Stream.runForEach(ticks, (now) => sync(() => clockShelf.set(now)))
 }
 
@@ -238,7 +238,7 @@ interface SignInFlow {
   readonly active: () => boolean!!
   readonly foreground: boolean!!
   readonly canAct: boolean!!
-  readonly seconds: number!!
+  readonly nowMs: number!!
   readonly exclusive: (work: boolean!!) => boolean!!
   readonly ownerTouch: () => void!!
   readonly move: (event: SignIn.Event) => Option.Option<{ readonly state: SignIn.SignIn }>!!
@@ -285,7 +285,7 @@ function signInActions(flow: SignInFlow) {
         }
       }
     }
-    const stamp = try flow.seconds
+    const stamp = try flow.nowMs
     const stepped = try flow.move(
       browser
         ? { type: "returned", tab: ticket, verdict, account, factor, free: true, now: stamp }
@@ -301,7 +301,7 @@ function signInActions(flow: SignInFlow) {
       type: "sendCode",
       method: method === "email" ? "Email" : "Phone",
       address,
-      now: try flow.seconds,
+      now: try flow.nowMs,
       online: true,
     })
     if (Option.isNone(asked)) return false
@@ -313,12 +313,12 @@ function signInActions(flow: SignInFlow) {
     const receipt = tryPromise(() => signInAccounts().start({ ...request, environment: CLOUD_ENVIRONMENT })) catch () => undefined
     const accepted = receipt?.verdict.kind === "CodeOnItsWay"
     if (accepted) flow.setAttempt(receipt.attempt)
-    return Option.isSome(try flow.move({ type: "sent", ticket: state.ticket, accepted, now: try flow.seconds }))
+    return Option.isSome(try flow.move({ type: "sent", ticket: state.ticket, accepted, now: try flow.nowMs }))
   })
 
   const chooseGoogle = () => flow.exclusive(effect {
     if (!(try flow.canAct) || !(try flow.current()).google) return false
-    const asked = try flow.move({ type: "chooseGoogle", now: try flow.seconds, online: true })
+    const asked = try flow.move({ type: "chooseGoogle", now: try flow.nowMs, online: true })
     if (Option.isNone(asked)) return false
     try flow.ownerTouch()
     const receipt = tryPromise(() => signInAccounts().start({ method: "google", environment: CLOUD_ENVIRONMENT }))
@@ -330,7 +330,7 @@ function signInActions(flow: SignInFlow) {
     const attempt = flow.getAttempt()
     const code = signInCode(typed)
     if (attempt === undefined || Option.isNone(code) || !(try flow.canAct)) return false
-    const asked = try flow.move({ type: "checkCode", code: code.value, now: try flow.seconds, online: true })
+    const asked = try flow.move({ type: "checkCode", code: code.value, now: try flow.nowMs, online: true })
     if (Option.isNone(asked)) return false
     const state = asked.value.state
     const factor = state.step === "Second" ? state.factor === "Totp" ? "totp" as const : "sms" as const : undefined
@@ -342,12 +342,12 @@ function signInActions(flow: SignInFlow) {
   const resend = () => flow.exclusive(effect {
     const attempt = flow.getAttempt()
     if (attempt === undefined || !(try flow.canAct)) return false
-    const asked = try flow.move({ type: "resend", now: try flow.seconds, online: true })
+    const asked = try flow.move({ type: "resend", now: try flow.nowMs, online: true })
     if (Option.isNone(asked)) return false
     const receipt = tryPromise(() => signInAccounts().resend({ attempt })) catch () => undefined
     const accepted = receipt?.verdict.kind === "CodeOnItsWay"
     if (accepted) flow.setAttempt(receipt.attempt)
-    return Option.isSome(try flow.move({ type: "sent", ticket: asked.value.state.ticket, accepted, now: try flow.seconds }))
+    return Option.isSome(try flow.move({ type: "sent", ticket: asked.value.state.ticket, accepted, now: try flow.nowMs }))
   })
 
   const back = () => effect {
@@ -404,8 +404,8 @@ export function startupSignIn(enabled: boolean) {
         try SubscriptionRef.set(reports, reported)
         try sync(() => reportsShelf.set(reported))
       }
-      const seconds = effect {
-        return Math.floor((try time.now()) / 1000)
+      const nowMs = effect {
+        return try time.now()
       }
       const foreground = effect {
         return (try device.showing()) && Page.editorsMounted(try page.get()) && !Page.dialogShown(try page.get())
@@ -509,7 +509,7 @@ export function startupSignIn(enabled: boolean) {
         active,
         foreground,
         canAct,
-        seconds,
+        nowMs,
         exclusive,
         ownerTouch,
         move,
@@ -542,7 +542,7 @@ export function startupSignIn(enabled: boolean) {
         return true
       }
 
-      try startSignInWatchers(page, device, signIn, seconds, check, clockShelf)
+      try startSignInWatchers(page, device, signIn, nowMs, check, clockShelf)
 
       return {
         changes: SubscriptionRef.changes(reports),

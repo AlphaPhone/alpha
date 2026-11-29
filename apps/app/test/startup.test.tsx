@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { Effect, Layer, Option } from "effect";
+import { TestClock } from "effect/testing";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,10 +15,12 @@ import * as JournalGen from "../gen/app__startup__journal.ts";
 import { Machine as Journal } from "../gen/app__startup__journal.effect.vibe";
 import * as RecoveryGen from "../gen/app__startup__recovery.ts";
 import { Machine as Recovery } from "../gen/app__startup__recovery.effect.vibe";
+import { Machine as UpdatePage } from "../gen/app__update__page.effect.vibe";
 import { App } from "../src/App.tsx";
 import { at } from "../src/areas.ts";
 import { boot } from "../src/boot.tsx";
 import type { Platform } from "../src/platform/platform.vibe";
+import { Agent } from "../src/platform/index.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import startupArea, {
   AccessDesk,
@@ -52,7 +55,9 @@ import startupArea, {
   welcomeOwner,
 } from "../src/startup/index.tsx";
 import { reloadBeforeMount } from "../src/startup/recovery.vibe";
-import { button, closeAll, drawn, later, only, open, press, underAct, until } from "./alpha.tsx";
+import { StartupSignIn, signInShelf } from "../src/startup/signIn.vibe";
+import { button, closeAll, drawn, later, only, open, openOver, press, underAct, until } from "./alpha.tsx";
+import { accountPlatform, accountScene } from "./fakes/account.ts";
 import { scene } from "./fakes/scene.ts";
 
 const react = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -376,5 +381,54 @@ describe("startup", () => {
     await drawn(() => root.unmount());
     host.remove();
     expect(untimed).toBe(0);
+  });
+
+  // spec/app/startup/index.md, "Story: Wait for the agent"; spec/app/account/signIn.md, "Story: Sign in when Alpha needs it"
+  it("Suppresses the unreachable assistant banner during active first-run sign-in, probes once admitted, and still shows it when sign-in is disabled and unreachable", async () => {
+    underAct();
+    const acc = accountScene({ signedIn: false });
+    const { alpha: signInAlpha, close: closeSignIn } = await openOver(accountPlatform(acc), startupMounts(), { requireNativeSignIn: true });
+    const signInRuntime = startupArea.runtime(signInAlpha);
+    await drawn(() => signInRuntime.runPromise(Effect.flatMap(UpdatePage, (m) => m.send({
+      type: "endUpdate",
+      activation: 0,
+      bridge: 0,
+      ending: "Gone",
+      resume: false,
+      idle: true,
+    }))));
+    await drawn(() => signInRuntime.runPromise(StartupSignIn.use((s) => s.check())));
+    await vi.waitFor(async () => {
+      const read = await signInRuntime.runPromise(Effect.map(signInShelf, (s) => s.snapshot()));
+      expect(read.stage).toBe("Required");
+    });
+
+    await drawn(() => signInRuntime.runPromise(TestClock.adjust(31_000)));
+    await until(signInAlpha, signInRuntime, Startup, (s) => s.known && s.connection === "Unreachable");
+    expect(document.querySelector("[data-alpha-connection-notice]")).toBeNull();
+    expect(document.querySelector("[data-alpha-startup-mark]")).toBeNull();
+    expect(document.body.textContent).not.toContain("Alpha could not reach your assistant");
+
+    await drawn(() => signInRuntime.runPromise(StartupSignIn.use((s) => s.useLocalMode())));
+    await vi.waitFor(async () => {
+      const snap = await signInRuntime.runPromise(Effect.flatMap(StartupDesk, (desk) => Effect.sync(() => desk.snapshot())));
+      expect([snap.probingAfterSignIn, snap.agentHealthy]).toEqual([false, true]);
+    });
+    expect(document.querySelector("[data-alpha-connection-notice]")).toBeNull();
+    await closeSignIn();
+
+    const unreachablePlatform = Layer.provideMerge(
+      Layer.effect(Agent, Effect.map(Agent, (base) => ({
+        ...base,
+        runtime: { ...base.runtime, request: () => Promise.reject(new Error("agent offline")) },
+      }))),
+      accountPlatform(accountScene({ signedIn: true })),
+    );
+    const { alpha: disabledAlpha } = await openOver(unreachablePlatform, startupMounts(), { requireNativeSignIn: false });
+    const disabledRuntime = startupArea.runtime(disabledAlpha);
+    await until(disabledAlpha, disabledRuntime, Startup, (s) => s.known && s.connection === "Unreachable");
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-alpha-connection-notice]")?.textContent).toContain("Alpha could not reach your assistant");
+    });
   });
 });

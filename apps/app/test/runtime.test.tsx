@@ -378,6 +378,12 @@ describe("time.vibe monotonicity and ended resumed stream", () => {
       expect(await firstRuntime.runPromise(Deferred.await(done))).toBe(true);
       await firstRuntime.runPromise(Fiber.join(waiter));
       expect(backing.get("alpha.time")).toBe("52000");
+      for (let step = 1; step <= 20; step += 1) {
+        const immediate = firstRuntime.runFork(Effect.flatMap(Time, (time) => time.until(52_000 + step * 100)));
+        await firstRuntime.runPromise(TestClock.adjust(100));
+        await firstRuntime.runPromise(Fiber.join(immediate));
+      }
+      expect(backing.get("alpha.time")).toBe("54000");
     } finally {
       await firstRuntime.dispose();
     }
@@ -385,7 +391,7 @@ describe("time.vibe monotonicity and ended resumed stream", () => {
     const restartedRuntime = ManagedRuntime.make(harness(fakeStore(backing), 49_000, Stream.empty));
     try {
       const afterRestart = await restartedRuntime.runPromise(Effect.flatMap(Time, (time) => time.now()));
-      expect(afterRestart).toBeGreaterThanOrEqual(52_000);
+      expect(afterRestart).toBeGreaterThanOrEqual(54_000);
     } finally {
       await restartedRuntime.dispose();
     }

@@ -19,20 +19,20 @@ const examplesSource = "vibestack/selftests/examples.ts";
 const toolMetadata = "vibestack/selftests/tools.ts";
 const EXAMPLES = "vibestack/examples";
 
+async function trackedEntries() {
+  const listed = await exec("git", ["ls-files", "--stage", "-z"], project);
+  assert.equal(listed.status, 0, listed.stderr);
+  return listed.stdout.split("\0").filter(Boolean).map((entry) => {
+    const tab = entry.indexOf("\t");
+    const [mode, object] = entry.slice(0, tab).split(" ");
+    return { mode, object, file: entry.slice(tab + 1) };
+  });
+}
+
 describe("the documents name what exists", () => {
   const DOCS = ["AGENTS.md", "SPEC.md", "README.md", "CONTRIBUTING.md", ...filesUnder(project, ".agents/skills").filter((file) => file.endsWith(".md"))];
   const manifest = (dir: string): Record<string, Record<string, string> | undefined> => JSON.parse(read(path.join(dir, "package.json")));
   const within = (dir: string) => fs.existsSync(path.join(project, dir)) ? fs.readdirSync(path.join(project, dir), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => `${dir}/${e.name}`) : [];
-
-  const trackedEntries = async () => {
-    const listed = await exec("git", ["ls-files", "--stage", "-z"], project);
-    assert.equal(listed.status, 0, listed.stderr);
-    return listed.stdout.split("\0").filter(Boolean).map((entry) => {
-      const tab = entry.indexOf("\t");
-      const [mode, object] = entry.slice(0, tab).split(" ");
-      return { mode, object, file: entry.slice(tab + 1) };
-    });
-  };
 
   test("every repository path, pnpm script and link in the documents and skills leads somewhere", () => {
     const workspace = ["packages", "apps"].flatMap(within).filter((dir) => fs.existsSync(path.join(project, dir, "package.json")));
