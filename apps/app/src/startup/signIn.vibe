@@ -9,7 +9,7 @@ import {
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import * as Page from "../../gen/app__update__page.effect.vibe"
-import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, Device, LOCAL_MODEL_KEY, Launcher, SystemSettings, CLOUD_ENVIRONMENT, WiFi, parseAiMode, registered, signInAccounts } from "../platform/index.vibe"
+import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, Device, LOCAL_MODEL_KEY, Launcher, SystemSettings, CLOUD_ENVIRONMENT, WiFi, parseAiMode, registered, signInAccounts, syncNativeLocalLlmMode } from "../platform/index.vibe"
 import { type Shelf, createShelf } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { Engagements } from "../update/activity.vibe"
@@ -525,10 +525,14 @@ export function startupSignIn(enabled: boolean) {
         if (currentStage === "Disabled" || currentStage === "Admitted") return true
         try ownerTouch()
         const existingModel = store.get(LOCAL_MODEL_KEY) catch () => undefined
+        const selectedModel = existingModel !== undefined && existingModel.trim() !== ""
+          ? existingModel.trim()
+          : DEFAULT_LOCAL_MODEL_ID
         try ignore(store.set(AI_MODE_KEY, "local"))
         if (existingModel === undefined || existingModel.trim() === "") {
-          try ignore(store.set(LOCAL_MODEL_KEY, DEFAULT_LOCAL_MODEL_ID))
+          try ignore(store.set(LOCAL_MODEL_KEY, selectedModel))
         }
+        try syncNativeLocalLlmMode("local", selectedModel)
         if (nativeAttempt !== undefined && registered("ElizaSignIn")) {
           const toCancel = nativeAttempt
           nativeAttempt = undefined

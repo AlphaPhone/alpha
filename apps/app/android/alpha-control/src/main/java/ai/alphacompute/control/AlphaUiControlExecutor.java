@@ -140,43 +140,35 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         this.postActuationSettleMs = Math.max(0L, postActuationSettleMs);
     }
 
-    /** Start polling the resident agent and listening to AlphaAccessibilityService. */
+    /** Start listening to AlphaAccessibilityService and poll only while a control service is connected. */
     public void start() {
         if (!running.compareAndSet(false, true)) return;
-        ScheduledExecutorService activeWorker;
-        synchronized (workerLock) {
-            if (worker == null || worker.isShutdown()) {
-                worker = newDaemonWorker();
-            }
-            if (interruptWorker == null || interruptWorker.isShutdown()) {
-                interruptWorker = newInterruptWorker();
-            }
-            activeWorker = worker;
-        }
         AlphaAccessibilityService.setControlListener(this);
         if (accessibilityLiveSupplier.getAsBoolean()) {
-            submitOn(activeWorker, () -> observationPusher.push(false, 80, null));
+            ScheduledExecutorService activeWorker = activateConnectedWorkers();
+            if (activeWorker != null) {
+                submitOn(activeWorker, () -> observationPusher.push(false, 80, null));
+            }
         }
-        if (bridgeClient != null) {
-            submitOn(activeWorker, () -> {
-                if (bridgeClient.connect(500L) && accessibilityLiveSupplier.getAsBoolean()) {
-                    observationPusher.push(false, 80, null);
-                }
-            });
-        }
-        try {
-            pollTask = activeWorker.scheduleWithFixedDelay(this::pollOnceSafe, 250L, 400L, TimeUnit.MILLISECONDS);
-        } catch (RejectedExecutionException ignored) {
-            running.set(false);
+        if (bridgeClient != null && appContext != null
+            && AlphaControlBridgeClient.isVerifiedPlatformBridgeInstalled(appContext.getPackageManager())) {
+            ScheduledExecutorService activeWorker = ensureActiveWorker();
+            if (activeWorker != null) {
+                submitOn(activeWorker, () -> {
+                    if (bridgeClient.connect(500L)) {
+                        activateConnectedWorkers();
+                        if (accessibilityLiveSupplier.getAsBoolean()) {
+                            observationPusher.push(false, 80, null);
+                        }
+                    }
+                });
+            }
         }
     }
 
     /** Stop polling, disconnect any bound Tier-2 platform bridge, and shut down daemon workers cleanly. */
     public void stop() {
         if (!running.compareAndSet(true, false)) return;
-        ScheduledFuture<?> task = pollTask;
-        pollTask = null;
-        if (task != null) task.cancel(true);
         AlphaAccessibilityService.setControlListener(null);
         if (bridgeClient != null) {
             bridgeClient.disconnect();
@@ -184,6 +176,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         ScheduledExecutorService toShutdown;
         ExecutorService interruptToShutdown;
         synchronized (workerLock) {
+            stopPollingLocked(true);
             toShutdown = worker;
             worker = null;
             interruptToShutdown = interruptWorker;
@@ -238,11 +231,19 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     @Override
     public void onServiceStateChanged(boolean connected) {
         if (!connected) {
+            synchronized (workerLock) {
+                if (!isControlConnected()) {
+                    stopPollingLocked(false);
+                }
+            }
             String pkg = lastObservedPackage;
             submitInterrupt(() -> postInterrupt("service_disabled", pkg));
             return;
         }
-        submitWorker(() -> observationPusher.push(false, 80, null));
+        ScheduledExecutorService activeWorker = activateConnectedWorkers();
+        if (activeWorker != null) {
+            submitOn(activeWorker, () -> observationPusher.push(false, 80, null));
+        }
     }
 
     @Override
@@ -707,12 +708,58 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         });
     }
 
-    private void submitWorker(Runnable task) {
-        ScheduledExecutorService activeWorker;
-        synchronized (workerLock) {
-            activeWorker = worker;
+    private boolean isControlConnected() {
+        return accessibilityLiveSupplier.getAsBoolean() || (bridgeClient != null && bridgeClient.isConnected());
+    }
+
+    private ScheduledExecutorService ensureWorkerLocked() {
+        if (worker == null || worker.isShutdown()) {
+            worker = newDaemonWorker();
         }
-        if (activeWorker != null && !activeWorker.isShutdown()) {
+        return worker;
+    }
+
+    private ExecutorService ensureInterruptWorkerLocked() {
+        if (interruptWorker == null || interruptWorker.isShutdown()) {
+            interruptWorker = newInterruptWorker();
+        }
+        return interruptWorker;
+    }
+
+    private ScheduledExecutorService ensureActiveWorker() {
+        synchronized (workerLock) {
+            if (!running.get()) return null;
+            return ensureWorkerLocked();
+        }
+    }
+
+    private ScheduledExecutorService activateConnectedWorkers() {
+        synchronized (workerLock) {
+            if (!running.get()) return null;
+            ScheduledExecutorService activeWorker = ensureWorkerLocked();
+            ensureInterruptWorkerLocked();
+            if (pollTask == null || pollTask.isCancelled() || pollTask.isDone()) {
+                try {
+                    pollTask = activeWorker.scheduleWithFixedDelay(this::pollOnceSafe, 250L, 400L, TimeUnit.MILLISECONDS);
+                } catch (RejectedExecutionException ignored) {
+                    pollTask = null;
+                }
+            }
+            return activeWorker;
+        }
+    }
+
+    private void stopPollingLocked(boolean mayInterrupt) {
+        ScheduledFuture<?> task = pollTask;
+        pollTask = null;
+        if (task != null) {
+            task.cancel(mayInterrupt);
+        }
+    }
+
+    private void submitWorker(Runnable task) {
+        ScheduledExecutorService activeWorker = ensureActiveWorker();
+        if (activeWorker != null) {
             submitOn(activeWorker, task);
         }
     }
@@ -720,11 +767,10 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private void submitInterrupt(Runnable task) {
         ExecutorService activeInterrupt;
         synchronized (workerLock) {
-            activeInterrupt = interruptWorker;
+            if (!running.get()) return;
+            activeInterrupt = ensureInterruptWorkerLocked();
         }
-        if (activeInterrupt != null && !activeInterrupt.isShutdown()) {
-            submitOn(activeInterrupt, task);
-        }
+        submitOn(activeInterrupt, task);
     }
 
     private static void submitOn(ExecutorService target, Runnable task) {
@@ -736,7 +782,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     }
 
     private void pollOnceSafe() {
-        if (!running.get()) return;
+        if (!running.get() || !isControlConnected()) return;
         try {
             pollOnce();
         } catch (RuntimeException ignored) {
