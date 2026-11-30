@@ -43,8 +43,9 @@ export interface AccountScene {
   offers: PlanOffer[];
   invoices: InvoicePage["invoices"];
   checkoutStatus: "open" | "completed" | "expired";
-  checkoutFails: boolean;
+  checkoutStatusCode: number;
   portalStatus: number;
+  holdPortal?: Promise<void>;
   confirmCheckoutStatus: "open" | "completed" | "expired";
   planChangeOutcome: "succeeded" | "awaiting_payment" | "rejected";
   referral: Referral;
@@ -169,7 +170,7 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
       { id: "inv-1", number: "INV-001", date: now - 86_400_000, status: "paid", amountDueCents: 2000, amountPaidCents: 2000, currency: "usd", hostedInvoiceUrl: "https://stripe.test/inv/1" },
     ],
     checkoutStatus: "open",
-    checkoutFails: false,
+    checkoutStatusCode: 200,
     portalStatus: 200,
     confirmCheckoutStatus: "completed",
     planChangeOutcome: "succeeded",
@@ -232,7 +233,7 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     (req, url) => (req.method === "GET" && url.pathname === "/api/v1/billing/invoices" ? Response.json({ invoices: scene.invoices, nextCursor: null }) : undefined),
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/checkout") return undefined;
-      if (scene.checkoutFails) return Response.json({ error: { code: "service_unavailable" } }, { status: 503 });
+      if (scene.checkoutStatusCode !== 200) return Response.json({ error: { code: "checkout_unavailable" } }, { status: scene.checkoutStatusCode });
       if (scene.checkoutStatus === "open") {
         return Response.json({ status: "open", commandId: "cmd-chk-1", checkoutUrl: "https://checkout.stripe.test/session/cs_1", sessionId: "cs_1", expiresAt: scene.now + 3_600_000 });
       }
@@ -248,8 +249,11 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     },
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/portal") return undefined;
-      if (scene.portalStatus !== 200) return Response.json({ error: { code: "portal_unavailable" } }, { status: scene.portalStatus });
-      return Response.json({ url: "https://billing.stripe.test/portal" });
+      const response = scene.portalStatus === 200 ? Response.json({ url: "https://billing.stripe.test/portal" })
+        : Response.json({ error: { code: "portal_unavailable" } }, { status: scene.portalStatus });
+      const held = scene.holdPortal;
+      scene.holdPortal = undefined;
+      return held === undefined ? response : held.then(() => response);
     },
     (req, url) => {
       if (req.method !== "POST" || (url.pathname !== "/api/v1/subscriptions/upgrade/review" && url.pathname !== "/api/v1/subscriptions/downgrade/review")) return undefined;

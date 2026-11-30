@@ -108,8 +108,10 @@ effect function openCheckout(visit: number, tier: Tier) {
   const opened = try contained(billing.send({ type: "checkoutOpened", visit, signIn: 1, command: started.commandId,
     session: started.sessionId, expiresAt: started.expiresAt, now: untimed }), "keeping checkout")
   if (!opened) return
-  if (!(try accountIsInFront) || !(try openCloudCheckout(started.checkoutUrl))) {
-    try contained(billing.send({ type: "stopWaiting", now: untimed }), "leaving unopened checkout")
+  const inFront = try accountIsInFront
+  if (!Billing.canReturned(try billing.get(), visit, 1, started.sessionId, 0)) return
+  if (!inFront || !(try openCloudCheckout(started.checkoutUrl))) {
+    try contained(billing.send({ type: "returned", visit, signIn: 1, session: started.sessionId, now: untimed }), "leaving unopened checkout")
   }
 }
 
@@ -179,9 +181,11 @@ export effect function recheckPlan() {
 
 schema PortalReply { readonly url: string }
 
-effect function openBillingPortal(): void!!(Cloud | Billing.Machine) {
+effect function openBillingPortal(visit: number): void!!(Cloud | Billing.Machine) {
   const billing = try Billing.Machine
+  if (!Billing.canReturned(try billing.get(), visit, 0, "", 0)) return
   const portal = ask(Cloud, HttpClientRequest.post("/api/v1/subscriptions/portal"), PortalReply) catch () => undefined
+  if (!Billing.canReturned(try billing.get(), visit, 0, "", 0)) return
   let opened = false
   if (portal !== undefined && registered("ElizaCloud")) {
     opened = effect {
@@ -189,8 +193,8 @@ effect function openBillingPortal(): void!!(Cloud | Billing.Machine) {
       return true
     } catch () => false
   }
-  if (!opened && Billing.canStopWaiting(try billing.get(), 0)) {
-    try contained(billing.send({ type: "stopWaiting", now: untimed }), "leaving unopened billing portal")
+  if (!opened) {
+    try contained(billing.send({ type: "returned", visit, signIn: 0, session: "", now: untimed }), "leaving unopened billing portal")
   }
 }
 
@@ -203,8 +207,8 @@ function effects(refresh: () => void, publishCatalog: (catalog: Catalog | undefi
       try recheckPlan()
     });
     when { tag: "ReadOffers", let check }: run("read offered plans", readCatalog(check, publishCatalog));
-    when { tag: "OpenFunds" }: run("open balance checkout", openBillingPortal());
-    when { tag: "OpenInvoice" }: run("open invoice checkout", openBillingPortal());
+    when { tag: "OpenFunds", let visit }: run("open balance checkout", openBillingPortal(visit));
+    when { tag: "OpenInvoice", let visit }: run("open invoice checkout", openBillingPortal(visit));
   }
 }
 

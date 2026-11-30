@@ -758,6 +758,20 @@ describe("Account", () => {
     await press("Dismiss");
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("Could not open Stripe billing. Try again."));
 
+    // spec/app/account/billing.md, "Coming back from the browser, giving up on it, or waiting too long for it, confirms a checkout of this sign-in with Cloud and checks the plan; the return itself changes nothing"
+    const delayedPortal = Promise.withResolvers<void>();
+    scene.holdPortal = delayedPortal.promise;
+    await press("Add funds");
+    await vi.waitFor(() => expect(scene.holdPortal).toBeUndefined());
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "stopWaiting", now: untimed })));
+    scene.portalStatus = 200;
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "payInvoice", now: untimed })));
+    await waitFor(runtime, Billing.Machine, (b) => b.visit.open && b.goal === "Pay");
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toContain("https://billing.stripe.test/portal"));
+    await drawn(() => { delayedPortal.resolve(); });
+    expect(document.body.textContent).not.toContain("Could not open Stripe billing. Try again.");
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "stopWaiting", now: untimed })));
+
     // spec/app/account/billing.md, "A payment a plan change needs opens Stripe's invoice page"
     scene.portalStatus = 200;
     scene.openExternalFails = true;
@@ -771,10 +785,19 @@ describe("Account", () => {
 
     // spec/app/account/billing.md, "A start that did not open is told as unavailable or unconfirmed"
     scene.openExternalFails = false;
-    scene.checkoutFails = true;
+    scene.checkoutStatusCode = 422;
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
     await reviewAndChoosePro(runtime, signIn);
     await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && !b.pending && b.notice === "CheckoutUnavailable");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Checkout unavailable"));
+
+    scene.checkoutStatusCode = 503;
+    await reviewAndChoosePro(runtime, signIn);
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.pending && b.notice === "ConfirmUnknown");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Rechecking plan…"));
+    const addFunds = await runtime.runPromise(Effect.exit(Billing.Machine.use((m) => m.send({
+      type: "addFunds", amount: 10, signIn, origin: "ByOwner", elsewhere: false, now: untimed,
+    }))));
+    expect(addFunds._tag).toBe("Failure");
   });
 });
