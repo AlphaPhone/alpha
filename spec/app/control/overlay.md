@@ -1,0 +1,202 @@
+# Overlay
+
+What the system overlay shows of [external app control](./index.md). The
+resident agent keeps the control state; the overlay reads it every 1.5
+seconds and keeps only the last answer, so a finished operation, a screen
+change, a Stop or a restarted agent is shown as the agent has it, never
+through a second copy that could disagree with it. From the overlay the
+owner approves or dismisses a lease the agent asked for, and taps Stop.
+
+## Story: Approve and stop Alpha in another app
+
+> As the owner, I want to see when Alpha asks to work in an app and while it
+> works there, to approve or dismiss its asking, to stop it at once, to be
+> asked again after I stopped it, and to be told when Alpha could not start
+> or stop.
+
+### The overlay holds the agent's control state as last read, the asking the owner dismissed, and one approval and one stop at a time
+
+What is shown is the agent's: whether a lease is active and for which app,
+the steps used of the steps allowed, whether an operation is under way, and
+the app the agent last asked to work in, with when it asked ("" for none).
+The overlay holds no kill-switch of its own: what the agent asks after a
+Stop is shown like any other asking.
+
+```quint
+import read as R from "../../kit/read"
+import attempt as A from "../../kit/attempt"
+
+type Effect =
+  | Fetch({ ticket: int })
+  | Grant({ id: int, app: str, maxOps: int, durationMs: int })
+  | Halt({ id: int })
+type Shown = { leased: bool, acting: bool, app: str, usedOps: int, maxOps: int, asked: str, askedAt: int }
+type Overlay = {
+  control: R::Read, shown: Shown, pollAt: int, dismissed: int,
+  grant: A::Attempt, granting: str, stopping: A::Attempt,
+}
+type Moved = { state: Overlay, out: List[Effect] }
+
+pure val nothingShown: Shown = { leased: false, acting: false, app: "", usedOps: 0, maxOps: 0, asked: "", askedAt: 0 }
+
+pure val initial: Overlay = {
+  control: R::unread, shown: nothingShown, pollAt: 0, dismissed: 0,
+  grant: A::plan(0), granting: "", stopping: A::plan(0),
+}
+
+pure val shownAsked: Shown = { leased: false, acting: false, app: "", usedOps: 0, maxOps: 0, asked: "f", askedAt: 1 }
+pure val shownAskedAgain: Shown = { leased: false, acting: false, app: "", usedOps: 0, maxOps: 0, asked: "f", askedAt: 2 }
+pure val shownLeased: Shown = { leased: true, acting: false, app: "f", usedOps: 0, maxOps: 6, asked: "", askedAt: 0 }
+pure val shownActing: Shown = { leased: true, acting: true, app: "f", usedOps: 1, maxOps: 6, asked: "", askedAt: 0 }
+
+pure val shownValues = Set(nothingShown, shownAsked, shownAskedAgain, shownLeased, shownActing)
+pure val nowValues = Set(0, 1500, 3000)
+pure val ticketValues = Set(1, 2, 3)
+pure val idValues = Set(1, 2)
+```
+
+### The overlay asks the agent again 1.5 seconds after it last asked, once that asking was answered
+
+```quint
+pure val pollEvery = 1500
+
+pure def canRefresh(o: Overlay, now: int): bool = o.control.status != R::Loading and now >= o.pollAt
+
+pure def refresh(o: Overlay, now: int): Moved =
+  { state: { ...o, control: R::ask(o.control), pollAt: now + pollEvery }, out: List(Fetch({ ticket: o.control.ticket + 1 })) }
+```
+
+### Only the newest asking's answer is taken: what the agent has replaces what was shown, and a failure keeps it
+
+```quint
+pure def canLoaded(o: Overlay, ticket: int): bool = R::canAnswer(o.control, ticket)
+
+pure def loaded(o: Overlay, ticket: int, shown: Shown): Overlay =
+  { ...o, control: R::answer(o.control, true), shown: shown }
+
+pure def canFailed(o: Overlay, ticket: int): bool = R::canAnswer(o.control, ticket)
+
+pure def failed(o: Overlay, ticket: int): Overlay = { ...o, control: R::answer(o.control, false) }
+```
+
+### The agent's asking, and an approval that was refused or is unknown, are offered to the owner while no lease is active, until the owner dismisses them
+
+An asking the agent makes later, after a dismissal or a Stop, is offered
+again. A refused or unknown approval is said with the app it was for, even
+once the agent has withdrawn its asking.
+
+```quint
+pure def asking(o: Overlay): bool = o.shown.asked != "" and o.shown.askedAt > o.dismissed and not(o.shown.leased)
+
+pure def told(o: Overlay): bool =
+  (o.grant.outcome == A::Refused or o.grant.outcome == A::Unknown) and not(o.shown.leased)
+
+pure def canDismiss(o: Overlay): bool = (asking(o) or told(o)) and not(A::inFlight(o.grant))
+
+pure def dismiss(o: Overlay): Overlay =
+  { ...o, dismissed: if (o.shown.askedAt > o.dismissed) o.shown.askedAt else o.dismissed, grant: A::plan(o.grant.id) }
+```
+
+### Approving asks the agent, once at a time, for a lease of six steps over one minute on the app it asked for
+
+What was said of an earlier stop is cleared, unless that stop is still
+under way.
+
+```quint
+pure val approvedOps = 6
+pure val approvedMs = 60000
+
+pure def canApprove(o: Overlay): bool = asking(o) and not(A::inFlight(o.grant))
+
+pure def approve(o: Overlay): Moved =
+  val id = o.grant.id + 1
+  {
+    state: {
+      ...o,
+      grant: A::dispatch(A::record(A::plan(id))),
+      granting: o.shown.asked,
+      stopping: if (A::inFlight(o.stopping)) o.stopping else A::plan(o.stopping.id),
+    },
+    out: List(Grant({ id: id, app: o.shown.asked, maxOps: approvedOps, durationMs: approvedMs })),
+  }
+```
+
+### The agent's answer ends the approval as it says, or unknown, and the overlay asks the agent again at once
+
+While the agent still asks, the owner may approve again.
+
+```quint
+pure def canGranted(o: Overlay, id: int): bool = A::canConclude(o.grant, id)
+
+pure def granted(o: Overlay, id: int, confirmed: bool, known: bool): Moved =
+  {
+    state: { ...o, grant: A::conclude(o.grant, confirmed, known), control: R::ask(o.control) },
+    out: List(Fetch({ ticket: o.control.ticket + 1 })),
+  }
+```
+
+### Stop is offered while a lease is active or an operation is under way, and asks the agent to stop, once at a time
+
+```quint
+pure def canHalt(o: Overlay): bool = (o.shown.leased or o.shown.acting) and not(A::inFlight(o.stopping))
+
+pure def halt(o: Overlay): Moved =
+  val id = o.stopping.id + 1
+  { state: { ...o, stopping: A::dispatch(A::record(A::plan(id))) }, out: List(Halt({ id: id })) }
+```
+
+### The agent's answer ends the stop as it says, or unknown, and the overlay asks the agent again at once
+
+A stop that was refused or whose outcome is unknown is said, and Stop is
+offered again while the agent still shows a lease.
+
+```quint
+pure def canHalted(o: Overlay, id: int): bool = A::canConclude(o.stopping, id)
+
+pure def halted(o: Overlay, id: int, confirmed: bool, known: bool): Moved =
+  {
+    state: { ...o, stopping: A::conclude(o.stopping, confirmed, known), control: R::ask(o.control) },
+    out: List(Fetch({ ticket: o.control.ticket + 1 })),
+  }
+```
+
+### The agent is told to stop only when the owner taps Stop, and asked for a lease only when the owner approves its asking
+
+A finished operation, a screen change or an expired lease never stops the
+agent from the overlay: the agent settles those itself.
+
+```quint
+pure def stepOnlyTheOwnerStartsOrStops(before: Overlay, via: str, after: Overlay, out: List[Effect]): bool =
+  out.every(e => match e {
+    | Halt(h) => via == "halt" and (before.shown.leased or before.shown.acting)
+    | Grant(g) => via == "approve" and asking(before) and g.app == before.shown.asked
+    | Fetch(f) => true
+  })
+```
+
+### An approval under way names the app the agent asked for
+
+```quint
+pure def alwaysAnApprovalNamesItsApp(o: Overlay): bool =
+  A::inFlight(o.grant) implies o.granting != ""
+```
+
+### The owner can be asked again after a Stop, see Alpha acting, and be told an approval was refused or a stop is unknown
+
+```quint
+pure def sometimesAskedAgainAfterStop(o: Overlay): bool = o.stopping.outcome == A::Confirmed and asking(o)
+
+pure def sometimesActing(o: Overlay): bool = o.shown.acting
+
+pure def sometimesApprovalRefused(o: Overlay): bool = o.grant.outcome == A::Refused
+
+pure def sometimesStopUnknown(o: Overlay): bool = o.stopping.outcome == A::Unknown
+
+pure val eval_witness_sometimesAskedAgainAfterStop = (
+  ("refresh", 0),
+  ("loaded", 1, shownLeased),
+  "halt",
+  ("halted", 1, true, true),
+  ("loaded", 2, shownAskedAgain),
+)
+```
