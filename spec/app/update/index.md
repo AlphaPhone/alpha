@@ -736,7 +736,9 @@ pure def checkLabel(s: Updates): str = if (checking(s)) "Checking for updates" e
 
 ### After a check from Settings, the status row says what it found
 
-After Install update, it says what came of it.
+After Install update, it says what came of it. A check that failed, a
+missing permission and an install that could not start are marked as
+trouble.
 
 ```quint
 pure def noteText(s: Updates): str =
