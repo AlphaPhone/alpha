@@ -4,14 +4,16 @@ import type { Target } from "../../gen/app__settings__android.ts"
 import type { Actor } from "../../gen/app__startup__actor.ts"
 import type * as Journal from "../../gen/app__startup__journal.effect.vibe"
 import * as Recovery from "../../gen/app__startup__recovery.effect.vibe"
-import { SystemSettings } from "../platform/index.vibe"
-import { type Job, answer, contained, reacting, run, started, together, untimed, wake, Time } from "../runtime/index.vibe"
+import * as Startup from "../../gen/app__startup.effect.vibe"
+import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
+import { Device, SystemSettings } from "../platform/index.vibe"
+import { type Job, answer, contained, reacting, run, started, together, untimed, Time } from "../runtime/index.vibe"
 import { Engagements } from "../update/activity.vibe"
 import { recordFailure } from "./journal.vibe"
 
 module page {
-  /** Reloads after the owner's press before a shell or any editor opened. The failed shell's runtime is never needed for this. @throws {never} */
-  export function reloadBeforeMount(): void {
+  /** Builds the page again: the only way Alpha has to rebuild a page, before the shell opened as after. @throws {never} */
+  export function reloadPage(): void {
     window.location.reload()
   }
 
@@ -20,7 +22,8 @@ module page {
     return typeof document !== "undefined" && document.documentElement.hasAttribute("data-alpha-launcher")
   }
 }
-export { launcherBeforeMount, reloadBeforeMount } from page
+import { reloadPage } from page
+export { launcherBeforeMount, reloadPage } from page
 
 /** Recovery's hands on the page: the drafts it asks to be written, Android's Home pages and the dialogs it cancels. */
 export interface RecoveryDeskService {
@@ -73,15 +76,22 @@ function carry(fx: Recovery.Effect): Job<Recovery.Event, RecoveryDesk | Journal.
   return match (fx) {
     when { tag: "Record", let kind }: run(`recovery-record-${kind}`, ignore(recordFailure(kind)), "Owner" as Actor);
     when { tag: "CancelDialogs", let side }: run(`recovery-cancel-${side}`, effect { try (try RecoveryDesk).cancelDialogs() }, "Owner" as Actor);
-    when { tag: "Rebuild", let side, let page, let at }: wake(
+    when { tag: "Rebuild", let side, let page, let at }: answer(
       `recovery-rebuild-${side}`,
-      at,
+      effect {
+        try (try Time).until(at)
+        reloadPage()
+        return { type: "rebuilt", side, number: page, at: untimed } as const
+      },
       { type: "rebuilt", side, number: page, at: untimed } as const,
       "Owner" as Actor,
     );
     when { tag: "Flush", let side, let ticket }: answer(
       `recovery-flush-${side}`,
-      effect { return { type: "flushed", side, ticket, ok: try (try RecoveryDesk).flushDrafts(), now: untimed } as const },
+      effect {
+        const ok = timeout((try RecoveryDesk).flushDrafts(), "5 seconds") catch () => false
+        return { type: "flushed", side, ticket, ok, now: untimed } as const
+      },
       { type: "flushed", side, ticket, ok: false, now: untimed } as const,
       "Owner" as Actor,
     );
@@ -110,6 +120,26 @@ const holdingHome = started(effect {
     if (event !== undefined) try ignore(contained(layers.send(event), "holding Home during recovery"))
   })
 }, "holding Home while recovery screen shows")
+
+/** The surface this page is: the assistant's where Startup presents it alone, and Home otherwise. */
+export function pageSide(boot: Startup.Boot): Recovery.Side {
+  return Startup.presentation(boot) === "AssistantOnly" ? "AssistantSide" : "HomeSide"
+}
+
+// spec/app/startup/recovery.md, "A page that starts runs once it has drawn"; spec/app/startup/recovery.md, "A failure before the page has drawn, or a failure to draw at any time, shows the failure screen once, cancels every dialog open on its surface, and is recorded"
+const drawing = started(effect {
+  const startup = try Startup.Machine
+  const side = effect { return pageSide(try startup.get()) }
+  const uncaught = Stream.runForEach((try Device).uncaught, effect () => { try ignore(reportPageFailure(try side, "Uncaught")) })
+  try race(uncaught, Stream.runHead(Stream.filter((try Canvas).changes, (frame) => frame.mounted)))
+  try ignore(markPageDrawn(try side))
+}, "watching the page draw")
+
+// spec/app/startup/recovery.md, "A failure before the page has drawn, or a failure to draw at any time, shows the failure screen once, cancels every dialog open on its surface, and is recorded"
+/** A screen at `place` stopped while it drew: Home's own screen stopping is Home's page failing to draw, and any other screen stops alone. */
+export effect function screenStopped(place: string): void!!Recovery.Machine {
+  if (place === "home") try ignore(reportPageFailure("HomeSide", "FailedToDraw"))
+}
 
 // spec/app/startup/recovery.md, "A page that starts runs once it has drawn"
 /** Mark `side` as having completed its first paint. */
@@ -191,4 +221,4 @@ export effect function closeAssistantSurface(): boolean!!Recovery.Machine {
 }
 
 /** Resident recovery coordinator for HomeSide and AssistantSide surfaces. */
-export const startupRecovery = together(recoveryMachine, recoveryDesk, holdingHome)
+export const startupRecovery = together(recoveryMachine, recoveryDesk, holdingHome, drawing)

@@ -3,7 +3,7 @@ import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Startup } from "../gen/app__startup.effect.vibe";
 import * as AccessGen from "../gen/app__startup__access.ts";
@@ -14,6 +14,7 @@ import { Machine as Recovery } from "../gen/app__startup__recovery.effect.vibe";
 import { Machine as UpdatePage } from "../gen/app__update__page.effect.vibe";
 import { App } from "../src/App.tsx";
 import { allMounts, at } from "../src/areas.ts";
+import { area } from "../src/runtime/ui.tsx";
 import { boot } from "../src/boot.tsx";
 import { ClockRecords } from "../src/clock/shelf.vibe";
 import homeArea from "../src/home/index.tsx";
@@ -24,10 +25,8 @@ import startupArea, {
   StartupJournalView,
   clearJournal,
   harvestExit,
-  markPageDrawn,
   pruneJournal,
   recordFailure,
-  reportPageFailure,
   reportPageLost,
   reportUnbuildable,
   requestReload,
@@ -169,15 +168,19 @@ describe("startup", () => {
   // spec/app/startup/recovery.md, "Story: See that something went wrong, and get out of it"; spec/app/startup/recovery.md, "Story: Keep my drafts through a rebuild"; spec/app/startup/recovery.md, "Story: Come back after the page is lost"
   it("Recovers HomeSide and AssistantSide with draft flush, Switch Home, and loss budget (spec/app/startup/recovery.md, \"Story: See that something went wrong, and get out of it\"; spec/app/startup/recovery.md, \"Story: Keep my drafts through a rebuild\"; spec/app/startup/recovery.md, \"Story: Come back after the page is lost\")", async () => {
     underAct();
+    const reported = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const reload = vi.spyOn(window.location, "reload").mockImplementation(() => undefined);
+    onTestFinished(() => { reload.mockRestore(); reported.mockRestore(); });
     const world = { ...scene(), phone: true };
-    const { alpha } = await open(world, startupMounts());
+    const brokenHome = area(Layer.empty, () => { throw new Error("Home could not be drawn"); });
+    const { alpha } = await open(world, [
+      at("home", () => Promise.resolve({ default: brokenHome })),
+      at("overlay", () => Promise.resolve({ default: startupArea })),
+    ]);
     const runtime = startupArea.runtime(alpha);
 
-    await runtime.runPromise(markPageDrawn("HomeSide"));
-    await runtime.runPromise(markPageDrawn("AssistantSide"));
-
-    await drawn(() => runtime.runPromise(reportPageFailure("HomeSide", "FailedToDraw")));
-    await until(alpha, runtime, Recovery, (s) => s.home.page === "Broken");
+    // spec/app/startup/recovery.md, "A failure before the page has drawn, or a failure to draw at any time, shows the failure screen once, cancels every dialog open on its surface, and is recorded"
+    await until(alpha, runtime, Recovery, (s) => s.home.page === "Broken" && s.home.failure === "FailedToDraw");
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("Something went wrong");
 
     // spec/app/startup/actor.md, "The owner or the agent sends each event, and only the owner answers"
@@ -189,8 +192,9 @@ describe("startup", () => {
     expect(world.settings.opened).toEqual(["home"]);
 
     // spec/app/startup/recovery.md, "Reload first asks every area holding a draft on that surface to put it on the phone, and rebuilds when they have"
-    await drawn(() => runtime.runPromise(requestReload("HomeSide", "Owner")));
+    await press("Reload");
     await until(alpha, runtime, Recovery, (s) => s.home.page === "Starting" && s.home.number === 2);
+    expect(reload.mock.calls).toHaveLength(1);
     // spec/app/startup/journal.md, "A failure Alpha sees itself is recorded when it happens"
     await until(alpha, runtime, Journal, (s) => s.entries.some((entry) => entry.kind === "FailedToDraw"));
 

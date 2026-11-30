@@ -13,11 +13,12 @@ import { useMachine as useJournal } from "../../gen/app__startup__journal.react.
 import { visible as visibleJournal } from "../../gen/app__startup__journal.ts";
 import type { Machine as RecoveryMachine } from "../../gen/app__startup__recovery.effect.vibe";
 import { useMachine as useRecovery } from "../../gen/app__startup__recovery.react.ts";
-import { type Side, sideOf } from "../../gen/app__startup__recovery.ts";
+import { sideOf } from "../../gen/app__startup__recovery.ts";
 import { type Agent, native, testMocks } from "../platform/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed, type Time } from "../runtime/index.vibe";
 import { StartupDesk, retryAgentConnection } from "./boot.vibe";
+import { pageSide } from "./recovery.vibe";
 import { StartupSignIn, type FirstRun } from "./signIn.vibe";
 
 interface SignInShelfRead {
@@ -102,11 +103,9 @@ export function StartupJournalView({
  */
 export function StartupOverlay({
   runtime,
-  side = "HomeSide",
   version = "Unavailable",
 }: {
   runtime: StartupRuntime;
-  side?: Side;
   version?: string;
 }) {
   const shell = useShell(runtime);
@@ -124,6 +123,7 @@ export function StartupOverlay({
   const bootState = boot.state;
   const recoveryState = recovery.state;
 
+  const side = bootState ? pageSide(bootState) : "HomeSide";
   const surface = recoveryState ? sideOf(recoveryState, side) : undefined;
   const showFailure = surface !== undefined && (surface.page === "Broken" || surface.page === "Unbuildable");
   const isLauncher = bootState?.launcher ?? false;
