@@ -1898,6 +1898,13 @@ describe("on a phone", () => {
       .toEqual(["Idle", "Declined", b, false, false, ["reject approval-a", "reject approval-b"]]);
   });
 
+  async function waitForApprovalOutcomeRows(assertRows: (rows: string[]) => void) {
+    await vi.waitFor(async () => {
+      await drawn(() => {});
+      assertRows(Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? ""));
+    });
+  }
+
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
   it("How the earlier reply's request ended draws under that reply, never under the newer reply that filed another (spec/app/calendar/agent.md, \"The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken\")", async () => {
     const { world, alpha, agent } = await fileTwoCalendarRequests();
@@ -1906,9 +1913,7 @@ describe("on a phone", () => {
     Object.assign(earlier, { title: "camera setup, moved" });
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
-    await vi.waitFor(async () => {
-      await drawn(() => {});
-      const rows = Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? "");
+    await waitForApprovalOutcomeRows((rows) => {
       const earlierReply = rows.findIndex((row) => row.includes("I've proposed camera setup"));
       const laterReply = rows.findIndex((row) => row.includes("I've proposed lens check"));
       const outcome = rows.findIndex((row) => row.includes("Sent, not yet visible"));
@@ -1932,9 +1937,7 @@ describe("on a phone", () => {
     Object.assign(fields, { title: "camera setup, moved" });
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
-    await vi.waitFor(async () => {
-      await drawn(() => {});
-      const rows = Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? "");
+    await waitForApprovalOutcomeRows((rows) => {
       expect(rows.at(-1)).toContain("Sent, not yet visible");
     });
   });
