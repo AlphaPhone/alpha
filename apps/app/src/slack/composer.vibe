@@ -1,12 +1,13 @@
 // spec/app/slack/composer.md, "Story: Draft and send Slack messages and thread replies safely"
 import type * as Auth from "../../gen/app__slack__auth.effect.vibe"
 import * as Composer from "../../gen/app__slack__composer.effect.vibe"
+import * as Conversation from "../../gen/app__slack__conversation.effect.vibe"
 import type { Actor, Effect as Out, Event, TargetKey } from "../../gen/app__slack__composer.effect.vibe"
 import type { MessagingSessions } from "../platform/index.vibe"
 import { Unreachable } from "../platform/index.vibe"
 import { Slack } from "../platform/index.vibe"
 import { Attempts } from "../runtime/index.vibe"
-import { type Job, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, answer, contained, due, following, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { SlackLedger, handleSlackFailure, withWorkspaceToken } from "./ledger.vibe"
 
 effect function recordSend(id: number, target: TargetKey): Event!!SlackLedger {
@@ -116,6 +117,14 @@ const draftSaver = started(effect {
   })
 }, "Slack draft saver")
 
+const targetSync = following(
+  Conversation.Machine,
+  (conv): TargetKey => ({ workspace: conv.workspace, channel: conv.channel, threadTs: conv.threadTs }),
+  Composer.Machine,
+  (target): Event => target.channel > 0 ? { type: "openTarget", ...target } : { type: "closeTarget" },
+  "Device",
+)
+
 /** Slack per-`(workspace, channel, threadTs)` composer machine layer with 1-step Alpha undo and idempotent sends. */
 export const slackComposer = together(
   reacting(Composer, {
@@ -125,4 +134,5 @@ export const slackComposer = together(
       : []),
   }),
   draftSaver,
+  targetSync,
 )

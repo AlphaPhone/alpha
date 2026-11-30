@@ -130,6 +130,95 @@ Host JVM checks for AOSP Fresh Presets (including the `OverlayManager` `RuntimeE
 python3 apps/app/aosp/branding/provision/test_fresh_presets.py
 ```
 
+### Pixel 10a production build and OTA
+
+Use the reviewed Alpha commit and its `eliza.lock.json` on the Linux AOSP
+host. Run `pnpm install --frozen-lockfile` and `pnpm eliza` with Node 26.
+The pinned SDK source lock admits the AOSP project revisions, local manifests,
+vendor extraction and patch inputs. Verify the stock factory archive against the
+[Pixel channel record](../apps/app/aosp/pixel10a-ota-channel.json). Obtain the
+exact release-signed launcher through [private delivery](../CONTRIBUTING.md#releasing).
+Have the release owner review a separate schema 1 launcher descriptor with
+`brand` of `alpha`, `moduleName` of `AlphaPhone`, and `packageName` of
+`ai.alphacompute.alphaphone`. Set `apkSha256` from the delivery receipt and
+`certificateSha256` from the [release signer](../apps/app/aosp/signing/release-signer.json).
+Use the ordered `firstBootGrants` for `defaultPermissions` and `alphaPrivileged`
+for the image-preinstalled silent update lane's `privilegedPermissions`.
+Both lists are in the [image spec](../spec/app/image/index.md). Make Android
+SDK build-tools 36's `aapt` and `apksigner` available on PATH or supply their
+paths to the stager.
+
+From the Alpha checkout, set the paths to the admitted inputs and stage into
+a fresh product directory:
+
+```sh
+pnpm --filter @repo/app aosp stage --target pixel10a \
+  --apk "$SIGNED_APK" --descriptor "$LAUNCHER_DESCRIPTOR" \
+  --aosp-source "$AOSP_ROOT" --factory-image "$STOCK_ZIP" \
+  --output "$AOSP_ROOT/vendor/alphaphone"
+```
+
+Name applicable reviewed source patches with `--patch`. For listener-inclusive
+qualification, use the reviewed listener inputs and patches in
+[Building the image](../README.md#building-the-image). Keep OS enrollment
+disabled in the qualification build. In the admitted AOSP checkout under Bash:
+
+```sh
+source build/envsetup.sh
+lunch alpha_stallion_phone-cp2a-user
+export BUILD_NUMBER="$REVIEWED_BUILD_NUMBER"
+m target-files-package otatools-package dist
+```
+
+Build a disabled production baseline and a newer compatible update with a
+higher build timestamp. Give each its own build number and release record.
+Retain the staging output and the
+`launcher.json` and `physical-product.json` records. Keep the Alpha, Eliza,
+and AOSP revisions, build number, launcher digest, and unsigned target-files
+and release-tools digests. The signing custodian needs the same
+admitted AOSP tree or a reproducible copy with the stock and patch inputs.
+Production Cuttlefish staging needs the x86_64 launcher and enrolled host
+package versions, package digests and platform certificate digest. Record
+them in the [Cuttlefish descriptor](../apps/app/aosp/cuttlefish.json) when
+they are reviewed. Record development Cuttlefish boots as smoke evidence.
+
+On the controlled signing host, review the [signing request schema](https://github.com/elizaOS/eliza/blob/af3d34f32c38ebdfe8caec62b6f9e2b1ff39f644/packages/os/src/image/signing.vibe#L125-L139).
+Alpha supplies its descriptor, product, channel and key manifest. Bind the
+admitted source, exact target-files hash, executable releasetools, APK signer
+map and APEX container/payload maps. Verify the retained release-tools archive
+digest before using the tools. Run `pnpm --filter @repo/app aosp sign --request FILE --dry-run`, then
+run the same command without `--dry-run` after the reviewed inputs pass.
+Keep the signed target-files, OTA archive, AVB public metadata and
+`release-record.json`. Generate the flashable image from the signed
+target-files. The hosted preserving signer retains the APK, APEX and AVB
+keys of its input image. Use full-image signing to establish the production
+`user/release-keys` base.
+
+Hand the signed release to the physical operator under
+[the build issue](https://github.com/AlphaPhone/alpha/issues/672) and
+[the recovery issue](https://github.com/AlphaPhone/alpha/issues/673).
+On a backed-up, owner-approved spare, record the signed update, interrupted
+update, compatible recovery and stock restore drills. Retain a verified
+known-good image and record signed-device and update-engine qualification.
+The release custodian stores the qualified OTA with a create-only write under
+`signed/os-ota/<sha256>/<32-hex-id>/ota.zip` in the workflow's private release
+bucket. Dispatch the [OS publish workflow](../.github/workflows/release-os-ota-publish.yml)
+on `main` with `workflow_commit`, `signed_ota_object`, `signed_ota_generation`,
+`signed_ota_sha256` and `asset_name`. Approve the protected `release` job
+and read back the anonymous archive and manifest.
+
+After all [OS gates](../spec/release/os.md) pass, review the enrollment with:
+
+```sh
+pnpm --filter @repo/app aosp enroll --checkout "$AOSP_ROOT" \
+  --certificate "$ALPHA_ROOT/apps/app/aosp/signing/public/releasekey.x509.pem" \
+  --product-makefile-sha256 "$REVIEWED_MK_SHA" --receipt "$ENROLLMENT_PLAN"
+```
+
+Use a fresh receipt path and add `--execute` to apply the approved overlay.
+Build and sign the enabled image. Prove an unattended OS update on the
+enrolled pilot before expanding deployment.
+
 ### Evidence boundaries
 
 Keep verification layers strictly distinct; never claim one proves another:
