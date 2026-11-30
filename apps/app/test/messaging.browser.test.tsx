@@ -24,6 +24,7 @@ import { telegramAt } from "../src/platform/telegram.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { SlackLedger } from "../src/slack/ledger.vibe";
 import { closeAll, coverLifted, later, only, openOver, until } from "./alpha.tsx";
+import { saveEarlierDefaultHome } from "./fakes/launcher.ts";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { slackAt } from "../src/platform/slack.vibe";
@@ -58,9 +59,8 @@ async function sendStagedDraft(alpha: Alpha, draft: MessagingDraftProposal) {
   await expect.element(askAlphaRegion.getByText("Sent", { exact: true })).toBeVisible();
 }
 
-async function openMessagingAlpha(options?: { readonly cleanDefaults?: boolean; readonly savedRaw?: string }) {
-  if (options?.savedRaw !== undefined) localStorage.setItem(savedKey, options.savedRaw);
-  else if (options?.cleanDefaults) localStorage.removeItem(savedKey);
+async function openMessagingAlpha(options?: { readonly cleanDefaults?: boolean }) {
+  if (options?.cleanDefaults) localStorage.removeItem(savedKey);
   else localStorage.setItem(savedKey, written(homeOrder.map((view) => ({ tag: "Own" as const, view }))));
   const platform = fakeWorld(scene(), {
     slack: Layer.provide(slackAt(slackOrigin, slackOrigin, "browser"), browserSlackHttp),
@@ -115,7 +115,7 @@ describe("Messaging E2E", () => {
   it("Home tiles and Privacy switches", async () => {
     await controlJson(telegramOrigin, "/__control/reset", {});
     await controlJson(slackOrigin, "/__control/reset", {});
-    const opened = await openMessagingAlpha({ cleanDefaults: true });
+    await openMessagingAlpha({ cleanDefaults: true });
 
     await expectFrontTiles();
 
@@ -144,15 +144,10 @@ describe("Messaging E2E", () => {
     await page.getByText("Telegram screen").click();
     await expect.element(telegramSwitch).toHaveAttribute("aria-checked", "true");
 
-    await opened.close();
-    const upgraded = await openMessagingAlpha({
-      savedRaw: JSON.stringify({
-        version: 2,
-        tiles: [{ tag: "Own", view: "Inbox" }, { tag: "Own", view: "Calendar" }, { tag: "Own", view: "Settings" }],
-      }),
-    });
+    await closeAll();
+    saveEarlierDefaultHome();
+    await openMessagingAlpha({ cleanDefaults: true });
     await expectFrontTiles();
-    await upgraded.close();
   });
 
   // spec/app/telegram/auth.md, "Story: Sign in to my Telegram user account"; spec/app/telegram/index.md, "Story: Browse and search my Telegram chats"; spec/app/telegram/composer.md, "Story: Draft and send Telegram messages under my sole authority"; spec/app/telegram/notices.md, "Story: Hear about new Telegram messages without noise"
