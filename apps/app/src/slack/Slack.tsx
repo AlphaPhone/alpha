@@ -348,7 +348,7 @@ function SlackChannelView({
   const channelLabel = channelSummary
     ? (channelSummary.is_im || channelSummary.is_mpim ? channelTitleOf(channelSummary, users, ownerId) : `#${channelSummary.name}`)
     : "Channel";
-  const isMuted = wsState.mutedChannels.includes(convState.channel) || Boolean(channelSummary?.is_muted);
+  const isMuted = wsState.mutedChannels.includes(convState.channel);
   const messages = isThread
     ? ledger.threadMessagesOf(convState.workspace, convState.channel, convState.threadTs)
     : ledger.channelMessagesOf(convState.workspace, convState.channel);
@@ -656,7 +656,7 @@ function SlackWorkspaceListView({
             const chNum = ledger.channelNum(activeWorkspace, ch.id);
             const unreadCount = ch.unread_count_display ?? ch.unread_count ?? 0;
             const hasMention = ownerId !== "" && (ch.latest?.text ?? "").includes(`<@${ownerId}>`) && unreadCount > 0;
-            const muted = wsState.mutedChannels.includes(chNum) || Boolean(ch.is_muted);
+            const muted = wsState.mutedChannels.includes(chNum);
             return (
               <ConversationRow
                 key={ch.id}

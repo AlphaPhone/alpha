@@ -690,6 +690,20 @@ describe("Slack user-account client over live HTTP provider", () => {
     await waitFor(app.runtime, Effect.map(ConversationMachine, (m) => m.changes), (s) => s.workspace === alphaWs && s.channel === generalNum && s.threadTs === 0 && s.newestLoaded);
     await vi.waitFor(() => expect([...app.host.querySelectorAll("button")].some((button) => button.textContent?.includes("live mention in general!"))).toBe(false));
 
+    // spec/app/slack/index.md, "A channel mute the owner approved through Ask Alpha shows on the channel's mute control, which can undo it"
+    const proposed = await app.runtime.runPromise(executeSlackAgentRequest({ type: "SlackMuteChannel", turn: 2, workspace: alphaWs, channel: generalNum, muted: true }));
+    expect(proposed).toMatchObject({ ok: true, kind: "proposal" });
+    const revision = "proposal" in proposed ? proposed.proposal.revision : 0;
+    await underAct(async () => {
+      await app.runtime.runPromise(Effect.flatMap(AgentMachine, (m) => m.send({ type: "approveMutation", turn: 2, revision }, "Owner")));
+    });
+    await waitFor(app.runtime, Effect.map(WorkspacesMachine, (m) => m.changes), (s) => s.mutedChannels.includes(generalNum));
+    await underAct(() => {
+      findButton(app.host, "Unmute Alpha notifications").click();
+    });
+    await waitFor(app.runtime, Effect.map(NoticesMachine, (m) => m.changes), (s) => !s.mutedChannels.includes(generalNum));
+    expect(findButton(app.host, "Mute Alpha notifications").disabled).toBe(false);
+
 
     const card = await app.runtime.runPromise(slackHomeCard);
     expect(card.standing).toBe("Ready");
