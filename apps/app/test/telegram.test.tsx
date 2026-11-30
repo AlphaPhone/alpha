@@ -794,6 +794,56 @@ describe("Telegram on a phone", () => {
     expect((await rt.runPromise(Conversation.Machine.use((machine) => machine.get()))).chat).toBe(0);
     expect(await rt.runPromise(grants)).toEqual([]);
   });
+
+  // spec/app/telegram/composer.md, "Only the owner's tap sends: Recorded before Sent, read-back only on Unknown, confirmed clears the draft"
+  it('reads back a send cut off by a restart in the chat it went to (spec/app/telegram/composer.md, "Story: Draft and send Telegram messages under my sole authority")', async () => {
+    const phone = { ...scene(), phone: true };
+    phone.telegram.enabled = true;
+    const mounts = only("home", "view:Telegram");
+    const openChat = async (alpha: Awaited<ReturnType<typeof open>>["alpha"], id: string) => {
+      const bridge = await alpha.runtime.runPromise(MessagingBridge);
+      bridge.stageDraft({ id, platform: "Telegram", target: "Maya", targetId: "user:420", body: "", revision: 1, status: "draft" });
+      await drawn(() => alpha.runtime.runPromise(bridge.openDraftInApp(id)));
+      await untilArea(alpha, alpha.runtime, Composer.Machine, (state) => state.chat > 0 && state.canPost);
+    };
+    const first = await open(phone, mounts);
+    await untilArea(first.alpha, home.runtime(first.alpha), Home.Machine, (s) => s.tiles.load.status === "Loaded");
+    await press("Telegram");
+    await clickButton("Continue");
+    await fillField("Phone number", "+9996621234");
+    await clickButton("Send code");
+    await untilArea(first.alpha, first.alpha.runtime, Auth.Machine, (s) => s.step === "CodePending");
+    await fillField("Verification code", "22222");
+    await clickButton("Verify code");
+    await untilArea(first.alpha, first.alpha.runtime, Auth.Machine, (s) => s.step === "Authenticated");
+    await openChat(first.alpha, "before-restart");
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    phone.telegram.beforeSendReply = () => {
+      phone.telegram.beforeSendReply = undefined;
+      held.resolve();
+      return release.promise;
+    };
+    await fillField("Message", "Sent as Alpha stopped");
+    await clickButton("Send");
+    await held.promise;
+    await first.close();
+    release.resolve();
+
+    const { alpha } = await open(phone, mounts);
+    await untilArea(alpha, alpha.runtime, Auth.Machine, (s) => s.step === "Authenticated");
+    await vi.waitFor(() => expect(phone.telegram.listeners.size).toBeGreaterThan(0));
+    const message = { _type: "message", id: 31, peer_id: { _type: "peerChat", chat_id: 131 }, peer_key: "chat:131", from_id: 420,
+      date: 1_700_000_000, message: "First word after the restart", out: false, reactions: [], mentioned: false };
+    for (const send of phone.telegram.listeners) send({ _type: "updateNewMessage", pts: ++phone.telegram.pts, date: 1_700_000_000, message });
+    await vi.waitFor(async () => expect((await alpha.runtime.runPromise(TelegramStore.use((store) => store.get()))).historyByPeer.has("chat:131")).toBe(true));
+    await openChat(alpha, "after-restart");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Send status unconfirmed"));
+    await clickButton("Check status");
+    await untilArea(alpha, alpha.runtime, Composer.Machine, (state) => state.sendOp.outcome !== "Unknown" && state.readback.status !== "Loading");
+    expect((await alpha.runtime.runPromise(Composer.Machine.use((machine) => machine.get()))).sendOp.outcome).toBe("Confirmed");
+    expect(phone.telegram.messages.map((sent) => [sent.peerKey, sent.text])).toEqual([["user:420", "Sent as Alpha stopped"]]);
+  });
 });
 
 it('reports sign-in flood waits, reads, replies and reconnects through Telegram MTProto (spec/app/telegram/auth.md, "Story: Sign in to my Telegram user account"; spec/app/telegram/conversation.md, "Story: Read and interact with a Telegram conversation"; spec/app/telegram/notices.md, "Story: Hear about new Telegram messages without noise")', async () => {
