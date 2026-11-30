@@ -5,6 +5,7 @@ import {
   analyzeOverlayTopHalfTransparency,
   analyzePngBuffer,
   buildDryRunPlan,
+  extractCompletedOverlayReply,
   findNodeByResourceId,
   formatAdbInputText,
   hasMissingWebViewError,
@@ -27,6 +28,7 @@ import {
   parseUiDumpNodes,
   parseVoiceOverlayWindowState,
   renderContactSheetHtml,
+  resolveOnboardingTapTarget,
 } from "../scripts/cuttlefish-e2e.ts";
 
 function crc32Table(buf: Buffer): number {
@@ -300,5 +302,36 @@ describe('Cuttlefish Alpha NEXT E2E runner helpers (spec/app/image/index.md, "St
       '<hierarchy><node text="" content-desc="Ask Alpha" resource-id="ai.alphacompute.alphaphone:id/alpha_floating_pill" class="android.widget.LinearLayout" clickable="true" bounds="[120,1120][600,1220]" /></hierarchy>',
     );
     expect(findNodeByResourceId(overlayNodes, "alpha_floating_pill")?.contentDesc).toBe("Ask Alpha");
+
+    const firefoxNodes = parseUiDumpNodes(
+      '<hierarchy><node text="" class="android.view.View" clickable="true" bounds="[80,1088][640,1184]"><node text="Continue" class="android.widget.TextView" clickable="false" bounds="[301,1119][419,1153]" /></node></hierarchy>',
+    );
+    const continueLabel = firefoxNodes.find((node) => node.text === "Continue");
+    expect(continueLabel).toBeDefined();
+    if (continueLabel) {
+      expect(resolveOnboardingTapTarget(firefoxNodes, continueLabel, [198, 1108, 522, 1204])).toEqual({ x: 120, y: 1136 });
+    }
+
+    expect(extractCompletedOverlayReply(["Old prompt", "Old reply", "Hello Alpha", "Thinking..."], "Hello Alpha", 2)).toEqual({
+      promptSubmitted: true,
+      thinking: true,
+      replyText: null,
+    });
+    expect(
+      extractCompletedOverlayReply(
+        ["Old prompt", "Old reply", "Hello Alpha", "Hello. I am Alpha, made by Alpha Compute."],
+        "Hello Alpha",
+        2,
+      ),
+    ).toEqual({
+      promptSubmitted: true,
+      thinking: false,
+      replyText: "Hello. I am Alpha, made by Alpha Compute.",
+    });
+    expect(extractCompletedOverlayReply(["Hello Alpha", "Alpha returned status 400."], "Hello Alpha", 0)).toEqual({
+      promptSubmitted: true,
+      thinking: false,
+      replyText: null,
+    });
   });
 });

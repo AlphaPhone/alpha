@@ -1327,14 +1327,82 @@ function pointInsideFrame(x: number, y: number, frame: readonly [number, number,
   return x >= frame[0] && x <= frame[2] && y >= frame[1] && y <= frame[3];
 }
 
+function nodeContainsBounds(outer: readonly [number, number, number, number], inner: readonly [number, number, number, number]): boolean {
+  return outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3];
+}
+
+/** Resolves a safe tap coordinate for an onboarding button, using its enclosing clickable container and avoiding the floating pill. */
+export function resolveOnboardingTapTarget(
+  nodes: readonly UiNode[],
+  targetNode: UiNode,
+  pillFrame: readonly [number, number, number, number] | null,
+): { readonly x: number; readonly y: number } | null {
+  let container = targetNode;
+  if (!targetNode.clickable) {
+    const enclosing = nodes
+      .filter((candidate) => candidate.clickable && nodeContainsBounds(candidate.bounds, targetNode.bounds))
+      .sort((a, b) => ((a.bounds[2] - a.bounds[0]) * (a.bounds[3] - a.bounds[1])) - ((b.bounds[2] - b.bounds[0]) * (b.bounds[3] - b.bounds[1])));
+    if (enclosing[0]) container = enclosing[0];
+  }
+  const tapY = container.centerY;
+  if (!pointInsideFrame(container.centerX, tapY, pillFrame)) {
+    return { x: container.centerX, y: tapY };
+  }
+  const width = container.bounds[2] - container.bounds[0];
+  const inset = Math.min(40, Math.max(8, Math.floor(width / 6)));
+  const leftEdge = container.bounds[0] + inset;
+  const rightEdge = container.bounds[2] - inset;
+  if (leftEdge < container.bounds[2] && !pointInsideFrame(leftEdge, tapY, pillFrame)) {
+    return { x: leftEdge, y: tapY };
+  }
+  if (rightEdge > container.bounds[0] && !pointInsideFrame(rightEdge, tapY, pillFrame)) {
+    return { x: rightEdge, y: tapY };
+  }
+  return null;
+}
+
+/** Extracts the submitted prompt and completed non-error assistant reply for the current Ask Alpha overlay turn. */
+export function extractCompletedOverlayReply(
+  msgTexts: readonly string[],
+  promptText: string,
+  baselineCount: number,
+): { readonly promptSubmitted: boolean; readonly thinking: boolean; readonly replyText: string | null } {
+  const freshTexts = msgTexts.slice(Math.max(0, baselineCount));
+  const promptNeedle = promptText.trim().toLowerCase();
+  let lastPromptIdx = -1;
+  for (let i = 0; i < freshTexts.length; i++) {
+    const entry = freshTexts[i]?.trim().toLowerCase() ?? "";
+    if (entry.includes(promptNeedle)) lastPromptIdx = i;
+  }
+  if (lastPromptIdx < 0) {
+    return { promptSubmitted: false, thinking: false, replyText: null };
+  }
+  const afterPrompt = freshTexts.slice(lastPromptIdx + 1).map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+  const thinking = afterPrompt.some((entry) => /^thinking\.{0,3}$/i.test(entry));
+  if (thinking) {
+    return { promptSubmitted: true, thinking: true, replyText: null };
+  }
+  const validReplies = afterPrompt.filter((entry) =>
+    entry.toLowerCase() !== promptNeedle
+    && !/alpha returned status \d+|could not complete that turn|could not reach alpha|starting up\. try again/i.test(entry)
+    && entry.length >= 6,
+  );
+  return {
+    promptSubmitted: true,
+    thinking: false,
+    replyText: validReplies.length > 0 ? (validReplies[validReplies.length - 1] ?? null) : null,
+  };
+}
+
 async function dismissOnboardingDialogs(adb: AdbClient): Promise<number> {
   let dismissed = 0;
-  for (let attempt = 0; attempt < 6; attempt++) {
+  for (let attempt = 0; attempt < 8; attempt++) {
     const overlay = readVoiceOverlayState(adb);
     if (overlay.sheetVisible) {
       await collapseNativeSheetToPill(adb);
     }
     const nodes = dumpUiNodes(adb);
+    if (/example domain/i.test(allUiText(nodes))) break;
     const skipBtn = findNodeMatching(
       nodes,
       /^(not now|skip|start browsing|no thanks|dismiss|maybe later|close|got it|continue|cancel)$/i,
@@ -1342,21 +1410,10 @@ async function dismissOnboardingDialogs(adb: AdbClient): Promise<number> {
     );
     if (!skipBtn) break;
     const pillFrame = readVoiceOverlayState(adb).frame;
-    let tapX = skipBtn.centerX;
-    const tapY = skipBtn.centerY;
-    if (pointInsideFrame(tapX, tapY, pillFrame)) {
-      const leftEdge = skipBtn.bounds[0] + 24;
-      const rightEdge = skipBtn.bounds[2] - 24;
-      if (!pointInsideFrame(leftEdge, tapY, pillFrame)) {
-        tapX = leftEdge;
-      } else if (!pointInsideFrame(rightEdge, tapY, pillFrame)) {
-        tapX = rightEdge;
-      } else {
-        break;
-      }
-    }
-    adb.shellSafe(`input tap ${String(tapX)} ${String(tapY)}`);
-    await timersPromises.scheduler.wait(1000);
+    const target = resolveOnboardingTapTarget(nodes, skipBtn, pillFrame);
+    if (!target) break;
+    adb.shellSafe(`input tap ${String(target.x)} ${String(target.y)}`);
+    await timersPromises.scheduler.wait(1200);
     dismissed++;
   }
   if (readVoiceOverlayState(adb).sheetVisible) {
@@ -1841,6 +1898,19 @@ async function runStage4VoiceOverlay(adb: AdbClient, screenshots: PngAnalysis[])
     const inputNode = findNodeByResourceId(sheetNodes, "alpha_overlay_input") ?? sheetNodes.find((node) => node.editable);
     sheetOpened = findNodeByResourceId(sheetNodes, "alpha_floating_sheet") !== undefined && inputNode !== undefined;
     if (sheetOpened && inputNode) {
+      const readOverlayMessageTexts = (nodes: readonly UiNode[]): readonly string[] => {
+        const msgBox = findNodeByResourceId(nodes, "alpha_overlay_messages");
+        const msgNodes = msgBox
+          ? nodes.filter((node) =>
+            node.text.trim().length > 0
+            && node.bounds[1] >= msgBox.bounds[1]
+            && node.bounds[3] <= msgBox.bounds[3],
+          )
+          : nodes.filter((node) => node.text.trim().length > 0);
+        return msgNodes.map((node) => node.text.trim());
+      };
+      const baselineBubbleCount = readOverlayMessageTexts(sheetNodes).length;
+
       await tapNode(adb, inputNode, 500);
       await clearAndTypeText(adb, "Hello Alpha");
       await timersPromises.scheduler.wait(400);
@@ -1861,25 +1931,12 @@ async function runStage4VoiceOverlay(adb: AdbClient, screenshots: PngAnalysis[])
       const replyDeadline = Date.now() + 90_000;
       while (Date.now() < replyDeadline) {
         const current = dumpUiNodes(adb);
-        const msgBox = findNodeByResourceId(current, "alpha_overlay_messages");
-        const msgNodes = msgBox
-          ? current.filter((node) =>
-            node.text.trim().length > 0
-            && node.bounds[1] >= msgBox.bounds[1]
-            && node.bounds[3] <= msgBox.bounds[3],
-          )
-          : current.filter((node) => node.text.trim().length > 0);
-        const msgTexts = msgNodes.map((node) => node.text.trim());
-        if (msgTexts.some((t) => /hello alpha/i.test(t))) promptSubmitted = true;
-        const replyTexts = msgTexts.filter((t) =>
-          !/^hello alpha$/i.test(t)
-          && !/^thinking\.{0,3}$/i.test(t)
-          && !/alpha returned status \d+|could not complete that turn|could not reach alpha|starting up\. try again/i.test(t)
-          && t.length >= 6,
-        );
-        if (promptSubmitted && replyTexts.length > 0) {
+        const turn = extractCompletedOverlayReply(readOverlayMessageTexts(current), "Hello Alpha", baselineBubbleCount);
+        if (turn.promptSubmitted) promptSubmitted = true;
+        if (turn.promptSubmitted && !turn.thinking && turn.replyText !== null) {
           liveReplyReceived = true;
-          replyPreview = replyTexts[replyTexts.length - 1] ?? "";
+          replyPreview = turn.replyText;
+          await timersPromises.scheduler.wait(600);
           break;
         }
         await timersPromises.scheduler.wait(2000);
