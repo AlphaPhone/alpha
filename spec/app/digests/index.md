@@ -138,9 +138,9 @@ pure def sometimesASwitchIsUnconfirmed(d: Digests): bool = d.background.attempt.
 
 ## Story: Receive results without losing or repeating one
 
-> As the owner, I want every result the agent sends kept on my phone, never
-> lost because the phone told the agent too early, and never announced to
-> me twice.
+> As the owner, I want results polled only while I am signed in and either
+> have the panel open or keep background checks on, and never polled when no
+> owner is signed in.
 
 ### Results are polled only for the owner signed in, while the panel is open or background checks are on
 
@@ -151,7 +151,7 @@ pure def alwaysPullNeedsASignedInOwner(d: Digests): bool =
   pullAllowed(d) implies d.owner >= 1
 ```
 
-### Home shows the newest kept result of the owner that ran, finished or failed, through a restart; a result that did not run never replaces it, and a page of another owner never reaches it
+### Results are never polled when no owner is signed in
 
 ```quint
 pure def lawNoChecksWithoutOwner(open: bool, on: bool): bool =
@@ -160,9 +160,9 @@ pure def lawNoChecksWithoutOwner(open: bool, on: bool): bool =
 
 ## Story: Keep digests to their owner and through a restart
 
-> As the owner, I want every result kept and the switches as the platform
-> took them after Alpha restarts, and my results neither shown to nor lost
-> for whoever signs in next.
+> As the owner, I want the background-checks switch kept as the platform
+> took it after Alpha restarts, and switched cleanly when another owner
+> signs in.
 
 ### A restart closes the panel and marks a switch awaiting its answer as not confirmed
 
@@ -178,9 +178,9 @@ pure def restart(d: Digests): Digests = {
 
 ### When another owner signs in, the panel closes and the new owner's confirmed switch is taken up
 
-Switches are off unless the platform has a confirmed choice for this owner.
-A delayed answer to the former owner's switch cannot change the new owner's
-choice.
+The background-checks switch is off unless the platform has a confirmed choice
+for this owner. A delayed answer to the former owner's switch cannot change
+the new owner's choice.
 
 ```quint
 pure def canOwnerChanged(d: Digests, owner: int, backgroundOn: bool): bool =

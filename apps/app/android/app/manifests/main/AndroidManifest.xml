@@ -46,6 +46,7 @@
   <intent><action android:name="android.intent.action.SENDTO" /><data android:scheme="mailto" /></intent>
   <intent><action android:name="android.content.pm.action.CONFIRM_INSTALL" /></intent>
   <intent><action android:name="android.settings.SETTINGS" /></intent>
+  <intent><action android:name="android.settings.SYSTEM_UPDATE_SETTINGS" /></intent>
   <intent><action android:name="android.intent.action.SET_ALARM" /></intent>
   <intent><action android:name="android.intent.action.SHOW_ALARMS" /></intent>
   <intent><action android:name="android.intent.action.DISMISS_ALARM" /></intent>
@@ -97,6 +98,12 @@
    </intent-filter>
   </receiver>
   <receiver android:name=".AlphaUpdateStatusReceiver" android:exported="false" />
+  <receiver android:name=".LauncherUpdateBootReceiver" android:exported="false">
+   <intent-filter>
+    <action android:name="android.intent.action.BOOT_COMPLETED" />
+    <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+   </intent-filter>
+  </receiver>
   <service android:name=".AlphaNotificationListener" android:label="@string/app_name" android:exported="true" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
    <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
   </service>
@@ -113,10 +120,11 @@
   </activity>
   <activity android:name=".AlphaCoreSignInActivity" android:exported="false" android:excludeFromRecents="true" android:noHistory="true" android:theme="@style/Theme.Alpha.Translucent" />
   <activity android:name=".AlphaBillingReturnActivity" android:exported="false" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+  <activity android:name=".AlphaSlackReturnActivity" android:exported="false" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
   <activity android:name="ai.eliza.plugins.signin.SignInCallbackActivity" android:exported="true" android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
    <intent-filter android:autoVerify="true"><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="https" android:host="${appLinkHost}" android:path="${signInCallbackPath}" /></intent-filter>
   </activity>
-  <activity-alias android:name=".AlphaSlackReturn" android:targetActivity=".MainActivity" android:exported="true">
+  <activity-alias android:name=".AlphaSlackReturn" android:targetActivity=".AlphaSlackReturnActivity" android:exported="true">
    <intent-filter><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="alphaphone" android:host="slack" android:path="/oauth/callback" /></intent-filter>
   </activity-alias>
   <activity-alias android:name=".AlphaCloudBillingReturn" android:targetActivity=".AlphaBillingReturnActivity" android:exported="true">

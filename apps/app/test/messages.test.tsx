@@ -605,7 +605,7 @@ describe("Messages on an Alpha image", () => {
     await ready(alpha.runtime, Messages, "Message deletion confirmation", (state) => state.confirming);
     await confirm("Delete");
     await ready(alpha.runtime, Messages, "Message deletion ended", (state) => state.removal.outcome === outcome);
-    expect(document.body.textContent?.includes("Alpha cannot tell whether the message was deleted")).toBe(outcome === "Unknown");
+    expect(document.body.textContent?.includes("Delete status unconfirmed")).toBe(outcome === "Unknown");
     expect(button("Undo")).toBeUndefined();
     expect(world.telephony.staged).toMatchObject(staged ? [{ kind: "message", phase: "queued", target: { id: "sms:1" } }] : []);
     expect(world.telephony.deletionAttempts).toEqual(["sms:1"]);
@@ -1271,12 +1271,12 @@ describe("Messages on an Alpha image", () => {
     staged.phase = "conflict";
     await later(alpha, 2_000);
     await ready(alpha.runtime, Messages, "deletion refused on conflict", (s) => s.removal.outcome === "Refused");
-    expect(document.body.textContent).toContain("The message was not deleted");
+    expect(document.body.textContent).toContain("Not deleted");
     await press("Back");
     await ready(alpha.runtime, Messages, "back to thread list", (s) => s.pane === "Threads" && s.list.status === "Loaded");
     await press("Ben Ortiz");
     await ready(alpha.runtime, Messages, "Ben conversation", (s) => s.pane === "Conversation" && s.page.status === "Loaded");
-    expect(document.body.textContent).not.toContain("The message was not deleted");
+    expect(document.body.textContent).not.toContain("Not deleted");
   });
 });
 

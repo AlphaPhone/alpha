@@ -1,6 +1,6 @@
 // spec/app/inbox/index.md, "Story: See my mail"
 import { CloudError } from "@elizaos/cloud"
-import { type SecondFactor, type SignInAttempt, type SignInReceipt, signInCode } from "@elizaos/os-bridges"
+import type { SecondFactor } from "@elizaos/os-bridges"
 import { gmailConsentCapabilities, protocolFailure } from "@elizaos/plugin-inbox-client"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Inbox from "../../gen/app__inbox.effect.vibe"
@@ -12,13 +12,23 @@ import { Time } from "../runtime/index.vibe"
 import { waiting } from "../home/waiting.vibe"
 import { civilDay } from "../calendar/time.ts"
 import { fromAreas } from "../home/cards.vibe"
-import { Device, native } from "../platform/index.vibe"
-import { CLOUD_ENVIRONMENT, openGoogleAuthorization, signInAccounts } from "../platform/index.vibe"
+import {
+  CLOUD_ENVIRONMENT,
+  Cloud,
+  Device,
+  type OwnerReauthState,
+  createOwnerReauth,
+  mailSignIn,
+  native,
+  openGoogleAuthorization,
+  parseGoogleAuthUrl,
+  signInAccounts,
+  tryGoogleReauth,
+} from "../platform/index.vibe"
 import { afterMailSignIn, leaseRefusalReason } from "../../gen/app__platform.effect.vibe"
-import { Cloud, mailSignIn } from "../platform/index.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, say } from "../notices/index.vibe"
-import { type Job, Whole, answer, contained, createShelf, migratedStore, reacting, started, stream, together, untimed } from "../runtime/index.vibe"
+import { type Job, Whole, answer, contained, migratedStore, reacting, started, stream, together, untimed } from "../runtime/index.vibe"
 import { InboxAhead, aheadKey, prefetch } from "./ahead.vibe"
 import type { GmailAuthorizationWindow } from "./authorization.vibe"
 import { Mail, asked, connections, failureOf, mail, page } from "./gmail.vibe"
@@ -177,13 +187,6 @@ effect function signInForMail(usual: () => void): void!!(Cloud | Mail | Inbox.Ma
   else if (next === "AsAlways") usual()
 }
 
-/** Owner confirmation state when the phone requires a fresh account session before opening Google OAuth consent. */
-export type MailReauthState =
-  | { readonly kind: "Idle" }
-  | { readonly kind: "Starting"; readonly email: string }
-  | { readonly kind: "EnterCode"; readonly email: string; readonly expiresAt: number; readonly error?: string; readonly busy?: boolean }
-  | { readonly kind: "UseFactor"; readonly email: string; readonly factors: readonly SecondFactor[]; readonly expiresAt: number; readonly smsSent: boolean; readonly error?: string; readonly busy?: boolean }
-
 interface PendingMailConsent {
   readonly intent: ConsentIntent
   readonly account: number
@@ -191,8 +194,6 @@ interface PendingMailConsent {
   readonly owner: Owner
   readonly generation: number
   readonly email: string
-  readonly attempt: SignInAttempt
-  readonly expiresAt: number
 }
 
 type ConnectOutcome = "Opened" | "ReauthRequired" | "Failed"
@@ -225,9 +226,8 @@ effect function openGoogleConsent(
   if (!reply.ok) return reply.reauth ? "ReauthRequired" : "Failed"
   const current = try currentOwner()
   if (current?.stamp !== owner.stamp || current.saved !== owner.saved || !(try active)) return "Failed"
-  const url = Effect.try(() => new URL(reply.authUrl)) catch () => undefined
-  if (url === undefined || url.origin !== "https://accounts.google.com" || url.pathname !== "/o/oauth2/v2/auth" ||
-    url.username !== "" || url.password !== "") return "Failed"
+  const url = parseGoogleAuthUrl(reply.authUrl)
+  if (url === undefined) return "Failed"
   return (try popup.open(url)) ? "Opened" : "Failed"
 }
 
@@ -237,7 +237,7 @@ export service MailSignIn {
   signIn(usual: () => void): void!!
   retry(): void!!
   consent(intent: ConsentIntent, popup: GmailAuthorizationWindow | undefined): void!!
-  reauthSnapshot(): MailReauthState
+  reauthSnapshot(): OwnerReauthState
   subscribeReauth(listener: () => void): () => void
   verifyReauth(typed: string, factor?: SecondFactor): void!!
   sendReauthSms(): void!!
@@ -248,50 +248,15 @@ export service MailSignIn {
 const signIns = Layer.effect(MailSignIn, effect {
   const whole = try Whole
   const opening = try Semaphore.make(1)
-  const reauthShelf = createShelf<MailReauthState>({ kind: "Idle" })
-  let pending: PendingMailConsent | undefined
-  let reauthEpoch = 0
-
-  effect function retireAttempt(): void!! {
-    const previous = pending
-    pending = undefined
-    if (previous !== undefined) try ignore(tryPromise(() => signInAccounts().cancel({ attempt: previous.attempt })))
-  }
-
-  effect function clearReauth(): void!! {
-    reauthEpoch += 1
-    try retireAttempt()
-    reauthShelf.set({ kind: "Idle" })
-  }
-
-  effect function startEmailReauth(
-    meta: Omit<PendingMailConsent, "attempt" | "expiresAt">,
-    active: boolean!!MailConsent,
-  ): ("Confirmed" | "Waiting" | "Stale" | "Unavailable")!!MailConsent {
-    const started = reauthEpoch
-    try retireAttempt()
-    reauthShelf.set({ kind: "Starting", email: meta.email })
-    const receipt = tryPromise(() => signInAccounts().reauthenticate({ environment: CLOUD_ENVIRONMENT, method: "email", email: meta.email })) catch () => undefined
-    if (receipt === undefined) {
-      if (reauthEpoch === started) reauthShelf.set({ kind: "Idle" })
-      return "Unavailable"
-    }
-    if (reauthEpoch !== started || !(try active)) {
-      try ignore(tryPromise(() => signInAccounts().cancel({ attempt: receipt.attempt })))
-      return "Stale"
-    }
-    if (receipt.verdict.kind === "AccountConfirmed") {
-      reauthShelf.set({ kind: "Idle" })
-      return "Confirmed"
-    }
-    if (receipt.verdict.kind !== "CodeOnItsWay") {
-      reauthShelf.set({ kind: "Idle" })
-      return "Unavailable"
-    }
-    pending = { ...meta, attempt: receipt.attempt, expiresAt: receipt.verdict.expiresAt }
-    reauthShelf.set({ kind: "EnterCode", email: meta.email, expiresAt: receipt.verdict.expiresAt })
-    return "Waiting"
-  }
+  const reauth = createOwnerReauth<PendingMailConsent, MailConsent>({
+    isActive: (meta) => consentActive(meta.intent, meta.account, meta.generation),
+    onConfirmed: (meta) => effect {
+      const active = consentActive(meta.intent, meta.account, meta.generation)
+      const opened = try openGoogleConsent(meta.capabilities, meta.owner, active, { open: openGoogleAuthorization, close: () => succeed(undefined) })
+      if (opened !== "Opened" && (try active)) try say("Gmail authorization could not be opened", true)
+    },
+    onFailed: () => say("Gmail authorization could not be opened", true),
+  })
 
   // spec/app/inbox/index.md, "The owner authorizes Gmail in Google and Inbox checks access on return"
   effect function authorize(intent: ConsentIntent, popup: GmailAuthorizationWindow | undefined): boolean!!MailConsent {
@@ -325,20 +290,15 @@ const signIns = Layer.effect(MailSignIn, effect {
       const first = try openGoogleConsent(capabilities, owner, active, popup)
       if (first === "Opened") return true
       if (first !== "ReauthRequired" || !native()) return false
-      const readiness = (tryPromise(() => signInAccounts().status({ environment: CLOUD_ENVIRONMENT })) catch () => undefined)?.readiness
-      if (readiness?.google) {
-        const googleReceipt = tryPromise(() => signInAccounts().reauthenticate({ environment: CLOUD_ENVIRONMENT, method: "google" })) catch () => undefined
-        if (googleReceipt?.verdict.kind === "AccountConfirmed") {
-          return (try openGoogleConsent(capabilities, owner, active, popup)) === "Opened"
-        }
-        if (googleReceipt?.verdict.kind === "Ended" && googleReceipt.verdict.problem === "Cancelled") return true
-      }
-      if (!readiness?.email) return false
+      const reauthStep = try tryGoogleReauth()
+      if (reauthStep === "Confirmed") return (try openGoogleConsent(capabilities, owner, active, popup)) === "Opened"
+      if (reauthStep === "Cancelled") return true
+      if (reauthStep !== "UseEmail") return false
       const cloud = try Cloud
       const profile = asked((signal) => cloud.client.account({ signal })) catch () => undefined
       const email = profile?.email?.trim()
       if (!email || !(try active)) return false
-      const begun = try startEmailReauth({ intent, account, capabilities, owner, generation, email }, active)
+      const begun = try reauth.beginEmail({ intent, account, capabilities, owner, generation, email })
       if (begun === "Waiting" || begun === "Stale") return true
       if (begun === "Confirmed") return (try openGoogleConsent(capabilities, owner, active, popup)) === "Opened"
       return false
@@ -347,92 +307,13 @@ const signIns = Layer.effect(MailSignIn, effect {
     return started
   }
 
-  effect function verify(typed: string, factor?: SecondFactor): void!!MailConsent {
-    const current = pending
-    const started = reauthEpoch
-    if (current === undefined) return
-    const active = consentActive(current.intent, current.account, current.generation)
-    if ((try Clock.currentTimeMillis) >= current.expiresAt || !(try active)) {
-      const stillHere = try active
-      try clearReauth()
-      if (stillHere) try say("Gmail authorization could not be opened", true)
-      return
-    }
-    const setReauthForm = (error: string | undefined, busy: boolean) => {
-      reauthShelf.update((state) => (state.kind === "EnterCode" || state.kind === "UseFactor" ? { ...state, error, busy } : state))
-    }
-    const code = signInCode(typed)
-    if (Option.isNone(code)) {
-      setReauthForm("Check the code and try again.", false)
-      return
-    }
-    setReauthForm(undefined, true)
-    const receipt: SignInReceipt | undefined = tryPromise(() => signInAccounts().verify({
-      attempt: current.attempt, code: code.value, ...(factor === undefined ? {} : { factor }),
-    })) catch () => undefined
-    if (reauthEpoch !== started || pending !== current || !(try active)) return
-    if (receipt?.attempt !== current.attempt) {
-      try clearReauth()
-      try say("Gmail authorization could not be opened", true)
-      return
-    }
-    const reply = receipt.verdict
-    if (reply.kind === "FactorAsked") {
-      pending = { ...current, expiresAt: reply.expiresAt }
-      reauthShelf.set({ kind: "UseFactor", email: current.email, factors: reply.factors, expiresAt: reply.expiresAt, smsSent: false })
-      return
-    }
-    if (reply.kind === "TryAgain") {
-      setReauthForm("Check the code and try again.", false)
-      return
-    }
-    pending = undefined
-    reauthShelf.set({ kind: "Idle" })
-    if (reply.kind !== "AccountConfirmed") {
-      try say("Gmail authorization could not be opened", true)
-      return
-    }
-    const opened = try openGoogleConsent(current.capabilities, current.owner, active, { open: openGoogleAuthorization, close: () => succeed(undefined) })
-    if (opened !== "Opened" && (try active)) try say("Gmail authorization could not be opened", true)
-  }
-
-  effect function sendSms(): void!!MailConsent {
-    const current = pending
-    const started = reauthEpoch
-    if (current === undefined || reauthShelf.get().kind !== "UseFactor") return
-    const active = consentActive(current.intent, current.account, current.generation)
-    if ((try Clock.currentTimeMillis) >= current.expiresAt || !(try active)) {
-      try clearReauth()
-      return
-    }
-    reauthShelf.update((state) => (state.kind === "UseFactor" ? { ...state, busy: true, error: undefined } : state))
-    const sent = tryPromise(() => signInAccounts().sendFactorCode({ attempt: current.attempt })) catch () => undefined
-    if (reauthEpoch !== started || pending !== current || !(try active)) return
-    reauthShelf.update((state) => (state.kind === "UseFactor"
-      ? { ...state, busy: false, smsSent: sent === current.attempt || state.smsSent, ...(sent === current.attempt ? {} : { error: "Couldn’t send a text message." }) }
-      : state))
-  }
-
-  effect function resend(): void!!MailConsent {
-    const current = pending
-    if (current === undefined) return
-    const active = consentActive(current.intent, current.account, current.generation)
-    const begun = try startEmailReauth(current, active)
-    if (begun === "Confirmed") {
-      const opened = try openGoogleConsent(current.capabilities, current.owner, active, { open: openGoogleAuthorization, close: () => succeed(undefined) })
-      if (opened !== "Opened" && (try active)) try say("Gmail authorization could not be opened", true)
-    } else if (begun === "Unavailable" && (try active)) {
-      try say("Gmail authorization could not be opened", true)
-    }
-  }
-
   try Effect.forkScoped(flatMap(whole.context, (context) => Effect.provideContext(effect {
     const shell = try Shell
     const left = Stream.filter(Stream.changes(Stream.map(shell.changes, (state) => showing(state, "Inbox"))), (shown) => !shown)
-    try Stream.runDrain(Stream.merge(Stream.mapEffect(left, () => clearReauth()), Stream.mapEffect(ownerChanges, () => clearReauth())))
+    try Stream.runDrain(Stream.merge(Stream.mapEffect(left, () => reauth.clear()), Stream.mapEffect(ownerChanges, () => reauth.clear())))
   }, context as Context.Context<Shell | Inbox.Machine | Mail>)))
 
-  try Effect.addFinalizer(() => clearReauth())
+  try Effect.addFinalizer(() => reauth.clear())
 
   return {
     signIn: (usual: () => void) => flatMap(whole.context, (context) => Effect.provideContext(signInForMail(usual), context as Context.Context<MailSession>)),
@@ -443,12 +324,12 @@ const signIns = Layer.effect(MailSignIn, effect {
       const opened = try opening.withPermitsIfAvailable(1)(work)
       if (!Option.getOrElse(opened, () => false) && popup !== undefined) try popup.close()
     },
-    reauthSnapshot: reauthShelf.snapshot,
-    subscribeReauth: reauthShelf.subscribe,
-    verifyReauth: (typed: string, factor?: SecondFactor) => flatMap(whole.context, (context) => opening.withPermits(1)(Effect.provideContext(verify(typed, factor), context as Context.Context<MailConsent>))),
-    sendReauthSms: () => flatMap(whole.context, (context) => opening.withPermits(1)(Effect.provideContext(sendSms(), context as Context.Context<MailConsent>))),
-    resendReauth: () => flatMap(whole.context, (context) => opening.withPermits(1)(Effect.provideContext(resend(), context as Context.Context<MailConsent>))),
-    cancelReauth: clearReauth,
+    reauthSnapshot: reauth.snapshot,
+    subscribeReauth: reauth.subscribe,
+    verifyReauth: (typed: string, factor?: SecondFactor) => flatMap(whole.context, (context) => opening.withPermits(1)(Effect.provideContext(reauth.verify(typed, factor), context as Context.Context<MailConsent>))),
+    sendReauthSms: () => flatMap(whole.context, (context) => opening.withPermits(1)(Effect.provideContext(reauth.sendSms(), context as Context.Context<MailConsent>))),
+    resendReauth: () => flatMap(whole.context, (context) => opening.withPermits(1)(Effect.provideContext(reauth.resend(), context as Context.Context<MailConsent>))),
+    cancelReauth: reauth.clear,
   }
 })
 
@@ -461,6 +342,29 @@ const session = started(effect {
   const checks = Stream.merge(Stream.concat(Stream.succeed(true), opened), resumed)
   try Stream.runDrain(Stream.switchMap(checks, () => Stream.fromEffectDrain(recheck())))
 }, "the cloud session")
+
+// spec/app/inbox/index.md, "Story: See my mail"
+const liveRefresh = started(effect {
+  const shell = try Shell
+  const device = try Device
+  const list = try Inbox.Machine
+  const active = Stream.changes(Stream.map(
+    Stream.zipLatest(
+      Stream.map(shell.changes, (state) => showing(state, "Inbox")),
+      Stream.concat(Stream.fromEffect(device.showing()), device.visible),
+    ),
+    ([onInbox, visible]) => onInbox && visible,
+  ))
+  try Stream.runDrain(Stream.switchMap(active, (live) =>
+    live
+      ? Stream.mapEffect(Stream.fromSchedule(Schedule.spaced("60 seconds")), effect () => {
+          const state = try list.get()
+          if (state.list.status === "Loaded" && !state.saved && state.selected.query === "" && Inbox.canRefresh(state)) {
+            try contained(list.send({ type: "refresh" }), "auto-refreshing Inbox")
+          }
+        })
+      : Stream.empty))
+}, "auto-refreshing Inbox")
 
 // spec/app/inbox/index.md, "Back from a search shows its folder without the search, before Back leaves Inbox"
 /** Leaving Inbox closes a search field with nothing searched, so the next visit opens on the folder. */
@@ -521,4 +425,4 @@ const home = started(effect {
 }, "telling Home")
 
 /** Gmail's list, from launch: kept across restarts, read through the owner's cloud, and checked again each time Inbox opens. */
-export const mailbox = together(Layer.provideMerge(kept, Layer.provide(mail, savedBodies)), session, leaving, home, signIns, prefetch)
+export const mailbox = together(Layer.provideMerge(kept, Layer.provide(mail, savedBodies)), session, liveRefresh, leaving, home, signIns, prefetch)

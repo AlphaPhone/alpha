@@ -519,7 +519,7 @@ describe("Contacts on an Alpha image", () => {
     maya.revision += 1;
     await press("Save");
     await until(alpha, alpha.runtime, Contacts, (s) => s.write.outcome === "Refused");
-    expect(document.body.textContent).toContain("This contact changed.");
+    expect(document.body.textContent).toContain("Contact changed — reopen to edit.");
     await press("Cancel");
     await until(alpha, alpha.runtime, Contacts, (s) => s.form === "Shut");
     await press("Back to contacts");

@@ -1,12 +1,13 @@
 // spec/app/update/index.md, "Story: Read the update channel"; spec/app/update/index.md, "Story: Check for updates"; spec/app/update/index.md, "Story: Install an update"; spec/app/update/index.md, "Story: Start again where Alpha left off"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { Machine as Bar } from "../../gen/app__phone__call.effect.vibe"
+import * as Pages from "../../gen/app__settings.effect.vibe"
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { Machine as Layers } from "../../gen/app__shell__layers.effect.vibe"
 import * as Updates from "../../gen/app__update.effect.vibe"
 import type { Activity, Effect as Out, Event, Feed, Release } from "../../gen/app__update.effect.vibe"
-import { Device, LauncherUpdates } from "../platform/index.vibe"
-import { type Job, Time, answer, contained, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { Device, LauncherUpdates, SystemSettings } from "../platform/index.vibe"
+import { type Job, type Shelf, Time, answer, contained, createShelf, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { type Engagement, Engagements, engagements, notesReported } from "./activity.vibe"
 import { Names, names } from "./names.vibe"
 
@@ -19,6 +20,8 @@ const isPlainName = (text: string) => ![...text].some((character) => {
 const kept = "alpha/update/manifest@1"
 /** How long a check may take before the shell answers it as unreadable. */
 const patience = 60000
+/** How long after observing Starting to re-read Android's install permission, past Android's 30-second boot window. */
+const startingWake = 31_000
 /** What an update holds the phone under, which is no activity of the owner's. */
 export const holder = "update"
 
@@ -143,11 +146,56 @@ effect function observed(): void!!(LauncherUpdates | Names | Updates.Machine) {
   try contained((try Updates.Machine).send({ type: "observePhone", installed: whole(mine.version), signer, permission: mine.permission }), "observing phone for updates")
 }
 
-/** What the phone reports, read at launch and each time Alpha comes back to the front. */
+/** What the phone reports, read at launch, once past Android's 30-second boot window while Starting, and each time Alpha comes back to the front. */
 const phone = started(effect {
-  try observed()
-  try Stream.runForEach(Stream.filter((try Device).visible, (shown) => shown), () => observed())
+  const updates = try Updates.Machine
+  const time = try Time
+  const front = Stream.filter((try Device).visible, (shown) => shown)
+  let wokeStarting = false
+  for (;;) {
+    try observed()
+    const state = try updates.get()
+    const next = Effect.asVoid(Stream.runHead(front))
+    if (state.permission === "Starting" && !wokeStarting) {
+      const woke = try race(Effect.as(next, false), Effect.as(time.until((try time.now()) + startingWake), true))
+      if (woke) wokeStarting = true
+    } else {
+      try next
+    }
+  }
 }, "reading what the phone reports for updates")
+
+/** Runtime-scoped reactive shelf recording whether Android exposes a system updater screen on this phone. */
+service SystemUpdater {
+  readonly shelf: Shelf<boolean>
+}
+
+/** Read the runtime-scoped shelf indicating whether Android's system updater settings page is available. */
+export const systemUpdaterShelf = effect {
+  return (try SystemUpdater).shelf
+}
+
+const systemUpdater = Layer.effect(SystemUpdater, effect {
+  const shelf = createShelf<boolean>(false, { reset: () => false })
+  try Effect.addFinalizer(() => sync(() => { shelf.reset() }))
+  return { shelf }
+})
+
+const readSystemUpdater = started(effect {
+  const { shelf } = try SystemUpdater
+  const settings = try SystemSettings
+  const refresh = effect {
+    const available = try settings.systemUpdaterAvailable()
+    try sync(() => shelf.set(available))
+  }
+  try refresh
+  const front = Stream.as(Stream.filter((try Device).visible, (shown) => shown), undefined)
+  const general = Stream.as(
+    Stream.filter(Stream.changes(Stream.map((try Pages.Machine).changes, (state) => state.page === "General")), (on) => on),
+    undefined,
+  )
+  try Stream.runForEach(Stream.merge(front, general), () => refresh)
+}, "reading whether Android offers system update settings")
 
 // spec/app/update/index.md, "Alpha knows whether it is on screen and what the owner is doing"
 const shown = started(effect {
@@ -204,19 +252,29 @@ function nextWake(state: Updates.Updates, now: number): Option.Option<number> {
 const schedule = started(effect {
   const updates = try Updates.Machine
   const time = try Time
-  let handed: { readonly version: number; readonly manifest: number } | undefined
+  let handed: { readonly version: number; readonly manifest: number; readonly ticket: number } | undefined
   for (;;) {
     const state = try updates.get()
     const now = try time.now()
-    if ((!state.installing && state.deferrals > 0) || state.offer.release.version !== handed?.version || state.offer.manifest !== handed?.manifest) {
+    if (
+      (!state.installing && state.deferrals > 0)
+      || state.offer.release.version !== handed?.version
+      || state.offer.manifest !== handed?.manifest
+      || state.check.ticket !== handed?.ticket
+    ) {
       handed = undefined
     }
-    const alreadyHanded = handed !== undefined && state.offer.release.version === handed.version && state.offer.manifest === handed.manifest
+    const alreadyHanded = handed !== undefined
+      && state.offer.release.version === handed.version
+      && state.offer.manifest === handed.manifest
+      && state.check.ticket === handed.ticket
     const due: Event | undefined = !alreadyHanded && Updates.canStartAutomatically(state, now) ? { type: "startAutomatically", now: untimed }
       : Updates.canPoll(state, now) ? { type: "poll", now: untimed } : undefined
     const taken = due !== undefined && (try contained(updates.send(due), "the update schedule"))
     if (taken) {
-      if (due?.type === "startAutomatically") handed = { version: state.offer.release.version, manifest: state.offer.manifest }
+      if (due?.type === "startAutomatically") {
+        handed = { version: state.offer.release.version, manifest: state.offer.manifest, ticket: state.check.ticket }
+      }
       continue
     }
     const next = nextWake(state, now)
@@ -227,4 +285,4 @@ const schedule = started(effect {
 }, "the update schedule")
 
 /** Alpha's launcher updates, from launch: checks and automatic updates run whether or not Settings was ever opened. */
-export const updating = together(names, engagements, machine, phone, shown, activity, schedule, notesReported)
+export const updating = together(names, engagements, systemUpdater, machine, phone, shown, activity, schedule, notesReported, readSystemUpdater)

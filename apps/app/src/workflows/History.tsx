@@ -21,10 +21,20 @@ import { Approval, WorkflowDeviceApproval } from "./Approval.tsx";
 
 const labels = { NoRun: "", Running: "Running", Done: "Finished", Failed: "Failed", Stopped: "Stopped", Missed: "Missed", Skipped: "Skipped", Interrupted: "Outcome unknown" } satisfies Record<Status, string>;
 const waiting = "Waiting for approval";
+const statusTone: Record<Status, string> = {
+  NoRun: "text-muted-foreground",
+  Running: "text-primary",
+  Done: "text-ok",
+  Failed: "text-destructive",
+  Stopped: "text-muted-foreground",
+  Missed: "text-warn",
+  Skipped: "text-muted-foreground",
+  Interrupted: "text-warn",
+};
 /** A run's status glyph in its small round badge. */
 function StatusBadge({ status, waits, className }: { readonly status: Status; readonly waits: boolean; readonly className: string }) {
   const Icon = waits ? Clock : icons[status];
-  return <span aria-hidden className={cn("grid shrink-0 place-items-center rounded-full bg-secondary", className)}><Icon /></span>;
+  return <span aria-hidden className={cn("grid shrink-0 place-items-center rounded-full bg-secondary", waits ? "text-warn" : statusTone[status], className)}><Icon /></span>;
 }
 const icons = { NoRun: Minus, Running: Play, Done: Check, Failed: X, Stopped: Square, Missed: Clock, Skipped: Minus, Interrupted: CircleAlert };
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -51,13 +61,13 @@ const eventLabels = new Map([
 ]);
 
 const reconciliationText = {
-  "worker-running": "Your agent is checking whether this run is still going.",
-  "outcome-unknown": "Your agent couldn’t tell how this run ended.",
+  "worker-running": "Checking run status",
+  "outcome-unknown": "Outcome unknown",
 } satisfies Record<NonNullable<WorkflowRun["reconciliation"]>["state"], string>;
 
 function errorText(run: WorkflowRun): string {
   if (run.reconciliation !== undefined) return reconciliationText[run.reconciliation.state];
-  return run.status === "cancelled" ? "This run was cancelled before it finished." : "This run stopped with an error on your agent.";
+  return run.status === "cancelled" ? "Run cancelled" : "Run failed";
 }
 
 function RunTime({ at }: { readonly at: string }) {
@@ -137,21 +147,21 @@ export function History({ runtime, row, owner }: HistoryProps) {
             <RunTime at={opened.raw.occurrence?.scheduledAt ?? opened.raw.startedAt} />
           </span>}
         </div>
-        {newerVersion(state) && <p className="mt-4 flex items-center gap-1.5 text-sm leading-chat text-muted-foreground"><Clock aria-hidden className="size-3.5" />This workflow has changed since this run.</p>}
+        {newerVersion(state) && <p className="mt-4 flex items-center gap-1.5 text-sm leading-chat text-muted-foreground"><Clock aria-hidden className="size-3.5" />Workflow updated since run</p>}
         {state.output.status === "Loading" && !opened && <Spinner aria-label="Reading the run" />}
         {state.output.status === "Failed" && <Alert variant="warn" role="status" className="mt-4">
-          {opened ? "The run could not be refreshed." : "The run could not be read."}
+          {opened ? "Couldn’t refresh run" : "Couldn’t load run"}
           {sheet.can({ type: "refreshRun" }) && <Button variant="secondary" onClick={() => send({ type: "refreshRun" })}>Retry</Button>}
         </Alert>}
         {opened?.raw.reconciliation?.state === "outcome-unknown"
-          ? <p role="status" className="mt-4 text-sm leading-chat">Your agent couldn’t tell how this run ended. Check before running it again.</p>
+          ? <p role="status" className="mt-4 text-sm leading-chat">Outcome unknown</p>
           : opened?.raw.error && <p role="status" className="mt-4 text-sm leading-chat">{errorText(opened.raw)}</p>}
         <Approval runtime={runtime} run={state.runId} owner={owner} {...(opened ? { approvals: opened.approvals } : {})} />
         <WorkflowDeviceApproval runtime={runtime} run={state.runId} owner={owner} />
         {state.text === "Empty" && <p className="mt-4 text-sm text-muted-foreground">No output</p>}
         {opened?.raw.output && (state.text === "Text" || state.text === "Truncated") &&
           <div className="mt-5.5 rounded-panel bg-secondary px-5 py-4.5 font-display text-xl leading-detail font-light whitespace-pre-wrap break-words">{opened.raw.output}</div>}
-        {state.text === "Truncated" && <p className="mt-4 text-sm text-muted-foreground">Only the start of the output is shown.</p>}
+        {state.text === "Truncated" && <p className="mt-4 text-sm text-muted-foreground">Output truncated</p>}
         {opened && <RunActivity key={opened.raw.id} run={opened.raw} status={status} />}
         <div className="mt-1 flex flex-wrap items-center gap-2">
           {opened && sheet.can({ type: "askAbout" }) && <button type="button" onClick={() => send({ type: "askAbout" })}
@@ -182,7 +192,7 @@ export function History({ runtime, row, owner }: HistoryProps) {
   const runList = (state.history.status === "Loading" || state.history.status === "Failed" || state.shown > 0) && <section aria-label="Run history" className={cn("flex flex-col", routine && "mt-6.5 border-t border-border pt-2")}>
     {state.history.status === "Loading" && <Spinner aria-label="Reading runs" />}
     {state.history.status === "Failed" && <div className="flex flex-wrap items-center gap-2">
-      <Alert variant="warn" role="status">Run history couldn’t be read.</Alert>
+      <Alert variant="warn" role="status">History unavailable</Alert>
       {sheet.can({ type: "readHistory", removed: row.removed }) && <Button variant="secondary" onClick={() => send({ type: "readHistory", removed: row.removed })}>Retry</Button>}
     </div>}
     <ul>

@@ -104,9 +104,7 @@ export function Problems({ runtime, alpha, common }: AboutProps) {
         if (can(clear)) void send(clear);
       }}
       onCancel={closeDialog}
-    >
-      The problems Alpha recorded are deleted from this phone.
-    </ConfirmDialog>
+    />
     <SettingsProblemLogPage
       onBack={common.onBack}
       log={word}

@@ -9,16 +9,16 @@ import { normalizePhoneNumber } from "./phone.ts";
 import { type AccountRuntime, currentMillis, useAccountShelf, useAccountTimed } from "./useAccount.ts";
 
 const troubleMessages: Partial<Record<Trouble, string>> = {
-  WrongCode: "That code didn’t match. Try again.",
-  CodeSpent: "That code can no longer be used. Request a new code.",
-  NotSent: "Couldn’t send a code to that address.",
-  NotResent: "Couldn’t send another code. Your current code still works.",
-  NoAnswer: "Couldn’t reach Alpha Cloud. Try verifying again.",
-  NotSignedIn: "Sign-in didn’t finish. Choose a sign-in method to try again.",
-  TooLate: "That verification timed out. Start again.",
-  TabExpired: "The browser sign-in timed out. Try again.",
-  Restarted: "Alpha restarted during Google sign-in. Please sign in again.",
-  Busy: "Another account change is in progress. Please try again.",
+  WrongCode: "Wrong code",
+  CodeSpent: "Code expired",
+  NotSent: "Couldn’t send code",
+  NotResent: "Couldn’t resend code",
+  NoAnswer: "Couldn’t reach Alpha Cloud",
+  NotSignedIn: "Sign-in didn’t finish",
+  TooLate: "Code expired",
+  TabExpired: "Sign-in timed out",
+  Restarted: "Sign-in interrupted",
+  Busy: "Account busy",
 };
 
 /** Interactive email/phone/Google sign-in, OTP verification, 2FA, and Back interruption UI. */
@@ -58,7 +58,7 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
       </div>
 
       {!online ? (
-        <Banner variant="warn">You’re offline. Reconnect to sign in to Alpha Cloud.</Banner>
+        <Banner variant="warn">Offline</Banner>
       ) : null}
 
       {troubleText ? (
@@ -128,7 +128,7 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
         <div className="space-y-3">
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Spinner size="sm" label="Waiting for Google sign-in" />
-            <span>Finish signing in with Google in your browser.</span>
+            <span>Finish in browser…</span>
           </div>
           <Button
             variant="secondary"
@@ -144,7 +144,7 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
       {state.step === "Code" ? (
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground">
-            Enter the 6-digit code sent to {state.address}.
+            Code sent to {state.address}
           </p>
           {!state.spent ? (
             <div className="space-y-1.5">
@@ -184,10 +184,10 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground">
             {state.factor === "Passkey"
-              ? "Confirm your passkey to finish signing in."
+              ? "Confirm passkey"
               : state.factor === "Sms"
-                ? "Enter the second-factor SMS code to continue."
-                : "Enter the code from your authenticator app."}
+                ? "SMS code"
+                : "Authenticator code"}
           </p>
           {state.factor === "Passkey" ? (
             <Button

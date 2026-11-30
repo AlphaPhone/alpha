@@ -118,7 +118,7 @@ effect function reportShare(fx: Extract<Actions.Effect, { readonly tag: "ReportS
   const menu = try (try Actions.Machine).get()
   if (!menu.open || menu.ticket !== fx.ticket || !showing(try (try Shell).get(), "Notes") || !(try (try Device).showing())) return
   if (!sameSavedEditor(try (try Editor).get(), fx)) return
-  try say(fx.result === "Copied" ? "Note text copied." : "Sharing is unavailable.", fx.result !== "Copied")
+  try say(fx.result === "Copied" ? "Note text copied." : "Sharing unavailable", fx.result !== "Copied")
 }
 
 function carry(fx: Actions.Effect): Job<Actions.Event, Scope | Actions.Machine | Toasts | Said, [Actor]> {

@@ -34,6 +34,7 @@ public final class AlphaNoteRecordingService extends Service {
  static final String ACTION_SHOW_NOTES="ai.alphacompute.alphaphone.notes.recording.SHOW";
  /** True while this service holds the foreground with its notification. */
  private static volatile boolean foreground;
+ static boolean isActive(){return foreground;}
  private static volatile String foregroundRecording;
  private static volatile AlphaNoteRecordingService activeService;
  private volatile int lastStartId;

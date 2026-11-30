@@ -357,8 +357,36 @@ const opening = started(effect {
   })
 }, "enter Notes")
 
+// spec/app/notes/index.md, "Story: See my notes"
+const liveRefresh = started(effect {
+  const shell = try Shell
+  const device = try Device
+  const list = try Notes.Machine
+  const active = Stream.changes(Stream.map(
+    Stream.zipLatest(
+      Stream.map(shell.changes, (state) => showing(state, "Notes")),
+      Stream.concat(Stream.fromEffect(device.showing()), device.visible),
+    ),
+    ([onNotes, visible]) => onNotes && visible,
+  ))
+  try Stream.runDrain(Stream.switchMap(active, (live) =>
+    live
+      ? Stream.mapEffect(Stream.fromSchedule(Schedule.spaced("30 seconds")), effect () => {
+          if (!(try inFront())) return
+          const state = try list.get()
+          const editingNow = (try (try Editor.Machine).get()).showing
+          const binOpen = (try (try Trash.Machine).get()).showing
+          const linkOpen = (try (try Link.Machine).get()).showing
+          const voiceOpen = (try (try Voice.Machine).get()).showing
+          if (!editingNow && !binOpen && !linkOpen && !voiceOpen && state.selection === "NoSelection" && state.read.status === "Loaded" && Notes.canRefresh(state)) {
+            try ignore(list.send({ type: "refresh" }, phone))
+          }
+        })
+      : Stream.empty))
+}, "auto-refreshing Notes")
+
 /** The Notes view observes these resident machines. The agent's store is opened only when Notes is requested; Ask Alpha waits here on the agent's open of a note. */
-export const notes = Layer.provideMerge(together(reacting(Notes, { carry }), editing, trashing, voiceDeletion, sides, recording, previous, transfers, actions, opening), Layer.mergeAll(noteStore, noteContent, opens))
+export const notes = Layer.provideMerge(together(reacting(Notes, { carry }), editing, trashing, voiceDeletion, sides, recording, previous, transfers, actions, opening, liveRefresh), Layer.mergeAll(noteStore, noteContent, opens))
 
 effect function took() {
   const prior = try Previous.Machine

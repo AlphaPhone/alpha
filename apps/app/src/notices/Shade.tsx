@@ -1,7 +1,7 @@
 // spec/app/notices/collection.md, "Story: Let Alpha see my notifications"; spec/app/notices/collection.md, "Story: Act on another app's notification"; spec/app/notices/collection.md, "Story: See and dismiss Alpha's own notices"; spec/app/notices/index.md, "Story: Ask Alpha about a notice"
-import { Banner, Button, Card, ConfirmDialog, EmptyState, ListGroup, ListRow, Sheet, SheetContent, Switch } from "@repo/ui";
+import { Banner, Button, ConfirmDialog, EmptyState, ListGroup, ListRow, Sheet, SheetContent, StatusDot, Switch } from "@repo/ui";
 import { Effect, Layer, type ManagedRuntime } from "effect";
-import { Bell, MessageSquare, Trash2, X } from "lucide-react";
+import { Bell, Lock, MessageSquare, Pause, Play, Trash2, X } from "lucide-react";
 import { useMemo, useSyncExternalStore } from "react";
 import type { Machine as NoticesMachine } from "../../gen/app__notices.effect.vibe";
 import { useMachine as useNotices } from "../../gen/app__notices.react.ts";
@@ -90,17 +90,51 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
       <Sheet open onOpenChange={(next) => { if (!next) void runtime.runPromise(closeShade); }}>
         <SheetContent
           title="Notifications"
-          description={colState.locked ? "Phone locked" : isActive ? "Showing active notifications" : "Collection is off"}
           data-alpha-notice-shade=""
         >
           <div className="flex flex-col gap-4 py-2">
+            <div className="flex items-center justify-between gap-2 px-1">
+              <StatusDot
+                status={colState.locked ? "warn" : isActive ? "ok" : "off"}
+                label={colState.locked ? "Locked" : isActive ? "Active" : "Off"}
+                showLabel
+              />
+              <div className="flex flex-wrap gap-2">
+                {colState.on ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void runtime.runPromise(pauseCollection(!colState.paused, "Owner"))}
+                  >
+                    {colState.paused ? <Play aria-hidden className="size-3.5" /> : <Pause aria-hidden className="size-3.5" />}
+                    {colState.paused ? "Resume" : "Pause"}
+                  </Button>
+                ) : null}
+                {colState.access.grant !== "Granted" ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void runtime.runPromise(openListenerSettings("Owner"))}
+                  >
+                    Notification access
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+
             {colState.locked ? (
-              <Banner variant="info">Unlock your phone to view or act on notifications.</Banner>
+              <Banner variant="info">
+                <span className="flex items-center gap-2">
+                  <Lock aria-hidden className="size-4 shrink-0" />
+                  Unlock to view notifications
+                </span>
+              </Banner>
             ) : null}
 
-            <Card>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-sm font-medium">Collect notifications</span>
+            <ListGroup>
+              <ListRow
+                title="Collect notifications"
+                trailing={
                   <Switch
                     aria-label="Collect notifications"
                     checked={colState.on}
@@ -109,9 +143,11 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                       void runtime.runPromise(setCollectionConsent(checked, checked && colState.preview, checked && colState.keep, owner, "Owner"));
                     }}
                   />
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-sm font-medium">Show notification previews</span>
+                }
+              />
+              <ListRow
+                title="Previews"
+                trailing={
                   <Switch
                     aria-label="Show notification previews"
                     checked={colState.preview}
@@ -120,9 +156,11 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                       void runtime.runPromise(setCollectionConsent(colState.on, checked, colState.keep, owner, "Owner"));
                     }}
                   />
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-sm font-medium">Keep recent history</span>
+                }
+              />
+              <ListRow
+                title="History"
+                trailing={
                   <Switch
                     aria-label="Keep recent history"
                     checked={colState.keep}
@@ -131,28 +169,9 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                       void runtime.runPromise(setCollectionConsent(colState.on, colState.preview, checked, owner, "Owner"));
                     }}
                   />
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {colState.on ? (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => void runtime.runPromise(pauseCollection(!colState.paused, "Owner"))}
-                    >
-                      {colState.paused ? "Resume collection" : "Pause collection"}
-                    </Button>
-                  ) : null}
-                  {colState.access.grant !== "Granted" ? (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => void runtime.runPromise(openListenerSettings("Owner"))}
-                    >
-                      Notification access
-                    </Button>
-                  ) : null}
-                </div>
-            </Card>
+                }
+              />
+            </ListGroup>
 
             {colState.own > 0 && !colState.locked ? (
               <ListGroup heading="Alpha">

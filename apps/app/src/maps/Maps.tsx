@@ -44,19 +44,19 @@ const worldStyle = "https://tiles.openfreemap.org/styles/bright";
 
 const notices: Record<SavedNotice, string> = {
   NoNotice: "",
-  PlaceSaved: "Place saved on this device.",
-  PlaceRenamed: "Saved place renamed.",
-  PlaceRemoved: "Place removed from saved.",
-  NotKept: "Saved places could not be changed.",
-  PinNamed: "Name updated. Tap Save to keep this place.",
+  PlaceSaved: "Saved",
+  PlaceRenamed: "Renamed",
+  PlaceRemoved: "Removed",
+  NotKept: "Couldn't update saved",
+  PinNamed: "Name updated",
 };
 
 const told: Record<GuideNotice, string> = {
   Quiet: "",
-  StoppedFromNotification: "Navigation stopped from the notification.",
-  PausedAway: "Navigation paused while the app is in the background. Tap Start to resume.",
-  AccountChanged: "The Maps account changed. Navigation ended.",
-  RerouteKept: "Rerouting needs a precise, up-to-date location. The current route was kept.",
+  StoppedFromNotification: "Navigation stopped",
+  PausedAway: "Navigation paused",
+  AccountChanged: "Account changed",
+  RerouteKept: "Keeping route",
 };
 
 const copies: Record<CopyNotice, string> = { Uncopied: "", NumberCopied: "Number copied", CopyFailed: "Couldn't copy" };
@@ -131,19 +131,19 @@ const statusTop: Record<string, string> = {
 function waitNotice(wait: State["link"]["wait"], held: number): string {
   if (wait === "AllowanceSpent") {
     const days = Math.max(1, Math.ceil(held / 86_400));
-    return `You have used your Maps allowance for this period. It resets in ${days} ${days === 1 ? "day" : "days"}.`;
+    return `Maps limit reached · resets in ${days}d`;
   }
   if (wait === "RateLimited") {
     const minutes = Math.max(1, Math.ceil(held / 60));
-    return `Maps request limit reached. Try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
+    return `Limit reached · retry in ${minutes}m`;
   }
-  return "Maps request limit reached. Try again later.";
+  return "Limit reached · retry later";
 }
 
 // spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app"
 /** The line under a place's name: its provider's most specific category, or what kind of place of the phone it is, or none. */
 function subtitleOf(spot: Spot, saved: boolean): string | undefined {
-  if (saved) return "Saved on this device";
+  if (saved) return "Saved";
   if (spot.category !== "") return spot.category;
   if (spot.providerId === "" && spot.id === "") return "Selected location";
   return undefined;
@@ -250,7 +250,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     setSyncedQuery(state.query);
     if (state.query !== "" && state.query !== typed.trim()) setTyped(state.query);
   }
-  if (screen.cause) return <Alert variant="destructive" className="m-4">Alpha could not open Maps</Alert>;
+  if (screen.cause) return <Alert variant="destructive" className="m-4">Couldn't open Maps</Alert>;
   const info = credits.state;
   if (!state || !info) return null;
   const now = mode(state);
@@ -323,23 +323,23 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const locate = () => myLocation?.();
   const disclosing = can({ type: "continueDisclosure" }) && now !== "Navigating";
   const hideFloatingForFullSheet = (now === "Search" || now === "Place" || now === "Directions") && state.sheet === "Full";
-  const creditsNotice = "Add Alpha Cloud credits to search places and get directions.";
+  const creditsNotice = "Add Alpha Cloud credits";
   const needsCredits = seen.insufficientCredits && (state.link.unoffered || holding(state.link));
   const retryConnect = (state.link.coverage.status === "Failed" || (state.link.unoffered && seen.insufficientCredits)) && !holding(state.link) && can({ type: "connect" });
   // spec/app/maps/index.md, "Story: Use my location": every state Maps reports stands in one card under the search field, as on develop.
   const said: string[] = [
-    ...(disclosing ? ["Maps uses your location to show where you are and to plan routes from it. Searches and route points go to the Maps provider; your agent is never told where you are."] : []),
+    ...(disclosing ? ["Maps uses your location for positioning and routing. Your agent isn't told your location."] : []),
     ...(needsCredits ? [creditsNotice] : []),
     ...(state.link.unoffered && !seen.insufficientCredits ? ["Maps unavailable"] : []),
-    ...(retryMap ? ["Map rendering is unavailable. Retry the map or open a saved place."] : []),
-    ...(refused ? ["Location permission was not granted. You can choose an origin manually.", "Allow location in Settings to show your position."] : []),
-    ...(state.link.coverage.status === "Failed" && !holding(state.link) ? ["Maps could not be reached."] : []),
+    ...(retryMap ? ["Map render failed"] : []),
+    ...(refused ? ["Location permission needed"] : []),
+    ...(state.link.coverage.status === "Failed" && !holding(state.link) ? ["Maps unreachable"] : []),
     ...(holding(state.link) && !seen.insufficientCredits ? [waitNotice(state.link.wait, state.link.held)] : []),
-    ...(state.link.known && state.link.account === 0 ? ["Sign in to Alpha Cloud to use Maps."] : []),
-    ...(state.missedFix ? ["No location fix arrived."] : []),
-    ...(!state.keepable ? ["Saved places could not be read. Existing data has not been replaced."] : []),
-    ...(now === "Place" && coverage?.available && saysOutsideCoverage(state, inside) ? [`This location is outside ${coverage.sources.data} coverage.`] : []),
-    ...(now === "Search" && state.search.status === "Failed" && !holding(state.link) ? ["The search failed."] : []),
+    ...(state.link.known && state.link.account === 0 ? ["Sign in required"] : []),
+    ...(state.missedFix ? ["No location fix"] : []),
+    ...(!state.keepable ? ["Couldn't load saved places"] : []),
+    ...(now === "Place" && coverage?.available && saysOutsideCoverage(state, inside) ? [`Outside ${coverage.sources.data} coverage`] : []),
+    ...(now === "Search" && state.search.status === "Failed" && !holding(state.link) ? ["Search failed"] : []),
     ...(state.guideNotice === "Quiet" ? [] : [told[state.guideNotice]]),
     ...(state.notice === "NoNotice" ? [] : [notices[state.notice]]),
   ];
@@ -356,7 +356,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     <section aria-label="Maps" className="relative isolate flex flex-1 flex-col overflow-hidden">
       {googleMapMissing ? (
         <div role="status" className="absolute inset-0 grid place-items-center bg-background p-6 text-center text-sm text-muted-foreground">
-          The Google map is missing.
+          Map unavailable
         </div>
       ) : (
         <MapView
@@ -598,7 +598,7 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside }: { scre
             {can({ type: "goBack" }) && <MapsPillButton tone="fill" size="md" type="button" onClick={() => { setName(""); void send({ type: "goBack" }); }}>Cancel</MapsPillButton>}
           </form>
         )}
-        {!hasRoom(state.saved, state.place) && !googleShown(state) && kept === undefined && <p className="mt-2 text-sm text-muted-foreground">Saved places are full. Remove one before adding another.</p>}
+        {!hasRoom(state.saved, state.place) && !googleShown(state) && kept === undefined && <p className="mt-2 text-sm text-muted-foreground">Saved places full</p>}
       </div>
       <SharePanel open={sharing === state.place && shareTo.length > 0} close={() => setSharing(0)} destinations={shareTo} />
     </MapsSheet>
@@ -649,7 +649,7 @@ function DirectionsCard({ screen, state, seen, store, spot, kept, saved, coverag
           onClick={swappable ? () => void send({ type: "swapEnds", lat: spot.at.lat, lng: spot.at.lng }) : undefined}><ArrowUpDown /></MapsRoundButton>
       </div>
       {state.origins.status === "Loading" && <Spinner className="mt-2 ml-2" label="Finding the starting point" />}
-      {state.origins.status === "Loaded" && state.originsFound === 0 && <p className="mt-2 ml-2 text-sm text-muted-foreground">No starting point found.</p>}
+      {state.origins.status === "Loaded" && state.originsFound === 0 && <p className="mt-2 ml-2 text-sm text-muted-foreground">No origin found</p>}
       {options.map((entry) => can({ type: "startFrom", place: entry.place, lat: entry.spot.at.lat, lng: entry.spot.at.lng }) && (
         <MapsPlaceRow key={entry.place} className="px-2" aria-label={`From ${entry.name}`} name={shown(entry.name)} icon={<MapPin />} onClick={() => { setStart(""); void send({ type: "startFrom", place: entry.place, lat: entry.spot.at.lat, lng: entry.spot.at.lng }); }} />
       ))}
@@ -684,7 +684,7 @@ function DirectionsSheet({ screen, state, store, way, alternatives, height }: { 
           <span className="font-display text-figure font-light">{way !== undefined ? minutes(way.seconds) : state.trip.plan.status === "Loading" ? "Planning…" : "No route"}</span>
           {way !== undefined && <span className="text-base text-muted-foreground">{`${distance(way.meters)}${way.live === true ? "" : " · no live traffic"}`}</span>}
         </div>
-        <div className="mt-2 text-sm text-muted-foreground">{way === undefined ? "Choose a starting point to see a route." : `${from === undefined ? "" : `From ${shown(from.name)} · `}${way.turns[0]?.instruction ?? ""}`}</div>
+        <div className="mt-2 text-sm text-muted-foreground">{way === undefined ? "Choose a starting point" : `${from === undefined ? "" : `From ${shown(from.name)} · `}${way.turns[0]?.instruction ?? ""}`}</div>
         {alternatives.length > 0 && (
           <fieldset aria-label="Routes" className="mt-3.5 flex min-w-0 flex-col gap-1.5">
             {alternatives.map((option, index) => {
@@ -744,7 +744,7 @@ function GuidanceHeader({ state, seen, spot, kept, way }: { state: State; seen: 
         <div className="min-w-0">
           <div className="font-display text-figure-lg font-light">{arrived ? "Arrived" : precise && remaining !== undefined ? distance(remaining.toTurn) : state.trip.rerouting ? "Rerouting…" : "Locating…"}</div>
           <div className="mt-1 truncate text-lead font-semibold">
-            {arrived ? titleOf(spot, kept, state) : seen.here === undefined ? "Waiting for your location" : imprecise ? "Turn guidance needs a precise, up-to-date location." : state.trip.rerouting ? "Finding a new route" : turn?.instruction ?? ""}
+            {arrived ? titleOf(spot, kept, state) : seen.here === undefined ? "Locating…" : imprecise ? "Precise location needed" : state.trip.rerouting ? "Rerouting…" : turn?.instruction ?? ""}
           </div>
         </div>
       </div>

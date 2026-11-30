@@ -44,22 +44,21 @@ export function AlertBanner({
     <div
       role="alertdialog"
       aria-label={`Due reminder: ${item.title}`}
-      className="fixed inset-x-4 top-[calc(var(--alpha-safe-top)+--spacing(3))] z-alert mx-auto flex max-w-md flex-col gap-3 rounded-tile border border-border bg-card p-4 text-card-foreground shadow-sheet"
+      className="fixed inset-x-4 top-[calc(var(--alpha-safe-top)+--spacing(3))] z-alert mx-auto flex max-w-md flex-col gap-3 rounded-home-card border border-border bg-card p-4 text-card-foreground shadow-sheet"
     >
-      <div className="flex items-start gap-3">
-        <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-full bg-accent text-accent-foreground">
+      <div className="flex items-center gap-3">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-alpha text-alpha-foreground">
           <Bell aria-hidden className="size-4.5" />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="text-xs font-medium tracking-caps text-muted-foreground uppercase">Reminder due</p>
           <button
             type="button"
-            className={`${focusRing} mt-0.5 block min-h-11 w-full truncate rounded-md text-left text-base font-semibold text-foreground`}
+            className={`${focusRing} block min-h-11 w-full truncate rounded-md text-left text-base font-semibold text-foreground`}
             onClick={() => onOpenItem?.(item.id)}
           >
             {item.title}
           </button>
-          {dueText ? <p className="mt-0.5 text-sm text-muted-foreground">{dueText}</p> : null}
+          {dueText ? <p className="-mt-1.5 text-xs font-medium text-muted-foreground">{dueText}</p> : null}
         </div>
         <Button
           type="button"
@@ -76,7 +75,7 @@ export function AlertBanner({
         <Button
           type="button"
           size="sm"
-          className="min-h-11"
+          className="min-h-11 rounded-full px-4"
           disabled={!can(completeEvent)}
           onClick={() => void send(completeEvent)}
         >
@@ -87,7 +86,7 @@ export function AlertBanner({
           type="button"
           variant="secondary"
           size="sm"
-          className="min-h-11"
+          className="min-h-11 rounded-full px-3.5 tabular-nums"
           disabled={!canSnooze10}
           onClick={() => void runtime.runPromise(snoozeAlertFromBanner(specId, revision, "10m"))}
         >
@@ -98,7 +97,7 @@ export function AlertBanner({
           type="button"
           variant="secondary"
           size="sm"
-          className="min-h-11"
+          className="min-h-11 rounded-full px-3.5 tabular-nums"
           disabled={!canSnooze60}
           onClick={() => void runtime.runPromise(snoozeAlertFromBanner(specId, revision, "1h"))}
         >
@@ -108,7 +107,7 @@ export function AlertBanner({
           type="button"
           variant="secondary"
           size="sm"
-          className="min-h-11"
+          className="min-h-11 rounded-full px-3.5"
           disabled={!canSnoozeTomorrow}
           onClick={() => void runtime.runPromise(snoozeAlertFromBanner(specId, revision, "tomorrow"))}
         >

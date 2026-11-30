@@ -476,6 +476,7 @@ function createSlackLedger() {
   let oauth: PendingOAuth | undefined
   let nextTeamHint: string | undefined
   let rateNotice: string | undefined
+  let authNoticeText: string | undefined
   let nextWorkspaceNum = 1
   let nextChannelNum = 1
   const teamToNum = new Map<string, number>()
@@ -540,6 +541,7 @@ function createSlackLedger() {
       oauth = undefined
       nextTeamHint = undefined
       rateNotice = undefined
+      authNoticeText = undefined
       pendingMutation = undefined
       agentResults.clear()
       sendPayloads.clear()
@@ -561,6 +563,11 @@ function createSlackLedger() {
     rateLimitNotice: () => rateNotice,
     setRateLimitNotice(message: string | undefined) {
       rateNotice = message
+      notify()
+    },
+    authNotice: () => authNoticeText,
+    setAuthNotice(message: string | undefined) {
+      authNoticeText = message
       notify()
     },
     registerWorkspace(teamId: string, name: string, ownerUserId: string, grant: Pick<WorkspaceMeta, "owner" | "authorizationId" | "clientId" | "expiresAt" | "brokered">): WorkspaceMeta {

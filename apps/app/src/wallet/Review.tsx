@@ -35,15 +35,15 @@ export function Review({ sending }: { sending: Transferring }) {
       >
         <div className="flex flex-col gap-3 pb-2">
           {state.stage === "Opening" && <Spinner label="Opening the review" className="self-center" />}
-          {state.stage === "Stale" && <Alert variant="warn">{state.said === "Lapsed" ? "This review lapsed" : state.why === "" ? "The wallet turned this down" : state.why}</Alert>}
+          {state.stage === "Stale" && <Alert variant="warn">{state.said === "Lapsed" ? "Review expired" : state.why === "" ? "Request declined" : state.why}</Alert>}
           {shown && (
             <>
               <WalletAmount size="lg" amount={shownUnits(terms.units, terms.decimals)} symbol={terms.symbol} />
               <ListGroup surface="plain" aria-label="Terms">
                 <ListRow title={<span className="font-mono text-sm break-all">{terms.recipient}</span>} detail="To" />
                 <ListRow title={terms.network} detail="Network" />
-                <ListRow title={`${shownUnits(terms.fee, terms.feeDecimals)} ${terms.feeSymbol}`} detail="Largest network fee" />
-                <ListRow title={clock.format(terms.expires)} detail="Approve by" />
+                <ListRow title={<span className="tabular-nums">{shownUnits(terms.fee, terms.feeDecimals)} {terms.feeSymbol}</span>} detail="Max fee" />
+                <ListRow title={<span className="tabular-nums">{clock.format(terms.expires)}</span>} detail="Expires" />
               </ListGroup>
             </>
           )}

@@ -843,6 +843,10 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     const provider = plugin.providers!.find((entry) => entry.name === "alpha_device_control")!;
     const { runtime } = makeFakeRuntime();
 
+    const disconnectedContext = await provider.get(runtime, emptyMessage("context"), emptyState);
+    expect(disconnectedContext.text).toBe("");
+    expect(await action.validate(runtime, emptyMessage("context"), emptyState)).toBe(false);
+
     const beforeTier = await callRoute(routes, "POST", "/api/alpha/control/lease", {
       body: { packageName: "org.mozilla.firefox", maxOps: 3, durationMs: 60_000 },
     });
@@ -860,6 +864,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
       },
     });
     expect(tierReady.status).toBe(200);
+    expect(await action.validate(runtime, emptyMessage("context"), emptyState)).toBe(true);
 
     const blockedLease = await callRoute(routes, "POST", "/api/alpha/control/lease", {
       body: { packageName: "com.android.settings", maxOps: 2, durationMs: 60_000 },

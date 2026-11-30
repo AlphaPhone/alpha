@@ -158,19 +158,19 @@ export function nextAlarmFireAt(hour: number, minute: number, daysMask: number, 
   return nowMs + 86_400_000;
 }
 
-/** Format a relative countdown string until an alarm rings. */
+/** Format a compact relative countdown string until an alarm rings. */
 export function formatAlarmCountdown(fireAtMs: number, nowMs: number): string {
   const diff = Math.max(0, fireAtMs - nowMs);
   const totalMinutes = Math.ceil(diff / 60_000);
-  if (totalMinutes <= 1) return "Rings in less than a minute";
+  if (totalMinutes <= 1) return "< 1m";
   const days = Math.floor(totalMinutes / 1440);
   const hours = Math.floor((totalMinutes % 1440) / 60);
   const mins = totalMinutes % 60;
   const parts: string[] = [];
-  if (days > 0) parts.push(`${days} ${days === 1 ? "day" : "days"}`);
-  if (hours > 0) parts.push(`${hours} hr`);
-  if (mins > 0) parts.push(`${mins} min`);
-  return `Rings in ${parts.join(" ")}`;
+  if (days > 0) parts.push(`${days}d`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (mins > 0) parts.push(`${mins}m`);
+  return `in ${parts.join(" ")}`;
 }
 
 function durationParts(totalSeconds: number) {

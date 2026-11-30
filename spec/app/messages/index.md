@@ -531,11 +531,7 @@ pure def lawStationaryHoldOpensAndReleaseKeepsActions(menuOpen: bool): bool =
 
 Call hands off the current thread and page ticket. Phone opens the keypad
 with the one participant's number and keeps Ask Alpha open at its current
-height. The owner uses Phone's Call control to start a call. The open
-action menu shows “Copied!” for 1.4 seconds after the phone copies the
-selected message; if the phone rejects the write, the menu says “Copy
-failed” and lets the owner try again, and closing the menu or selecting
-another message clears its feedback.
+height. The owner uses Phone's Call control to start a call.
 
 ```quint
 pure def canCopy(s: Messages): bool = showingPane(s, Conversation) and content(s) and not(s.confirming)
@@ -580,6 +576,7 @@ pure def lawClosingOrSwitchingMessageClearsCopyFeedback(
 ): bool =
   (not(menuOpen) or not(sameMessage)) implies copyFeedbackShown(menuOpen, sameMessage, feedback, elapsedMs) == NoCopyFeedback
 ```
+
 ### "Delete message?" is asked over a message that is shown, and Keep closes it
 
 ```quint
@@ -695,6 +692,8 @@ pure def startNewDraft(s: Messages, revision: int, thread: int): Moved =
 
 pure def holdsNewDraft(s: Messages, visit: int): bool = showingPane(s, New) and s.newDraft.visit == visit
 ```
+
+### The current New address names the Messages stage beside Ask Alpha
 
 The stage and its Full strip name the recipients of the open New draft. The
 name is read only for its current validated numbers and while Contacts

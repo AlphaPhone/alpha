@@ -30,6 +30,12 @@ export function appVersion(): string {
   return typeof named === "string" ? named : "";
 }
 
+/** The Slack OAuth client ID built into this public client when Alpha Cloud registration is unavailable. @throws {never} */
+export function slackRegistration(): { clientId: string; notifications?: boolean } | undefined {
+  const clientId: unknown = import.meta.env.VITE_SLACK_CLIENT_ID;
+  return typeof clientId === "string" && /^\d+\.\d+$/.test(clientId) ? { clientId, notifications: false } : undefined;
+}
+
 /** The Telegram application identity built into this public client. */
 export function telegramRegistration(): { id: number; hash: string } | undefined {
   const id = Number(import.meta.env.VITE_TELEGRAM_API_ID);

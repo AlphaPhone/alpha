@@ -1,7 +1,8 @@
 // spec/app/account/provider.md, "Story: See where my requests go"; spec/app/account/provider.md, "Story: Use my own key"; spec/app/account/provider.md, "Story: Choose Cloud or my key"
-import { Banner, Button, Card, CardTitle, ConfirmDialog, Input, Label, ListGroup, ListRow, StatusDot } from "@repo/ui";
+import { Banner, Button, Card, CardTitle, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, StatusDot } from "@repo/ui";
+import { Cpu, HardDrive } from "lucide-react";
 import { useState } from "react";
-import { sends, shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
+import { shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
 import type { LocalLlmModel } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
@@ -15,22 +16,22 @@ import {
 } from "./useAccount.ts";
 
 const troubleText: Partial<Record<Trouble, string>> = {
-  KeyRefused: "That API key was refused. Your saved keys were kept.",
-  KeyUnchecked: "Couldn’t verify that key. Try again later.",
-  CheckWithdrawn: "Key check cancelled. Your saved keys were kept.",
-  NotUsed: "Couldn’t save that key. Status refreshed.",
-  NotSelected: "Couldn’t switch provider. Status refreshed.",
-  NotRemoved: "Couldn’t remove that key.",
-  Interrupted: "Alpha restarted during a provider change.",
-  Unconfirmed: "The provider change timed out and is being rechecked.",
+  KeyRefused: "API key refused",
+  KeyUnchecked: "Couldn’t verify key",
+  CheckWithdrawn: "Key check cancelled",
+  NotUsed: "Couldn’t save key",
+  NotSelected: "Couldn’t switch provider",
+  NotRemoved: "Couldn’t remove key",
+  Interrupted: "Provider change interrupted",
+  Unconfirmed: "Rechecking provider…",
 };
 
 function offerDescription(offer: Offer): string {
   const details = shows(offer);
-  if (details.recipient === "AlphaCloud") return "Requests and allowed context will be sent to Alpha Cloud under your plan.";
-  if (details.recipient === "Cerebras") return "Requests and allowed context will be sent directly to Cerebras using your own key.";
-  if (details.recipient === "VoiceProvider") return "Spoken audio will be sent to your voice provider using your voice key. Your Cerebras key is unchanged.";
-  return "No AI requests will be sent until a provider is chosen.";
+  if (details.recipient === "AlphaCloud") return "Sends requests to Alpha Cloud.";
+  if (details.recipient === "Cerebras") return "Sends requests directly to Cerebras with your key.";
+  if (details.recipient === "VoiceProvider") return "Sends voice audio with your voice key.";
+  return "No AI provider selected.";
 }
 
 function formatGigabytes(bytes: number): string {
@@ -91,10 +92,11 @@ function LocalModelsSection({
       <ListGroup heading="On-device models">
         {llmStatus.totalRamMb > 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-caption text-muted-foreground">
-            <span>
-              Device memory: {(llmStatus.totalRamMb / 1024).toFixed(1)} GB RAM · {(llmStatus.freeDiskMb / 1024).toFixed(1)} GB free
+            <span className="flex items-center gap-1.5">
+              <HardDrive aria-hidden className="size-3.5 shrink-0" />
+              {(llmStatus.totalRamMb / 1024).toFixed(1)} GB RAM · {(llmStatus.freeDiskMb / 1024).toFixed(1)} GB free
             </span>
-            {llmStatus.metered ? <span>Metered network (Wi-Fi recommended)</span> : null}
+            {llmStatus.metered ? <StatusDot status="warn" label="Metered" showLabel /> : null}
           </div>
         ) : null}
         {models.map((model) => {
@@ -105,7 +107,7 @@ function LocalModelsSection({
             formatGigabytes(model.sizeBytes),
             model.license,
             model.recommended ? "Recommended" : model.role === "embedding" ? "Embeddings" : undefined,
-            model.fitReason ?? model.summary,
+            model.fitReason,
           ].filter(Boolean);
           return (
             <div key={model.id} className="border-t border-border first:border-t-0">
@@ -114,6 +116,14 @@ function LocalModelsSection({
                 detail={detailParts.join(" · ")}
                 trailing={<StatusDot status={badge.status} label={badge.label} showLabel />}
               />
+              {downloading ? (
+                <div className="px-4 pb-2">
+                  <Progress
+                    aria-label={`Downloading ${model.name}`}
+                    value={model.installPhase === "verifying" ? null : (model.downloadProgress ?? 0)}
+                  />
+                </div>
+              ) : null}
               {model.lastError ? (
                 <p className="px-4 pb-1 text-caption text-status-error">{model.lastError}</p>
               ) : null}
@@ -192,7 +202,6 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const state = provider.state;
   if (!state) return null;
 
-  const activeSends = sends(state.mode);
   const currentError = troubleText[state.trouble];
   const openTextEvent = { type: "openKeyForm", kind: "TextKey" } as const;
   const openVoiceEvent = { type: "openKeyForm", kind: "VoiceKey" } as const;
@@ -202,14 +211,6 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const removeVoiceEvent = { type: "removeKey", kind: "VoiceKey", busy: false, origin: "ByOwner", now: untimed } as const;
 
   const aiMode = shelf.aiMode;
-  const activeSummary = aiMode === "local"
-    ? `Running locally on this phone with ${shelf.localModel}. No Alpha Cloud sign-in required.`
-    : activeSends.recipient === "Cerebras" || aiMode === "own-key"
-      ? "Sending requests directly to Cerebras with your own key."
-      : activeSends.recipient === "AlphaCloud" || aiMode === "cloud"
-        ? "Sending requests to Alpha Cloud."
-        : "No AI provider selected yet.";
-
   const activeDotLabel = aiMode === "local"
     ? "On-device"
     : aiMode === "own-key"
@@ -225,7 +226,12 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
           <CardTitle>AI Mode</CardTitle>
           <StatusDot status="ok" label={activeDotLabel} showLabel />
         </div>
-        <p className="text-sm text-muted-foreground">{activeSummary}</p>
+        {aiMode === "local" ? (
+          <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+            <Cpu aria-hidden className="size-4 shrink-0" />
+            <span className="truncate">{shelf.localModel}</span>
+          </p>
+        ) : null}
         <div className="flex flex-wrap gap-2">
           <Button
             variant={aiMode === "local" ? "primary" : "secondary"}
@@ -269,7 +275,6 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
       <ListGroup heading="Saved keys">
         <ListRow
           title="Cerebras text key"
-          detail={state.text ? "Saved on this device" : "Not set"}
           trailing={<StatusDot status={state.text ? "ok" : "off"} label={state.text ? "Saved" : "None"} showLabel />}
         />
         <div className="flex flex-wrap gap-2 px-4 py-2">
@@ -279,7 +284,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             disabled={!provider.can(openTextEvent)}
             onClick={() => { setKeyInput(""); void provider.send(openTextEvent); }}
           >
-            {state.text ? "Replace Cerebras key" : "Add Cerebras key"}
+            {state.text ? "Replace" : "Add key"}
           </Button>
           {state.text ? (
             <Button
@@ -288,14 +293,13 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
               disabled={!provider.can(removeTextEvent)}
               onClick={() => { void provider.send(removeTextEvent); }}
             >
-              Remove Cerebras key
+              Remove
             </Button>
           ) : null}
         </div>
 
         <ListRow
           title="Voice key"
-          detail={state.voice ? "Saved independently of Cerebras key" : "Not set"}
           trailing={<StatusDot status={state.voice ? "ok" : "off"} label={state.voice ? "Saved" : "None"} showLabel />}
         />
         <div className="flex flex-wrap gap-2 px-4 py-2">
@@ -305,7 +309,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             disabled={!provider.can(openVoiceEvent)}
             onClick={() => { setKeyInput(""); void provider.send(openVoiceEvent); }}
           >
-            {state.voice ? "Change voice key" : "Add voice key"}
+            {state.voice ? "Replace" : "Add key"}
           </Button>
           {state.voice ? (
             <Button
@@ -314,7 +318,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
               disabled={!provider.can(removeVoiceEvent)}
               onClick={() => { void provider.send(removeVoiceEvent); }}
             >
-              Remove voice key
+              Remove
             </Button>
           ) : null}
         </div>
@@ -365,7 +369,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
           variant="info"
           action={<Button size="sm" variant="secondary" onClick={() => { void provider.send({ type: "stopWaiting" }); }}>Cancel</Button>}
         >
-          Stopping the resident agent to apply your provider change…
+          Applying provider change…
         </Banner>
       ) : null}
 

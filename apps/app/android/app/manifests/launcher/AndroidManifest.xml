@@ -21,6 +21,19 @@
   <package android:name="com.android.systemui" />
  </queries>
  <application>
+  <service android:name=".AlphaKeyboardDictationService" android:label="@string/alpha_keyboard_dictation_name"
+   android:exported="true" android:permission="android.permission.BIND_INPUT_METHOD">
+   <intent-filter><action android:name="android.view.InputMethod" /></intent-filter>
+   <meta-data android:name="android.view.im" android:resource="@xml/alpha_keyboard_dictation" />
+  </service>
+  <!-- Explicit assistant entry in Quick Settings; never reports active state.
+       Disabled by default until enabled on an admitted Alpha image together with AlphaAssistActivity. -->
+  <service android:name=".AlphaQuickSettingsTile" android:enabled="false" android:label="@string/alpha_quick_settings_label"
+   android:icon="@drawable/notification_icon" android:exported="true"
+   android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+   <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+   <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="false" />
+  </service>
   <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait" tools:replace="android:screenOrientation">
    <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
   </activity>

@@ -24,7 +24,7 @@ type Fire = (event: Event) => void;
 
 /** The zoom chips: the level in tenths and its fixed label; only 1 carries the ×. */
 const stops = [[5, ".5"], [10, "1×"], [20, "2"], [50, "5"]] as const;
-const notices = { Quiet: "", NotTaken: "Not saved", NothingRecorded: "Not saved", NotSaved: "Save unconfirmed", LightUnchanged: "Camera light did not change" } satisfies Record<Said, string>;
+const notices = { Quiet: "", NotTaken: "Not saved", NothingRecorded: "Not saved", NotSaved: "Save unconfirmed", LightUnchanged: "Light unchanged" } satisfies Record<Said, string>;
 
 /**
  * Camera's portrait bands, as Alpha's earlier build placed them on a 915px screen: header 0 to 52, viewfinder from 96,
@@ -345,7 +345,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       {active && state.agent.stage === "Asked" && (
         <section aria-label="Camera request" className={cn("absolute inset-x-4 z-20 mx-auto flex max-w-md -translate-y-full flex-col gap-3 rounded-tile bg-secondary p-4 text-secondary-foreground landscape:top-auto landscape:right-37 landscape:bottom-28 landscape:translate-y-0", band.zoom)}>
           <strong>Take a photo for Alpha?</strong>
-          {state.requestedLens !== "AsShown" && <span className="text-sm text-muted-foreground">{chosenLens(state) === "Front" ? "Front camera requested" : "Back camera requested"}</span>}
+          {state.requestedLens !== "AsShown" && <span className="text-sm text-muted-foreground">{chosenLens(state) === "Front" ? "Front camera" : "Back camera"}</span>}
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" size="sm" disabled={!can({ type: "agentDecline" })} onClick={() => fire({ type: "agentDecline" })}>Decline</Button>
             <Button size="sm" disabled={!can({ type: "agentApprove" })} onClick={() => void runtime.runPromiseExit(approveCapture())}>Take photo</Button>

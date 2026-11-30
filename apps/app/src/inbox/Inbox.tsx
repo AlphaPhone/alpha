@@ -1,8 +1,8 @@
 // spec/app/inbox/index.md, "Story: See my mail"; spec/app/inbox/index.md, "Only a card with a positive attachment hint shows a paperclip"; spec/app/inbox/message.md, "Story: Read a message"; spec/app/inbox/marking.md, "Story: Mark mail read or unread"; spec/app/inbox/sending.md, "Story: Archive or trash mail, with Undo"
 import {
-  Alert, Button, Dialog, DialogContent, DialogDescription, DialogTitle, InboxAccountList, type InboxAttachmentPreview, InboxAttachmentReview, InboxChangeReview, InboxChangeToast, InboxDiscardDialog, type InboxFolder,
+  Alert, Button, InboxAccountList, type InboxAttachmentPreview, InboxAttachmentReview, InboxChangeReview, InboxChangeToast, InboxDiscardDialog, type InboxFolder,
   InboxLinkReview, type InboxListRow, InboxListScreen, type InboxListStateKind, InboxMessageScreen, type InboxMessageFaultKind, InboxNotice,
-  type InboxNoticeKind, InboxSendOutcome, Input, Spinner, ToastRegion,
+  type InboxNoticeKind, InboxSendOutcome, ToastRegion,
 } from "@repo/ui";
 import type { MailCard } from "@elizaos/cloud";
 import { Effect, type ManagedRuntime } from "effect";
@@ -32,6 +32,7 @@ import type { Machine as Preferences } from "../../gen/app__settings__preference
 import { useMachine as usePreferences } from "../../gen/app__settings__preferences.react.ts";
 import { loadsImages } from "../../gen/app__settings__preferences.ts";
 import type { Alpha } from "../runtime/ui.tsx";
+import { OwnerReauthDialog } from "../account/OwnerReauthDialog.tsx";
 import { openInboxAccount } from "../account/profile.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import type { Cloud } from "../platform/index.vibe";
@@ -225,7 +226,7 @@ function Body({ text, contents, images, onReview }: { text: string; contents: Re
   return <>
     {document
       ? <iframe ref={frameRef} title="Formatted email" sandbox="allow-same-origin" referrerPolicy="no-referrer" className="block h-96 w-full border-0" srcDoc={document} />
-      : <p className="whitespace-pre-wrap wrap-anywhere">{text || "(Empty message)"}</p>}
+      : <p className="whitespace-pre-wrap wrap-anywhere">{text || "No content"}</p>}
     {additional.length > 0
       ? formatted ? <details className="mt-4"><summary className="min-h-11 cursor-pointer content-center text-sm text-muted-foreground">Other links ({additional.length})</summary>{list}</details> : list
       : null}
@@ -379,7 +380,7 @@ function Opened({ runtime, list, onRefresh, onBegin }: { runtime: Runtime; list:
         onReplyAll={loaded && new Set([...(card?.to ?? []), ...(card?.cc ?? [])].map((one) => one.toLowerCase())).size > 1 ? onBegin({ kind: "ReplyAll", account: state.account, message: answered }) : undefined}
         onForward={loaded ? onBegin({ kind: "Forward", account: state.account, message: answered }) : undefined}
       >
-        {state.fromPhone ? <p className="whitespace-pre-wrap wrap-anywhere">{mail.savedBody(list, state.message) ?? "Message not saved on this device."}</p> : null}
+        {state.fromPhone ? <p className="whitespace-pre-wrap wrap-anywhere">{mail.savedBody(list, state.message) ?? "Not saved offline"}</p> : null}
         {loaded && contents ? (
           <Body text={read.bodyText} contents={contents} images={imagesLoad(state)} onReview={reviewLink} />
         ) : null}
@@ -436,61 +437,15 @@ function MailReauthDialog({ runtime }: { runtime: Runtime }) {
   const subscribe = useCallback((listener: () => void) => signIn.subscribeReauth(listener), [signIn]);
   const snapshot = useCallback(() => signIn.reauthSnapshot(), [signIn]);
   const reauth = useSyncExternalStore(subscribe, snapshot, snapshot);
-  const [code, setCode] = useState("");
-  const [shownKind, setShownKind] = useState(reauth.kind);
-  if (reauth.kind !== shownKind) {
-    setShownKind(reauth.kind);
-    setCode("");
-  }
-  if (reauth.kind === "Idle") return null;
-  const busy = reauth.kind === "Starting" || reauth.busy === true;
-  const cancel = () => {
-    setCode("");
-    void runtime.runPromise(signIn.cancelReauth());
-  };
-  const submit = (factor?: "sms" | "totp") => {
-    const entered = code;
-    setCode("");
-    void runtime.runPromise(signIn.verifyReauth(entered, factor));
-  };
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) cancel(); }}>
-      <DialogContent closeLabel="Cancel">
-        <DialogTitle>Confirm it’s you</DialogTitle>
-        <DialogDescription>
-          {reauth.kind === "UseFactor"
-            ? "Finish confirming your Alpha Cloud account to connect Gmail."
-            : `We sent a confirmation code to ${reauth.email} so Alpha can open Gmail authorization.`}
-        </DialogDescription>
-        {reauth.kind === "Starting" ? (
-          <div className="py-2"><Spinner label="Sending confirmation code" /></div>
-        ) : (
-          <form className="grid gap-3" onSubmit={(event) => {
-            event.preventDefault();
-            if (busy || !code.trim()) return;
-            if (reauth.kind === "EnterCode") submit();
-            else if (reauth.factors.length === 1 && (reauth.factors[0] !== "sms" || reauth.smsSent)) submit(reauth.factors[0]);
-          }}>
-            <Input aria-label="Confirmation code" autoComplete="one-time-code" inputMode="numeric" placeholder="6-digit code"
-              value={code} onChange={(event) => setCode(event.currentTarget.value)} />
-            {reauth.error ? <p role="status" className="text-sm text-destructive">{reauth.error}</p> : null}
-            <div className="flex flex-wrap gap-2">
-              {reauth.kind === "EnterCode" ? (
-                <Button type="submit" disabled={busy || !code.trim()}>Verify code</Button>
-              ) : reauth.factors.map((factor) => factor === "sms" && !reauth.smsSent ? (
-                <Button key={factor} type="button" disabled={busy} onClick={() => void runtime.runPromise(signIn.sendReauthSms())}>Text me a code</Button>
-              ) : (
-                <Button key={factor} type="button" disabled={busy || !code.trim()} onClick={() => submit(factor)}>
-                  Verify {factor === "totp" ? "authenticator" : "text message"} code
-                </Button>
-              ))}
-              <Button type="button" variant="secondary" disabled={busy} onClick={() => { setCode(""); void runtime.runPromise(signIn.resendReauth()); }}>Send another email</Button>
-              <Button type="button" variant="ghost" disabled={busy} onClick={cancel}>Not now</Button>
-            </div>
-          </form>
-        )}
-      </DialogContent>
-    </Dialog>
+    <OwnerReauthDialog
+      reauth={reauth}
+      target="Gmail"
+      onVerify={(entered, factor) => { void runtime.runPromise(signIn.verifyReauth(entered, factor)); }}
+      onSendSms={() => { void runtime.runPromise(signIn.sendReauthSms()); }}
+      onResend={() => { void runtime.runPromise(signIn.resendReauth()); }}
+      onCancel={() => { void runtime.runPromise(signIn.cancelReauth()); }}
+    />
   );
 }
 
@@ -519,7 +474,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const split = readerOpen && canvas?.split === true;
   const covered = composingNow || (readerOpen && !split);
   const { lastPaneRef, openingRowRef, listPaneRef, readerPaneRef } = useInboxPaneFocus({ readerOpen, split, covered });
-  if (cause) return <Alert variant="destructive" className="m-4">Alpha could not open Inbox</Alert>;
+  if (cause) return <Alert variant="destructive" className="m-4">Couldn't open Inbox</Alert>;
   if (!state || !message.state || !drafts.state) return null;
   const mail = runtime.runSync(Mail);
   const retryAccess = can({ type: "checkAccess" })

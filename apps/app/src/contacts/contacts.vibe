@@ -6,7 +6,7 @@ import type { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { SystemSettings } from "../platform/index.vibe"
 import { type Telephony, type TelephonyAbsent, TelephonyRefused, readAddressBook, telephony } from "../platform/index.vibe"
-import { type Job, answer, applying, reacting, run, together } from "../runtime/index.vibe"
+import { type Job, answer, applying, hearing, reacting, run, together } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { type Dialer, dialing, grantOf } from "../comms/index.vibe"
 import { Callers } from "../comms/index.vibe"
@@ -308,5 +308,20 @@ const forget = applying(Contacts.Machine, (state) => ({
   })
 })
 
+const liveRefresh = hearing(
+  Stream.unwrap(effect {
+    const contacts = try Contacts.Machine
+    const idle = (s: Contacts.Contacts) =>
+      s.front && !s.opened && s.form === "Shut" && !s.sought && !Contacts.uncertain(s) && s.list.status === "Loaded" && Contacts.canRefresh(s)
+    const periodic = Stream.switchMap(
+      Stream.changes(Stream.map(contacts.changes, (s) => s.front && !s.opened && s.form === "Shut" && !s.sought && !Contacts.uncertain(s) && Contacts.canRefresh(s))),
+      (active) => active ? Stream.fromSchedule(Schedule.spaced("60 seconds")) : Stream.empty,
+    )
+    return Stream.filterEffect(periodic, () => Effect.map(contacts.get(), idle))
+  }),
+  Contacts.Machine,
+  (): Event => ({ type: "refresh" }),
+)
+
 /** Contacts: resident, so that a form the owner was filling in waits while Contacts is not showing; it reads only while its view is in front. */
-export const contacts = together(machine, rows, shown, forget)
+export const contacts = together(machine, rows, shown, forget, liveRefresh)

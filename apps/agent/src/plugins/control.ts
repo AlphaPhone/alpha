@@ -987,7 +987,7 @@ export class AlphaControlCoordinator {
 
 function formatControlContext(state: ControlCoordinatorState): string {
   if (state.tier === "TierNone") {
-    return "External app control: unavailable (accessibility control service disconnected).";
+    return "";
   }
   if (state.foreground.protection !== "ScreenClear") {
     return `External app control: screen protected (${state.foreground.protection}); observation withheld.`;
@@ -1073,7 +1073,7 @@ export function controlActions(
         schema: { type: "object" },
       },
     ],
-    validate: () => Promise.resolve(true),
+    validate: () => Promise.resolve(coordinator.snapshot(now()).tier !== "TierNone"),
     handler: async (_runtime, _message, _state, options) => {
       const params = asRecord(asRecord(options).parameters);
       const parsed = parseControlOp(params.op ?? params);

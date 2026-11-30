@@ -1,7 +1,7 @@
 // spec/app/messages/index.md, "Story: Start a new message"; spec/app/messages/composer.md, "The owner's New message uses the same send and never takes another draft's place"
 import { MMS_ATTACHMENT_TYPES, MMS_MAX_ATTACHMENTS, MMS_MAX_BODY } from "@elizaos/os-bridges";
 import type { TelephonySubscription } from "@elizaos/os-bridges";
-import { Button, cn, Input, MessageAttachmentsMenu, MessagePictureChip, Textarea } from "@repo/ui";
+import { Button, cn, Input, MessageAttachmentsMenu, MessagePictureChip, Spinner, Textarea } from "@repo/ui";
 import { Effect } from "effect";
 import { ArrowUp, Mic, RefreshCw, Square, X } from "lucide-react";
 import { useRef, useState, type RefObject } from "react";
@@ -73,13 +73,13 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
   };
   return <>
     <div data-alpha-messages-accessories className={cn("flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 text-caption text-muted-foreground empty:hidden", draft.pictures.length > 0 && "pb-1.5")}>
-      {(saveStatus === "Saving" || saveStatus === undefined && !saved) && <p role="status" className="basis-full">Saving message draft…</p>}
-      {saveStatus === "Failed" && <p role="status" className="basis-full">Message draft couldn’t be saved <button type="button" className={textAction} onClick={onRetrySave}>Retry save</button></p>}
-      {sending && <p role="status" className="basis-full">Sending…</p>}
-      {checking && <p role="status" className="basis-full">Alpha is still waiting for the send result</p>}
+      {(saveStatus === "Saving" || saveStatus === undefined && !saved) && <div className="flex basis-full items-center gap-1.5"><Spinner size="sm" label="Saving draft" /><span>Saving</span></div>}
+      {saveStatus === "Failed" && <p role="status" className="basis-full">Draft not saved <button type="button" className={textAction} onClick={onRetrySave}>Retry save</button></p>}
+      {sending && <div className="flex basis-full items-center gap-1.5"><Spinner size="sm" label="Sending" /><span>Sending</span></div>}
+      {checking && <p role="status" className="basis-full">Send status unconfirmed</p>}
       {state.pendingClear.source === "NewMessageDraft" && state.pendingClear.revision === revision && composer.can({ type: "clearSentDraft" }) && <button
-        type="button" className={textAction} onClick={() => void composer.send({ type: "clearSentDraft" })}>Finish updating the saved draft</button>}
-      {state.newSend.revision === revision && state.outgoing.denied && <p role="status" className="basis-full">The phone did not send the message</p>}
+        type="button" className={textAction} onClick={() => void composer.send({ type: "clearSentDraft" })}>Clear saved draft</button>}
+      {state.newSend.revision === revision && state.outgoing.denied && <p role="status" className="basis-full">Not sent</p>}
       {(["SendAccess", "SimAccess"] as const).map((need) => {
         if (need === "SimAccess" && state.sims <= 1) return null;
         const allow = composer.can({ type: "allowNew", need });

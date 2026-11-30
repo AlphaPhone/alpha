@@ -100,7 +100,7 @@ export const DEFAULT_TOKENS_PATH = "packages/design-system/tokens.json";
 const DEFAULT_FONTS_DIR = "packages/design-system/fonts";
 const PUBLIC_SANS_WOFF2 = `${DEFAULT_FONTS_DIR}/public-sans-latin.woff2`;
 const FRAUNCES_TTF = `${DEFAULT_FONTS_DIR}/fraunces-italic-400.ttf`;
-const WOFF2_DECOMPRESS_CANDIDATES = ["/usr/bin/woff2_decompress", "/usr/local/bin/woff2_decompress", "woff2_decompress"] as const;
+const WOFF2_DECOMPRESS_CANDIDATES = ["/opt/homebrew/bin/woff2_decompress", "/usr/bin/woff2_decompress", "/usr/local/bin/woff2_decompress", "woff2_decompress"] as const;
 
 const REQUIRED_LIGHT_COLORS = [
   "background",

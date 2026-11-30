@@ -5,11 +5,11 @@ import type { Change, Effect as Out, Event, Fired, Kind, Status } from "../../ge
 import * as Listing from "../../gen/app__workflows__list.effect.vibe"
 import { canFile } from "../../gen/app__workflows__request.effect.vibe"
 import { daily, same, type Preset, type When } from "../../gen/app__workflows__schedule.effect.vibe"
-import { Agent } from "../platform/index.vibe"
+import { Agent, Device } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
 import { Garbled, Refused, ask, outcomeOf } from "../platform/index.vibe"
 import { Attempts } from "../runtime/index.vibe"
-import { type Job, answer, applying, following, reacting, together } from "../runtime/index.vibe"
+import { type Job, answer, applying, following, reacting, started, together } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { type Prompt, PromptSchema, type PromptTiming, ScheduledTask, type WorkflowsApi, localTimeZone, readAgentFailure, readPromptRuns, readPrompts, sendChangeWhenReady } from "./api.vibe"
@@ -538,4 +538,16 @@ const clearSettled = applying(
   },
 )
 
-export const automations = together(reacting(Model, { carry }), words, choosing, sending, clearSettled)
+const followForeground = started(effect {
+  const device = try Device
+  const machine = try Model.Machine
+  const resumed = Stream.filter(device.visible, (visible) => visible)
+  try Stream.runForEach(resumed, () => effect {
+    const state = try machine.get()
+    if (state.owner > 0 && state.row > 0 && Model.canReadAutomations(state)) {
+      try ignore(machine.send({ type: "readAutomations" }))
+    }
+  })
+}, "refreshing automation detail on foreground")
+
+export const automations = together(reacting(Model, { carry }), words, choosing, sending, clearSettled, followForeground)

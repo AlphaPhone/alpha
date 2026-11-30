@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="alpha_quick_settings_label">Alpha</string>
+    <string name="alpha_quick_settings_open">Open assistant</string>
+    <string name="alpha_quick_settings_locked">Unlock to open</string>
+    <string name="alpha_quick_settings_description">Open Alpha.</string>
+</resources>

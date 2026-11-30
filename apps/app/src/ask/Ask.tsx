@@ -12,7 +12,7 @@ export interface AskProps {
 
 const unfinished = {
   Refused: "The reply stopped",
-  Unknown: "Alpha cannot tell whether the agent finished its reply",
+  Unknown: "Reply status unknown",
 } as const;
 
 /**
@@ -23,16 +23,16 @@ const unfinished = {
 export function Ask({ runtime }: AskProps) {
   const { state, cause, can, send } = useMachine(runtime);
   const [draft, setDraft] = useState("");
-  if (cause) return <Alert variant="destructive" className="m-4">Alpha could not open Ask Alpha</Alert>;
+  if (cause) return <Alert variant="destructive" className="m-4">Couldn’t open Ask Alpha</Alert>;
   if (!state) return null;
   const say = { type: "say", text: draft.trim() } as const;
   const { outcome } = state.turn;
   return (
     <section aria-label="Ask Alpha" className="mt-auto flex flex-col gap-3 p-4">
-      {state.opening.outcome === "Sent" && <Spinner label="Reaching your agent" />}
+      {state.opening.outcome === "Sent" && <Spinner label="Connecting" />}
       {state.conversation === "" && can({ type: "begin" }) && (
         <>
-          <Alert variant="warn">Your agent did not answer</Alert>
+          <Alert variant="warn">Agent didn’t respond</Alert>
           <Button variant="outline" onClick={() => void send({ type: "begin" })}>Try again</Button>
         </>
       )}

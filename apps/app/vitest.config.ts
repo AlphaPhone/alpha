@@ -33,7 +33,7 @@ export default defineConfig(async (env) => mergeConfig(typeof base === "function
       connectTimeout: 180_000,
       commands: {
         async approveSlackWorkspace({ context, iframe }: BrowserCommandContext) {
-          const [consent] = await Promise.all([context.waitForEvent("page"), iframe.getByRole("link", { name: "Open Slack in your browser" }).click()]);
+          const [consent] = await Promise.all([context.waitForEvent("page"), iframe.getByRole("link", { name: "Open Slack" }).click()]);
           await Promise.all([
             consent.waitForEvent("close", { timeout: 15_000 }),
             consent.getByRole("button", { name: "Allow" }).click(),

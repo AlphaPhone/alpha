@@ -4,6 +4,7 @@ package ai.alphacompute.alphaphone;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.role.RoleManager;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -35,9 +36,10 @@ public class MainActivity extends BridgeActivity {
  private static final int MAX_UNANSWERED_FRONT_STARTS = 3;
  private static final String TEXT_ASK = "ai.alphacompute.alphaphone.TEXT_ASK";
  private static final String TEXT_ASK_NONCE = "alpha.textAsk";
+ private static final Object TEXT_ASK_LOCK = new Object();
  private static int nextTextAsk;
  private static OfferedAsk offeringAsk;
- private static WeakReference<MainActivity> livePage = new WeakReference<>(null);
+ private static volatile WeakReference<MainActivity> livePage = new WeakReference<>(null);
  private static final NavigationOpenRequest navigationOpen = new NavigationOpenRequest();
  private static boolean handoffUnavailable;
  private static int unansweredFrontStarts;
@@ -72,27 +74,54 @@ public class MainActivity extends BridgeActivity {
   });
  }
 
- static void openTextAsk(Activity source) {
+ /** Launches {@link MainActivity} into a nonce-verified Text Ask Alpha visit. */
+ public static boolean openTextAsk(Context source) {
+  if (source == null) return false;
   MainActivity live = livePage.get();
   boolean alreadyVisible = live != null && !live.isFinishing() && !live.isDestroyed()
     && live.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED);
-  int ticket = ++nextTextAsk;
-  if (ticket <= 0) return;
-  OfferedAsk offer = new OfferedAsk(UUID.randomUUID().toString(), new TextAsk(ticket, !alreadyVisible));
-  offeringAsk = offer;
+  OfferedAsk offer;
+  synchronized (TEXT_ASK_LOCK) {
+   int ticket = ++nextTextAsk;
+   if (ticket <= 0) return false;
+   offer = new OfferedAsk(UUID.randomUUID().toString(), new TextAsk(ticket, !alreadyVisible));
+   offeringAsk = offer;
+  }
   Intent target = new Intent(source, MainActivity.class).setAction(TEXT_ASK)
     .putExtra(TEXT_ASK_NONCE, offer.nonce()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-  try { source.startActivity(target); }
-  catch (RuntimeException unavailable) { if (offeringAsk == offer) offeringAsk = null; }
+  try {
+   source.startActivity(target);
+   return true;
+  } catch (RuntimeException unavailable) {
+   synchronized (TEXT_ASK_LOCK) {
+    if (offeringAsk == offer) offeringAsk = null;
+   }
+   return false;
+  }
+ }
+
+ static boolean hasPendingTextAskOffer(String nonce) {
+  synchronized (TEXT_ASK_LOCK) {
+   return offeringAsk != null && offeringAsk.nonce().equals(nonce);
+  }
+ }
+
+ static void clearPendingTextAskOfferForTest() {
+  synchronized (TEXT_ASK_LOCK) {
+   offeringAsk = null;
+  }
  }
 
  private boolean receiveTextAsk(Intent intent) {
   if (intent == null || !TEXT_ASK.equals(intent.getAction())) return false;
-  OfferedAsk offered = offeringAsk;
-  if (offered == null) return true;
+  OfferedAsk offered;
   try {
-   if (!offered.nonce().equals(intent.getStringExtra(TEXT_ASK_NONCE))) return true;
-   offeringAsk = null;
+   String nonce = intent.getStringExtra(TEXT_ASK_NONCE);
+   synchronized (TEXT_ASK_LOCK) {
+    if (offeringAsk == null || !offeringAsk.nonce().equals(nonce)) return true;
+    offered = offeringAsk;
+    offeringAsk = null;
+   }
    if (AlphaAssistActivity.unlocked(this) && textAsk == null) {
     composerVisit.incrementAndGet();
     textAsk = offered.visit();

@@ -175,8 +175,7 @@ pure val weight_recordingVerified = 2
 
 ### Opening Camera starts a preview when it has access
 
-Each opening is a new visit. On the lock screen nothing taken before is
-shown as the last capture. Camera opens on black, as Alpha's approved build
+Each opening is a new visit. Camera opens on black, as Alpha's approved build
 did: no light frame shows before the viewfinder, and its card for missing
 access holds only the title and its buttons.
 

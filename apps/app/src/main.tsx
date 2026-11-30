@@ -9,6 +9,16 @@ import { browserPlatform, phonePlatform } from "./platform/platform.vibe";
 import { single } from "./runtime/single.ts";
 import "./main.css";
 
+if (typeof URL.parse !== "function") {
+  URL.parse = (url, base) => {
+    try {
+      return new URL(url, base);
+    } catch {
+      return null;
+    }
+  };
+}
+
 const root = createRoot(document.getElementById("root")!);
 
 root.render(<StrictMode><StartupMark className="fixed inset-0 z-sheet" /></StrictMode>);

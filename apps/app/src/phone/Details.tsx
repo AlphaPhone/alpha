@@ -12,7 +12,7 @@ export interface DetailsProps {
 }
 
 const networks = { NoService: "No service", Network2g: "2G", Network3g: "3G", Network4g: "4G", Network5g: "5G", WifiCalling: "Wi-Fi calling", NetworkUnknown: "Unknown network" } as const;
-const voicemails = { VoicemailOn: "Set up", VoicemailNotSetUp: "Not set up", VoicemailNotOffered: "Not offered by your carrier", VoicemailUnknown: "Unknown" } as const;
+const voicemails = { VoicemailOn: "Set up", VoicemailNotSetUp: "Not set up", VoicemailNotOffered: "Not offered", VoicemailUnknown: "Unknown" } as const;
 
 function LineRows({ line }: { line: Line }) {
   return (
@@ -34,7 +34,7 @@ function LineRows({ line }: { line: Line }) {
  */
 export function Details({ runtime }: DetailsProps) {
   const { state, cause, can, send } = useMachine(runtime);
-  if (cause) return <Alert variant="destructive" className="m-4">Alpha could not read the phone's details</Alert>;
+  if (cause) return <Alert variant="destructive" className="m-4">Couldn’t load phone details</Alert>;
   if (!state?.shown) return null;
   const summary = simSummary(state);
   const openSettings = (target: "AppPermissions" | "MobileNetworks" | "AboutPhone") => {
@@ -42,13 +42,13 @@ export function Details({ runtime }: DetailsProps) {
   };
   return (
     <section aria-label="Phone details" className="flex flex-col gap-3">
-      {state.info.status === "Loading" && <Spinner label="Reading the phone" />}
-      {state.info.status === "Failed" && <Banner variant="destructive" action={can({ type: "refresh" }) && <Button variant="outline" size="sm" onClick={() => void send({ type: "refresh" })}>Try again</Button>}>The phone's details could not be read</Banner>}
+      {state.info.status === "Loading" && <div className="flex justify-center py-4"><Spinner label="Reading phone details" /></div>}
+      {state.info.status === "Failed" && <Banner variant="destructive" action={can({ type: "refresh" }) && <Button variant="outline" size="sm" onClick={() => void send({ type: "refresh" })}>Retry</Button>}>Couldn’t load details</Banner>}
       {summary === "SimsUnread" && (
         <Banner variant="warn" action={can({ type: "allow" })
           ? <Button size="sm" onClick={() => void send({ type: "allow" })}>Allow</Button>
           : <Button variant="outline" size="sm" onClick={() => openSettings("AppPermissions")}>Open Settings</Button>}>
-          {can({ type: "allow" }) ? "Alpha needs access to the phone's state to show your SIMs" : "Allow phone access for Alpha in Android's settings"}
+          {can({ type: "allow" }) ? "Phone access needed" : "Allow phone access in Settings"}
         </Banner>
       )}
       {summary === "NoSim" && <ListRow title="No SIM" />}
@@ -56,12 +56,12 @@ export function Details({ runtime }: DetailsProps) {
       {state.info.status === "Loaded" && (
         <ListGroup heading="Apps">
           <SettingsFactRow title="Calls" reading={{ word: "reported", value: state.holders.phoneAlpha ? "Alpha" : state.holders.phoneApp || "None" }} />
-          {can({ type: "roleAsked", sms: false }) && <ListRow title="Make Alpha your phone app" onClick={() => void send({ type: "roleAsked", sms: false })} />}
+          {can({ type: "roleAsked", sms: false }) && <ListRow title="Set as default phone app" onClick={() => void send({ type: "roleAsked", sms: false })} />}
           <SettingsFactRow title="Texts" reading={{ word: "reported", value: state.holders.smsAlpha ? "Alpha" : state.holders.smsApp || "None" }} />
-          {can({ type: "roleAsked", sms: true }) && <ListRow title="Make Alpha your SMS app" onClick={() => void send({ type: "roleAsked", sms: true })} />}
+          {can({ type: "roleAsked", sms: true }) && <ListRow title="Set as default SMS app" onClick={() => void send({ type: "roleAsked", sms: true })} />}
           <SettingsFactRow title="Voicemail" reading={{ word: "reported", value: voicemails[state.voicemail] }} />
-          <ListRow title="Mobile network" detail="Manage SIM and mobile network in Android settings" onClick={() => openSettings("MobileNetworks")} />
-          {imeiElsewhere(state) && <SettingsFactRow title="IMEI" reading={{ word: "reported", value: "Shown in Android's device status" }} />}
+          <ListRow title="Mobile network" onClick={() => openSettings("MobileNetworks")} />
+          {imeiElsewhere(state) && <SettingsFactRow title="IMEI" reading={{ word: "reported", value: "In Android settings" }} />}
         </ListGroup>
       )}
     </section>

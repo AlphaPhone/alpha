@@ -153,7 +153,7 @@ function DeviceReview({ runtime, card }: { runtime: AssistantProps["runtime"]; c
               {choice.name} · {displayNumber(choice.number)}
             </Button>
           ))}
-          {card.phone.more && <p className="text-sm text-muted-foreground">More contacts matched. Use a more specific name if needed.</p>}
+          {card.phone.more && <p className="text-sm text-muted-foreground">More contacts matched</p>}
         </div>
       ) : card.phone?.tag === "Unavailable" ? (
         <Alert role="status">{card.phone.reason}</Alert>
@@ -172,7 +172,7 @@ function DeviceReview({ runtime, card }: { runtime: AssistantProps["runtime"]; c
           onHandOn={unavailable ? undefined : () => decide(true)} />
       )}
       {unavailable
-        ? <Alert role="status">Alpha couldn’t confirm the decision. Check Activity before trying again.</Alert>
+        ? <Alert role="status">Decision unconfirmed · Check Activity</Alert>
         : !textCard && !decisionCard && <Button className="justify-self-end" variant="ghost" disabled={deciding} onClick={() => decide(false)}>Decline</Button>}
     </div>
   );
@@ -249,7 +249,7 @@ function AssistantAttachments({ runtime, attachments, preview, notice, composerR
         selected={state.selected}
         reading={state.reading.outcome === "Sent" || (active && view.preparing) === true}
         status={!active || view.availability === "checking" ? "Loading" : view.availability === "failed" ? "Failed" : state.rows.status}
-        problem={active ? view.problem ?? (state.refused > 0 ? (notice || "Could not attach the selected files") : undefined) : undefined}
+        problem={active ? view.problem ?? (state.refused > 0 ? (notice || "Couldn’t attach files") : undefined) : undefined}
         access={permission}
         location={location}
         truncated={currentRows && view.truncated}
@@ -289,7 +289,7 @@ function MailReviewDialogs({ open, review, attach, dismiss }: MailReviewDialogsP
           {source.subject || "(no subject)"}{"\n"}{source.from}{"\n"}{source.to.join(", ")}{"\n\n"}{source.bodyText}
         </span>}
       </ConfirmDialog>
-      <ConfirmDialog open={open && review.failure !== undefined} title={review.failure === "tooLarge" ? "This email is too long to share in full" : "Review this email again before sharing"}
+      <ConfirmDialog open={open && review.failure !== undefined} title={review.failure === "tooLarge" ? "Email too long to share" : "Review email again"}
         confirmLabel="OK" onConfirm={dismiss} onCancel={dismiss} />
     </>
   );
@@ -304,11 +304,11 @@ function RecordingSummaryReview({ runtime, offer }: { runtime: AssistantProps["r
   const dismiss = { type: "dismissSummary" } as const;
   const dismissReview = () => { if (card.can(dismiss)) void card.send(dismiss); };
   const outcome = card.state?.save.outcome;
-  const message = card.state?.settled ? "Recording is unavailable. Ask about its current transcript again."
-    : outcome === "Confirmed" ? "Recording summary saved. No reminders scheduled."
-    : outcome === "Unknown" ? "Save is unconfirmed. Check Notes before trying again."
-    : outcome === "Sent" ? "Saving recording summary…"
-    : outcome === "Refused" ? "Recording summary could not be saved." : undefined;
+  const message = card.state?.settled ? "Recording unavailable"
+    : outcome === "Confirmed" ? "Saved to Notes"
+    : outcome === "Unknown" ? "Save unconfirmed · Check Notes"
+    : outcome === "Sent" ? "Saving…"
+    : outcome === "Refused" ? "Couldn’t save" : undefined;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!card.can({ type: "saveToNotes" })) return;
@@ -408,7 +408,7 @@ function openLiveAttachments(
   if (!attachments.can(initialRequest)) return;
   void runtime.runPromise(attachmentAuthority()).then((authority) => {
     if (authority === undefined) {
-      board.change({ attachmentNotice: "Could not verify the owner for these attachments. Try again." });
+      board.change({ attachmentNotice: "Couldn’t verify owner" });
       return;
     }
     const live = runtime.runSyncExit(Effect.gen(function* () {
@@ -781,7 +781,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
     writingNow: reply.state !== undefined && replyLive(reply.state),
   });
   const { mail, reviewed, attachMail, dismissMail } = useMailReview(runtime, board, composer, writing?.offeredAt, type, composerRef);
-  if (conversation.cause || chats.cause || composer.cause || reply.cause) return <Alert variant="destructive" className="m-4">Alpha could not open Ask Alpha</Alert>;
+  if (conversation.cause || chats.cause || composer.cause || reply.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Ask Alpha</Alert>;
   if (!talking || !shown || !writing || !finding || !transcript) return null;
   const hold = { type: "hold", askable: askable(talking) } as const;
   const start = { type: "start", ...free } as const;

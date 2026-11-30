@@ -3,7 +3,7 @@ import {
   type CalendarBlock, Button, CalendarAgendaRow, CalendarAnswer, CalendarAnswers, CalendarChip, CalendarDayChips, CalendarEventAction, CalendarEventBlock, CalendarEventMenu, CalendarEventPage,
   CalendarEventRow, CalendarEventRows, CalendarFieldRow, CalendarFormCard, CalendarFormDate, CalendarFormPage, CalendarFormRow, CalendarFormTitle, CalendarHeader, CalendarSwitch,
   CalendarHeaderAction, CalendarInvite, CalendarJoin, CalendarList, CalendarListHeading, CalendarMonthPanel, CalendarNotice, CalendarNoticeAction, CalendarNotesField,
-  CalendarPerson, CalendarPickerField, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Sheet, SheetContent, Spinner, Switch,
+  CalendarPerson, CalendarPickerField, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Sheet, SheetContent, Spinner, StatusDot, Switch,
   calendarHourHeight, cn, dockClearance, focusRing,
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
@@ -62,7 +62,9 @@ export interface CalendarProps {
 
 const hourMinute = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const hourOnly = new Intl.DateTimeFormat(undefined, { hour: "numeric" });
-const shortDate = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
+const shortDateParts = { weekday: "short", month: "short", day: "numeric" } satisfies Intl.DateTimeFormatOptions;
+const shortDate = new Intl.DateTimeFormat(undefined, shortDateParts);
+const shortUtcDate = new Intl.DateTimeFormat(undefined, { ...shortDateParts, timeZone: "UTC" });
 const monthDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const monthDayYear = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" });
 const longDate = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric" });
@@ -82,13 +84,13 @@ const views: ReadonlyArray<{ layout: View.Layout; label: string }> = [
 const changes: Readonly<Record<Changes.Change, string>> = { Create: "Add event", Update: "Change event", Delete: "Delete an event", Respond: "Answer an invitation" };
 const replies: Readonly<Record<Changes.Reply, string>> = { NoReply: "", Going: "Going", Maybe: "Maybe", NotGoing: "Not going" };
 const results: Partial<Record<Changes.Result, string>> = {
-  Done: "Done, and seen in your calendar.",
-  NotFound: "Sent, but Calendar could not find the change.",
-  Refused: "Your agent didn't make the change. Nothing changed.",
-  InDoubt: "Alpha can't tell whether this change was made. It won't be sent again.",
-  Declined: "Declined. Nothing changed.",
-  DeletedByReceipt: "Deleted.",
-  Unverified: "Sent, but Calendar couldn't check it yet.",
+  Done: "Saved",
+  NotFound: "Sent, not yet visible",
+  Refused: "Couldn't apply change",
+  InDoubt: "Change unconfirmed",
+  Declined: "Declined",
+  DeletedByReceipt: "Deleted",
+  Unverified: "Sent, unverified",
 };
 
 const statuses: Readonly<Record<RequestStatus, string>> = {
@@ -118,8 +120,8 @@ const alerts: ReadonlyArray<{ minutes: number | undefined; label: string }> = [
 ];
 
 const saveOff: Readonly<Record<SaveBlock, string>> = {
-  SaveAllowed: "", WaitLoading: "Loading…", WaitSaving: "Saving…", OtherAccount: "This draft belongs to another account.",
-  CheckEvent: "This event changed. Check it before saving.", AddTitle: "", NoCalendar: "Calendar unavailable", NoAccess: "",
+  SaveAllowed: "", WaitLoading: "Loading…", WaitSaving: "Saving…", OtherAccount: "Wrong account",
+  CheckEvent: "Event changed", AddTitle: "", NoCalendar: "Calendar unavailable", NoAccess: "",
 };
 
 const scopeWriting: Readonly<Record<Exclude<Editor.Scope, "Unchosen">, WritingOccurrences>> = {
@@ -401,14 +403,14 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
             <Settings aria-hidden className="size-4.5" />Not connected
           </button>
         ) : null}
-        {s.phoneLimited ? <CalendarNotice tone="caution">Android gave only part of this day. Some events may be missing.</CalendarNotice> : null}
-        {cut ? <CalendarNotice tone="caution">Google gave only part of your agent's calendar. Some events may be missing.</CalendarNotice> : null}
+        {s.phoneLimited ? <CalendarNotice tone="caution">Partial phone events</CalendarNotice> : null}
+        {cut ? <CalendarNotice tone="caution">Partial Google events</CalendarNotice> : null}
         {s.phone.status === "Failed" || s.google.status === "Failed" ? (
           <CalendarNotice tone="caution" actions={view.can({ type: "refresh" }) ? <CalendarNoticeAction aria-label="Retry" onClick={send({ type: "refresh" })}><Undo2 aria-hidden />Retry</CalendarNoticeAction> : null}>
-            Calendar couldn't read this day.
+            Couldn't load day
           </CalendarNotice>
         ) : null}
-        {editor.state?.filed ? <CalendarNotice>{editor.state.kind === "Reply" ? "Your answer waits for your approval below." : "This change waits for your approval below."}</CalendarNotice> : null}
+        {editor.state?.filed ? <CalendarNotice>Awaiting approval</CalendarNotice> : null}
         <PausedDeletion runtime={runtime} />
         <Drafts runtime={runtime} day={s.anchor} />
         <Proposal runtime={runtime} />
@@ -622,7 +624,7 @@ function Access({ runtime }: CalendarProps) {
   if (view.can({ type: "openSettings" })) {
     return (
       <CalendarNotice tone="caution" actions={<CalendarNoticeAction aria-label="Open Calendar settings" onClick={() => void view.send({ type: "openSettings" })}><Settings aria-hidden />Settings</CalendarNoticeAction>}>
-        Calendar can't read your phone's calendar.
+        Calendar access needed
       </CalendarNotice>
     );
   }
@@ -667,9 +669,7 @@ function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; t
   const organizer = row.people.find((person) => person.organizer);
   const invited = row.answer !== "NotInvited";
   const notices: ReactNode[] = [
-    !row.editable ? "This calendar can't be changed here. Edit it in its own app." : null,
-    editingInAndroid && view.can(androidView) ? "Edit this event in Android Calendar." : null,
-    row.editable && row.managed ? "Delete or decline this event in Google Calendar." : null,
+    !row.editable ? "Read-only calendar" : null,
   ].filter((text) => text !== null).map((text) => <div key={text} className="mt-3 text-sm leading-plain text-muted-foreground">{text}</div>);
   return (
     <CalendarEventPage className={launcherTop} inert={inert} title={row.title || "Untitled event"} onBack={close} when={interval(row)} day={dayName(civilDay(row.begin), today)}
@@ -808,7 +808,7 @@ function Drafts({ runtime, day }: CalendarProps & { day: number }) {
   if (e?.unreadable) {
     return (
       <CalendarNotice tone="caution" actions={editor.can(reset) ? <CalendarNoticeAction onClick={() => void editor.send(reset)}>Reset draft</CalendarNoticeAction> : null}>
-        A kept event draft can't be read. Alpha keeps it as it is, and new drafts aren't kept until it is.
+        Saved draft unreadable
       </CalendarNotice>
     );
   }
@@ -844,17 +844,17 @@ function FormBanners({ e, editor, onReload, onTakeSaved, wallError, reminder }: 
           {editor.can({ type: "askReplace" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "askReplace" })}>Use the other</CalendarNoticeAction> : null}
           {editor.can({ type: "takeOtherDraft" }) ? <CalendarNoticeAction onClick={() => { onReload(); void editor.send({ type: "takeOtherDraft" }); }}>Replace mine</CalendarNoticeAction> : null}
           {editor.can({ type: "callOff" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "callOff" })}>Cancel</CalendarNoticeAction> : null}
-        </>}>Another copy of this draft replaced it.</CalendarNotice>
+        </>}>Draft changed elsewhere</CalendarNotice>
       ) : null}
       {Editor.canKeepMyChanges(e) ? (
         <CalendarNotice tone="caution" className="mx-6" actions={<>
           {editor.can({ type: "keepMyChanges" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "keepMyChanges" })}>Keep my changes</CalendarNoticeAction> : null}
           {editor.can({ type: "takeSavedChanges" }) ? <CalendarNoticeAction onClick={onTakeSaved}>Use the saved event</CalendarNoticeAction> : null}
-        </>}>This event changed since you started editing it.</CalendarNotice>
+        </>}>Event changed</CalendarNotice>
       ) : null}
       {!reminder && e.form === "NewEvent" && e.receipts.status === "Failed" ? (
         <CalendarNotice tone="caution" className="mx-6" actions={editor.can({ type: "checkReceipts" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "checkReceipts" })}><Undo2 aria-hidden />Check</CalendarNoticeAction> : null}>
-          Alpha couldn't check for events it may already have made, so it won't create this one yet.
+          Couldn't verify existing events
         </CalendarNotice>
       ) : null}
       {!reminder && e.unknownCreate && e.form === "NewEvent" ? (
@@ -862,7 +862,7 @@ function FormBanners({ e, editor, onReload, onTakeSaved, wallError, reminder }: 
           {editor.can({ type: "checkReceipts" }) ? <CalendarNoticeAction aria-label="Check if events were saved" onClick={() => void editor.send({ type: "checkReceipts" })}><Undo2 aria-hidden />Check</CalendarNoticeAction> : null}
           {editor.can({ type: "createSeparately" }) ? <CalendarNoticeAction aria-label="Create a separate event" onClick={() => void editor.send({ type: "createSeparately" })}>Create new</CalendarNoticeAction> : null}
           {editor.can({ type: "letDoubtGo" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "letDoubtGo" })}>Stop checking</CalendarNoticeAction> : null}
-        </>}>Alpha can't tell whether your last new event was saved.</CalendarNotice>
+        </>}>Last event unconfirmed</CalendarNotice>
       ) : null}
     </>
   );
@@ -870,8 +870,8 @@ function FormBanners({ e, editor, onReload, onTakeSaved, wallError, reminder }: 
 
 /** Warning text when a chosen local time does not exist or happens twice on a clock change. */
 function wallMessage(kind: string): string {
-  if (kind === "WallMissing") return "That local time does not exist when the clocks change. Choose another time.";
-  if (kind === "WallTwice") return "That local time happens twice when the clocks change. Choose another time.";
+  if (kind === "WallMissing") return "Invalid time (DST)";
+  if (kind === "WallTwice") return "Ambiguous time (DST)";
   return "";
 }
 
@@ -1202,7 +1202,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
         </CalendarNotice>
       ) : null}
       {fields.noteOrigin !== undefined && e.extras && !reminder && (
-        <CalendarNotice>Android Calendar will save this event without a link to the source note.</CalendarNotice>
+        <CalendarNotice>Saved without note link</CalendarNotice>
       )}
       {reminder && e.form === "EditReminder" ? (
         <ReminderReview open={reviewingReschedule} title="Reschedule?" action="Reschedule"
@@ -1240,7 +1240,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
       <CalendarFormDate label="Date" aria-label="Calendar date" value={dateValue(fields.begin)} disabled={locked || !canEdit}
         onChange={(input) => moveStartTo(toDay(input.target.value))} />
       <CalendarDayChips days={chips} />
-      {locked && editingRow ? <CalendarNotice className="mx-6">{`${interval(editingRow)}. This event's time can't be changed here because of a clock change.`}</CalendarNotice> : null}
+      {locked && editingRow ? <CalendarNotice className="mx-6">{`${interval(editingRow)} · Time locked (DST)`}</CalendarNotice> : null}
       <div className="flex flex-col gap-2.5 px-5 pt-3">
         {locked ? null : (
           <FormTimingCard fields={fields} reminder={reminder} canEdit={canEdit} startDay={startDay} endDay={endDay} inclusiveEndDay={inclusiveEndDay}
@@ -1270,7 +1270,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
             offeredRepeats={offeredRepeats} offeredAlerts={offeredAlerts}
             destinations={destinations} destination={destination} change={change} withExtras={withExtras} picked={picked} />
         ) : null}
-        {!reminder && (fields.video || fields.alert !== undefined) ? <p className="text-sm text-muted-foreground">{fields.video && fields.alert !== undefined ? "Add the video link and alert in Android Calendar." : fields.video ? "Add the video link in Android Calendar." : "Set the alert in Android Calendar."}</p> : null}
+        {!reminder && (fields.video || fields.alert !== undefined) ? <p className="text-sm text-muted-foreground">Opens in Android Calendar</p> : null}
         {!reminder && e.extras ? (
           <button type="button" aria-label="Open in Android Calendar" disabled={blank || !editor.can({ type: "handOff" })} onClick={() => void editor.send({ type: "handOff" })}
             className={cn(insetFocus, "flex min-h-13 items-center gap-2 rounded-lg bg-secondary px-4 py-3 text-left disabled:opacity-50")}>
@@ -1302,6 +1302,11 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
   const f = request?.fields;
   const start = f ? Date.parse(f.startAt) : NaN;
   const end = f ? Date.parse(f.endAt) : NaN;
+  const hasTimes = Number.isFinite(start) && Number.isFinite(end) && start < end;
+  const allDayEnd = hasTimes && f?.isAllDay ? (new Date(end).setUTCHours(0, 0, 0, 0) === end ? end - 1 : end) : end;
+  const when = !hasTimes ? "No valid time" : f?.isAllDay
+    ? `${shortUtcDate.formatRange(start, Math.max(start, allDayEnd))} · All day`
+    : `${shortDate.format(start)} · ${hourMinute.formatRange(start, end)}`;
   // spec/app/calendar/agent.md, "Only the owner approves, and approving sends the change once, under a new number": the decision names the request this card shows
   const [approve, decline] = [{ type: "approve", filing: a.filing } as const, { type: "decline", filing: a.filing } as const];
   return (
@@ -1312,8 +1317,7 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
       {f ? (
         <dl>
           <dt className="sr-only">Title</dt><dd>{f.title || "Untitled event"}</dd>
-          <dt className="sr-only">When</dt><dd>{Number.isFinite(start) && Number.isFinite(end)
-            ? `${shortDate.format(start)} · ${f.isAllDay ? "All day" : hourMinute.formatRange(start, end)}${f.timeZone ? ` (${f.timeZone})` : ""}` : "No valid time"}</dd>
+          <dt className="sr-only">When</dt><dd>{when}{hasTimes && f.timeZone ? ` (${f.timeZone})` : ""}</dd>
           {f.location ? <><dt className="sr-only">Place</dt><dd>{f.location}</dd></> : null}
           <div><dt className="inline">Guests: </dt><dd className="inline">{f.attendees.length > 0 ? f.attendees.join(", ") : "No guests"}</dd></div>
           {f.description.trim() ? <><dt className="sr-only">Notes</dt><dd className="whitespace-pre-line">{f.description.trim()}</dd></> : null}
@@ -1325,7 +1329,7 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
         : shown.listedSummary(request.calendarId) || `Calendar ${request.calendarId}`}</p> : null}
       {request && occurrences[request.occurrences] ? <p className="text-meta">{occurrences[request.occurrences]}</p> : null}
       {request ? <p className="text-meta text-muted-foreground">{`Notify guests: ${request.notify ? "Yes" : "No"}`}</p> : null}
-      {a.complete ? null : <p className="text-meta text-muted-foreground">Alpha can't check this whole change, so it can't be approved.</p>}
+      {a.complete ? null : <p className="text-meta text-muted-foreground">Incomplete change</p>}
       {a.stage === "Sending" || a.stage === "ReadingBack" ? <Spinner size="sm" /> : null}
       <div className="mt-3 flex flex-wrap gap-2">
         {agent.can(decline, "Owner") ? <button type="button" className={cn(insetFocus, "min-h-11 rounded-full bg-background px-4 py-2 font-semibold")} onClick={() => void agent.send(decline, "Owner")}>Decline</button> : null}
@@ -1336,17 +1340,21 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
 }
 
 const said: Readonly<Record<Link.Said, string>> = {
-  Quiet: "", ReadOnlyAccess: "Google lets your agent read this calendar but not change it. Allow changes to link it.",
-  NotConnected: "Google isn't connected.", Stopped: "Setup stopped. Nothing was linked.", NotReady: "Calendar isn't ready yet. Try again.",
-  ControlChanged: "Sync was changed somewhere else. Check it and try again.", DestinationMissing: "The linked calendar is no longer in your Google account.",
-  DestinationUnapproved: "The linked calendar isn't one your agent may write to.", WaitingForDispatch: "Your agent is still sending an earlier change.",
-  StillSyncing: "Syncing.", ChoosePrimary: "Choose a calendar in Google Calendar first.", ConflictHeld: "One event conflicts and is held.",
-  ConflictMany: "Several events conflict.", UnconfirmedReview: "Alpha couldn't confirm sync.", UnconfirmedWrite: "Alpha couldn't confirm the change to sync.",
-  UnconfirmedLinks: "Alpha couldn't read the linked events back.", UnsentReview: "Alpha couldn't read sync. Nothing changed.", Linked: "Synced.",
+  Quiet: "", ReadOnlyAccess: "Write access needed",
+  NotConnected: "Not connected", Stopped: "Setup cancelled", NotReady: "Not ready",
+  ControlChanged: "Sync changed", DestinationMissing: "Linked calendar missing",
+  DestinationUnapproved: "Calendar not writable", WaitingForDispatch: "Earlier change pending",
+  StillSyncing: "Syncing", ChoosePrimary: "Select a calendar in Google", ConflictHeld: "1 event conflict",
+  ConflictMany: "Multiple conflicts", UnconfirmedReview: "Sync unconfirmed", UnconfirmedWrite: "Change unconfirmed",
+  UnconfirmedLinks: "Links unconfirmed", UnsentReview: "Couldn't read sync", Linked: "Synced",
 };
 
 const rowWords: Readonly<Record<Link.GoogleRow, string>> = {
   RowConnected: "Connected", RowFinishSetup: "Finish setup", RowNotConnected: "Not connected", RowCouldNotCheck: "Couldn't check",
+};
+
+const rowDot: Readonly<Record<Link.GoogleRow, "ok" | "warn" | "off" | "error">> = {
+  RowConnected: "ok", RowFinishSetup: "warn", RowNotConnected: "off", RowCouldNotCheck: "error",
 };
 
 const endings: Readonly<Record<Link.Outcome, string>> = {
@@ -1360,15 +1368,21 @@ function GoogleRow({ runtime }: CalendarProps) {
   const l = link.state;
   if (!l || !view.state || l.owner === 0) return null;
   const running = l.phase !== "Idle" && l.phase !== "Done";
+  const row = Link.rowOf(l);
+  const label = running ? "Checking…" : rowWords[row];
   return (
     <ListGroup heading="Google Calendar">
-      <ListRow title={running ? "Checking…" : rowWords[Link.rowOf(l)]} detail={said[l.said] || (l.ending === "NoOutcome" ? undefined : endings[l.ending])} />
+      <ListRow
+        leading={<StatusDot status={running ? "busy" : rowDot[row]} label={label} />}
+        title={label}
+        detail={said[l.said] || (l.ending === "NoOutcome" ? undefined : endings[l.ending])}
+      />
       <div className="flex flex-wrap gap-2 p-2">
         {link.can({ type: "start" }) ? <Button size="sm" variant={l.ending === "Synced" ? "secondary" : "primary"} onClick={() => void runtime.runPromise(setUp())}>{l.ending === "NoOutcome" ? "Link Google Calendar" : "Check again"}</Button> : null}
         {link.can({ type: "cancel" }) ? <Button size="sm" variant="secondary" onClick={() => void link.send({ type: "cancel" })}>Cancel</Button> : null}
         {link.can({ type: "pauseAsked" }) ? <Button size="sm" variant="secondary" onClick={() => void link.send({ type: "pauseAsked" })}>Pause sync</Button> : null}
       </div>
-      {l.pause === "PauseConfirmed" ? <p className="px-4 text-sm">Sync is paused.</p> : l.pause === "PauseUnknown" ? <p className="px-4 text-sm">Alpha couldn't confirm sync paused.</p> : null}
+      {l.pause === "PauseConfirmed" ? <p className="px-4 text-sm text-muted-foreground">Paused</p> : l.pause === "PauseUnknown" ? <p className="px-4 text-sm text-muted-foreground">Pause unconfirmed</p> : null}
     </ListGroup>
   );
 }

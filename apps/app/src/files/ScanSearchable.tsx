@@ -12,9 +12,9 @@ import { scanActions, scanButton, scanPanel, scanPrimary, scanText, scanTitle } 
 type Runtime = Layer.Success<typeof scan> | Resident;
 const saveProblems = {
   NoProblem: undefined,
-  TooLarge: "This document is too large to save.",
-  TooMuchText: "This text could not be added to the PDF.",
-  NotDrawn: "The PDF could not be prepared.",
+  TooLarge: "Document too large",
+  TooMuchText: "Couldn't add text",
+  NotDrawn: "Couldn't create PDF",
 } satisfies Record<Scan["problem"], string | undefined>;
 
 /** One editable text-layer draft over the scan's exact current pages. */
@@ -40,10 +40,10 @@ export function ScanSearchable({ runtime, state, close }: Pick<Shown<Runtime>, "
         <div role="region" aria-label="Review details" tabIndex={0} className={cn("min-h-0 space-y-4 overflow-y-auto overscroll-contain", focusRing)}>
           <p className="text-sm leading-details text-muted-foreground"><span className="inline-block rounded-full bg-secondary px-2.5 py-0.5 text-meta leading-details font-semibold">On device</span></p>
           {search.stage === "SearchReading" && <p role="status">Reading page {current + 1} of {search.pages.length}…</p>}
-          {search.stage === "SearchFailed" && <Alert variant="destructive">Text could not be read. Close and try again.</Alert>}
+          {search.stage === "SearchFailed" && <Alert variant="destructive">Couldn't read text</Alert>}
           {saving && <p role="status">Saving searchable PDF…</p>}
           {ready && search.tried && problem !== undefined && <Alert variant="destructive">{problem}</Alert>}
-          {ready && search.tried && state.pdf.outcome === "Refused" && <Alert variant="destructive">The PDF was not saved.</Alert>}
+          {ready && search.tried && state.pdf.outcome === "Refused" && <Alert variant="destructive">PDF not saved</Alert>}
           {search.pages.map((page, index) => {
             const number = index + 1;
             const picture = runtime.runSync(assets.read(page.image));

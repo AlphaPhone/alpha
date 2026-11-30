@@ -24,20 +24,20 @@ import {
 
 const messages: Partial<Record<Trouble, string>> = {
   WrongCode: "Wrong code",
-  CodeSpent: "That code expired. Ask for another code.",
-  NotSent: "Couldn’t send a code. Try again.",
-  NotResent: "Couldn’t resend your code. Try again.",
-  NoAnswer: "Couldn’t check your code. Try again.",
-  NotSignedIn: "Couldn’t sign in. Try again.",
-  TooLate: "That code expired.",
-  TabExpired: "That sign-in expired. Try again.",
-  Busy: "Sign-in is busy. Try again.",
+  CodeSpent: "Code expired",
+  NotSent: "Couldn’t send code",
+  NotResent: "Couldn’t resend code",
+  NoAnswer: "Couldn’t check code",
+  NotSignedIn: "Couldn’t sign in",
+  TooLate: "Code expired",
+  TabExpired: "Sign-in expired",
+  Busy: "Sign-in busy",
 };
 const networkMessages: Record<ConnectionWarning, string> = {
-  Offline: "You’re offline. Connect to Wi-Fi to sign in.",
-  Unvalidated: "Android couldn’t verify internet access. Sign-in needs an internet connection.",
-  WithoutWifi: "Sign-in isn’t using Wi-Fi. You can use mobile data or connect to Wi-Fi.",
-  UnvalidatedWithoutWifi: "Sign-in isn’t using Wi-Fi. Android couldn’t verify internet access.",
+  Offline: "Offline · Connect Wi-Fi",
+  Unvalidated: "No internet access",
+  WithoutWifi: "Using mobile data",
+  UnvalidatedWithoutWifi: "Mobile data · No internet",
 };
 
 const noFirstRunShelf = {
@@ -96,9 +96,6 @@ export function SignIn({ alpha, read, state }: { alpha: Alpha; read?: FirstRun; 
       >
         Use On-Device AI (No Sign-In)
       </Button>
-      <p className="mt-2 text-center text-caption text-muted-foreground">
-        Run Gemma 4 locally on this phone with zero cloud account. You can sign in anytime in Settings.
-      </p>
     </div>
   );
   if (read.stage === "Unavailable") return (

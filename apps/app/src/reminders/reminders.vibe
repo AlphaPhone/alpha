@@ -285,7 +285,7 @@ effect function fetchSnapshot(
     store.setSyncError(null)
     return { type: "synced", ticket, ok: true }
   } catch () => {
-    store.setSyncError("Offline — changes kept locally")
+    store.setSyncError("Offline")
     return { type: "synced", ticket, ok: false }
   }
 }
@@ -491,12 +491,6 @@ export effect function syncRemindersNow(): void!!Reminders.Machine {
   const machine = try Reminders.Machine
   const state = try machine.get()
   if (Reminders.canAgentChanged(state)) try contained(machine.send({ type: "agentChanged" }), "syncing reminders after agent turn")
-}
-
-/** Manually refresh reminders from the resident agent. */
-export effect function refreshRemindersList(): void!!Reminders.Machine {
-  const machine = try Reminders.Machine
-  if (Reminders.canRefresh(try machine.get())) try contained(machine.send({ type: "refresh" }), "refreshing reminders")
 }
 
 /** Input for creating a reminder item from Quick Add or the Editor sheet. */
@@ -1120,8 +1114,40 @@ const showing = Stream.unwrap(effect {
 
 const fronted = hearing(showing, Reminders.Machine, (front): Event => ({ type: "frontChanged", front }))
 
-/** Resident Reminders layer (shelves, desk, due-time alerting, draft editor, minute clock, hydration, undo toast cleanup, and front tracking), ready for `resident.vibe`. */
-export const remindersResident = together(remindersShelves, desk, reminderAlerts, reminderEditor, remindersNowTicker, hydrated, undoToastsEndWithTheirHold, fronted)
+effect function refreshIfIdle(): void!!(Reminders.Machine | Alerts.Machine) {
+  const alerts = try Alerts.Machine
+  if ((try alerts.get()).bannerId > 0) return
+  const machine = try Reminders.Machine
+  const state = try machine.get()
+  if (state.undo.holding === "Held" || state.write.outcome === "Sent") return
+  if (Reminders.canRefresh(state)) try contained(machine.send({ type: "refresh" }), "auto-syncing reminders")
+}
+
+const remindersAutoSync = started(effect {
+  const device = try Device
+  const shell = try Shell.Machine
+  const store = (try RemindersShelf).store
+  const visibleStream = Stream.concat(Stream.succeed(try device.showing()), device.visible)
+  const active = Stream.changes(
+    Stream.map(
+      Stream.zipLatest(visibleStream, shell.changes),
+      ([visible, shellState]) => visible && Shell.showing(shellState, "Reminders"),
+    ),
+  )
+  try Stream.runDrain(Stream.switchMap(active, (open) => {
+    if (!open) return Stream.empty
+    return Stream.fromEffectDrain(effect {
+      try refreshIfIdle()
+      for (;;) {
+        try sleep(store.snapshot().syncError !== null ? 15_000 : 30_000)
+        try refreshIfIdle()
+      }
+    })
+  }))
+}, "auto-polling reminders while open")
+
+/** Resident Reminders layer (shelves, desk, due-time alerting, draft editor, minute clock, hydration, undo toast cleanup, front tracking, and auto-sync), ready for `resident.vibe`. */
+export const remindersResident = together(remindersShelves, desk, reminderAlerts, reminderEditor, remindersNowTicker, hydrated, undoToastsEndWithTheirHold, fronted, remindersAutoSync)
 
 /** Machines and scoped shelves required by the Reminders area screen. */
 export type RemindersMachines =

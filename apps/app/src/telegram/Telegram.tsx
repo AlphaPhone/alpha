@@ -29,7 +29,7 @@ import {
   WalletQr,
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
-import { ArrowLeft, Bell, BellOff, LogOut, MessageSquare, MoreVertical, RefreshCw } from "lucide-react";
+import { ArrowLeft, Bell, BellOff, LogOut, MessageSquare, MoreVertical } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { Machine as ChatListMachine } from "../../gen/app__telegram.effect.vibe";
 import { type Filter } from "../../gen/app__telegram.ts";
@@ -71,14 +71,14 @@ export interface TelegramScreenProps {
 type Runtime = TelegramScreenProps["runtime"];
 
 const TROUBLE_MESSAGES: Readonly<Partial<Record<Trouble, string>>> = {
-  InvalidPhone: "Enter a valid phone number in international format (for example +15550101234).",
-  WrongCode: "That verification code did not match. Check the code and try again.",
-  ExpiredCode: "The verification code expired. Request a new code.",
-  WrongPassword: "Incorrect two-factor password. Try again.",
-  BotTokenRejected: "Bot tokens are not supported. Sign in with your personal Telegram user account.",
-  Offline: "Telegram could not be reached while offline.",
-  Unreachable: "Telegram did not respond. Please try again.",
-  SessionRevoked: "Your Telegram session expired or was revoked. Sign in again to reconnect.",
+  InvalidPhone: "Enter a valid phone number (e.g. +15550101234).",
+  WrongCode: "Incorrect code.",
+  ExpiredCode: "Code expired.",
+  WrongPassword: "Incorrect password.",
+  BotTokenRejected: "Bot tokens are not supported.",
+  Offline: "Offline.",
+  Unreachable: "Telegram unavailable.",
+  SessionRevoked: "Session expired.",
 };
 
 const QUICK_REACTION = "👍";
@@ -101,7 +101,7 @@ function rowKindOf(dialog: TelegramDialogSummary): ConversationKind {
 function waitNoticeOf(state: Auth, now: number): string | undefined {
   if (state.floodUntil <= now) return undefined;
   const seconds = Math.max(1, Math.ceil((state.floodUntil - now) / 1000));
-  return `Too many attempts. Wait ${seconds}s before trying again.`;
+  return `Too many attempts — wait ${seconds}s.`;
 }
 
 function AuthScreen({
@@ -145,7 +145,6 @@ function AuthFlow({ runtime, onBack }: { runtime: Runtime; onBack?: (() => void)
         <AuthStepFrame
           platform="Telegram"
           title={state.step === "SessionExpired" ? "Session expired" : "Sign in to Telegram"}
-          subtitle="Use your personal Telegram account with phone verification or QR code."
           error={errorText}
           waitNotice={waitNotice}
           primaryAction={{
@@ -166,8 +165,7 @@ function AuthFlow({ runtime, onBack }: { runtime: Runtime; onBack?: (() => void)
       <AuthScreen state={state} onBack={onBack}>
         <AuthStepFrame
           platform="Telegram"
-          title="Enter your phone number"
-          subtitle="Telegram will send a login code to your account."
+          title="Enter phone number"
           error={errorText}
           waitNotice={waitNotice}
           primaryAction={{
@@ -243,7 +241,7 @@ function AuthFlow({ runtime, onBack }: { runtime: Runtime; onBack?: (() => void)
         <AuthStepFrame
           platform="Telegram"
           title="Two-factor password"
-          subtitle={snap.auth.passwordHint ? `Password hint: ${snap.auth.passwordHint}` : "Enter your Telegram cloud password."}
+          subtitle={snap.auth.passwordHint ? `Hint: ${snap.auth.passwordHint}` : undefined}
           error={errorText}
           waitNotice={waitNotice}
           onBack={can(back) ? () => { setPassword(""); void send(back); } : undefined}
@@ -278,10 +276,10 @@ function AuthFlow({ runtime, onBack }: { runtime: Runtime; onBack?: (() => void)
       <AuthStepFrame
         platform="Telegram"
         title="Sign in with QR"
-        subtitle="Open Telegram on another device, go to Settings > Devices > Link Desktop Device, and approve this code."
+        subtitle="Settings › Devices › Link Desktop Device"
         error={errorText}
         waitNotice={waitNotice}
-        primaryAction={can(retry) ? { label: "Get a new code", onClick: () => { void send(retry); } } : undefined}
+        primaryAction={can(retry) ? { label: "New code", onClick: () => { void send(retry); } } : undefined}
         onBack={can(back) ? () => { void send(back); } : undefined}
         secondaryAction={can(back) ? { label: "Use phone number", onClick: () => { void send(back); } } : undefined}
       >
@@ -372,16 +370,7 @@ function ChatListView({
       title="Telegram"
       data-alpha-telegram-list
       leading={onBack ? <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack}><ArrowLeft /></Button> : undefined}
-      actions={
-        <>
-          {can({ type: "refresh" }) ? (
-            <Button variant="ghost" size="icon" aria-label="Refresh chats" onClick={() => { void send({ type: "refresh" }); }}>
-              <RefreshCw />
-            </Button>
-          ) : null}
-          <AccountMenu canSignOut={canSignOut} onRequestSignOut={onRequestSignOut} />
-        </>
-      }
+      actions={<AccountMenu canSignOut={canSignOut} onRequestSignOut={onRequestSignOut} />}
     >
       {runtime.runSync(Effect.map(MessagingNotices, (host) => host.native)) ? (
         <Button variant="ghost" onClick={() => void runtime.runPromise(Effect.flatMap(MessagingNotices, (host) => host.configure("telegram")))}>
@@ -401,7 +390,7 @@ function ChatListView({
       ) : null}
       <SearchField
         aria-label="Search Telegram"
-        placeholder="Search messages and chats"
+        placeholder="Search"
         value={searchInput}
         onValueChange={submitSearch}
         clearLabel="Clear search"
@@ -434,13 +423,13 @@ function ChatListView({
           })}
         </div>
       ) : null}
-      {state.saved ? <Banner variant="warn">Showing saved chats while offline.</Banner> : null}
+      {state.saved ? <Banner variant="warn">Offline · saved chats</Banner> : null}
       {state.list.status === "Failed" ? (
         <Banner
           variant="destructive"
           action={can({ type: "refresh" }) ? <Button size="sm" variant="outline" onClick={() => { void send({ type: "refresh" }); }}>Retry</Button> : undefined}
         >
-          {state.failure === "Offline" ? "You are offline." : "Could not load Telegram chats."}
+          {state.failure === "Offline" ? "Offline" : "Couldn’t load chats"}
         </Banner>
       ) : null}
       {isLoadingFirst ? (
@@ -451,7 +440,7 @@ function ChatListView({
         </div>
       ) : isSearchMode ? (
         snap.searchMessages.length === 0 ? (
-          <EmptyState title="No messages match your search" icon={<MessageSquare />} />
+          <EmptyState title="No matches" icon={<MessageSquare />} />
         ) : (
           <ul aria-label="Search results" className="flex flex-col gap-1">
             {snap.searchMessages.map((msg) => (
@@ -467,7 +456,7 @@ function ChatListView({
           </ul>
         )
       ) : shownDialogs.length === 0 ? (
-        <EmptyState title="No chats in this view" icon={<MessageSquare />} />
+        <EmptyState title="No chats" icon={<MessageSquare />} />
       ) : (
         <ul aria-label="Telegram chats" className="flex flex-col gap-1">
           {shownDialogs.map((dialog) => {
@@ -659,9 +648,11 @@ function ConversationView({
               </Button>
             </div>
           ) : null}
-          {state.read.status === "Loading" && messages.length === 0 ? <Spinner label="Loading messages" /> : null}
-          {state.read.status === "Failed" ? <Banner variant="destructive">Could not load conversation history.</Banner> : null}
-          {!canPostHere ? <Banner variant="warn">This broadcast channel is read-only.</Banner> : null}
+          {state.read.status === "Loading" && messages.length === 0 ? (
+            <div className="flex justify-center py-6"><Spinner label="Loading messages" /></div>
+          ) : null}
+          {state.read.status === "Failed" ? <Banner variant="destructive">Couldn’t load messages</Banner> : null}
+          {!canPostHere ? <Banner variant="warn">Read-only channel</Banner> : null}
           {compState.sendOp.outcome === "Unknown" && compState.sendChat === state.chat ? (
             <Banner
               variant="warn"
@@ -671,7 +662,7 @@ function ConversationView({
                 </Button>
               ) : undefined}
             >
-              Alpha could not confirm whether your last message was sent.
+              Send status unconfirmed
             </Banner>
           ) : null}
           <div role="log" aria-label="Telegram messages" className="flex flex-col gap-1.5">
@@ -722,7 +713,7 @@ function ConversationView({
           onSwapTarget={swapTarget}
           value={activeInputValue}
           onValueChange={writeDraft}
-          placeholder={isEditing ? "Edit message" : isAlphaBar ? "Ask Alpha about this chat" : `Message ${title}`}
+          placeholder={isEditing ? "Edit message" : isAlphaBar ? "Ask Alpha" : `Message ${title}`}
           label={isEditing ? "Edit message" : isAlphaBar ? "Ask Alpha" : "Message"}
           context={composerContext}
           onCancelContext={isEditing
@@ -750,9 +741,7 @@ function ConversationView({
           const dismiss = { type: "dismissDelete" } as const;
           if (can(dismiss)) void send(dismiss);
         }}
-      >
-        This will delete the selected message from Telegram.
-      </ConfirmDialog>
+      />
     </div>
   );
 }
@@ -767,15 +756,14 @@ export function TelegramScreen({ runtime, onBack }: TelegramScreenProps) {
   const auth = useTimed(runtime, useAuth);
   const conv = useConversation(runtime);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
-  if (auth.cause) return <Alert variant="destructive" className="m-4">Alpha could not open Telegram</Alert>;
+  if (auth.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Telegram</Alert>;
   if (!auth.state) return null;
   if (runtime.runSync(Effect.map(Telegram, (client) => client.accountAccess)) === "officialWeb") {
     return (
       <Screen title="Telegram" data-alpha-sensitive="true" leading={onBack ? <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack}><ArrowLeft /></Button> : null}>
-        <div className="flex flex-col items-start gap-3 p-4">
-          <p className="text-sm text-muted-foreground">The built-in Telegram connection is unavailable on this phone.</p>
+        <EmptyState title="Telegram Web" icon={<MessageSquare />}>
           <Button asChild><a href="https://web.telegram.org/a/" rel="noreferrer">Open Telegram Web</a></Button>
-        </div>
+        </EmptyState>
       </Screen>
     );
   }
@@ -810,7 +798,7 @@ export function TelegramScreen({ runtime, onBack }: TelegramScreenProps) {
         }}
         onCancel={() => { setConfirmSignOut(false); }}
       >
-        Signing out clears cached Telegram chats, messages, and drafts from this phone.
+        Clears local chats and drafts.
       </ConfirmDialog>
     </>
   );

@@ -27,7 +27,7 @@ module held {
     pageContext(options: BrowserPageGuard): Promise<unknown>
     openFailedPage(options: BrowserPageGuard): Promise<void>
     setDesktopSite(options: { readonly session: string; readonly id: string; readonly enabled: boolean }): Promise<unknown>
-    addListener(event: "showDownloads", listener: (raw: unknown) => void): Promise<BrowserTabHostListener>
+    addListener(event: "showDownloads" | "openWebLink", listener: (raw: unknown) => void): Promise<BrowserTabHostListener>
   }
 
   let made: AlphaTabHost | undefined
@@ -79,6 +79,7 @@ export service TabHost {
   readonly plugin: Option.Option<AlphaTabHost>
   readonly session: BrowserTabSession
   readonly told: Stream.Stream<Told>
+  readonly webLinks: Stream.Stream<string>
   readonly web?: WebFrames
   /** Wait until the native state listener that will report the load is installed. */
   observing(): boolean!!
@@ -117,12 +118,14 @@ export effect function hosted<A>(method: string, call: (plugin: AlphaTabHost, se
 
 const name = "AlphaBrowser"
 const listenerTimeout = 3000
+const readWebLink = Schema.decodeUnknownOption(Schema.Struct({ url: Schema.NonEmptyString }))
 
 /** The phone: eliza's client of `AlphaBrowser` where the host registered it, and its events. */
 export const phoneTabHost = Layer.effect(TabHost, effect {
-  if (!registered(name)) return { plugin: Option.none(), session: session(), told: Stream.empty, observing: () => succeed(false) }
+  if (!registered(name)) return { plugin: Option.none(), session: session(), told: Stream.empty, webLinks: Stream.empty, observing: () => succeed(false) }
   const plugin = client(name)
   const events = try PubSub.unbounded<Told>()
+  const webLinks = try Queue.unbounded<string>()
   const ready = try Deferred.make<boolean>()
   let listening = false
   const emit = (kind: Exclude<Told["kind"], FrameEvent["kind"]>) => (raw: unknown) => {
@@ -152,11 +155,16 @@ export const phoneTabHost = Layer.effect(TabHost, effect {
     attach(() => plugin.addListener("tabClosed", emit("closed")), false),
     attach(() => plugin.addListener("findResult", emit("found")), false),
     attach(() => plugin.addListener("showDownloads", emit("showDownloads")), false),
+    attach(() => plugin.addListener("openWebLink", (raw) => {
+      const link = readWebLink(raw)
+      if (Option.isSome(link)) Queue.offerUnsafe(webLinks, link.value.url)
+    }), false),
   ], { concurrency: "unbounded" })
   return {
     plugin: Option.some(plugin),
     session: session(),
     told: Stream.fromPubSub(events),
+    webLinks: Stream.fromQueue(webLinks),
     observing: () => listening ? succeed(true) : Effect.map(Effect.orElseSucceed(Effect.timeout(Deferred.await(ready), listenerTimeout), () => false), (installed) => installed && listening),
   }
 })
@@ -165,7 +173,7 @@ export const phoneTabHost = Layer.effect(TabHost, effect {
 export const browserTabHost = Layer.effect(TabHost, effect {
   const events = try Queue.unbounded<Told>()
   const web = try sync(() => new WebFrames((receipt) => { Queue.offerUnsafe(events, receipt) }))
-  return { plugin: Option.none(), session: session(), told: Stream.fromQueue(events), web, observing: () => succeed(true) }
+  return { plugin: Option.none(), session: session(), told: Stream.fromQueue(events), webLinks: Stream.empty, web, observing: () => succeed(true) }
 })
 
 /** The page a question takes with it: the tab in front as the agent's observation names it, and what was read of its page. */
