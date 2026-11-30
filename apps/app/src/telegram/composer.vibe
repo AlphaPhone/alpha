@@ -7,7 +7,7 @@ import type { MessagingSessions } from "../platform/index.vibe"
 import { Telegram } from "../platform/index.vibe"
 import { Attempts } from "../runtime/index.vibe"
 import { type Job, answer, contained, due, following, reacting, run, together, untimed } from "../runtime/index.vibe"
-import { reportSessionRevoked, resolveAuthedPeer } from "./auth.vibe"
+import { readBackHistory, reportSessionRevoked } from "./auth.vibe"
 import {
   TelegramStore,
   acceptedReply,
@@ -93,14 +93,9 @@ effect function readBackSend(
   const store = try TelegramStore
   const pending = (try store.get()).pendingSend
   if (pending === undefined || pending.id !== id) return { type: "readBackAnswered", ticket, ok: true, wasSent: false }
-  const target = try resolveAuthedPeer(chat)
-  if (Option.isNone(target)) return { type: "readBackAnswered", ticket, ok: false, wasSent: false }
-  const { token, peerKey } = target.value
-  const res = acceptedReply(token, (try Telegram).getHistory(token, peerKey, { limit: 20 })) catch (failure) => ({ failed: failure })
-  if ("failed" in res) {
-    if (isRevokedFailure(res.failed)) try reportSessionRevoked(token)
-    return { type: "readBackAnswered", ticket, ok: false, wasSent: false }
-  }
+  const read = try readBackHistory(chat)
+  if (Option.isNone(read)) return { type: "readBackAnswered", ticket, ok: false, wasSent: false }
+  const { peerKey, page: res } = read.value
   const wasSent = res.messages.some((msg) => msg.out && msg.message === pending.text)
   try store.update((snap) => {
     const nextHistory = new Map(snap.historyByPeer)
