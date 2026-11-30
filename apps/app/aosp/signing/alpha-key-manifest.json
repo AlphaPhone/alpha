@@ -27,6 +27,7 @@
       "name": "shared",
       "kind": "x509-pk8",
       "bits": 4096,
+      "certificateSha256": "a4b031a35fe1a9d79a2ca24efbf43145a06ff0715ddfe4b622239193def30482",
       "consumer": "Shared-UID home/contacts apps",
       "storage": "offline-encrypted",
       "rotatable": false
@@ -35,6 +36,7 @@
       "name": "media",
       "kind": "x509-pk8",
       "bits": 4096,
+      "certificateSha256": "7808038475ff38f0969040ebe9deb30d7cf96fca91795272a623d76a331c0529",
       "consumer": "Media/download provider apps",
       "storage": "offline-encrypted",
       "rotatable": false
@@ -43,6 +45,7 @@
       "name": "networkstack",
       "kind": "x509-pk8",
       "bits": 4096,
+      "certificateSha256": "6fba8451b8c342208a538c2b3a77f5361e1567901473f94f865456ce3640542a",
       "consumer": "NetworkStack module",
       "storage": "offline-encrypted",
       "rotatable": false
@@ -51,6 +54,7 @@
       "name": "sdk_sandbox",
       "kind": "x509-pk8",
       "bits": 4096,
+      "certificateSha256": "faffa391d0fbbddcac89b7edcef74b8d63904cfc67f2075c41a6b29f5ddeee3d",
       "consumer": "SDK sandbox",
       "storage": "offline-encrypted",
       "rotatable": false
@@ -59,6 +63,7 @@
       "name": "bluetooth",
       "kind": "x509-pk8",
       "bits": 4096,
+      "certificateSha256": "afa35217a7a6eece7c65887d72f5c0d58fdd5e44f015540ad963d4c7a847f292",
       "consumer": "Bluetooth module",
       "storage": "offline-encrypted",
       "rotatable": false
@@ -67,6 +72,7 @@
       "name": "nfc",
       "kind": "x509-pk8",
       "bits": 4096,
+      "certificateSha256": "f0631050e868474c266ed226aeb970ecd7f875df1770464ca601f077b30985e9",
       "consumer": "NFC (only for devices with NFC)",
       "storage": "offline-encrypted",
       "rotatable": false
@@ -75,6 +81,7 @@
       "name": "apex",
       "kind": "x509-pk8",
       "bits": 4096,
+      "certificateSha256": "e15d5665684a60dca9f4e4a707471d40a8eaf9648761f15ed1615a1a19b6492f",
       "consumer": "APEX container signature for all APEXes",
       "storage": "offline-encrypted",
       "rotatable": false
@@ -99,6 +106,7 @@
       "name": "alphaphone_app",
       "kind": "x509-pk8",
       "bits": 4096,
+      "certificateSha256": "edbfcacb1da689008bf4e7d675176c302decf83161a877eb8b1de4ffae0445ed",
       "consumer": "Alpha Phone launcher release and Sense listener APKs share this one certificate; apps/app/aosp/signing/release-signer.json signerSha256",
       "storage": "offline-encrypted",
       "rotatable": false
