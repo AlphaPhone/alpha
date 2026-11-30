@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/settings/preferences.md, "Story: Keep my preferences through a restart"; spec/app/platform/index.md, "Story: Reach the phone's native capabilities"; spec/app/control/index.md, "The kill-switch immediately revokes any active lease, clears any in-flight operation, and signals the native bridge and overlay"
+// spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/settings/preferences.md, "Story: Keep my preferences through a restart"; spec/app/platform/index.md, "Story: Reach the phone's native capabilities"; spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app"
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { build } from "vite";
@@ -10,10 +10,9 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { TestClock } from "effect/testing";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import * as Control from "../gen/app__control.effect.vibe";
 import { mounts } from "../src/areas.ts";
 import { ControlBanner } from "../src/control/ControlBanner.tsx";
-import { ControlLeaseRequests, externalControl, syncControlSnapshot } from "../src/control/control.vibe";
+import { externalControl } from "../src/control/control.vibe";
 import { agentAt } from "../src/platform/agent.vibe";
 import {
   type AlphaIntentDetail,
@@ -394,37 +393,14 @@ describe("Context bridge and system overlay touch passthrough", () => {
   });
 });
 
-describe("Overlay external control kill-switch banner", () => {
-  // spec/app/control/index.md, "The kill-switch immediately revokes any active lease, clears any in-flight operation, and signals the native bridge and overlay"
-  it('stays hidden when idle, displays active lease progress, and stops immediately on owner tap (spec/app/control/index.md, "The kill-switch immediately revokes any active lease, clears any in-flight operation, and signals the native bridge and overlay")', async () => {
+describe('Overlay external control banner (spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app")', () => {
+  // spec/app/control/overlay.md, "Stop is offered while a lease is active or an operation is under way, and asks the agent to stop, once at a time"
+  it("stays hidden when idle, offers the agent's asking, shows Alpha acting, and stops on the owner's tap", async () => {
     const stopReasons: string[] = [];
-    let killed = false;
-    let lease = {
-      leaseId: 0,
-      packageName: "",
-      maxOps: 0,
-      usedOps: 0,
-      expiresAtMs: 0,
-      status: "LeaseInactive" as "LeaseInactive" | "LeaseActive" | "LeaseRevoked",
-    };
-    const statePayload = () => ({
-      tier: "TierAccessibility" as const,
-      capabilities: ["ui.observe.v1", "ui.act.v1"],
-      foreground: {
-        snapId: 1,
-        packageName: "org.mozilla.firefox",
-        activityName: "org.mozilla.fenix.HomeActivity",
-        webUri: "https://example.com",
-        targetKind: "AllowedApp" as const,
-        protection: "ScreenClear" as const,
-        windowCount: 1,
-        observedAtMs: 1_000,
-      },
-      lease,
-      pending: null,
-      lastResult: "done" as const,
-      killed,
-    });
+    let lease = { leaseId: 0, packageName: "", maxOps: 0, usedOps: 0, expiresAtMs: 0, status: "LeaseInactive" };
+    let pending: { readonly opId: number } | null = null;
+    let leaseRequest: { readonly packageName: string; readonly requestedOp: string; readonly requestedAt: number } | null = null;
+    const statePayload = () => ({ tier: "TierAccessibility", lease, pending, leaseRequest, lastResult: "done", killed: false });
     const http = Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) => Effect.sync(() => {
       const pathname = new URL(request.url, "http://agent.test").pathname;
       const body = request.body._tag === "Uint8Array"
@@ -437,21 +413,14 @@ describe("Overlay external control kill-switch banner", () => {
       if (pathname === "/api/health") return reply({ ready: true });
       if (pathname === "/api/alpha/control/state") return reply(statePayload());
       if (pathname === "/api/alpha/control/lease") {
-        killed = false;
-        lease = {
-          leaseId: 1,
-          packageName: typeof body.packageName === "string" ? body.packageName : "org.mozilla.firefox",
-          maxOps: Number(body.maxOps ?? 3),
-          usedOps: 0,
-          expiresAtMs: 61_000,
-          status: "LeaseActive",
-        };
+        lease = { leaseId: 1, packageName: String(body.packageName), maxOps: Number(body.maxOps), usedOps: 0, expiresAtMs: 61_000, status: "LeaseActive" };
+        leaseRequest = null;
         return reply({ lease });
       }
       if (pathname === "/api/alpha/control/stop") {
-        stopReasons.push(typeof body.reason === "string" ? body.reason : "kill_switch");
-        killed = true;
-        if (lease.status === "LeaseActive") lease = { ...lease, status: "LeaseRevoked" };
+        stopReasons.push(String(body.reason));
+        lease = { ...lease, status: "LeaseRevoked" };
+        pending = null;
         return reply(statePayload());
       }
       return reply({ error: "not_found" }, 404);
@@ -459,91 +428,44 @@ describe("Overlay external control kill-switch banner", () => {
 
     const clock = Layer.provideMerge(Layer.effectDiscard(TestClock.setTime(1_000)), TestClock.layer());
     const base = Layer.mergeAll(
-      Layer.effectDiscard(Effect.promise(() => Promise.resolve())),
       KeyValueStore.layerMemory,
       Layer.provide(install, KeyValueStore.layerMemory),
       Layer.provide(timeOver(Stream.empty), Layer.merge(KeyValueStore.layerMemory, clock)),
       Layer.provide(agentAt("http://agent.test"), http),
       clock,
     );
-    const runtime = ManagedRuntime.make(Layer.provide(whole(externalControl), base));
+    const runtime = ManagedRuntime.make(Layer.provideMerge(whole(externalControl), base));
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
+    const pass = (ms: number) => drawn(async () => {
+      for (let waited = 0; waited < ms; waited += 50) await runtime.runPromise(TestClock.adjust(50));
+    });
+    const button = (label: string) => Array.from(host.querySelectorAll("button")).find((each) => each.textContent === label);
 
     try {
-      await drawn(async () => {
-        root.render(<ControlBanner runtime={runtime} />);
-        await runtime.runPromise(Effect.void);
-      });
-      expect(host.querySelector("[data-alpha-control-banner]")).toBeNull();
+      await drawn(() => root.render(<ControlBanner runtime={runtime} />));
+      await pass(1_600);
+      expect(host.querySelector("[data-alpha-control-banner], [data-alpha-control-lease-request]")).toBeNull();
 
-      await drawn(async () => {
-        await runtime.runPromise(syncControlSnapshot({
-          tier: "TierAccessibility",
-          capabilities: ["ui.observe.v1", "ui.act.v1"],
-          foreground: {
-            snapId: 1,
-            packageName: "org.mozilla.firefox",
-            activityName: "org.mozilla.fenix.HomeActivity",
-            webUri: "https://example.com",
-            targetKind: "AllowedApp",
-            protection: "ScreenClear",
-            windowCount: 1,
-            observedAtMs: 1_000,
-          },
-          lease: { leaseId: 0, packageName: "", maxOps: 0, usedOps: 0, expiresAtMs: 0, status: "LeaseInactive" },
-          pending: null,
-          lastResult: "done",
-          killed: false,
-        }, () => 1));
-        await runtime.runPromise(Effect.flatMap(ControlLeaseRequests, (requests) => requests.set({
-          packageName: "org.mozilla.firefox",
-          requestedOp: "ui_click",
-          requestedAt: 1_000,
-        })));
-      });
+      leaseRequest = { packageName: "org.mozilla.firefox", requestedOp: "ui_click", requestedAt: 1_000 };
+      await pass(1_600);
+      expect(host.querySelector("[data-alpha-control-lease-request]")?.textContent).toContain("Allow Alpha in org.mozilla.firefox");
 
-      const approvalBanner = host.querySelector("[data-alpha-control-lease-request]");
-      expect(approvalBanner?.textContent).toContain("org.mozilla.firefox");
-      const approveBtn = Array.from(approvalBanner?.querySelectorAll("button") ?? []).find((btn) => btn.textContent === "Approve");
-      expect(approveBtn).toBeDefined();
+      await drawn(() => button("Approve")?.click());
+      await pass(200);
+      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("Alpha control active in org.mozilla.firefox");
+      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("0/6");
 
-      await drawn(async () => {
-        approveBtn?.click();
-        await runtime.runPromise(
-          Effect.flatMap(Control.Machine, (machine) =>
-            Stream.runHead(Stream.filter(machine.changes, (state) => state.lease.status === "LeaseActive")),
-          ),
-        );
-      });
-
-      const activeBanner = host.querySelector("[data-alpha-control-banner]");
-      expect(activeBanner?.textContent).toContain("Alpha control active");
-      expect(activeBanner?.textContent).toContain("0/6");
-
-      await drawn(async () => {
-        await runtime.runPromise(Effect.flatMap(Control.Machine, (machine) =>
-          machine.send({ type: "dispatch", opId: 1, op: "OpClick", snapId: 1, appId: 1, now: 1_000 }, "Agent"),
-        ));
-      });
-      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("Alpha acting in app");
+      lease = { ...lease, usedOps: 1 };
+      pending = { opId: 1 };
+      await pass(1_600);
+      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("Alpha acting in org.mozilla.firefox");
       expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("1/6");
 
-      const stopButton = host.querySelector<HTMLButtonElement>("[data-alpha-control-banner] button");
-      expect(stopButton?.textContent).toBe("Stop");
-
-      await drawn(async () => {
-        stopButton?.click();
-        await runtime.runPromise(
-          Effect.flatMap(Control.Machine, (machine) =>
-            Stream.runHead(Stream.filter(machine.changes, (state) => state.killed && state.lease.status === "LeaseRevoked")),
-          ),
-        );
-      });
-
+      await drawn(() => button("Stop")?.click());
+      await pass(200);
       expect(host.querySelector("[data-alpha-control-banner]")).toBeNull();
-      expect(stopReasons.length).toBeGreaterThanOrEqual(1);
-      expect(stopReasons.every((reason) => reason === "kill_switch")).toBe(true);
+      expect(stopReasons).toEqual(["kill_switch"]);
     } finally {
       await drawn(() => root.unmount());
       host.remove();

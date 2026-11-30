@@ -1,7 +1,7 @@
 // spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app"
 import * as Overlay from "../../gen/app__control__overlay.effect.vibe"
 import type { Effect as Out, Event, Overlay as State, Shown } from "../../gen/app__control__overlay.effect.vibe"
-import { Agent, ask, attempted } from "../platform/index.vibe"
+import { Agent, ask, attemptedWith } from "../platform/index.vibe"
 import { type Job, answer, due, reacting, untimed } from "../runtime/index.vibe"
 
 schema LeaseWire {
@@ -50,14 +50,14 @@ effect function fetched(ticket: number): Event!!Agent {
 // spec/app/control/overlay.md, "The agent's answer ends the approval as it says, or unknown, and the overlay asks the agent again at once"
 effect function granted(id: number, app: string, maxOps: number, durationMs: number) {
   const request = HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/alpha/control/lease"), { packageName: app, maxOps, durationMs })
-  const { confirmed, known } = try attempted(Agent, request, id)
+  const { confirmed, known } = try attemptedWith(Agent, () => request, id)
   return { type: "granted" as const, id, confirmed, known }
 }
 
 // spec/app/control/overlay.md, "The agent's answer ends the stop as it says, or unknown, and the overlay asks the agent again at once"
 effect function halted(id: number) {
   const request = HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/alpha/control/stop"), { reason: "kill_switch" })
-  const { confirmed, known } = try attempted(Agent, request, id)
+  const { confirmed, known } = try attemptedWith(Agent, () => request, id)
   return { type: "halted" as const, id, confirmed, known }
 }
 

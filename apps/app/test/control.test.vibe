@@ -70,6 +70,7 @@ function fakeControlAgent(): FakeControlAgent {
     const pathname = pathOf(request.url)
     const body = request.body._tag === "Uint8Array" ? decodeBody(request.body.body) : {}
     const reply = (payload: unknown, status = 200) => HttpClientResponse.fromWeb(request, jsonResponse(payload, status))
+    if (pathname === "/api/health") return reply({ ready: true })
     if (pathname === "/api/alpha/control/state") return reply(state())
     if (pathname === "/api/alpha/control/lease") {
       if (protection !== "ScreenClear") return reply({ error: "PROTECTED_SCREEN" }, 409)
@@ -144,7 +145,7 @@ effect function polled(): State!!Overlay.Machine {
 }
 
 /** The overlay once what the owner sent has been answered by the agent and read again. */
-effect function sent(event: Overlay.Event): State!!Overlay.Machine {
+effect function sent(event: Overlay.Event): State!Overlay.Rejected!Overlay.Machine {
   const machine = try Overlay.Machine
   try machine.send(event)
   for (let i = 0; i < 20; i++) {
