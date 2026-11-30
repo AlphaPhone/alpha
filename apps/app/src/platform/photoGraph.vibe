@@ -2,6 +2,9 @@
 import { nativeExtensionAdmitted } from "../../gen/app__platform.effect.vibe"
 import { native, registered } from "./device.vibe"
 
+/** Photos library authorization level reported by iOS `PHPhotoLibrary`. */
+export type PhotoGraphAccess = "full" | "limited" | "denied" | "notDetermined"
+
 /** One indexed on-device Photo Graph or unified memory record returned by `ElizaPhotoGraph`. */
 export interface PhotoGraphRecord {
   readonly id: string
@@ -60,6 +63,8 @@ export interface PhotoGraphStatus {
   readonly safariCount: number
   readonly totalInLibrary: number
   readonly remainingUnindexed: number
+  readonly skippedCount?: number
+  readonly photoAccess?: PhotoGraphAccess
   readonly isScanning: boolean
   readonly engine: string
 }
@@ -83,6 +88,7 @@ export error PhotoGraphUnread { cause: unknown }
 module held {
   import { plugin as capacitorPlugin } from "./capacitor.ts"
   import type {
+    PhotoGraphAccess,
     PhotoGraphAnswer,
     PhotoGraphMemoryChanged,
     PhotoGraphRecord,
@@ -99,11 +105,15 @@ module held {
   }
 
   interface PhotoGraphPlugin {
-    getStatus(): Promise<PhotoGraphStatus>
+    getStatus(options?: { readonly screenshotsOnly?: boolean }): Promise<PhotoGraphStatus>
     scanScreenshots(options?: { readonly screenshotsOnly?: boolean; readonly batchSize?: number; readonly limit?: number }): Promise<PhotoGraphScanResult>
-    cancelScan(): Promise<{ readonly ok: boolean; readonly cancelled?: boolean }>
+    pickPhotos(options?: { readonly limit?: number }): Promise<PhotoGraphScanResult>
+    selectMorePhotos(): Promise<{ readonly ok: boolean }>
+    openPhotoSettings(): Promise<{ readonly opened: boolean }>
+    resetSkipped(): Promise<{ readonly ok: boolean }>
+    cancelScan(options?: { readonly screenshotsOnly?: boolean }): Promise<{ readonly ok: boolean; readonly cancelled?: boolean }>
     runDemoOCR(): Promise<{ readonly indexed: number }>
-    searchMemory(options?: { readonly query?: string; readonly limit?: number }): Promise<RawSearchReply>
+    searchMemory(options?: { readonly query?: string; readonly limit?: number; readonly screenshotsOnly?: boolean }): Promise<RawSearchReply>
     getSavedPlaces(): Promise<{ readonly places: readonly PhotoGraphRecord[] }>
     getUpcomingDeadlines(options?: { readonly withinDays?: number }): Promise<{ readonly deadlines: readonly PhotoGraphRecord[] }>
     armGeofences(): Promise<{ readonly ok: boolean; readonly armedCount?: number }>
@@ -133,6 +143,26 @@ module held {
 
   function nonNegativeInt(value: unknown, fallback = 0): number {
     return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : fallback
+  }
+
+  function decodeAccess(value: unknown): PhotoGraphAccess {
+    if (value === "full" || value === "limited" || value === "denied" || value === "notDetermined") return value
+    return "notDetermined"
+  }
+
+  /** Validate one untrusted status reply from `ElizaPhotoGraph`. @throws {never} */
+  export function normalizeStatus(raw: PhotoGraphStatus): PhotoGraphStatus {
+    return {
+      totalCount: nonNegativeInt(raw.totalCount),
+      screenshotCount: nonNegativeInt(raw.screenshotCount),
+      safariCount: nonNegativeInt(raw.safariCount),
+      totalInLibrary: nonNegativeInt(raw.totalInLibrary),
+      remainingUnindexed: nonNegativeInt(raw.remainingUnindexed),
+      skippedCount: nonNegativeInt(raw.skippedCount),
+      photoAccess: decodeAccess(raw.photoAccess),
+      isScanning: raw.isScanning === true,
+      engine: typeof raw.engine === "string" ? raw.engine : "On-Device",
+    }
   }
 
   /** Validate one untrusted Photo Graph record coming across the native Capacitor boundary. @throws {never} */
@@ -232,6 +262,7 @@ import {
   normalizeRecords,
   normalizeScanResult,
   normalizeSearchPage,
+  normalizeStatus,
 } from held
 
 function pluginStream<A>(subscribe: (emit: (payload: A) => void) => Promise<{ remove(): Promise<void> }>): Stream.Stream<A> {
@@ -246,11 +277,15 @@ export service PhotoGraph {
   readonly present: boolean
   readonly scanProgress: Stream.Stream<PhotoGraphScanProgress>
   readonly memoryChanged: Stream.Stream<PhotoGraphMemoryChanged>
-  status(): PhotoGraphStatus!PhotoGraphUnread
-  scanScreenshots(batchSize?: number): PhotoGraphScanResult!PhotoGraphUnread
-  cancelScan(): boolean!PhotoGraphUnread
+  status(screenshotsOnly?: boolean): PhotoGraphStatus!PhotoGraphUnread
+  scanScreenshots(batchSize?: number, screenshotsOnly?: boolean): PhotoGraphScanResult!PhotoGraphUnread
+  pickPhotos(limit?: number): PhotoGraphScanResult!PhotoGraphUnread
+  selectMorePhotos(): boolean!PhotoGraphUnread
+  openPhotoSettings(): boolean!PhotoGraphUnread
+  resetSkipped(): boolean!PhotoGraphUnread
+  cancelScan(screenshotsOnly?: boolean): boolean!PhotoGraphUnread
   runDemoOCR(): number!PhotoGraphUnread
-  searchMemory(query?: string, limit?: number): PhotoGraphSearchPage!PhotoGraphUnread
+  searchMemory(query?: string, limit?: number, screenshotsOnly?: boolean): PhotoGraphSearchPage!PhotoGraphUnread
   savedPlaces(): ReadonlyArray<PhotoGraphRecord>!PhotoGraphUnread
   upcomingDeadlines(withinDays?: number): ReadonlyArray<PhotoGraphRecord>!PhotoGraphUnread
   armGeofences(): { readonly ok: boolean; readonly armedCount: number }!PhotoGraphUnread
@@ -284,15 +319,22 @@ export const phonePhotoGraph = Layer.sync(PhotoGraph, () => {
     present,
     scanProgress,
     memoryChanged,
-    status: () => called(() => client().getStatus()),
-    scanScreenshots: (batchSize = 40) => Effect.map(
-      called(() => client().scanScreenshots({ screenshotsOnly: true, batchSize, limit: batchSize })),
+    status: (screenshotsOnly = true) => Effect.map(called(() => client().getStatus({ screenshotsOnly })), normalizeStatus),
+    scanScreenshots: (batchSize = 40, screenshotsOnly = true) => Effect.map(
+      called(() => client().scanScreenshots({ screenshotsOnly, batchSize, limit: batchSize })),
       normalizeScanResult,
     ),
-    cancelScan: () => Effect.map(called(() => client().cancelScan()), (reply) => reply.ok),
+    pickPhotos: (limit = 50) => Effect.map(
+      called(() => client().pickPhotos({ limit })),
+      normalizeScanResult,
+    ),
+    selectMorePhotos: () => Effect.map(called(() => client().selectMorePhotos()), (reply) => reply.ok),
+    openPhotoSettings: () => Effect.map(called(() => client().openPhotoSettings()), (reply) => reply.opened),
+    resetSkipped: () => Effect.map(called(() => client().resetSkipped()), (reply) => reply.ok),
+    cancelScan: (screenshotsOnly = true) => Effect.map(called(() => client().cancelScan({ screenshotsOnly })), (reply) => reply.ok),
     runDemoOCR: () => Effect.map(called(() => client().runDemoOCR()), (reply) => reply.indexed),
-    searchMemory: (query = "", limit = 200) => Effect.map(
-      called(() => client().searchMemory({ query, limit })),
+    searchMemory: (query = "", limit = 200, screenshotsOnly = true) => Effect.map(
+      called(() => client().searchMemory({ query, limit, screenshotsOnly })),
       normalizeSearchPage,
     ),
     savedPlaces: () => Effect.map(called(() => client().getSavedPlaces()), (reply) => normalizeRecords(reply.places)),
@@ -314,6 +356,10 @@ export const browserPhotoGraph = Layer.succeed(PhotoGraph, {
   memoryChanged: Stream.empty,
   status: () => fail(absent()),
   scanScreenshots: () => fail(absent()),
+  pickPhotos: () => fail(absent()),
+  selectMorePhotos: () => fail(absent()),
+  openPhotoSettings: () => fail(absent()),
+  resetSkipped: () => fail(absent()),
   cancelScan: () => fail(absent()),
   runDemoOCR: () => fail(absent()),
   searchMemory: () => fail(absent()),

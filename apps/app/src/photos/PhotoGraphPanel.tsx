@@ -1,5 +1,6 @@
 // spec/app/photos/memoryGraph.md, "Story: Index screenshots on device for Photo Graph"
 import {
+  Banner,
   Button,
   Card,
   CardTitle,
@@ -28,10 +29,13 @@ import {
   Compass,
   Copy,
   ExternalLink,
+  ImagePlus,
   MapPin,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Search,
+  Settings,
   Sparkles,
   Square,
   Trash2,
@@ -49,10 +53,15 @@ import {
   cancelPhotoGraphScan,
   deletePhotoGraphRecord,
   filterPhotoGraphRecords,
+  openPhotoGraphSettings,
   openPhotoGraphUrl,
+  pickPhotoGraphImages,
   refreshPhotoGraph,
+  resetSkippedPhotoGraphAssets,
   scanPhotoGraph,
+  selectMorePhotoGraphPhotos,
   selectPhotoGraphFilter,
+  setPhotoGraphScope,
 } from "./memoryGraph.vibe";
 
 export interface PhotoGraphPanelProps {
@@ -106,7 +115,11 @@ function MemoryMetadata({ record }: { readonly record: PhotoGraphRecord }) {
   if (record.amountText !== null) rows.push({ label: "Amount", value: record.amountText });
   if (record.deadlineAt !== null && record.deadlineAt !== "") rows.push({ label: "Deadline", value: record.deadlineAt.slice(0, 10) });
   if (record.url !== null) rows.push({ label: "Link", value: record.url });
-  const sourceLabel = record.source === "safariPage" || record.source === "safari_page" ? "Safari" : "Screenshot";
+  const sourceLabel = record.source === "safariPage" || record.source === "safari_page"
+    ? "Safari"
+    : record.source === "photo"
+      ? "Photo"
+      : "Screenshot";
   rows.push({ label: "Source", value: `${sourceLabel} · ${record.kind}` });
   if (record.capturedAt !== "") rows.push({ label: "Captured", value: record.capturedAt.slice(0, 10) });
 
@@ -167,7 +180,7 @@ function PhotoGraphDetailSheet({ record, runtime, onClose }: PhotoGraphDetailShe
               {showImage && (
                 <button
                   type="button"
-                  aria-label="View full original screenshot"
+                  aria-label="View full original image"
                   className="overflow-hidden rounded-lg border border-border bg-secondary focus-visible:outline-focus focus-visible:outline-offset-focus"
                   onClick={() => setLightboxOpen(true)}
                 >
@@ -251,11 +264,76 @@ function PhotoGraphDetailSheet({ record, runtime, onClose }: PhotoGraphDetailShe
   );
 }
 
-function scanButtonLabel(remainingUnindexed: number): string {
-  if (remainingUnindexed <= 0) return "Scan screenshots";
+function scanButtonLabel(remainingUnindexed: number, screenshotsOnly: boolean): string {
+  if (remainingUnindexed <= 0) return screenshotsOnly ? "Scan screenshots" : "Scan library";
   const batch = Math.min(scanBatchSize, remainingUnindexed);
   if (remainingUnindexed > batch) return `Scan next ${batch} (${remainingUnindexed} left)`;
   return `Scan next ${remainingUnindexed}`;
+}
+
+function PhotoAccessNotice({
+  access,
+  totalInLibrary,
+  scopePlural,
+  busy,
+  runtime,
+}: {
+  readonly access: "full" | "limited" | "denied" | "notDetermined";
+  readonly totalInLibrary: number;
+  readonly scopePlural: string;
+  readonly busy: boolean;
+  readonly runtime: PhotoGraphPanelProps["runtime"];
+}) {
+  if (access === "limited") {
+    return (
+      <Banner variant="info">
+        <div className="flex flex-col gap-2">
+          <p className="text-xs leading-details">
+            Limited Photos access · {totalInLibrary} {scopePlural} accessible.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={busy}
+              onClick={() => { void runtime.runPromiseExit(selectMorePhotoGraphPhotos); }}
+            >
+              <ImagePlus aria-hidden className="size-3.5" />
+              Select more photos
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => { void runtime.runPromiseExit(openPhotoGraphSettings); }}
+            >
+              <Settings aria-hidden className="size-3.5" />
+              Full access
+            </Button>
+          </div>
+        </div>
+      </Banner>
+    );
+  }
+  if (access === "denied") {
+    return (
+      <Banner variant="info">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs leading-details">
+            Photos library access is off. Pick photos anytime, or allow Full Access in Settings.
+          </p>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => { void runtime.runPromiseExit(openPhotoGraphSettings); }}
+          >
+            <Settings aria-hidden className="size-3.5" />
+            Open Settings
+          </Button>
+        </div>
+      </Banner>
+    );
+  }
+  return null;
 }
 
 /** On-device Vision OCR Photo Graph surface inside Alpha's Photos area. */
@@ -269,16 +347,17 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
   const state = graph.state;
   if (!state || !state.available) return null;
 
+  const busy = state.scanning || snap.pickingPhotos;
   const visible = filterPhotoGraphRecords(snap.records, state.filter, searchQuery);
   const selectedRecord = selectedId === null ? undefined : snap.records.find((item) => item.id === selectedId);
   const indexedCount = Math.max(snap.totalIndexed, snap.records.length);
   const progress = snap.scanProgress;
   const hasKnownBatch = progress !== undefined && progress.batchTotal > 0;
+  const scopePlural = snap.screenshotsOnly ? "screenshots" : "photos";
   const statsParts = [
     `${indexedCount} indexed`,
     `${snap.places.length} spots`,
     `${snap.deadlines.length} deadlines`,
-    `${state.geofences} geofences`,
   ];
   if (snap.remainingUnindexed > 0) statsParts.push(`${snap.remainingUnindexed} left`);
 
@@ -290,8 +369,8 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
             <CardTitle>Photo Graph</CardTitle>
             <p className="mt-0.5 text-caption text-muted-foreground tabular-nums">{statsParts.join(" · ")}</p>
           </div>
-          {state.scanning ? (
-            <Spinner size="sm" label="Scanning screenshots" />
+          {busy ? (
+            <Spinner size="sm" label="Indexing photos" />
           ) : (
             <Button
               variant="ghost"
@@ -304,10 +383,35 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
           )}
         </div>
 
-        {state.scanning && (
+        <div role="group" aria-label="Scan library scope" className="flex flex-wrap gap-2">
+          <Chip
+            pressed={snap.screenshotsOnly}
+            disabled={busy}
+            onPressedChange={() => { void runtime.runPromiseExit(setPhotoGraphScope(true)); }}
+          >
+            Screenshots
+          </Chip>
+          <Chip
+            pressed={!snap.screenshotsOnly}
+            disabled={busy}
+            onPressedChange={() => { void runtime.runPromiseExit(setPhotoGraphScope(false)); }}
+          >
+            All photos
+          </Chip>
+        </div>
+
+        <PhotoAccessNotice
+          access={snap.photoAccess}
+          totalInLibrary={snap.totalInLibrary}
+          scopePlural={scopePlural}
+          busy={busy}
+          runtime={runtime}
+        />
+
+        {busy && (
           <div className="flex flex-col gap-1.5">
             <Progress
-              aria-label="Screenshot scan progress"
+              aria-label="Photo scan progress"
               value={hasKnownBatch ? progress.scannedInBatch : null}
               max={hasKnownBatch ? progress.batchTotal : 100}
             />
@@ -316,46 +420,67 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
                 ? progress.statusText
                 : hasKnownBatch
                   ? `Scanned ${progress.scannedInBatch} of ${progress.batchTotal} · ${progress.newlyIndexed} indexed`
-                  : "Scanning screenshots…"}
+                  : `Indexing ${scopePlural}…`}
             </p>
           </div>
         )}
 
-        {!state.scanning && snap.statusText !== "" && (
+        {!busy && snap.statusText !== "" && (
           <p role="status" className="text-caption text-muted-foreground">{snap.statusText}</p>
         )}
 
         <div className="flex flex-wrap gap-2">
-          {state.scanning ? (
+          {busy ? (
             <Button
               variant="destructive"
               size="sm"
-              disabled={!graph.can({ type: "cancelScan" })}
               onClick={() => { void runtime.runPromiseExit(cancelPhotoGraphScan); }}
             >
               <Square aria-hidden className="size-3.5" />
               Stop scan
             </Button>
           ) : (
+            <>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={!graph.can({ type: "startScan" })}
+                onClick={() => { void runtime.runPromiseExit(scanPhotoGraph); }}
+              >
+                <Camera aria-hidden className="size-4" />
+                {scanButtonLabel(snap.remainingUnindexed, snap.screenshotsOnly)}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => { void runtime.runPromiseExit(pickPhotoGraphImages); }}
+              >
+                <ImagePlus aria-hidden className="size-4" />
+                Pick photos
+              </Button>
+            </>
+          )}
+          {snap.places.length > 0 && (
             <Button
-              variant="primary"
+              variant="secondary"
               size="sm"
-              disabled={!graph.can({ type: "startScan" })}
-              onClick={() => { void runtime.runPromiseExit(scanPhotoGraph); }}
+              disabled={!graph.can({ type: "armGeofences", requested: snap.places.length })}
+              onClick={() => { void runtime.runPromiseExit(armPhotoGraphGeofences); }}
             >
-              <Camera aria-hidden className="size-4" />
-              {scanButtonLabel(snap.remainingUnindexed)}
+              <MapPin aria-hidden className="size-4" />
+              Arm geofences
             </Button>
           )}
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!graph.can({ type: "armGeofences", requested: snap.places.length })}
-            onClick={() => { void runtime.runPromiseExit(armPhotoGraphGeofences); }}
-          >
-            <MapPin aria-hidden className="size-4" />
-            Arm geofences
-          </Button>
+          {!busy && snap.skippedCount > 0 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => { void runtime.runPromiseExit(resetSkippedPhotoGraphAssets); }}
+            >
+              <RotateCcw aria-hidden className="size-3.5" />
+              Re-scan skipped ({snap.skippedCount})
+            </Button>
+          )}
         </div>
       </Card>
 
@@ -418,7 +543,7 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
           <p>
             {searchQuery.trim() !== ""
               ? "Try a different keyword or clear the search filter."
-              : "Tap Scan screenshots to index saved places, receipts, and deadlines privately on device."}
+              : "Scan your library or tap Pick photos to index places, receipts, and notes privately on device."}
           </p>
         </EmptyState>
       ) : (

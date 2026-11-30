@@ -3,6 +3,7 @@ import * as Graph from "../../gen/app__photos__memoryGraph.effect.vibe"
 import type { Effect as Out, Event, MemoryFilter } from "../../gen/app__photos__memoryGraph.effect.vibe"
 import {
   PhotoGraph,
+  type PhotoGraphAccess,
   type PhotoGraphAnswer,
   type PhotoGraphRecord,
   type PhotoGraphScanProgress,
@@ -17,6 +18,10 @@ export interface PhotoGraphSnapshot {
   readonly totalIndexed: number
   readonly totalInLibrary: number
   readonly remainingUnindexed: number
+  readonly skippedCount: number
+  readonly photoAccess: PhotoGraphAccess
+  readonly screenshotsOnly: boolean
+  readonly pickingPhotos: boolean
   readonly scanProgress?: PhotoGraphScanProgress
   readonly statusText: string
   readonly pendingQuestion: string
@@ -32,6 +37,10 @@ const emptySnapshot: PhotoGraphSnapshot = {
   totalIndexed: 0,
   totalInLibrary: 0,
   remainingUnindexed: 0,
+  skippedCount: 0,
+  photoAccess: "notDetermined",
+  screenshotsOnly: true,
+  pickingPhotos: false,
   statusText: "",
   pendingQuestion: "",
 }
@@ -82,8 +91,9 @@ effect function refreshSnapshot(): {
   const service = try PhotoGraph
   const shelf = try PhotoGraphShelf
   const prev = shelf.snapshot()
-  const status = service.status() catch () => undefined
-  const page = service.searchMemory("", 200) catch () => ({
+  const screenshotsOnly = prev.screenshotsOnly
+  const status = service.status(screenshotsOnly) catch () => undefined
+  const page = service.searchMemory("", 200, screenshotsOnly) catch () => ({
     records: [] as readonly PhotoGraphRecord[],
     totalCount: 0,
     remainingUnindexed: prev.remainingUnindexed,
@@ -93,6 +103,8 @@ effect function refreshSnapshot(): {
   const totalIndexed = Math.max(page.records.length, page.totalCount, status?.totalCount ?? 0)
   const totalInLibrary = status?.totalInLibrary ?? prev.totalInLibrary
   const remainingUnindexed = status?.remainingUnindexed ?? page.remainingUnindexed
+  const skippedCount = status?.skippedCount ?? prev.skippedCount
+  const photoAccess = status?.photoAccess ?? prev.photoAccess
   shelf.set({
     records: page.records,
     places,
@@ -100,6 +112,8 @@ effect function refreshSnapshot(): {
     totalIndexed,
     totalInLibrary,
     remainingUnindexed,
+    skippedCount,
+    photoAccess,
   })
   return { records: page.records, places, deadlines, totalIndexed, remainingUnindexed }
 }
@@ -108,6 +122,8 @@ effect function runScan(ticket: number): Event!!PhotoGraphWorld {
   const service = try PhotoGraph
   const shelf = try PhotoGraphShelf
   const prev = shelf.snapshot()
+  const screenshotsOnly = prev.screenshotsOnly
+  const scopeWord = screenshotsOnly ? "screenshots" : "photos"
   const plannedBatch = prev.remainingUnindexed > 0 ? Math.min(defaultBatchSize, prev.remainingUnindexed) : defaultBatchSize
   shelf.set({
     scanProgress: {
@@ -117,11 +133,11 @@ effect function runScan(ticket: number): Event!!PhotoGraphWorld {
       newlyIndexed: 0,
       remainingUnindexed: prev.remainingUnindexed,
       isScanning: true,
-      statusText: "Scanning screenshots…",
+      statusText: `Scanning ${scopeWord}…`,
     },
-    statusText: "Scanning screenshots…",
+    statusText: `Scanning ${scopeWord}…`,
   })
-  const scan = service.scanScreenshots(defaultBatchSize) catch () => undefined
+  const scan = service.scanScreenshots(defaultBatchSize, screenshotsOnly) catch () => undefined
   const loaded = try refreshSnapshot()
   const added = scan?.newlyIndexed ?? 0
   shelf.set({
@@ -146,8 +162,8 @@ effect function runScan(ticket: number): Event!!PhotoGraphWorld {
 effect function runCancelScan(): void!!PhotoGraphWorld {
   const service = try PhotoGraph
   const shelf = try PhotoGraphShelf
-  const _cancelled = service.cancelScan() catch () => false
-  shelf.set({ scanProgress: undefined, statusText: "Scan stopped" })
+  const _cancelled = service.cancelScan(shelf.snapshot().screenshotsOnly) catch () => false
+  shelf.set({ scanProgress: undefined, pickingPhotos: false, statusText: "Scan stopped" })
   try refreshSnapshot()
 }
 
@@ -240,21 +256,80 @@ const watchMemoryChanged = started(effect {
   })
 }, "watching Photo Graph memory changes")
 
-/** Trigger an on-device Vision OCR scan batch of device screenshots. */
+/** Trigger an on-device Vision OCR scan batch of device screenshots or photos. */
 export const scanPhotoGraph = effect {
   const machine = try Graph.Machine
   if (!Graph.canStartScan(try machine.get())) return false
   return try contained(machine.send({ type: "startScan" }), "starting Vision OCR screenshot scan")
 }
 
-/** Stop an in-flight Vision OCR screenshot scan cleanly so scanning never stays stuck. */
+/** Stop an in-flight Vision OCR scan or picked-photo import cleanly. */
 export const cancelPhotoGraphScan = effect {
   const machine = try Graph.Machine
-  if (!Graph.canCancelScan(try machine.get())) return false
-  return try contained(machine.send({ type: "cancelScan" }), "cancelling Vision OCR screenshot scan")
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  if (Graph.canCancelScan(try machine.get())) {
+    return try contained(machine.send({ type: "cancelScan" }), "cancelling Vision OCR screenshot scan")
+  }
+  if (!shelf.snapshot().pickingPhotos) return false
+  const _cancelled = service.cancelScan(shelf.snapshot().screenshotsOnly) catch () => false
+  shelf.set({ scanProgress: undefined, pickingPhotos: false, statusText: "Import stopped" })
+  try refreshSnapshot()
+  return true
 }
 
-/** Reload Photo Graph records, places, deadlines, and unindexed screenshot counts from the host. */
+/** Switch whether library scanning targets screenshots only or all photos in the library. */
+export const setPhotoGraphScope = (screenshotsOnly: boolean) => effect {
+  const shelf = try PhotoGraphShelf
+  if (shelf.snapshot().screenshotsOnly === screenshotsOnly) return false
+  shelf.set({ screenshotsOnly })
+  try refreshSnapshot()
+  return true
+}
+
+/** Open the native iOS multi-photo picker and index selected images directly on device. */
+export const pickPhotoGraphImages = effect {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  if (!service.present || shelf.snapshot().pickingPhotos) return false
+  shelf.set({ pickingPhotos: true })
+  const res = service.pickPhotos(50) catch () => undefined
+  shelf.set({
+    pickingPhotos: false,
+    scanProgress: undefined,
+    ...(res !== undefined && res.statusText !== "" ? { statusText: res.statusText } : {}),
+  })
+  try refreshSnapshot()
+  return res !== undefined && res.newlyIndexed > 0
+}
+
+/** Open iOS Limited Photos Picker so the owner can grant access to more photos. */
+export const selectMorePhotoGraphPhotos = effect {
+  const service = try PhotoGraph
+  const ok = service.selectMorePhotos() catch () => false
+  try refreshSnapshot()
+  return ok
+}
+
+/** Open iOS Settings for this app so the owner can enable Full Photos Access. */
+export const openPhotoGraphSettings = effect {
+  const service = try PhotoGraph
+  return service.openPhotoSettings() catch () => false
+}
+
+/** Clear skipped-photo records so previously skipped photos can be scanned again. */
+export const resetSkippedPhotoGraphAssets = effect {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  const ok = service.resetSkipped() catch () => false
+  if (ok) {
+    shelf.set({ statusText: "Cleared skipped photos — ready to re-scan." })
+  }
+  try refreshSnapshot()
+  return ok
+}
+
+/** Reload Photo Graph records, places, deadlines, and unindexed photo counts from the host. */
 export const refreshPhotoGraph = effect {
   try refreshSnapshot()
   return true

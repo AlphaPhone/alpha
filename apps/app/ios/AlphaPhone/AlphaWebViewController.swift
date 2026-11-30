@@ -1,8 +1,10 @@
 import Foundation
 import OSLog
 import Photos
+import PhotosUI
 import SafariServices
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 import ElizaMemoryGraphCore
 import ElizaPhotoGraphCore
@@ -10,6 +12,78 @@ import ElizaSafariExtensionCore
 import ElizaOSBridges
 
 private let webViewLogger = Logger(subsystem: "ai.alphacompute.alphaphone", category: "WebView")
+
+@MainActor
+private final class AlphaPhotoPickerCoordinator: NSObject, PHPickerViewControllerDelegate {
+    private var continuation: CheckedContinuation<[PickedPhotoInput], Never>?
+    private var retainedSelf: AlphaPhotoPickerCoordinator?
+
+    func present(limit: Int) async -> [PickedPhotoInput] {
+        guard let presenter = PhotoLibraryAccessHelper.topMostViewController() else {
+            return []
+        }
+        return await withCheckedContinuation { cont in
+            self.continuation = cont
+            self.retainedSelf = self
+            var config = PHPickerConfiguration(photoLibrary: .shared())
+            config.filter = .images
+            config.selectionLimit = max(1, min(limit, 50))
+            config.preferredAssetRepresentationMode = .current
+            let picker = PHPickerViewController(configuration: config)
+            picker.delegate = self
+            presenter.present(picker, animated: true)
+        }
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        let cont = continuation
+        continuation = nil
+        retainedSelf = nil
+
+        guard !results.isEmpty else {
+            cont?.resume(returning: [])
+            return
+        }
+
+        Task.detached(priority: .userInitiated) {
+            var inputs: [PickedPhotoInput] = []
+            inputs.reserveCapacity(results.count)
+            for result in results {
+                let provider = result.itemProvider
+                guard provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) else { continue }
+                let data: Data? = await withCheckedContinuation { dataCont in
+                    provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { rawData, _ in
+                        dataCont.resume(returning: rawData)
+                    }
+                }
+                guard let data, !data.isEmpty else { continue }
+                var capturedAt: Date?
+                var lat: Double?
+                var lon: Double?
+                var isScreenshot = false
+                if let assetId = result.assetIdentifier, !assetId.isEmpty {
+                    let fetch = PHAsset.fetchAssets(withLocalIdentifiers: [assetId], options: nil)
+                    if let asset = fetch.firstObject {
+                        capturedAt = asset.creationDate
+                        lat = asset.location?.coordinate.latitude
+                        lon = asset.location?.coordinate.longitude
+                        isScreenshot = asset.mediaSubtypes.contains(.photoScreenshot)
+                    }
+                }
+                inputs.append(PickedPhotoInput(
+                    id: result.assetIdentifier,
+                    imageData: data,
+                    capturedAt: capturedAt,
+                    latitude: lat,
+                    longitude: lon,
+                    isScreenshot: isScreenshot
+                ))
+            }
+            cont?.resume(returning: inputs)
+        }
+    }
+}
 
 @MainActor
 final class AlphaDistSchemeHandler: NSObject, WKURLSchemeHandler {
@@ -209,13 +283,39 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             name: .elizaMemoryGraphDidChange,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePhotoLibraryOrForegroundChange),
+            name: .elizaPhotoLibraryDidChange,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePhotoLibraryOrForegroundChange),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
+        PhotoLibraryChangeRelay.shared.ensureRegistered()
     }
 
     @objc nonisolated private func handleMemoryGraphDidChange() {
+        if ScreenshotScanner.shared.isScanningActive {
+            return
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
             self.emitEvent(plugin: "ElizaSafariExtension", event: "memoryChanged", payload: [String: Any]())
+        }
+    }
+
+    @objc nonisolated private func handlePhotoLibraryOrForegroundChange() {
+        if ScreenshotScanner.shared.isScanningActive {
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
         }
     }
 
@@ -377,6 +477,10 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             promiseMethods: [
                 "getStatus",
                 "scanScreenshots",
+                "pickPhotos",
+                "selectMorePhotos",
+                "openPhotoSettings",
+                "resetSkipped",
                 "cancelScan",
                 "runDemoOCR",
                 "searchMemory",
@@ -1178,14 +1282,17 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             return ["opened": opened]
 
         case ("ElizaPhotoGraph", "getStatus"):
+            let screenshotsOnly = (options["screenshotsOnly"] as? Bool) ?? true
             let stats = (try? await MemoryGraphDatabase.shared.stats()) ?? MemoryGraphStats()
-            let overview = await ScreenshotScanner.shared.libraryOverview(screenshotsOnly: true)
+            let overview = await ScreenshotScanner.shared.libraryOverview(screenshotsOnly: screenshotsOnly)
             return [
                 "totalCount": stats.totalCount,
                 "screenshotCount": stats.screenshotCount,
                 "safariCount": stats.safariCount,
                 "totalInLibrary": overview.totalInLibrary,
                 "remainingUnindexed": overview.remainingUnindexed,
+                "skippedCount": overview.skippedCount,
+                "photoAccess": overview.authorizationStatus.elizaAccessLevel.rawValue,
                 "isScanning": ScreenshotScanner.shared.isScanningActive,
                 "engine": OnDeviceIntelligence.activeEngineLabel,
             ]
@@ -1193,9 +1300,8 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             let screenshotsOnly = (options["screenshotsOnly"] as? Bool) ?? true
             let requestedBatch = (options["batchSize"] as? Int) ?? (options["limit"] as? Int) ?? 40
             let batchSize = max(1, min(requestedBatch, 200))
-            let beforeStats = (try? await MemoryGraphDatabase.shared.stats()) ?? MemoryGraphStats()
 
-            if let res = try? await ScreenshotScanner.shared.scanLibrary(
+            let res = try await ScreenshotScanner.shared.scanLibrary(
                 screenshotsOnly: screenshotsOnly,
                 batchSize: batchSize,
                 database: .shared,
@@ -1219,46 +1325,86 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                         )
                     }
                 }
-            ) {
-                let authStatus = await ScreenshotScanner.shared.authorizationStatus()
-                let isEmptyAuthorizedLibrary = res.totalInLibrary == 0
-                    && !res.wasCancelled
-                    && (authStatus == .authorized || authStatus == .limited)
-                    && beforeStats.screenshotCount == 0
-                if !isEmptyAuthorizedLibrary {
-                    emitEvent(
-                        plugin: "ElizaPhotoGraph",
-                        event: "scanProgress",
-                        payload: serializeScanProgress(res)
-                    )
-                    emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
-                    return serializeScanProgress(res)
+            )
+            emitEvent(
+                plugin: "ElizaPhotoGraph",
+                event: "scanProgress",
+                payload: serializeScanProgress(res)
+            )
+            emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
+            return serializeScanProgress(res)
+        case ("ElizaPhotoGraph", "pickPhotos"):
+            let requestedLimit = (options["limit"] as? Int) ?? 50
+            let coordinator = AlphaPhotoPickerCoordinator()
+            let picked = await coordinator.present(limit: requestedLimit)
+            guard !picked.isEmpty else {
+                return [
+                    "totalAssets": 0,
+                    "totalInLibrary": 0,
+                    "batchTotal": 0,
+                    "scannedAssets": 0,
+                    "scannedInBatch": 0,
+                    "newlyIndexed": 0,
+                    "skippedInBatch": 0,
+                    "remainingUnindexed": 0,
+                    "isScanning": false,
+                    "wasCancelled": true,
+                    "statusText": "",
+                ]
+            }
+            let res = try await ScreenshotScanner.shared.indexPickedPhotos(
+                picked,
+                database: .shared,
+                onProgress: { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.emitEvent(
+                            plugin: "ElizaPhotoGraph",
+                            event: "scanProgress",
+                            payload: self.serializeScanProgress(progress)
+                        )
+                    }
+                },
+                onRecordIndexed: { [weak self] record in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.emitEvent(
+                            plugin: "ElizaPhotoGraph",
+                            event: "memoryChanged",
+                            payload: ["record": self.serializeMemoryRecord(record)]
+                        )
+                    }
+                }
+            )
+            emitEvent(
+                plugin: "ElizaPhotoGraph",
+                event: "scanProgress",
+                payload: serializeScanProgress(res)
+            )
+            emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
+            return serializeScanProgress(res)
+        case ("ElizaPhotoGraph", "selectMorePhotos"):
+            let opened: Bool = await withCheckedContinuation { cont in
+                let started = PhotoLibraryAccessHelper.presentLimitedLibraryPicker { [weak self] _ in
+                    self?.emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
+                    cont.resume(returning: true)
+                }
+                if !started {
+                    cont.resume(returning: false)
                 }
             }
-
-            let newlyIndexed = (try? await ScreenshotScanner.shared.runLiveVisionOCRSamplePack()) ?? 0
-            let afterStats = (try? await MemoryGraphDatabase.shared.stats()) ?? MemoryGraphStats()
-            let fallbackPayload: [String: Any] = [
-                "totalAssets": afterStats.screenshotCount,
-                "totalInLibrary": afterStats.screenshotCount,
-                "batchTotal": afterStats.screenshotCount,
-                "scannedAssets": afterStats.screenshotCount,
-                "scannedInBatch": afterStats.screenshotCount,
-                "newlyIndexed": newlyIndexed,
-                "skippedInBatch": 0,
-                "remainingUnindexed": 0,
-                "isScanning": false,
-                "wasCancelled": false,
-                "statusText": newlyIndexed > 0
-                    ? "Indexed \(newlyIndexed) screenshots via Apple Vision OCR"
-                    : "\(afterStats.totalCount) on-device memories up to date",
-            ]
-            emitEvent(plugin: "ElizaPhotoGraph", event: "scanProgress", payload: fallbackPayload)
+            return ["ok": opened]
+        case ("ElizaPhotoGraph", "openPhotoSettings"):
+            let opened = PhotoLibraryAccessHelper.openAppSettings()
+            return ["opened": opened]
+        case ("ElizaPhotoGraph", "resetSkipped"):
+            await ScreenshotScanner.shared.resetSkippedAssets(database: .shared)
             emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
-            return fallbackPayload
+            return ["ok": true]
         case ("ElizaPhotoGraph", "cancelScan"):
+            let screenshotsOnly = (options["screenshotsOnly"] as? Bool) ?? true
             ScreenshotScanner.shared.cancelScan()
-            let overview = await ScreenshotScanner.shared.libraryOverview(screenshotsOnly: true)
+            let overview = await ScreenshotScanner.shared.libraryOverview(screenshotsOnly: screenshotsOnly)
             emitEvent(plugin: "ElizaPhotoGraph", event: "scanProgress", payload: [
                 "totalAssets": overview.totalInLibrary,
                 "totalInLibrary": overview.totalInLibrary,
@@ -1280,9 +1426,10 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         case ("ElizaPhotoGraph", "searchMemory"):
             let query = (options["query"] as? String) ?? ""
             let limit = (options["limit"] as? Int) ?? 200
+            let screenshotsOnly = (options["screenshotsOnly"] as? Bool) ?? true
             let records = (try? await MemoryGraphDatabase.shared.search(query: query, limit: limit)) ?? []
             let stats = (try? await MemoryGraphDatabase.shared.stats()) ?? MemoryGraphStats()
-            let overview = await ScreenshotScanner.shared.libraryOverview(screenshotsOnly: true)
+            let overview = await ScreenshotScanner.shared.libraryOverview(screenshotsOnly: screenshotsOnly)
             return [
                 "records": records.map(serializeMemoryRecord),
                 "totalCount": stats.totalCount,

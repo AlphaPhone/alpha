@@ -29,7 +29,9 @@
     <string>ai.elizaos.photograph.overnight-scan</string>
   </array>
   <key>NSPhotoLibraryUsageDescription</key>
-  <string>Alpha indexes your screenshots locally on-device with Apple Vision OCR so Ask Alpha can find saved places, receipts, and links privately.</string>
+  <string>Alpha indexes your photos and screenshots locally on-device with Apple Vision OCR so Ask Alpha can find saved places, receipts, and links privately.</string>
+  <key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+  <true/>
   <key>NSLocationWhenInUseUsageDescription</key>
   <string>Alpha uses your location for Maps and nearby saved places.</string>
   <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>

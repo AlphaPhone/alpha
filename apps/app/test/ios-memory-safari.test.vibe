@@ -26,9 +26,14 @@ import {
   deletePhotoGraphRecord,
   filterPhotoGraphRecords,
   memoryGraph,
+  openPhotoGraphSettings,
   openPhotoGraphUrl,
+  pickPhotoGraphImages,
+  resetSkippedPhotoGraphAssets,
   scanPhotoGraph,
+  selectMorePhotoGraphPhotos,
   selectPhotoGraphFilter,
+  setPhotoGraphScope,
 } from "../src/photos/memoryGraph.vibe"
 import {
   Device,
@@ -121,6 +126,11 @@ const sampleSafariPages: readonly SafariPageSummary[] = [
 
 interface PhotoGraphCalls {
   scans: number
+  picks: number
+  selectMore: number
+  openSettings: number
+  resets: number
+  lastScreenshotsOnly?: boolean
   cancels: number
   geofences: number
   asks: string[]
@@ -133,6 +143,7 @@ interface PhotoGraphCalls {
 
 function makePhotoGraphLayer(placesCount: number, calls: PhotoGraphCalls) {
   let rows: PhotoGraphRecord[] = [...sampleRecords]
+  let skippedCount = 3
   const manyPlaces: PhotoGraphRecord[] = Array.from({ length: placesCount }, (_, index) => ({
     ...sampleRecords[0],
     id: `place-${index + 1}`,
@@ -148,17 +159,23 @@ function makePhotoGraphLayer(placesCount: number, calls: PhotoGraphCalls) {
     present: true,
     scanProgress,
     memoryChanged,
-    status: () => sync(() => ({
-      totalCount: rows.length,
-      screenshotCount: rows.filter((item) => item.source === "screenshot").length,
-      safariCount: rows.filter((item) => item.source !== "screenshot").length,
-      totalInLibrary: 65,
-      remainingUnindexed: 40,
-      isScanning: false,
-      engine: "Apple FoundationModels (On-Device)",
-    })),
-    scanScreenshots: (batchSize = 40) => effect {
+    status: (screenshotsOnly = true) => sync(() => {
+      calls.lastScreenshotsOnly = screenshotsOnly
+      return {
+        totalCount: rows.length,
+        screenshotCount: rows.filter((item) => item.source === "screenshot").length,
+        safariCount: rows.filter((item) => item.source !== "screenshot").length,
+        totalInLibrary: screenshotsOnly ? 65 : 240,
+        remainingUnindexed: screenshotsOnly ? 40 : 215,
+        skippedCount,
+        photoAccess: "limited" as const,
+        isScanning: false,
+        engine: "Apple FoundationModels (On-Device)",
+      }
+    }),
+    scanScreenshots: (batchSize = 40, screenshotsOnly = true) => effect {
       calls.scans += 1
+      calls.lastScreenshotsOnly = screenshotsOnly
       if (calls.holdScan !== undefined) try Deferred.await(calls.holdScan)
       return {
         totalAssets: 65,
@@ -170,6 +187,31 @@ function makePhotoGraphLayer(placesCount: number, calls: PhotoGraphCalls) {
         statusText: "Indexed 2 new screenshots (25 left)",
       }
     },
+    pickPhotos: (limit = 50) => sync(() => {
+      calls.picks += 1
+      return {
+        totalAssets: Math.min(limit, 3),
+        totalInLibrary: 3,
+        batchTotal: 3,
+        scannedAssets: 3,
+        newlyIndexed: 3,
+        remainingUnindexed: 0,
+        statusText: "Added 3 picked photos to Memory Graph",
+      }
+    }),
+    selectMorePhotos: () => sync(() => {
+      calls.selectMore += 1
+      return true
+    }),
+    openPhotoSettings: () => sync(() => {
+      calls.openSettings += 1
+      return true
+    }),
+    resetSkipped: () => sync(() => {
+      calls.resets += 1
+      skippedCount = 0
+      return true
+    }),
     cancelScan: () => sync(() => {
       calls.cancels += 1
       return true
@@ -261,7 +303,19 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
   // spec/app/photos/memoryGraph.md, "Story: Index screenshots on device for Photo Graph"
   it.effect("scans screenshots with live progress, supports cancel, caps geofences at 20, searches/deletes records, and answers questions", effect () => {
     const holdScan = try Deferred.make<void>()
-    const calls: PhotoGraphCalls = { scans: 0, cancels: 0, geofences: 0, asks: [], deleted: [], opened: [], holdScan }
+    const calls: PhotoGraphCalls = {
+      scans: 0,
+      picks: 0,
+      selectMore: 0,
+      openSettings: 0,
+      resets: 0,
+      cancels: 0,
+      geofences: 0,
+      asks: [],
+      deleted: [],
+      opened: [],
+      holdScan,
+    }
     const base = Layer.mergeAll(
       KeyValueStore.layerMemory,
       makePhotoGraphLayer(25, calls),
@@ -340,6 +394,20 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
       for (let step = 0; step < 4; step += 1) try Effect.yieldNow
       expect((try machine.get()).answered).toBe(true)
       expect(shelf.snapshot().answer?.answer).toContain("Ramen Nagi")
+
+      expect(shelf.snapshot().photoAccess).toBe("limited")
+      expect(try setPhotoGraphScope(false)).toBe(true)
+      expect(calls.lastScreenshotsOnly).toBe(false)
+      expect(shelf.snapshot().totalInLibrary).toBe(240)
+      expect(try pickPhotoGraphImages).toBe(true)
+      expect(calls.picks).toBe(1)
+      expect(try selectMorePhotoGraphPhotos).toBe(true)
+      expect(calls.selectMore).toBe(1)
+      expect(try openPhotoGraphSettings).toBe(true)
+      expect(calls.openSettings).toBe(1)
+      expect(try resetSkippedPhotoGraphAssets).toBe(true)
+      expect(calls.resets).toBe(1)
+      expect(shelf.snapshot().skippedCount).toBe(0)
     }
   })
 
