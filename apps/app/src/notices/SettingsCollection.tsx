@@ -15,11 +15,11 @@ const historyWords: Record<string, string> = {
 
 function reviewCopy(selection: PolicySelection, label?: string): { title: string; label: string; detail?: string } | undefined {
   switch (selection.command) {
-    case "EnableCollection": return { title: "Read notifications from other apps?", label: "Turn on", detail: "Only the apps you choose." };
+    case "EnableCollection": return { title: "Read notifications from other apps?", label: "Turn on", detail: "Chosen apps only" };
     case "ResumeCollection": return { title: "Resume reading notifications?", label: "Resume" };
-    case "EnablePreview": return { title: "Allow notification previews?", label: "Allow", detail: label ? `Show ${label} previews?` : undefined };
+    case "EnablePreview": return { title: "Allow notification previews?", label: "Allow", detail: label ? `${label} previews` : undefined };
     case "EnableHistory": return { title: "Keep notification history?", label: "Turn on", detail: "100 events · 24 h · no text" };
-    case "ClearPolicyHistory": return { title: "Clear notification history?", label: "Clear", detail: "Can’t be undone." };
+    case "ClearPolicyHistory": return { title: "Clear notification history?", label: "Clear" };
     default: return undefined;
   }
 }

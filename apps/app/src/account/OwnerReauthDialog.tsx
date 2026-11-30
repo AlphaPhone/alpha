@@ -43,8 +43,8 @@ export function OwnerReauthDialog({
         <DialogTitle>Confirm it’s you</DialogTitle>
         <DialogDescription>
           {reauth.kind === "UseFactor"
-            ? `Finish confirming your Alpha Cloud account to connect ${target}.`
-            : `We sent a confirmation code to ${reauth.email} so Alpha can open ${target} authorization.`}
+            ? `Confirm account for ${target}`
+            : `Code sent to ${reauth.email}`}
         </DialogDescription>
         {reauth.kind === "Starting" ? (
           <div className="py-2"><Spinner label="Sending confirmation code" /></div>

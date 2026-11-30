@@ -15,6 +15,7 @@ import home from "../src/home/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, closeAll, drawn, fill, hardware, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
+import { saveEarlierDefaultHome } from "./fakes/launcher.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { agentEvent } from "./fakes/calendar.ts";
 import { actInApps, chooseApp, closeApps, openApps, told } from "../src/home/home.vibe";
@@ -154,6 +155,53 @@ describe("Home on a phone", () => {
     const { alpha } = await open(world, only("home"));
     await until(alpha, home.runtime(alpha), Home.Machine, (state) => state.host === "AsLauncher" && state.tiles.load.status === "Loaded");
     expect([tiles(), localStorage.getItem(savedKey)]).toEqual([["view:Reminders", "view:Clock", "view:Notes"], chosen]);
+  });
+
+  it('Upgrades older Home records and keeps later removals (spec/app/home/tiles.md, "What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults")', async () => {
+    const legacyV1 = JSON.stringify({
+      version: 1,
+      tiles: [{ tag: "Own", view: "Inbox" }, { tag: "Own", view: "Calendar" }, { tag: "Own", view: "Notes" }],
+    });
+    localStorage.setItem(savedKey, legacyV1);
+
+    const olderTiles = ["view:Inbox", "view:Calendar", "view:Clock", "view:Reminders", "view:Notes"];
+    const browser = await open({ ...scene(), phone: false }, only("home"));
+    await until(browser.alpha, home.runtime(browser.alpha), Home.Machine, (state) => state.tiles.load.status === "Loaded");
+    expect(tiles()).toEqual(olderTiles);
+    await browser.close();
+
+    const phoneWorld = holdingHome({ ...scene(), phone: true });
+    const openLauncher = async () => {
+      const launched = await open(phoneWorld, only("home"));
+      const homes = home.runtime(launched.alpha);
+      await until(launched.alpha, homes, Home.Machine, (state) => state.host === "AsLauncher" && state.tiles.load.status === "Loaded");
+      return { ...launched, homes };
+    };
+    const earlierAndroid = await openLauncher();
+    expect(tiles()).toEqual(olderTiles);
+    await earlierAndroid.close();
+
+    localStorage.setItem(savedKey, JSON.stringify({
+      version: 2,
+      tiles: [{ tag: "Own", view: "Wallet" }, { tag: "Own", view: "Inbox" }, { tag: "Own", view: "Settings" }],
+    }));
+    const customized = await openLauncher();
+    expect(tiles()).toEqual(["view:Wallet", "view:Inbox", "view:Settings"]);
+    await customized.close();
+
+    localStorage.removeItem(savedKey);
+    saveEarlierDefaultHome();
+    const android = await openLauncher();
+    expect(tiles()).toEqual(alphaApps);
+
+    await drawn(() => held("Slack"));
+    await until(android.alpha, android.homes, Home.Machine, (state) => state.editing);
+    await press("Remove Slack");
+    await until(android.alpha, android.homes, Home.Machine, (state) => state.tiles.save.outcome === "Confirmed");
+    await android.close();
+
+    await openLauncher();
+    expect(tiles()).toEqual(alphaApps.filter((tile) => tile !== "view:Slack"));
   });
 
   it.each([false, true])("Opens an app or Apps beside the landscape Ask sheet with coarse pointer %s (spec/app/home/index.md, \"An Alpha tile beside the landscape Ask sheet opens its app and lowers Ask Alpha to rest\"; spec/app/shell/index.md, \"Apps can open beside the landscape Ask sheet and Close leaves Ask open\")", async (coarse) => {
@@ -362,14 +410,18 @@ describe("Home on a phone", () => {
     await press("Telegram");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Telegram");
     await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-auth]")?.textContent).toContain("Sign in to Telegram"));
-    await hardware("home");
+    await press("Back");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
     await press("Wallet");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Wallet");
-    await hardware("home");
+    await vi.waitFor(() => expect(document.querySelector("section[aria-label='Wallet']")).not.toBeNull());
+    await press("Back");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
     await press("Slack");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-slack-auth]")?.textContent).toContain("Connect Slack"));
+    await press("Back");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
   });
 
   it('Keeps underlying native app menu, App info and pin rules intact while Apps drawer UI is suppressed (spec/app/home/drawer.md, "Story: Act on an installed app from its menu")', async () => {
@@ -644,7 +696,7 @@ describe("Home on a phone", () => {
     await pressCard("4 unread");
     await showing("Inbox");
 
-    // spec/app/digests/index.md, "Home shows the newest kept result of the owner that ran, finished or failed, through a restart; a result that did not run never replaces it, and a page of another owner never reaches it"
+    // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
     await keepDigests(alpha, digestScope({ agentId: world.notes.owner, identityId: world.notes.ownerIdentity }), [digestResult(1, "failed", "The morning brief could not run.")]);
     await hardware("home");
     await showing();
@@ -691,12 +743,13 @@ describe("Home on a phone", () => {
 
     const started = native.manualLeases.length;
     native.incoming = [initial, missed, refreshed];
-    await press("Refresh digests");
+    await later(alpha, 30_000);
     await vi.waitFor(() => expect(results()).toHaveLength(3), { timeout: 5_000 });
     expect(native.manualLeases.slice(started)).toEqual([native.snapshot.lease]);
 
+    const refreshedLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(Date.parse(refreshed.scheduledAt));
     await drawn(() => {
-      const row = results().find((item) => item.textContent?.includes(new Date(refreshed.scheduledAt).toLocaleString()));
+      const row = results().find((item) => item.textContent?.includes(refreshedLabel));
       if (row === undefined) throw new Error("Refreshed digest unavailable");
       row.click();
     });
@@ -818,7 +871,7 @@ describe("Home on a phone", () => {
 });
 
 describe("Home in a browser", () => {
-  // spec/app/digests/index.md, "Home shows the newest kept result of the owner that ran, finished or failed, through a restart; a result that did not run never replaces it, and a page of another owner never reaches it"
+  // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
   it("Shows the current owner's retained brief after restart (spec/app/digests/index.md, \"Story: Receive results without losing or repeating one\")", async () => {
     const world = scene();
     const setup = await open(world);

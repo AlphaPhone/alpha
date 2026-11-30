@@ -17,7 +17,7 @@ release owner updates an image by hand, and four drills prove recovery.
 ### The channel is pinned to its manifest, hosts, product, device, OTA certificate and AVB key, with no key rotation, no data wipe and no downgrade
 
 The manifest is `alpha-os-update.json` under the release tagged `os-pilot`
-of Alpha's repository, eliza-research/alpha, where the launcher channel
+of Alpha's repository, AlphaPhone/alpha, where the launcher channel
 also lives ([Release](./index.md)).
 
 ```quint
@@ -35,14 +35,19 @@ type Gates = {
   signedImage: bool, channel: bool, trust: bool, selinux: bool, engine: bool, recovery: bool,
   cacheRetention: bool, candidateRecovery: bool,
 }
+type OsPublishStage = OsIdle | OsUploaded | OsVerified | OsPublished | OsAbandoned
+type OsChannel = {
+  stage: OsPublishStage, candidateTimestamp: int, pointerTimestamp: int,
+  verified: bool, pointerRead: bool, reused: bool,
+}
 type Os = {
   staged: bool, enabled: bool, gates: Gates,
   installed: int, target: ImageRecord, apply: Apply, resumed: bool, knownGood: int, applied: Set[int],
-  seen: Ran, drills: Drills,
+  seen: Ran, drills: Drills, channel: OsChannel,
 }
 
 pure val pinned: Profile = {
-  manifest: "https://github.com/eliza-research/alpha/releases/download/os-pilot/alpha-os-update.json",
+  manifest: "https://github.com/AlphaPhone/alpha/releases/download/os-pilot/alpha-os-update.json",
   hosts: "github.com release-assets.githubusercontent.com objects.githubusercontent.com storage.googleapis.com",
   product: "alpha_stallion_phone", device: "stallion",
   certificate: "66046a0729fe8d14b9bb53051b2225b396f7bcb07b2a757eac6fc799b1aee11e",
@@ -54,11 +59,15 @@ pure val noGates: Gates = {
   cacheRetention: false, candidateRecovery: false,
 }
 pure val stock: ImageRecord = { build: 0, product: "", device: "", certificate: "", avb: "", wipe: false }
+pure val initialOsChannel: OsChannel = {
+  stage: OsIdle, candidateTimestamp: 0, pointerTimestamp: 0, verified: false, pointerRead: false, reused: false,
+}
 pure val initial: Os = {
   staged: false, enabled: false, gates: noGates,
   installed: 0, target: stock, apply: Steady, resumed: false, knownGood: 0, applied: Set(),
   seen: { signedRan: false, interruptedRan: false, rollbackRan: false, stockRan: false },
   drills: { signedUpdate: NotRun, interruptedUpdate: NotRun, compatibleRollback: NotRun, stockRecovery: NotRun },
+  channel: initialOsChannel,
 }
 
 pure def result(s: Os, drill: Drill): Result =
@@ -251,7 +260,10 @@ pure def fallback(s: Os, toStock: bool, image: str): Os =
 ### A phone can fall back from an interrupted update
 
 ```quint
-pure def sometimesRecoveredFromAnInterruption(s: Os): bool = s.seen.interruptedRan and not(s.resumed)
+pure def sometimesCanFallBackFromInterruption(s: Os): bool =
+  val recovered = fallback(s, true, stockFactoryImage)
+  s.apply == Interrupted and canFallback(s, true, stockFactoryImage)
+    and recovered.apply == Steady and recovered.installed == stock.build and recovered.seen.interruptedRan
 ```
 
 ## Story: Run the drills
@@ -348,6 +360,180 @@ pure def osSignedKept(signed: OsSigned): bool =
 pure def lawAWipingUpdateIsNeverKept(signed: OsSigned): bool = signed.wipes implies not(osSignedKept(signed))
 ```
 
+## Story: Publish a signed OS update
+
+> As the release owner, I want a signed OS update published to the OS channel
+> only after its immutable archive verifies anonymously for size, digest,
+> enrolled release certificate, target identity and monotonic build time, so
+> that phones on the channel never see a broken, wiping or downgrading manifest.
+
+### The OS channel lives on Alpha's repository, AlphaPhone/alpha, under os-pilot, and keeps archives of its earlier repository names valid
+
+`alpha-os-update.json` names an HTTPS archive on the pinned hosts reachable
+within at most three redirects, matching the on-device updater's redirect cap,
+and bounded to 12 GiB.
+
+```quint
+pure val osChannelRepository = "AlphaPhone/alpha"
+pure val osChannelRepositoryId = 1396333361
+pure val osChannelTag = "os-pilot"
+pure val osChannelManifest = "alpha-os-update.json"
+pure val maxOsRedirects = 3
+pure val maxOsBytes = 12884901888
+pure val osEarlierRepositories = Set("eliza-research/alpha", "eliza-research/alphaphone", "alphacompute/alpha", "alphacompute/alphaphone")
+
+pure def osKeptBy(repository: str): bool = repository == osChannelRepository or osEarlierRepositories.contains(repository)
+```
+
+### An OS manifest is admitted only for schema 1, the pinned product, device and enrolled release key, over anonymous HTTPS on an allowed host within three redirects, up to 12 GiB, with no wipe and no downgrade
+
+```quint
+type OsManifest = {
+  schema: int, product: str, device: str, https: bool, credentials: bool, allowedHost: bool,
+  redirects: int, sha256Valid: bool, bytes: int, fingerprintValid: bool, timestamp: int,
+  signedByEnrolled: bool, wipes: bool, downgrades: bool,
+}
+
+pure def osManifestValid(m: OsManifest): bool =
+  m.schema == 1 and m.product == pinned.product and m.device == pinned.device
+    and m.https and not(m.credentials) and m.allowedHost
+    and m.redirects >= 0 and m.redirects <= maxOsRedirects
+    and m.sha256Valid and m.bytes > 0 and m.bytes <= maxOsBytes
+    and m.fingerprintValid and m.timestamp > 0
+    and m.signedByEnrolled and not(m.wipes) and not(m.downgrades)
+
+pure def lawOsManifestExceedingRedirectsIsRefused(manifest: OsManifest): bool =
+  manifest.redirects > maxOsRedirects implies not(osManifestValid(manifest))
+
+pure def lawWipingOrDowngradingOsManifestIsRefused(manifest: OsManifest): bool =
+  (manifest.wipes or manifest.downgrades) implies not(osManifestValid(manifest))
+```
+
+### Observing the live OS manifest raises the channel's pointer timestamp and never lowers it
+
+```quint
+pure def canObserveOsPointer(s: Os, observedTimestamp: int): bool =
+  observedTimestamp > s.channel.pointerTimestamp and (s.channel.stage != OsPublished or s.channel.pointerRead)
+
+pure def observeOsPointer(s: Os, observedTimestamp: int): Os =
+  val wasPublished = s.channel.stage == OsPublished
+  {
+    ...s,
+    channel: {
+      ...s.channel,
+      stage: if (wasPublished) OsIdle else s.channel.stage,
+      verified: if (wasPublished) false else s.channel.verified,
+      pointerRead: false,
+      pointerTimestamp: observedTimestamp,
+    },
+  }
+```
+
+### An admitted OS archive is uploaded immutably above the channel's current timestamp; an existing object of the same name is reused, never overwritten
+
+```quint
+pure def canUploadOs(s: Os, manifest: OsManifest, existing: bool): bool =
+  (s.channel.stage == OsIdle or s.channel.stage == OsAbandoned or (s.channel.stage == OsPublished and s.channel.pointerRead))
+    and osManifestValid(manifest) and manifest.timestamp > s.channel.pointerTimestamp
+
+pure def uploadOs(s: Os, manifest: OsManifest, existing: bool): Os =
+  {
+    ...s,
+    channel: {
+      ...s.channel,
+      stage: OsUploaded, candidateTimestamp: manifest.timestamp,
+      verified: false, pointerRead: false, reused: existing,
+    },
+  }
+```
+
+### The anonymous OS download must verify exact size, digest and enrolled certificate before the manifest pointer moves, and an unverified upload can be abandoned
+
+```quint
+pure def canVerifyOsDownload(s: Os, exact: bool): bool = s.channel.stage == OsUploaded
+
+pure def verifyOsDownload(s: Os, exact: bool): Os =
+  if (exact) { ...s, channel: { ...s.channel, stage: OsVerified, verified: true } } else s
+
+pure def canAbandonOs(s: Os): bool = s.channel.stage == OsUploaded or s.channel.stage == OsVerified
+
+pure def abandonOs(s: Os): Os =
+  { ...s, channel: { ...s.channel, stage: OsAbandoned, verified: false, pointerRead: false } }
+```
+
+### The OS manifest moves only after the download verified, with the archive present, the channel unchanged and the candidate newer than the pointer; reading the manifest back settles, repairs or abandons it
+
+```quint
+pure def canMoveOsPointer(s: Os, present: bool, unchanged: bool): bool =
+  s.channel.stage == OsVerified and s.channel.verified and present and unchanged
+    and s.channel.candidateTimestamp > s.channel.pointerTimestamp
+
+pure def moveOsPointer(s: Os, present: bool, unchanged: bool): Os =
+  { ...s, channel: { ...s.channel, stage: OsPublished, pointerRead: false } }
+
+pure def canReadBackOs(s: Os, namedTimestamp: int): bool =
+  s.channel.stage == OsPublished and not(s.channel.pointerRead) and namedTimestamp >= s.channel.pointerTimestamp
+
+pure def readBackOs(s: Os, namedTimestamp: int): Os =
+  if (namedTimestamp == s.channel.candidateTimestamp)
+    { ...s, channel: { ...s.channel, pointerTimestamp: namedTimestamp, pointerRead: true } }
+  else if (namedTimestamp < s.channel.candidateTimestamp)
+    { ...s, channel: { ...s.channel, stage: OsVerified, pointerTimestamp: namedTimestamp } }
+  else
+    { ...s, channel: { ...s.channel, stage: OsAbandoned, verified: false, pointerTimestamp: namedTimestamp } }
+```
+
+### The OS manifest pointer only moves after its archive verified anonymously
+
+```quint
+pure def alwaysOsPointerFollowsVerifiedDownload(s: Os): bool =
+  (s.channel.stage == OsVerified or s.channel.stage == OsPublished) implies s.channel.verified
+```
+
+### An OS manifest read back as naming this release matches its candidate timestamp
+
+```quint
+pure def alwaysOsReadBackMatchesCandidate(s: Os): bool =
+  s.channel.pointerRead implies (s.channel.stage == OsPublished and s.channel.pointerTimestamp == s.channel.candidateTimestamp)
+```
+
+### The published OS timestamp never falls, and moves only from a verified newer candidate
+
+```quint
+pure def stepOsPointerTimestampOnlyAdvances(before: Os, via: str, after: Os): bool =
+  after.channel.pointerTimestamp >= before.channel.pointerTimestamp
+    and (via == "moveOsPointer" implies (before.channel.verified and before.channel.candidateTimestamp > before.channel.pointerTimestamp))
+```
+
+### The OS channel is healthy only when its live manifest is valid and at least the last observed timestamp
+
+```quint
+pure def osChannelHealthy(manifest: OsManifest, liveTimestamp: int): bool =
+  osManifestValid(manifest) and manifest.timestamp >= liveTimestamp
+
+pure def lawUnverifiedOsManifestIsUnhealthy(manifest: OsManifest, liveTimestamp: int): bool =
+  not(manifest.signedByEnrolled) implies not(osChannelHealthy(manifest, liveTimestamp))
+```
+
+### An OS update can be published, abandoned or repaired
+
+```quint
+pure def sometimesOsPublished(s: Os): bool = s.channel.stage == OsPublished and s.channel.pointerRead
+
+pure def sometimesOsAbandoned(s: Os): bool = s.channel.stage == OsAbandoned
+
+pure def sometimesOsCanBeRepaired(s: Os): bool =
+  val namedBeforeRetry = s.channel.pointerTimestamp
+  val candidateBuildTime = s.channel.candidateTimestamp
+  val repairState = readBackOs(s, namedBeforeRetry)
+  val retryState = moveOsPointer(repairState, true, true)
+  val confirmedState = readBackOs(retryState, candidateBuildTime)
+  namedBeforeRetry > 0 and namedBeforeRetry < candidateBuildTime and canReadBackOs(s, namedBeforeRetry)
+    and repairState.channel.stage == OsVerified and repairState.channel.pointerTimestamp == namedBeforeRetry
+    and canMoveOsPointer(repairState, true, true) and canReadBackOs(retryState, candidateBuildTime)
+    and confirmedState.channel.pointerRead and confirmedState.channel.pointerTimestamp == candidateBuildTime
+```
+
 ### What the simulator tries
 
 ```quint
@@ -366,6 +552,23 @@ pure val keptBuild: OsBuild = { signersKept: true, bootKeysKept: true, abUpdate:
 pure val unsignedValues = Set(keptBuild, { ...keptBuild, dataPartitions: true }, { ...keptBuild, signersKept: false })
 pure val signedUpdate: OsSigned = { enrolled: true, oneSigner: true, postBuild: true, postTime: true, wipes: false, downgrades: false }
 pure val signedValues = Set(signedUpdate, { ...signedUpdate, wipes: true }, { ...signedUpdate, enrolled: false })
+pure val goodOsManifest: OsManifest = {
+  schema: 1, product: pinned.product, device: pinned.device, https: true, credentials: false, allowedHost: true,
+  redirects: 1, sha256Valid: true, bytes: 4096, fingerprintValid: true, timestamp: 10,
+  signedByEnrolled: true, wipes: false, downgrades: false,
+}
+pure val manifestValues =
+  Set(goodOsManifest)
+    .union(Set({ ...goodOsManifest, timestamp: 20 }))
+    .union(Set({ ...goodOsManifest, redirects: 4 }))
+    .union(Set({ ...goodOsManifest, wipes: true }))
+    .union(Set({ ...goodOsManifest, downgrades: true }))
+    .union(Set({ ...goodOsManifest, signedByEnrolled: false }))
+pure val observedTimestampValues = Set(0, 5, 10, 25)
+pure val namedTimestampValues = Set(0, 5, 10, 20, 25)
+pure val liveTimestampValues = Set(0, 10, 25)
+pure val eval_witness_sometimesCanFallBackFromInterruption = (("check", stock, release(1)), "startApply", "interrupt")
+pure val eval_witness_sometimesOsCanBeRepaired = (("observeOsPointer", 5), ("uploadOs", goodOsManifest, false), ("verifyOsDownload", true), ("moveOsPointer", true, true))
 pure val weight_pass = 12
 pure val weight_recordDrill = 6
 pure val weight_enable = 4

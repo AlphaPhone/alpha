@@ -5,11 +5,13 @@ import {
   AI_MODE_KEY,
   type AiMode,
   DEFAULT_LOCAL_MODEL_ID,
+  LLM_MODE_KEY,
   LOCAL_MODEL_KEY,
   type LocalLlmCatalogSnapshot,
   type LocalLlmDownloadProgress,
   type LocalLlmDownloadResult,
   PINNED_LOCAL_MODELS,
+  type VoiceMode,
   activateLocalModel,
   cancelLocalModelDownload,
   deleteLocalModel,
@@ -125,14 +127,31 @@ export function useAccountShelf(runtime: AccountRuntime): AccountDetailsSnapshot
   return useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
 }
 
-/** Switches the persisted AI execution mode (`local`, `cloud`, or `own-key`) via AccountShelf. */
+/** Switches the persisted LLM execution mode (`local`, `cloud`, or `own-key`) via AccountShelf. */
 export function setAccountAiMode(runtime: AccountRuntime, mode: AiMode, localModel?: string): Promise<boolean> {
   return runtime.runPromise(AccountShelf.use((service) => service.setAiMode(mode, localModel))).catch(() => false);
 }
 
-/** Opens an external Cloud billing or invoice URL via AccountShelf. */
-export function openAccountExternal(runtime: AccountRuntime, url: string): Promise<boolean> {
-  return runtime.runPromise(AccountShelf.use((service) => service.openExternal(url))).catch(() => false);
+/** Switches the persisted independent Voice provider (`local` Paradee or `cloud` Eliza Cloud) via AccountShelf. */
+export function setAccountVoiceMode(runtime: AccountRuntime, mode: VoiceMode): Promise<boolean> {
+  return runtime.runPromise(AccountShelf.use((service) => service.setVoiceMode(mode))).catch(() => false);
+}
+
+const portalFailureMessage = "Could not open Stripe billing. Try again.";
+
+/** Opens an external Cloud billing or invoice URL via AccountShelf, surfacing a notice if opening fails. */
+export async function openAccountExternal(runtime: AccountRuntime, url: string): Promise<boolean> {
+  await runtime.runPromise(AccountShelf.use((service) => service.update((now) => ({ ...now, portalNotice: undefined })))).catch(() => undefined);
+  const opened = await runtime.runPromise(AccountShelf.use((service) => service.openExternal(url))).catch(() => false);
+  if (!opened) {
+    await runtime.runPromise(AccountShelf.use((service) => service.update((now) => ({ ...now, portalNotice: portalFailureMessage })))).catch(() => undefined);
+  }
+  return opened;
+}
+
+/** Clears any displayed Stripe billing portal failure banner on AccountShelf. */
+export function dismissAccountPortalNotice(runtime: AccountRuntime): Promise<void> {
+  return runtime.runPromise(AccountShelf.use((service) => service.update((now) => ({ ...now, portalNotice: undefined })))).catch(() => undefined);
 }
 
 interface LocalLlmActions {
@@ -248,7 +267,7 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
     }
     if (stopPrefs === undefined) {
       stopPrefs = subscribeSharedPreferences((change) => {
-        if (change.key === AI_MODE_KEY || change.key === LOCAL_MODEL_KEY) {
+        if (change.key === LLM_MODE_KEY || change.key === AI_MODE_KEY || change.key === LOCAL_MODEL_KEY) {
           refresh();
         }
       });
@@ -292,13 +311,13 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
           ...state,
           busyModelId: undefined,
           meteredPromptModelId: modelId,
-          notice: "You’re on a metered network. Connect to Wi-Fi or confirm downloading over cellular.",
+          notice: "Metered network · Wi-Fi recommended",
         });
       } else if (!result.ok) {
         setState({
           ...state,
           busyModelId: undefined,
-          notice: result.error ?? "Couldn’t start model download.",
+          notice: result.error ?? "Couldn’t start download",
         });
       } else {
         setState({ ...state, busyModelId: undefined });
@@ -319,7 +338,7 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
       setState({
         ...state,
         busyModelId: undefined,
-        ...(ok ? {} : { notice: "Couldn’t activate that local model. Verify it is downloaded." }),
+        ...(ok ? {} : { notice: "Couldn’t activate model" }),
       });
       refresh();
       return ok;

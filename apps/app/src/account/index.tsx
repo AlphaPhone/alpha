@@ -1,6 +1,6 @@
 // spec/app/account/billing.md, "The plans and their prices are read from Cloud, and only the newest reading is taken"; spec/app/settings/index.md, "Each page links to what another area owns there"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"; spec/kit/read.md, "Story: Read from outside"
 import { AuthMark, Button, cn, Dialog, DialogContent, DialogTitle, Input, Sheet, SheetContent, Spinner, StatusDot } from "@repo/ui";
-import { ChevronDown, RotateCw, Ticket, X } from "lucide-react";
+import { ChevronDown, RotateCw, Ticket } from "lucide-react";
 import { normalizeSubscriptionCode, type SnapshotSubscription } from "@elizaos/cloud";
 import { Effect, Exit, Layer } from "effect";
 import { type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
@@ -15,8 +15,9 @@ import { showing } from "../../gen/app__shell.ts";
 import {
   AI_MODE_KEY,
   type AiMode,
+  LLM_MODE_KEY,
   parseAiMode,
-  readStoredAiMode,
+  readStoredLlmMode,
   subscribeSharedPreferences,
 } from "../platform/index.vibe";
 import { area, type Alpha, type Area, type Resident, type Shown } from "../runtime/ui.tsx";
@@ -111,7 +112,7 @@ function Plans({ runtime, shelf, canSubscribe, subscription }: {
                   <strong className="text-lg font-semibold">{offer.name}</strong>
                   <span className="text-sm">{price(offer.amountCents)}<span className="text-muted-foreground">/month</span></span>
                 </div>
-                {Number.isFinite(allowance) ? <p className="text-sm text-muted-foreground">{price(Math.round(allowance * 100))} of AI usage each month</p> : null}
+                {Number.isFinite(allowance) ? <p className="text-sm text-muted-foreground">{price(Math.round(allowance * 100))}/mo allowance</p> : null}
                 {canSubscribe && catalog?.buyer && !shown && can(review)
                   ? <Button className="mt-2" aria-label={`Review ${offer.name} subscription`} onClick={() => void send(review)}>Subscribe</Button> : null}
               </li>
@@ -266,7 +267,7 @@ function aiModeStoreFor(alpha: Alpha): AiModeStore {
     for (const listener of listeners) listener();
   };
 
-  const syncMode = alpha.runtime.runSyncExit(readStoredAiMode());
+  const syncMode = alpha.runtime.runSyncExit(readStoredLlmMode());
   if (Exit.isSuccess(syncMode)) {
     current = syncMode.value;
     hydrated = true;
@@ -277,7 +278,7 @@ function aiModeStoreFor(alpha: Alpha): AiModeStore {
       listeners.add(listener);
       if (!hydrated) {
         hydrated = true;
-        void alpha.runtime.runPromise(readStoredAiMode()).then((mode) => {
+        void alpha.runtime.runPromise(readStoredLlmMode()).then((mode) => {
           if (mode !== current) {
             current = mode;
             notify();
@@ -286,7 +287,7 @@ function aiModeStoreFor(alpha: Alpha): AiModeStore {
       }
       if (stopPrefs === undefined) {
         stopPrefs = subscribeSharedPreferences((change) => {
-          if (change.key !== AI_MODE_KEY) return;
+          if (change.key !== LLM_MODE_KEY && change.key !== AI_MODE_KEY) return;
           const next = parseAiMode(change.value);
           if (next !== current) {
             current = next;
@@ -381,12 +382,12 @@ function AccountCodes({ runtime }: Pick<Shown<Resident | CheckoutRuntime | CodeR
   const ownCodeExit = state.referral.status === "Loaded" ? runtime.runSyncExit(referralCode(state.authority)) : undefined;
   const ownCode = ownCodeExit && Exit.isSuccess(ownCodeExit) ? ownCodeExit.value : undefined;
   const busy = sending || state.unsettled || billing.unsettled || billing.pending || billing.visit.open || billing.visit.orphan;
-  const message = state.notice === "Redeemed" ? "Code redeemed" : state.notice === "NotRedeemed" ? "The code couldn’t be redeemed."
-    : state.notice === "ReferralApplied" ? "Referral applied."
-    : state.notice === "ReferralInvalid" ? "That referral code is invalid."
-    : state.notice === "ReferralUsed" ? "A referral was already applied."
-    : state.notice === "ReferralRefused" ? "The referral couldn’t be applied."
-    : state.notice === "OutcomeUnknown" ? "Alpha couldn’t confirm the outcome. Check your plan before using another code." : "";
+  const message = state.notice === "Redeemed" ? "Code redeemed" : state.notice === "NotRedeemed" ? "Couldn’t redeem code"
+    : state.notice === "ReferralApplied" ? "Referral applied"
+    : state.notice === "ReferralInvalid" ? "Invalid referral code"
+    : state.notice === "ReferralUsed" ? "Referral already applied"
+    : state.notice === "ReferralRefused" ? "Couldn’t apply referral"
+    : state.notice === "OutcomeUnknown" ? "Status unconfirmed · Check plan" : "";
   return (
     <details className="rounded-lg border px-3 py-2">
       <summary className="flex min-h-9 cursor-pointer items-center gap-2 rounded-sm text-sm font-medium">
@@ -443,11 +444,10 @@ export function AccountSheetFrame({ open, onClose, children }: { open: boolean; 
     <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent
         title="Account"
-        className="max-h-dvh max-w-105 gap-2.5 before:hidden bg-background px-6.5 pt-9 pb-[max(--spacing(7),var(--alpha-safe-bottom))] text-foreground [&_h2]:flex [&_h2]:min-h-12 [&_h2]:items-center [&_h2]:text-title"
+        closeLabel="Close Account"
+        className="max-w-105 gap-2.5 bg-background px-6.5 pt-9 pb-[max(--spacing(7),var(--alpha-safe-bottom))] text-foreground [&_h2]:flex [&_h2]:min-h-12 [&_h2]:items-center [&_h2]:text-title"
         actions={<Button variant="secondary" className="mt-2 rounded-lg" onClick={onClose}>Done</Button>}
       >
-        <span aria-hidden className="absolute inset-x-0 top-3 mx-auto h-1 w-8 rounded-full bg-border" />
-        <Button variant="ghost" size="icon" aria-label="Close Account" className="absolute top-9 right-6.5 size-12" onClick={onClose}><X /></Button>
         {children}
       </SheetContent>
     </Sheet>

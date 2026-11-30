@@ -30,7 +30,7 @@ pure def clearSite(s: Site, origin: int, loaded: bool): Step =
   { state: { ...s, clearing: true, clear: s.clear + 1, clearedOrigin: origin }, out: List(Clear({ ticket: s.clear + 1 })) }
 ```
 
-### Cleared data forgets the answers given to that site; a clearing that fails forgets nothing
+### Cleared data remembers the site that was cleared; a clearing that fails changes nothing
 
 ```quint
 pure def canCleared(s: Site, ticket: int): bool = s.clearing and ticket == s.clear

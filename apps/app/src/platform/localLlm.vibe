@@ -3,9 +3,16 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { Agent } from "./agent.vibe"
 import { subscribePluginListener } from "./capacitor.ts"
 import { registered } from "./device.vibe"
+import { notifyLocalSharedPreference } from "./sharedStore.vibe"
 
-/** Shared preference key selecting the active AI execution mode across AlphaCore and all thin apps. */
+/** Earlier shared preference key mirrored alongside `alpha.llmMode` for compatibility. */
 export const AI_MODE_KEY = "alpha.aiMode"
+
+/** Shared preference key selecting the active LLM provider (`"local" | "cloud" | "own-key"`). */
+export const LLM_MODE_KEY = "alpha.llmMode"
+
+/** Shared preference key selecting the active Voice provider (`"local" | "cloud"`) independently of LLM. */
+export const VOICE_MODE_KEY = "alpha.voiceMode"
 
 /** Shared preference key naming the preferred on-device GGUF model id. */
 export const LOCAL_MODEL_KEY = "alpha.localModel"
@@ -13,8 +20,11 @@ export const LOCAL_MODEL_KEY = "alpha.localModel"
 /** Default recommended on-device model id for Pixel 10a and 8 GB class Android phones. */
 export const DEFAULT_LOCAL_MODEL_ID = "gemma-4-e2b-it-q4"
 
-/** Active AI backend mode persisted in `AlphaPreferences`. */
+/** Active LLM backend mode persisted in `AlphaPreferences`. */
 export type AiMode = "local" | "cloud" | "own-key"
+
+/** Active Voice backend mode persisted in `AlphaPreferences` independently of `AiMode`. */
+export type VoiceMode = "local" | "cloud"
 
 /** Memory fit classification for an on-device GGUF model relative to device RAM. */
 export type LocalModelFit = "fits" | "tight" | "insufficient"
@@ -147,6 +157,12 @@ export const PINNED_LOCAL_MODELS: ReadonlyArray<LocalLlmModel> = [
 /** Parses an untrusted mode string into a validated `AiMode`. */
 export function parseAiMode(raw: string | null | undefined): AiMode | undefined {
   if (raw === "local" || raw === "cloud" || raw === "own-key") return raw
+  return undefined
+}
+
+/** Parses an untrusted voice mode string into a validated `VoiceMode`. */
+export function parseVoiceMode(raw: string | null | undefined): VoiceMode | undefined {
+  if (raw === "local" || raw === "cloud") return raw
   return undefined
 }
 
@@ -376,20 +392,64 @@ function decodeProgressEvent(raw: unknown): LocalLlmDownloadProgress | undefined
   }
 }
 
-/** Reads the persisted shared AI mode (`"local" | "cloud" | "own-key"`), or `undefined` when unset. */
-export effect function readStoredAiMode(): (AiMode | undefined)!!KeyValueStore.KeyValueStore {
+/** Reads the persisted shared LLM mode (`"local" | "cloud" | "own-key"`), falling back to `alpha.aiMode`. */
+export effect function readStoredLlmMode(): (AiMode | undefined)!!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
-  const raw = store.get(AI_MODE_KEY) catch () => undefined
-  return parseAiMode(raw)
+  const rawLlm = store.get(LLM_MODE_KEY) catch () => undefined
+  const parsedLlm = parseAiMode(rawLlm)
+  if (parsedLlm !== undefined) return parsedLlm
+  const rawEarlier = store.get(AI_MODE_KEY) catch () => undefined
+  return parseAiMode(rawEarlier)
 }
 
-/** Persists `mode` to the shared preference store (`AlphaPreferences` on Android). */
-export effect function writeStoredAiMode(mode: AiMode): boolean!!KeyValueStore.KeyValueStore {
+/** Persists `mode` to `alpha.llmMode` and mirrors `alpha.aiMode` in `AlphaPreferences`. */
+export effect function writeStoredLlmMode(mode: AiMode): boolean!!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
   return effect {
-    try store.set(AI_MODE_KEY, mode)
+    try store.set(LLM_MODE_KEY, mode)
+    try ignore(store.set(AI_MODE_KEY, mode))
+    if (!registered("AlphaPreferences")) {
+      notifyLocalSharedPreference(LLM_MODE_KEY, mode)
+      notifyLocalSharedPreference(AI_MODE_KEY, mode)
+    }
     return true
   } catch () => false
+}
+
+/** Compatibility alias reading the persisted LLM mode (`alpha.llmMode` with `alpha.aiMode` fallback). */
+export const readStoredAiMode = readStoredLlmMode
+
+/** Compatibility alias persisting the LLM mode (`alpha.llmMode` + `alpha.aiMode`). */
+export const writeStoredAiMode = writeStoredLlmMode
+
+/** Reads the persisted independent Voice mode (`"local" | "cloud"`), falling back to `alpha.aiMode === "local"`. */
+export effect function readStoredVoiceMode(): (VoiceMode | undefined)!!KeyValueStore.KeyValueStore {
+  const store = try KeyValueStore.KeyValueStore
+  const rawVoice = store.get(VOICE_MODE_KEY) catch () => undefined
+  const parsedVoice = parseVoiceMode(rawVoice)
+  if (parsedVoice !== undefined) return parsedVoice
+  const rawEarlier = store.get(AI_MODE_KEY) catch () => undefined
+  const earlierMode = parseAiMode(rawEarlier)
+  if (earlierMode === "local") return "local"
+  if (earlierMode !== undefined) return "cloud"
+  return undefined
+}
+
+/** Persists the independent Voice mode (`"local" | "cloud"`) without altering `alpha.llmMode`. */
+export effect function writeStoredVoiceMode(mode: VoiceMode): boolean!!KeyValueStore.KeyValueStore {
+  const store = try KeyValueStore.KeyValueStore
+  return effect {
+    try store.set(VOICE_MODE_KEY, mode)
+    if (!registered("AlphaPreferences")) {
+      notifyLocalSharedPreference(VOICE_MODE_KEY, mode)
+    }
+    return true
+  } catch () => false
+}
+
+/** Switches the independent Voice provider (`"local"` Paradee TTS+STT vs `"cloud"` Eliza Cloud Speech). */
+export effect function setVoiceMode(mode: VoiceMode): boolean!!KeyValueStore.KeyValueStore {
+  return try writeStoredVoiceMode(mode)
 }
 
 /** Reads the persisted preferred local model id, defaulting to Gemma 4 E2B Q4_0. */
@@ -404,6 +464,9 @@ export effect function writeStoredLocalModel(modelId: string): boolean!!KeyValue
   const store = try KeyValueStore.KeyValueStore
   return effect {
     try store.set(LOCAL_MODEL_KEY, modelId)
+    if (!registered("AlphaPreferences")) {
+      notifyLocalSharedPreference(LOCAL_MODEL_KEY, modelId)
+    }
     return true
   } catch () => false
 }
@@ -452,6 +515,18 @@ export effect function readLocalLlmCatalog(): LocalLlmCatalogSnapshot!!(KeyValue
   return { status, models }
 }
 
+/** Syncs `mode` and optional `modelId` to the native `AlphaLocalLlm` plugin when registered, without waiting on the resident agent. */
+export effect function syncNativeLocalLlmMode(
+  mode: AiMode,
+  modelId?: string,
+): void!! {
+  if (!registered(pluginName)) return
+  try ignore(timeout(
+    tryPromise(() => localLlmPlugin().setMode({ mode, ...(modelId === undefined ? {} : { modelId }) })),
+    "5 seconds",
+  ))
+}
+
 /** Switches the device AI mode across `AlphaPreferences`, `AlphaLocalLlm`, and the resident agent. */
 export effect function setLocalLlmMode(
   mode: AiMode,
@@ -462,9 +537,7 @@ export effect function setLocalLlmMode(
     try ignore(writeStoredLocalModel(modelId.trim()))
   }
   const selectedModel = modelId ?? (try readStoredLocalModel())
-  if (registered(pluginName)) {
-    try ignore(timeout(tryPromise(() => localLlmPlugin().setMode({ mode, modelId: selectedModel })), "5 seconds"))
-  }
+  try syncNativeLocalLlmMode(mode, selectedModel)
   const agent = try Agent
   try ignore(timeout(
     tryPromise(() => agent.runtime.request("/api/alpha/local-llm/mode", { mode, modelId: selectedModel })),

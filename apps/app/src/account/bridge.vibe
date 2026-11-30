@@ -29,12 +29,17 @@ import {
   Agent,
   Cloud,
   DEFAULT_LOCAL_MODEL_ID,
+  LLM_MODE_KEY,
   LOCAL_MODEL_KEY,
+  VOICE_MODE_KEY,
+  type VoiceMode,
   WiFi,
   cloudPlugin,
   parseAiMode,
+  parseVoiceMode,
   registered,
   setLocalLlmMode,
+  setVoiceMode,
   signInAccounts,
   subscribeSharedPreferences,
 } from "../platform/index.vibe"
@@ -124,8 +129,10 @@ export interface AccountDetailsSnapshot {
   readonly billingAuthorized: boolean
   readonly verifyOwnerRequested: boolean
   readonly lastExternalUrl: string | undefined
+  readonly portalNotice: string | undefined
   readonly online: boolean
   readonly aiMode: AiMode
+  readonly voiceMode: VoiceMode
   readonly localModel: string
   readonly providerMode: ProviderGen.Mode
   readonly hasTextKey: boolean
@@ -148,8 +155,10 @@ export const emptyAccountDetailsSnapshot: AccountDetailsSnapshot = {
   billingAuthorized: true,
   verifyOwnerRequested: false,
   lastExternalUrl: undefined,
+  portalNotice: undefined,
   online: true,
   aiMode: "cloud",
+  voiceMode: "cloud",
   localModel: DEFAULT_LOCAL_MODEL_ID,
   providerMode: "Undecided",
   hasTextKey: false,
@@ -193,6 +202,7 @@ export service AccountShelf {
   readProviderMeta(): StoredProvider!!
   writeProviderMeta(meta: StoredProvider): boolean!!
   setAiMode(mode: AiMode, localModel?: string): boolean!!
+  setVoiceMode(mode: VoiceMode): boolean!!
   signInEvent(): Stream.Stream<SignInReceipt>
   emitSignInSettled(receipt: SignInReceipt): void!!
   online(): boolean!!
@@ -214,12 +224,16 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   const store = try KeyValueStore.KeyValueStore
   const wifi = try WiFi
   const agent = try Agent
-  const initialMode = parseAiMode(store.get(AI_MODE_KEY) catch () => undefined) ?? "cloud"
+  const rawLlmMode = parseAiMode(store.get(LLM_MODE_KEY) catch () => undefined)
+  const rawLegacyMode = parseAiMode(store.get(AI_MODE_KEY) catch () => undefined)
+  const initialMode = rawLlmMode ?? rawLegacyMode ?? "cloud"
+  const rawVoiceMode = parseVoiceMode(store.get(VOICE_MODE_KEY) catch () => undefined)
+  const initialVoiceMode: VoiceMode = rawVoiceMode ?? (rawLegacyMode === "local" ? "local" : "cloud")
   const initialModelRaw = store.get(LOCAL_MODEL_KEY) catch () => undefined
   const initialModel = initialModelRaw !== undefined && initialModelRaw.trim() !== ""
     ? initialModelRaw.trim()
     : DEFAULT_LOCAL_MODEL_ID
-  let current: AccountDetailsSnapshot = { ...emptySnapshot, aiMode: initialMode, localModel: initialModel }
+  let current: AccountDetailsSnapshot = { ...emptySnapshot, aiMode: initialMode, voiceMode: initialVoiceMode, localModel: initialModel }
   const listeners = new Set<() => void>()
   let pending: PendingSignIn | undefined
   const attempts = new Map<number, SignInAttempt>()
@@ -242,9 +256,12 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   }
 
   const stopSharedPrefs = subscribeSharedPreferences((change) => {
-    if (change.key === AI_MODE_KEY) {
+    if (change.key === LLM_MODE_KEY || change.key === AI_MODE_KEY) {
       const nextMode = parseAiMode(change.value)
       if (nextMode !== undefined) mutate((now) => ({ ...now, aiMode: nextMode }))
+    } else if (change.key === VOICE_MODE_KEY) {
+      const nextVoice = parseVoiceMode(change.value)
+      if (nextVoice !== undefined) mutate((now) => ({ ...now, voiceMode: nextVoice }))
     } else if (change.key === LOCAL_MODEL_KEY && change.value !== null && change.value.trim() !== "") {
       const nextModel = change.value.trim()
       mutate((now) => ({ ...now, localModel: nextModel }))
@@ -253,12 +270,17 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   try addFinalizer(() => sync(stopSharedPrefs))
 
   effect function readProviderMeta(): StoredProvider!! {
-    const storedMode = parseAiMode(store.get(AI_MODE_KEY) catch () => undefined)
+    const storedLlm = parseAiMode(store.get(LLM_MODE_KEY) catch () => undefined)
+    const storedLegacy = parseAiMode(store.get(AI_MODE_KEY) catch () => undefined)
+    const storedMode = storedLlm ?? storedLegacy
+    const storedVoice = parseVoiceMode(store.get(VOICE_MODE_KEY) catch () => undefined)
+      ?? (storedLegacy === "local" ? "local" : undefined)
     const storedModel = store.get(LOCAL_MODEL_KEY) catch () => undefined
-    if (storedMode !== undefined || (storedModel !== undefined && storedModel.trim() !== "")) {
+    if (storedMode !== undefined || storedVoice !== undefined || (storedModel !== undefined && storedModel.trim() !== "")) {
       mutate((now) => ({
         ...now,
         ...(storedMode !== undefined ? { aiMode: storedMode } : {}),
+        ...(storedVoice !== undefined ? { voiceMode: storedVoice } : {}),
         ...(storedModel !== undefined && storedModel.trim() !== "" ? { localModel: storedModel.trim() } : {}),
       }))
     }
@@ -277,6 +299,16 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
       const ok = try setLocalLlmMode(mode, selectedModel)
       if (ok) {
         mutate((now) => ({ ...now, aiMode: mode, localModel: selectedModel }))
+      }
+      return ok
+    }
+  }
+
+  effect function setVoicePreference(mode: VoiceMode): boolean!! {
+    provide KeyValueStore.KeyValueStore = store {
+      const ok = try setVoiceMode(mode)
+      if (ok) {
+        mutate((now) => ({ ...now, voiceMode: mode }))
       }
       return ok
     }
@@ -359,6 +391,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     readProviderMeta,
     writeProviderMeta,
     setAiMode,
+    setVoiceMode: setVoicePreference,
     signInEvent: () => signInEvents,
     emitSignInSettled: (receipt: SignInReceipt) => sync(() => {
       for (const listener of receiptListeners) listener(receipt)

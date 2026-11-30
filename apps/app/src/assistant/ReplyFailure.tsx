@@ -4,10 +4,10 @@ import type { CutOff, Failure, Fix } from "../../gen/app__assistant__reply.effec
 import { fixShown, managesPlan, showsWait, waitSeconds } from "../../gen/app__assistant__reply.ts";
 
 const failures: Record<Failure, string> = {
-  CredentialInvalid: "Your provider refused its key", InsufficientCredits: "Out of credits", LimitReached: "Too many requests",
-  ProviderIssue: "The provider had a problem", TimedOut: "The reply timed out", MissingCapability: "Your agent cannot do that yet",
+  CredentialInvalid: "Provider refused key", InsufficientCredits: "Out of credits", LimitReached: "Too many requests",
+  ProviderIssue: "Provider error", TimedOut: "Reply timed out", MissingCapability: "Not supported yet",
   NoProvider: "No AI provider", OutOfFunds: "You’re out of plan allowance and credits, so I couldn’t reply.",
-  OtherFailure: "The reply did not finish",
+  OtherFailure: "Reply stopped",
 };
 
 const cutOffs: Record<CutOff, string | undefined> = {

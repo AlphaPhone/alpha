@@ -18,7 +18,7 @@ import {
   secretOf,
   tokenValue,
 } from "../platform/index.vibe"
-import { authorizeSlack, slackRedirectUri, slackReturns, type SlackReturn } from "../platform/index.vibe"
+import { authorizeSlack, slackRedirectUri, slackRegistration, slackReturns, type SlackReturn } from "../platform/index.vibe"
 import { SLACK_DEFAULT_USER_SCOPES, Slack, assertSlackUserToken } from "../platform/index.vibe"
 import { type Job, answer, contained, reacting, run, started } from "../runtime/index.vibe"
 import { SlackLedger, authorizationOf, holdsWorkspace, slackSessionKey, tokenForWorkspace } from "./ledger.vibe"
@@ -52,10 +52,19 @@ effect function openOAuthBrowser(nonce: number): void!!(Slack | SlackLedger | Au
   const slack = try Slack
   const ledger = try SlackLedger
   const auth = try Auth.Machine
+  ledger.setAuthNotice(undefined)
   const owner = try (try MessagingSessions).owner()
-  if (owner === undefined) { try browserFailed(nonce, false); return }
-  const registered = slack.registration() catch () => undefined
-  if (!registered) { try browserFailed(nonce, false); return }
+  if (owner === undefined) {
+    ledger.setAuthNotice("Sign in to your Alpha account in Settings before connecting Slack.")
+    try browserFailed(nonce, false)
+    return
+  }
+  const registered = (slack.registration() catch () => undefined) ?? slackRegistration()
+  if (!registered) {
+    ledger.setAuthNotice("Slack sign-in is not configured on Alpha Cloud yet.")
+    try browserFailed(nonce, false)
+    return
+  }
   const { clientId } = registered
   const pkce = try createPkcePair()
   const state = randomState()
@@ -72,6 +81,33 @@ effect function openOAuthBrowser(nonce: number): void!!(Slack | SlackLedger | Au
     if (ledger.pendingOAuth()?.nonce === nonce) ledger.setPendingOAuth(undefined)
     try browserFailed(nonce, false)
   } else if (reply) try receiveSlackReturn(reply)
+}
+
+/** Re-open the system browser for an in-flight native Slack PKCE sign-in if the user dismissed it before approving. */
+export effect function reopenSlackOAuthBrowser(): void!!(Auth.Machine | SlackLedger) {
+  const ledger = try SlackLedger
+  const auth = try Auth.Machine
+  const pending = ledger.pendingOAuth()
+  const state = try auth.get()
+  if (!pending || state.step !== "BrowserOAuth" || state.nonce !== pending.nonce) return
+  const reply = authorizeSlack(pending.authorizeUrl) catch () => false as const
+  if (reply === false) {
+    if (ledger.pendingOAuth()?.nonce === pending.nonce) ledger.setPendingOAuth(undefined)
+    try browserFailed(pending.nonce, false)
+    return
+  }
+  if (!reply || ledger.pendingOAuth()?.state !== reply.state) return
+  if (pending.owner !== ledger.owner()) {
+    ledger.setPendingOAuth(undefined)
+    try browserFailed(pending.nonce, false)
+    return
+  }
+  if (reply.code && !reply.error) {
+    try contained(auth.send({ type: "callbackReceived", nonce: pending.nonce, code: reply.code, verifier: pending.verifier }), "Slack OAuth callback")
+  } else {
+    ledger.setPendingOAuth(undefined)
+    try browserFailed(pending.nonce, reply.error === "access_denied")
+  }
 }
 
 effect function exchangeCode(ticket: number, code: string, verifier: string): Event!!(Slack | SlackLedger | MessagingSessions | MessagingNotices | Workspaces.Machine | Conversation.Machine | Composer.Machine | Agent.Machine | Notices.Machine) {

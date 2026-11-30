@@ -464,7 +464,7 @@ it('Approve a photo requested by the resident agent (spec/app/camera/index.md, "
   const viewfinder = () => document.querySelector('[aria-label="Camera request"]');
   const take = () => [...(viewfinder()?.querySelectorAll("button") ?? [])].find((control) => control.textContent === "Take photo");
   await waitForScreen(() => {
-    expect(viewfinder()?.textContent).toContain("Back camera requested");
+    expect(viewfinder()?.textContent).toContain("Back camera");
     expect(take()?.disabled).toBe(false);
   });
   expect([world.camera.photos.length, world.camera.preview?.direction]).toEqual([0, "back"]);

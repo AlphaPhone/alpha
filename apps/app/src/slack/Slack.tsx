@@ -26,12 +26,13 @@ import {
   SheetContent,
   Skeleton,
   Spinner,
+  StatusDot,
   Tabs,
   TabsList,
   TabsTrigger,
 } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
-import { ArrowLeft, Bell, BellOff, ChevronDown, Hash, LogOut, MessageSquare, Plus, RefreshCw } from "lucide-react";
+import { ArrowLeft, Bell, BellOff, ChevronDown, Hash, LogOut, MessageSquare, Plus } from "lucide-react";
 import { useState } from "react";
 import type { Machine as WorkspacesMachine, Section } from "../../gen/app__slack.effect.vibe";
 import { useMachine as useWorkspaces } from "../../gen/app__slack.react.ts";
@@ -58,6 +59,7 @@ import {
   formatSlackTs,
   messageSenderName,
 } from "./ledger.vibe";
+import { reopenSlackOAuthBrowser } from "./auth.vibe";
 
 /** Minimum Effect runtime services required by `SlackScreen`. */
 export type SlackRuntime = ManagedRuntime.ManagedRuntime<
@@ -68,23 +70,24 @@ export type SlackRuntime = ManagedRuntime.ManagedRuntime<
 export interface SlackScreenProps {
   /** Runtime providing the Slack spec machines, non-secret ledger, and Alpha clock. */
   runtime: SlackRuntime;
+  onBack?: (() => void) | undefined;
 }
 
 const SLACK_CONSENT_SCOPES: AuthScopeItem[] = [
-  { scope: "channels:read · channels:history · channels:write", description: "Browse public channels, read messages and mark them as read" },
-  { scope: "groups:read · groups:history · groups:write", description: "Browse private channels, read messages and mark them as read" },
-  { scope: "im:read · im:history · im:write · mpim:read · mpim:history · mpim:write", description: "Open, read and mark direct messages and group DMs" },
-  { scope: "chat:write · reactions:read · reactions:write", description: "Send, edit, delete messages and toggle reactions as you" },
-  { scope: "search:read · users:read · team:read", description: "Search workspace messages and show workspace member names" },
+  { scope: "channels:read · channels:history · channels:write", description: "Public channels and history" },
+  { scope: "groups:read · groups:history · groups:write", description: "Private channels and history" },
+  { scope: "im:read · im:history · im:write · mpim:read · mpim:history · mpim:write", description: "Direct and group messages" },
+  { scope: "chat:write · reactions:read · reactions:write", description: "Send, edit, delete, and react" },
+  { scope: "search:read · users:read · team:read", description: "Search, members, and workspace" },
 ];
 
 const TROUBLE_MESSAGES: Partial<Record<Trouble, string>> = {
-  BotTokenRejected: "Slack issued a different kind of token. Connect with your personal Slack account.",
-  StateMismatch: "OAuth state mismatch. Please start connecting again.",
-  ExchangeFailed: "Could not complete Slack sign-in. Try again.",
-  WorkspaceRevoked: "A workspace session was revoked. Reconnect to continue using it.",
-  ConsentDeclined: "Scope consent was declined.",
-  Offline: "You appear to be offline.",
+  BotTokenRejected: "Bot tokens are not supported.",
+  StateMismatch: "Sign-in expired. Try again.",
+  ExchangeFailed: "Sign-in failed.",
+  WorkspaceRevoked: "Workspace session expired.",
+  ConsentDeclined: "Access declined.",
+  Offline: "Offline.",
 };
 
 const SECTION_TABS: ReadonlyArray<{ readonly value: Section; readonly label: string }> = [
@@ -112,18 +115,23 @@ function messageReactions(msg: SlackMessage, ownerId: string) {
 }
 
 function SlackAuthView({
+  runtime,
   auth,
   ledger,
   hasExistingWorkspaces,
+  onBack,
 }: {
+  runtime: SlackRuntime;
   auth: ReturnType<typeof useAuth>;
   ledger: SlackLedgerStore;
   hasExistingWorkspaces: boolean;
+  onBack?: (() => void) | undefined;
 }) {
   const state = auth.state;
   if (!state) return null;
-  const troubleText = TROUBLE_MESSAGES[state.trouble];
+  const troubleText = ledger.authNotice() ?? TROUBLE_MESSAGES[state.trouble];
   const pending = ledger.pendingOAuth();
+  const backButton = onBack ? <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack}><ArrowLeft /></Button> : undefined;
 
   const authAttrs = {
     "data-alpha-slack-auth": state.step,
@@ -132,11 +140,10 @@ function SlackAuthView({
 
   if (state.step === "ScopeConsent") {
     return (
-      <Screen title="Slack" {...authAttrs}>
+      <Screen title="Slack" leading={backButton} {...authAttrs}>
         <AuthStepFrame
           platform="Slack"
           title="Review Slack user scopes"
-          subtitle="Alpha connects to Slack as you."
           accountNotice="User account · no bot token"
           error={troubleText}
           scopes={SLACK_CONSENT_SCOPES}
@@ -157,11 +164,10 @@ function SlackAuthView({
 
   if (state.step === "BrowserOAuth") {
     return (
-      <Screen title="Slack" {...authAttrs}>
+      <Screen title="Slack" leading={backButton} {...authAttrs}>
         <AuthStepFrame
           platform="Slack"
           title="Continue in Slack"
-          subtitle="Complete OAuth2 PKCE user sign-in in your browser to link this workspace."
           accountNotice="User account · no bot token"
           error={troubleText}
           onBack={auth.can({ type: "cancelOAuth" }) ? () => void auth.send({ type: "cancelOAuth" }) : undefined}
@@ -171,11 +177,18 @@ function SlackAuthView({
           } : undefined}
         >
           {pending && !native() ? (
-            <Button asChild><a href={pending.authorizeUrl} target="_blank" rel="noopener noreferrer">Open Slack in your browser</a></Button>
+            <Button asChild><a href={pending.authorizeUrl} target="_blank" rel="noopener noreferrer">Open Slack</a></Button>
           ) : (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Spinner size="sm" />
-              <span>{pending ? "Waiting for Slack…" : "Preparing sign-in…"}</span>
+            <div className="flex flex-col items-start gap-2">
+              <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Spinner size="sm" label={pending ? "Waiting for Slack" : "Preparing sign-in"} />
+                <span>{pending ? "Waiting for Slack" : "Preparing sign-in"}</span>
+              </div>
+              {pending && native() ? (
+                <Button variant="secondary" onClick={() => { void runtime.runPromise(reopenSlackOAuthBrowser()); }}>
+                  Open Slack in browser
+                </Button>
+              ) : null}
             </div>
           )}
         </AuthStepFrame>
@@ -185,34 +198,35 @@ function SlackAuthView({
 
   if (state.step === "Exchanging") {
     return (
-      <Screen title="Slack" {...authAttrs}>
+      <Screen title="Slack" leading={backButton} {...authAttrs}>
         <AuthStepFrame
           platform="Slack"
-          title="Verifying user token"
-          subtitle="Checking your Slack workspace and user account."
+          title="Verifying"
           accountNotice="User account · no bot token"
-          primaryAction={{ label: "Verifying...", loading: true, disabled: true }}
+          primaryAction={{ label: "Verifying…", loading: true, disabled: true }}
         />
       </Screen>
     );
   }
 
   return (
-    <Screen title="Slack" {...authAttrs}>
+    <Screen title="Slack" leading={backButton} {...authAttrs}>
       <AuthStepFrame
         platform="Slack"
-        title={hasExistingWorkspaces ? "Add Slack workspace" : "Connect Slack"}
-        subtitle="Sign in with your own Slack user account across one or more workspaces."
+        title={hasExistingWorkspaces ? "Add workspace" : "Connect Slack"}
         accountNotice="User account · no bot token"
         error={troubleText}
         primaryAction={{
           label: "Connect workspace",
           disabled: !auth.can({ type: "startConnect" }),
-          onClick: () => void auth.send({ type: "startConnect" }),
+          onClick: () => {
+            ledger.setAuthNotice(undefined);
+            void auth.send({ type: "startConnect" });
+          },
         }}
       >
         {state.trouble === "ExchangeFailed" ? (
-          <a className="underline" href="https://app.slack.com/client" rel="noreferrer">Use Slack in a browser without linking Alpha</a>
+          <Button variant="ghost" asChild><a href="https://app.slack.com/client" rel="noreferrer">Open Slack in browser</a></Button>
         ) : null}
       </AuthStepFrame>
     </Screen>
@@ -422,7 +436,7 @@ function SlackChannelView({
         targetAvatar={{ name: channelLabel }}
         onSwapTarget={() => { swapComposerTarget(composer, isAlphaBar); }}
         value={composerValue}
-        placeholder={isAlphaBar ? "Ask Alpha about this Slack conversation" : isThread ? "Reply in thread..." : `Message ${channelLabel}`}
+        placeholder={isAlphaBar ? "Ask Alpha" : isThread ? "Reply…" : `Message ${channelLabel}`}
         context={editing ? { kind: "edit", excerpt: editing.original } : undefined}
         onCancelContext={editing ? () => setEditing(undefined) : undefined}
         broadcast={isThread ? compState.replyBroadcast : undefined}
@@ -486,13 +500,13 @@ function SlackChannelView({
 
       <ConfirmDialog
         open={convState.deleteReview.showing}
-        title="Delete this Slack message?"
+        title="Delete message?"
         confirmLabel="Delete"
         destructive
         onConfirm={() => { if (conv.can({ type: "confirmDelete" })) void conv.send({ type: "confirmDelete" }); }}
         onCancel={() => { if (conv.can({ type: "dismissDelete" })) void conv.send({ type: "dismissDelete" }); }}
       >
-        This removes the message from the workspace for everyone.
+        Deletes for everyone.
       </ConfirmDialog>
     </div>
   );
@@ -508,6 +522,7 @@ function SlackWorkspaceListView({
   ownerId,
   rateNotice,
   noticeControls,
+  onBack,
   onOpenChannel,
 }: {
   auth: ReturnType<typeof useAuth>;
@@ -519,6 +534,7 @@ function SlackWorkspaceListView({
   ownerId: string;
   rateNotice: string | undefined;
   noticeControls: React.ReactNode;
+  onBack?: (() => void) | undefined;
   onOpenChannel: (workspace: number, channelNum: number, summary?: SlackChannelSummary) => void;
 }) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -537,20 +553,12 @@ function SlackWorkspaceListView({
   return (
     <Screen
       title={activeMeta?.name ?? "Slack"}
+      leading={onBack ? <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack}><ArrowLeft /></Button> : undefined}
       actions={(
         <div className="flex items-center gap-1">
           <Button variant="ghost" size="sm" aria-label="Switch workspace" onClick={() => setSwitcherOpen(true)}>
             <ChevronDown className="size-4" />
             <span>Workspaces</span>
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Refresh Slack"
-            disabled={!workspaces.can({ type: "refresh" })}
-            onClick={() => void workspaces.send({ type: "refresh" })}
-          >
-            <RefreshCw />
           </Button>
           <Menu>
             <MenuTrigger asChild>
@@ -581,17 +589,19 @@ function SlackWorkspaceListView({
       {authState.trouble === "WorkspaceRevoked" ? <Banner variant="destructive">{TROUBLE_MESSAGES.WorkspaceRevoked}</Banner> : null}
       {rateNotice ? <Banner variant="warn">{rateNotice}</Banner> : null}
       {noticeControls}
-      {!activeMeta?.brokered ? <Banner variant="info">Live Slack notifications are unavailable. Refresh to read the latest messages.</Banner> : null}
-      {wsState.saved ? <Banner variant="info">Showing saved workspace cache</Banner> : null}
+      {wsState.saved ? <Banner variant="warn">Offline · saved</Banner> : null}
       {wsState.failure !== "Fine" ? (
-        <Banner variant="destructive">
-          {wsState.failure === "Revoked" ? "Workspace token revoked. Reconnect to continue." : "Could not reach Slack."}
+        <Banner
+          variant="destructive"
+          action={workspaces.can({ type: "refresh" }) ? <Button size="sm" variant="outline" onClick={() => void workspaces.send({ type: "refresh" })}>Retry</Button> : undefined}
+        >
+          {wsState.failure === "Revoked" ? "Session expired" : "Couldn’t reach Slack"}
         </Banner>
       ) : null}
 
       <SearchField
         aria-label="Search Slack messages"
-        placeholder="Search (in:#channel, from:@user)"
+        placeholder="Search"
         value={searchInput}
         onValueChange={(next) => {
           setSearchInput(next);
@@ -621,7 +631,7 @@ function SlackWorkspaceListView({
         </div>
       ) : showingSearch ? (
         searchMatches.length === 0 ? (
-          <EmptyState title="No matching messages" icon={<Hash />} />
+          <EmptyState title="No matches" icon={<Hash />} />
         ) : (
           <ListGroup>
             {searchMatches.map((match) => {
@@ -639,7 +649,7 @@ function SlackWorkspaceListView({
           </ListGroup>
         )
       ) : conversations.length === 0 ? (
-        <EmptyState title="No conversations here" icon={<Hash />} />
+        <EmptyState title="No conversations" icon={<Hash />} />
       ) : (
         <div className="flex flex-col gap-1">
           {conversations.map((ch) => {
@@ -674,8 +684,7 @@ function SlackWorkspaceListView({
 
       <Sheet open={switcherOpen} onOpenChange={setSwitcherOpen}>
         <SheetContent
-          title="Slack workspaces"
-          description="Each workspace keeps its own isolated user token, cache, drafts and notices."
+          title="Workspaces"
           actions={(
             <Button
               variant="primary"
@@ -695,7 +704,7 @@ function SlackWorkspaceListView({
                 <ListRow
                   className="min-w-0 flex-1"
                   title={meta.name}
-                  detail={`Team ${meta.teamId}`}
+                  leading={<StatusDot status={meta.brokered ? "ok" : "off"} label={meta.brokered ? "Live" : "Auto-sync"} />}
                   selected={meta.num === activeWorkspace}
                   onClick={() => {
                     setSwitcherOpen(false);
@@ -735,14 +744,14 @@ function SlackWorkspaceListView({
         }}
         onCancel={() => setConfirmSignOut(undefined)}
       >
-        This revokes your user token and wipes local cache, drafts and notices for this workspace only.
+        Clears local cache and drafts.
       </ConfirmDialog>
     </Screen>
   );
 }
 
 /** First-class multi-workspace Slack user-account screen driven strictly by the Slack spec machines. */
-export function SlackScreen({ runtime }: SlackScreenProps) {
+export function SlackScreen({ runtime, onBack }: SlackScreenProps) {
   const auth = useAuth(runtime);
   const workspaces = useWorkspaces(runtime);
   const conv = useConversation(runtime);
@@ -757,15 +766,17 @@ export function SlackScreen({ runtime }: SlackScreenProps) {
 
   if (!authState || !wsState || !convState || !compState) {
     return (
-      <Screen title="Slack">
-        <Skeleton className="h-16 w-full" />
+      <Screen title="Slack" leading={onBack ? <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack}><ArrowLeft /></Button> : undefined}>
+        <div className="flex justify-center py-8">
+          <Spinner label="Loading Slack" />
+        </div>
       </Screen>
     );
   }
 
   const connectedMetas = ledger.connectedMetas(authState.connected.map((w) => w.workspace));
   if (authState.connected.length === 0 || authState.step !== "Idle") {
-    return <SlackAuthView auth={auth} ledger={ledger} hasExistingWorkspaces={authState.connected.length > 0} />;
+    return <SlackAuthView runtime={runtime} auth={auth} ledger={ledger} hasExistingWorkspaces={authState.connected.length > 0} onBack={onBack} />;
   }
 
   const activeWorkspace = wsState.selected.workspace;
@@ -828,6 +839,7 @@ export function SlackScreen({ runtime }: SlackScreenProps) {
       ownerId={ownerId}
       rateNotice={rateNotice}
       noticeControls={noticeControls}
+      onBack={onBack}
       onOpenChannel={(workspace, channelNum, summary) => {
         const kind = summary ? convKindOf(summary) : "PublicChannel";
         if (conv.can({ type: "openChannel", workspace, channel: channelNum, kind, front: true })) {

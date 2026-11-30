@@ -2,8 +2,8 @@
 import { Exit } from "effect";
 import { useState, useSyncExternalStore } from "react";
 import { digestSourceState, digestStatusLabel, digestSummaryText, digestTemplateName, missedRunNowOffers } from "@elizaos/plugin-workflow-client";
-import { Alert, Button, ConfirmDialog, EmptyState, Input, ListRow, Spinner, Switch } from "@repo/ui";
-import { CalendarDays, ChevronRight, Plus, RefreshCw, Sparkles, Sun } from "lucide-react";
+import { Alert, Button, ConfirmDialog, EmptyState, Input, ListRow, Spinner, StatusDot, Switch } from "@repo/ui";
+import { CalendarDays, ChevronRight, Plus, Sparkles, Sun } from "lucide-react";
 import { useMachine as useDigestDelivery } from "../../gen/app__digests.react.ts";
 import { useMachine } from "../../gen/app__digests__schedules.react.ts";
 import type { Machine } from "../../gen/app__digests__schedules.effect.vibe";
@@ -27,6 +27,17 @@ interface NotificationRequest {
   readonly status: "requesting" | "refused";
 }
 
+const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const shortDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const formatAt = (value: string | number) => {
+  const ms = typeof value === "number" ? value : Date.parse(value);
+  return Number.isFinite(ms) ? dateTime.format(ms) : "";
+};
+const formatDay = (value: string | number) => {
+  const ms = typeof value === "number" ? value : Date.parse(value);
+  return Number.isFinite(ms) ? shortDate.format(ms) : "";
+};
+
 /** Scheduled digests and the exact results already kept from the owner's agent. */
 export function Digests({ runtime, owner, result, notice, onResult }: DigestsProps) {
   const model = useMachine(runtime);
@@ -44,26 +55,25 @@ export function Digests({ runtime, owner, result, notice, onResult }: DigestsPro
   const results = native.available ? nativeState?.rows ?? [] : home.results;
   if (result > 0) {
     const selected = results.find((entry) => entry.cursor === result && (notice === undefined || sameDigestNoticeResult(entry, notice)));
-    if (selected === undefined) return <EmptyState title="This result isn’t available" />;
+    if (selected === undefined) return <EmptyState icon={<Sun />} title="Unavailable" />;
     const lease = nativeState?.lease;
     const canAsk = lease !== undefined && digestQuestionExcerpt(selected) !== undefined
       && delivery.can({ type: "askAbout", owner, result, retained: true });
     return <section aria-label="Digest result" className="flex flex-col gap-4">
-      <p className="text-sm text-muted-foreground">{digestStatusLabel(selected.status)} · {new Date(selected.scheduledAt).toLocaleString()}</p>
+      <p className="text-sm text-muted-foreground tabular-nums">{digestStatusLabel(selected.status)} · {formatAt(selected.scheduledAt)}</p>
       <div className="rounded-tile bg-secondary p-4 whitespace-pre-wrap break-words">{digestSummaryText(selected)}</div>
       {canAsk && <Button variant="secondary" className="self-start" onClick={() => void runtime.runPromiseExit(askAboutNativeDigest(owner, lease, selected))}>
         <Sparkles aria-hidden />Ask Alpha
       </Button>}
     </section>;
   }
-  const refresh = { type: "refresh" } as const;
   const unavailable = state.schedules.status === "Failed";
   const mode = delivery.state?.owner === owner &&
     (delivery.state.checks === "ResultChecks" ||
       (delivery.state.checks === "BackgroundChecks" && nativeState?.support === "nativeScheduled")) ? delivery.state : undefined;
   const background = mode ? { type: "setBackground", on: !mode.background.on } as const : undefined;
   const android = mode?.checks === "BackgroundChecks";
-  const backgroundLabel = android ? "Check for digests in the background" : "Check for digests while Alpha is visible";
+  const backgroundLabel = android ? "Background checks" : "Live checks";
   const changeBackground = (on: boolean) => {
     if (android && nativeState !== undefined) void runtime.runPromiseExit(setNativeDigestChecks(owner, on, nativeState.lease));
     else if (!android) void runtime.runPromiseExit(setBrowserDigestChecks(owner, on));
@@ -92,10 +102,9 @@ export function Digests({ runtime, owner, result, notice, onResult }: DigestsPro
   const canSetTime = model.can({ type: "setTime", hour: state.draft.when.hour, minute: state.draft.when.minute });
   const titles: Record<Change, string> = { Create: "Schedule digest", Pause: "Pause", Resume: "Resume", Remove: "Remove" };
   return <section className="flex flex-col gap-4">
-    {model.can(refresh) && <Button className="self-end" variant="ghost" size="icon" aria-label="Refresh digests" onClick={() => tell(refresh)}><RefreshCw aria-hidden /></Button>}
-    {state.schedules.status === "Loading" && <Spinner aria-label="Reading scheduled digests" />}
-    {unavailable && <Alert variant="warn" role="status">Scheduled digests couldn’t be read.</Alert>}
-    {home.partial && <Alert variant="warn" role="status">Some digest information couldn’t be read.</Alert>}
+    {state.schedules.status === "Loading" && <Spinner aria-label="Reading scheduled digests" className="self-center" />}
+    {unavailable && <Alert variant="warn" role="status">Couldn’t load digests</Alert>}
+    {home.partial && <Alert variant="warn" role="status">Partially loaded</Alert>}
     {home.capable && mode && background && (
       <>
         <label className="flex items-center justify-between gap-3">
@@ -103,28 +112,34 @@ export function Digests({ runtime, owner, result, notice, onResult }: DigestsPro
           <Switch aria-label={backgroundLabel} checked={mode.background.on} disabled={!delivery.can(background)}
             onCheckedChange={changeBackground} />
         </label>
-        {mode.background.attempt.outcome === "Refused" && <Alert role="status" variant="warn">The digest preference couldn’t be saved.</Alert>}
+        {mode.background.attempt.outcome === "Refused" && <Alert role="status" variant="warn">Couldn’t save</Alert>}
       </>
     )}
     {nativeState !== undefined && !nativeState.noticesAllowed && <>
       <Button variant="secondary" className="self-start" disabled={request?.status === "requesting"}
         onClick={() => enableNotifications(nativeState.lease)}>Enable digest notifications</Button>
-      {request?.status === "refused" && <Alert role="status" variant="warn">Digest notifications couldn’t be enabled.</Alert>}
+      {request?.status === "refused" && <Alert role="status" variant="warn">Notifications denied</Alert>}
     </>}
-    {state.schedules.status === "Loaded" && !home.capable && <EmptyState title="Scheduled digests aren’t available on this agent" icon={<Sun />} />}
+    {state.schedules.status === "Loaded" && !home.capable && <EmptyState title="Digests unavailable" icon={<Sun />} />}
     {home.loops.length > 0 && <ul aria-label="Digest schedules" className="divide-y divide-border">
-      {home.loops.map(({ number, record: loop }) => <li key={loop.id}>
-        <ListRow leading={<CalendarDays />} title={loop.name || digestTemplateName(loop.spec.template)}
-          detail={`${loop.spec.localTime} · ${loop.spec.timeZone}`}
-          selected={state.row === number}
-          {...(model.can({ type: "focusSchedule", row: number }) ? { onClick: () => tell({ type: "focusSchedule", row: number }) } : {})}
-          trailing={loop.sourceState === "expired" ? "Source expired" : loop.sourceState === "revoked" ? "Source revoked" : loop.active ? "Active" : "Paused"} />
-      </li>)}
+      {home.loops.map(({ number, record: loop }) => {
+        const status = loop.sourceState === "expired" ? { dot: "warn" as const, label: "Expired" }
+          : loop.sourceState === "revoked" ? { dot: "warn" as const, label: "Revoked" }
+          : loop.active ? { dot: "ok" as const, label: "Active" }
+          : { dot: "off" as const, label: "Paused" };
+        return <li key={loop.id}>
+          <ListRow leading={<CalendarDays />} title={loop.name || digestTemplateName(loop.spec.template)}
+            detail={`${loop.spec.localTime} · ${loop.spec.timeZone}`}
+            selected={state.row === number}
+            {...(model.can({ type: "focusSchedule", row: number }) ? { onClick: () => tell({ type: "focusSchedule", row: number }) } : {})}
+            trailing={<StatusDot status={status.dot} label={status.label} showLabel />} />
+        </li>;
+      })}
     </ul>}
     {home.sources.length > 0 && <ul aria-label="Digest sources" className="divide-y divide-border">
       {home.sources.map(({ record: source }) => <li key={source.id}>
         <ListRow leading={<CalendarDays />} title={source.label} detail={source.kind}
-          trailing={source.revoked ? "Revoked" : `Expires ${new Date(source.expiresAt).toLocaleDateString()}`} />
+          trailing={source.revoked ? <StatusDot status="warn" label="Revoked" showLabel /> : <span className="text-caption text-muted-foreground tabular-nums">{formatDay(source.expiresAt)}</span>} />
       </li>)}
     </ul>}
     {selection && !home.partial && <div className="flex flex-wrap gap-2">
@@ -171,9 +186,9 @@ export function Digests({ runtime, owner, result, notice, onResult }: DigestsPro
       </div>
     </div>}
     {state.change.live && <Spinner aria-label="Saving the schedule" />}
-    {state.change.attempt.outcome === "Refused" && !state.change.offered && <Alert role="status" variant="warn">The agent didn’t save the schedule.</Alert>}
+    {state.change.attempt.outcome === "Refused" && !state.change.offered && <Alert role="status" variant="warn">Not saved</Alert>}
     {model.can({ type: "checkChange" }) && <Alert role="status" variant="warn">
-      The agent didn’t confirm the change.
+      Change unconfirmed
       <Button size="sm" variant="secondary" onClick={() => tell({ type: "checkChange" })}>Check change</Button>
     </Alert>}
     {(model.can({ type: "retry" }) || model.can({ type: "discard" }) || model.can({ type: "letGo" })) && (
@@ -185,7 +200,7 @@ export function Digests({ runtime, owner, result, notice, onResult }: DigestsPro
     )}
     {state.runNow.live && <Spinner aria-label="Running missed digest" />}
     {model.can({ type: "checkRunNow" }) && <Alert role="status" variant="warn">
-      The agent didn’t confirm whether it ran the missed digest.
+      Run unconfirmed
       <Button size="sm" variant="secondary" onClick={() => tell({ type: "checkRunNow" })}>Check run</Button>
     </Alert>}
     {(model.can({ type: "resendRunNow" }) || model.can({ type: "letGoRunNow" })) && (
@@ -199,7 +214,7 @@ export function Digests({ runtime, owner, result, notice, onResult }: DigestsPro
       confirmLabel={titles[state.proposed]} destructive={state.proposed === "Remove"}
       onConfirm={() => tell({ type: "confirmChange" })} onCancel={() => tell({ type: "cancelReview" })}>
       {state.proposed === "Create"
-        ? `At ${time} in ${zone}, the agent reads “${chosen?.label ?? "your selected source"}” for the ${state.draft.template.toLowerCase()} digest. Android can delay it, and a run more than 30 minutes late is marked missed.`
+        ? [state.draft.template, `${time} ${zone}`.trim(), chosen?.label].filter(Boolean).join(" · ")
         : undefined}
     </ConfirmDialog>
     <ConfirmDialog open={state.runReview.showing}
@@ -207,14 +222,14 @@ export function Digests({ runtime, owner, result, notice, onResult }: DigestsPro
       confirmLabel="Run now"
       onConfirm={() => tell({ type: "confirmRunNow", fresh: selectedSourceFresh, newer: newerThanMissed })}
       onCancel={() => tell({ type: "cancelRunNow" })}>
-      The agent will run the newest missed morning digest once using its current source.
+      Runs missed digest once.
     </ConfirmDialog>
     {results.length > 0 && <ul aria-label="Digest results" className="divide-y divide-border">
       {results.map((entry) => <li key={entry.runId}>
-        <ListRow leading={<Sun />} title={new Date(entry.scheduledAt).toLocaleString()} detail={digestStatusLabel(entry.status)}
+        <ListRow leading={<Sun />} title={formatAt(entry.scheduledAt)} detail={digestStatusLabel(entry.status)}
           trailing={<ChevronRight aria-hidden />} onClick={() => onResult(entry.cursor)} />
       </li>)}
     </ul>}
-    {home.capable && !home.partial && results.length === 0 && <EmptyState title="No digest results yet" icon={<Sun />} />}
+    {home.capable && !home.partial && results.length === 0 && <EmptyState title="No digests yet" icon={<Sun />} />}
   </section>;
 }

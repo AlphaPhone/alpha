@@ -135,9 +135,8 @@ pure def lawTheWalletHoldsNothingOfValue(chain: str): bool =
 
 A signed-in phone gives the resident wallet the same account-bound storage
 key it releases for the task store. The wallet uses that key to seal its
-own keys on this phone when the owner chooses Make wallet. Opening Wallet
-with no wallet yet only offers that choice. Without the launch key the
-wallet cannot be made.
+own keys on this phone when Alpha asks the agent to make it. Without the
+launch key the wallet cannot be made.
 
 ```quint
 pure val walletKeysAllowed = true
@@ -769,11 +768,12 @@ pure val calendarEdits: bool = false
 pure def googleAdmitted(gmail: bool, calendar: bool): bool = gmail == gmailChanges and calendar == calendarEdits
 ```
 
-### The agent's text goes to the owner's cloud account, which is asked for the model the old agent used
+### In cloud mode the agent asks the owner's cloud account for the model the old agent used
 
 The old agent's default model was `qwen-3.8-27b` (the old tree's agent model script at
-`26e827f06`, line 4), called directly at its provider; now the cloud is asked for it, at
-the origin of the environment's deployment in `packages/deployment`. The local
+`26e827f06`, line 4), called directly at its provider. In cloud mode the agent asks
+for that model at the deployment origin in `packages/deployment`. The phone can also
+use its on-device model when the owner selects local mode. The local
 environment has no fixed origin (the harness's cloud listens where it can), so
 a pack is built only for a hosted environment; a journey runs the pack
 against its own local cloud and that cloud's model.

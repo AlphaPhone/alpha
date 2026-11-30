@@ -26,7 +26,7 @@ import { AccountShelf } from "../src/account/bridge.vibe";
 import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/account/index.tsx";
 import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileShelf } from "../src/account/profile.vibe";
-import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LOCAL_MODEL_KEY } from "../src/platform/index.vibe";
+import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_KEY, LOCAL_MODEL_KEY, VOICE_MODE_KEY } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
 import { rooted, together, untimed, whole } from "../src/runtime/index.vibe";
@@ -316,17 +316,35 @@ describe("Account", () => {
     return booted;
   };
 
+  const selectAccountTab = async (label: string) => {
+    const tab = Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).find((el) => el.textContent === label);
+    expect(tab).toBeDefined();
+    await drawn(() => {
+      tab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      tab?.click();
+    });
+  };
+
+  const openAccountTab = async (alpha: Alpha, label: string) => {
+    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
+    await selectAccountTab(label);
+  };
+
+  const reviewAndChoosePro = async (runtime: ReturnType<typeof accountRuntime>, signIn: number) => {
+    const offersTicket = (await runtime.runPromise(Billing.Machine.use((m) => m.get()))).offers.ticket;
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "reviewPlan", tier: "Pro", ticket: offersTicket })));
+    const reviewed = (await runtime.runPromise(Billing.Machine.use((m) => m.get()))).reviewNumber;
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "choosePlan", tier: "Pro", reviewed, signIn, standing: "Unfunded", origin: "ByOwner", elsewhere: false, now: untimed })));
+  };
+
   it("handles checkout, plan upgrade/cancel/keep quotes, gift redemption, and referrals (spec/app/account/billing.md, \"Story: Pay in the browser\")", async () => {
     const { scene, runtime } = await bootFreeAccount();
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
 
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
     await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
-    const offersTicket = (await runtime.runPromise(Billing.Machine.use((m) => m.get()))).offers.ticket;
-    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "reviewPlan", tier: "Pro", ticket: offersTicket })));
-    const reviewed = (await runtime.runPromise(Billing.Machine.use((m) => m.get()))).reviewNumber;
-
-    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "choosePlan", tier: "Pro", reviewed, signIn, standing: "Unfunded", origin: "ByOwner", elsewhere: false, now: untimed })));
+    await reviewAndChoosePro(runtime, signIn);
     await waitFor(runtime, Billing.Machine, (b) => b.visit.open && b.goal === "Subscribe");
     await vi.waitFor(() => expect(scene.openedExternalUrls.some((u) => u.includes("checkout.stripe.test"))).toBe(true));
 
@@ -573,6 +591,8 @@ describe("Account", () => {
       });
     });
     expect(storeMap.get(AI_MODE_KEY)).toBe("local");
+    expect(storeMap.get(LLM_MODE_KEY)).toBe("local");
+    expect(storeMap.get(VOICE_MODE_KEY)).toBe("local");
     expect(storeMap.get(LOCAL_MODEL_KEY)).toBe(DEFAULT_LOCAL_MODEL_ID);
 
     const { startupRoot: restartedRoot } = await bootStartupSignIn(platform);
@@ -681,39 +701,40 @@ describe("Account", () => {
   it("exposes 3-way AI mode switcher, Gemma 4 catalog, and Billing review-to-Stripe checkout inside AccountPanel (spec/app/account/billing.md, \"Story: Pay in the browser\")", async () => {
     const { alpha, scene, runtime } = await bootFreeAccount();
 
-    await drawn(() => alpha.runtime.runPromise(openAccount()));
-    await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
-
-    const aiTab = Array.from(document.querySelectorAll('[role="tab"]')).find((el) => el.textContent === "AI") as HTMLElement | undefined;
-    expect(aiTab).toBeDefined();
-    await drawn(() => {
-      aiTab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-      aiTab?.click();
-    });
-    expect(document.body.textContent).toContain("On-Device (No Sign-In)");
+    await openAccountTab(alpha, "AI");
+    expect(document.body.textContent).toContain("Language Model");
+    expect(document.body.textContent).toContain("On-Device (Gemma 4)");
+    expect(document.body.textContent).toContain("Voice");
+    expect(document.body.textContent).toContain("On-Device (Paradee)");
     expect(document.body.textContent).toContain("Gemma 4 E2B IT (Q4_0)");
     expect(document.body.textContent).toContain("Qwen 3.5 4B (Q4_K_M)");
 
-    const localModeBtn = Array.from(document.querySelectorAll("button")).find((btn) => btn.textContent === "On-Device (No Sign-In)");
+    const localModeBtn = Array.from(document.querySelectorAll("button")).find((btn) => btn.textContent === "On-Device (Gemma 4)");
     await drawn(async () => {
       localModeBtn?.click();
       await vi.waitFor(() => expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode).toBe("local"));
     });
+    expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).voiceMode).toBe("cloud");
 
-    const billingTab = Array.from(document.querySelectorAll('[role="tab"]')).find((el) => el.textContent === "Billing") as HTMLElement | undefined;
-    expect(billingTab).toBeDefined();
-    await drawn(() => {
-      billingTab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-      billingTab?.click();
+    const localVoiceBtn = Array.from(document.querySelectorAll("button")).find((btn) => btn.textContent === "On-Device (Paradee)");
+    await drawn(async () => {
+      localVoiceBtn?.click();
+      await vi.waitFor(() => expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).voiceMode).toBe("local"));
     });
+    expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode).toBe("local");
+
+    const cloudVoiceBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-alpha-voice-selector] button")).find((btn) => btn.textContent === "Eliza Cloud");
+    await drawn(async () => {
+      cloudVoiceBtn?.click();
+      await vi.waitFor(() => expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).voiceMode).toBe("cloud"));
+    });
+    expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode).toBe("local");
+
+    await selectAccountTab("Billing");
     expect(document.body.textContent).toContain("On-device AI");
     expect(document.body.textContent).not.toContain("No active plan (AI off)");
 
-    const loadPlansBtn = Array.from(document.querySelectorAll("button")).find((btn) => btn.textContent === "Load plans & invoices");
-    await drawn(async () => {
-      loadPlansBtn?.click();
-      await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
-    });
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
     const subscribeBtn = Array.from(document.querySelectorAll("button")).find((btn) => btn.textContent === "Subscribe");
     expect(subscribeBtn).toBeDefined();
     expect(subscribeBtn?.disabled).toBe(false);
@@ -727,5 +748,76 @@ describe("Account", () => {
       continueStripeBtn?.click();
       await vi.waitFor(() => expect(scene.openedExternalUrls.some((u) => u.includes("checkout.stripe.test"))).toBe(true));
     });
+  });
+
+  it('settles Google sign-in back to Choose when the native sign-in bridge fails to open (spec/app/account/signIn.md, "Story: Sign in with Google")', async () => {
+    const { runtime } = await bootAccount({ signedIn: false, googleStartFails: true });
+    await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0);
+
+    // spec/app/account/signIn.md, "Only the return of the visit that is open is used, and using it closes the visit"
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.google);
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "chooseGoogle", now: untimed, online: true })));
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && !s.tab.open && s.trouble === "NotSignedIn");
+  });
+
+  it('closes billing visits and surfaces a dismissible notice when Stripe portal, checkout, or external browser fails (spec/app/account/billing.md, "Story: Pay in the browser")', async () => {
+    const { alpha, scene, runtime } = await bootFreeAccount();
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    expect(document.body.textContent).toContain("Alpha Plus - $20.00/month");
+    expect(document.body.textContent).toContain("Amount ($5 - $1000)");
+    expect(document.body.textContent).not.toContain("\u2014");
+    expect(document.body.textContent).not.toContain("\u2013");
+
+    // spec/app/account/billing.md, "Adding from five to a thousand dollars of funds opens Stripe's page"
+    scene.portalStatus = 503;
+    await press("Add funds");
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.goal === "Fund");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open Stripe billing. Try again."));
+    await press("Dismiss");
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Could not open Stripe billing. Try again."));
+
+    // spec/app/account/billing.md, "Coming back from the browser, giving up on it, or waiting too long for it, confirms a checkout of this sign-in with Cloud and checks the plan; the return itself changes nothing"
+    const delayedPortal = Promise.withResolvers<void>();
+    scene.holdPortal = delayedPortal.promise;
+    await press("Add funds");
+    await vi.waitFor(() => expect(scene.holdPortal).toBeUndefined());
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "stopWaiting", now: untimed })));
+    scene.portalStatus = 200;
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "payInvoice", now: untimed })));
+    await waitFor(runtime, Billing.Machine, (b) => b.visit.open && b.goal === "Pay");
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toContain("https://billing.stripe.test/portal"));
+    await drawn(() => { delayedPortal.resolve(); });
+    expect(document.body.textContent).not.toContain("Could not open Stripe billing. Try again.");
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "stopWaiting", now: untimed })));
+
+    // spec/app/account/billing.md, "A payment a plan change needs opens Stripe's invoice page"
+    scene.portalStatus = 200;
+    scene.openExternalFails = true;
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "payInvoice", now: untimed })));
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.goal === "Pay");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open Stripe billing. Try again."));
+    await press("Dismiss");
+    await press("Open invoice INV-001");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open Stripe billing. Try again."));
+    await press("Dismiss");
+
+    // spec/app/account/billing.md, "A start that did not open is told as unavailable or unconfirmed"
+    scene.openExternalFails = false;
+    scene.checkoutStatusCode = 422;
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    await reviewAndChoosePro(runtime, signIn);
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && !b.pending && b.notice === "CheckoutUnavailable");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Checkout unavailable"));
+
+    scene.checkoutStatusCode = 503;
+    await reviewAndChoosePro(runtime, signIn);
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.pending && b.notice === "ConfirmUnknown");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Rechecking plan…"));
+    const addFunds = await runtime.runPromise(Effect.exit(Billing.Machine.use((m) => m.send({
+      type: "addFunds", amount: 10, signIn, origin: "ByOwner", elsewhere: false, now: untimed,
+    }))));
+    expect(addFunds._tag).toBe("Failure");
   });
 });

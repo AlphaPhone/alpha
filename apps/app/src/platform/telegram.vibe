@@ -655,6 +655,7 @@ function mtprotoFailure(cause: unknown): Msg.MessagingFailure {
     return telegramErrorFromCode(code, cause.code, undefined)
   }
   if (cause instanceof Error && cause.message === "BOT_TOKENS_NOT_SUPPORTED") return telegramErrorFromCode(cause.message, 400, undefined)
+  if (cause instanceof Error && cause.message === "Telegram registration unavailable") return telegramErrorFromCode("REGISTRATION_UNAVAILABLE", 503, undefined)
   return new Unreachable({ cause: "Telegram transport unavailable" })
 }
 

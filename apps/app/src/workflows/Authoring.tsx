@@ -106,8 +106,8 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
             </Button>
           )}
           {loading && <Spinner aria-label="Reading sources" />}
-          {failed && <Alert variant="warn" role="status">Sources couldn’t be read.</Alert>}
-          {rows?.length === 0 && <p className="text-sm text-muted-foreground">{calendar ? "No calendars found" : "No saved notes"}</p>}
+          {failed && <Alert variant="warn" role="status">Couldn’t load sources</Alert>}
+          {rows?.length === 0 && <p className="text-sm text-muted-foreground">{calendar ? "No calendars" : "No notes"}</p>}
           {rows && <div className="max-h-48 overflow-auto">
             {rows.map(({ id, title }) => {
               const labelText = title || (calendar ? "Unnamed calendar" : "Untitled note");
@@ -138,11 +138,11 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
                 <label className="grid gap-1 text-sm">From<Input type="date" value={text} onChange={(event) => setText(event.currentTarget.value)} /></label>
                 <label className="grid gap-1 text-sm">Until<Input type="date" value={suffix} onChange={(event) => setSuffix(event.currentTarget.value)} /></label>
               </>}
-              <p className="col-span-2 text-sm text-muted-foreground">Up to seven days in {zone}.</p>
+              <p className="col-span-2 text-caption text-muted-foreground">Max 7 days · {zone}</p>
             </div>
           )}
         </fieldset>
-      ) : asksForNoText ? (selected === "selected_reminders" && <p className="text-sm text-muted-foreground">Read up to 50 open reminders due by the end of the run day, and reminders completed that day.</p>)
+      ) : asksForNoText ? (selected === "selected_reminders" && <p className="text-caption text-muted-foreground">Due &amp; completed today · up to 50</p>)
         : <label className="grid gap-1 text-sm">{selected === "compose_draft" ? "Prefix" : selected === "model_draft" ? "Instructions" : selected === "save_note" ? "Note title" : selected === "app_notification" ? "Notification title" : "Text"}
           <Textarea value={text} maxLength={selected === "save_note" ? 256 : selected === "app_notification" ? 120 : 4000} onChange={(event) => setText(event.currentTarget.value)} />
         </label>}
@@ -150,8 +150,8 @@ function StepInput({ options, prior, notes, calendars, list, calendarAccess, ope
         <Input value={suffix} maxLength={Math.max(0, 4000 - text.length)} onChange={(event) => setSuffix(event.currentTarget.value)} />
       </label>}
       {rejected && <Alert variant="warn" role="status">{calendar
-        ? "Choose available calendars and a range of up to seven days."
-        : "Check the step’s inputs and try again."}</Alert>}
+        ? "Pick calendars · max 7 days"
+        : "Invalid step inputs"}</Alert>}
       <Button type="submit" variant="secondary" disabled={missing || (!first && from === undefined)}>
         <Plus aria-hidden />Add step
       </Button>
@@ -197,11 +197,11 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
   return (
     <section className="flex flex-col gap-4">
       {state.offer.status === "Loading" && <Spinner aria-label="Reading available steps" />}
-      {state.offer.status === "Failed" && <Alert variant="warn" role="status">The agent’s workflow options couldn’t be read.</Alert>}
-      {state.save.attempt.outcome === "Confirmed" && state.steps.length === 0 && state.name === 0 && <Alert role="status">Workflow saved.</Alert>}
+      {state.offer.status === "Failed" && <Alert variant="warn" role="status">Options unavailable</Alert>}
+      {state.save.attempt.outcome === "Confirmed" && state.steps.length === 0 && state.name === 0 && <Alert role="status">Saved</Alert>}
       {state.draft.sync === "Conflicted" && (
         <Alert variant="warn" role="status">
-          Another window saved a newer copy of this draft.
+          Draft changed elsewhere
           <div className="mt-2 flex flex-wrap gap-2">
             {builder.can({ type: "keepMine" }) && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromiseExit(keepMyDraft())}>Keep mine</Button>}
             {builder.can({ type: "takeSaved", steps: [] }) && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromiseExit(takeSavedDraft())}>Take saved</Button>}
@@ -258,7 +258,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
       </div>
       {state.save.live && <Spinner aria-label="Saving workflow" />}
       {builder.can({ type: "checkSave" }) && <Alert variant="warn" role="status">
-        The agent didn’t confirm the save.
+        Save unconfirmed
         <Button variant="secondary" onClick={() => tell({ type: "checkSave" })}>Check save</Button>
       </Alert>}
       {(builder.can({ type: "reviewResend" }) || builder.can({ type: "letGo" })) && (
@@ -267,10 +267,10 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
           {builder.can({ type: "letGo" }) && <Button variant="secondary" onClick={() => tell({ type: "letGo" })}>Allow a different save</Button>}
         </div>
       )}
-      {state.save.attempt.outcome === "Refused" && !state.save.offered && <Alert variant="warn" role="status">Your agent didn’t save this workflow.</Alert>}
+      {state.save.attempt.outcome === "Refused" && !state.save.offered && <Alert variant="warn" role="status">Not saved</Alert>}
       <ConfirmDialog open={state.review.showing} title={`Save “${draft.name.trim()}”?`}
         confirmLabel={state.save.offered ? "Send again" : "Save workflow"} onConfirm={() => tell(confirm)} onCancel={() => tell({ type: "cancelSave" })}>
-        {state.when.preset === "Manual" ? "Runs only when you start it." : `Scheduled at ${clock} in ${draft.zone}. Your phone must stay on.`} It starts turned off.
+        {state.when.preset === "Manual" ? "Runs only when you start it." : `${clock} · ${draft.zone}.`} It starts turned off.
       </ConfirmDialog>
       <Sheet open={model?.describing ?? false} onOpenChange={(open) => { if (!open && generate.can({ type: "cancelGeneration" })) void generate.send({ type: "cancelGeneration" }); }}>
         <SheetContent title="Describe a workflow" actions={model?.drafted.length ? (
@@ -287,7 +287,7 @@ export function Authoring({ runtime, owner, offered = true }: AuthoringProps) {
               <Textarea value={prompt} maxLength={maxDescription} onChange={(event) => setPrompt(event.currentTarget.value)} />
             </label>
             {model?.generation.status === "Loading" && <Spinner aria-label="Drafting workflow" />}
-            {model?.generation.status === "Failed" && <Alert variant="warn" role="status">The agent couldn’t draft that workflow.</Alert>}
+            {model?.generation.status === "Failed" && <Alert variant="warn" role="status">Couldn’t draft</Alert>}
             {model?.drafted.length ? <ol className="list-inside list-decimal">
               {draft.generated?.steps.map((step) => <li key={step.id}>{titles[step.operation]}</li>)}
             </ol> : null}

@@ -67,6 +67,7 @@ function ImageChoice({ runtime, choice, canScan, close, focusTools }: ImageChoic
   const ownsPickerRef = useRef(false);
   const scanningRef = useRef(false);
   const [picture, setPicture] = useState<ImagePreview>();
+  const [checking, setChecking] = useState(false);
   const [status, setStatus] = useState("");
   const finishPick = useCallback(() => {
     if (!ownsPickerRef.current) return false;
@@ -96,15 +97,18 @@ function ImageChoice({ runtime, choice, canScan, close, focusTools }: ImageChoic
     readingRef.current = reading;
     setPicture(undefined);
     if (!imageTypes.split(",").includes(source.type) || source.size === 0 || source.size > 16 * 1024 * 1024) {
-      setStatus("Choose a JPEG, PNG or WebP image up to 16 MB.");
+      setChecking(false);
+      setStatus("JPEG, PNG, or WebP · 16 MB max");
       return;
     }
-    setStatus("Checking image…");
+    setChecking(true);
+    setStatus("");
     const prepared = await runtime.runPromiseExit(Effect.tryPromise(() => renderBrowserPhoto(source, { turns: 0, look: "none", whiteBackground: true })), { signal: reading.signal });
     if (reading.signal.aborted) return;
-    if (prepared._tag !== "Success") { setStatus("Unsupported image."); return; }
+    setChecking(false);
+    if (prepared._tag !== "Success") { setStatus("Unsupported image"); return; }
     setPicture({ source, frame: prepared.value, reading: reading.signal });
-    setStatus(`${source.name} · ${prepared.value.width} × ${prepared.value.height} copy`);
+    setStatus(`${source.name} · ${prepared.value.width} × ${prepared.value.height}`);
   }
   async function scan() {
     if (!picture || picture.reading.aborted) return;
@@ -125,14 +129,15 @@ function ImageChoice({ runtime, choice, canScan, close, focusTools }: ImageChoic
       event.preventDefault();
       if (!scanningRef.current) focusTools();
     }}>
-      <DialogTitle>Choose an image</DialogTitle>
+      <DialogTitle>Choose image</DialogTitle>
       <Input ref={pickerInput} type="file" aria-label="Image file" accept={imageTypes} onClick={beginPick} onChange={(event) => {
         const selected = event.currentTarget.files?.[0];
         event.currentTarget.value = "";
         void prepare(selected);
       }} />
       {picture && <img src={picture.frame.thumbnail} alt="Selected image preview" className="max-h-56 w-full object-contain" />}
-      {status && <p role="status" aria-label="Image import status" className="text-sm text-muted-foreground">{status}</p>}
+      {checking && <Spinner size="sm" label="Checking image" className="self-center" />}
+      {status && <p role="status" aria-label="Image import status" className="text-sm text-muted-foreground tabular-nums">{status}</p>}
       <div className="flex flex-wrap justify-end gap-2">
         <Button disabled={!picture} onClick={save}>Save to Photos</Button>
         <Button variant="secondary" disabled={!picture || !canScan} onClick={() => { void scan(); }}>Scan text</Button>
@@ -168,7 +173,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const content = useSyncExternalStore(catalogShelf.subscribe, catalogShelf.snapshot, catalogShelf.snapshot);
   const state = library.state;
   const bin = trash.state;
-  if (library.cause || viewer.cause || trash.cause) return <Alert variant="destructive" className="m-4">Photos could not open.</Alert>;
+  if (library.cause || viewer.cause || trash.cause) return <Alert variant="destructive" className="m-4">Photos unavailable</Alert>;
   if (!state || !bin) return <section aria-label="Photos" aria-busy className={cn("relative flex min-h-0 flex-1 flex-col bg-background", launcherTop)}>
     <AppHeader title="Photos" className={cn("shrink-0", launcherFirstHeader)} leading={<AppBack alpha={alpha} firstPage label="Back to apps" />} />
   </section>;
@@ -316,7 +321,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         ))}
         {!inTrash && state.filter !== "Everything" && owner(narrow("Everything")) &&
           <div className="mx-4 mb-2 self-start"><Chip clearLabel="Clear filter" onClear={() => talk(narrow("Everything"))}>{state.query || state.filter} {rows.length}{state.more && "+"}</Chip></div>}
-        {inTrash && bin.expired && <Alert className="mx-4 mb-2">The deletion confirmation expired. Review Recently deleted again.</Alert>}
+        {inTrash && bin.expired && <Alert className="mx-4 mb-2">Confirmation expired</Alert>}
         {albumList && <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-4", dockClearance)} data-alpha-app-scroll="photos">
           <div className="grid grid-cols-2 gap-x-3 gap-y-4 pt-2">
             {state.albums.map((number) => {
@@ -329,14 +334,14 @@ export function Photos({ runtime, alpha }: PhotosProps) {
                   {card.cover && <img src={card.cover} alt="" loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover" />}
                 </span>
                 <span className="flex max-w-full min-w-0 items-center gap-1.75 text-tile-name font-semibold"><Symbol aria-hidden className="size-4 shrink-0" /><span className="truncate">{card.title}</span></span>
-                <span className="text-meta text-muted-foreground">{card.count}</span>
+                <span className="text-meta text-muted-foreground tabular-nums">{card.count}</span>
               </button>;
             })}
           </div>
           {binOwner(openBin) && <button type="button" aria-label="Recently deleted" className="mt-6 flex h-14 w-full items-center gap-3.5 rounded-drawer-icon px-3 text-left active:bg-accent focus-visible:outline-focus focus-visible:outline-offset-focus" onClick={() => binTalk(openBin)}>
             <Trash2 aria-hidden className="size-5.5 text-muted-foreground" />
             <span className="flex-1 text-base">Recently deleted</span>
-            <span className="text-meta text-muted-foreground">{content.trashCount}</span>
+            <span className="text-meta text-muted-foreground tabular-nums">{content.trashCount}</span>
             <ChevronRight aria-hidden className="size-4.5 text-muted-foreground" />
           </button>}
         </div>}
@@ -344,12 +349,12 @@ export function Photos({ runtime, alpha }: PhotosProps) {
           <MediaGrid rows={rows} runtime={runtime} revision={inTrash ? bin.revision : state.revision} trash={inTrash} density={state.density} resize={(density) => talk({ type: "setDensity", density })} selection={selection ? new Set(selected) : undefined} grouped={!album && !inTrash} now={runtime.runSync(Effect.flatMap(Time, (time) => time.latest()))} open={open} start={!selection && canStart ? (number) => { void select(number); } : undefined}
             more={canMore ? () => inTrash ? binTalk({ type: "loadMore" }) : talk({ type: "loadMore" }) : undefined} />}
         {status === "Loading" && <div role="status" aria-label="Loading photos" className="grid place-items-center p-5"><Spinner /></div>}
-        {status === "Loaded" && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35" icon={state.filter !== "Everything" && !inTrash ? <Search className="size-7" /> : <Image className="size-7" />} title={inTrash ? "Recently deleted is empty" : state.filter !== "Everything" ? "No matches" : "No photos"} />}
-        {status === "Failed" && <EmptyState className="m-4" title={state.locked ? "Unlock the phone, then reopen Photos" : "Couldn’t load photos"}>
+        {status === "Loaded" && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35" icon={state.filter !== "Everything" && !inTrash ? <Search className="size-7" /> : <Image className="size-7" />} title={inTrash ? "Trash empty" : state.filter !== "Everything" ? "No matches" : "No photos"} />}
+        {status === "Failed" && <EmptyState className="m-4" icon={<Image className="size-7" />} title={state.locked ? "Phone locked" : "Couldn’t load"}>
           {(inTrash ? binOwner({ type: "retry" }) : owner({ type: "retry" })) && <Button variant="secondary" onClick={() => inTrash ? binTalk({ type: "retry" }) : talk({ type: "retry" })}>Try again</Button>}
         </EmptyState>}
         {actions.length > 0 && <ToolBar tools={actions} />}
-        {!inTrash && owner({ type: "cancelRun" }) && <div className={cn("flex shrink-0 justify-center pt-2", dockClearance)}><Button variant="secondary" onClick={() => talk({ type: "cancelRun" })}>Stop remaining changes</Button></div>}
+        {!inTrash && owner({ type: "cancelRun" }) && <div className={cn("flex shrink-0 justify-center pt-2", dockClearance)}><Button variant="secondary" onClick={() => talk({ type: "cancelRun" })}>Stop</Button></div>}
         {inTrash && binOwner({ type: "cancelRecovery" }) && <div className={cn("flex shrink-0 justify-center pt-2", dockClearance)}><Button variant="secondary" onClick={() => binTalk({ type: "cancelRecovery" })}>Stop recovery</Button></div>}
       </div>
       <ConfirmDialog open={request !== undefined} title={reviewTitle}
@@ -376,7 +381,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
           actions={dialog === "ChooseAlbum" ? owner({ type: "newAlbum" }) && <Button variant="secondary" onClick={() => { setName(""); talk({ type: "newAlbum" }); }}><Plus />New album</Button>
             : <><Button variant="secondary" onClick={() => talk({ type: "closeDialog" })}>Cancel</Button><Button disabled={!owner(albumName)} onClick={() => talk(albumName)}>Save</Button></>}>
           {dialog === "ChooseAlbum"
-            ? (customAlbumRows.length > 0 ? customAlbumRows : <p className="py-2 text-sm text-muted-foreground">No custom albums yet.</p>)
+            ? (customAlbumRows.length > 0 ? customAlbumRows : <EmptyState icon={<Folder />} title="No albums" />)
             : <Input aria-label="Album name" maxLength={80} value={name} onChange={(event) => setName(event.currentTarget.value)} />}
         </SheetContent>
       </Sheet>
@@ -384,7 +389,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         loading={state.shelf.write.outcome === "Sent"} onConfirm={() => talk({ type: "confirmDelete" })} onCancel={() => talk({ type: "closeDialog" })} />
       <ConfirmDialog open={bin.confirm.showing} title="Delete photos forever" destructive={canConfirmForever} confirmLabel={canConfirmForever ? "Delete forever" : "OK"}
         onConfirm={() => binTalk(canConfirmForever ? { type: "confirmForever" } : { type: "cancelForever" })} onCancel={() => binTalk({ type: "cancelForever" })}>
-        {canConfirmForever ? `${bin.prepared.length} ${bin.prepared.length === 1 ? "item" : "items"}` : "The selection changed. Review Recently deleted again."}
+        {canConfirmForever ? `${bin.prepared.length} ${bin.prepared.length === 1 ? "item" : "items"}` : "Selection changed"}
       </ConfirmDialog>
     </section>
   );

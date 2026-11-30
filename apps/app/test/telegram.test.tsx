@@ -459,7 +459,7 @@ describe("Telegram user-account client over live HTTP+SSE provider", () => {
     await until(rt, convChanges, (s) => s.chat === 0);
     await clickRowContaining("Alpha Release Notes");
     await until(rt, convChanges, (s) => s.chat > 0 && s.kind === "BroadcastChannel" && !s.canPost);
-    expect(document.body.textContent).toContain("This broadcast channel is read-only.");
+    expect(document.body.textContent).toContain("Read-only channel");
     expect(document.querySelector("textarea[aria-label='Message']")).toBeNull();
   });
 

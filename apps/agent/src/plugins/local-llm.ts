@@ -63,6 +63,7 @@ export interface LocalGenerateResult {
 /** Persisted and live status returned by {@code GET /api/alpha/local-llm/status}. */
 export interface LocalLlmStatus {
   readonly mode: LocalAiMode;
+  readonly llmMode: LocalAiMode;
   readonly activeModelId: string;
   readonly activeStatus: "idle" | "ready" | "failed";
   readonly transport: "uds" | "loopback-http" | "none";
@@ -71,6 +72,12 @@ export interface LocalLlmStatus {
   readonly lastError: string | null;
   readonly models: readonly LocalLlmCatalogEntry[];
 }
+
+/** Provider name registered on the resident runtime for on-device text generation. */
+export const LOCAL_LLM_PROVIDER_NAME = "alpha-local-llm";
+
+/** Runtime setting key read by eliza's model dispatcher for dynamic text-provider selection. */
+export const BRAIN_PROVIDER_SETTING = "ELIZA_BRAIN_PROVIDER";
 
 /** Default recommended on-device chat model identifier. */
 export const LOCAL_LLM_DEFAULT_MODEL_ID = "gemma-4-e2b-it-q4";
@@ -207,6 +214,7 @@ interface RegisterableRuntime {
     priority?: number,
     metadata?: Record<string, unknown>,
   ) => void;
+  setSetting?: (key: string, value: string | boolean | null) => void;
 }
 
 function isLocalAiMode(value: unknown): value is LocalAiMode {
@@ -381,6 +389,118 @@ function wireMessagesOf(params: LocalModelParams): readonly Record<string, unkno
   return out;
 }
 
+/** Maximum prompt characters sent over the local UDS GGUF socket to bound CPU prefill latency. */
+export const MAX_LOCAL_PROMPT_CHARS = 2400;
+
+/** Opening header characters retained when compacting an oversized local UDS prompt. */
+export const LOCAL_PROMPT_HEAD_CHARS = 600;
+
+/** Default completion token budget for local UDS GGUF turns when omitted by the caller. */
+export const DEFAULT_LOCAL_MAX_TOKENS = 192;
+
+const MAX_LOCAL_TOOL_DESC_CHARS = 80;
+const MAX_LOCAL_TOOLS_CHARS = 1600;
+const COMPACT_JOINER = "\n...\n";
+
+/** Compacts an oversized prompt for local CPU GGUF prefill while keeping the persona header and latest turn/format tail. */
+export function compactLocalPromptText(text: string, maxChars = MAX_LOCAL_PROMPT_CHARS): string {
+  if (text.length <= maxChars) return text;
+  const joinerLen = COMPACT_JOINER.length;
+  if (maxChars <= joinerLen + 2) return text.slice(-Math.max(0, maxChars));
+  const headChars = Math.min(LOCAL_PROMPT_HEAD_CHARS, Math.floor((maxChars - joinerLen) * 0.25));
+  const tailChars = maxChars - headChars - joinerLen;
+  return `${text.slice(0, headChars)}${COMPACT_JOINER}${text.slice(-tailChars)}`;
+}
+
+/** Compacts local UDS chat messages to stay within {@code maxTotalChars}, preserving system persona and latest turn tail. */
+export function compactLocalUdsMessages(
+  messages: readonly Record<string, unknown>[],
+  maxTotalChars = MAX_LOCAL_PROMPT_CHARS,
+): readonly Record<string, unknown>[] {
+  let totalChars = 0;
+  for (const msg of messages) {
+    if (typeof msg.content === "string") totalChars += msg.content.length;
+  }
+  if (totalChars <= maxTotalChars || messages.length === 0) return messages;
+  if (messages.length === 1) {
+    const only = messages[0];
+    const content = typeof only.content === "string" ? compactLocalPromptText(only.content, maxTotalChars) : only.content;
+    return [{ ...only, content }];
+  }
+  const hasLeadingSystem = messages[0].role === "system";
+  const systemBudget = hasLeadingSystem ? Math.min(LOCAL_PROMPT_HEAD_CHARS, Math.floor(maxTotalChars * 0.25)) : 0;
+  const compactedSystem = hasLeadingSystem
+    ? {
+        ...messages[0],
+        content: typeof messages[0].content === "string"
+          ? compactLocalPromptText(messages[0].content, systemBudget)
+          : messages[0].content,
+      }
+    : undefined;
+  const usedBySystem = compactedSystem !== undefined && typeof compactedSystem.content === "string"
+    ? compactedSystem.content.length
+    : 0;
+  const remaining = Math.max(200, maxTotalChars - usedBySystem);
+  const rest = hasLeadingSystem ? messages.slice(1) : messages;
+  const keptReversed: Record<string, unknown>[] = [];
+  let tailUsed = 0;
+  for (let i = rest.length - 1; i >= 0; i -= 1) {
+    const msg = rest[i];
+    const text = typeof msg.content === "string" ? msg.content : "";
+    if (keptReversed.length === 0) {
+      const fitted = compactLocalPromptText(text, remaining);
+      keptReversed.push({ ...msg, content: fitted });
+      tailUsed += fitted.length;
+      continue;
+    }
+    if (tailUsed + text.length <= remaining) {
+      keptReversed.push(msg);
+      tailUsed += text.length;
+    } else {
+      break;
+    }
+  }
+  keptReversed.reverse();
+  return compactedSystem === undefined ? keptReversed : [compactedSystem, ...keptReversed];
+}
+
+function compactLocalUdsTools(tools: readonly Record<string, unknown>[]): readonly Record<string, unknown>[] {
+  if (tools.length === 0) return tools;
+  if (JSON.stringify(tools).length <= MAX_LOCAL_TOOLS_CHARS) return tools;
+  const priorityNames = new Set(["DEVICE_CONTROL", "VIEWS", "PROPOSE_DEVICE_ACTION", "REPLY"]);
+  const ordered = [
+    ...tools.filter((tool) => {
+      const fn = asRecord(tool.function);
+      return typeof fn.name === "string" && priorityNames.has(fn.name);
+    }),
+    ...tools.filter((tool) => {
+      const fn = asRecord(tool.function);
+      return !(typeof fn.name === "string" && priorityNames.has(fn.name));
+    }),
+  ];
+  const out: Record<string, unknown>[] = [];
+  let chars = 2;
+  for (const tool of ordered) {
+    const fn = asRecord(tool.function);
+    const desc = typeof fn.description === "string"
+      ? fn.description.slice(0, MAX_LOCAL_TOOL_DESC_CHARS)
+      : undefined;
+    const slim: Record<string, unknown> = {
+      type: "function",
+      function: {
+        name: fn.name,
+        ...(desc === undefined ? {} : { description: desc }),
+        parameters: fn.parameters ?? { type: "object", properties: {} },
+      },
+    };
+    const serializedLen = JSON.stringify(slim).length + 1;
+    if (out.length > 0 && chars + serializedLen > MAX_LOCAL_TOOLS_CHARS) break;
+    out.push(slim);
+    chars += serializedLen;
+  }
+  return out;
+}
+
 function wireToolsOf(params: LocalModelParams): readonly Record<string, unknown>[] {
   const toolList = params.tools;
   if (toolList === undefined || toolList.length === 0) return [];
@@ -435,6 +555,7 @@ export class AlphaLocalLlmController {
   private currentModelId: string;
   private currentStatus: "idle" | "ready" | "failed";
   private lastErrorMessage: string | null = null;
+  private boundRuntime: RegisterableRuntime | undefined;
 
   constructor(options: {
     readonly stateDirectory?: string;
@@ -446,19 +567,32 @@ export class AlphaLocalLlmController {
     const envUrl = options.environment?.ALPHA_LOCAL_LLM_URL?.trim();
     this.socketPath = envSocket !== undefined && envSocket !== "" ? envSocket : undefined;
     this.loopbackUrl = envUrl !== undefined && envUrl !== "" && isLoopbackUrl(envUrl) ? envUrl.replace(/\/+$/, "") : undefined;
-    const envMode = options.environment?.ALPHA_AI_MODE?.trim();
+    const envMode = options.environment?.ALPHA_LLM_MODE?.trim() || options.environment?.ALPHA_AI_MODE?.trim();
     const envModel = options.environment?.ALPHA_LOCAL_MODEL?.trim();
+    const envModelId = catalogEntryById(envModel)?.id;
 
-    this.currentMode = isLocalAiMode(envMode)
-      ? envMode
-      : options.launchBackend === "none" && (this.socketPath !== undefined || this.loopbackUrl !== undefined)
-        ? "local"
-        : options.launchBackend === "own-key"
-          ? "own-key"
-          : "cloud";
-    this.currentModelId = catalogEntryById(envModel)?.id ?? LOCAL_LLM_DEFAULT_MODEL_ID;
+    this.currentMode = options.launchBackend === "none" && (this.socketPath !== undefined || this.loopbackUrl !== undefined)
+      ? "local"
+      : options.launchBackend === "own-key"
+        ? "own-key"
+        : "cloud";
+    this.currentModelId = LOCAL_LLM_DEFAULT_MODEL_ID;
     this.currentStatus = this.currentMode === "local" && this.hasLocalTransport() ? "ready" : "idle";
     this.loadPersistedState();
+    const priorMode = this.currentMode;
+    const priorModelId = this.currentModelId;
+    if (isLocalAiMode(envMode)) {
+      this.currentMode = envMode;
+    }
+    if (envModelId !== undefined) {
+      this.currentModelId = envModelId;
+    }
+    if (isLocalAiMode(envMode) || envModelId !== undefined) {
+      this.currentStatus = this.currentMode === "local" && this.hasLocalTransport() ? "ready" : "idle";
+      if (this.currentMode !== priorMode || this.currentModelId !== priorModelId) {
+        this.persistState();
+      }
+    }
   }
 
   /** Returns the active AI routing mode. */
@@ -481,6 +615,17 @@ export class AlphaLocalLlmController {
     return this.currentMode === "local" && this.hasLocalTransport();
   }
 
+  /** Binds the resident runtime so LLM mode switches hot-update {@code ELIZA_BRAIN_PROVIDER} without restarting Node. */
+  bindRuntime(runtime: unknown): void {
+    this.boundRuntime = runtime as RegisterableRuntime | undefined;
+    this.syncBrainProvider();
+  }
+
+  private syncBrainProvider(): void {
+    if (typeof this.boundRuntime?.setSetting !== "function") return;
+    this.boundRuntime.setSetting(BRAIN_PROVIDER_SETTING, this.shouldServeLocalText() ? LOCAL_LLM_PROVIDER_NAME : "");
+  }
+
   /** Returns the current status snapshot, probing the UDS host when configured. */
   async status(): Promise<LocalLlmStatus> {
     let engineReady = this.loopbackUrl !== undefined;
@@ -490,6 +635,7 @@ export class AlphaLocalLlmController {
     }
     return {
       mode: this.currentMode,
+      llmMode: this.currentMode,
       activeModelId: this.currentModelId,
       activeStatus: this.currentStatus,
       transport: this.socketPath !== undefined ? "uds" : this.loopbackUrl !== undefined ? "loopback-http" : "none",
@@ -500,7 +646,7 @@ export class AlphaLocalLlmController {
     };
   }
 
-  /** Updates persisted AI mode and optional model selection. */
+  /** Updates persisted AI mode and optional model selection, hot-switching {@code ELIZA_BRAIN_PROVIDER}. */
   setMode(mode: LocalAiMode, modelId?: string): LocalLlmStatus {
     if (modelId !== undefined) {
       const entry = catalogEntryById(modelId);
@@ -511,8 +657,10 @@ export class AlphaLocalLlmController {
     this.currentStatus = mode === "local" && this.hasLocalTransport() ? "ready" : "idle";
     this.lastErrorMessage = null;
     this.persistState();
+    this.syncBrainProvider();
     return {
       mode: this.currentMode,
+      llmMode: this.currentMode,
       activeModelId: this.currentModelId,
       activeStatus: this.currentStatus,
       transport: this.socketPath !== undefined ? "uds" : this.loopbackUrl !== undefined ? "loopback-http" : "none",
@@ -536,10 +684,12 @@ export class AlphaLocalLlmController {
         return { ok: false, activeModelId: this.currentModelId, activeStatus: this.currentStatus };
       }
     }
+    this.currentMode = "local";
     this.currentModelId = entry.id;
     this.currentStatus = "ready";
     this.lastErrorMessage = null;
     this.persistState();
+    this.syncBrainProvider();
     return { ok: true, activeModelId: this.currentModelId, activeStatus: this.currentStatus };
   }
 
@@ -559,6 +709,9 @@ export class AlphaLocalLlmController {
 
   /** Executes one local chat completion over UDS or loopback HTTP, honoring streaming and tool calling. */
   async generate(rawParams: unknown): Promise<string | LocalGenerateResult> {
+    if (this.currentMode !== "local") {
+      throw new Error("Local LLM mode is inactive");
+    }
     const params = asRecord(rawParams) as LocalModelParams;
     const messages = wireMessagesOf(params);
     const tools = wireToolsOf(params);
@@ -592,13 +745,16 @@ export class AlphaLocalLlmController {
     if (socket === undefined) throw new Error("Local LLM socket is not configured");
     const streamed = params.stream === true || params.onStreamChunk !== undefined;
     const reqId = randomUUID();
+    const compactMessages = compactLocalUdsMessages(messages);
+    const compactTools = compactLocalUdsTools(tools);
+    const maxTokens = params.maxTokens === undefined ? DEFAULT_LOCAL_MAX_TOKENS : params.maxTokens;
     const request = {
       id: reqId,
       op: streamed ? "generate_stream" : "generate",
       modelId: this.currentModelId,
-      messages,
-      ...(tools.length > 0 ? { tools } : {}),
-      ...(params.maxTokens === undefined ? {} : { maxTokens: params.maxTokens }),
+      messages: compactMessages,
+      ...(compactTools.length > 0 ? { tools: compactTools } : {}),
+      maxTokens,
       ...(params.temperature === undefined ? {} : { temperature: params.temperature }),
     };
 
@@ -899,15 +1055,20 @@ export class AlphaLocalLlmController {
   }
 }
 
-/** Registers local {@code TEXT_SMALL} and {@code TEXT_LARGE} handlers when Local AI mode is active. */
+/**
+ * Registers local {@code TEXT_SMALL} and {@code TEXT_LARGE} handlers at low priority ({@code -10})
+ * whenever a local transport is configured, and binds {@code ELIZA_BRAIN_PROVIDER} so Cloud and
+ * on-device Gemma 4 hot-switch cleanly per turn with zero agent restart.
+ */
 export function registerLocalLlmModels(runtime: unknown, controller: AlphaLocalLlmController): boolean {
-  if (!controller.shouldServeLocalText()) return false;
+  if (!controller.hasLocalTransport()) return false;
   const target = runtime as RegisterableRuntime | undefined;
   if (typeof target?.registerModel !== "function") return false;
   const handler = (_agent: unknown, params: unknown) => controller.generate(params);
   const metadata = { local: true, streamable: true, displayModel: controller.activeModelId() };
-  target.registerModel("TEXT_SMALL", handler, "alpha-local-llm", 100, metadata);
-  target.registerModel("TEXT_LARGE", handler, "alpha-local-llm", 100, metadata);
+  target.registerModel("TEXT_SMALL", handler, LOCAL_LLM_PROVIDER_NAME, -10, metadata);
+  target.registerModel("TEXT_LARGE", handler, LOCAL_LLM_PROVIDER_NAME, -10, metadata);
+  controller.bindRuntime(runtime);
   return true;
 }
 

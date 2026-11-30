@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, Crop, Ellipsis, FolderInput, Heart, Info, Mail, MessageCircle, Pause, Pencil, Play, RotateCw, Share2, Trash2, Undo2, X } from "lucide-react";
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { Fragment, useCallback, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent, type ReactNode, type RefCallback } from "react";
-import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, cn, dockClearance, focusRing } from "@repo/ui";
+import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, Spinner, cn, dockClearance, focusRing } from "@repo/ui";
 import { useMachine } from "../../gen/app__photos__viewer.react.ts";
 import { canPlay, cropUnits, maxZoom, panUnits, type Event, type Look, type Pan, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
 import type { Machine } from "../../gen/app__photos__viewer.effect.vibe";
@@ -19,8 +19,8 @@ import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 
 const filters: readonly Look[] = ["Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"];
 const messages = {
-  NoRefusal: "", Animated: "This photo is animated.", TooLarge: "This item is too large to edit.", TooLong: "This video is too long to edit.",
-  NoRoom: "There is not enough storage to edit this video.", NoEditor: "This item cannot be edited here.",
+  NoRefusal: "", Animated: "Animated photo", TooLarge: "Too large to edit", TooLong: "Too long to edit",
+  NoRoom: "Not enough storage", NoEditor: "Can’t edit here",
 };
 const formatDate = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
 const formatTime = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
@@ -238,8 +238,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
   const swatchSource = current.item?.image || current.browser?.item.thumbnail || current.uri;
   const chrome = state.chrome || state.editing || !showing;
   const canEditClip = decoding?.loaded === true && state.save.outcome !== "Sent";
-  const editStatus = state.save.outcome === "Sent" ? "Saving video copy…" : decoding?.loaded === false ? "Couldn’t load"
-    : decoding === undefined ? "Loading video…" : state.unavailable ? "Couldn’t prepare the preview" : state.save.outcome === "Refused" ? "Not saved" : undefined;
+  const editStatus = state.save.outcome === "Sent" ? "Saving…" : decoding?.loaded === false ? "Couldn’t load"
+    : decoding === undefined ? "Loading…" : state.unavailable ? "Preview failed" : state.save.outcome === "Refused" ? "Not saved" : undefined;
   const edited = preview !== undefined && preview.revision === state.preview.revision && state.editing && !state.unavailable ? preview : undefined;
   const refusalKey = `${state.open}:${state.preview.revision}:${state.refusal}`;
   const showRefusal = state.refusal !== "NoRefusal" && dismissedRefusal !== refusalKey;
@@ -250,8 +250,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
       {edited && edited.width > 0 && edited.height > 0 ? <CropFrame key={state.revision} source={edited} bounds={state.edit.bounds}
         onCancel={close} onApply={(bounds) => action({ type: "applyCrop", bounds })} /> : <>
         <CropHeader onCancel={close} />
-        <div className="m-auto text-center" role="status">
-          {state.unavailable ? <><p>Couldn’t prepare the photo.</p><Button variant="secondary" onClick={() => action({ type: "retryPreview" })}>Try again</Button></> : "Preparing photo…"}
+        <div className="m-auto flex flex-col items-center gap-3 text-center" role="status">
+          {state.unavailable ? <><p>Preview failed</p><Button variant="secondary" onClick={() => action({ type: "retryPreview" })}>Try again</Button></> : <Spinner label="Preparing photo" />}
         </div>
       </>}
     </div>
@@ -551,8 +551,8 @@ function MediaViewport({ state, current, name, showing, editedImage, before, aft
               </div>
             : <img key={state.open} src={editedImage ?? current.uri} alt={name} draggable={false} decoding="async" className="size-full object-contain" style={{ transform: `scale(${state.zoom})` }} />)}
         {playOverlay}
-        {state.gone && <p role="status">This item is no longer available.</p>}
-        {state.read.status === "Loading" && <span role="status" aria-label="Loading photo">…</span>}
+        {state.gone && <p role="status">Unavailable</p>}
+        {state.read.status === "Loading" && <Spinner label="Loading photo" />}
         {allows({ type: "reload" }) && <Button variant="secondary" onClick={() => action({ type: "reload" })}>Try again</Button>}
       </div>
     </>

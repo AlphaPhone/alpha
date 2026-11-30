@@ -374,7 +374,7 @@ describe("The Browser on a phone", () => {
     await until(alpha, runtime, Share, (s) => s.notice === "Copied");
     expect(world.settings.copied).toEqual(["https://news.example/on-device-agents"]);
 
-    // spec/app/browser/site.md, "Clearing a site's data needs a loaded site, and runs one at a time"; spec/app/browser/site.md, "Cleared data forgets the answers given to that site; a clearing that fails forgets nothing"
+    // spec/app/browser/site.md, "Clearing a site's data needs a loaded site, and runs one at a time"; spec/app/browser/site.md, "Cleared data remembers the site that was cleared; a clearing that fails changes nothing"
     await press("Menu");
     await press("Clear site data");
     expect(world.browser.calls.includes("clearSiteData")).toBe(false);
@@ -1197,5 +1197,57 @@ describe("The Browser on a phone", () => {
     await until(alpha, runtime, Reader, (s) => s.phase === "Reviewing");
     expect(attempts).toBe(2);
     expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Content excerpt']")?.value).toBe("Settled article body after retry.");
+  });
+
+  it('Opens Android web links in a normal tab once restore settles, without double-submitting or opening unsafe links (spec/app/browser/index.md, "A new tab, normal or private, opens on top while fewer than eight are open")', async () => {
+    const { alpha, runtime, world } = await onBrowser();
+    await until(alpha, runtime, Tabs, (s) => s.hydrated);
+    await press("Menu");
+    await press("New private tab");
+    await until(alpha, runtime, Tabs, (s) => s.privates.includes(s.selected));
+    await go("enclave.example/keys-in-hardware");
+    const privateTab = selectedTab(runtime);
+    await until(alpha, selectedPage(runtime, privateTab), Page, (p) => p.phase === "Shown");
+
+    await drawn(() => {
+      world.browser.openWebLink?.("javascript:alert(1)");
+      world.browser.openWebLink?.("https://user:pass@news.example/secret");
+      world.browser.openWebLink?.("https://news.example/on-device-agents");
+      world.browser.openWebLink?.("http://plain.example/today");
+    });
+
+    await expect.poll(() => committedAddress(runtime, world.browser.tabs)).toBe("http://plain.example/today");
+    const tabs = runtime.runSync(Tabs.use((m) => m.get()));
+    expect(tabs.privates).toEqual([privateTab]);
+    expect(tabs.layer).toBe("Uncovered");
+    expect(selectedPage(runtime, tabs.selected).runSync(Page.use((m) => m.get())).load).toBe(1);
+    expect([...world.browser.tabs.values()].map((tab) => [tab.private, tab.history[tab.at], tab.history.length])).toEqual([
+      [true, "https://enclave.example/keys-in-hardware", 1],
+      [false, "https://news.example/on-device-agents", 1],
+      [false, "http://plain.example/today", 1],
+    ]);
+  });
+
+  it('Opens external Android ACTION_VIEW URLs on both cold start and warm onNewIntent (spec/app/browser/index.md, "A new tab, normal or private, opens on top while fewer than eight are open")', async () => {
+    const holder = window as unknown as { __alphaPendingBrowserIntent?: unknown };
+    holder.__alphaPendingBrowserIntent = { action: "android.intent.action.VIEW", url: "https://example.com" };
+    try {
+      const { alpha, runtime } = await onHydratedBrowser();
+      const firstTab = selectedTab(runtime);
+      const firstPage = selectedPage(runtime, firstTab);
+      await until(alpha, firstPage, Page, (p) => p.phase === "Shown");
+      expect(runtime.runSync(Effect.map(TabHost, (host) => host.session.info(`tab${firstTab}`)?.url))).toBe("https://example.com/");
+
+      window.dispatchEvent(new CustomEvent("alpha-browser-view-intent", {
+        detail: { action: "android.intent.action.VIEW", url: "https://example.org/docs" },
+      }));
+      await until(alpha, runtime, Tabs, (s) => s.selected !== firstTab);
+      const secondTab = selectedTab(runtime);
+      const secondPage = selectedPage(runtime, secondTab);
+      await until(alpha, secondPage, Page, (p) => p.phase === "Shown");
+      expect(runtime.runSync(Effect.map(TabHost, (host) => host.session.info(`tab${secondTab}`)?.url))).toBe("https://example.org/docs");
+    } finally {
+      delete holder.__alphaPendingBrowserIntent;
+    }
   });
 });

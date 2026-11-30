@@ -1,6 +1,7 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { ClockSnapshot, ReminderItemRecord, RemindersSnapshot } from "@repo/launcher-records";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { defineRoutes } from "@elizaos/agent";
@@ -11,6 +12,10 @@ import {
   AlphaAppsStore, AlphaControlCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS, alphaAppsModule, alphaAppsPluginName,
   createAlphaAppsPlugin, isBlockedTarget, notesTranscriptionRoutes, parseControlOp,
 } from "../src/plugins/index.ts";
+import {
+  AlphaLocalLlmController, DEFAULT_LOCAL_MAX_TOKENS, MAX_LOCAL_PROMPT_CHARS,
+  compactLocalPromptText, compactLocalUdsMessages,
+} from "../src/plugins/local-llm.ts";
 import { advanceDueDate, civilToEpochMs } from "../src/plugins/store.ts";
 import type { AgentAction, AgentRoute, AgentRuntimeLike } from "../src/plugins/types.ts";
 
@@ -18,6 +23,14 @@ const emptyMessage = (text: string, metadata?: Record<string, unknown>) =>
   ({ content: { text }, metadata }) as unknown as Parameters<AgentAction["handler"]>[1];
 
 const emptyState = {} as unknown as NonNullable<Parameters<AgentAction["handler"]>[2]>;
+
+function reloadAfterDamage(dir: string, name: "clock.json" | "reminders.json", damaged: string) {
+  const appsDir = path.join(dir, "alpha-apps");
+  fs.writeFileSync(path.join(appsDir, name), damaged);
+  const store = new AlphaAppsStore({ stateDirectory: dir });
+  const kept = () => fs.readdirSync(appsDir).filter((entry) => entry.startsWith(`${name}.unreadable-`)).map((entry) => fs.readFileSync(path.join(appsDir, entry), "utf8"));
+  return { store, kept };
+}
 
 function actionOf(plugin: ReturnType<typeof createAlphaAppsPlugin>["plugin"], name: string): AgentAction {
   const found = plugin.actions?.find((action) => action.name === name);
@@ -361,6 +374,19 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
       expect((await callRoute(routes, "DELETE", "/api/alpha/clock/world/{id}", { params: { id: cityId } })).status).toBe(200);
       expect((await callRoute(routes, "DELETE", "/api/alpha/clock/timers/{id}", { params: { id: timerId } })).status).toBe(200);
       expect((await callRoute(routes, "DELETE", "/api/alpha/clock/alarms/{id}", { params: { id: alarmId } })).status).toBe(200);
+
+      const damagedClock = '{"version":4,"alarms":[{"id":"a1","hour":7';
+      const afterDamage = reloadAfterDamage(dir, "clock.json", damagedClock);
+      expect(afterDamage.store.getClock().alarms).toEqual([]);
+      afterDamage.store.syncClock({ world: [] });
+      expect(afterDamage.kept()).toEqual([damagedClock]);
+
+      const blocked = path.join(dir, "read-failure");
+      const blockedClock = path.join(blocked, "alpha-apps", "clock.json");
+      fs.mkdirSync(blockedClock, { recursive: true });
+      fs.writeFileSync(path.join(blockedClock, "kept"), "preserve");
+      expect(() => new AlphaAppsStore({ stateDirectory: blocked })).toThrow(expect.objectContaining({ code: "EISDIR" }));
+      expect(fs.readFileSync(path.join(blockedClock, "kept"), "utf8")).toBe("preserve");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -452,6 +478,10 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
 
       const reloaded = new AlphaAppsStore({ stateDirectory: dir });
       expect(reloaded.getReminders().items.some((entry) => entry.title === "Weekly report")).toBe(true);
+
+      const afterDamage = reloadAfterDamage(dir, "reminders.json", "null");
+      expect(afterDamage.store.getReminders().items).toEqual([]);
+      expect(afterDamage.kept()).toEqual(["null"]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -843,6 +873,10 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     const provider = plugin.providers!.find((entry) => entry.name === "alpha_device_control")!;
     const { runtime } = makeFakeRuntime();
 
+    const disconnectedContext = await provider.get(runtime, emptyMessage("context"), emptyState);
+    expect(disconnectedContext.text).toBe("");
+    expect(await action.validate(runtime, emptyMessage("context"), emptyState)).toBe(false);
+
     const beforeTier = await callRoute(routes, "POST", "/api/alpha/control/lease", {
       body: { packageName: "org.mozilla.firefox", maxOps: 3, durationMs: 60_000 },
     });
@@ -860,6 +894,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
       },
     });
     expect(tierReady.status).toBe(200);
+    expect(await action.validate(runtime, emptyMessage("context"), emptyState)).toBe(true);
 
     const blockedLease = await callRoute(routes, "POST", "/api/alpha/control/lease", {
       body: { packageName: "com.android.settings", maxOps: 2, durationMs: 60_000 },
@@ -1001,5 +1036,216 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(expiredCheck.killed).toBe(true);
     const stateRoute = await callRoute(routes, "GET", "/api/alpha/control/state");
     expect(stateRoute.status).toBe(200);
+  });
+});
+
+describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("keeps short prompts untouched and compacts oversized prompts preserving persona header and latest turn tail", () => {
+    const shortPrompt = "Persona: Alpha\nUser: Say hello\n<response><text>hi</text></response>";
+    expect(compactLocalPromptText(shortPrompt)).toBe(shortPrompt);
+
+    const header = "Persona: Alpha resident phone assistant on device.\n";
+    const bloat = "PLUGIN_ACTION_SCHEMA_LINE ".repeat(500);
+    const tail = "\nUser: What is 2+2?\nRespond using <response><text>...</text></response>";
+    const huge = `${header}${bloat}${tail}`;
+    expect(huge.length).toBeGreaterThan(10_000);
+
+    const compacted = compactLocalPromptText(huge);
+    expect(compacted.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
+    expect(compacted.startsWith(header)).toBe(true);
+    expect(compacted.endsWith(tail)).toBe(true);
+    expect(compacted).toContain("\n...\n");
+
+    const multi = compactLocalUdsMessages([
+      { role: "system", content: `SYSTEM_HEADER ${"x".repeat(2000)}` },
+      { role: "user", content: `OLDER_TURN ${"y".repeat(2000)}` },
+      { role: "user", content: "LATEST_USER_TURN: Click Firefox" },
+    ]);
+    const multiChars = multi.reduce((sum, msg) => sum + (typeof msg.content === "string" ? msg.content.length : 0), 0);
+    expect(multiChars).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
+    expect(String(multi[0].content)).toContain("SYSTEM_HEADER");
+    expect(String(multi[multi.length - 1].content)).toContain("LATEST_USER_TURN: Click Firefox");
+  });
+
+  async function withLocalUdsServer(
+    prefix: string,
+    onRequest: (parsed: Record<string, unknown>) => Record<string, unknown>,
+    body: (context: { readonly dir: string; readonly sock: string }) => Promise<void>,
+  ): Promise<void> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    const sock = path.join(dir, "local-llm.sock");
+    const server = net.createServer((conn) => {
+      let buf = "";
+      conn.setEncoding("utf8");
+      conn.on("data", (chunk: string) => {
+        buf += chunk;
+        const idx = buf.indexOf("\n");
+        if (idx < 0) return;
+        const parsed = JSON.parse(buf.slice(0, idx)) as Record<string, unknown>;
+        conn.end(`${JSON.stringify(onRequest(parsed))}\n`);
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    try {
+      await body({ dir, sock });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("sends compacted messages and defaults maxTokens to 192 over the local UDS socket", async () => {
+    let capturedRequest: { messages?: { content?: string }[]; maxTokens?: number } | undefined;
+    await withLocalUdsServer(
+      "alpha-local-uds-compact-",
+      (parsed) => {
+        capturedRequest = parsed;
+        return { id: typeof parsed.id === "string" ? parsed.id : "", ok: true, text: "4", finishReason: "stop" };
+      },
+      async ({ dir, sock }) => {
+        const controller = new AlphaLocalLlmController({
+          stateDirectory: dir,
+          launchBackend: "none",
+          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
+        });
+        const hugePrompt = `ALPHA_PERSONA_HEADER\n${"TOOLS_BLOAT ".repeat(600)}\nLATEST_QUERY: Reply with 4`;
+        const reply = await controller.generate({ prompt: hugePrompt });
+        expect(reply).toBe("4");
+        expect(capturedRequest?.maxTokens).toBe(DEFAULT_LOCAL_MAX_TOKENS);
+        const sentContent = capturedRequest?.messages?.[0]?.content ?? "";
+        expect(sentContent.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
+        expect(sentContent).toContain("ALPHA_PERSONA_HEADER");
+        expect(sentContent).toContain("LATEST_QUERY: Reply with 4");
+      },
+    );
+  });
+
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("hot-switches ELIZA_BRAIN_PROVIDER between cloud and local Gemma 4 on one runtime with zero restart and refuses local fallback in cloud mode", async () => {
+    let localCalls = 0;
+    await withLocalUdsServer(
+      "alpha-local-hotswitch-",
+      (parsed) => {
+        const id = typeof parsed.id === "string" ? parsed.id : "";
+        if (parsed.op === "status") return { id, ok: true, llmMode: "local" };
+        localCalls += 1;
+        return { id, ok: true, text: `local-reply-${localCalls}`, finishReason: "stop" };
+      },
+      async ({ dir, sock }) => {
+        const settings = new Map<string, string | boolean | null>();
+        const registered: { modelType: string; provider: string; priority: number; handler: (rt: unknown, p: unknown) => Promise<unknown> }[] = [];
+        const fakeRuntime = {
+          registerModel: (
+            modelType: string,
+            handler: (rt: unknown, p: unknown) => Promise<unknown>,
+            provider: string,
+            priority = 0,
+          ) => {
+            registered.push({ modelType, provider, priority, handler });
+          },
+          setSetting: (key: string, value: string | boolean | null) => {
+            settings.set(key, value);
+          },
+          getSetting: (key: string) => settings.get(key),
+        };
+
+        let cloudCalls = 0;
+        fakeRuntime.registerModel("TEXT_LARGE", () => {
+          cloudCalls += 1;
+          return Promise.resolve(`cloud-reply-${cloudCalls}`);
+        }, "eliza-cloud", 0);
+
+        const { plugin } = createAlphaAppsPlugin({
+          stateDirectory: dir,
+          launchBackend: "cloud",
+          environment: { ALPHA_LLM_MODE: "cloud", ALPHA_LOCAL_LLM_SOCKET: sock },
+        });
+        await plugin.init?.({}, fakeRuntime as never);
+        const routes = plugin.routes!;
+
+        const localReg = registered.find((entry) => entry.provider === "alpha-local-llm" && entry.modelType === "TEXT_LARGE");
+        expect(localReg).toBeDefined();
+        expect(localReg?.priority).toBe(-10);
+        expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("");
+
+        const dispatch = (prompt: string) => {
+          const override = String(settings.get("ELIZA_BRAIN_PROVIDER") ?? "").trim();
+          const candidates = registered
+            .filter((entry) => entry.modelType === "TEXT_LARGE")
+            .sort((a, b) => b.priority - a.priority);
+          const picked = override !== "" ? candidates.find((entry) => entry.provider === override) : candidates[0];
+          if (!picked) throw new Error("No handler");
+          return picked.handler(fakeRuntime, { prompt });
+        };
+
+        expect(await dispatch("Turn 1 in cloud")).toBe("cloud-reply-1");
+        expect(cloudCalls).toBe(1);
+        expect(localCalls).toBe(0);
+        await expect(localReg!.handler(fakeRuntime, { prompt: "must refuse in cloud" })).rejects.toThrow("Local LLM mode is inactive");
+
+        const toLocal = await callRoute(routes, "POST", "/api/alpha/local-llm/mode", { body: { mode: "local" } });
+        expect(toLocal.status).toBe(200);
+        expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("alpha-local-llm");
+        expect(await dispatch("Turn 2 in local")).toBe("local-reply-1");
+        expect(cloudCalls).toBe(1);
+        expect(localCalls).toBe(1);
+
+        const toCloud = await callRoute(routes, "POST", "/api/alpha/local-llm/mode", { body: { mode: "cloud" } });
+        expect(toCloud.status).toBe(200);
+        expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("");
+        expect(await dispatch("Turn 3 back in cloud")).toBe("cloud-reply-2");
+        expect(cloudCalls).toBe(2);
+        expect(localCalls).toBe(1);
+      },
+    );
+  });
+
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("gives explicit ALPHA_LLM_MODE/ALPHA_LOCAL_MODEL env precedence over stale persisted state and syncs ELIZA_BRAIN_PROVIDER on activate", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-precedence-"));
+    try {
+      const stateFile = path.join(dir, "alpha-local-llm.json");
+      fs.writeFileSync(stateFile, JSON.stringify({ mode: "local", activeModelId: "gemma-4-e2b-it-q4", activeStatus: "ready" }));
+
+      const persistedFallback = new AlphaLocalLlmController({
+        stateDirectory: dir,
+        launchBackend: "cloud",
+        environment: { ALPHA_LOCAL_LLM_URL: "http://127.0.0.1:18080" },
+      });
+      expect(persistedFallback.mode()).toBe("local");
+      expect(persistedFallback.activeModelId()).toBe("gemma-4-e2b-it-q4");
+
+      const envOverride = new AlphaLocalLlmController({
+        stateDirectory: dir,
+        launchBackend: "cloud",
+        environment: {
+          ALPHA_LLM_MODE: "cloud",
+          ALPHA_LOCAL_MODEL: "qwen3.5-4b-q4",
+          ALPHA_LOCAL_LLM_URL: "http://127.0.0.1:18080",
+        },
+      });
+      expect(envOverride.mode()).toBe("cloud");
+      expect(envOverride.activeModelId()).toBe("qwen3.5-4b-q4");
+      expect(JSON.parse(fs.readFileSync(stateFile, "utf8"))).toMatchObject({
+        mode: "cloud",
+        activeModelId: "qwen3.5-4b-q4",
+        activeStatus: "idle",
+      });
+
+      const settings = new Map<string, string | boolean | null>();
+      envOverride.bindRuntime({
+        setSetting: (key: string, value: string | boolean | null) => { settings.set(key, value); },
+      });
+      expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("");
+
+      const activated = await envOverride.activate("gemma-4-e2b-it-q4");
+      expect(activated).toEqual({ ok: true, activeModelId: "gemma-4-e2b-it-q4", activeStatus: "ready" });
+      expect(envOverride.mode()).toBe("local");
+      expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("alpha-local-llm");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

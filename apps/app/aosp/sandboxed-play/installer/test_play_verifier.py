@@ -84,10 +84,15 @@ class SandboxedPlayVerifierTest(unittest.TestCase):
             (ROOT / 'overlay/frameworks/base/core/res/res/xml/config_webview_packages.xml').read_text()
         )
         providers = webview_xml.findall('webviewprovider')
-        self.assertEqual(providers[0].attrib['packageName'], 'app.vanadium.webview')
-        self.assertEqual(providers[0].attrib['availableByDefault'], 'true')
+        self.assertEqual(providers[0].attrib['packageName'], 'com.android.webview')
+        self.assertEqual(providers[0].attrib.get('availableByDefault'), 'true')
+        self.assertNotIn('isFallback', providers[0].attrib)
+        vanadium_providers = [p for p in providers if p.attrib['packageName'] == 'app.vanadium.webview']
+        self.assertEqual(len(vanadium_providers), 1)
+        self.assertEqual(vanadium_providers[0].attrib.get('availableByDefault'), 'false')
         google_providers = [p for p in providers if p.attrib['packageName'] == 'com.google.android.webview']
         self.assertEqual(len(google_providers), 1)
+        self.assertEqual(google_providers[0].attrib.get('availableByDefault'), 'false')
         sig_node = google_providers[0].find('signature')
         self.assertIsNotNone(sig_node)
         der_bytes = base64.b64decode(sig_node.text.strip())
@@ -246,6 +251,18 @@ public final class PlayVerifierUnitTest {
                 PlayPackageVerifier.PACKAGE_GMS,
                 PlayPackageVerifier.PACKAGE_VENDING)) == null,
                 "complete install returns null");
+
+        byte[] decodedDebug = AlphaPlayInstallerService.decodeHexDigest(
+                AlphaPlayInstallerService.ALPHA_DEBUG_SIGNER_HEX);
+        check(decodedDebug.length == 32, "debug signer hex decodes to 32 bytes");
+        check(AlphaPlayInstallerService.isAuthorizedSigner(false, true, false),
+                "user build accepts release signer");
+        check(!AlphaPlayInstallerService.isAuthorizedSigner(false, false, true),
+                "user build strictly rejects debug signer");
+        check(AlphaPlayInstallerService.isAuthorizedSigner(true, false, true),
+                "userdebug build accepts debug signer");
+        check(!AlphaPlayInstallerService.isAuthorizedSigner(true, false, false),
+                "userdebug build rejects unknown signer");
 
         System.out.println("PASS sandboxed-play compile and verifier unit suite");
     }

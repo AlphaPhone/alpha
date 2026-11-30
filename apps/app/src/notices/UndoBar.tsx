@@ -1,5 +1,5 @@
 // spec/app/notices/deletions.md, "Story: Delete several things, each with its own Undo"; spec/app/notices/deletions.md, "Story: See how my deletions ended"; spec/app/notices/deletion.md, "Story: Undo a deletion"
-import { Banner, Button } from "@repo/ui";
+import { Banner, Button, StatusDot } from "@repo/ui";
 import { Effect, Layer, type ManagedRuntime } from "effect";
 import { RotateCcw, X } from "lucide-react";
 import { useMemo, useSyncExternalStore } from "react";
@@ -49,7 +49,7 @@ export function UndoBarView({ runtime }: { runtime: UndoBarRuntime }) {
       {rows.map(({ number, entry, detail }) => {
         const title = detail?.title ?? `Item #${number}`;
         const label = entry.trouble === "NotQueued"
-          ? "Deletion was not queued"
+          ? "Couldn’t queue deletion"
           : entry.trouble === "UndoUnconfirmed"
             ? DELETION_NOTICE_TEXT.undoUnconfirmed
             : entry.trouble === "NotDismissed"
@@ -63,8 +63,14 @@ export function UndoBarView({ runtime }: { runtime: UndoBarRuntime }) {
                     : entry.attempt.outcome === "Confirmed"
                       ? `Deleted ${title}`
                       : entry.attempt.outcome === "Refused"
-                        ? `${title} changed before deleting`
+                        ? `${title} changed`
                         : detail?.message ?? DELETION_NOTICE_TEXT.queued;
+
+        const dotStatus = entry.attempt.outcome === "Sent"
+          ? "busy" as const
+          : entry.trouble !== "Fine" || entry.paused || entry.attempt.outcome === "Unknown" || entry.attempt.outcome === "Refused"
+            ? "warn" as const
+            : "ok" as const;
 
         const showUndo = canUndo(state, number, now);
         const showResume = canResume(state, number, Math.max(1, label.length), 100);
@@ -77,6 +83,7 @@ export function UndoBarView({ runtime }: { runtime: UndoBarRuntime }) {
             data-deletion-number={number}
             className="flex items-center justify-between gap-2 rounded-tile bg-secondary px-4 py-2.5 text-sm text-secondary-foreground shadow-sm"
           >
+            <StatusDot status={dotStatus} label={label} className="shrink-0" />
             <div className="min-w-0 flex-1">
               <p className="truncate font-medium">{title}</p>
               <p className="text-xs text-muted-foreground">{label}</p>

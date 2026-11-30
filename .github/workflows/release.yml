@@ -1,16 +1,18 @@
 name: release
 
 # Alpha's launcher release (spec/release/index.md, `pnpm release` in apps/app). A branch push builds
-# an unsigned candidate, mirrors it privately with its signing plan, and stops. The release owner reads
-# the plan and dispatches `operation: deliver` on main with the candidate's run and the plan's digest:
-# the protected `release` environment signs exactly that plan's APK with Alpha's one key, verifies it,
-# delivers it with a receipt, stores the signed APK privately in GCS without overwriting existing
-# objects, and uploads only non-secret receipts and the run ledger. After voice qualification on that
-# exact signed APK, the release owner dispatches `operation: publish` on main with `delivery-run` and
-# `qualification`: the protected `release` environment fetches the delivered APK by exact generation
-# from private GCS, re-verifies it, records qualification, and publishes the APK first, its anonymous
-# download verified, before the manifest phones read moves. The run's ledger travels across runs and
-# refuses every step the spec does not allow.
+# an unsigned candidate whose version is the workflow run number plus a fixed launcher version base,
+# mirrors it privately with its signing plan, and stops. The release owner reads the plan and
+# dispatches `operation: deliver` on main with the candidate's run and the plan's digest:
+# the protected `release` environment signs exactly that plan's APK with Alpha's one key, verifies it
+# (`pnpm android verify --release-only`), delivers it with a receipt, stores the signed APK privately
+# in GCS without overwriting existing objects, and uploads only non-secret receipts and the run ledger.
+# After voice qualification on that exact signed APK, the release owner dispatches `operation: publish`
+# on main with `delivery-run`, `qualification`, and optional `notes`: the protected `release`
+# environment fetches the delivered APK by exact generation from private GCS, re-verifies it, records
+# qualification, publishes the APK first, verifies its anonymous download before the manifest phones
+# read moves, verifies live channel health (`release status`), and records the release floor
+# (`release record`). The run's ledger travels across runs and refuses every step the spec does not allow.
 on:
   push:
     branches: [main, develop]
@@ -38,6 +40,10 @@ on:
         type: string
       delivery-run:
         description: The run id of a completed deliver run whose privately stored signed APK is being qualified and published (required for publish)
+        required: false
+        type: string
+      notes:
+        description: Optional release notes shown in Settings (publish only; at most 500 characters)
         required: false
         type: string
 
@@ -96,6 +102,7 @@ jobs:
           printf 'code=%s\n' "$version_code" >> "$GITHUB_OUTPUT"
       - run: pnpm --filter @repo/app android build --release
         env:
+          SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
           TELEGRAM_API_ID: ${{ vars.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
           ELIZAOS_VERSION_CODE: ${{ steps.version.outputs.code }}
@@ -399,20 +406,30 @@ jobs:
             rm -f "apps/app/artifacts/launcher-release.apk"
             exit 1
           }
-      - name: Verify, qualify and publish the delivered release
+      - name: Verify, qualify, publish, check channel health and record
         working-directory: apps/app
         env:
           GH_TOKEN: ${{ github.token }}
           QUALIFICATION: ${{ inputs.qualification }}
+          RELEASE_NOTES: ${{ inputs.notes }}
         run: |
           set -euo pipefail
-          run="$RUNNER_TEMP/ledger/run.json"
+          ledger_dir="$RUNNER_TEMP/ledger"
+          run="$ledger_dir/run.json"
           pnpm android verify --release-only
-          curl -fsSL --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/qualification.json" "$QUALIFICATION"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 -o "$RUNNER_TEMP/qualification.json" "$QUALIFICATION"
           pnpm -s release qualify --run "$run" --apk artifacts/launcher-release.apk --evidence "$RUNNER_TEMP/qualification.json"
           number=$(node -p 'require(process.argv[1]).state.number' "$run")
-          pnpm -s release manifest --apk artifacts/launcher-release.apk --version "$number" --out "$RUNNER_TEMP/alpha-update-stable.json"
-          pnpm -s release publish --run "$run" --apk artifacts/launcher-release.apk --manifest "$RUNNER_TEMP/alpha-update-stable.json" --execute
+          manifest="$ledger_dir/alpha-update-stable.json"
+          if [ -n "$RELEASE_NOTES" ]; then
+            pnpm -s release manifest --apk artifacts/launcher-release.apk --version "$number" --notes "$RELEASE_NOTES" --out "$manifest"
+          else
+            pnpm -s release manifest --apk artifacts/launcher-release.apk --version "$number" --out "$manifest"
+          fi
+          pnpm -s release publish --run "$run" --apk artifacts/launcher-release.apk --manifest "$manifest" --execute
+          pnpm -s release status
+          pnpm -s release record --run "$run" --manifest "$manifest"
+          cp aosp/signing/release-signer.json "$ledger_dir/release-signer.json"
       - uses: actions/upload-artifact@v5
         if: always()
         with:
@@ -420,4 +437,6 @@ jobs:
           path: |
             ${{ runner.temp }}/ledger/run.json
             ${{ runner.temp }}/ledger/upstream.json
+            ${{ runner.temp }}/ledger/alpha-update-stable.json
+            ${{ runner.temp }}/ledger/release-signer.json
           retention-days: 90

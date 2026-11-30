@@ -10,9 +10,10 @@ import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import {
-  type Adb, type ChannelPort, type Offer, type ToolsPin, ReleaseRefused, apkUrl, avbMetadata, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osBuildOf, osPlanOf, osSignedOf,
-  pilotUpdate, publishRelease, readBack, release,
+  type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osArchiveUrl, osBuildOf,
+  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, readBack, release,
 } from "../scripts/release.ts";
+import * as Os from "../gen/release__os.ts";
 
 const scratches: string[] = [];
 afterEach(() => { for (const directory of scratches.splice(0)) rmSync(directory, { recursive: true, force: true }); });
@@ -59,9 +60,14 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     // spec/app/image/index.md, "The first-boot grants are exactly the startup walkthrough's, Contacts and phone state, each revocable, and never messages, calls or call history"
     expect(await stageWith({ defaultPermissions: [...grants, "android.permission.READ_SMS"] }))
       .toMatchObject({ ok: false, tag: "StageRefused", problems: [expect.stringContaining("first-boot grants")] });
-    // spec/app/image/index.md, "On an image the launcher holds exactly two privileged permissions, its phone's own identifiers and the install of its own updates, or none": the identifiers alone are not Alpha's set.
+    // spec/app/image/index.md, "On an image the launcher holds exactly two privileged permissions, its phone's own identifiers and the install of its own updates, or none": the identifiers alone are not Alpha's set, while the full pair including INSTALL_SELF_UPDATES passes upstream validateDescriptor and Alpha's own admission.
+    expect(alphaPrivileged).toContain("android.permission.INSTALL_SELF_UPDATES");
     expect(await stageWith({ defaultPermissions: grants, privilegedPermissions: alphaPrivileged.slice(0, 1) }))
       .toMatchObject({ ok: false, tag: "StageRefused", problems: [expect.stringContaining("privileged permissions")] });
+    const admittedDescriptor = await stageWith({ defaultPermissions: grants, privilegedPermissions: alphaPrivileged });
+    expect(admittedDescriptor.tag).not.toBe("StageRefused");
+    expect(admittedDescriptor.tag).not.toBe("InvalidDescriptor");
+    expect(admittedDescriptor.said).not.toContain("INSTALL_SELF_UPDATES");
     expect(await stageWith({ packageName: "com.example.launcher", defaultPermissions: grants }))
       .toMatchObject({ ok: false, tag: "StageRefused", problems: [expect.stringContaining("not Alpha's launcher")] });
   });
@@ -155,7 +161,12 @@ const channelBase = manifestUrl().slice(0, manifestUrl().lastIndexOf("/") + 1);
  * Alpha's channel on GitHub as a journey keeps it: the stable release's assets by name, and what anyone downloads
  * from their addresses. An upload under a kept name fails unless it clobbers, as `gh release upload` does.
  */
-function channelAt(assets: Record<string, Uint8Array> = {}, recordFile = place("aosp/signing/release-signer.json")) {
+function channelAt(
+  assets: Record<string, Uint8Array> = {},
+  recordFile = place("aosp/signing/release-signer.json"),
+  base = channelBase,
+  redirectsFor?: (url: string) => number,
+) {
   const uploads: string[] = [];
   const port: ChannelPort = {
     listed: Effect.sync(() => Object.keys(assets)),
@@ -166,9 +177,12 @@ function channelAt(assets: Record<string, Uint8Array> = {}, recordFile = place("
       return Effect.void;
     }),
     read: (url, bound) => Effect.suspend(() => {
-      const bytes = assets[url.startsWith(channelBase) ? url.slice(channelBase.length) : url];
-      if (bytes === undefined || bytes.length > bound) return Effect.fail(new ReleaseRefused({ message: `${url} answered 404` }));
-      return Effect.succeed({ size: bytes.length, sha256: digestOf(bytes), bytes });
+      const key = url.startsWith(base) ? url.slice(base.length) : (base === channelBase ? url : undefined);
+      const bytes = key === undefined ? undefined : assets[key];
+      if (bytes === undefined) return Effect.fail(new ReleaseRefused({ message: `${url} answered 404`, httpStatus: 404 }));
+      if (bytes.length > bound) return Effect.fail(new ReleaseRefused({ message: `${url} exceeds the bound` }));
+      const redirects = redirectsFor?.(url);
+      return Effect.succeed({ size: bytes.length, sha256: digestOf(bytes), bytes, ...(redirects === undefined ? {} : { redirects }) });
     }),
     recordFile,
   };
@@ -187,17 +201,36 @@ const released = releasedOver(channelAt().port);
 
 // spec/release/index.md, "Story: Qualify and publish a release"
 describe("Qualify and publish a release", () => {
-  // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, eliza-research/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"
+  // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"
   it("names the one launcher channel, and keeps the APKs of the repository's earlier names", async () => {
     expect(await released("channel")).toEqual({ ok: true, value: {
-      repository: "eliza-research/alpha", repositoryId: 1396333361, tag: "app-stable-alphacompute",
-      manifestUrl: "https://github.com/eliza-research/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json",
+      repository: "AlphaPhone/alpha", repositoryId: 1396333361, tag: "app-stable-alphacompute",
+      manifestUrl: "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json",
     } });
     expect([
+      kept("https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-phone-120.apk", 120),
+      kept("https://github.com/eliza-research/alpha/releases/download/app-stable-alphacompute/alpha-phone-114.apk", 114),
       kept("https://github.com/alphacompute/alpha/releases/download/app-stable/alpha-phone-80.apk", 80),
       kept("https://github.com/someone/alpha/releases/download/app-stable-alphacompute/alpha-phone-80.apk", 80),
-      kept("https://github.com/eliza-research/alpha/releases/download/app-stable-alphacompute/alpha-phone-80.apk", 81),
-    ]).toEqual([true, false, false]);
+      kept("https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-phone-80.apk", 81),
+    ]).toEqual([true, true, true, false, false]);
+    const checkProducer = execFileSync("python3", ["-c", [
+      "import sys; sys.path.insert(0, 'scripts/ci'); import app_update_producer as p",
+      "commit = 'a' * 40; sha = 'b' * 64",
+      "plan = {'producerKind': p.CANDIDATE, 'producerRunId': '100', 'artifactId': '200', 'producerRunAttempt': 1, 'versionCode': 125, 'alphaCommit': commit, 'sdkCommit': commit, 'candidateReceiptSHA256': sha, 'archiveBytes': 1024, 'archiveSHA256': sha, 'updateChannel': {'kind': 'public'}, 'privateStorage': {'bucket': p.PRIVATE_APK_BUCKET}}",
+      "def api(full_name, repo_id=1396333361):",
+      "  def call(ep):",
+      "    if '/attempts/' in ep: return {'id': 100, 'run_attempt': 1, 'run_number': 125, 'event': 'push', 'head_branch': 'main', 'head_sha': commit, 'workflow_id': p.WORKFLOW_ID, 'path': p.WORKFLOW, 'status': 'completed', 'conclusion': 'success', 'repository': {'id': repo_id, 'full_name': full_name}, 'head_repository': {'id': repo_id, 'full_name': full_name}}",
+      "    return {'id': 200, 'expired': False, 'name': f'app-native-candidate-125-{commit}-100-1', 'size_in_bytes': 1024, 'digest': 'sha256:' + sha, 'workflow_run': {'id': 100, 'head_sha': commit, 'head_branch': 'main', 'repository_id': repo_id, 'head_repository_id': repo_id}}",
+      "  return call",
+      "p.verify_github_candidate(plan, api('AlphaPhone/alpha'))",
+      "p.verify_github_candidate(plan, api('eliza-research/alpha'))",
+      "bad = False",
+      "try: p.verify_github_candidate(plan, api('other/alpha'))",
+      "except ValueError: bad = True",
+      "assert bad",
+    ].join("\n")], { cwd: place("../.."), encoding: "utf8" });
+    expect(checkProducer).toBe("");
   });
 
   // spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"
@@ -283,7 +316,7 @@ describe("Qualify and publish a release", () => {
       expect(checked.ok).toBe(false);
       expect(checked.ok ? "" : checked.said).toContain("not healthy");
     }
-    // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, eliza-research/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid": the Android build reads the manifest from the very address the release publishes.
+    // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid": the Android build reads the manifest from the very address the release publishes.
     const host = JSON.parse(readFileSync(place("android/host.json"), "utf8")) as { buildConfigFields: { name: string; value: unknown }[] };
     expect(host.buildConfigFields.find((field) => field.name === "ALPHA_UPDATE_MANIFEST_URL")?.value).toBe(manifestUrl());
   });
@@ -318,7 +351,7 @@ describe("Qualify and publish a release", () => {
     const stagedExit = await Effect.runPromiseExit(channel.upload(apk, "alpha-phone-1174.apk", false));
     expect(Exit.isSuccess(stagedExit)).toBe(true);
     expect(calls[1]).toEqual([
-      "release", "upload", "app-stable-alphacompute", "--repo=eliza-research/alpha", "--", observedUploadPath,
+      "release", "upload", "app-stable-alphacompute", "--repo=AlphaPhone/alpha", "--", observedUploadPath,
     ]);
     expect(observedUploadPath).not.toContain("#");
     expect(basename(observedUploadPath)).toBe("alpha-phone-1174.apk");
@@ -331,7 +364,7 @@ describe("Qualify and publish a release", () => {
     const directExit = await Effect.runPromiseExit(channel.upload(manifest, "alpha-update-stable.json", true));
     expect(Exit.isSuccess(directExit)).toBe(true);
     expect(calls[1]).toEqual([
-      "release", "upload", "app-stable-alphacompute", "--clobber", "--repo=eliza-research/alpha", "--", resolve(manifest),
+      "release", "upload", "app-stable-alphacompute", "--clobber", "--repo=AlphaPhone/alpha", "--", resolve(manifest),
     ]);
     expect(existsSync(manifest)).toBe(true);
 
@@ -521,7 +554,7 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
       phone.sent.push(line);
       return replyFor([
         [/^shell am get-current-user$/, () => "0"],
-        [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  userId=10234\n  firstInstallTime=2026-11-01 10:00:00\n  installInitiatingPackageName=${phone.initiator}`],
+        [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  userId=10234\n  firstInstallTime=2026-11-01 10:00:00\n  initiatingPackageName=${phone.initiator}`],
         [/^shell pm path /, () => "package:/data/app/alpha/base.apk"],
         [/^shell sha256sum /, () => `${phone.apk}  /data/app/alpha/base.apk`],
         [/^shell cmd role get-role-holders /, () => PACKAGE],
@@ -669,5 +702,352 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     expect(osSignedOf(update(""), plan, target.buildTimestamp, digest("enrolled"), directory)).toEqual({ enrolled: false, oneSigner: false, postBuild: true, postTime: true, wipes: false, downgrades: false });
     expect(osSignedOf(update("ota-wipe=yes\n"), plan, target.buildTimestamp, digest("enrolled"), directory)).toMatchObject({ wipes: true });
     expect(osSignedOf(update("ota-downgrade=yes\n"), plan, target.buildTimestamp + 1, digest("enrolled"), directory)).toMatchObject({ downgrades: true, postTime: false });
+  });
+});
+
+// spec/release/os.md, "Story: Publish a signed OS update"
+describe("Publish a signed OS update", () => {
+  const osBase = osManifestUrl().slice(0, osManifestUrl().lastIndexOf("/") + 1);
+  const osChannelAt = (assets: Record<string, Uint8Array> = {}, redirectsFor: (url: string) => number = () => 1) =>
+    channelAt(assets, place("aosp/signing/release-signer.json"), osBase, redirectsFor);
+
+  const signWholeOtaZip = (directory: string, name: string, metadata: string, keyPath: string, certPath: string) => {
+    const entriesDir = join(directory, `${name}-src`);
+    mkdirSync(join(entriesDir, "META-INF/com/android"), { recursive: true });
+    writeFileSync(join(entriesDir, "META-INF/com/android/metadata"), metadata);
+    writeFileSync(join(entriesDir, "payload.bin"), `payload-${name}`);
+    const unsignedZip = join(directory, `${name}-unsigned.zip`);
+    execFileSync("zip", ["-qrX", unsignedZip, "."], { cwd: entriesDir });
+    const raw = readFileSync(unsignedZip);
+    const body = raw.subarray(0, raw.length - 2);
+    const contentFile = join(directory, `${name}-content.bin`);
+    const sigFile = join(directory, `${name}-sig.der`);
+    writeFileSync(contentFile, body);
+    execFileSync("openssl", ["cms", "-sign", "-binary", "-in", contentFile, "-signer", certPath, "-inkey", keyPath, "-outform", "DER", "-out", sigFile, "-noattr"], { stdio: "ignore" });
+    const sig = readFileSync(sigFile);
+    const commentLength = sig.length + 6;
+    const header = Buffer.alloc(2);
+    header.writeUInt16LE(commentLength, 0);
+    const footer = Buffer.alloc(6);
+    footer.writeUInt16LE(commentLength, 0);
+    footer.writeUInt16LE(0xffff, 2);
+    footer.writeUInt16LE(commentLength, 4);
+    const signedZip = join(directory, `${name}.zip`);
+    writeFileSync(signedZip, Buffer.concat([body, header, sig, footer]));
+    return signedZip;
+  };
+
+  it("uploads an immutable OS archive, verifies anonymous download within three redirects, moves the manifest, and supports repair and health checks", async () => {
+    const directory = scratch();
+    const keyPath = join(directory, "ota-release.key");
+    const certPath = join(directory, "ota-release.pem");
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath, "-out", certPath, "-subj", "/CN=Alpha OS Test", "-days", "1"], { stdio: "ignore" });
+    const certDer = execFileSync("openssl", ["x509", "-in", certPath, "-outform", "DER"]);
+    const enrolledCertSha = digestOf(certDer);
+    const fp1 = "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha_os_20261128_1:user/release-keys";
+    const firstAsset = "alpha-os-20261128-1.zip";
+    const secondAsset = "alpha-os-20261128-2.zip";
+    const ota1 = signWholeOtaZip(directory, "alpha-os-20261128-1", `ota-type=AB\npre-device=stallion\npost-build=${fp1}\npost-timestamp=1796000001\n`, keyPath, certPath);
+    const bytes1 = readFileSync(ota1);
+    const manifest1: OsManifestWire = {
+      schema: 1, product: Os.pinned.product, device: Os.pinned.device, url: osArchiveUrl(firstAsset),
+      sha256: digestOf(bytes1), sizeBytes: bytes1.length,
+      buildFingerprint: fp1,
+      buildTimestamp: 1796000001,
+    };
+    const manifest1File = write(directory, "manifest1.json", manifest1);
+    // spec/release/os.md, "The OS channel lives on Alpha's repository, AlphaPhone/alpha, under os-pilot, and keeps archives of its earlier repository names valid"
+    expect([
+      osKept(osArchiveUrl(firstAsset), firstAsset),
+      osKept(osArchiveUrl(firstAsset, "eliza-research/alpha"), firstAsset),
+      osKept(osArchiveUrl(firstAsset, "eliza-research/alphaphone"), firstAsset),
+      osKept(osArchiveUrl(firstAsset, "someone/alpha"), firstAsset),
+    ]).toEqual([true, true, true, false]);
+    const enrollment = JSON.parse(readFileSync(place("aosp/pilot-system-update-enrollment.json"), "utf8")) as { manifestUrl: string };
+    expect(enrollment.manifestUrl).toBe(osManifestUrl());
+
+    const channel = osChannelAt({ "alpha-os-update.json": json({ ...manifest1, buildTimestamp: 1796000000 }) });
+    const runFile = join(directory, "os-run.json");
+    const run = ledger<Os.Os, Os.Event>(Os, runFile);
+    const published = await Effect.runPromiseExit(publishOsRelease({
+      run, port: channel.port, ota: ota1, manifestFile: manifest1File, assetName: firstAsset, manifest: manifest1,
+      modelManifest: osManifestFacts(manifest1, 1, true),
+    }));
+    expect(Exit.isSuccess(published)).toBe(true);
+    if (Exit.isSuccess(published)) {
+      expect(published.value.channel).toMatchObject({ stage: "OsPublished", pointerTimestamp: 1796000001, pointerRead: true, verified: true, reused: false });
+    }
+    expect(channel.uploads).toEqual([firstAsset, "alpha-os-update.json"]);
+    // spec/release/os.md, "The OS channel is healthy only when its live manifest is valid and at least the last observed timestamp"
+    const healthy = await Effect.runPromiseExit(checkOsChannelStatus({
+      port: channel.port, minTimestamp: 1796000001, expectedCert: enrolledCertSha,
+      expectedManifestSha256: digestOf(readFileSync(manifest1File)),
+    }));
+    expect(Exit.isSuccess(healthy)).toBe(true);
+    if (Exit.isSuccess(healthy)) {
+      expect(healthy.value).toMatchObject({ buildTimestamp: 1796000001, signer: enrolledCertSha, healthy: true });
+    }
+    const staleFloor = await Effect.runPromiseExit(checkOsChannelStatus({ port: channel.port, minTimestamp: 1796000002, expectedCert: enrolledCertSha }));
+    expect(Exit.isFailure(staleFloor)).toBe(true);
+    const wrongSigner = await Effect.runPromiseExit(checkOsChannelStatus({ port: channel.port, minTimestamp: 1796000001, expectedCert: "f".repeat(64) }));
+    expect(Exit.isFailure(wrongSigner)).toBe(true);
+
+    const changedPointer = osChannelAt({
+      "alpha-os-update.json": json(manifest1),
+      [firstAsset]: bytes1,
+    });
+    const observedUrls: string[] = [];
+    const changedStatus = releasedOver({
+      ...changedPointer.port,
+      read: (url, bound) => {
+        observedUrls.push(url);
+        return changedPointer.port.read(url, bound);
+      },
+    });
+    expect(await changedStatus("os-status", "--manifest", manifest1File)).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+    expect(observedUrls).toEqual([osManifestUrl()]);
+
+    const priorManifest = json({ ...manifest1, buildTimestamp: 1796000000 });
+    const freshRun = (name: string) => ledger<Os.Os, Os.Event>(Os, join(directory, `${name}.json`));
+    const publish = (port: ChannelPort, candidate: ReturnType<typeof freshRun>) => Effect.runPromiseExit(publishOsRelease({
+      run: candidate, port, ota: ota1, manifestFile: manifest1File, assetName: firstAsset, manifest: manifest1,
+      modelManifest: osManifestFacts(manifest1, 0, true),
+    }));
+
+    const empty = osChannelAt();
+    const first = await publish({
+      ...empty.port,
+      upload: (file, name, clobber) => name === "alpha-os-update.json" && clobber
+        ? Effect.fail(new ReleaseRefused({ message: "the first manifest upload must be create-only" }))
+        : empty.port.upload(file, name, clobber),
+    }, freshRun("first-publish"));
+    expect(Exit.isSuccess(first)).toBe(true);
+    expect(digestOf(empty.assets["alpha-os-update.json"])).toBe(digestOf(readFileSync(manifest1File)));
+
+    const unobservable = osChannelAt({ "alpha-os-update.json": priorManifest });
+    for (const code of [503, 404]) {
+      const outage = {
+        ...unobservable.port,
+        read: () => Effect.fail(new ReleaseRefused({ message: "the live manifest is unavailable", httpStatus: code })),
+      };
+      expect(Exit.isFailure(await publish(outage, freshRun(`outage-${code}`)))).toBe(true);
+    }
+    expect(unobservable.uploads).toEqual([]);
+
+    const malformed = osChannelAt({ "alpha-os-update.json": json({}) });
+    expect(Exit.isFailure(await publish(malformed.port, freshRun("malformed")))).toBe(true);
+    expect(malformed.uploads).toEqual([]);
+
+    const changed = osChannelAt({ "alpha-os-update.json": priorManifest });
+    const changeWhileVerifying = {
+      ...changed.port,
+      read: (url: string, bound: number) => Effect.suspend(() => {
+        if (url === manifest1.url) {
+          changed.assets["alpha-os-update.json"] = json({ ...manifest1, buildTimestamp: 1796000000, url: osArchiveUrl(secondAsset) });
+        }
+        return changed.port.read(url, bound);
+      }),
+    };
+    expect(Exit.isFailure(await publish(changeWhileVerifying, freshRun("changed")))).toBe(true);
+    expect(changed.uploads).toEqual([firstAsset]);
+
+    const stale = osChannelAt({ "alpha-os-update.json": priorManifest });
+    const staleRun = freshRun("stale");
+    const staleUpload = {
+      ...stale.port,
+      upload: (file: string, name: string, clobber: boolean) => name === "alpha-os-update.json"
+        ? Effect.void : stale.port.upload(file, name, clobber),
+    };
+    expect(Exit.isFailure(await publish(staleUpload, staleRun))).toBe(true);
+    expect(staleRun.state.channel).toMatchObject({ stage: "OsVerified", pointerRead: false, pointerTimestamp: 1796000000 });
+    stale.assets[firstAsset] = json("unexpected bytes");
+    expect(Exit.isFailure(await publish(stale.port, staleRun))).toBe(true);
+    expect(stale.uploads).toEqual([firstAsset]);
+
+    const substituted = osChannelAt({ "alpha-os-update.json": priorManifest });
+    const differentReadBack = {
+      ...substituted.port,
+      upload: (file: string, name: string, clobber: boolean) => name === "alpha-os-update.json"
+        ? Effect.sync(() => { substituted.assets[name] = json(manifest1); })
+        : substituted.port.upload(file, name, clobber),
+    };
+    const substitutedRun = freshRun("substituted");
+    expect(Exit.isFailure(await publish(differentReadBack, substitutedRun))).toBe(true);
+    expect(substitutedRun.state.channel).toMatchObject({ stage: "OsPublished", pointerRead: false });
+
+    const delayed = osChannelAt({ "alpha-os-update.json": priorManifest });
+    const delayedRun = freshRun("delayed-read-back");
+    const unavailableAfterUpload = {
+      ...delayed.port,
+      read: (url: string, bound: number) => url === osManifestUrl() && delayed.uploads.includes("alpha-os-update.json")
+        ? Effect.fail(new ReleaseRefused({ message: "the uploaded manifest is temporarily unavailable", httpStatus: 503 }))
+        : delayed.port.read(url, bound),
+    };
+    expect(Exit.isFailure(await publish(unavailableAfterUpload, delayedRun))).toBe(true);
+    expect(delayedRun.state.channel).toMatchObject({ stage: "OsPublished", pointerRead: false });
+    expect(Exit.isSuccess(await publish(delayed.port, freshRun("delayed-read-back")))).toBe(true);
+    expect(freshRun("delayed-read-back").state.channel).toMatchObject({ stage: "OsPublished", pointerRead: true });
+    expect(delayed.uploads).toEqual([firstAsset, "alpha-os-update.json"]);
+
+    const tooManyRedirects = osChannelAt(channel.assets, () => 4);
+    const redirectFail = await Effect.runPromiseExit(checkOsChannelStatus({ port: tooManyRedirects.port, minTimestamp: 1796000001, expectedCert: enrolledCertSha }));
+    expect(Exit.isFailure(redirectFail)).toBe(true);
+
+    const wipingOta = signWholeOtaZip(directory, "alpha-os-wiping", `ota-type=AB\npre-device=stallion\npost-build=${fp1}\npost-timestamp=1796000001\nota-wipe=yes\n`, keyPath, certPath);
+    const wipingBytes = readFileSync(wipingOta);
+    const wipingManifest: OsManifestWire = { ...manifest1, sha256: digestOf(wipingBytes), sizeBytes: wipingBytes.length };
+    const wipingChannel = osChannelAt({ "alpha-os-update.json": json(wipingManifest), [firstAsset]: wipingBytes });
+    expect(Exit.isFailure(await Effect.runPromiseExit(checkOsChannelStatus({ port: wipingChannel.port, minTimestamp: 1796000001, expectedCert: enrolledCertSha })))).toBe(true);
+
+    // spec/release/os.md, "The anonymous OS download must verify exact size, digest and enrolled certificate before the manifest pointer moves, and an unverified upload can be abandoned"
+    const ota2 = join(directory, secondAsset);
+    writeFileSync(ota2, "signed os archive 2");
+    const bytes2 = readFileSync(ota2);
+    const manifest2: OsManifestWire = { ...manifest1, url: osArchiveUrl(secondAsset), sha256: digestOf(bytes2), sizeBytes: bytes2.length, buildTimestamp: 1796000002 };
+    const manifest2File = write(directory, "manifest2.json", manifest2);
+    channel.assets[secondAsset] = json("corrupted partial upload");
+    const failedReuse = await Effect.runPromiseExit(publishOsRelease({
+      run, port: channel.port, ota: ota2, manifestFile: manifest2File, assetName: secondAsset, manifest: manifest2,
+      modelManifest: osManifestFacts(manifest2, 1, true),
+    }));
+    expect(Exit.isFailure(failedReuse)).toBe(true);
+    expect(run.state.channel).toMatchObject({ stage: "OsUploaded", reused: true, verified: false, pointerTimestamp: 1796000001 });
+    expect((JSON.parse(new TextDecoder().decode(channel.assets["alpha-os-update.json"])) as OsManifestWire).buildTimestamp).toBe(1796000001);
+  });
+});
+
+// spec/app/image/index.md, "Story: Stage Alpha into an image"
+describe("Stage Alpha NEXT Cuttlefish suite", () => {
+  const elf64 = (machine: number) => {
+    const buffer = Buffer.alloc(64);
+    buffer.writeUInt32BE(0x7f454c46, 0);
+    buffer[4] = 2;
+    buffer[5] = 1;
+    buffer.writeUInt16LE(machine, 18);
+    return buffer;
+  };
+  const storedApk = (directory: string, name: string, entries: Readonly<Record<string, Buffer>>) => {
+    const root = join(directory, `${name}-root`);
+    for (const [entry, data] of Object.entries(entries)) {
+      mkdirSync(join(root, entry, ".."), { recursive: true });
+      writeFileSync(join(root, entry), data);
+    }
+    const output = join(directory, name);
+    execFileSync("zip", ["-0qrX", output, "."], { cwd: root });
+    return output;
+  };
+
+  it("emits Cuttlefish product makefiles, privapp/default permissions, preferred home, roles overlay, sepolicy, and extracted x86_64 JNI", async () => {
+    const directory = scratch();
+    const apksDir = join(directory, "apks");
+    mkdirSync(apksDir, { recursive: true });
+    const registry = JSON.parse(readFileSync(place("android/suite/apps.json"), "utf8")) as { apps: { id: string }[] };
+    for (const entry of registry.apps) {
+      if (entry.id === "core") {
+        storedApk(apksDir, "core-debug.apk", {
+          "lib/x86_64/libeliza_node.so": elf64(0x3e),
+          "lib/x86_64/libelizainference.so": elf64(0x3e),
+        });
+      } else if (entry.id === "camera") {
+        storedApk(apksDir, "camera-debug.apk", {
+          "lib/x86_64/libimage_processing_util_jni.so": elf64(0x3e),
+        });
+      } else {
+        storedApk(apksDir, `${entry.id}-debug.apk`, {
+          "META-INF/MANIFEST.MF": Buffer.from("Manifest-Version: 1.0\n"),
+        });
+      }
+    }
+    const output = join(directory, "staged-cf");
+    const result = await run("suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play");
+    expect(result.ok).toBe(true);
+    const androidProducts = readFileSync(join(output, "AndroidProducts.mk"), "utf8");
+    const productMk = readFileSync(join(output, "alpha_cf_x86_64_phone.mk"), "utf8");
+    const suiteMk = readFileSync(join(output, "alpha-suite.mk"), "utf8");
+    const bp = readFileSync(join(output, "Android.bp"), "utf8");
+    const configFs = readFileSync(join(output, "config.fs"), "utf8");
+    const privapp = readFileSync(join(output, "permissions/privapp-permissions-alpha-suite.xml"), "utf8");
+    const defaultPerms = readFileSync(join(output, "default-permissions/default-permissions-alpha-suite.xml"), "utf8");
+    const preferredHome = readFileSync(join(output, "preferred-apps/alpha-home.xml"), "utf8");
+    const rolesBp = readFileSync(join(output, "roles/Android.bp"), "utf8");
+    const rolesManifest = readFileSync(join(output, "roles/AndroidManifest.xml"), "utf8");
+    const rolesConfig = readFileSync(join(output, "roles/res/values/config.xml"), "utf8");
+    const overlayConfig = readFileSync(join(output, "overlay-config/config.xml"), "utf8");
+    const partnerLayout = readFileSync(join(output, "launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
+    const partnerGridConfig = readFileSync(join(output, "launcher3/partner/res/values/config.xml"), "utf8");
+    const launcherOverlayConfig = readFileSync(join(output, "launcher3/overlay/res/values/config.xml"), "utf8");
+
+    expect(androidProducts).toContain("$(LOCAL_DIR)/alpha_cf_x86_64_phone.mk");
+    expect(androidProducts).toContain("alpha_cf_x86_64_phone-trunk_staging-userdebug");
+    expect(androidProducts).toContain("alpha_cf_x86_64_phone-cp2a-userdebug");
+    expect(productMk).toContain("$(SRC_TARGET_DIR)/product/core_64_bit_only.mk");
+    expect(productMk).toContain("device/google/cuttlefish/vsoc_x86_64_only/phone/aosp_cf.mk");
+    expect(productMk).toContain("PRODUCT_NAME := alpha_cf_x86_64_phone");
+    expect(productMk).toContain("PRODUCT_DEVICE := vsoc_x86_64_only");
+    expect(suiteMk).toContain("TARGET_FS_CONFIG_GEN += $(alpha_suite_dir)/config.fs");
+    expect(suiteMk).toContain("SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(alpha_suite_dir)/branding/launcher-policy");
+    expect(suiteMk).toContain("$(alpha_suite_dir)/overlay-config/config.xml:$(TARGET_COPY_OUT_PRODUCT)/overlay/config/config.xml");
+    expect(suiteMk).toContain("AlphaSuitePrivappPermissions");
+    expect(suiteMk).toContain("AlphaSuiteDefaultPermissions");
+    expect(suiteMk).toContain("AlphaHomePreferredApp");
+    expect(bp).toContain("prebuilt_priv_app_native {");
+    expect(bp).toContain("prebuilt_app_native {");
+    expect((bp.match(/android_app_import \{/g) ?? []).length).toBe(19);
+    expect((bp.match(/preprocessed: true,/g) ?? []).length).toBe(19);
+    for (const stockModule of ["Dialer", "messaging", "Contacts", "Calendar", "DeskClock", "Camera2", "Gallery2", "Browser2", "QuickSearchBox"]) {
+      expect(bp).toContain(`"${stockModule}",`);
+    }
+    expect(bp).not.toContain('"ThreadNetworkDemoApp"');
+    expect(bp).toContain('relative_install_path: "AlphaPhone/lib/x86_64"');
+    expect(bp).toContain('relative_install_path: "AlphaCameraApp/lib/x86_64"');
+    expect(configFs).toContain("[product/priv-app/AlphaPhone/lib/x86_64/libeliza_node.so]\nmode: 0755");
+    expect(configFs).toContain("[product/priv-app/AlphaPhone/lib/x86_64/libelizainference.so]\nmode: 0644");
+    expect(configFs).toContain("[product/app/AlphaCameraApp/lib/x86_64/libimage_processing_util_jni.so]\nmode: 0644");
+    expect(privapp).toContain('package="ai.alphacompute.alphaphone"');
+    expect(privapp).toContain("android.permission.READ_PRIVILEGED_PHONE_STATE");
+    expect(privapp).toContain("android.permission.INSTALL_SELF_UPDATES");
+    expect(privapp).toContain("android.permission.WRITE_SECURE_SETTINGS");
+    expect(privapp).toContain("android.permission.SCHEDULE_EXACT_ALARM");
+    expect(privapp).toContain('package="ai.alphacompute.phone"');
+    expect(defaultPerms).toContain('package="ai.alphacompute.alphaphone"');
+    expect(defaultPerms).toContain('fixed="false"');
+    expect(preferredHome).toContain("com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher");
+    expect(rolesBp).toContain('certificate: "platform"');
+    expect(rolesBp).toContain('sdk_version: "current"');
+    expect(rolesManifest).toContain('android:hasCode="false"');
+    expect(rolesManifest).toContain('android:priority="1000"');
+    expect(rolesConfig).not.toContain("config_defaultHomePackage");
+    expect(rolesConfig).toContain('<string name="config_defaultAssistant" translatable="false">ai.alphacompute.alphaphone</string>');
+    for (const rroPkg of [
+      "ai.alphacompute.alpha.overlay.framework",
+      "ai.alphacompute.alpha.overlay.roles",
+      "ai.alphacompute.alpha.overlay.webview",
+      "ai.alphacompute.alpha.overlay.launcher3",
+      "ai.alphacompute.alpha.overlay.settingsprovider",
+      "ai.alphacompute.alpha.overlay.settings",
+      "ai.alphacompute.alpha.overlay.systemui",
+    ]) {
+      expect(overlayConfig).toContain(`package="${rroPkg}" mutable="false" enabled="true"`);
+    }
+    expect(overlayConfig.indexOf("ai.alphacompute.alpha.overlay.framework")).toBeLessThan(
+      overlayConfig.indexOf("ai.alphacompute.alpha.overlay.roles"),
+    );
+    expect(overlayConfig).toContain('package="com.android.internal.systemui.navbar.gestural" mutable="true" enabled="true"');
+    expect(overlayConfig).toContain('package="com.android.internal.systemui.navbar.threebutton" mutable="true" enabled="false"');
+    expect(partnerLayout).not.toContain("xmlns:launcher");
+    expect(partnerLayout).not.toContain('container="-101"');
+    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(18);
+    expect(partnerGridConfig).toContain('<integer name="grid_num_rows">5</integer>');
+    expect(partnerGridConfig).toContain('<integer name="grid_num_columns">4</integer>');
+    expect(partnerGridConfig).toContain('<dimen name="grid_icon_size_dp">48dp</dimen>');
+    for (const filtered of [
+      "com.android.settings/com.android.settings.Settings",
+      "com.android.documentsui/com.android.documentsui.LauncherActivity",
+      "com.android.inputmethod.latin/com.android.inputmethod.latin.setup.SetupActivity",
+      "com.android.stk/com.android.stk.StkMain",
+      "com.android.threadnetwork.demoapp/com.android.threadnetwork.demoapp.MainActivity",
+    ]) {
+      expect(launcherOverlayConfig).toContain(`<item>${filtered}</item>`);
+    }
   });
 });

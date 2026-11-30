@@ -257,20 +257,20 @@ export function ReminderEditorSheet({
           </>
         )}
       >
-        <div className="flex flex-col gap-4 pb-2">
+        <div className="flex flex-col gap-3.5 pb-2">
           {conflicted ? (
             <Alert variant="warn" role="status">
               <div className="flex flex-col gap-2">
-                <p>This reminder changed elsewhere while you were editing it.</p>
+                <p>Updated elsewhere</p>
                 <div className="flex flex-wrap gap-2">
                   {can({ type: "keepMine" }) ? (
                     <Button
                       type="button"
                       size="sm"
-                      className="min-h-11"
+                      className="min-h-11 rounded-full px-4"
                       onClick={() => void runtime.runPromise(keepMineReminderDraft())}
                     >
-                      Keep my changes
+                      Keep mine
                     </Button>
                   ) : null}
                   {can({ type: "takeSaved" }) ? (
@@ -278,10 +278,10 @@ export function ReminderEditorSheet({
                       type="button"
                       variant="secondary"
                       size="sm"
-                      className="min-h-11"
+                      className="min-h-11 rounded-full px-4"
                       onClick={() => void runtime.runPromise(takeSavedReminderDraft())}
                     >
-                      Use saved reminder
+                      Use saved
                     </Button>
                   ) : null}
                 </div>
@@ -289,26 +289,22 @@ export function ReminderEditorSheet({
             </Alert>
           ) : null}
 
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="reminder-title">Title</Label>
+          <div className="flex flex-col gap-2.5 rounded-tile border border-border bg-card p-3">
             <Input
               id="reminder-title"
               aria-label="Title"
               disabled={!canEdit}
               value={fields.title}
-              placeholder="What do you need to remember?"
+              placeholder="Title"
               onChange={(event) => patch({ title: event.target.value })}
             />
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="reminder-notes">Notes</Label>
             <Textarea
               id="reminder-notes"
+              aria-label="Notes"
               rows={2}
               disabled={!canEdit}
               value={fields.notes}
-              placeholder="Add notes, links, or details…"
+              placeholder="Notes"
               onChange={(event) => patch({ notes: event.target.value })}
             />
           </div>
@@ -316,7 +312,7 @@ export function ReminderEditorSheet({
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="reminder-list">List</Label>
             <Select value={fields.listId} disabled={!canEdit} onValueChange={(listId) => patch({ listId })}>
-              <SelectTrigger id="reminder-list" aria-label="Reminder list" placeholder="Select list" />
+              <SelectTrigger id="reminder-list" aria-label="Reminder list" placeholder="List" />
               <SelectContent>
                 {lists.map((list) => (
                   <SelectItem key={list.id} value={list.id}>{list.name}</SelectItem>
@@ -354,7 +350,7 @@ export function ReminderEditorSheet({
           </div>
 
           <div className="flex flex-col gap-2 rounded-tile border border-border bg-card p-3">
-            <Label htmlFor="reminder-subtask-input">Subtasks ({fields.subtasks.length})</Label>
+            <Label htmlFor="reminder-subtask-input">Subtasks{fields.subtasks.length > 0 ? ` · ${fields.subtasks.length}` : ""}</Label>
             {fields.subtasks.length > 0 ? (
               <ul className="flex flex-col gap-1.5">
                 {fields.subtasks.map((sub) => (
@@ -387,11 +383,11 @@ export function ReminderEditorSheet({
                 id="reminder-subtask-input"
                 disabled={!canAddSubtask}
                 value={newSubtask}
-                placeholder="Add subtask…"
+                placeholder="Subtask"
                 onChange={(event) => setNewSubtask(event.target.value)}
                 onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addSubtask(); } }}
               />
-              <Button type="button" variant="secondary" size="sm" className="min-h-11" aria-label="Add subtask" disabled={!canAddSubtask || newSubtask.trim() === ""} onClick={addSubtask}>
+              <Button type="button" variant="secondary" size="sm" className="min-h-11 rounded-full px-3.5" aria-label="Add subtask" disabled={!canAddSubtask || newSubtask.trim() === ""} onClick={addSubtask}>
                 <Plus aria-hidden className="size-4.5" />
               </Button>
             </div>

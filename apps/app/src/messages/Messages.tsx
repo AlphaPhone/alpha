@@ -1,9 +1,9 @@
 // spec/app/messages/index.md, "Story: See my conversations"; spec/app/messages/index.md, "Story: Read a conversation"; spec/app/messages/index.md, "Story: Act on a message"; spec/app/messages/index.md, "Story: Start a new message"; spec/app/messages/composer.md, "Story: Keep my draft"; spec/app/messages/composer.md, "Story: Send a message"
 import { MMS_ATTACHMENT_TYPES, MMS_MAX_BODY } from "@elizaos/os-bridges";
 import type { MessageRow, ThreadRow } from "@elizaos/os-bridges";
-import { Alert, AppHeader, Avatar, Banner, Button, Chip, cn, focusRing, Mark, Input, MessageAttachmentsMenu, MessagePictureChip, SearchField, Textarea, watchMessageMenu } from "@repo/ui";
+import { Alert, AppHeader, Avatar, Banner, Button, Chip, EmptyState, Input, Mark, MessageAttachmentsMenu, MessagePictureChip, SearchField, Spinner, Textarea, cn, focusRing, watchMessageMenu } from "@repo/ui";
 import { Effect, type Layer, type ManagedRuntime } from "effect";
-import { ArrowUp, ChevronDown, ChevronLeft, ChevronUp, CircleAlert, Image as PictureIcon, Mic, Pencil, Phone as Call, Plus, RefreshCw, Search, Square, X } from "lucide-react";
+import { ArrowUp, ChevronDown, ChevronLeft, ChevronUp, CircleAlert, Image as PictureIcon, MessageSquare, Mic, Pencil, Phone as Call, Plus, RefreshCw, Search, Square, X } from "lucide-react";
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
 import { clear, liveCall } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
@@ -91,7 +91,7 @@ export function Messages({ runtime, onBack, onOpenLink }: MessagesProps) {
   const pending = useSyncExternalStore(handoffs.subscribe, handoffs.get, handoffs.get);
   const handoff = pending !== undefined && pending.route === route ? pending : undefined;
   const discardHandoff = () => { if (handoff !== undefined) handoffs.replace(handoff, undefined); };
-  if (messages.cause) return <Alert variant="destructive" className="m-4">Alpha could not open Messages</Alert>;
+  if (messages.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Messages</Alert>;
   const { state } = messages;
   if (!state) return null;
   return (
@@ -169,12 +169,12 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
           {can(newMessage) && <Button variant="ghost" size="icon" className="rounded-tile" aria-label="New message" data-alpha-messages-new disabled={draftOpening === "Opening" || handoffOpening} onClick={() => void openNew()}><Pencil className="size-5" /></Button>}
         </AppHeader>
       )}
-      {(draftOpening === "Opening" || handoffOpening) && <p role="status" className={`${notice} px-3`}>Opening message draft…</p>}
-      {(draftOpening === "Failed" || handoffFailed) && can(newMessage) && <Banner variant="warn" action={<Button size="sm" onClick={() => void openNew()}>Retry</Button>}>Message draft couldn’t be opened</Banner>}
+      {(draftOpening === "Opening" || handoffOpening) && <div className="flex items-center gap-2 px-4 py-1 text-caption text-muted-foreground"><Spinner size="sm" label="Opening draft" /><span>Opening draft</span></div>}
+      {(draftOpening === "Failed" || handoffFailed) && can(newMessage) && <Banner variant="warn" action={<Button size="sm" onClick={() => void openNew()}>Retry</Button>}>Couldn’t open draft</Banner>}
       {smsNeeded(state) && (can(allow) || can(settings)) && (
-        <div className="grid flex-1 place-items-center px-4">
+        <EmptyState className="flex-1 justify-center" icon={<MessageSquare />} title="SMS access">
           {can(allow) ? <button type="button" data-alpha-messages-allow className={accessPill} onClick={() => void send(allow)}>Allow SMS read access</button> : <button type="button" className={accessPill} onClick={() => void send(settings)}>Open Settings for SMS access</button>}
-        </div>
+        </EmptyState>
       )}
       {!smsNeeded(state) && (
         <>
@@ -183,15 +183,14 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
             {!searching && state.sought && <Chip onClear={() => search("")} clearLabel="Clear the search" className="min-h-11 [&>button_svg]:size-3.5">{query}</Chip>}
           </div>
           <div data-alpha-messages-threads className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain py-1">
-            {state.list.status === "Loading" && state.threads === 0 && <span role="status" className="sr-only">Reading conversations</span>}
-            {threadsFailed(state) && <p role="status" className="mx-4 my-2">Conversations could not be read {can({ type: "retryThreads" }) && <button type="button" className={textLink} onClick={() => void send({ type: "retryThreads" })}>Retry</button>}</p>}
-            {noThreads(state) && <p role="status" className="px-5 py-3 text-muted-foreground">No conversations</p>}
-            {noMatches(state) && <p role="status" className="px-5 py-3 text-muted-foreground">No matches</p>}
+            {state.list.status === "Loading" && state.threads === 0 && <div className="flex justify-center py-8"><Spinner label="Reading conversations" /></div>}
+            {threadsFailed(state) && <Banner variant="destructive" className="mx-4 my-2" action={can({ type: "retryThreads" }) && <Button size="sm" variant="outline" onClick={() => void send({ type: "retryThreads" })}>Retry</Button>}>Couldn’t load conversations</Banner>}
+            {(noThreads(state) || noMatches(state)) && <EmptyState icon={<MessageSquare />} title={noMatches(state) ? "No matches" : "No conversations"} />}
             {state.threads > 0 && (
               <ul aria-label="Conversations">
                 {threads.map((row) => {
                   const complete = "incomplete" in row ? undefined : row;
-                  const title = complete ? titleOf(complete.addresses, names) || "Conversation" : "Conversation content unavailable";
+                  const title = complete ? titleOf(complete.addresses, names) || "Conversation" : "Unavailable";
                   return (
                     <li key={row.id}>
                       <button type="button" disabled={!can({ type: "openThread", thread: 1 })} aria-label={title} aria-description={complete?.unread ? "Unread" : undefined} onClick={() => open(row)} className={`${contactRow} min-h-17 items-start py-2.5`}>
@@ -200,9 +199,9 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
                           <span className="flex items-center gap-1.5">
                             {complete?.unread && <span aria-hidden className="size-2 shrink-0 rounded-full bg-primary" />}
                             <span className={`min-w-0 flex-1 truncate text-md ${complete?.unread ? "font-bold" : "font-semibold"}`}>{title}</span>
-                            <span className="shrink-0 text-sm text-muted-foreground">{shortWhen(row.date, now)}</span>
+                            <span className="shrink-0 text-sm text-muted-foreground tabular-nums">{shortWhen(row.date, now)}</span>
                           </span>
-                          <span className={`block truncate text-base ${complete?.unread ? "text-foreground" : "text-muted-foreground"}`}>{complete?.snippet ?? "Use the system messaging app to view this conversation."}</span>
+                          <span className={`block truncate text-base ${complete?.unread ? "text-foreground" : "text-muted-foreground"}`}>{complete?.snippet ?? "Open in messaging app"}</span>
                         </span>
                       </button>
                     </li>
@@ -309,7 +308,7 @@ const Bubble = memo(function Bubble({ row, now, choose, actions, hold, onOpenLin
     const started = pointerRef.current;
     if (started && Math.hypot(event.clientX - started.x, event.clientY - started.y) > 12) cancel(event);
   };
-  const label = complete ? complete.body || "Picture message" : "Use the system messaging app to view this message.";
+  const label = complete ? complete.body || "Picture" : "Open in messaging app";
   return (
     <div className={`flex max-w-[min(17.5rem,100%)] flex-col ${outgoing ? "items-end self-end" : "items-start self-start"}`}>
       <div ref={trigger} data-alpha-message-id={row.id} data-alpha-sms-outgoing={outgoing} role="button" tabIndex={0} aria-label={`Message actions: ${label}`} aria-haspopup="menu" aria-expanded={Boolean(actions)}
@@ -458,8 +457,8 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
         nearEndRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 64;
       }}>
         <div className="flex min-h-full flex-col gap-1.5">
-          {state.page.status === "Loading" && state.shown.rows === 0 && <span role="status" className="sr-only">Reading the conversation</span>}
-          {state.page.status === "Failed" && <p role="status" className="my-2">The conversation could not be read</p>}
+          {state.page.status === "Loading" && state.shown.rows === 0 && <div className="flex justify-center py-8"><Spinner label="Reading conversation" /></div>}
+          {state.page.status === "Failed" && <Banner variant="destructive" className="my-2">Couldn’t load conversation</Banner>}
           {can({ type: "earlierMessages" }) && <Button className="self-center" size="icon" variant="secondary" aria-label="Older messages" onClick={() => {
             if (scrollRef.current) earlierAnchorRef.current = { height: scrollRef.current.scrollHeight, top: scrollRef.current.scrollTop, oldestId: oldest };
             void send({ type: "earlierMessages" });
@@ -471,8 +470,8 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
           <div key={`${latest ?? ""}:${oldest ?? ""}`} data-oldest={oldest ?? ""} ref={latest ? anchor : undefined} aria-hidden />
         </div>
       </div>
-      {state.removal.outcome === "Unknown" && <p role="status" className={`${notice} px-3`}>Alpha cannot tell whether the message was deleted</p>}
-      {state.removal.outcome === "Refused" && held.deleteTarget && conversationId !== "" && held.deleteTarget.threadId === conversationId && <p role="status" className={`${notice} px-3`}>The message was not deleted</p>}
+      {state.removal.outcome === "Unknown" && <p role="status" className={`${notice} px-3`}>Delete status unconfirmed</p>}
+      {state.removal.outcome === "Refused" && held.deleteTarget && conversationId !== "" && held.deleteTarget.threadId === conversationId && <p role="status" className={`${notice} px-3`}>Not deleted</p>}
       <DeleteMessageDialog open={state.confirming} container={view}
         onCancel={cancelDelete}
         onDelete={() => {
@@ -506,11 +505,11 @@ function Compose({ runtime, title, addresses, thread }: MessagesProps & { title:
   if (!state || !phone || addresses.length === 0) return <CommsBar runtime={runtime} />;
   if (state.thread !== thread) return <>
     {state.thread === 0 && <button type="button" className={`${textLink} mx-4`} onClick={() => void runtime.runPromise(openMessageDraft(thread))}>Open saved draft</button>}
-    {state.saveFailed && can({ type: "retrySave" }) && <Banner variant="warn" action={<Button size="sm" onClick={() => void send({ type: "retrySave" })}>Retry save</Button>}>Your previous message draft couldn’t be saved</Banner>}
+    {state.saveFailed && can({ type: "retrySave" }) && <Banner variant="warn" action={<Button size="sm" onClick={() => void send({ type: "retrySave" })}>Retry save</Button>}>Previous draft not saved</Banner>}
     {state.slot.draft.sync === "Conflicted" && <Banner variant="warn" action={<>
       {can({ type: "keepMine" }) && <Button size="sm" onClick={() => void send({ type: "keepMine" })}>Keep mine</Button>}
-      {can({ type: "takeSaved" }) && <Button size="sm" variant="outline" onClick={() => void runtime.runPromise(takeSavedMessageDraft(state.thread))}>Use the saved draft</Button>}
-    </>}>Your previous message draft has a conflict</Banner>}
+      {can({ type: "takeSaved" }) && <Button size="sm" variant="outline" onClick={() => void runtime.runPromise(takeSavedMessageDraft(state.thread))}>Use saved</Button>}
+    </>}>Previous draft conflict</Banner>}
     <CommsBar runtime={runtime} />
   </>;
   const person = { label: title, initials: callerInitials(title) };
@@ -607,14 +606,14 @@ function Compose({ runtime, title, addresses, thread }: MessagesProps & { title:
         {state.slot.draft.sync === "Conflicted" && (
           <Banner variant="warn" action={<>
             {can({ type: "keepMine" }) && <Button size="sm" onClick={() => void send({ type: "keepMine" })}>Keep mine</Button>}
-            {can({ type: "takeSaved" }) && <Button size="sm" variant="outline" onClick={() => void runtime.runPromise(takeSavedMessageDraft(thread))}>Use the saved draft</Button>}
-          </>}>Another draft was saved for this conversation</Banner>
+            {can({ type: "takeSaved" }) && <Button size="sm" variant="outline" onClick={() => void runtime.runPromise(takeSavedMessageDraft(thread))}>Use saved</Button>}
+          </>}>Draft conflict</Banner>
         )}
-        {state.saveFailed && <Banner variant="warn" action={can({ type: "retrySave" }) && <Button size="sm" onClick={() => void send({ type: "retrySave" })}>Retry save</Button>}>Message draft couldn’t be saved</Banner>}
-        {state.pendingClear.source === "ConversationDraft" && state.pendingClear.thread === thread && can({ type: "clearSentDraft" }) && <button type="button" className={textLink} onClick={() => void send({ type: "clearSentDraft" })}>Finish updating the saved draft</button>}
-        {checking && <p role="status" data-alpha-messages-notice className={notice}>Alpha is still waiting for the send result</p>}
-        {here && outgoing.denied && <p role="status" data-alpha-messages-notice className={notice}>The phone did not send the message</p>}
-        {here && outgoing.op.outcome === "Refused" && !outgoing.denied && outgoing.failed > 0 && <p role="status" data-alpha-messages-notice className={notice}>The message did not reach everyone</p>}
+        {state.saveFailed && <Banner variant="warn" action={can({ type: "retrySave" }) && <Button size="sm" onClick={() => void send({ type: "retrySave" })}>Retry save</Button>}>Draft not saved</Banner>}
+        {state.pendingClear.source === "ConversationDraft" && state.pendingClear.thread === thread && can({ type: "clearSentDraft" }) && <button type="button" className={textLink} onClick={() => void send({ type: "clearSentDraft" })}>Clear saved draft</button>}
+        {checking && <p role="status" data-alpha-messages-notice className={notice}>Send status unconfirmed</p>}
+        {here && outgoing.denied && <p role="status" data-alpha-messages-notice className={notice}>Not sent</p>}
+        {here && outgoing.op.outcome === "Refused" && !outgoing.denied && outgoing.failed > 0 && <p role="status" data-alpha-messages-notice className={notice}>Some recipients not reached</p>}
         {here && (outgoing.denied || outgoing.op.outcome === "Refused" && outgoing.failed > 0) && <CircleAlert className="mx-2 size-4 text-hangup" role="img" aria-label="Message failed" />}
         {here && sentAll(outgoing) && <p role="status" data-alpha-messages-notice className={notice}>{`${delivered(outgoing) ? "Delivered" : "Sent"} to ${title}`}</p>}
         {pictures.map((picture, at) => (
@@ -782,8 +781,8 @@ function Picker({ runtime, messages: { state, can, send }, handoff, discardHando
       )}
       <div data-alpha-messages-picks className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain pb-2">
         {!fresh && numbers.length > 0 && <div className="px-5 py-1"><Button variant="outline" disabled={!can({ type: state.offeredPicture > 0 ? "choosePictureRecipient" : "choose", thread: 1, typed: true })} onClick={() => open(numbers, true)}>{numbers.length === 1 ? `Text ${numbers[0]}` : `Text ${numbers.length} recipients`}</Button></div>}
-        {state.picker.status === "Loading" && <p role="status" className="mx-4 my-2 text-muted-foreground">Checking Contacts</p>}
-        {state.picker.status === "Failed" && can({ type: "findChoices" }) && <p role="status" className="mx-4 my-2 text-muted-foreground">Contacts could not be read <button type="button" className={textLink} onClick={() => void send({ type: "findChoices" })}>Retry</button></p>}
+        {state.picker.status === "Loading" && <div className="flex justify-center py-4"><Spinner size="sm" label="Loading contacts" /></div>}
+        {state.picker.status === "Failed" && can({ type: "findChoices" }) && <Banner variant="destructive" className="mx-4 my-2" action={<Button size="sm" variant="outline" onClick={() => void send({ type: "findChoices" })}>Retry</Button>}>Couldn’t load contacts</Banner>}
         {can(allow) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(allow)}>Allow Contacts access</button>}
         {can(settings) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(settings)}>Open Settings for Contacts access</button>}
         {state.choices > 0 && showChoices && (

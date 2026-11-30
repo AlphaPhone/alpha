@@ -9,7 +9,7 @@ const status: Readonly<Partial<Record<Shown, string>>> = {
   Unknown: "Checking…",
   Unavailable: "Unavailable",
   Listening: "Listening",
-  IndicatorLost: "Stopped because the microphone indicator wasn’t shown",
+  IndicatorLost: "Stopped · mic indicator lost",
   MayBeOn: "Microphone may be on",
 };
 
@@ -24,7 +24,7 @@ export function ListenerControls({ runtime, common }: { runtime: SettingsRuntime
   const acknowledge = { type: "acknowledge" } as const;
   const saving = state.acting !== "NoAct";
   const opening = state.consentScreen.status === "Loading";
-  const detail = state.mayBeOn ? "Stop could not be confirmed" : status[position] ?? state.report.reason;
+  const detail = state.mayBeOn ? "Stop unconfirmed" : status[position] ?? state.report.reason;
   const choose = state.report.on ? stop : consent;
   return (
     <ListGroup>
@@ -38,7 +38,7 @@ export function ListenerControls({ runtime, common }: { runtime: SettingsRuntime
       {position === "IndicatorLost" && can(acknowledge) ? <ListRow title="Dismiss indicator warning" onClick={() => void send(acknowledge)} /> : null}
       {state.image ? <ListRow title="Listening settings" disabled={!can(consent)} onClick={() => void send(consent)}
         trailing={opening ? <Spinner size="sm" label="Opening" /> : <ExternalLink aria-hidden className="size-4" />} /> : null}
-      {state.consentScreen.status === "Failed" ? <Banner variant="warn">Listening settings are unavailable</Banner> : null}
+      {state.consentScreen.status === "Failed" ? <Banner variant="warn">Listening settings unavailable</Banner> : null}
     </ListGroup>
   );
 }

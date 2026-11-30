@@ -101,11 +101,15 @@ export default defineConfig(({ mode }) => ({
   // spec/app/platform/index.md, "Mocks, fixtures and developer surfaces exist only when the build allows test mocks": the page reads the build's allowance as `import.meta.env.ELIZA_DEV_ALLOW_TEST_MOCKS`.
   envPrefix: ["VITE_", "ELIZA_DEV_ALLOW_TEST_MOCKS"],
   // spec/app/settings/facts.md, "Facts hold the newest asking, which facts and accesses its answer reported, the roles, and Set as Home in flight": About names the version this build was made as where the phone names none.
-  define: { "import.meta.env.VITE_ALPHA_VERSION": JSON.stringify(version),
+  define: {
+    "import.meta.env.VITE_ALPHA_VERSION": JSON.stringify(version),
+    "import.meta.env.VITE_ALPHA_SURFACE": JSON.stringify(process.env.VITE_ALPHA_SURFACE ?? ""),
+    "import.meta.env.VITE_ALPHA_VIEW": JSON.stringify(process.env.VITE_ALPHA_VIEW ?? ""),
     "import.meta.env.VITE_ALPHA_CLOUD_API_ORIGIN": JSON.stringify(deployments.production.cloud),
     "import.meta.env.VITE_ALPHA_SLACK_BROWSER_APIS": JSON.stringify(mode === "hosted-slack"
       ? Object.fromEntries([deployments.production, deployments.staging].map((row) => [`https://${row.appLinkHost}`, row.cloud]))
       : {}),
+    "import.meta.env.VITE_SLACK_CLIENT_ID": JSON.stringify(process.env.SLACK_CLIENT_ID ?? ""),
     "import.meta.env.VITE_TELEGRAM_API_ID": JSON.stringify(process.env.TELEGRAM_API_ID ?? ""),
     "import.meta.env.VITE_TELEGRAM_API_HASH": JSON.stringify(process.env.TELEGRAM_API_HASH ?? ""),
   },

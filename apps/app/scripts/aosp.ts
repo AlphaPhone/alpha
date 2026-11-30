@@ -5,6 +5,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { crc32 } from "node:zlib";
 import {
   aaptManifestTree, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, otaMain, parseArgs, provisioningComponents,
   requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
@@ -47,10 +48,15 @@ const SUITE_SANDBOXED_PLAY_DIR = "aosp/sandboxed-play";
 const SUITE_LAUNCHER3_DIR = "aosp/launcher3";
 const SUITE_BRANDING_DIR = "aosp/branding";
 const SUITE_BRANDING_MAKEFILE = "aosp/branding/branding.mk";
+const SUITE_BRANDING_LAUNCHER_POLICY_DIR = "aosp/branding/launcher-policy";
 const ALPHA_NEXT_ROLES_OVERLAY_MODULE = "AlphaNextRolesOverlay";
+const ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE = "AlphaSuitePrivappPermissions";
+const ALPHA_SUITE_DEFAULT_PERMISSIONS_MODULE = "AlphaSuiteDefaultPermissions";
+const ALPHA_HOME_PREFERRED_APP_MODULE = "AlphaHomePreferredApp";
+const LAUNCHER3_HOME_COMPONENT = "com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher";
 const ALPHA_NEXT_DEFAULT_ROLES: Readonly<Record<string, string>> = {
   HOME: "com.android.launcher3",
-  ASSISTANT: "ai.alphacompute.alphaphone/ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService",
+  ASSISTANT: "ai.alphacompute.alphaphone",
   DIALER: "ai.alphacompute.phone",
   SMS: "ai.alphacompute.messages",
   BROWSER: "ai.alphacompute.browser",
@@ -63,7 +69,19 @@ const HEX_64 = /^[0-9a-f]{64}$/;
 const PRIVILEGED_SUITE_PERMISSIONS = new Set([
   "android.permission.INSTALL_SELF_UPDATES",
   "android.permission.READ_PRIVILEGED_PHONE_STATE",
+  "android.permission.WRITE_SECURE_SETTINGS",
 ]);
+const SUITE_STOCK_OVERRIDES: Readonly<Record<string, readonly string[]>> = {
+  core: ["QuickSearchBox"],
+  phone: ["Dialer"],
+  messages: ["messaging"],
+  contacts: ["Contacts"],
+  calendar: ["Calendar"],
+  clock: ["DeskClock"],
+  camera: ["Camera2"],
+  photos: ["Gallery2"],
+  browser: ["Browser2"],
+};
 const CAPABILITY_VALUES = "android/app/src/main/res/values/aosp-capabilities.xml";
 const STOCK_SOURCE_LOCK = "@elizaos/os/aosp/sources/pixel10a-stallion.json";
 const SHARED_SOURCE_LOCK = "@elizaos/os/aosp/aosp.lock.json";
@@ -71,6 +89,10 @@ const LISTENER_CERTIFICATE = "aosp/signing/public/alphaphone_app.x509.pem";
 const IMAGE_PROVISIONING = { module: "AlphaImageCapabilityOverlay", overlayable: "AlphaImageProvisioning", resource: "alpha_aosp_image_capability" };
 const SENSE = { moduleName: "AlphaSense", componentPackage: "ai.alphacompute.alphaphone.sense", wakeNames: ["alpha"] };
 const NATIVE_ABI: Readonly<Record<Target, "x86_64" | "arm64-v8a">> = { Cuttlefish: "x86_64", Pixel10a: "arm64-v8a" };
+const NATIVE_ARCH: Readonly<Record<Target, "x86_64" | "arm64">> = { Cuttlefish: "x86_64", Pixel10a: "arm64" };
+const NATIVE_ELF_MACHINE: Readonly<Record<"x86_64" | "arm64-v8a", number>> = { x86_64: 0x3e, "arm64-v8a": 0xb7 };
+const JNI_LIBRARY_NAME = /^lib[A-Za-z0-9_.+-]+\.so$/;
+const EXECUTABLE_NATIVE_LIBS = new Set(["libeliza_node.so"]);
 const PLACEHOLDER = /^(unset|todo|tbd)$|placeholder/i;
 
 const PATCHES: Readonly<Record<string, { readonly patch: Patch; readonly manifest: string; readonly file: string }>> = {
@@ -746,6 +768,251 @@ function suiteAppIsPrivileged(entry: SuiteAppEntry): boolean {
   return entry.id === "core" || entry.permissions.some((permission) => PRIVILEGED_SUITE_PERMISSIONS.has(permission));
 }
 
+function privilegedPermissionsForSuiteApp(entry: SuiteAppEntry): readonly string[] {
+  if (entry.id === "core") {
+    return [
+      ...new Set([
+        ...alphaPrivileged,
+        "android.permission.WRITE_SECURE_SETTINGS",
+        "android.permission.SCHEDULE_EXACT_ALARM",
+      ]),
+    ];
+  }
+  return entry.permissions.filter((permission) => PRIVILEGED_SUITE_PERMISSIONS.has(permission));
+}
+
+interface ExtractedNativeLibrary {
+  readonly name: string;
+  readonly data: Buffer;
+  readonly sha256: string;
+}
+
+interface StagedNativeLibrary {
+  readonly appId: string;
+  readonly moduleName: string;
+  readonly nativeModuleName: string;
+  readonly name: string;
+  readonly src: string;
+  readonly relativeInstallPath: string;
+  readonly installPath: string;
+  readonly mode: "0755" | "0644";
+  readonly privileged: boolean;
+  readonly sha256: string;
+}
+
+/** Extracts all stored ELF64 `lib/<abi>/*.so` entries from an APK, verifying CRC-32 and target ELF architecture. */
+function extractStoredNativeLibraries(apkFile: string, abi: "x86_64" | "arm64-v8a"): readonly ExtractedNativeLibrary[] {
+  const bytes = readFileSync(apkFile);
+  const machine = NATIVE_ELF_MACHINE[abi];
+  const fail = (reason: string): never => {
+    throw new StageRefused({ problems: [`${apkFile}: ${reason}`], message: `Refusing suite stage: ${apkFile}: ${reason}` });
+  };
+  let eocd = -1;
+  for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 22 - 0xffff); at--) {
+    if (bytes.readUInt32LE(at) === 0x06054b50) {
+      eocd = at;
+      break;
+    }
+  }
+  if (eocd < 0) fail("missing ZIP end-of-central-directory record");
+  const count = bytes.readUInt16LE(eocd + 10);
+  const size = bytes.readUInt32LE(eocd + 12);
+  const offset = bytes.readUInt32LE(eocd + 16);
+  if (count === 0xffff || size === 0xffffffff || offset === 0xffffffff) fail("ZIP64 APKs are not supported");
+  if (offset + size > eocd) fail("ZIP central directory extends past EOCD");
+  const prefix = `lib/${abi}/`;
+  const seen = new Set<string>();
+  const libraries: ExtractedNativeLibrary[] = [];
+  let at = offset;
+  for (let index = 0; index < count; index++) {
+    if (at + 46 > offset + size || bytes.readUInt32LE(at) !== 0x02014b50) fail("malformed ZIP central directory");
+    const flags = bytes.readUInt16LE(at + 8);
+    const method = bytes.readUInt16LE(at + 10);
+    const expectedCrc = bytes.readUInt32LE(at + 16);
+    const compressed = bytes.readUInt32LE(at + 20);
+    const uncompressed = bytes.readUInt32LE(at + 24);
+    const nameLength = bytes.readUInt16LE(at + 28);
+    const extraLength = bytes.readUInt16LE(at + 30);
+    const commentLength = bytes.readUInt16LE(at + 32);
+    const local = bytes.readUInt32LE(at + 42);
+    const entryName = bytes.subarray(at + 46, at + 46 + nameLength).toString("utf8");
+    at += 46 + nameLength + extraLength + commentLength;
+    if (seen.has(entryName)) fail(`duplicate ZIP entry ${entryName}`);
+    seen.add(entryName);
+    if (!entryName.startsWith(prefix) || entryName.endsWith("/")) continue;
+    const fileName = entryName.slice(prefix.length);
+    if (!JNI_LIBRARY_NAME.test(fileName)) fail(`unexpected native library path ${entryName}`);
+    if ((flags & 0x1) !== 0) fail(`${entryName} is encrypted`);
+    if (method !== 0 || compressed !== uncompressed) fail(`${entryName} must be stored uncompressed`);
+    if (uncompressed < 64 || uncompressed > 1024 ** 3) fail(`${entryName} has an invalid size`);
+    if (local + 30 > bytes.length || bytes.readUInt32LE(local) !== 0x04034b50) fail(`${entryName} is missing its local header`);
+    const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28);
+    if (start + compressed > offset) fail(`${entryName} is truncated`);
+    const data = bytes.subarray(start, start + compressed);
+    if (crc32(data) !== expectedCrc) fail(`${entryName} failed CRC-32 verification`);
+    if (data.readUInt32BE(0) !== 0x7f454c46 || data[4] !== 2 || data[5] !== 1 || data.readUInt16LE(18) !== machine) {
+      fail(`${entryName} is not a little-endian ELF64 ${abi} library`);
+    }
+    libraries.push({
+      name: fileName,
+      data,
+      sha256: createHash("sha256").update(data).digest("hex"),
+    });
+  }
+  return libraries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+}
+
+function renderSuiteConfigFs(target: Target, stagedLibraries: readonly StagedNativeLibrary[]): string {
+  if (stagedLibraries.length === 0) {
+    const arch = NATIVE_ARCH[target];
+    return [
+      `[product/priv-app/AlphaPhone/lib/${arch}/libeliza_node.so]`,
+      "mode: 0755",
+      "user: AID_ROOT",
+      "group: AID_ROOT",
+      "caps: 0",
+      "",
+    ].join("\n");
+  }
+  return `${stagedLibraries
+    .map((library) => [
+      `[${library.installPath}]`,
+      `mode: ${library.mode}`,
+      "user: AID_ROOT",
+      "group: AID_ROOT",
+      "caps: 0",
+    ].join("\n"))
+    .join("\n\n")}\n`;
+}
+
+function writeSuitePermissionsAndPreferredHome(outputDir: string, apps: readonly SuiteAppEntry[]): readonly string[] {
+  const permissionsDir = join(outputDir, "permissions");
+  const defaultPermissionsDir = join(outputDir, "default-permissions");
+  const preferredAppsDir = join(outputDir, "preferred-apps");
+  mkdirSync(permissionsDir, { recursive: true });
+  mkdirSync(defaultPermissionsDir, { recursive: true });
+  mkdirSync(preferredAppsDir, { recursive: true });
+
+  const privappBlocks = apps
+    .filter((entry) => suiteAppIsPrivileged(entry))
+    .map((entry) => {
+      const permissions = privilegedPermissionsForSuiteApp(entry);
+      return [
+        `    <privapp-permissions package="${entry.applicationId}">`,
+        ...permissions.map((permission) => `        <permission name="${permission}" />`),
+        "    </privapp-permissions>",
+      ].join("\n");
+    });
+  const privappXml = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    "<permissions>",
+    ...privappBlocks,
+    "</permissions>",
+    "",
+  ].join("\n");
+
+  const corePackage = apps.find((entry) => entry.id === "core")?.applicationId ?? "ai.alphacompute.alphaphone";
+  const defaultPermissionsXml = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    "<exceptions>",
+    `    <exception package="${corePackage}">`,
+    ...firstBootGrants.map((permission) => `        <permission name="${permission}" fixed="false" />`),
+    "    </exception>",
+    "</exceptions>",
+    "",
+  ].join("\n");
+
+  const preferredHomeXml = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    "<preferred-activities>",
+    `    <item name="${LAUNCHER3_HOME_COMPONENT}" match="100000" set="1">`,
+    `        <set name="${LAUNCHER3_HOME_COMPONENT}" />`,
+    "        <filter>",
+    '            <action name="android.intent.action.MAIN" />',
+    '            <cat name="android.intent.category.HOME" />',
+    '            <cat name="android.intent.category.DEFAULT" />',
+    "        </filter>",
+    "    </item>",
+    "</preferred-activities>",
+    "",
+  ].join("\n");
+
+  writeFileSync(join(permissionsDir, "privapp-permissions-alpha-suite.xml"), privappXml, { flag: "wx" });
+  writeFileSync(join(defaultPermissionsDir, "default-permissions-alpha-suite.xml"), defaultPermissionsXml, { flag: "wx" });
+  writeFileSync(join(preferredAppsDir, "alpha-home.xml"), preferredHomeXml, { flag: "wx" });
+  return [
+    "permissions/privapp-permissions-alpha-suite.xml",
+    "default-permissions/default-permissions-alpha-suite.xml",
+    "preferred-apps/alpha-home.xml",
+  ];
+}
+
+function writeCuttlefishProductFiles(outputDir: string): { readonly androidProducts: string; readonly productMakefile: string } {
+  const androidProductsContent = [
+    "PRODUCT_MAKEFILES := \\",
+    "    $(LOCAL_DIR)/alpha_cf_x86_64_phone.mk",
+    "",
+    "COMMON_LUNCH_CHOICES := \\",
+    "    alpha_cf_x86_64_phone-trunk_staging-userdebug \\",
+    "    alpha_cf_x86_64_phone-cp2a-userdebug",
+    "",
+  ].join("\n");
+  const productMakefileContent = [
+    "# Alpha NEXT Cuttlefish x86_64 phone product definition.",
+    "alpha_product_dir := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))",
+    "",
+    "$(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)",
+    "$(call inherit-product, device/google/cuttlefish/vsoc_x86_64_only/phone/aosp_cf.mk)",
+    "$(call inherit-product, $(alpha_product_dir)/alpha-suite.mk)",
+    "",
+    "PRODUCT_NAME := alpha_cf_x86_64_phone",
+    "PRODUCT_DEVICE := vsoc_x86_64_only",
+    "PRODUCT_BRAND := Alpha",
+    "PRODUCT_MANUFACTURER := Alpha Compute",
+    "PRODUCT_MODEL := Alpha Phone (Cuttlefish)",
+    "PRODUCT_VIRTUAL_AB_COMPRESSION_METHOD := lz4",
+    "",
+  ].join("\n");
+  const androidProducts = join(outputDir, "AndroidProducts.mk");
+  const productMakefile = join(outputDir, "alpha_cf_x86_64_phone.mk");
+  writeFileSync(androidProducts, androidProductsContent, { flag: "wx" });
+  writeFileSync(productMakefile, productMakefileContent, { flag: "wx" });
+  return { androidProducts, productMakefile };
+}
+
+function writeSuiteOverlayConfig(
+  outputDir: string,
+  modules: { readonly launcher3: SuiteModuleStatus; readonly sandboxedPlay: SuiteModuleStatus },
+): string {
+  const overlayConfigDir = join(outputDir, "overlay-config");
+  mkdirSync(overlayConfigDir, { recursive: true });
+  const hasBranding = existsSync(place(SUITE_BRANDING_MAKEFILE));
+  const immutablePackages = [
+    ...(hasBranding ? ["ai.alphacompute.alpha.overlay.framework"] : []),
+    "ai.alphacompute.alpha.overlay.roles",
+    ...(modules.sandboxedPlay.enabled ? ["ai.alphacompute.alpha.overlay.webview"] : []),
+    ...(modules.launcher3.enabled ? ["ai.alphacompute.alpha.overlay.launcher3"] : []),
+    ...(hasBranding
+      ? [
+        "ai.alphacompute.alpha.overlay.settingsprovider",
+        "ai.alphacompute.alpha.overlay.settings",
+        "ai.alphacompute.alpha.overlay.systemui",
+      ]
+      : []),
+  ];
+  const xml = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    "<config>",
+    ...immutablePackages.map((pkg) => `    <overlay package="${pkg}" mutable="false" enabled="true" />`),
+    '    <overlay package="com.android.internal.systemui.navbar.gestural" mutable="true" enabled="true" />',
+    '    <overlay package="com.android.internal.systemui.navbar.threebutton" mutable="true" enabled="false" />',
+    "</config>",
+    "",
+  ].join("\n");
+  writeFileSync(join(overlayConfigDir, "config.xml"), xml, { flag: "wx" });
+  return "overlay-config/config.xml";
+}
+
 function renderSuiteMakefile(
   target: Target,
   apps: readonly SuiteAppEntry[],
@@ -754,15 +1021,25 @@ function renderSuiteMakefile(
   const packages = [
     ...apps.map((entry) => suiteModuleName(entry)),
     ALPHA_NEXT_ROLES_OVERLAY_MODULE,
+    ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE,
+    ALPHA_SUITE_DEFAULT_PERMISSIONS_MODULE,
+    ALPHA_HOME_PREFERRED_APP_MODULE,
+    ...(modules.launcher3.enabled ? ["Launcher3QuickStep"] : []),
   ];
   const lines: string[] = [
     `# Alpha NEXT multi-APK suite product configuration (${target}).`,
     "alpha_suite_dir := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))",
     "PRODUCT_PACKAGES += \\",
     ...packages.map((name, index) => `    ${name}${index + 1 < packages.length ? " \\" : ""}`),
+    "PRODUCT_COPY_FILES += \\",
+    "    $(alpha_suite_dir)/overlay-config/config.xml:$(TARGET_COPY_OUT_PRODUCT)/overlay/config/config.xml",
+    "TARGET_FS_CONFIG_GEN += $(alpha_suite_dir)/config.fs",
   ];
   if (existsSync(place(SUITE_BRANDING_MAKEFILE))) {
     lines.push("$(call inherit-product, $(alpha_suite_dir)/branding/branding.mk)");
+  }
+  if (existsSync(place(SUITE_BRANDING_LAUNCHER_POLICY_DIR))) {
+    lines.push("SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(alpha_suite_dir)/branding/launcher-policy");
   }
   if (modules.launcher3.enabled) {
     if (modules.launcher3.makefile !== null) {
@@ -780,32 +1057,102 @@ function renderSuiteMakefile(
   return `${lines.join("\n")}\n`;
 }
 
-function renderSuiteBlueprint(apps: readonly SuiteAppEntry[]): string {
+function renderSuiteBlueprint(apps: readonly SuiteAppEntry[], stagedLibraries: readonly StagedNativeLibrary[]): string {
+  const nativeByApp = new Map<string, StagedNativeLibrary[]>();
+  for (const library of stagedLibraries) {
+    const existing = nativeByApp.get(library.appId) ?? [];
+    existing.push(library);
+    nativeByApp.set(library.appId, existing);
+  }
+  const appBlocks = apps.map((entry) => {
+    const isCore = entry.id === "core";
+    const privileged = suiteAppIsPrivileged(entry);
+    const appNative = nativeByApp.get(entry.id) ?? [];
+    const requiredModules = [
+      ...(isCore
+        ? [
+          ALPHA_NEXT_ROLES_OVERLAY_MODULE,
+          ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE,
+          ALPHA_SUITE_DEFAULT_PERMISSIONS_MODULE,
+          ALPHA_HOME_PREFERRED_APP_MODULE,
+        ]
+        : privileged
+          ? [ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE]
+          : []),
+      ...appNative.map((library) => library.nativeModuleName),
+    ];
+    const overrides = SUITE_STOCK_OVERRIDES[entry.id] ?? [];
+    return [
+      "android_app_import {",
+      `    name: "${suiteModuleName(entry)}",`,
+      `    apk: "apks/${entry.id}.apk",`,
+      "    presigned: true,",
+      "    preprocessed: true,",
+      "    product_specific: true,",
+      ...(privileged ? ["    privileged: true,"] : []),
+      ...(overrides.length > 0
+        ? [
+          "    overrides: [",
+          ...overrides.map((name) => `        "${name}",`),
+          "    ],",
+        ]
+        : []),
+      "    dex_preopt: {",
+      "        enabled: false,",
+      "    },",
+      ...(requiredModules.length > 0
+        ? [
+          "    required: [",
+          ...requiredModules.map((moduleName) => `        "${moduleName}",`),
+          "    ],",
+        ]
+        : []),
+      "}",
+    ].join("\n");
+  });
+  const nativeBlocks = stagedLibraries.map((library) => [
+    `${library.privileged ? "prebuilt_priv_app_native" : "prebuilt_app_native"} {`,
+    `    name: "${library.nativeModuleName}",`,
+    `    src: "${library.src}",`,
+    `    filename: "${library.name}",`,
+    `    relative_install_path: "${library.relativeInstallPath}",`,
+    "    product_specific: true,",
+    "}",
+  ].join("\n"));
+  const etcBlocks = [
+    [
+      "prebuilt_etc {",
+      `    name: "${ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE}",`,
+      '    src: "permissions/privapp-permissions-alpha-suite.xml",',
+      '    sub_dir: "permissions",',
+      '    filename: "privapp-permissions-alpha-suite.xml",',
+      "    product_specific: true,",
+      "}",
+    ].join("\n"),
+    [
+      "prebuilt_etc {",
+      `    name: "${ALPHA_SUITE_DEFAULT_PERMISSIONS_MODULE}",`,
+      '    src: "default-permissions/default-permissions-alpha-suite.xml",',
+      '    sub_dir: "default-permissions",',
+      '    filename: "default-permissions-alpha-suite.xml",',
+      "    product_specific: true,",
+      "}",
+    ].join("\n"),
+    [
+      "prebuilt_etc {",
+      `    name: "${ALPHA_HOME_PREFERRED_APP_MODULE}",`,
+      '    src: "preferred-apps/alpha-home.xml",',
+      '    sub_dir: "preferred-apps",',
+      '    filename: "alpha-home.xml",',
+      "    product_specific: true,",
+      "}",
+    ].join("\n"),
+  ];
   const blocks = [
     'package {\n    default_applicable_licenses: ["Android-Apache-2.0"],\n}',
-    ...apps.map((entry) => {
-      const isCore = entry.id === "core";
-      return [
-        "android_app_import {",
-        `    name: "${suiteModuleName(entry)}",`,
-        `    apk: "apks/${entry.id}.apk",`,
-        "    presigned: true,",
-        "    product_specific: true,",
-        ...(suiteAppIsPrivileged(entry) ? ["    privileged: true,"] : []),
-        ...(isCore
-          ? [
-            "    preprocessed: true,",
-            "    dex_preopt: {",
-            "        enabled: false,",
-            "    },",
-            "    required: [",
-            `        "${ALPHA_NEXT_ROLES_OVERLAY_MODULE}",`,
-            "    ],",
-          ]
-          : []),
-        "}",
-      ].join("\n");
-    }),
+    ...appBlocks,
+    ...nativeBlocks,
+    ...etcBlocks,
   ];
   return `${blocks.join("\n\n")}\n`;
 }
@@ -823,6 +1170,8 @@ function writeAlphaNextRolesOverlay(outputDir: string): { readonly files: readon
     `    name: "${ALPHA_NEXT_ROLES_OVERLAY_MODULE}",`,
     '    manifest: "AndroidManifest.xml",',
     "    product_specific: true,",
+    '    certificate: "platform",',
+    '    sdk_version: "current",',
     '    resource_dirs: ["res"],',
     "}",
     "",
@@ -831,17 +1180,17 @@ function writeAlphaNextRolesOverlay(outputDir: string): { readonly files: readon
     '<?xml version="1.0" encoding="utf-8"?>',
     '<manifest xmlns:android="http://schemas.android.com/apk/res/android"',
     '    package="ai.alphacompute.alpha.overlay.roles">',
+    '    <application android:hasCode="false" />',
     '    <overlay',
     '        android:targetPackage="android"',
     '        android:isStatic="true"',
-    '        android:priority="100" />',
+    '        android:priority="1000" />',
     "</manifest>",
     "",
   ].join("\n");
   const configXml = [
     '<?xml version="1.0" encoding="utf-8"?>',
     "<resources>",
-    `    <string name="config_defaultHomePackage" translatable="false">${ALPHA_NEXT_DEFAULT_ROLES.HOME}</string>`,
     `    <string name="config_defaultAssistant" translatable="false">${ALPHA_NEXT_DEFAULT_ROLES.ASSISTANT}</string>`,
     `    <string name="config_defaultDialer" translatable="false">${ALPHA_NEXT_DEFAULT_ROLES.DIALER}</string>`,
     `    <string name="config_defaultSms" translatable="false">${ALPHA_NEXT_DEFAULT_ROLES.SMS}</string>`,
@@ -881,7 +1230,7 @@ function copyDirectoryTreeClean(sourceDir: string, destinationDir: string): void
 
 function resolveStagedApkSource(apksDir: string, appId: string): string | undefined {
   const candidates = appId === "core"
-    ? ["core.apk", "launcher-debug.apk", "alpha-launcher-debug.apk", "ai.alphacompute.alphaphone.apk"]
+    ? ["core.apk", "core-debug.apk", "app-core-debug.apk", "app-launcher-debug.apk", "launcher-debug.apk", "alpha-launcher-debug.apk", "ai.alphacompute.alphaphone.apk"]
     : [`${appId}.apk`, `${appId}-debug.apk`, `ai.alphacompute.${appId}.apk`];
   for (const name of candidates) {
     const candidate = join(apksDir, name);
@@ -983,21 +1332,59 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         }
         return rows;
       });
+      const abi = NATIVE_ABI[target];
+      const arch = NATIVE_ARCH[target];
+      const extractedNative = yield* attempt(() => {
+        const records: { readonly item: StagedNativeLibrary; readonly data: Buffer }[] = [];
+        for (const { entry, apkFile } of resolvedApks) {
+          if (apkFile === undefined) continue;
+          const libs = extractStoredNativeLibraries(apkFile, abi);
+          if (entry.id === "core" && libs.length === 0) {
+            throw new StageRefused({
+              problems: [`core APK has no lib/${abi}/*.so native libraries`],
+              message: `Refusing suite stage: core APK has no lib/${abi}/*.so native libraries`,
+            });
+          }
+          const moduleName = suiteModuleName(entry);
+          const privileged = suiteAppIsPrivileged(entry);
+          const dirKind = privileged ? "priv-app" : "app";
+          for (const [index, lib] of libs.entries()) {
+            records.push({
+              item: {
+                appId: entry.id,
+                moduleName,
+                nativeModuleName: `${moduleName}_native_${String(index)}`,
+                name: lib.name,
+                src: `native-${arch}/${entry.id}/${lib.name}`,
+                relativeInstallPath: `${moduleName}/lib/${arch}`,
+                installPath: `product/${dirKind}/${moduleName}/lib/${arch}/${lib.name}`,
+                mode: EXECUTABLE_NATIVE_LIBS.has(lib.name) ? "0755" : "0644",
+                privileged,
+                sha256: lib.sha256,
+              },
+              data: lib.data,
+            });
+          }
+        }
+        return records;
+      });
+      const stagedNativeLibraries = extractedNative.map((record) => record.item);
       const stagedApps = resolvedApks.map(({ entry, apkSha256 }) => ({
         id: entry.id,
         moduleName: suiteModuleName(entry),
         applicationId: entry.applicationId,
         surface: entry.surface,
         privileged: suiteAppIsPrivileged(entry),
-        preprocessedNative: entry.id === "core",
+        preprocessedNative: entry.id === "core" || stagedNativeLibraries.some((lib) => lib.appId === entry.id),
         imageOnly: entry.imageOnly,
         defaultRoles: entry.defaultRoles,
         apkSha256,
       }));
       const makefileContent = renderSuiteMakefile(target, checked.registry.apps, checked.modules);
-      const blueprintContent = renderSuiteBlueprint(checked.registry.apps);
+      const blueprintContent = renderSuiteBlueprint(checked.registry.apps, stagedNativeLibraries);
+      const configFsContent = renderSuiteConfigFs(target, stagedNativeLibraries);
       const stagedDirs: string[] = [];
-      const rolesOverlay = yield* attempt(() => {
+      const stageOutputs = yield* attempt(() => {
         mkdirSync(output, { recursive: true });
         if (existsSync(place(SUITE_BRANDING_DIR))) {
           copyDirectoryTreeClean(place(SUITE_BRANDING_DIR), join(output, "branding"));
@@ -1025,30 +1412,56 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
           }
           stagedDirs.push("apks");
         }
+        if (extractedNative.length > 0) {
+          for (const record of extractedNative) {
+            const destination = join(output, record.item.src);
+            mkdirSync(dirname(destination), { recursive: true });
+            writeFileSync(destination, record.data, { flag: "wx" });
+          }
+          stagedDirs.push(`native-${arch}`);
+        }
+        const permissionFiles = writeSuitePermissionsAndPreferredHome(output, checked.registry.apps);
+        stagedDirs.push("permissions", "default-permissions", "preferred-apps");
+        const overlayConfigFile = writeSuiteOverlayConfig(output, checked.modules);
+        stagedDirs.push("overlay-config");
         const roles = writeAlphaNextRolesOverlay(output);
         stagedDirs.push("roles");
-        return roles;
+        const productFiles = target === "Cuttlefish" ? writeCuttlefishProductFiles(output) : null;
+        return { roles, permissionFiles, overlayConfigFile, productFiles };
       });
       const manifest = {
         schemaVersion: 1,
         target,
+        abi,
+        arch,
         registrySha256: checked.registrySha256,
         signerSha256: checked.signerSha256,
         modules: checked.modules,
         stagedDirectories: stagedDirs,
-        roleOverrides: rolesOverlay.roles,
+        permissionFiles: stageOutputs.permissionFiles,
+        overlayConfigFile: stageOutputs.overlayConfigFile,
+        roleOverrides: stageOutputs.roles.roles,
+        nativeLibraries: stagedNativeLibraries,
         apps: stagedApps,
         claims: "suite staging only: not an image build, a boot, an update or acceptance",
       };
       yield* attempt(() => {
         writeFileSync(join(output, "alpha-suite.mk"), makefileContent, { flag: "wx" });
         writeFileSync(join(output, "Android.bp"), blueprintContent, { flag: "wx" });
+        writeFileSync(join(output, "config.fs"), configFsContent, { flag: "wx" });
         writeFileSync(join(output, "suite-stage-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
       });
       return {
         output,
         makefile: join(output, "alpha-suite.mk"),
         blueprint: join(output, "Android.bp"),
+        configFs: join(output, "config.fs"),
+        ...(stageOutputs.productFiles !== null
+          ? {
+            androidProducts: stageOutputs.productFiles.androidProducts,
+            productMakefile: stageOutputs.productFiles.productMakefile,
+          }
+          : {}),
         manifestFile: join(output, "suite-stage-manifest.json"),
         ...manifest,
       };

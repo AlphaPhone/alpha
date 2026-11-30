@@ -427,7 +427,7 @@ describe("Calendar without a connected account", () => {
     expect(detail()).toContain("The first draft is inside.");
     expect(detail()).not.toContain("A different notebook.");
     await press("Complete reminder occurrence");
-    await vi.waitFor(() => expect(detail()).toContain("Completed · no further alarm scheduled"));
+    await vi.waitFor(() => expect(detail()).toContain("Completed"));
     expect(remindersStore.findItem(first.id)?.completed).toBe(true);
     expect(remindersStore.findItem(tomorrow.id)?.completed).toBe(false);
 
@@ -581,7 +581,7 @@ describe("Calendar without a connected account", () => {
     expect(await alpha.runtime.runPromise(Reminders.use((reminders) => reminders.get()))).toMatchObject({ undo: { holding: "Held" } });
     await later(alpha, 5_100);
     await until(alpha, alpha.runtime, Reminders, (state) => state.undo.holding !== "Held" && state.write.outcome === "Confirmed");
-    await vi.waitFor(() => expect(detail()).toContain("No alert · saved on this device"));
+    await vi.waitFor(() => expect(detail()).toContain("No alert"));
     expect(world.reminders.items.find((item) => item.id === selected.id)).toMatchObject({ completed: false, alertMinutes: null, dueMinute: 570 });
     expect(world.reminders.items.find((item) => item.id === other.id)).toMatchObject({ completed: false, alertMinutes: 0, revision: other.revision });
   });
@@ -626,7 +626,7 @@ describe("Calendar without a connected account", () => {
     await until(alpha, alpha.runtime, Reminders, (state) => state.write.outcome === "Confirmed");
     expect(detail()).toContain("Wednesday, Nov 25");
     expect(detail()).toContain(`Completed ${new Date(world.now).toLocaleString()} · due ${new Date(world.at(0, 9.5)).toLocaleString()}`);
-    expect(detail()).toContain("Next occurrence is scheduled after Done.");
+    expect(detail()).toContain("Scheduled");
     expect(button("Complete reminder occurrence")).toBeDefined();
     expect(world.reminders.items.find((item) => item.id === saved.id)).toMatchObject({ completed: false, dueDate: "2026-11-25", history: [
       { revision: saved.revision, dueAtMs: world.at(0, 9.5), completedAtMs: world.now },
@@ -1310,6 +1310,7 @@ describe("on a phone", () => {
   it("Approve what the agent changes (spec/app/calendar/agent.md, \"Story: Approve what the agent changes\"; spec/app/calendar/agent.md, \"Story: Know what the agent's change did\"; spec/app/calendar/agent.md, \"Story: Read where a Calendar request stands\")", async () => {
     const { world, alpha, runtime, reread } = await onPhoneCalendar();
     const lunch = { source: { calendarId: "eliza-calendar/primary" }, eventId: "ev-team-lunch", expectedVersion: "1" };
+    const proposedTime = () => document.querySelectorAll("section[aria-label='Calendar change'] dd")[1]?.textContent;
 
     // spec/app/calendar/agent.md, "A card that leaves out a field its change would set can be declined, never approved"; spec/app/calendar/agent.md, "The owner declines, or the agent withdraws, and nothing is sent"
     world.calendar.approvals.push(agentRequest("approval-1", { action: "respond_invitation", account: "owner", target: lunch, scope: "instance", response: "tentative", colour: "red" }));
@@ -1321,19 +1322,24 @@ describe("on a phone", () => {
     expect(world.calendar.writes).toEqual(["reject approval-1"]);
 
     // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"; spec/app/calendar/agent.md, "What is sent is exactly the change approved, for the revision the agent selected"; spec/app/calendar/agent.md, "The read back says whether the change is there as approved, and the agent is told"
-    const start = new Date(world.at(1, 15)).toISOString();
-    const end = new Date(world.at(1, 16)).toISOString();
+    const start = "2026-11-25T10:30:00.000Z";
+    const end = "2026-11-25T11:30:00.000Z";
+    const timeZone = "Pacific/Auckland";
     world.calendar.approvals.push(agentRequest("approval-2", {
       action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
-      fields: { title: "Coffee with Ana", description: "", location: "Corner cafe", startAt: start, endAt: end, isAllDay: false, timeZone: "Europe/Lisbon" },
+      fields: { title: "Coffee with Ana", description: "", location: "Corner cafe", startAt: start, endAt: end, isAllDay: false, timeZone },
     }));
     await reread();
     await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && a.change === "Create" && a.complete);
-    expect(["Coffee with Ana", "Corner cafe", "Europe/Lisbon", "Waiting for you"].map((text) => document.body.textContent?.includes(text))).toEqual([true, true, true, true]);
+    expect(["Coffee with Ana", "Corner cafe", "Waiting for you"].map((text) => document.body.textContent?.includes(text))).toEqual([true, true, true]);
+    const localRange = new Intl.DateTimeFormat(undefined, {
+      weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone,
+    });
+    expect(proposedTime()).toBe(`${localRange.formatRange(Date.parse(start), Date.parse(end))} (${timeZone})`);
     await press("Approve");
     await until(alpha, runtime, Changes, (a) => a.result === "Done");
     expect(world.calendar.writes).toEqual(["reject approval-1", "approve approval-2", "create ev-coffee-with-ana"]);
-    expect(world.calendar.events.find((event) => event.title === "Coffee with Ana")?.startAt).toBe(start);
+    expect(world.calendar.events.find((event) => event.title === "Coffee with Ana")).toMatchObject({ startAt: start, endAt: end });
 
     // spec/app/calendar/agent.md, "When the event changes in Google, the card waiting for the owner no longer counts"; spec/app/calendar/agent.md, "A card voided by a change in Google is shown again at the event's new revision, marked updated"
     world.calendar.approvals.push(agentRequest("approval-3", { action: "respond_invitation", account: "owner", target: lunch, scope: "instance", response: "tentative" }));
@@ -1349,12 +1355,20 @@ describe("on a phone", () => {
     expect(world.calendar.writes.slice(3)).toEqual(["approve approval-3", "answer ev-team-lunch tentative"]);
 
     // spec/app/calendar/agent.md, "The request is read again at the tap; a newer revision is shown as updated, and nothing is sent": the agent revised its request after the card showed it.
+    const repeatedStart = "2027-11-07T05:15:00.000Z";
+    const repeatedEnd = "2027-11-07T06:15:00.000Z";
+    const easternTime = "America/New_York";
     world.calendar.approvals.push(agentRequest("approval-4", {
       action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
-      fields: { title: "Walk", description: "", location: "", startAt: start, endAt: end, isAllDay: false, timeZone: "Europe/Lisbon" },
+      fields: { title: "Walk", description: "", location: "", startAt: repeatedStart, endAt: repeatedEnd, isAllDay: false, timeZone: easternTime },
     }));
     await reread();
     await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && a.change === "Create" && !a.updated);
+    const easternClock = new Intl.DateTimeFormat(undefined, {
+      weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: easternTime,
+    });
+    const repeatedTime = easternClock.format(Date.parse(repeatedStart));
+    expect(proposedTime()).toBe(`${repeatedTime} (UTC−04:00) – ${repeatedTime} (UTC−05:00) (${easternTime})`);
     const walk = world.calendar.approvals.find((one) => one.id === "approval-4");
     if (!walk) throw new Error("no request");
     walk.revision = "r2";
@@ -1364,6 +1378,48 @@ describe("on a phone", () => {
     await press("Approve");
     await until(alpha, runtime, Changes, (a) => a.result === "Done");
     expect(world.calendar.writes.slice(5)).toEqual(["approve approval-4", "create ev-walk"]);
+
+    // spec/app/calendar/agent.md, "A card that leaves out a field its change would set can be declined, never approved"
+    world.calendar.approvals.push(agentRequest("approval-5", {
+      action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
+      fields: { title: "Unreviewable event", description: "", location: "", startAt: start, endAt: end, isAllDay: false, timeZone: "Mars/Olympus" },
+    }));
+    await reread();
+    await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && !a.complete);
+    expect([Boolean(button("Approve")), Boolean(button("Decline"))]).toEqual([false, true]);
+    await press("Decline");
+    await until(alpha, runtime, Changes, (a) => a.result === "Declined");
+    expect(world.calendar.writes.slice(7)).toEqual(["reject approval-5"]);
+  });
+
+  it('Shows requested UTC dates on single-day and multi-day all-day approval cards (spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it")', async () => {
+    const { world, alpha, runtime, reread } = await onPhoneCalendar();
+    const utcDay = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+    const showAllDay = async (id: string, title: string, startAt: string, endAt: string, complete = true, timeZone = "America/Chicago") => {
+      world.calendar.approvals.push(agentRequest(id, {
+        action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
+        fields: { title, description: "", location: "", startAt, endAt, isAllDay: true, timeZone },
+      }));
+      await reread();
+      await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && a.complete === complete);
+      const when = [...document.querySelectorAll("section[aria-label='Calendar change'] dd")][1]?.textContent ?? "";
+      await press("Decline");
+      await until(alpha, runtime, Changes, (a) => a.result === "Declined");
+      return when;
+    };
+
+    const singleDay = await showAllDay("allday-1", "Holiday", "2026-12-01T00:00:00.000Z", "2026-12-02T00:00:00.000Z");
+    expect(singleDay).toBe(`${utcDay.formatRange(Date.parse("2026-12-01T00:00:00.000Z"), Date.parse("2026-12-01T23:59:59.999Z"))} · All day (America/Chicago)`);
+
+    const multiDayExclusive = await showAllDay("allday-2", "Offsite", "2026-12-01T00:00:00.000Z", "2026-12-04T00:00:00.000Z");
+    const expectedSpan = `${utcDay.formatRange(Date.parse("2026-12-01T00:00:00.000Z"), Date.parse("2026-12-03T23:59:59.999Z"))} · All day (America/Chicago)`;
+    expect(multiDayExclusive).toBe(expectedSpan);
+
+    const multiDayNonMidnight = await showAllDay("allday-3", "Retreat", "2026-12-01T00:00:00.000Z", "2026-12-03T23:59:59.999Z");
+    expect(multiDayNonMidnight).toBe(expectedSpan);
+
+    const invalidRange = await showAllDay("allday-4", "Inverted", "2026-12-04T00:00:00.000Z", "2026-12-01T00:00:00.000Z", false);
+    expect(invalidRange).toBe("No valid time");
   });
 
   it('Clears hidden deletions after a dual-source phone and Google refresh (spec/app/calendar/deletions.md, "A refused send shows the event again and says it was not deleted, and whether it changed; a sent deletion hides it until a read no longer has it unchanged")', async () => {
@@ -1417,7 +1473,7 @@ describe("on a phone", () => {
     await press("Approve");
     await until(alpha, calendar.runtime(alpha), Changes, (a) => a.result === "Done");
     expect(world.calendar.writes).toEqual(["approve approval-1", "create ev-camera-setup"]);
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Done, and seen in your calendar."));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Saved"));
 
     world.ask.nextReplyChunks = ["You're welcome."];
     await send("Thanks.");
@@ -1842,6 +1898,13 @@ describe("on a phone", () => {
       .toEqual(["Idle", "Declined", b, false, false, ["reject approval-a", "reject approval-b"]]);
   });
 
+  async function waitForApprovalOutcomeRows(assertRows: (rows: string[]) => void) {
+    await vi.waitFor(async () => {
+      await drawn(() => {});
+      assertRows(Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? ""));
+    });
+  }
+
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
   it("How the earlier reply's request ended draws under that reply, never under the newer reply that filed another (spec/app/calendar/agent.md, \"The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken\")", async () => {
     const { world, alpha, agent } = await fileTwoCalendarRequests();
@@ -1850,11 +1913,12 @@ describe("on a phone", () => {
     Object.assign(earlier, { title: "camera setup, moved" });
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
-    await drawn(() => {});
-    const rows = () => Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? "");
-    const at = (text: string) => rows().findIndex((row) => row.includes(text));
-    const ended = "Sent, but Calendar could not find the change.";
-    expect([at(ended) - at("I've proposed camera setup"), at("I've proposed lens check") > at(ended)]).toEqual([1, true]);
+    await waitForApprovalOutcomeRows((rows) => {
+      const earlierReply = rows.findIndex((row) => row.includes("I've proposed camera setup"));
+      const laterReply = rows.findIndex((row) => row.includes("I've proposed lens check"));
+      const outcome = rows.findIndex((row) => row.includes("Sent, not yet visible"));
+      expect([earlierReply >= 0, outcome - earlierReply, laterReply > outcome]).toEqual([true, 1, true]);
+    });
   });
 
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
@@ -1873,9 +1937,9 @@ describe("on a phone", () => {
     Object.assign(fields, { title: "camera setup, moved" });
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
-    await drawn(() => {});
-    const rows = Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? "");
-    expect(rows.at(-1)).toContain("Sent, but Calendar could not find the change.");
+    await waitForApprovalOutcomeRows((rows) => {
+      expect(rows.at(-1)).toContain("Sent, not yet visible");
+    });
   });
 
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"; spec/app/calendar/agent.md, "Only the owner approves, and approving sends the change once, under a new number"

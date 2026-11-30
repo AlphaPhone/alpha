@@ -10,4 +10,11 @@
     <string name="alpha_qsb_target_package" translatable="false">ai.alphacompute.alphaphone</string>
     <integer name="config_allAppsTransitionTime">250</integer>
     <integer name="config_overviewTransitionTime">250</integer>
+    <string-array name="filtered_components" translatable="false">
+        <item>com.android.settings/com.android.settings.Settings</item>
+        <item>com.android.documentsui/com.android.documentsui.LauncherActivity</item>
+        <item>com.android.inputmethod.latin/com.android.inputmethod.latin.setup.SetupActivity</item>
+        <item>com.android.stk/com.android.stk.StkMain</item>
+        <item>com.android.threadnetwork.demoapp/com.android.threadnetwork.demoapp.MainActivity</item>
+    </string-array>
 </resources>

@@ -207,6 +207,12 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Sign-in required"));
     expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain(account.email);
     expect(document.querySelector('[aria-label="Cloud plan"]')).toBeNull();
+    // spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone": Close Account stays in the sheet header outside the scrollable body and respects dock-safe height.
+    const accountDialog = document.querySelector('[role="dialog"]');
+    const closeAccount = button("Close Account");
+    expect(accountDialog?.className).not.toContain("max-h-dvh");
+    expect(closeAccount?.closest(".overflow-y-auto")).toBeNull();
+    expect(closeAccount?.parentElement?.querySelector("h2")?.textContent).toBe("Account");
     await press("Close Account");
     await until(alpha, alpha.runtime, Layers.Machine, (state) => !Layers.listed(state, "account"));
     await vi.waitFor(() => expect(titled("Account")?.textContent).toContain("Signed out"));
@@ -613,7 +619,7 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(listening()?.getAttribute("aria-checked")).toBe("false"));
     expect(button(/^Microphone may be on/)).toBeUndefined();
     await press("Listening settings");
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Listening settings are unavailable"));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Listening settings unavailable"));
     listener.openSettings = true;
     await tap("Listening");
     await vi.waitFor(() => expect(world.settings.opened).toEqual(["home", "sense-settings"]));

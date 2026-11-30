@@ -1,5 +1,5 @@
 // spec/app/workflows/automations.md, "Story: Act on an automation"; spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule"
-import { Alert, Button, ConfirmDialog, Input, Switch, Textarea, WorkflowAction, WorkflowActions, WorkflowChoice, cn, focusRing } from "@repo/ui";
+import { Alert, Button, ConfirmDialog, Input, Spinner, Switch, Textarea, WorkflowAction, WorkflowActions, WorkflowChoice, cn, focusRing } from "@repo/ui";
 import { Play, Repeat } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 import { type Event, type Change, maxText } from "../../gen/app__workflows__automations.ts";
@@ -34,12 +34,12 @@ const sources = { Prompt: "Agent automation", Reminder: "Agent reminder", Schedu
 const schedules = [["Daily", "Every day"], ["Weekdays", "Weekdays"], ["Weekends", "Weekends"], ["Custom", "Custom"]] as const satisfies readonly (readonly [Preset, string])[];
 const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const failureText: Readonly<Record<TaskFailureReason, string>> = {
-  InsufficientCredits: "Out of credits. Check your plan in Settings.",
-  CredentialInvalid: "Sign in again in Settings.",
-  LimitReached: "Usage limit reached. Try again later.",
-  ModelUnavailable: "The model was unavailable.",
-  InvalidSummary: "The agent couldn’t write a valid summary.",
-  DispatchFailed: "The agent couldn’t run it.",
+  InsufficientCredits: "Out of credits",
+  CredentialInvalid: "Sign in required",
+  LimitReached: "Limit reached",
+  ModelUnavailable: "Model unavailable",
+  InvalidSummary: "Invalid summary",
+  DispatchFailed: "Run failed",
 };
 
 function EditFields({ initial, canReview, onReview }: { initial: { title: string; text: string }; canReview: boolean; onReview: (title: string, instructions: string) => void }) {
@@ -194,14 +194,13 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
         <Button variant="ghost" disabled={!model.can({ type: "closeEditor" })} onClick={() => send({ type: "closeEditor" })}>Cancel</Button>
       </>}
       {state.fired === "Dispatched" && <p role="status">The agent ran it.</p>}
-      {state.fired === "Deferred" && <p role="status">The agent scheduled another attempt.</p>}
-      {state.fired === "Raced" && <p role="status">Another run started first.</p>}
-      {state.fired === "SkippedRun" && <p role="status">The agent skipped the run.</p>}
+      {state.fired === "Deferred" && <p role="status">Retry scheduled</p>}
+      {state.fired === "Raced" && <p role="status">Already running</p>}
+      {state.fired === "SkippedRun" && <p role="status">Run skipped</p>}
       {failureMessage !== undefined && <Alert variant="warn">{failureMessage}</Alert>}
-      {state.change.live && <p role="status">Waiting for the agent…</p>}
-      {model.can({ type: "checkChange" }) && <Alert variant="warn" role="status">The agent didn’t confirm the change.
+      {state.change.live && <Spinner size="sm" label="Updating" />}
+      {model.can({ type: "checkChange" }) && <Alert variant="warn" role="status">Change unconfirmed
         <Button size="sm" variant="secondary" onClick={() => send({ type: "checkChange" })}>Check change</Button>
-        <Button size="sm" variant="secondary" onClick={() => send({ type: "readAutomations" })}>Refresh</Button>
       </Alert>}
       {model.can({ type: "resendChange" }) && (
         <Button variant="secondary" onClick={() => send({ type: "resendChange" })}>Send again</Button>
@@ -212,13 +211,11 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
       {model.can({ type: "dismissRecovery" }) && (
         <Button variant="ghost" onClick={() => send({ type: "dismissRecovery" })}>Dismiss notice</Button>
       )}
-      {state.change.attempt.outcome === "Refused" && state.fired === "NotFired" && <Alert variant="warn">The agent didn’t apply the change.</Alert>}
+      {state.change.attempt.outcome === "Refused" && state.fired === "NotFired" && <Alert variant="warn">Not applied</Alert>}
       {row !== undefined && !reviewEdit && state.review.showing && (
         <div role="group" aria-label="Review workflow action" className="mt-6 border-t border-border pt-4">
           <p className="leading-chat font-semibold">{reviewedPower ? `${reviewLabel(state.proposed)} “${reviewedPower.name}”?`
             : state.proposed === "Remove" ? `${menuLabel(row, "Remove")}?` : `${reviewLabel(state.proposed)}?`}</p>
-          {reviewedPower && <p className="mt-2 text-meta text-muted-foreground">{reviewedPower.enabled
-            ? "The prompt can run on its schedule while your phone is on." : "The prompt stops running on its schedule."}</p>}
           <div className="mt-6 flex flex-wrap gap-2.5">
             <button type="button" onClick={() => send({ type: "confirmChange" })}
               className={cn(focusRing, "min-h-11 rounded-full bg-primary px-4.5 py-2.5 text-base text-primary-foreground")}>Confirm {state.proposed === "Remove" ? menuLabel(row, "Remove") : reviewLabel(state.proposed)}</button>

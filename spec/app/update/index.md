@@ -583,6 +583,58 @@ pure val eval_witness_sometimesWaitingToRetry = (
 )
 ```
 
+### A background update commits only on Android 12 or newer after startup, while the phone is unlocked, asleep, quiet and silently updatable
+
+When Alpha is not on screen, Android's background updater checks and stages a
+release only on an unmetered network when the battery is not low. Once Alpha
+is ready, Android checks every commit condition, including silent self-update
+authority, before acquiring the agent pause, before stopping the agent, and
+before committing. If a check refuses the update, the package stays cached
+and Android opens no install prompt. If Alpha has already acquired the pause,
+it releases it when it abandons the install.
+
+```quint
+type BackgroundEnv = {
+  sdk31Plus: bool, booted30s: bool, unlocked: bool, screenOff: bool,
+  audioQuiet: bool, inCall: bool, capturing: bool, silentEligible: bool,
+}
+
+pure def backgroundAdmitted(e: BackgroundEnv): bool =
+  e.sdk31Plus and e.booted30s and e.unlocked and e.screenOff
+    and e.audioQuiet and not(e.inCall) and not(e.capturing) and e.silentEligible
+
+pure def lawBackgroundNeedsSilentAuthority(e: BackgroundEnv): bool =
+  backgroundAdmitted(e) implies e.silentEligible
+
+pure def lawAnyMissingConditionBlocksBackgroundCommit(e: BackgroundEnv): bool =
+  (not(e.sdk31Plus) or not(e.booted30s) or not(e.unlocked) or not(e.screenOff)
+    or not(e.audioQuiet) or e.inCall or e.capturing or not(e.silentEligible))
+    implies not(backgroundAdmitted(e))
+```
+
+### Background updates skip a release after three install failures, while a manual install still tries it
+
+Android counts hard install failures per release. Once a release reaches three
+failures, background updates skip it until a newer version or different package
+digest is offered; tapping Install update in Settings ignores background
+quarantine and clears the failure record.
+
+```quint
+pure val maxBackgroundFailures = 3
+
+pure def backgroundQuarantined(failures: int): bool = failures >= maxBackgroundFailures
+
+pure def backgroundCanCommit(e: BackgroundEnv, failures: int): bool =
+  backgroundAdmitted(e) and not(backgroundQuarantined(failures))
+
+pure def lawBackgroundQuarantinesAtThreeFailures(e: BackgroundEnv, failures: int): bool =
+  (failures >= maxBackgroundFailures implies not(backgroundCanCommit(e, failures)))
+    and (failures < maxBackgroundFailures implies (backgroundCanCommit(e, failures) == backgroundAdmitted(e)))
+
+pure def lawManualInstallIgnoresBackgroundQuarantine(s: Updates, failures: int): bool =
+  backgroundQuarantined(failures) implies (canInstall(s) == (applies(s) and free(s) and s.permission != Required))
+```
+
 ### Every check and every install ends, so Settings never waits on one for ever
 
 A check that never answers within a minute is answered as unreadable, by
@@ -625,7 +677,9 @@ less than 30 seconds ago. Supported means the owner allowed installs from
 Alpha, or the launcher is the one an Alpha image installed, which Android
 grants the install of its own updates without asking: a phone handed to
 someone new updates on its own, while a launcher installed by hand asks
-once. The permission comes from the phone in `observePhone`.
+once. The permission comes from the phone in `observePhone`. While the phone
+reports starting, Alpha reads it again once the 30-second window has passed
+so automatic updates do not wait for a visibility change.
 
 ```quint
 pure def automaticStatus(s: Updates): str =
@@ -732,4 +786,19 @@ pure val replyValues =
     .union(Set(Answered({ index: false, releases: List({ ...good(1, 4), https: false }), manifest: 10 })))
     .union(Set(Answered({ index: false, releases: List({ ...good(1, 4), variant: OtherVariant }), manifest: 11 })))
     .union(Set(Answered({ index: true, releases: List(), manifest: 12 })))
+pure val quietBackground: BackgroundEnv = {
+  sdk31Plus: true, booted30s: true, unlocked: true, screenOff: true,
+  audioQuiet: true, inCall: false, capturing: false, silentEligible: true,
+}
+pure val eValues =
+  Set(quietBackground)
+    .union(Set({ ...quietBackground, sdk31Plus: false }))
+    .union(Set({ ...quietBackground, booted30s: false }))
+    .union(Set({ ...quietBackground, unlocked: false }))
+    .union(Set({ ...quietBackground, screenOff: false }))
+    .union(Set({ ...quietBackground, audioQuiet: false }))
+    .union(Set({ ...quietBackground, inCall: true }))
+    .union(Set({ ...quietBackground, capturing: true }))
+    .union(Set({ ...quietBackground, silentEligible: false }))
+pure val failuresValues = Set(0, 1, 2, 3, 4)
 ```

@@ -44,6 +44,12 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         CompletableFuture<TransportResponse> request(String method, String path, byte[] body);
     }
 
+    /** Bridge notifying the always-floating Ask Alpha pill of active control steps and coordinate auto-dodge. */
+    public interface OverlayBridge {
+        void onControlStep(String packageName, String opType, boolean active);
+        void onDodgeCoordinates(float x, float y, long durationMs);
+    }
+
     /** Minimal HTTP response returned by the native resident agent transport. */
     public static final class TransportResponse {
         public final int status;
@@ -88,6 +94,12 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private static final String ROUTE_INTERRUPT = "/api/alpha-control/interrupt";
     private static final int MAX_TRACKED_OPS = 64;
     private static final long DEFAULT_POST_ACTUATION_SETTLE_MS = 180L;
+    private static volatile OverlayBridge overlayBridge;
+
+    /** Register or clear the native floating-overlay bridge for live control status and coordinate auto-dodge. */
+    public static void setOverlayBridge(OverlayBridge bridge) {
+        overlayBridge = bridge;
+    }
 
     private final Context appContext;
     private final NativeAgentTransport transport;
@@ -140,43 +152,35 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         this.postActuationSettleMs = Math.max(0L, postActuationSettleMs);
     }
 
-    /** Start polling the resident agent and listening to AlphaAccessibilityService. */
+    /** Start listening to AlphaAccessibilityService and poll only while a control service is connected. */
     public void start() {
         if (!running.compareAndSet(false, true)) return;
-        ScheduledExecutorService activeWorker;
-        synchronized (workerLock) {
-            if (worker == null || worker.isShutdown()) {
-                worker = newDaemonWorker();
-            }
-            if (interruptWorker == null || interruptWorker.isShutdown()) {
-                interruptWorker = newInterruptWorker();
-            }
-            activeWorker = worker;
-        }
         AlphaAccessibilityService.setControlListener(this);
         if (accessibilityLiveSupplier.getAsBoolean()) {
-            submitOn(activeWorker, () -> observationPusher.push(false, 80, null));
+            ScheduledExecutorService activeWorker = activateConnectedWorkers();
+            if (activeWorker != null) {
+                submitOn(activeWorker, () -> observationPusher.push(false, 80, null));
+            }
         }
-        if (bridgeClient != null) {
-            submitOn(activeWorker, () -> {
-                if (bridgeClient.connect(500L) && accessibilityLiveSupplier.getAsBoolean()) {
-                    observationPusher.push(false, 80, null);
-                }
-            });
-        }
-        try {
-            pollTask = activeWorker.scheduleWithFixedDelay(this::pollOnceSafe, 250L, 400L, TimeUnit.MILLISECONDS);
-        } catch (RejectedExecutionException ignored) {
-            running.set(false);
+        if (bridgeClient != null && appContext != null
+            && AlphaControlBridgeClient.isVerifiedPlatformBridgeInstalled(appContext.getPackageManager())) {
+            ScheduledExecutorService activeWorker = ensureActiveWorker();
+            if (activeWorker != null) {
+                submitOn(activeWorker, () -> {
+                    if (bridgeClient.connect(500L)) {
+                        activateConnectedWorkers();
+                        if (accessibilityLiveSupplier.getAsBoolean()) {
+                            observationPusher.push(false, 80, null);
+                        }
+                    }
+                });
+            }
         }
     }
 
     /** Stop polling, disconnect any bound Tier-2 platform bridge, and shut down daemon workers cleanly. */
     public void stop() {
         if (!running.compareAndSet(true, false)) return;
-        ScheduledFuture<?> task = pollTask;
-        pollTask = null;
-        if (task != null) task.cancel(true);
         AlphaAccessibilityService.setControlListener(null);
         if (bridgeClient != null) {
             bridgeClient.disconnect();
@@ -184,6 +188,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         ScheduledExecutorService toShutdown;
         ExecutorService interruptToShutdown;
         synchronized (workerLock) {
+            stopPollingLocked(true);
             toShutdown = worker;
             worker = null;
             interruptToShutdown = interruptWorker;
@@ -238,11 +243,19 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     @Override
     public void onServiceStateChanged(boolean connected) {
         if (!connected) {
+            synchronized (workerLock) {
+                if (!isControlConnected()) {
+                    stopPollingLocked(false);
+                }
+            }
             String pkg = lastObservedPackage;
             submitInterrupt(() -> postInterrupt("service_disabled", pkg));
             return;
         }
-        submitWorker(() -> observationPusher.push(false, 80, null));
+        ScheduledExecutorService activeWorker = activateConnectedWorkers();
+        if (activeWorker != null) {
+            submitOn(activeWorker, () -> observationPusher.push(false, 80, null));
+        }
     }
 
     @Override
@@ -250,7 +263,6 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         lastObservedPackage = packageName == null ? "" : packageName;
         if (AlphaControlPolicy.isBlockedTarget(packageName, activityName)) {
             submitInterrupt(() -> postInterrupt("blocked_package", packageName));
-            return;
         }
         submitWorker(() -> observationPusher.push(false, 80, null));
     }
@@ -396,33 +408,43 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                 return new StepOutcome("refused", "STALE_SNAPSHOT", null);
             }
         }
-        switch (type) {
-            case "app_launch_package":
-                return executeLaunchPackage(op.optString("packageName", ""), expectedPackage);
-            case "app_open_url":
-                return executeOpenUrl(op.optString("url", ""), op.optString("packageName", ""), expectedPackage);
-            case "ui_read_tree":
-                return executeReadTree(op.optBoolean("includeNonInteractive", false), op.optInt("maxNodes", 120));
-            case "ui_capture_screen":
-                return executeCaptureScreen(op.optInt("maxWidth", 720), op.optInt("quality", 70));
-            case "ui_click":
-                return executeClick(op);
-            case "ui_set_text":
-                return executeSetText(op, expectedPackage);
-            case "ui_scroll":
-                return executeScroll(op);
-            case "ui_key_event":
-                return executeKeyEvent(op.optString("keyCode", ""));
-            case "ui_gesture":
-                return executeGesture(op);
-            case "ui_global_action":
-                return executeGlobalAction(op.optString("action", ""));
-            case "app_functions_discover":
-                return executeAppFunctionsDiscover(op.optString("packageName", ""));
-            case "app_function_execute":
-                return executeAppFunction(op);
-            default:
-                return new StepOutcome("refused", "UNKNOWN_OPERATION", null);
+        OverlayBridge bridge = overlayBridge;
+        if (bridge != null) {
+            bridge.onControlStep(expectedPackage, type, true);
+        }
+        try {
+            switch (type) {
+                case "app_launch_package":
+                    return executeLaunchPackage(op.optString("packageName", ""), expectedPackage);
+                case "app_open_url":
+                    return executeOpenUrl(op.optString("url", ""), op.optString("packageName", ""), expectedPackage);
+                case "ui_read_tree":
+                    return executeReadTree(op.optBoolean("includeNonInteractive", false), op.optInt("maxNodes", 120));
+                case "ui_capture_screen":
+                    return executeCaptureScreen(op.optInt("maxWidth", 720), op.optInt("quality", 70));
+                case "ui_click":
+                    return executeClick(op);
+                case "ui_set_text":
+                    return executeSetText(op, expectedPackage);
+                case "ui_scroll":
+                    return executeScroll(op);
+                case "ui_key_event":
+                    return executeKeyEvent(op.optString("keyCode", ""));
+                case "ui_gesture":
+                    return executeGesture(op);
+                case "ui_global_action":
+                    return executeGlobalAction(op.optString("action", ""));
+                case "app_functions_discover":
+                    return executeAppFunctionsDiscover(op.optString("packageName", ""));
+                case "app_function_execute":
+                    return executeAppFunction(op);
+                default:
+                    return new StepOutcome("refused", "UNKNOWN_OPERATION", null);
+            }
+        } finally {
+            if (bridge != null) {
+                bridge.onControlStep(expectedPackage, type, false);
+            }
         }
     }
 
@@ -530,6 +552,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         float x = (float) op.optDouble("x", -1.0);
         float y = (float) op.optDouble("y", -1.0);
         if (x < 0f || y < 0f) return new StepOutcome("refused", "INVALID_COORDINATES", null);
+        dodgeOverlayIfNeeded(x, y, longClick ? 700L : 150L);
         if (bridgeClient != null && bridgeClient.supportsInjectEvents() && !longClick) {
             long down = SystemClock.uptimeMillis();
             boolean ok = bridgeClient.injectMotionEvent(MotionEvent.ACTION_DOWN, x, y, down, down)
@@ -589,13 +612,23 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         if ("swipe".equals(kind)) {
             float endX = (float) op.optDouble("endX", -1.0);
             float endY = (float) op.optDouble("endY", -1.0);
+            dodgeOverlayIfNeeded(startX, startY, Math.max(150L, durationMs));
+            dodgeOverlayIfNeeded(endX, endY, Math.max(150L, durationMs));
             return service.dispatchSwipeGesture(startX, startY, endX, endY, durationMs)
                 ? new StepOutcome("done", null, null)
                 : new StepOutcome("refused", "GESTURE_FAILED", null);
         }
+        dodgeOverlayIfNeeded(startX, startY, Math.max(150L, durationMs));
         return service.dispatchPointGesture(startX, startY, durationMs)
             ? new StepOutcome("done", null, null)
             : new StepOutcome("refused", "GESTURE_FAILED", null);
+    }
+
+    private static void dodgeOverlayIfNeeded(float x, float y, long durationMs) {
+        OverlayBridge bridge = overlayBridge;
+        if (bridge != null) {
+            bridge.onDodgeCoordinates(x, y, Math.max(150L, durationMs));
+        }
     }
 
     private StepOutcome executeGlobalAction(String action) {
@@ -707,12 +740,58 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         });
     }
 
-    private void submitWorker(Runnable task) {
-        ScheduledExecutorService activeWorker;
-        synchronized (workerLock) {
-            activeWorker = worker;
+    private boolean isControlConnected() {
+        return accessibilityLiveSupplier.getAsBoolean() || (bridgeClient != null && bridgeClient.isConnected());
+    }
+
+    private ScheduledExecutorService ensureWorkerLocked() {
+        if (worker == null || worker.isShutdown()) {
+            worker = newDaemonWorker();
         }
-        if (activeWorker != null && !activeWorker.isShutdown()) {
+        return worker;
+    }
+
+    private ExecutorService ensureInterruptWorkerLocked() {
+        if (interruptWorker == null || interruptWorker.isShutdown()) {
+            interruptWorker = newInterruptWorker();
+        }
+        return interruptWorker;
+    }
+
+    private ScheduledExecutorService ensureActiveWorker() {
+        synchronized (workerLock) {
+            if (!running.get()) return null;
+            return ensureWorkerLocked();
+        }
+    }
+
+    private ScheduledExecutorService activateConnectedWorkers() {
+        synchronized (workerLock) {
+            if (!running.get()) return null;
+            ScheduledExecutorService activeWorker = ensureWorkerLocked();
+            ensureInterruptWorkerLocked();
+            if (pollTask == null || pollTask.isCancelled() || pollTask.isDone()) {
+                try {
+                    pollTask = activeWorker.scheduleWithFixedDelay(this::pollOnceSafe, 250L, 400L, TimeUnit.MILLISECONDS);
+                } catch (RejectedExecutionException ignored) {
+                    pollTask = null;
+                }
+            }
+            return activeWorker;
+        }
+    }
+
+    private void stopPollingLocked(boolean mayInterrupt) {
+        ScheduledFuture<?> task = pollTask;
+        pollTask = null;
+        if (task != null) {
+            task.cancel(mayInterrupt);
+        }
+    }
+
+    private void submitWorker(Runnable task) {
+        ScheduledExecutorService activeWorker = ensureActiveWorker();
+        if (activeWorker != null) {
             submitOn(activeWorker, task);
         }
     }
@@ -720,11 +799,10 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private void submitInterrupt(Runnable task) {
         ExecutorService activeInterrupt;
         synchronized (workerLock) {
-            activeInterrupt = interruptWorker;
+            if (!running.get()) return;
+            activeInterrupt = ensureInterruptWorkerLocked();
         }
-        if (activeInterrupt != null && !activeInterrupt.isShutdown()) {
-            submitOn(activeInterrupt, task);
-        }
+        submitOn(activeInterrupt, task);
     }
 
     private static void submitOn(ExecutorService target, Runnable task) {
@@ -736,7 +814,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     }
 
     private void pollOnceSafe() {
-        if (!running.get()) return;
+        if (!running.get() || !isControlConnected()) return;
         try {
             pollOnce();
         } catch (RuntimeException ignored) {

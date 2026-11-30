@@ -204,7 +204,7 @@ describe("Maps on a phone", () => {
     await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Stopped" && s.guideNotice === "StoppedFromNotification" && s.link.locator === "Nobody");
     await seen(true);
     await until(alpha, runtime, Screen, (s) => !s.trip.away);
-    expect(document.body.textContent).toContain("Navigation stopped from the notification.");
+    expect(document.body.textContent).toContain("Navigation stopped");
 
     // spec/app/maps/index.md, "The owner is told why guidance ended when it was not by their own End": the service lost while away
     await press("Start");
@@ -215,7 +215,7 @@ describe("Maps on a phone", () => {
     await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Stopped" && s.guideNotice === "PausedAway");
     await seen(true);
     await until(alpha, runtime, Screen, (s) => !s.trip.away);
-    expect(document.body.textContent).toContain("Navigation paused while the app is in the background. Tap Start to resume.");
+    expect(document.body.textContent).toContain("Navigation paused");
 
     // spec/app/maps/index.md, "Arriving with Maps away is told once on the phone"
     await press("Start");
@@ -231,7 +231,7 @@ describe("Maps on a phone", () => {
   async function openPromptMapsWithHarbour() {
     const world = { ...scene(), phone: true };
     world.maps.allowed = "prompt";
-    const why = "Maps uses your location to show where you are";
+    const why = "Maps uses your location for positioning and routing.";
     const now = (runtime: Awaited<ReturnType<typeof onMaps>>["runtime"]) => runtime.runPromise(Effect.flatMap(Screen, (machine) => machine.get()));
     const { alpha, runtime } = await onMaps(world);
     await until(alpha, runtime, Screen, (s) => s.link.known && s.link.provider !== 0);
@@ -392,12 +392,12 @@ describe("Maps in a browser", () => {
     // spec/app/maps/index.md, "The place on the card is saved under a name, renamed under another, or forgotten"; spec/app/maps/index.md, "A saved list that cannot be read is never written over, and a change is told only once it reads back"
     await press("Save");
     await until(first.alpha, runtime, Screen, (s) => s.saved.length === 2 && s.notice === "PlaceSaved");
-    expect(document.body.textContent).toContain("Place saved on this device.");
+    expect(document.body.textContent).toContain("Saved");
     await press("Rename place");
     await fill("Place name", "Quay");
     await press("Apply place name");
     await until(first.alpha, runtime, Screen, (s) => s.saved.length === 2 && s.saved[1]?.name === "Quay" && s.notice === "PlaceRenamed");
-    expect(document.body.textContent).toContain("Saved on this device");
+    expect(document.body.textContent).toContain("Saved");
     // spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"
     const stored = JSON.parse(localStorage.getItem("alpha/maps/saved@1") ?? "[]") as { name: string; spot: Record<string, unknown> }[];
     expect(stored.map((entry) => [entry.name, Object.keys(entry.spot).filter((key) => ["address", "phone", "website", "hours"].includes(key))])).toEqual([["Office", []], ["Quay", []]]);
@@ -480,18 +480,18 @@ describe("Maps in a browser", () => {
     await fill("Place name", "Quay");
     await press("Apply place name");
     await until(alpha, runtime, Screen, (s) => s.notice === "PinNamed" && !s.renaming);
-    expect([document.querySelector("h2")?.textContent, (await now()).saved, document.body.textContent?.includes("Name updated. Tap Save to keep this place."), Boolean(button("Save"))])
+    expect([document.querySelector("h2")?.textContent, (await now()).saved, document.body.textContent?.includes("Name updated"), Boolean(button("Save"))])
       .toEqual(["Quay", [], true, true]);
     // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card": the pin's name is told on its card only, and Directions clears it, as v119's openDirections replaced its message
     await press("Directions");
     await until(alpha, runtime, Screen, (s) => s.directions);
-    expect([(await now()).notice, document.body.textContent?.includes("Name updated. Tap Save to keep this place.")]).toEqual(["NoNotice", false]);
+    expect([(await now()).notice, document.body.textContent?.includes("Name updated")]).toEqual(["NoNotice", false]);
     await hardware("back");
     await until(alpha, runtime, Screen, (s) => !s.directions && s.place === pin);
-    expect([document.querySelector("h2")?.textContent, document.body.textContent?.includes("Name updated. Tap Save to keep this place.")]).toEqual(["Quay", false]);
+    expect([document.querySelector("h2")?.textContent, document.body.textContent?.includes("Name updated")]).toEqual(["Quay", false]);
     await press("Save");
     await until(alpha, runtime, Screen, (s) => s.saved.length === 1 && s.saved[0]?.name === "Quay" && s.notice === "PlaceSaved");
-    expect([document.querySelector("h2")?.textContent, document.body.textContent?.includes("Place saved on this device.")]).toEqual(["Quay", true]);
+    expect([document.querySelector("h2")?.textContent, document.body.textContent?.includes("Saved")]).toEqual(["Quay", true]);
   });
 
   it("A saved list Alpha cannot read is never written over (spec/app/maps/index.md, \"Story: Look at a place\")", async () => {
@@ -499,14 +499,14 @@ describe("Maps in a browser", () => {
     localStorage.setItem("alpha/maps/saved@1", "{not json");
     // spec/app/maps/index.md, "A saved list that cannot be read is never written over, and a change is told only once it reads back"
     const { alpha, runtime } = await openMaps(world, (s) => s.link.provider !== 0 && !s.keepable);
-    expect(document.body.textContent).toContain("Saved places could not be read. Existing data has not been replaced.");
+    expect(document.body.textContent).toContain("Couldn't load saved places");
     await typeMapSearch("48.85, 2.35");
     await enter("Search Maps");
     await until(alpha, runtime, Screen, (s) => s.place !== 0);
     expect([button("Save"), localStorage.getItem("alpha/maps/saved@1")]).toEqual([undefined, "{not json"]);
 
     // spec/app/maps/index.md, "A place outside every region the provider covers keeps its coordinates and says so"
-    expect([document.body.textContent?.includes("This location is outside Test data coverage."), Boolean(button("Directions"))]).toEqual([true, true]);
+    expect([document.body.textContent?.includes("Outside Test data coverage"), Boolean(button("Directions"))]).toEqual([true, true]);
   });
 
   it("Search as I type, start from a place by its name and swap the ends (spec/app/maps/index.md, \"Story: Search for a place\"; spec/app/maps/index.md, \"Story: Get directions\")", async () => {
@@ -560,7 +560,7 @@ describe("Maps in a browser", () => {
     await typeMapSearch("harbour");
     await enter("Search Maps");
     await until(alpha, runtime, Screen, (s) => s.search.status === "Failed" && s.link.held >= 119 && s.link.held <= 121);
-    expect(document.body.textContent).toMatch(/Maps request limit reached\. Try again in [23] minutes\./);
+    expect(document.body.textContent).toMatch(/Limit reached · retry in [23]m/);
     const asked = world.maps.asked.length;
     await fill("Search Maps", "harbour cafe");
     await enter("Search Maps");
@@ -666,7 +666,7 @@ describe("Maps in a browser", () => {
     const secondStore = await second.runtime.runPromise(Atlas);
     expect(secondStore).not.toBe(store);
     expect(secondStore.spot(place)).toBeUndefined();
-    expect(document.body.textContent).toContain("The Google map is missing.");
+    expect(document.body.textContent).toContain("Map unavailable");
   });
 
   it('Takes a quiet fix on open that fails silently and clears one-shot GPS watches (spec/app/maps/index.md, "Opening Maps with location already allowed and nothing chosen takes one fix quietly, once a visit"; spec/app/maps/index.md, "A fix goes to whoever holds the location")', async () => {
@@ -721,18 +721,18 @@ describe("Maps in a browser", () => {
     googleWorld.maps.coverage = { ...googleWorld.maps.coverage, providerId: "eliza-cloud-google" } as typeof googleWorld.maps.coverage;
     const second = await openMaps(googleWorld, false);
     await until(second.alpha, second.runtime, Screen, (s) => s.link.google);
-    expect(document.body.textContent).toContain("The Google map is missing.");
+    expect(document.body.textContent).toContain("Map unavailable");
     expect(document.querySelector("[role=application]")).toBeNull();
 
     const account = (await second.runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.account;
     await act(async () => {
       await second.runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.send({ type: "cloudWaits", wait: "Unnamed", seconds: 60, now: googleWorld.now, account })));
     });
-    expect(document.body.textContent).toContain("Maps request limit reached. Try again later.");
+    expect(document.body.textContent).toContain("Limit reached · retry later");
     await act(async () => {
       await second.runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.send({ type: "cloudWaits", wait: "AllowanceSpent", seconds: 86_400 * 3, now: googleWorld.now, account })));
     });
-    expect(document.body.textContent).toContain("You have used your Maps allowance for this period. It resets in 3 days.");
+    expect(document.body.textContent).toContain("Maps limit reached · resets in 3d");
   });
 
   it(`Shows imprecise notice on stale fix, updates remaining guidance distance, and offers Share arrival in Guidance (spec/app/maps/navigation.md, "A fix moves guidance only when it is precise, fresh and close: arrival within 25 meters, a turn passed within 40 meters or after two fixes beyond 60, the route left beyond 75"; spec/app/maps/navigation.md, "Something remains ahead while going, and nothing once guidance stops or arrives"; spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app")`, async () => {
@@ -756,7 +756,7 @@ describe("Maps in a browser", () => {
 
     move(world.maps, stepOne.latitude, stepOne.longitude, 8, world.now - 60_000);
     await until(alpha, runtime, Screen, (s) => s.imprecise);
-    expect(document.body.textContent).toContain("Turn guidance needs a precise");
+    expect(document.body.textContent).toContain("Precise location needed");
   });
 
   it(`Strips provider details from saved storage, enforces legacy 200-place limit, forgets details on leave, and blocks cross-provider saved origins (spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"; spec/app/maps/places.md, "A saved provider place is used only with the open-data provider that served it"; spec/app/maps/index.md, "A place's details are read from its provider once it is on the card, and shown only while it still is")`, async () => {
@@ -819,7 +819,7 @@ describe("Maps in a browser", () => {
     await typeMapSearch("43.5, 7.5");
     await enter("Search Maps");
     await until(alpha, runtime, Screen, (s) => s.place !== 0 && !s.pinning);
-    expect([button("Save"), document.body.textContent?.includes("Saved places are full. Remove one before adding another.")]).toEqual([undefined, true]);
+    expect([button("Save"), document.body.textContent?.includes("Saved places full")]).toEqual([undefined, true]);
     // spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else": a pin at a saved place's coordinates is that place
     await hardware("back");
     await fill("Search Maps", "43.000001, 7");
@@ -858,12 +858,12 @@ describe("Maps in a browser", () => {
     // spec/app/maps/connection.md, "\"Use my location\" gives up after 15 seconds without a fix"
     await later(alpha, 16_000);
     await until(alpha, runtime, Screen, (s) => !s.quiet && s.link.locator === "Nobody");
-    expect([document.body.textContent?.includes("No location fix arrived."), world.maps.watches.size]).toEqual([false, 0]);
+    expect([document.body.textContent?.includes("No location fix"), world.maps.watches.size]).toEqual([false, 0]);
     await press("Recenter");
     await until(alpha, runtime, Screen, (s) => s.link.locator === "Finder" && !s.quiet);
     await later(alpha, 16_000);
     await until(alpha, runtime, Screen, (s) => s.missedFix && s.link.locator === "Nobody");
-    expect([document.body.textContent?.includes("No location fix arrived."), world.maps.watches.size]).toEqual([true, 0]);
+    expect([document.body.textContent?.includes("No location fix"), world.maps.watches.size]).toEqual([true, 0]);
   });
 
   it("A secondary click drops a pin at once, never on the directions (spec/app/maps/index.md, \"Story: Look at a place\")", async () => {
@@ -914,7 +914,7 @@ describe("Maps in a browser", () => {
     await typeMapSearch("48.85, 2.35");
     await enter("Search Maps");
     await until(alpha, runtime, Screen, (s) => s.place !== 0 && !s.pinning);
-    expect([Boolean(button("Save")), document.body.textContent?.includes("Saved places could not be read.")]).toEqual([true, false]);
+    expect([Boolean(button("Save")), document.body.textContent?.includes("Couldn't load saved places")]).toEqual([true, false]);
   });
 
   it("Let the agent read the place I am looking at, only by the handle it was told and once I approved (spec/app/maps/index.md, \"Story: Let the agent help with Maps\")", async () => {
@@ -984,10 +984,10 @@ describe("Maps in a browser", () => {
     const depleted = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
     expect([depleted.link.provider, depleted.link.google, depleted.link.basemap, world.maps.tiles]).toEqual([0, false, "World", ["0/0/0"]]);
     expect(document.querySelector("[role=application]")).not.toBeNull();
-    expect(document.body.textContent).toContain("Add Alpha Cloud credits to search places and get directions.");
+    expect(document.body.textContent).toContain("Add Alpha Cloud credits");
     expect(document.body.textContent).toContain("OpenFreeMap");
     expect(document.body.textContent).not.toContain("Maps unavailable");
-    expect(document.body.textContent).not.toContain("The Google map is missing.");
+    expect(document.body.textContent).not.toContain("Map unavailable");
 
     world.maps.tilesInsufficientCredits = false;
     await press("Retry");
@@ -1012,6 +1012,6 @@ describe("Maps in a browser", () => {
     await until(alpha, runtime, Screen, (s) => !s.quiet && s.link.locator === "Nobody");
     const store = await runtime.runPromise(Atlas);
     expect([world.platform.network.asked.length, store.snapshot().here]).toEqual([1, { at: { lat: 51_500_000, lng: -120_000 }, accuracy: 40, approximate: true }]);
-    expect(document.body.textContent).not.toContain("No location fix arrived.");
+    expect(document.body.textContent).not.toContain("No location fix");
   });
 });

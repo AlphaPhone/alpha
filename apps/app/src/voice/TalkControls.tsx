@@ -98,7 +98,7 @@ export function TalkControls({ runtime, trailing, compact = false }: TalkControl
         {trailing}
       </section>
       <ConfirmDialog open={state.disclosing} title="Use cloud speech?" confirmLabel="Use cloud speech" cancelLabel="Use on-device speech"
-        onConfirm={() => void (can(allow) && send(allow))} onCancel={() => void (can(decline) && send(decline))}>Cloud speech sends microphone audio to Alpha's speech service for this voice conversation.</ConfirmDialog>
+        onConfirm={() => void (can(allow) && send(allow))} onCancel={() => void (can(decline) && send(decline))}>Sends mic audio to Alpha’s speech service.</ConfirmDialog>
     </>
   );
 }

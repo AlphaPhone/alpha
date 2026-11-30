@@ -107,7 +107,7 @@ async function selectingNotes(world: Scene) {
 async function copyAfterChange(world: Scene, copy: MockInstance) {
   world.notes.revision++;
   await pressOnTop("Copy text");
-  await rendered(() => expect(document.body.textContent).toContain("Sharing is unavailable."));
+  await rendered(() => expect(document.body.textContent).toContain("Sharing unavailable"));
   expect(copy).toHaveBeenCalledTimes(1);
 }
 
@@ -348,7 +348,7 @@ describe("Notes", () => {
     const previouslyShown = saved();
     world.notes.revision++;
     await chooseNotesOption("More", "Pin", true);
-    await rendered(() => expect(document.body.textContent).toContain("The pin couldn’t be changed."));
+    await rendered(() => expect(document.body.textContent).toContain("Couldn't update pin"));
     expect(saved()).toEqual(previouslyShown);
   });
 
@@ -645,7 +645,7 @@ describe("Notes", () => {
     await fill("Summary", "The door closes at dusk on Thursday.");
     await fill("Action items", "Check the door");
     await pressOnTop("Save recording summary");
-    await rendered(() => expect(document.body.textContent).toContain("Recording summary saved."));
+    await rendered(() => expect(document.body.textContent).toContain("Saved to Notes"));
     expect(world.notes.notes.find((one) => one.id === noteId)).toMatchObject({
       title: before?.title, body: before?.body,
       format: { kind: "voice", data: { ...before?.format?.data, summary: ["The door closes at dusk on Thursday."], actions: [{ t: "Check the door", done: false }] } },

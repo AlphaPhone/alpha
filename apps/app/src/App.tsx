@@ -25,6 +25,7 @@ import {
   type AlphaIntentDetail,
   type AlphaIntentResult,
   DEFAULT_CONTEXT_LEASE_MS,
+  dismissOverlayHost,
   finishThinAppTask,
   launchSiblingApp,
   publishForegroundContext,
@@ -262,6 +263,9 @@ function SurfaceChrome({ alpha, setPortalNode, topBanner }: {
 /** Transparent system-wide Ask Alpha overlay surface hosted inside `AlphaVoiceInteractionSession`. */
 function OverlaySurface({ alpha }: { readonly alpha: Alpha }) {
   const { cause, layers, canvas, phone, portalNode, setPortalNode } = useSurfaceHost(alpha);
+  const dismissBackdrop = useCallback((event: MouseEvent<HTMLElement>) => {
+    if (event.target === event.currentTarget) void alpha.runtime.runPromise(dismissOverlayHost());
+  }, [alpha]);
   const overlayRef = useCallback((node: HTMLElement | null) => {
     if (!node) return;
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
@@ -277,11 +281,13 @@ function OverlaySurface({ alpha }: { readonly alpha: Alpha }) {
         ref={overlayRef}
         data-alpha-surface="overlay"
         data-alpha-native={phone ? "" : undefined}
+        onClick={dismissBackdrop}
         style={canvas?.covered ? { height: canvas.visible } : undefined}
         className="pointer-events-none relative mx-auto flex h-dvh w-full flex-col overflow-hidden bg-transparent font-sans text-base text-foreground *:pointer-events-auto"
       >
         <div
           data-alpha-assistant-host=""
+          onClick={dismissBackdrop}
           className="relative flex min-h-0 flex-1 flex-col justify-end [&>[data-alpha-detent]]:absolute [&>[data-alpha-detent]]:inset-x-0 [&>[data-alpha-detent]]:bottom-0 [&>[data-alpha-detent]]:max-w-none"
           inert={cause !== undefined || (layers !== undefined && assistantInert(layers))}
         >

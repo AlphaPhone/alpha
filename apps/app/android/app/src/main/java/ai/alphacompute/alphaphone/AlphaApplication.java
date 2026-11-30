@@ -14,7 +14,7 @@ public final class AlphaApplication extends Application {
  @Override protected void attachBaseContext(android.content.Context base) {
   super.attachBaseContext(base);
   AlphaResetPlugin.RESET.admitBeforeStartup(base, getProcessName());
-  if (!android.os.Process.isIsolated() && !AlphaResetPlugin.RESET.isRecoveryProcess(base, getProcessName())) AlphaDevicePlugin.UpdatePause.configure(base);
+  if (!android.os.Process.isIsolated() && !AlphaResetPlugin.RESET.isRecoveryProcess(base, getProcessName())) LauncherUpdateCoordinator.configureOnBoot(base);
  }
 
  @Override public void onCreate() {
@@ -22,6 +22,7 @@ public final class AlphaApplication extends Application {
   if (android.os.Process.isIsolated() || AlphaResetPlugin.RESET.isRecoveryProcess(this, getProcessName())) return;
   boolean main = getPackageName().equals(getProcessName());
   if (main) AlphaEarlier.retireWork(this);
+  if (main) LauncherUpdateScheduler.ensureScheduled(this);
   if (main) AlphaLegacyAgentArchive.putBack(this);
   if (main) LegacyMessagingGrants.migrate(this);
   AlphaAgentCredentials credentials = new AlphaAgentCredentials(this);
@@ -35,7 +36,12 @@ public final class AlphaApplication extends Application {
    if (main) AlphaNotificationOwner.observe(this, reader, notice);
    if (digests != null) digests.custodyChanged(notice);
    if (inbox != null && (notice instanceof Notice.Announce || notice instanceof Notice.SignedOutNotice || notice instanceof Notice.ExpiredNotice)) inbox.resume();
-   AgentService.credentialChanged(this);
+   if (AlphaAgentService.shouldUseLocalRunner(this)) {
+    AgentService.stop(this);
+   } else {
+    AlphaLocalAgentRunner.shared(this).stop();
+    AgentService.credentialChanged(this);
+   }
   });
   if (main) AlphaNotificationOwner.observe(this, reader, null);
   AlphaNotificationChannels.describe(this);

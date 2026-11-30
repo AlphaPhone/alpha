@@ -4,6 +4,8 @@ import {
   Button,
   ConfirmDialog,
   ListGroup,
+  ListRow,
+  Spinner,
   type SettingsAccess,
   type SettingsAccessWord,
   SettingsAboutPage,
@@ -40,8 +42,9 @@ import {
   type SettingsTextSizePickerProps,
 } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
+import { ExternalLink, Smartphone } from "lucide-react";
 import type { MailBackgroundStatus } from "@elizaos/plugin-inbox-client";
-import { type ReactNode, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import * as Records from "../../gen/app__account__records.ts";
 import { useMachine as useRecords } from "../../gen/app__account__records.react.ts";
 import type { Machine as RecordsMachine } from "../../gen/app__account__records.effect.vibe";
@@ -86,6 +89,7 @@ import { closeLayer, openLayer } from "../shell/index.vibe";
 import { Layers, Over, Under } from "../shell/ui.tsx";
 import { AccountSheetFrame, AccountStatus } from "../account/index.tsx";
 import { accountLayer } from "../account/profile.vibe";
+import { systemUpdaterShelf } from "../update/updates.vibe";
 import { CalendarAccount, type CalendarConnection } from "./calendar.vibe";
 import type { PasswordProviderShelf } from "./passwords.vibe";
 import { PasswordEntries } from "./PasswordEntries.tsx";
@@ -131,7 +135,7 @@ const neighbourNames: Record<Neighbour, SettingsNeighbour> = {
 };
 const neighboursNamed = Object.fromEntries(Object.entries(neighbourNames).map(([neighbour, name]) => [name, neighbour])) as Record<SettingsNeighbour, Neighbour>;
 
-const targetNames: Record<AndroidGen.Target, SettingsAndroidTarget> = {
+const targetNames: Record<Exclude<AndroidGen.Target, "SystemUpdate">, SettingsAndroidTarget> = {
   AndroidHome: "android-home", AccountsSync: "accounts-sync", WifiNetworks: "wifi-networks", BluetoothDevices: "bluetooth-devices",
   MobileNetworks: "mobile-networks", AirplaneMode: "airplane-mode", ScreenLock: "screen-lock", DefaultApps: "default-apps",
   PasswordAutofill: "password-autofill", DisplaySettings: "display-settings", Brightness: "brightness", SoundSettings: "sound-settings", DoNotDisturb: "do-not-disturb",
@@ -257,7 +261,7 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
         }}
         onCancel={closeDialog}
       >
-        Ask before Alpha acts, Inbox images and what Alpha may share go back to how a new phone has them.
+        Resets review, Inbox images, and sharing to defaults.
       </ConfirmDialog>
     ),
   };
@@ -280,16 +284,37 @@ function browserAlertReading(state: BrowserAlerts.Alerts | undefined): SettingsF
   return state.status === "Enabled" ? { word: "reported", value: "On", status: "ok" } : { word: "reported", value: "Off", status: "off" };
 }
 
-// spec/app/settings/reset.md, "Erase all data, on the phone, asks the phone to show its disclosure and check the device credential, one review at a time"; spec/app/settings/facts.md, "Set as Home is offered when the newest answer reported a Home role that Alpha can take and does not hold, one request at a time"
+// spec/app/settings/reset.md, "Erase all data, on the phone, asks the phone to show its disclosure and check the device credential, one review at a time"; spec/app/settings/facts.md, "Set as Home is offered when the newest answer reported a Home role that Alpha can take and does not hold, one request at a time"; spec/app/settings/android.md, "Each Android page is offered on the Settings page it belongs to"
 function General({ runtime, alpha, common }: PageProps) {
   const pages = usePages(runtime).state;
   const { state: facts, can, send } = useTimed(runtime, useFacts);
+  const android = useTimed(runtime, useAndroid);
   const reset = useTimed(runtime, useReset);
   const browserAlerts = useBrowserAlerts(runtime).state;
   const prefs = useTimed(runtime, usePrefs).state;
+  const updaterShelf = useMemo(() => alpha.runtime.runSync(systemUpdaterShelf), [alpha.runtime]);
+  const systemUpdaterAvailable = useSyncExternalStore(updaterShelf.subscribe, updaterShelf.snapshot, updaterShelf.snapshot);
   const request = { type: "requestHome", at: untimed } as const;
   const onPhone = pages?.phone ?? false;
   const erase = { type: "erase", at: untimed, onPhone } as const;
+  const systemUpdate = { type: "handOff", page: "General", target: "SystemUpdate", channel: "", at: untimed } as const;
+  const androidBusy = android.state !== undefined && loading(android.state.start);
+  const startingSystemUpdate = androidBusy && android.state?.target === "SystemUpdate";
+  const updateSlot = alpha.slot("settings/update");
+  const updates = onPhone && systemUpdaterAvailable ? (
+    <>
+      {updateSlot}
+      <ListGroup aria-label="System updates">
+        <ListRow
+          title="System update"
+          leading={<Smartphone aria-hidden />}
+          trailing={startingSystemUpdate ? <Spinner size="sm" label="Opening" /> : <ExternalLink role="img" aria-label="Opens in Android settings" className="size-4" />}
+          onClick={() => { if (android.can(systemUpdate)) void android.send(systemUpdate); }}
+          disabled={androidBusy || !android.can(systemUpdate)}
+        />
+      </ListGroup>
+    </>
+  ) : updateSlot;
   return (
     <SettingsGeneralPage
       {...common}
@@ -307,7 +332,7 @@ function General({ runtime, alpha, common }: PageProps) {
       assistant={facts && roleWords[FactsGen.roleWord(facts, facts.assistant)]}
       requestingHome={facts !== undefined && loading(facts.request)}
       onRequestHome={can(request) ? () => void send(request) : undefined}
-      updates={alpha.slot("settings/update")}
+      updates={updates}
     />
   );
 }
@@ -545,10 +570,10 @@ function Activity({ runtime, alpha, common }: PageProps) {
       onRecover={canRecover ? () => void send(recovery) : undefined}
       onHandOver={common.onHandOver}
     >
-      {needsPhoneRestart ? <Banner variant="warn">Alpha couldn’t confirm the archive. Restart your phone before trying again.</Banner> : null}
+      {needsPhoneRestart ? <Banner variant="warn">Archive unconfirmed. Restart your phone.</Banner> : null}
       {review.showing && !canConfirm && !archiving ? (
         <Banner variant={review.review.status === "Loading" ? "info" : "warn"}>
-          {review.review.status === "Loading" ? "Checking retained records…" : "Alpha couldn’t confirm the recovery. Close this review and try again."}
+          {review.review.status === "Loading" ? "Checking records…" : "Alpha couldn’t confirm the recovery."}
           <Button variant="ghost" size="sm" onClick={dismiss}>Close review</Button>
         </Banner>
       ) : null}
@@ -561,7 +586,7 @@ function Activity({ runtime, alpha, common }: PageProps) {
         onConfirm={() => { if (canConfirm) void records.send(archive); }}
         onCancel={dismiss}
       >
-        Archive {review.kept} {review.kept === 1 ? "record" : "records"} held by the failed agent and restart it.
+        Archive {review.kept} {review.kept === 1 ? "record" : "records"} and restart.
       </ConfirmDialog>
       {alpha.slot("settings/activity")}
     </SettingsActivityPage>
@@ -657,7 +682,7 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
       <div className="flex items-center">
         <AppBack alpha={alpha} />
       </div>
-      <Banner variant="destructive">Alpha could not open Settings</Banner>
+      <Banner variant="destructive">Couldn’t open Settings</Banner>
     </div>
   );
   if (!state) return <section aria-label="Settings" aria-busy className="relative flex h-full min-h-0 flex-col"><SettingsPage title="Settings" top leading={<AppBack alpha={alpha} firstPage />} /></section>;
@@ -665,7 +690,9 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   const goBack = { type: "goBack" } as const;
   const closeAccount = { type: "closeLayer", id: accountLayer } as const;
   const accountPanel = alpha.slot("settings/account");
-  const start = android.state && loading(android.state.start) ? { target: targetNames[android.state.target], channel: android.state.channel || undefined } : undefined;
+  const start = android.state && loading(android.state.start) && android.state.target !== "SystemUpdate"
+    ? { target: targetNames[android.state.target], channel: android.state.channel || undefined }
+    : undefined;
   const refresh = { type: "refresh", at: untimed } as const;
   const micMayBeOn = facts.state?.grants.some((grant) => grant.access === "MicrophoneAccess" && (grant.grant === "Granted" || grant.grant === "Limited")) ?? false;
   const common: Common = {
@@ -704,7 +731,7 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   };
   return (
     <section aria-label="Settings" className="relative flex h-full min-h-0 flex-col">
-      {state.phone && facts.state?.read.read.status === "Failed" && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">The phone did not answer</Banner> : null}
+      {state.phone && facts.state?.read.read.status === "Failed" && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">Phone didn’t respond</Banner> : null}
       <Layers>{pagesTo(page).map(layer)}</Layers>
       <AccessReview runtime={runtime} />
       {accountPanel && layers.state && listed(layers.state, accountLayer) ? (

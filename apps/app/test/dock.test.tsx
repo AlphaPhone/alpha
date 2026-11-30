@@ -443,11 +443,11 @@ describe("Ask Alpha dock and shell navigation", () => {
     try {
       await underAct(() => { root.render(<Harness />); });
       expect(named("Attach files")).not.toBeNull();
-      expect(named("Attach files")?.textContent).toContain("No photos yet");
+      expect(named("Attach files")?.textContent).toContain("No photos");
 
       const filesTab = [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Attachment sources"] button')].find((item) => item.textContent === "Files");
       await underAct(() => { filesTab?.click(); });
-      expect(named("Attach files")?.textContent).toContain("This folder is empty");
+      expect(named("Attach files")?.textContent).toContain("Empty folder");
     } finally {
       await underAct(() => { root.unmount(); });
       host.remove();

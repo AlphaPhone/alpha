@@ -49,7 +49,7 @@ function readLineOf(state: Cards.Cards, item: Cards.Item, now: number): string {
   const feeds = item.origin === "PhoneCalendar" ? [state.calendar] : item.origin === "AgentCalendar" ? [state.agent] : [state.calendar, state.agent];
   const behind = feeds.find((feed) => feed.source !== "Unanswered" && (feed.source !== "Ready" || feed.day < state.today));
   if (behind === undefined) return "";
-  return behind.source === "Ready" ? `Not updated since ${whenLabel(behind.since, now)}` : "Open Calendar to retry";
+  return behind.source === "Ready" ? `Updated ${whenLabel(behind.since, now)}` : "Not up to date";
 }
 
 /** Home's day cards: the row, and whether the row's place above the tiles is known yet. */
@@ -135,7 +135,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
     SlackCard: () => renderMessagingCard("Slack", "SlackCard", messaging.cards.Slack, open("SlackCard")),
     BriefOfToday: () => given.brief && (
       <HomeBriefCard key="brief" outcome={given.brief.outcome} summary={given.brief.summary}
-        status={`Your agent · ${given.brief.outcome === "Finished" ? "Ran" : "Failed"} ${whenLabel(given.brief.at, latest)}`} {...open("BriefOfToday")} />
+        status={`${given.brief.outcome === "Finished" ? "Ran" : "Failed"} ${whenLabel(given.brief.at, latest)}`} {...open("BriefOfToday")} />
     ),
     WorkflowsCard: () => <HomeWorkflowsCard key="workflows" lines={Cards.flowRows(told.flows)} more={Cards.moreFlows(told.flows)} freshness={told.flows.freshness} {...open("WorkflowsCard")} />,
   };

@@ -1,5 +1,6 @@
 // spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/codes.md, "Story: Share or apply a referral"
-import { Banner, Button, Card, CardTitle, ConfirmDialog, Input, Label, ListGroup, ListRow, StatusDot } from "@repo/ui";
+import { Banner, Button, Card, CardTitle, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, Spinner, StatusDot } from "@repo/ui";
+import { ExternalLink, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import type { Notice as BillingNotice } from "../../gen/app__account__billing.ts";
 import { useMachine as useBilling } from "../../gen/app__account__billing.react.ts";
@@ -15,48 +16,49 @@ import { untimed } from "../runtime/index.vibe";
 import type { PlanOffer } from "@elizaos/cloud";
 import type { InvoiceEntry } from "./bridge.vibe";
 import { formatDate, formatUsdCents, formatUsdMicros } from "./phone.ts";
-import { type AccountRuntime, openAccountExternal, useAccountShelf, useAccountTimed } from "./useAccount.ts";
+import { type AccountRuntime, dismissAccountPortalNotice, openAccountExternal, useAccountShelf, useAccountTimed } from "./useAccount.ts";
 
 const standingLabels: Record<Standing, string> = {
-  Checking: "Checking plan…",
-  Member: "Active plan",
-  Funded: "Credits active",
-  Unfunded: "No active plan (AI off)",
-  Grace: "Kept offline (7-day grace window)",
+  Checking: "Checking…",
+  Member: "Active",
+  Funded: "Credits",
+  Unfunded: "No plan",
+  Grace: "Offline grace",
   Lapsed: "Plan check expired",
-  Unavailable: "Plan unavailable",
+  Unavailable: "Unavailable",
   Rejected: "Sign-in refused",
-  Declined: "Billing attention required (AI off)",
+  Declined: "Billing needed",
 };
 
 const billingNotices: Partial<Record<BillingNotice, string>> = {
-  PlanActive: "Payment confirmed. Your plan is active.",
-  NotYetPaid: "Checkout isn’t paid yet. Return to Stripe or check again.",
-  CheckoutExpired: "That checkout expired.",
-  ConfirmUnknown: "Alpha couldn’t confirm checkout yet. Checking your plan…",
+  PlanActive: "Plan active",
+  NotYetPaid: "Not yet paid",
+  CheckoutExpired: "Checkout expired",
+  ConfirmUnknown: "Rechecking plan…",
+  CheckoutUnavailable: "Checkout unavailable",
 };
 
 const changeNotices: Partial<Record<ChangeNotice, string>> = {
-  Changed: "Your plan has been updated.",
-  ChangesAtRenewal: "Your plan will change at the next renewal.",
-  Ending: "Your plan is set to end at the end of the current period.",
-  Continues: "Your plan will continue as scheduled.",
-  FinishPayment: "Finish payment on Stripe’s invoice page to complete the change.",
-  NotFinished: "Your plan change is still processing.",
-  NotChanged: "Your plan wasn’t changed.",
-  PlanMoved: "Your plan changed before confirming. Refreshing plan…",
-  OutcomeUnknown: "Couldn’t confirm the plan change. Checking your plan…",
-  ConfirmItIsYou: "Confirm it’s you before changing your plan.",
+  Changed: "Plan updated",
+  ChangesAtRenewal: "Changes at renewal",
+  Ending: "Ends this period",
+  Continues: "Plan continues",
+  FinishPayment: "Finish payment on Stripe",
+  NotFinished: "Processing change…",
+  NotChanged: "Plan unchanged",
+  PlanMoved: "Refreshing plan…",
+  OutcomeUnknown: "Rechecking plan…",
+  ConfirmItIsYou: "Confirm it’s you",
 };
 
 const codesNotices: Partial<Record<CodesNotice, string>> = {
-  Redeemed: "Code redeemed successfully.",
-  NotRedeemed: "That code couldn’t be redeemed.",
-  ReferralApplied: "Referral code applied.",
-  ReferralInvalid: "That referral code wasn’t recognized.",
-  ReferralUsed: "A referral code has already been applied.",
-  ReferralRefused: "That referral code couldn’t be applied.",
-  OutcomeUnknown: "Couldn’t confirm that code. Checking your plan…",
+  Redeemed: "Code redeemed",
+  NotRedeemed: "Couldn’t redeem code",
+  ReferralApplied: "Referral applied",
+  ReferralInvalid: "Invalid referral code",
+  ReferralUsed: "Referral already applied",
+  ReferralRefused: "Couldn’t apply referral",
+  OutcomeUnknown: "Rechecking plan…",
 };
 
 /** Gift/promo code redemption and referral sharing/application card. */
@@ -120,19 +122,26 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
         </Button>
       </div>
 
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm text-muted-foreground">
-          {shelf.referral ? `Your referral code: ${shelf.referral.code} (${shelf.referral.total_referrals} used)` : "Share your referral code"}
-        </span>
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={!codes.can({ type: "readReferral", signIn })}
-          onClick={() => { void codes.send({ type: "readReferral", signIn }); }}
-        >
-          Load referral
-        </Button>
-      </div>
+      {shelf.referral ? (
+        <div className="flex items-center justify-between gap-2 text-sm">
+          <span className="select-all font-medium">{shelf.referral.code}</span>
+          <span className="text-caption text-muted-foreground">{shelf.referral.total_referrals} used</span>
+        </div>
+      ) : codeState.referral.status === "Loading" ? (
+        <Spinner size="sm" label="Loading referral" />
+      ) : codeState.referral.status === "Failed" ? (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-sm text-muted-foreground">Referral unavailable</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!codes.can({ type: "readReferral", signIn })}
+            onClick={() => { void codes.send({ type: "readReferral", signIn }); }}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : null}
     </Card>
   );
 }
@@ -161,7 +170,7 @@ function OffersAndInvoices({
             return (
               <ListRow
                 key={offer.key}
-                title={`${offer.name} — ${formatUsdCents(offer.amountCents)}/${offer.interval}`}
+                title={`${offer.name} - ${formatUsdCents(offer.amountCents)}/${offer.interval}`}
                 detail={`Monthly allowance: $${offer.allowance.amountUsd}`}
                 trailing={
                   <Button
@@ -192,12 +201,13 @@ function OffersAndInvoices({
                     <Button
                       size="sm"
                       variant="ghost"
+                      aria-label={`Open invoice ${inv.number ?? inv.id}`}
                       onClick={() => {
                         const url = inv.hostedInvoiceUrl;
                         if (url) void openAccountExternal(runtime, url);
                       }}
                     >
-                      Open
+                      <ExternalLink aria-hidden className="size-3.5" />
                     </Button>
                   ) : null}
                 </div>
@@ -254,7 +264,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
 
   return (
     <div className="space-y-3">
-      <Card className="space-y-2 p-4">
+      <Card className="space-y-3 p-4">
         <div className="flex items-center justify-between gap-2">
           <CardTitle>{isMember ? `Alpha ${planState.tier}` : "Alpha Cloud Plan"}</CardTitle>
           <StatusDot
@@ -263,37 +273,47 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
             showLabel
           />
         </div>
-        <p className="text-sm text-muted-foreground">
-          {localAiActive
-            ? "Running locally on this phone. An Alpha Cloud plan is optional."
-            : standingLabels[planState.standing]}
-        </p>
+        {!localAiActive ? (
+          <p className="text-sm text-muted-foreground">{standingLabels[planState.standing]}</p>
+        ) : null}
         {planState.standing === "Grace" && planState.kept.until > 0 ? (
-          <p className="text-caption text-muted-foreground">Offline grace until {formatDate(planState.kept.until)}</p>
+          <p className="text-caption text-muted-foreground">Grace until {formatDate(planState.kept.until)}</p>
         ) : null}
         {planState.usage >= 0 ? (
-          <p className="text-caption text-muted-foreground">Allowance used: {planState.usage}%</p>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-caption text-muted-foreground">
+              <span>Allowance</span>
+              <span className="font-medium tabular-nums text-foreground">{planState.usage}%</span>
+            </div>
+            <Progress aria-label="Allowance used" value={planState.usage} />
+          </div>
         ) : null}
         {shelf.snapshot ? (
-          <p className="text-caption text-muted-foreground">Credits balance: {formatUsdMicros(shelf.snapshot.balance.usdMicros)}</p>
+          <div className="flex items-baseline justify-between text-sm">
+            <span className="text-muted-foreground">Credits</span>
+            <span className="font-semibold tabular-nums">{formatUsdMicros(shelf.snapshot.balance.usdMicros)}</span>
+          </div>
         ) : null}
         <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!plan.can({ type: "checkNow", signIn })}
-            onClick={() => { void plan.send({ type: "checkNow", signIn }); }}
-          >
-            Check plan
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!billing.can({ type: "askOffers", signIn })}
-            onClick={() => { void billing.send({ type: "askOffers", signIn }); }}
-          >
-            Load plans & invoices
-          </Button>
+          {(planState.standing === "Unavailable" || planState.standing === "Lapsed") && plan.can({ type: "checkNow", signIn }) ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => { void plan.send({ type: "checkNow", signIn }); }}
+            >
+              <RefreshCw aria-hidden className="size-3.5" />
+              Retry
+            </Button>
+          ) : null}
+          {billState.offers.status === "Failed" && billing.can({ type: "askOffers", signIn }) ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => { void billing.send({ type: "askOffers", signIn }); }}
+            >
+              Retry plans
+            </Button>
+          ) : null}
           {isMember && !planState.ending ? (
             <>
               <Button
@@ -334,6 +354,15 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         </Banner>
       ) : null}
 
+      {shelf.portalNotice ? (
+        <Banner
+          variant="warn"
+          action={<Button size="sm" variant="ghost" onClick={() => { void dismissAccountPortalNotice(runtime); }}>Dismiss</Button>}
+        >
+          {shelf.portalNotice}
+        </Banner>
+      ) : null}
+
       {changeNotices[chgState.notice] ? (
         <Banner
           variant={chgState.notice === "Changed" || chgState.notice === "Continues" || chgState.notice === "ChangesAtRenewal" || chgState.notice === "Ending" ? "info" : "warn"}
@@ -357,18 +386,15 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           variant="info"
           action={<Button size="sm" variant="secondary" onClick={() => { void billing.send({ type: "stopWaiting", now: untimed }); }}>Check status</Button>}
         >
-          Waiting for Stripe checkout to finish in your browser…
+          Waiting for Stripe…
         </Banner>
       ) : null}
 
       {billState.review.tag === "PurchaseReview" && chooseReviewedEvent ? (
         <Card className="space-y-3 p-4">
           <CardTitle>
-            Review {reviewedOffer ? `${reviewedOffer.name} (${formatUsdCents(reviewedOffer.amountCents)}/${reviewedOffer.interval})` : `Alpha ${billState.review.tier}`}
+            {reviewedOffer ? `${reviewedOffer.name} · ${formatUsdCents(reviewedOffer.amountCents)}/${reviewedOffer.interval}` : `Alpha ${billState.review.tier}`}
           </CardTitle>
-          <p className="text-sm text-muted-foreground">
-            Continue in your browser to finish checkout on Stripe. Alpha returns here automatically when payment settles.
-          </p>
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
@@ -400,7 +426,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         <CardTitle>Add credits</CardTitle>
         <div className="flex items-end gap-2">
           <div className="flex-1 space-y-1">
-            <Label htmlFor="account-funds-amount">Amount ($5 – $1000)</Label>
+            <Label htmlFor="account-funds-amount">Amount ($5 - $1000)</Label>
             <Input
               id="account-funds-amount"
               inputMode="numeric"
@@ -429,8 +455,8 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         onCancel={() => { void change.send({ type: "notNow" }); }}
       >
         {shelf.quote
-          ? `Due now: ${formatUsdCents(shelf.quote.review.dueNow.amountDueCents)}. Recurring estimate: ${formatUsdCents(shelf.quote.review.recurringEstimate.amountDueCents)}/month.`
-          : "Confirm your quoted plan change."}
+          ? `${formatUsdCents(shelf.quote.review.dueNow.amountDueCents)} now · ${formatUsdCents(shelf.quote.review.recurringEstimate.amountDueCents)}/mo`
+          : undefined}
       </ConfirmDialog>
 
       <ConfirmDialog
@@ -443,8 +469,8 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         onCancel={() => { void change.send({ type: "keepCancelling" }); }}
       >
         {planState.until > 0
-          ? `Your plan will remain active until ${formatDate(planState.until)}.`
-          : "Your plan will end at the end of the current billing period."}
+          ? `Active until ${formatDate(planState.until)}`
+          : "Ends this period"}
       </ConfirmDialog>
     </div>
   );

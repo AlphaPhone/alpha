@@ -1,6 +1,7 @@
 // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"
 import { Alert, Button, Tabs, TabsContent, TabsList, TabsTrigger, cn, dockClearance } from "@repo/ui";
 import { type ManagedRuntime, Option, Schema } from "effect";
+import { AlarmClock, Gauge, Globe, Timer, type LucideIcon } from "lucide-react";
 import { initial } from "../../gen/app__clock.ts";
 import type { Machine as ClockViewMachine, Tab } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
@@ -24,11 +25,11 @@ export interface ClockProps {
 const TabSchema = Schema.Literals(["Alarms", "Timers", "Stopwatch", "World"]);
 const decodeTab = Schema.decodeUnknownOption(TabSchema);
 
-const TABS: ReadonlyArray<{ readonly value: Tab; readonly label: string }> = [
-  { value: "Alarms", label: "Alarms" },
-  { value: "Timers", label: "Timers" },
-  { value: "Stopwatch", label: "Stopwatch" },
-  { value: "World", label: "World" },
+const TABS: ReadonlyArray<{ readonly value: Tab; readonly label: string; readonly icon: LucideIcon }> = [
+  { value: "Alarms", label: "Alarms", icon: AlarmClock },
+  { value: "Timers", label: "Timers", icon: Timer },
+  { value: "Stopwatch", label: "Stopwatch", icon: Gauge },
+  { value: "World", label: "World", icon: Globe },
 ];
 
 /**
@@ -48,8 +49,8 @@ export function Clock({ runtime }: ClockProps) {
   return (
     <div className={cn("flex flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden px-4 pt-2", dockClearance)}>
       {delivery ? (
-        <Alert variant="warn">
-          {delivery === "notifications" ? "Allow Clock notifications to hear background alerts." : delivery === "exact" ? "Allow alarms and reminders for Clock to receive alerts on time." : "Clock could not schedule background alerts."}
+        <Alert variant="warn" className="flex items-center justify-between gap-2">
+          <span>{delivery === "notifications" ? "Notifications off" : delivery === "exact" ? "Exact alarms off" : "Background alerts unavailable"}</span>
           {delivery === "notifications" || delivery === "exact" ? (
             <Button variant="ghost" size="sm" onClick={() => { void runtime.runPromise(configureClockDelivery(delivery)); }}>
               {delivery === "notifications" ? "Allow notifications" : "Open alarm settings"}
@@ -96,11 +97,15 @@ export function Clock({ runtime }: ClockProps) {
 function ClockTabs({ isDisabled }: { isDisabled?: (tab: Tab) => boolean }) {
   return (
     <TabsList aria-label="Clock sections">
-      {TABS.map((item) => (
-        <TabsTrigger key={item.value} value={item.value} disabled={isDisabled?.(item.value)} className="px-2 text-xs sm:px-3 sm:text-sm">
-          {item.label}
-        </TabsTrigger>
-      ))}
+      {TABS.map((item) => {
+        const Icon = item.icon;
+        return (
+          <TabsTrigger key={item.value} value={item.value} disabled={isDisabled?.(item.value)} className="inline-flex items-center justify-center gap-1 whitespace-nowrap px-2 text-xs sm:gap-1.5 sm:px-3 sm:text-sm">
+            <Icon aria-hidden className="size-3.5 shrink-0" />
+            {item.label}
+          </TabsTrigger>
+        );
+      })}
     </TabsList>
   );
 }

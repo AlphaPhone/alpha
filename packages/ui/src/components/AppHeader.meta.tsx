@@ -16,6 +16,8 @@ export const meta: ComponentMeta<AppHeaderProps> = {
       const title = within(canvasElement).getByRole("heading", { name: "Notes" });
       await expect(title).toHaveClass("in-data-[alpha-launcher]:[font-variation-settings:'opsz'_144]");
       await expect(title).not.toHaveClass("[font-variation-settings:'opsz'_144]");
+      await expect(title).toHaveClass("focus-visible:outline-none");
+      await expect(title).toHaveClass("in-data-[alpha-keyboard]:focus-visible:outline-solid");
     },
   },
 };

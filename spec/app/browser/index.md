@@ -17,7 +17,7 @@ What one tab does is in the specs beside it:
 Whether Alpha is in the foreground comes from the [Shell](../shell/), and
 the owner's approval of a page the agent wants to open from the approvals
 area. Clearing all browsing data here also empties the library's history
-and the sites' remembered answers.
+and forgets every remembered site clearing.
 
 ## Story: Open, pick and close tabs
 
@@ -492,7 +492,7 @@ pure def sometimesPrivateTabsOutliveAClearing(s: Browser): bool =
 ## Story: Let the agent open a page
 
 > As the owner, I want the agent to open a page I asked for or approved in
-> a tab of its own, and to take that tab back whenever I like.
+> a tab of its own, and to close it whenever I like.
 
 ### The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time
 

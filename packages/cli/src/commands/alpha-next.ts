@@ -1,7 +1,13 @@
 import { defineCommand, type CliContext, type CommandResult } from "../runner.ts";
 import { runEmulatorE2e } from "./alpha-next-emulator.ts";
-import { isGcpAospAction, runGcpAosp, type GcpAospAction } from "./alpha-next-gcp-aosp.ts";
-import { runPixelDeploy } from "./alpha-next-pixel-deploy.ts";
+import {
+  isGcpAospAction,
+  isGcpAospTarget,
+  runGcpAosp,
+  type GcpAospAction,
+  type GcpAospTarget,
+} from "./alpha-next-gcp-aosp.ts";
+import { runPixelDeploy } from "./alpha-next-pixel-deploy-exec.ts";
 import { runSyncFonts, runSyncTokens } from "./alpha-next-tokens.ts";
 import { runManifest, runValidate } from "./alpha-next-validate.ts";
 import { isWalkthroughAction, runWalkthrough, type WalkthroughAction } from "./alpha-next-walkthrough.ts";
@@ -31,6 +37,7 @@ interface AlphaNextFlags {
   readonly tokens: string | undefined;
   readonly suite: string | undefined;
   readonly "apk-dir": string | undefined;
+  readonly "models-dir": string | undefined;
   readonly avd: string | undefined;
   readonly serial: string | undefined;
   readonly timeout: string | undefined;
@@ -129,7 +136,7 @@ const SUBCOMMANDS: Readonly<Record<AlphaNextSubcommand, SubcommandSlot>> = {
   },
   "gcp-aosp": {
     name: "gcp-aosp",
-    summary: "Plan, generate bootstrap scripts, provision, fetch, or tear down a GCP AOSP Pixel 10a build VM",
+    summary: "Plan, generate bootstrap scripts, provision, fetch, or tear down a GCP AOSP Pixel 10a or Cuttlefish build VM",
     run: (flags, positionals, ctx) => {
       const rawAction = positionals[1] ?? "plan";
       if (!isGcpAospAction(rawAction)) {
@@ -139,9 +146,21 @@ const SUBCOMMANDS: Readonly<Record<AlphaNextSubcommand, SubcommandSlot>> = {
           exitCode: 2,
         };
       }
+      let target: GcpAospTarget | undefined;
+      if (flags.target !== undefined) {
+        if (!isGcpAospTarget(flags.target)) {
+          return {
+            ok: false,
+            message: `Unknown gcp-aosp target "${flags.target}". Expected: pixel10a or cuttlefish.`,
+            exitCode: 2,
+          };
+        }
+        target = flags.target;
+      }
       const action: GcpAospAction = rawAction;
       return runGcpAosp({
         action,
+        target,
         project: flags.project,
         zone: flags.zone,
         machine: flags.machine,
@@ -154,10 +173,12 @@ const SUBCOMMANDS: Readonly<Record<AlphaNextSubcommand, SubcommandSlot>> = {
   },
   "pixel-deploy": {
     name: "pixel-deploy",
-    summary: "Read-only preflight and deployment plan for installing Alpha NEXT onto a userdebug Pixel 10a",
+    summary: "Read-only preflight or reversible all-local deployment of Alpha NEXT + Gemma 4 models onto a userdebug Pixel 10a",
     run: (flags, _positionals, ctx) => runPixelDeploy({
       serial: flags.serial,
       apkDir: flags["apk-dir"],
+      modelsDir: flags["models-dir"],
+      out: flags.out,
       dryRun: flags["dry-run"],
       execute: flags.execute,
     }, ctx),
@@ -205,7 +226,7 @@ export const alphaNextCommand = defineCommand({
     target: {
       kind: "string",
       short: "t",
-      description: "Token sync target: all, launcher3, or ipc",
+      description: "Target scope: all|launcher3|ipc (sync-tokens) or pixel10a|cuttlefish (gcp-aosp)",
     },
     out: {
       kind: "string",
@@ -227,6 +248,10 @@ export const alphaNextCommand = defineCommand({
     "apk-dir": {
       kind: "string",
       description: "Directory containing built AlphaCore and thin Alpha APKs for emulator-e2e, walkthrough, or pixel-deploy",
+    },
+    "models-dir": {
+      kind: "string",
+      description: "Host cache directory containing downloaded local GGUF models for pixel-deploy",
     },
     avd: {
       kind: "string",

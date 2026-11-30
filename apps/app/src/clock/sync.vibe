@@ -86,6 +86,7 @@ function syncFingerprint(
 ): string {
   return JSON.stringify({
     alarms: alarmState.items,
+    heldAlarm: alarmState.hasHidden ? alarmState.hidden.id : 0,
     timers: timerState.items,
     world: worldState.cities,
     alarmMeta: [...meta.alarms.entries()].sort((a, b) => a[0] - b[0]),
@@ -215,31 +216,35 @@ effect function pushClockSnapshotLocked(
   coordinator: SyncCoordinator,
   records: ClockRecordsStore,
 ): boolean!!(Agent | Alarms.Machine | Timers.Machine | World.Machine | Time | KeyValueStore.KeyValueStore) {
-  const now = try (try Time).now()
-  const alarmState = try (try Alarms.Machine).get()
-  const timerState = try (try Timers.Machine).get()
-  const worldState = try (try World.Machine).get()
-  const meta = records.snapshot()
-  const seqBefore = meta.localSeq
-  const nextVersion = meta.version + 1
-  const payload: ClockSnapshot = {
-    version: nextVersion,
-    updatedAtMs: now,
-    alarms: alarmState.items.map((item) => toWireAlarm(records, item)),
-    timers: timerState.items.map((item) => toWireTimer(records, item)),
-    world: toWireWorld(worldState.cities),
-    deletedAlarmIds: [...meta.deletedAlarmIds],
-    deletedTimerIds: [...meta.deletedTimerIds],
-  }
+  const { payload, seqBefore, held, fingerprint } = try Semaphore.withPermit(coordinator.alarmStateLock, effect {
+    const now = try (try Time).now()
+    const alarmState = try (try Alarms.Machine).get()
+    const timerState = try (try Timers.Machine).get()
+    const worldState = try (try World.Machine).get()
+    const meta = records.snapshot()
+    const held = alarmState.hasHidden ? records.alarm(alarmState.hidden.id).remoteId : undefined
+    const payload: ClockSnapshot = {
+      version: meta.version + 1,
+      updatedAtMs: now,
+      alarms: alarmState.items.map((item) => toWireAlarm(records, item)),
+      timers: timerState.items.map((item) => toWireTimer(records, item)),
+      world: toWireWorld(worldState.cities),
+      deletedAlarmIds: meta.deletedAlarmIds.filter((id) => id !== held),
+      deletedTimerIds: [...meta.deletedTimerIds],
+    }
+    return { payload, seqBefore: meta.localSeq, held, fingerprint: syncFingerprint(alarmState, timerState, worldState, meta) }
+  })
   const request = HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.put("/api/alpha/clock"), payload)
   const answered = ask(Agent, request, ClockSnapshotSchema) catch () => undefined
   if (answered === undefined) return false
-  if (Number.isFinite(answered.version) && answered.version >= 0) {
-    records.setVersion(Math.floor(answered.version))
-  }
-  records.clearDirty(seqBefore)
-  try persistClockMeta()
-  coordinator.setLastSynced(syncFingerprint(alarmState, timerState, worldState, records.snapshot()))
+  try Semaphore.withPermit(coordinator.alarmStateLock, effect {
+    if (Number.isFinite(answered.version) && answered.version >= 0) {
+      records.setVersion(Math.floor(answered.version))
+    }
+    if (held === undefined) records.clearDirty(seqBefore)
+    try persistClockMeta()
+    coordinator.setLastSynced(fingerprint)
+  })
   try confirmClockSnapshot()
   return true
 }
@@ -408,9 +413,7 @@ function mergeTimers(
 export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers.Machine | World.Machine | Time | KeyValueStore.KeyValueStore) {
   const coordinator = try activeSyncCoordinator()
   const records = try activeClockRecords()
-  return try Semaphore.withPermit(coordinator.lock, effect {
-    const remote = ask(Agent, HttpClientRequest.get("/api/alpha/clock"), ClockSnapshotSchema) catch () => undefined
-    if (remote === undefined) return false
+  const reconcile = (remote: ClockSnapshotSchema) => effect {
     const alarmMachine = try Alarms.Machine
     const timerMachine = try Timers.Machine
     const worldMachine = try World.Machine
@@ -422,16 +425,16 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
     const remoteEmpty = remoteVersion === 0 && remote.alarms.length === 0 && remote.timers.length === 0 && remote.world.length === 0
 
     if (remoteVersion < metaSnap.version || (metaSnap.dirty && remoteVersion <= metaSnap.version)) {
-      return try pushClockSnapshotLocked(coordinator, records)
+      return "Push"
     }
     if (remoteEmpty && metaSnap.version === 0 && !metaSnap.dirty) {
       coordinator.setLastSynced(syncFingerprint(currentAlarms, currentTimers, currentWorld, metaSnap))
       try confirmClockSnapshot()
-      return true
+      return "Synced"
     }
 
     const now = try (try Time).now()
-    const mergedAlarms = mergeAlarms(remote, currentAlarms, metaSnap, now)
+    const mergedAlarms = currentAlarms.hasHidden ? undefined : mergeAlarms(remote, currentAlarms, metaSnap, now)
     const mergedTimers = mergeTimers(remote, currentTimers, metaSnap, now)
 
     const sortedWorld = [...remote.world].sort((a, b) => a.order - b.order)
@@ -450,10 +453,10 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
       }
     }
 
-    const alarmsApplied = try contained(
+    const alarmsApplied = mergedAlarms !== undefined && (try contained(
       alarmMachine.send({ type: "applySync", synced: mergedAlarms.nextAlarms, nextIssued: mergedAlarms.nextAlarmIssued }),
       "applying synced alarms",
-    )
+    ))
     const timersApplied = try contained(
       timerMachine.send({ type: "applySync", synced: mergedTimers.nextTimers, nextIssued: mergedTimers.nextTimerIssued }),
       "applying synced timers",
@@ -464,9 +467,9 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
     )
 
     records.replaceAll({
-      alarms: alarmsApplied ? mergedAlarms.nextAlarmMeta : metaSnap.alarms,
+      alarms: alarmsApplied && mergedAlarms !== undefined ? mergedAlarms.nextAlarmMeta : metaSnap.alarms,
       timers: timersApplied ? mergedTimers.nextTimerMeta : metaSnap.timers,
-      deletedAlarmIds: alarmsApplied ? mergedAlarms.nextDeletedAlarms : metaSnap.deletedAlarmIds,
+      deletedAlarmIds: alarmsApplied && mergedAlarms !== undefined ? mergedAlarms.nextDeletedAlarms : metaSnap.deletedAlarmIds,
       deletedTimerIds: timersApplied ? mergedTimers.nextDeletedTimers : metaSnap.deletedTimerIds,
       version: alarmsApplied && timersApplied && worldApplied ? Math.max(metaSnap.version, remoteVersion) : metaSnap.version,
       dirty: metaSnap.dirty,
@@ -477,12 +480,19 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
     const afterWorld = try worldMachine.get()
     if (metaSnap.dirty) {
       try persistClockMeta()
-      return try pushClockSnapshotLocked(coordinator, records)
+      return "Push"
     }
     coordinator.setLastSynced(syncFingerprint(afterAlarms, afterTimers, afterWorld, records.snapshot()))
     try persistClockMeta()
     if (alarmsApplied && timersApplied && worldApplied) try confirmClockSnapshot()
-    return alarmsApplied && timersApplied && worldApplied
+    return alarmsApplied && timersApplied && worldApplied ? "Synced" : "Unapplied"
+  }
+  return try Semaphore.withPermit(coordinator.lock, effect {
+    const remote = ask(Agent, HttpClientRequest.get("/api/alpha/clock"), ClockSnapshotSchema) catch () => undefined
+    if (remote === undefined) return false
+    const reconciliation = try Semaphore.withPermit(coordinator.alarmStateLock, reconcile(remote))
+    if (reconciliation === "Push") return try pushClockSnapshotLocked(coordinator, records)
+    return reconciliation === "Synced"
   })
 }
 
@@ -490,6 +500,29 @@ const syncOnBootAndForeground = started(effect {
   try syncClockNow()
   try Stream.runForEach(Stream.filter((try Device).visible, (shown) => shown), () => syncClockNow())
 }, "syncing Clock from agent on boot and resume")
+
+const syncWhileClockOpen = started(effect {
+  const device = try Device
+  const shell = Context.getOption(try Effect.context<never>(), Shell.Machine)
+  const shellStream = Option.isSome(shell) ? shell.value.changes : Stream.concat(Stream.succeed(undefined), Stream.never)
+  const visibleStream = Stream.concat(Stream.succeed(try device.showing()), device.visible)
+  const active = Stream.changes(
+    Stream.map(
+      Stream.zipLatest(visibleStream, shellStream),
+      ([visible, shellState]) => visible && (shellState === undefined || Shell.showing(shellState, "Clock")),
+    ),
+  )
+  try Stream.runDrain(Stream.switchMap(active, (open) => {
+    if (!open) return Stream.empty
+    return Stream.fromEffectDrain(effect {
+      try syncClockNow()
+      for (;;) {
+        try sleep(30_000)
+        try syncClockNow()
+      }
+    })
+  }))
+}, "auto-polling Clock from agent while open")
 
 const pushOnLocalMutation = started(effect {
   const coordinator = try activeSyncCoordinator()
@@ -507,16 +540,19 @@ const pushOnLocalMutation = started(effect {
   )
   try Stream.runForEach(updates, effect () => {
     try Semaphore.withPermit(coordinator.lock, effect {
-      const alarmState = try alarmMachine.get()
-      const timerState = try timerMachine.get()
-      const worldState = try worldMachine.get()
-      const currentKey = syncFingerprint(alarmState, timerState, worldState, records.snapshot())
-      if (currentKey === coordinator.lastSynced()) return
-      if (!records.snapshot().dirty) {
-        records.markDirty()
-        try persistClockMeta()
-      }
-      try pushClockSnapshotLocked(coordinator, records)
+      const shouldPush = try Semaphore.withPermit(coordinator.alarmStateLock, effect {
+        const alarmState = try alarmMachine.get()
+        const timerState = try timerMachine.get()
+        const worldState = try worldMachine.get()
+        const meta = records.snapshot()
+        if (syncFingerprint(alarmState, timerState, worldState, meta) === coordinator.lastSynced()) return false
+        if (!meta.dirty) {
+          records.markDirty()
+          try persistClockMeta()
+        }
+        return true
+      })
+      if (shouldPush) try pushClockSnapshotLocked(coordinator, records)
     })
   })
 }, "pushing Clock mutations to agent")
@@ -539,7 +575,7 @@ const openInstalledClock = started(effect {
   })
 }, "using the installed Clock app")
 
-const clockSync = together(syncOnBootAndForeground, pushOnLocalMutation)
+const clockSync = together(syncOnBootAndForeground, syncWhileClockOpen, pushOnLocalMutation)
 
 /** Resident Clock machines and services, ready for a single-line mount in `apps/app/src/resident.vibe`. */
 export const clockResident = together(

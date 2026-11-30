@@ -4,6 +4,7 @@ import type { Effect as Out, Event, Filter } from "../../gen/app__telegram.effec
 import * as Auth from "../../gen/app__telegram__auth.effect.vibe"
 import * as Notices from "../../gen/app__telegram__notices.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
+import { liveMessagingRefresh } from "../messaging/live.vibe"
 import type { MessagingSessions } from "../platform/index.vibe"
 import { Telegram } from "../platform/index.vibe"
 import { type Job, answer, contained, following, reacting, started, together, untimed } from "../runtime/index.vibe"
@@ -167,5 +168,21 @@ const homeBadge = started(effect {
   }))
 }, "telegram home badge")
 
-/** Telegram chat list shell: filters, search, cursor pagination, mute attempts, and Home attention. */
-export const telegramChats = together(machine, authSync, homeBadge)
+const isFreshable = (s: { readonly authenticated: boolean; readonly selected: { readonly query: string }; readonly pages: number }) =>
+  s.authenticated && s.selected.query === "" && s.pages <= 1
+
+const liveRefresh = liveMessagingRefresh(
+  "Telegram",
+  "auto-refreshing Telegram chats",
+  Stream.unwrap(Effect.map(ChatList.Machine, (m) => Stream.map(m.changes, isFreshable))),
+  effect {
+    const list = try ChatList.Machine
+    const state = try list.get()
+    if (isFreshable(state) && ChatList.canRefresh(state)) {
+      try contained(list.send({ type: "refresh" }), "auto-refreshing Telegram chats")
+    }
+  },
+)
+
+/** Telegram chat list shell: filters, search, cursor pagination, mute attempts, auto-refresh, and Home attention. */
+export const telegramChats = together(machine, authSync, homeBadge, liveRefresh)

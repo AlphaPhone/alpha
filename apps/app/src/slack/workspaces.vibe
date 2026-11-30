@@ -4,9 +4,9 @@ import * as Workspaces from "../../gen/app__slack.effect.vibe"
 import type { Effect as Out, Event, Section } from "../../gen/app__slack.effect.vibe"
 import type * as Auth from "../../gen/app__slack__auth.effect.vibe"
 import type * as Notices from "../../gen/app__slack__notices.effect.vibe"
-import type { MessagingSessions } from "../platform/index.vibe"
-import type { Slack, SlackChannelSummary } from "../platform/index.vibe"
-import { type Job, answer, reacting, untimed } from "../runtime/index.vibe"
+import { liveMessagingRefresh } from "../messaging/live.vibe"
+import type { MessagingSessions, Slack, SlackChannelSummary } from "../platform/index.vibe"
+import { type Job, answer, contained, reacting, together, untimed } from "../runtime/index.vibe"
 import { SlackLedger, runWorkspaceCall } from "./ledger.vibe"
 
 function typesForSection(section: Section): string {
@@ -113,5 +113,23 @@ function carry(
   }
 }
 
-/** Slack multi-workspace conversation list, search, cursor pagination, and mute machine layer. */
-export const slackWorkspaces = reacting(Workspaces, { carry })
+const machine = reacting(Workspaces, { carry })
+
+const isFreshable = (s: { readonly selected: { readonly workspace: number; readonly query: string }; readonly pages: number }) =>
+  s.selected.workspace > 0 && s.selected.query === "" && s.pages <= 1
+
+const liveRefresh = liveMessagingRefresh(
+  "Slack",
+  "auto-refreshing Slack conversations",
+  Stream.unwrap(Effect.map(Workspaces.Machine, (m) => Stream.map(m.changes, isFreshable))),
+  effect {
+    const workspaces = try Workspaces.Machine
+    const state = try workspaces.get()
+    if (isFreshable(state) && Workspaces.canRefresh(state)) {
+      try contained(workspaces.send({ type: "refresh" }), "auto-refreshing Slack conversations")
+    }
+  },
+)
+
+/** Slack multi-workspace conversation list, search, cursor pagination, auto-refresh, and mute machine layer. */
+export const slackWorkspaces = together(machine, liveRefresh)

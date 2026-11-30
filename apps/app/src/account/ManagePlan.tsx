@@ -22,11 +22,11 @@ type Props = Pick<Shown<Services>, "runtime"> & {
 const currency = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 const notices: Record<Change.Notice, string> = {
-  Quiet: "", Changed: "Plan changed", ChangesAtRenewal: "Plan changes at renewal",
-  Ending: "Plan ends at the end of this period", Continues: "Plan continues",
-  FinishPayment: "Finish payment, then come back", NotFinished: "Cloud hasn’t finished this change",
-  NotChanged: "The change was not made", PlanMoved: "Your plan changed. Check it again.",
-  OutcomeUnknown: "Cloud hasn’t confirmed what happened", ConfirmItIsYou: "",
+  Quiet: "", Changed: "Plan changed", ChangesAtRenewal: "Changes at renewal",
+  Ending: "Ends this period", Continues: "Plan continues",
+  FinishPayment: "Finish payment on Stripe", NotFinished: "Processing change…",
+  NotChanged: "Plan unchanged", PlanMoved: "Plan changed",
+  OutcomeUnknown: "Status unconfirmed", ConfirmItIsYou: "",
 };
 
 /** Controls and reviews for the authenticated owner’s active subscription. */
@@ -108,7 +108,7 @@ export function ManagePlan({ runtime, subscription, offers, refresh }: Props) {
         </div>
       </section>}
       {cancellation && <section aria-label="Review plan cancellation" className="grid gap-2 rounded-tile border border-border p-3">
-        <p className="text-sm">Your plan stays until {date.format(subscription.periodEnd)}, then ends.</p>
+        <p className="text-sm">Ends {date.format(subscription.periodEnd)}</p>
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => runtime.runFork(confirmReviewedChange())}>Cancel plan</Button>
           <Button variant="secondary" onClick={() => void send({ type: "keepCancelling" })}>Not now</Button>
@@ -116,7 +116,7 @@ export function ManagePlan({ runtime, subscription, offers, refresh }: Props) {
       </section>}
       {requiresOwner && <section aria-label="Confirm your account" className="grid gap-2 rounded-tile border border-border p-3">
         <h3 className="text-sm font-semibold">Confirm it’s you</h3>
-        <p className="text-sm">We’ll email a code to your account email.</p>
+        <p className="text-sm text-muted-foreground">Email verification required</p>
         {verification?.tag === "EnterCode" || verification?.tag === "UseFactor" ? <>
           <Input aria-label="Confirmation code" autoComplete="one-time-code" inputMode="numeric"
             value={code} onChange={(event) => setCode(event.currentTarget.value)} />

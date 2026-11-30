@@ -1,7 +1,7 @@
 // spec/app/files/index.md, "Story: Browse my storage"; spec/app/files/index.md, "Story: Arrange and filter what I see"; spec/app/files/index.md, "Story: Change my files"; spec/app/files/index.md, "Folders come before files in every sort: by name in the phone's order of names, by date the newest first, by size the largest first; choosing the sort again turns the order within the folders and within the files"; spec/app/files/index.md, "The owner sees a listed item's details: what it is, how big it is, when it last changed and where it is; they close when the owner closes them or moves, or when the item is no longer listed"
 import { Alert, AppHeader, Button, Checkbox, Chip, cn, Dialog, DialogContent, DialogTitle, dockClearance, EmptyState, FilesCard, filesCardCancel, FilesRow, FilesSelectionBar, focusRing, Input, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Progress, SearchField, Sheet, SheetContent, Spinner } from "@repo/ui";
 import { Effect, Option, type Layer, type ManagedRuntime } from "effect";
-import { ArrowDown, ArrowUp, AudioLines, Calendar, Check, ChevronLeft, Copy, Download, Ellipsis, File, FileArchive, FileText, Folder, FolderInput, HardDrive, Image, Info, LayoutGrid, Menu as Rows, Pencil, Plus, RefreshCw, Search, Share2, Trash2, Type, Video, X, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowUp, AudioLines, Calendar, Check, ChevronLeft, Copy, Download, Ellipsis, File, FileArchive, FileText, Folder, FolderInput, FolderLock, HardDrive, Image, Info, LayoutGrid, Menu as Rows, Pencil, Plus, RefreshCw, Search, Share2, Trash2, Type, Video, X, type LucideIcon } from "lucide-react";
 import { Fragment, useCallback, useMemo, useState } from "react";
 import type { Event as FilesEvent, Files as FilesState, Machine, Order } from "../../gen/app__files.effect.vibe";
 import { ahead, backLayer, browse, chosen, detailed, grouped, empty, filled } from "../../gen/app__files.ts";
@@ -128,17 +128,17 @@ export function Files({ runtime, alpha }: FilesProps) {
   const scanner = <Scan runtime={runtime} alpha={alpha} />;
   const frame = cn("relative flex min-h-0 flex-1 flex-col", launcherTop);
   const header = (title: string) => <AppHeader title={title} className={launcherFirstHeader} leading={firstBack} />;
-  if (cause) return <div className={frame}>{header("Files")}<Alert variant="destructive" className="m-4">Alpha could not open Files</Alert></div>;
+  if (cause) return <div className={frame}>{header("Files")}<Alert variant="destructive" className="m-4">Couldn't open Files</Alert></div>;
   if (!state) return <section aria-label="Files" aria-busy className={frame}>{header("Files")}</section>;
   const owner = <E extends Parameters<typeof can>[0]>(event: E) => can(event, "Owner");
   const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, "Owner");
   const shown = browse(state);
   const label = (handle: number) => labelOf(runtime, handle);
   if (shown === "Closed") return <section aria-label="Files" className={frame}>{header("Files")}</section>;
-  if (shown === "Unsupported") return <div className={frame}>{header("Files")}<StorageStatus title="Storage unavailable" />{scanner}</div>;
+  if (shown === "Unsupported") return <div className={frame}>{header("Files")}<EmptyState icon={<HardDrive className="size-11" />} title="Storage unavailable" role="alert" className={filesEmpty} />{scanner}</div>;
   if (shown === "NotAsked" || shown === "NoAccess") {
     const allow = owner({ type: "allow" }) ? () => tell({ type: "allow" }) : undefined;
-    return <div className={frame}>{header("Files")}<StorageStatus title="Allow all files access" text="Files shows your files and folders after you allow access." action={shown === "NotAsked" ? "Allow" : "Open Settings"} onAction={allow} />{scanner}</div>;
+    return <div className={frame}>{header("Files")}<EmptyState icon={<FolderLock className="size-11" />} title="Allow all files access" className={filesEmpty}>{allow && <Button onClick={allow}>{shown === "NotAsked" ? "Allow" : "Open Settings"}</Button>}</EmptyState>{scanner}</div>;
   }
   if (state.trash) return <><Trash runtime={runtime} onBack={owner({ type: "closeTrash" }) ? () => tell({ type: "closeTrash" }) : undefined} />{scanner}</>;
   const atTop = shown === "AtTop";
@@ -288,21 +288,21 @@ export function Files({ runtime, alpha }: FilesProps) {
         )}
         <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,0px)))]" : dockClearance)}>
           <div className="mb-2 flex flex-col gap-2 empty:hidden">
-            {state.missing && <Alert variant="warn">That folder is no longer there</Alert>}
-            {(ended === "Refused" || ended === "Unknown") && <Alert variant="warn">{ended === "Unknown" ? `Alpha cannot tell whether the phone could ${changeWords[change.work]}` : `The phone could not ${changeWords[change.work]}`}</Alert>}
-            {change.sending.outcome === "Refused" && <Alert variant="warn">Android could not open sharing</Alert>}
-            {change.stale && <Alert variant="info">The selection changed, so nothing was shared</Alert>}
+            {state.missing && <Alert variant="warn">Folder removed</Alert>}
+            {(ended === "Refused" || ended === "Unknown") && <Alert variant="warn">{ended === "Unknown" ? `Couldn't confirm ${changeWords[change.work]}` : `Couldn't ${changeWords[change.work]}`}</Alert>}
+            {change.sending.outcome === "Refused" && <Alert variant="warn">Couldn't open share</Alert>}
+            {change.stale && <Alert variant="info">Selection changed</Alert>}
           </div>
           {looked !== "NoFilter" && (
             <div className="flex flex-col gap-2">
               <div className="px-2"><Chip onClear={owner({ type: "clearFilter" }) ? () => { tell({ type: "clearFilter" }); setText(""); setKind(undefined); } : undefined} clearLabel="Clear the filter" className="h-9 max-w-full gap-1.5 pr-1 pl-3.5 text-sm font-semibold">
                 {[state.search.filter.text === "" ? "" : `“${state.search.filter.text}”`, state.search.filter.anyKind ? "" : kinds.find(([one]) => one === state.search.filter.kind)?.[1] ?? "", dateRange(state.search.filter), looked === "Found" ? `${state.search.hits.length}${state.search.complete ? "" : "+"}` : ""].filter(Boolean).join(" · ") || "Everything"}
               </Chip></div>
-              {looked === "Looking" && <p role="status" className="px-6 py-2 text-sm text-muted-foreground">Searching…</p>}
-              {looked === "Nothing" && <EmptyState icon={<Search className="size-10" />} title="No files match." className={filesEmpty} />}
-              {looked === "Trouble" && <Alert variant="warn">The search could not finish</Alert>}
-              {looked === "Unfinished" && <Alert variant="info">Nothing found in what the phone could search</Alert>}
-              {looked === "Found" && !state.search.complete && <Alert variant="info">Only part of this place could be searched</Alert>}
+              {looked === "Looking" && <div className="px-6 py-2"><Spinner label="Searching" /></div>}
+              {looked === "Nothing" && <EmptyState icon={<Search className="size-10" />} title="No matches" className={filesEmpty} />}
+              {looked === "Trouble" && <Alert variant="warn">Search failed</Alert>}
+              {looked === "Unfinished" && <Alert variant="info">No matches (partial)</Alert>}
+              {looked === "Found" && !state.search.complete && <Alert variant="info">Partial results</Alert>}
               {looked === "Found" && (
                 <div role="group" aria-label="Found">
                   {state.search.hits.map((hit) => {
@@ -321,10 +321,10 @@ export function Files({ runtime, alpha }: FilesProps) {
             </>
           ) : (
             <>
-              {shown === "Reading" && (state.items.length === 0 || groupedCategory) && <p role="status" className="mx-2 my-2 text-sm text-muted-foreground">Loading…</p>}
-              {shown === "Unreachable" && <Alert variant="destructive">This place cannot be read now</Alert>}
-              {empty(state) && folderGroups.length === 0 && <EmptyState icon={state.inCategory ? <CategoryIcon className="size-11" /> : <Folder className="size-11" />} title={state.inCategory ? `No ${category?.toLowerCase() ?? "files"}` : "This folder is empty"} className={filesEmpty} />}
-              {shown === "Showing" && state.partial && <Alert variant="info">Only part of this place could be read</Alert>}
+              {shown === "Reading" && (state.items.length === 0 || groupedCategory) && <div className="mx-2 my-2"><Spinner label="Loading" /></div>}
+              {shown === "Unreachable" && <Alert variant="destructive">Couldn't load folder</Alert>}
+              {empty(state) && folderGroups.length === 0 && <EmptyState icon={state.inCategory ? <CategoryIcon className="size-11" /> : <Folder className="size-11" />} title={state.inCategory ? `No ${category?.toLowerCase() ?? "files"}` : "Empty folder"} className={filesEmpty} />}
+              {shown === "Showing" && state.partial && <Alert variant="info">Partial listing</Alert>}
               {groupedCategory && folderGroups.length > 0 && (
                 <div role="group" aria-label="Folders" className={grid ? "grid grid-cols-3 gap-2" : undefined}>
                   {folderGroups.map((group) => {
@@ -368,21 +368,11 @@ function actionsOf({ owner, tell, chosenCount, setDestination, rename }: {
   ].filter((action) => action.onPress !== undefined || (chosenCount === 0 && action.label !== "Rename"));
 }
 
-/** Develop's storage notice at the top of Files: a filled card that says why nothing is listed, with its one way forward. */
-function StorageStatus({ title, text, action, onAction }: { readonly title: string; readonly text?: string; readonly action?: string; readonly onAction?: (() => void) | undefined }) {
-  return (
-    <div className="m-2 flex items-center gap-3 rounded-xl bg-secondary px-4 py-3.5 text-base">
-      {text === undefined ? <div role="alert" className="min-w-0 flex-1">{title}</div> : <div className="min-w-0 flex-1"><strong className="font-semibold">{title}</strong><p className="mt-1 text-sm text-muted-foreground">{text}</p></div>}
-      {onAction && action && <button type="button" className={cn(focusRing, "min-h-11 shrink-0 rounded-xl bg-alpha px-4 font-semibold text-alpha-foreground")} onClick={onAction}>{action}</button>}
-    </div>
-  );
-}
-
 function FilesHome({ state, label, owner, tell, refresh }: Pick<FileLayersProps, "state" | "label" | "owner" | "tell"> & { readonly refresh: boolean }) {
   const primary = state.volumes[0];
   return <>
-    {state.storage.status === "Loading" && <p role="status" className="mx-4 my-2 text-sm text-muted-foreground">Loading…</p>}
-    {state.storage.status === "Failed" && <Alert variant="destructive"><span>Your storage cannot be read now</span>{refresh && <Button variant="ghost" size="sm" onClick={() => tell({ type: "refresh" })}>Retry</Button>}</Alert>}
+    {state.storage.status === "Loading" && <div className="mx-4 my-2"><Spinner label="Loading" /></div>}
+    {state.storage.status === "Failed" && <Alert variant="destructive"><span>Storage unreadable</span>{refresh && <Button variant="ghost" size="sm" onClick={() => tell({ type: "refresh" })}>Retry</Button>}</Alert>}
     {(state.storage.status === "Loaded" || state.volumes.length > 0) && (
       <>
         <div role="group" aria-label="Categories">
@@ -491,7 +481,7 @@ function FileLayers({ state, destination, onMoved, picked, naming, setNaming, ow
       </FilesCard>
       <Dialog open={change.clash.showing} onOpenChange={(open) => { if (!open && owner({ type: "goBack" })) tell({ type: "goBack" }); }}>
         <DialogContent>
-          <DialogTitle>Some names are already there</DialogTitle>
+          <DialogTitle>Name conflict</DialogTitle>
           <div className="flex flex-col gap-2">
             {owner({ type: "keepBoth" }) && <Button onClick={() => tell({ type: "keepBoth" })}>Keep both</Button>}
             {owner({ type: "replaceThem" }) && <Button variant="destructive" onClick={() => tell({ type: "replaceThem" })}>Replace</Button>}
@@ -513,9 +503,9 @@ function FileLayers({ state, destination, onMoved, picked, naming, setNaming, ow
           <span aria-current="location" className="min-w-0 flex-1 wrap-anywhere">{state.sheet.trail.length === 0 ? "Storage" : state.sheet.trail.map(label).join(" › ")}</span>
           {owner(newDestination) && <button type="button" className={cn(filesCardCancel, "shrink-0 px-3 text-sm font-semibold text-foreground")} onClick={() => setNaming({ work: "NewFolder", name: "", destinationRead: newDestination.destinationTicket })}>New folder</button>}
         </nav>
-        {destinationFolderFailed && <Alert variant="warn">{change.attempt.outcome === "Unknown" ? "Files could not confirm the new folder" : "The phone could not make the folder"}</Alert>}
+        {destinationFolderFailed && <Alert variant="warn">{change.attempt.outcome === "Unknown" ? "Couldn't confirm folder" : "Couldn't create folder"}</Alert>}
         {state.sheet.reading.status === "Loading" && <Spinner label="Reading the folder" />}
-        {state.sheet.reading.status === "Failed" && <Alert variant="warn">This folder cannot be read now</Alert>}
+        {state.sheet.reading.status === "Failed" && <Alert variant="warn">Couldn't read folder</Alert>}
         <div role="group" aria-label="Folders">
           {(state.sheet.trail.length === 0 ? state.volumes.map((volume) => volume.id) : state.sheet.folders).map((target) => (
             <button key={target} type="button" aria-label={`Open ${label(target)}`} disabled={!owner({ type: "moveInto", target })} onClick={() => tell({ type: "moveInto", target })} className={cn(focusRing, "flex min-h-12 w-full items-center gap-3 rounded-md px-2 text-left active:bg-accent disabled:opacity-40")}>

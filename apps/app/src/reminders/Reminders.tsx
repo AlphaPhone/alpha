@@ -1,7 +1,6 @@
 // spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"; spec/app/reminders/index.md, "Story: Create, update, flag, move, complete and delete reminders with Undo"
 import type { ReminderItemRecord, ReminderListColor, ReminderListIcon, ReminderListRecord, RemindersSnapshot } from "@repo/launcher-records";
 import {
-  Banner,
   Button,
   Chip,
   ConfirmDialog,
@@ -14,6 +13,7 @@ import {
   MenuItem,
   MenuTrigger,
   SearchField,
+  StatusDot,
   cn,
   dockClearance,
   focusRing,
@@ -28,12 +28,13 @@ import {
   Clock,
   Ellipsis,
   Inbox,
+  ListChecks,
   Plus,
   Repeat,
+  Search,
   SlidersHorizontal,
   Star,
   Trash2,
-  Undo2,
 } from "lucide-react";
 import { Effect } from "effect";
 import { useState, useSyncExternalStore } from "react";
@@ -51,7 +52,6 @@ import {
   createReminderList,
   deleteReminderItem,
   deleteReminderList,
-  refreshRemindersList,
   type RemindersMachines,
   saveReminderDraft,
   toggleReminderComplete,
@@ -78,11 +78,11 @@ const SMART_META: readonly {
   readonly badgeClass: string;
 }[] = [
   { view: "TodayView", label: "Today", badgeClass: "bg-alpha text-alpha-foreground" },
-  { view: "ScheduledView", label: "Scheduled", badgeClass: "bg-background text-foreground" },
-  { view: "AllView", label: "All", badgeClass: "bg-background text-foreground" },
-  { view: "FlaggedView", label: "Flagged", badgeClass: "bg-background text-foreground" },
-  { view: "OverdueView", label: "Overdue", badgeClass: "bg-background text-foreground" },
-  { view: "CompletedView", label: "Completed", badgeClass: "bg-background text-foreground" },
+  { view: "ScheduledView", label: "Scheduled", badgeClass: "bg-info text-primary-foreground" },
+  { view: "AllView", label: "All", badgeClass: "bg-foreground text-background" },
+  { view: "FlaggedView", label: "Flagged", badgeClass: "bg-warn text-primary-foreground" },
+  { view: "OverdueView", label: "Overdue", badgeClass: "bg-destructive text-destructive-foreground" },
+  { view: "CompletedView", label: "Completed", badgeClass: "bg-ok text-primary-foreground" },
 ];
 
 const SORT_KEYS: readonly SortKey[] = ["SortDue", "SortPriority", "SortTitle", "SortCreated"];
@@ -208,7 +208,10 @@ function ReminderRow({
             </span>
           ) : null}
           {item.subtasks.length > 0 ? (
-            <span>{doneSubs}/{item.subtasks.length} subtasks</span>
+            <span className="inline-flex items-center gap-1 tabular-nums">
+              <ListChecks aria-hidden className="size-3" />
+              {`${doneSubs}/${item.subtasks.length}`}
+            </span>
           ) : null}
           {showListBadge ? (
             <span className="rounded-full bg-secondary px-2 py-0.5 text-secondary-foreground">{listName}</span>
@@ -366,14 +369,14 @@ function RemindersOverview({
             onClick={() => onOpenSmart(tile.view)}
             className={cn(
               focusRing,
-              "flex min-h-20 flex-col gap-2 rounded-tile border border-border bg-secondary p-3 text-left transition-colors active:bg-accent",
+              "flex min-h-20 flex-col gap-2 rounded-tile border-0 bg-secondary p-3.5 text-left transition-colors duration-fast ease-standard active:bg-accent",
             )}
           >
             <div className="flex items-center justify-between gap-2">
               <span className={cn("flex size-8 items-center justify-center rounded-full", tile.badgeClass)}>
                 <SmartGlyph view={tile.view} />
               </span>
-              <span className="text-2xl font-bold tabular-nums text-foreground">{counts[tile.view]}</span>
+              <span className={cn("text-2xl font-semibold tabular-nums", tile.view === "OverdueView" && counts[tile.view] > 0 ? "text-destructive" : "text-foreground")}>{counts[tile.view]}</span>
             </div>
             <span className="text-sm font-medium text-muted-foreground">{tile.label}</span>
           </button>
@@ -438,7 +441,6 @@ function RemindersOverview({
 function RemindersDetail({
   viewTag,
   smartView,
-  activeTitle,
   activeList,
   detailItems,
   lists,
@@ -463,7 +465,6 @@ function RemindersDetail({
 }: {
   readonly viewTag: "Smart" | "CustomList";
   readonly smartView: SmartView | null;
-  readonly activeTitle: string;
   readonly activeList: ReminderListRecord | undefined;
   readonly detailItems: readonly ReminderItemRecord[];
   readonly lists: readonly ReminderListRecord[];
@@ -501,14 +502,12 @@ function RemindersDetail({
       ) : null}
 
       {detailItems.length === 0 ? (
-        <EmptyState title={`No reminders in ${activeTitle}`}>
-          <p className="text-sm text-muted-foreground">
-            {isCompletedView
-              ? "Completed reminders appear here so you can reopen or clear them."
-              : "Add a reminder above or tap the plus button for dates, repeats, priority and subtasks."}
-          </p>
+        <EmptyState
+          icon={smartView ? <SmartGlyph view={smartView} /> : <ListChecks aria-hidden />}
+          title={isCompletedView ? "No completed" : "All clear"}
+        >
           {!isCompletedView ? (
-            <Button type="button" disabled={!canCreateItem} onClick={onNewReminder}>
+            <Button type="button" className="rounded-full px-5" disabled={!canCreateItem} onClick={onNewReminder}>
               <Plus aria-hidden className="size-4.5" />
               New reminder
             </Button>
@@ -770,8 +769,8 @@ function RemindersModals({
         onClose={onCloseDeleteList}
         onDelete={onDeleteList}
       />
-      <ConfirmDialog open={confirmClear} title="Clear completed reminders?" confirmLabel="Clear" destructive onConfirm={onConfirmClear} onCancel={onCancelClear}>
-        This permanently removes all {completedCount} completed {completedCount === 1 ? "reminder" : "reminders"}.
+      <ConfirmDialog open={confirmClear} title="Clear completed?" confirmLabel="Clear" destructive onConfirm={onConfirmClear} onCancel={onCancelClear}>
+        {`${completedCount} ${completedCount === 1 ? "item" : "items"}`}
       </ConfirmDialog>
     </>
   );
@@ -809,7 +808,6 @@ export function Reminders({ runtime }: Shown<Resident | RemindersMachines>) {
       : activeList?.name ?? "Reminders";
 
   const canCreateList = can({ type: "createList" });
-  const canRefresh = can({ type: "refresh" });
   const canClearCompleted = can({ type: "clearCompleted" });
   const canCreateItem = can({
     type: "createItem",
@@ -927,17 +925,10 @@ export function Reminders({ runtime }: Shown<Resident | RemindersMachines>) {
         />
 
         {syncError ? (
-          <Banner
-            variant="warn"
-            action={(
-              <Button type="button" variant="secondary" size="sm" className="min-h-11" disabled={!canRefresh} onClick={() => void runtime.runPromise(refreshRemindersList())}>
-                <Undo2 aria-hidden className="size-4.5" />
-                Retry
-              </Button>
-            )}
-          >
-            {syncError}
-          </Banner>
+          <div role="status" className="flex items-center gap-2 self-start rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-muted-foreground">
+            <StatusDot status="warn" label={syncError} />
+            <span>{syncError}</span>
+          </div>
         ) : null}
 
         {searching ? (
@@ -955,9 +946,7 @@ export function Reminders({ runtime }: Shown<Resident | RemindersMachines>) {
               onEdit={openEditEditor}
             />
           ) : (
-            <EmptyState title="No matching reminders">
-              <p className="text-sm text-muted-foreground">No reminders matched “{searchQuery.trim()}”.</p>
-            </EmptyState>
+            <EmptyState icon={<Search aria-hidden />} title="No matches" />
           )
         ) : activeView.tag === "Overview" ? (
           <RemindersOverview
@@ -980,7 +969,6 @@ export function Reminders({ runtime }: Shown<Resident | RemindersMachines>) {
           <RemindersDetail
             viewTag={activeView.tag}
             smartView={activeView.tag === "Smart" ? activeView.view : null}
-            activeTitle={activeTitle}
             activeList={activeList}
             detailItems={detailItems}
             lists={snapshot.lists}

@@ -27,7 +27,7 @@ import { phoneClockAlerts } from "../src/platform/clock-alerts.vibe";
 import { cloudAt } from "../src/platform/cloud.vibe";
 import { pagePlatform } from "../src/platform/platform.vibe";
 import { button, closeAll, drawn, fill, only, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
-import { installClockScheduler } from "./fakes/clock.ts";
+import { installClockScheduler, syncedClock } from "./fakes/clock.ts";
 import { answering, fetched } from "./fakes/routes.ts";
 
 underAct();
@@ -85,8 +85,8 @@ function makePlatform(startMs: number, remote: RemoteClock) {
       }
       if (request.method === "PUT") {
         remote.puts += 1;
-        return request.json().then((body) => {
-          remote.snapshot = body as ClockSnapshot;
+        return request.json().then((body: ClockSnapshot) => {
+          remote.snapshot = syncedClock(remote.snapshot, body, body.updatedAtMs);
           remote.notifyPut();
           return Response.json(remote.snapshot);
         });
@@ -184,6 +184,7 @@ describe("Clock journeys", () => {
     await fill("Alarm label", "Backup alarm");
     await pressOnTop("Save");
     await waitFor(Alarms.Machine, (s) => s.items.length === 2);
+    await drawn(() => runtime.runPromise(syncClockNow()));
 
     const deleteButtons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => (b.getAttribute("aria-label") ?? "").startsWith("Delete alarm"));
     if (deleteButtons.length < 2) throw new Error("missing delete alarm buttons");
@@ -191,15 +192,39 @@ describe("Clock journeys", () => {
     await waitFor(Alarms.Machine, (s) => s.items.length === 1 && s.hasHidden);
     await waitFor(Toasts.Machine, (s) => s.showing && s.current.undo);
 
+    // spec/app/clock/alarms.md, "Syncing from the resident agent admits only valid, unique, bounded alarm lists"
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    remote.snapshot = {
+      ...remote.snapshot,
+      version: remote.snapshot.version + 1,
+      world: [{ id: "tokyo", city: "Tokyo", region: "Japan", timeZone: "Asia/Tokyo", order: 0 }],
+    };
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    const held = await runtime.runPromise(Alarms.Machine.use((m) => m.get()));
+    const world = await runtime.runPromise(World.Machine.use((m) => m.get()));
+    expect({
+      held: held.hasHidden,
+      visibleAlarms: held.items.length,
+      syncedAlarms: remote.snapshot.alarms.length,
+      tombstones: remote.snapshot.deletedAlarmIds,
+      syncedCities: world.cities.length,
+    }).toEqual({ held: true, visibleAlarms: 1, syncedAlarms: 2, tombstones: [], syncedCities: 1 });
+
     await press("Undo");
     await waitFor(Alarms.Machine, (s) => s.items.length === 2 && !s.hasHidden);
     expect(document.body.textContent).toContain("Morning workout");
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    expect({ labels: remote.snapshot.alarms.map((a) => a.label).sort(), deleted: remote.snapshot.deletedAlarmIds })
+      .toEqual({ labels: ["Backup alarm", "Morning workout"], deleted: [] });
+    await waitFor(Alarms.Machine, (s) => s.items.length === 2);
 
     const secondDelete = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => (b.getAttribute("aria-label") ?? "").startsWith("Delete alarm"))[1];
     await drawn(() => secondDelete?.click());
     await waitFor(Alarms.Machine, (s) => s.items.length === 1 && s.hasHidden);
     await advance(5_500);
     await waitFor(Alarms.Machine, (s) => s.items.length === 1 && !s.hasHidden);
+    await expect.poll(() => ({ count: remote.snapshot.alarms.length, deleted: remote.snapshot.deletedAlarmIds.length })).toEqual({ count: 1, deleted: 1 });
 
     // spec/app/clock/alarms.md, "An enabled alarm rings only once its scheduled or snoozed time has come"
     await advance(120_000);
@@ -309,10 +334,13 @@ describe("Clock journeys", () => {
     await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((m) => m.send({ type: "goHome" }))));
     await until(alpha, alpha.runtime, Shell.Machine, (s) => !Shell.showing(s, "Clock"));
     host.installStandalone();
-    await drawn(() => host.tap({ kind: "timer", id: 3, token: "third-countdown" }));
+    const thirdTimer = host.alerts().find((item) => item.kind === "timer" && item.id === 3);
+    if (!thirdTimer) throw new Error("Third countdown was not scheduled");
+    const tap = { kind: "timer" as const, remoteId: thirdTimer.remoteId, token: "third-countdown" };
+    await drawn(() => host.tap(tap));
     await until(alpha, alpha.runtime, Shell.Machine, (s) => Shell.showing(s, "Clock"));
     expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Breakfast");
-    expect(host.pending()?.id).toBe(3);
+    expect(host.pending()).toEqual(tap);
     await press("Dismiss");
     await waitFor(ClockView.Machine, (s) => s.tab === "Timers" && s.ringingTimer === 3);
     await expect.poll(() => host.pending()).toBeUndefined();
@@ -326,6 +354,34 @@ describe("Clock journeys", () => {
     await press("Clock");
     await expect.poll(() => host.foreground()).toBe("Clock");
     await until(alpha, alpha.runtime, Shell.Machine, (s) => !Shell.showing(s, "Clock"));
+  });
+
+  it('Opens the tapped timer after Clock restores its alerts (spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts")', async () => {
+    const startMs = new Date(2026, 10, 24, 9, 0, 0, 0).getTime();
+    const remote = emptyRemote(startMs);
+    remote.snapshot = {
+      ...remote.snapshot,
+      version: 1,
+      timers: Object.entries({ "timer-1": "First countdown", "agent-countdown": "Tapped countdown" }).map(([id, label]): ClockSnapshot["timers"][number] => ({
+        id, label, durationMs: 60_000, remainingMs: 0, status: "ringing",
+        startedAtMs: null, endAtMs: null, ringStartedAtMs: startMs - 1_000, revision: 1, updatedAtMs: startMs,
+      })),
+    };
+    remote.offline = true;
+    const host = installClockScheduler();
+    scheduler = host;
+    const tap = { kind: "timer" as const, remoteId: "agent-countdown", token: "cold-countdown" };
+    host.tap(tap);
+
+    const { runtime, advance } = await mountClock(startMs, remote, true);
+    await advance(1_000);
+    expect(host.pending()).toEqual(tap);
+    remote.offline = false;
+    await drawn(async () => {
+      await runtime.runPromise(syncClockNow());
+      await expect.poll(() => host.pending()).toBeUndefined();
+    });
+    await expect.poll(() => document.querySelector("[role=alertdialog][aria-label='Ringing timer']")?.textContent ?? "").toContain("Tapped countdown");
   });
 
   it("Stopwatch laps, fastest/slowest highlight, pause, resume, reset, and visibility ticker gating (spec/app/clock/stopwatch.md, \"Story: Time laps with the stopwatch\")", async () => {

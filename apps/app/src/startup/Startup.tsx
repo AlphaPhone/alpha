@@ -54,8 +54,8 @@ const ordered: readonly Key[] = ["Notifications", "Microphone", "Camera", "Locat
 
 const connectionMessages: Partial<Record<Outcome, string>> = {
   Unreachable: "Alpha could not reach your assistant",
-  Offline: "You are offline",
-  Recovering: "Recovering your assistant",
+  Offline: "Offline",
+  Recovering: "Recovering assistant",
 };
 
 type StartupRuntime = ManagedRuntime.ManagedRuntime<
@@ -71,7 +71,7 @@ function MockModeBanner({ onExit }: { onExit?: () => void }) {
       data-alpha-mock-banner=""
       className="fixed inset-x-0 top-0 z-dialog flex min-h-8.5 shrink-0 items-center justify-between gap-2 bg-alpha px-2.5 text-xs font-semibold text-alpha-foreground"
     >
-      <span>Mock mode · simulated data and actions</span>
+      <span>Mock mode · simulated data</span>
       {onExit ? (
         <Button
           variant="ghost"

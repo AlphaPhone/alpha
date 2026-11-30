@@ -1,5 +1,5 @@
 // spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/editor.md, "Story: Write a note"; spec/app/notes/trash.md, "Story: Delete a note and get it back"
-import { Alert, AppHeader, Button, Chip, ConfirmDialog, Dialog, DialogContent, DialogDescription, DialogTitle, Input, LinkNoteView, Menu, MenuContent, MenuItem, MenuTrigger, NoteEditor as NoteForm, NoteMenu, NoteRow, cn, focusRing, noteMenuItem, noteMenuPanel, NotesList as NoteRows, Spinner, VoiceNoteView } from "@repo/ui";
+import { Alert, AppHeader, Button, Chip, ConfirmDialog, Dialog, DialogContent, DialogTitle, Input, LinkNoteView, Menu, MenuContent, MenuItem, MenuTrigger, NoteEditor as NoteForm, NoteMenu, NoteRow, cn, focusRing, noteMenuItem, noteMenuPanel, NotesList as NoteRows, Spinner, VoiceNoteView } from "@repo/ui";
 import { Copy, Download, Ellipsis, FileDown, Folder, FolderInput, ListChecks, Mail, Mic, Pin, Plus, Share2, Trash2 } from "lucide-react";
 import { memo, useCallback, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import * as Notes from "../../gen/app__notes.ts";
@@ -44,11 +44,11 @@ const notesOption = cn(noteMenuItem, "[&_svg:not([class*='size-'])]:size-5.5");
 type Form = { readonly op: "AddFolder" } | { readonly op: "RenameFolder"; readonly folder: Notes.Folder };
 
 const transferNotices = {
-  Done: "Saved.",
-  NotDone: "The file couldn't be saved.",
-  Unsure: "Alpha couldn't confirm the file. Check it before trying again.",
-  NoAccess: "The selected file couldn't be accessed.",
-  Unread: "This file must contain readable text.",
+  Done: "Saved",
+  NotDone: "Couldn't save",
+  Unsure: "Save unconfirmed",
+  NoAccess: "File inaccessible",
+  Unread: "Unreadable text",
 } as const;
 
 function segmentIndexFor(segments: ReadonlyArray<unknown>, offsetMs: number, count: number, maxAllowed: number): number {
@@ -137,9 +137,9 @@ function EditorScreen({ runtime, saved }: { readonly runtime: Runtime; readonly 
     if (reviewed && actions.can(event, "Owner")) void actions.send(event, "Owner");
   };
   const editable = owner({ type: "edit", kept: true });
-  const status = current.draft.sync === "Saving" ? "Saving…" : current.failed ? "Couldn't save the note"
-    : current.full ? "There isn't room to keep your draft" : current.told === "WasUnknown" ? "Alpha couldn't confirm the deletion"
-      : current.told === "WasRefused" ? "Couldn't delete the note" : current.told === "WasFull" ? "Recently deleted is full" : undefined;
+  const status = current.draft.sync === "Saving" ? "Saving…" : current.failed ? "Couldn't save"
+    : current.full ? "Storage full" : current.told === "WasUnknown" ? "Delete unconfirmed"
+      : current.told === "WasRefused" ? "Couldn't delete" : current.told === "WasFull" ? "Recently deleted is full" : undefined;
   const discarding = owner({ type: "discardDraft" });
   const pinningNew = owner({ type: "pinNew", kept: true });
   const sharingNew = owner({ type: "shareNew", kept: true });
@@ -209,13 +209,13 @@ function EditorScreen({ runtime, saved }: { readonly runtime: Runtime; readonly 
           close={() => { if (actions.can(closeShare, "Owner")) void actions.send(closeShare, "Owner"); }}
           choose={chooseDestination} canSave={!native() || hasDocuments}
           restore={() => (shareRef.current ?? moreRef.current)?.focus({ preventScroll: true })} />
-        {current.draft.sync === "Conflicted" && <Alert variant="warn" className="mb-2">This note changed while you were writing.
+        {current.draft.sync === "Conflicted" && <Alert variant="warn" className="mb-2">Note changed
           <div className="mt-2 flex flex-wrap gap-2">
             {owner({ type: "keepMine" }) && <Button size="sm" onClick={() => action("keepMine")}>Keep mine</Button>}
             {owner({ type: "takeSaved" }) && <Button size="sm" variant="secondary" onClick={() => action("takeSaved")}>Use saved note</Button>}
           </div>
         </Alert>}
-        {current.gone && <Alert variant="warn" className="mb-2">This note was deleted while you were writing.
+        {current.gone && <Alert variant="warn" className="mb-2">Note deleted
           <div className="mt-2 flex flex-wrap gap-2">
             {owner({ type: "keepAsNew" }) && <Button size="sm" onClick={() => action("keepAsNew")}>Keep as a new note</Button>}
           </div>
@@ -263,10 +263,10 @@ function LinkedNote({ runtime, collection }: { readonly runtime: Runtime; readon
       </MenuContent>
     </Menu>}
     feedback={<>
-      {state.changed && <Alert variant="warn" className="mt-4">This note changed. Reopen it to continue.</Alert>}
-      {state.removal.outcome === "Refused" && <Alert variant="warn" className="mt-4">Couldn’t remove the web source.</Alert>}
-      {state.removal.outcome === "Unknown" && <Alert variant="warn" className="mt-4">Alpha couldn’t confirm removing the web source.</Alert>}
-      {state.review.showing && <Alert variant="warn" className="mt-4">Remove the web source from this note?
+      {state.changed && <Alert variant="warn" className="mt-4">Note changed</Alert>}
+      {state.removal.outcome === "Refused" && <Alert variant="warn" className="mt-4">Couldn't remove source</Alert>}
+      {state.removal.outcome === "Unknown" && <Alert variant="warn" className="mt-4">Removal unconfirmed</Alert>}
+      {state.review.showing && <Alert variant="warn" className="mt-4">Remove web source?
         <div className="mt-2 flex gap-2">
           {close && <Button variant="secondary" onClick={close}>Cancel</Button>}
           {link.can(confirmRemove, "Owner") && <Button variant="destructive" onClick={() => void link.send(confirmRemove, "Owner")}>Remove</Button>}
@@ -412,8 +412,8 @@ function VoiceNote({ runtime, collection }: { readonly runtime: Runtime; readonl
     onBack={voice.can(back, "Owner") ? () => void voice.send(back, "Owner") : undefined}
     feedback={<>
       <TransferNotice runtime={runtime} />
-      {state.shareNotice === "Copied" && <Alert variant="info" className="mt-4">Note text copied.</Alert>}
-      {state.shareNotice === "ShareUnavailable" && <Alert variant="warn" className="mt-4">Sharing is unavailable.</Alert>}
+      {state.shareNotice === "Copied" && <Alert variant="info" className="mt-4">Copied</Alert>}
+      {state.shareNotice === "ShareUnavailable" && <Alert variant="warn" className="mt-4">Sharing unavailable</Alert>}
       <NoteSharePanel open={state.sharing && current}
         close={() => { if (voice.can(closeShare, "Owner")) void voice.send(closeShare, "Owner"); }}
         choose={chooseDestination} canSave={!native() || runtime.runSync(NoteDocuments).available}
@@ -424,17 +424,16 @@ function VoiceNote({ runtime, collection }: { readonly runtime: Runtime; readonl
         <span className="text-sm text-muted-foreground">Transcribing…</span>
         {voice.can(cancel, "Owner") && <Button variant="ghost" size="sm" aria-label="Cancel transcription" onClick={() => void voice.send(cancel, "Owner")}>Cancel</Button>}
       </div>}
-      {state.deaf && <Alert variant="warn" className="mt-4">This recording couldn't be transcribed</Alert>}
+      {state.deaf && <Alert variant="warn" className="mt-4">Transcription failed</Alert>}
       {canRetry && <Button className="mt-4" variant="secondary" onClick={() => generate(true)}>Try again</Button>}
       {pending !== undefined && voice.can(showTranscript, "Owner") && <Button className="mt-4" variant="secondary" onClick={() => void voice.send(showTranscript, "Owner")}>Review transcript</Button>}
-      {state.writing.outcome === "Refused" && <Alert variant="warn" className="mt-4">{pinWrite ? "The pin couldn’t be changed." : "The transcript couldn’t be added. Reopen the note to review its saved version."}</Alert>}
-      {state.writing.outcome === "Unknown" && <Alert variant="warn" className="mt-4">{pinWrite ? "Alpha couldn’t confirm the pin change. Reopen the note to check." : "Alpha couldn’t confirm the transcript was added. Reopen the note to check."}</Alert>}
-      {state.play.status === "Failed" && <Alert variant="warn" className="mt-4">This recording couldn't be played</Alert>}
-      {state.unconfirmed && <Alert variant="warn" className="mt-4">Playback couldn’t be stopped. Try again.</Alert>}
+      {state.writing.outcome === "Refused" && <Alert variant="warn" className="mt-4">{pinWrite ? "Couldn't update pin" : "Couldn't add transcript"}</Alert>}
+      {state.writing.outcome === "Unknown" && <Alert variant="warn" className="mt-4">{pinWrite ? "Pin unconfirmed" : "Transcript unconfirmed"}</Alert>}
+      {state.play.status === "Failed" && <Alert variant="warn" className="mt-4">Playback failed</Alert>}
+      {state.unconfirmed && <Alert variant="warn" className="mt-4">Couldn't stop playback</Alert>}
       <Dialog open={pending !== undefined && state.review.showing} onOpenChange={(open) => { if (!open && state.review.showing && voice.can(back, "Owner")) void voice.send(back, "Owner"); }}>
-        <DialogContent>
+        <DialogContent aria-describedby={undefined}>
           <DialogTitle>Review transcript</DialogTitle>
-          <DialogDescription>Read the transcript before you add it to the voice note.</DialogDescription>
           <div className="max-h-60 overflow-y-auto whitespace-pre-wrap">{pending?.lines.map((line) => <p key={`${line.at}:${line.t}`} className="mb-2">{line.t}</p>)}</div>
           <div className="flex justify-end gap-2">
             {voice.can(back, "Owner") && <Button variant="secondary" onClick={() => void voice.send(back, "Owner")}>Cancel</Button>}
@@ -566,8 +565,8 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const startSelection = { type: "beginSelection", covered: draftWaiting } as const;
   const reviewSelection = { type: "reviewSelection", available: bin.state !== undefined && Trash.ready(bin.state) } as const;
   const closeSelection = () => listEvent({ type: "back" });
-  const selectionNotice = state.selectionResult === "UnknownSelection" ? "Alpha couldn’t confirm every deletion. Check Recently deleted before trying again."
-    : state.selectionResult === "RefusedSelection" ? "The remaining notes couldn’t be moved to Recently deleted." : undefined;
+  const selectionNotice = state.selectionResult === "UnknownSelection" ? "Deletion unconfirmed"
+    : state.selectionResult === "RefusedSelection" ? "Some notes not deleted" : undefined;
   const folder = state.folders.find((item) => item.id === state.filter);
   const folderChange = (op: "AddFolder" | "RenameFolder" | "RemoveFolder", key: number, name: string): Notes.Event =>
     ({ type: "change", c: { ...Notes.nothing, op, folder: key, name, base: state.shelf }, covered: draftWaiting });
@@ -634,7 +633,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
           <Button type="button" variant="ghost" onClick={() => { setForm(undefined); optionsRef.current?.focus({ preventScroll: true }); }}>Cancel</Button>
         </form>}
         {draftWaiting && !writing.showing && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-muted p-2">
-          <span className="mr-auto text-sm">{writing.unreadable ? "The unsaved draft could not be read back" : `Unsaved ${draft?.title.trim() || "note"}`}</span>
+          <span className="mr-auto text-sm">{writing.unreadable ? "Draft unreadable" : `Unsaved ${draft?.title.trim() || "note"}`}</span>
           {writing.unreadable && hasDocuments && transfer.can(rescueDraft, "Owner") && <Button size="sm" onClick={() => void transfer.send(rescueDraft, "Owner")}>Save out draft</Button>}
           {editor.can({ type: "askDrop" }, "Owner") && <Button size="sm" variant="secondary" onClick={() => void editor.send({ type: "askDrop" }, "Owner")}>Discard draft</Button>}
           {writing.dropping && editor.can({ type: "cancelDrop" }, "Owner") && <Button size="sm" variant="secondary" onClick={() => void editor.send({ type: "cancelDrop" }, "Owner")}>Keep draft</Button>}
@@ -642,8 +641,8 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
           {editor.can(reopen, "Owner") && <Button size="sm" onClick={() => void editor.send(reopen, "Owner")}>Reopen</Button>}
           {editor.can({ type: "discardDraft" }, "Owner") && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromise(writer.discard())}>Discard</Button>}
         </div>}
-        {state.writing.outcome === "Unknown" && <Alert variant="warn" className="mb-2">Alpha couldn't confirm the last change</Alert>}
-        {state.writing.outcome === "Refused" && <Alert variant="warn" className="mb-2">The note or folder couldn't be changed</Alert>}
+        {state.writing.outcome === "Unknown" && <Alert variant="warn" className="mb-2">Change unconfirmed</Alert>}
+        {state.writing.outcome === "Refused" && <Alert variant="warn" className="mb-2">Couldn't update</Alert>}
       </div>
       <ListedNotes
         runtime={runtime}
@@ -656,9 +655,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         selecting={selecting}
       />
       <ConfirmDialog open={over === undefined && state.selection === "Reviewing"} title={selected === 1 ? "Delete this note?" : `Delete ${selected} notes?`}
-        destructive confirmLabel="Delete" onCancel={closeSelection} onConfirm={() => void runtime.runPromise(deleteSelection())}>
-        The selected {selected === 1 ? "note will" : "notes will"} move to Recently deleted.
-      </ConfirmDialog>
+        destructive confirmLabel="Delete" onCancel={closeSelection} onConfirm={() => void runtime.runPromise(deleteSelection())} />
     </section>
     </Under>
     {over !== undefined && <Over key={over.key}>{over.page}</Over>}

@@ -1,5 +1,6 @@
 // spec/app/passwords/entry.md, "Story: Write a password entry"; spec/app/passwords/index.md, "Story: Add, change and delete a password"
 import { Banner, Button, Input, Label } from "@repo/ui";
+import { Sparkles } from "lucide-react";
 import type { Event, Vault } from "../../gen/app__passwords.ts";
 import type { EntryDraft } from "./passwords.vibe";
 
@@ -13,10 +14,10 @@ export interface EntryEditorProps {
 
 const problemCopy: Record<Vault["entry"]["problem"], string | undefined> = {
   Fine: undefined,
-  NoDetails: "Enter a name and at least one website before saving.",
-  NoPassword: "Type a password or generate one before saving.",
-  Retype: "The vault locked while editing. Retype or generate a password before saving.",
-  Refused: "The vault could not save this password.",
+  NoDetails: "Name and website required",
+  NoPassword: "Password required",
+  Retype: "Vault locked — retype password",
+  Refused: "Couldn’t save",
 };
 
 const generatedLengths = [16, 20, 32] as const;
@@ -88,21 +89,22 @@ export function EntryEditor({ state, draft, can, send, onDraftChange }: EntryEdi
             const ev: Event = { type: "typePassword", p: e.target.value };
             if (can(ev)) void send(ev);
           }}
-          placeholder={entry.generate ? `Will generate ${entry.chars}-character password` : entry.form === "Edit" ? "Leave blank to keep existing" : "Enter password"}
+          placeholder={entry.generate ? `${entry.chars} chars (auto)` : entry.form === "Edit" ? "Unchanged" : "Password"}
         />
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-caption text-muted-foreground">Generate:</span>
+        <Sparkles className="size-4 text-muted-foreground" aria-hidden />
         {generatedLengths.map((chars) => (
           <Button
             key={chars}
             variant={entry.generate && entry.chars === chars ? "primary" : "outline"}
             size="sm"
+            className="tabular-nums"
             disabled={!can({ type: "generate", chars })}
             onClick={() => void send({ type: "generate", chars })}
           >
-            {chars} chars
+            {chars}
           </Button>
         ))}
       </div>

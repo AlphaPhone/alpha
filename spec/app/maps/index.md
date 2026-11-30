@@ -1344,6 +1344,14 @@ pure def openNotification(m: Maps, journey: int, showable: bool): Stepped =
 pure def stepANotificationOpensOnlyWhatCanShow(before: Maps, via: str, after: Maps, out: List[Effect]): bool =
   out.every(e => match e { | BringMapsForward => via == "openNotification" and before.trip.away | _ => true })
 
+pure val eval_witness_canOpenNotification = (
+  ("changeAccount", 1),
+  ("answerCoverage", 1, true, true, false, { drive: true, transit: true, walk: true, bicycle: true }),
+  ("enterFromEvent", 7, 1), "continueDisclosure", ("observeLocation", P::Granted), "openDirections",
+  ("planFrom", N::Coordinates, 0, 0), ("answerRoute", 1, true, 2, 1), "startGuidance", ("serviceReport", 1, true), "leaveMaps",
+  ("openNotification", 1, true)
+)
+
 pure def canStopFromNotification(m: Maps, journey: int): bool = N::canStopJourney(m.trip, journey)
 
 pure def stopFromNotification(m: Maps, journey: int): Stepped =

@@ -343,6 +343,29 @@ const session = started(effect {
   try Stream.runDrain(Stream.switchMap(checks, () => Stream.fromEffectDrain(recheck())))
 }, "the cloud session")
 
+// spec/app/inbox/index.md, "Story: See my mail"
+const liveRefresh = started(effect {
+  const shell = try Shell
+  const device = try Device
+  const list = try Inbox.Machine
+  const active = Stream.changes(Stream.map(
+    Stream.zipLatest(
+      Stream.map(shell.changes, (state) => showing(state, "Inbox")),
+      Stream.concat(Stream.fromEffect(device.showing()), device.visible),
+    ),
+    ([onInbox, visible]) => onInbox && visible,
+  ))
+  try Stream.runDrain(Stream.switchMap(active, (live) =>
+    live
+      ? Stream.mapEffect(Stream.fromSchedule(Schedule.spaced("60 seconds")), effect () => {
+          const state = try list.get()
+          if (state.list.status === "Loaded" && !state.saved && state.selected.query === "" && Inbox.canRefresh(state)) {
+            try contained(list.send({ type: "refresh" }), "auto-refreshing Inbox")
+          }
+        })
+      : Stream.empty))
+}, "auto-refreshing Inbox")
+
 // spec/app/inbox/index.md, "Back from a search shows its folder without the search, before Back leaves Inbox"
 /** Leaving Inbox closes a search field with nothing searched, so the next visit opens on the folder. */
 const leaving = started(effect {
@@ -402,4 +425,4 @@ const home = started(effect {
 }, "telling Home")
 
 /** Gmail's list, from launch: kept across restarts, read through the owner's cloud, and checked again each time Inbox opens. */
-export const mailbox = together(Layer.provideMerge(kept, Layer.provide(mail, savedBodies)), session, leaving, home, signIns, prefetch)
+export const mailbox = together(Layer.provideMerge(kept, Layer.provide(mail, savedBodies)), session, liveRefresh, leaving, home, signIns, prefetch)

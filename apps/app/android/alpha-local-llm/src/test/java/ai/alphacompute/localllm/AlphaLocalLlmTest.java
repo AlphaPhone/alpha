@@ -309,6 +309,431 @@ public final class AlphaLocalLlmTest {
         }
     }
 
+    @Test public void inferenceHostSupportsMtpVisionAndIsolatedEmbeddingsWithoutEvictingTextContext() throws Exception {
+        Path tempDir = Files.createTempDirectory("alpha-local-llm-multimodal-");
+        Path modelsDir = tempDir.resolve("models");
+        Path socketPath = tempDir.resolve("ipc/local-llm.sock");
+        AlphaLocalLlmCatalog.ModelEntry gemma = AlphaLocalLlmCatalog.defaultChatModel();
+        AlphaLocalLlmCatalog.Artifact mtp = gemma.optionalArtifacts().get(0);
+        AlphaLocalLlmCatalog.Artifact vision = gemma.optionalArtifacts().get(1);
+
+        Path gemmaDir = modelsDir.resolve(gemma.id());
+        Files.createDirectories(gemmaDir.resolve("mtp"));
+        Files.createDirectories(gemmaDir.resolve("vision"));
+        Files.write(gemmaDir.resolve(mtp.relativePath()), new byte[] { 1, 2, 3, 4 });
+        Files.write(gemmaDir.resolve(vision.relativePath()), new byte[] { 5, 6, 7, 8 });
+
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            modelsDir.toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 7326L; }
+                @Override public long freeDiskMb() { return 100_000L; }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline test"); }
+        );
+
+        List<String> openedBundles = new ArrayList<>();
+        List<String> seenDrafters = new ArrayList<>();
+        List<String> seenMmprojs = new ArrayList<>();
+        AtomicInteger closedContexts = new AtomicInteger(0);
+
+        AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            private long nextHandle = 100L;
+            @Override public boolean isAvailable() { return true; }
+            @Override public boolean isVisionAvailable() { return true; }
+            @Override public boolean isEmbedAvailable() { return true; }
+            @Override public long openContext(String bundleDir) {
+                openedBundles.add(bundleDir);
+                return ++nextHandle;
+            }
+            @Override public void closeContext(long contextHandle) { closedContexts.incrementAndGet(); }
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) { return new int[] { 10, 20 }; }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
+                seenDrafters.add(drafterPath);
+                return 501L;
+            }
+            @Override public void prefill(long streamHandle, int[] tokens) {}
+            @Override public String nextStep(long streamHandle, int maxStepTokens) {
+                return "{\"text\":\"Ready<end_of_turn>\",\"done\":true,\"nout\":1}";
+            }
+            @Override public void resetStream(long streamHandle) {}
+            @Override public void closeStream(long streamHandle) {}
+            @Override public String describeImage(long contextHandle, byte[] imageBytes, String mmprojPath, String prompt) {
+                seenMmprojs.add(mmprojPath);
+                return "A Pixel 10a home screen (" + imageBytes.length + " bytes)";
+            }
+            @Override public float[] embed(long contextHandle, byte[] textUtf8, int pooling) {
+                assertEquals(AlphaLocalInferenceHost.POOLING_CLS, pooling);
+                return new float[] { 0.25f, -0.5f, 0.75f };
+            }
+        };
+
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, fakeEngine, hostUnixSocketServerFactory());
+        host.start();
+        try {
+            try (SocketChannel client = openHostUnixClient(socketPath)) {
+                BufferedWriter out = new BufferedWriter(new OutputStreamWriter(Channels.newOutputStream(client), StandardCharsets.UTF_8));
+                BufferedReader in = new BufferedReader(new InputStreamReader(Channels.newInputStream(client), StandardCharsets.UTF_8));
+
+                out.write(new JSONObject()
+                    .put("id", "gen-1")
+                    .put("op", "generate")
+                    .put("modelId", gemma.id())
+                    .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "Hi")))
+                    .toString());
+                out.write('\n');
+                out.flush();
+                JSONObject genResp = new JSONObject(in.readLine());
+                assertTrue(genResp.getBoolean("ok"));
+                assertTrue(genResp.getBoolean("mtpActive"));
+                assertEquals("Ready", genResp.getString("text"));
+                assertEquals(1, seenDrafters.size());
+                assertTrue(seenDrafters.get(0).endsWith(mtp.relativePath()));
+
+                out.write(new JSONObject()
+                    .put("id", "vis-1")
+                    .put("op", "describe_image")
+                    .put("modelId", gemma.id())
+                    .put("imageBase64", java.util.Base64.getEncoder().encodeToString(new byte[] { 9, 8, 7 }))
+                    .put("prompt", "What is on screen?")
+                    .toString());
+                out.write('\n');
+                out.flush();
+                JSONObject visResp = new JSONObject(in.readLine());
+                assertTrue(visResp.getBoolean("ok"));
+                assertTrue(visResp.getString("text").contains("3 bytes"));
+                assertEquals(1, seenMmprojs.size());
+                assertTrue(seenMmprojs.get(0).endsWith(vision.relativePath()));
+
+                out.write(new JSONObject()
+                    .put("id", "emb-1")
+                    .put("op", "embed")
+                    .put("modelId", AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID)
+                    .put("text", "Alpha Phone offline memory")
+                    .toString());
+                out.write('\n');
+                out.flush();
+                JSONObject embResp = new JSONObject(in.readLine());
+                assertTrue(embResp.getBoolean("ok"));
+                assertEquals(3, embResp.getInt("dimensions"));
+                assertEquals(3, embResp.getJSONArray("embedding").length());
+                assertEquals(0, closedContexts.get());
+                assertEquals(2, openedBundles.size());
+            }
+            assertTrue(host.onTrimMemory(80));
+            assertEquals(2, closedContexts.get());
+        } finally {
+            host.stop();
+        }
+    }
+
+    @Test public void modelManagerAdoptsPreStagedFlatAndBundleModelsOnFirstBoot() throws Exception {
+        Path tempDir = Files.createTempDirectory("alpha-local-llm-prestage-");
+        Path modelsDir = tempDir.resolve("models");
+        Files.createDirectories(modelsDir);
+
+        AlphaLocalLlmCatalog.ModelEntry gemma = AlphaLocalLlmCatalog.defaultChatModel();
+        AlphaLocalLlmCatalog.Artifact mtp = gemma.optionalArtifacts().get(0);
+        AlphaLocalLlmCatalog.Artifact vision = gemma.optionalArtifacts().get(1);
+        AlphaLocalLlmCatalog.ModelEntry bge = AlphaLocalLlmCatalog.byId(AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID);
+
+        createSparseFile(modelsDir.resolve(gemma.fileName()), gemma.sizeBytes());
+        createSparseFile(modelsDir.resolve(mtp.fileName()), mtp.sizeBytes());
+        createSparseFile(modelsDir.resolve(vision.fileName()), vision.sizeBytes());
+        createSparseFile(modelsDir.resolve(bge.fileName()), bge.sizeBytes());
+
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            modelsDir.toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 7326L; }
+                @Override public long freeDiskMb() { return 100_000L; }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline pre-stage test"); }
+        );
+
+        assertTrue(manager.isInstalled(gemma));
+        assertTrue(manager.isOptionalArtifactInstalled(gemma, mtp));
+        assertTrue(manager.isOptionalArtifactInstalled(gemma, vision));
+        assertTrue(manager.isInstalled(bge));
+        assertEquals(gemma.id(), manager.activeModelId());
+        assertEquals("ready", manager.activeStatus());
+
+        JSONObject status = manager.statusJson(true, "/tmp/local-llm.sock");
+        assertEquals("ready", status.getString("activeStatus"));
+        JSONObject gemmaStatus = status.getJSONArray("models").getJSONObject(0);
+        assertTrue(gemmaStatus.getBoolean("installed"));
+        assertTrue(gemmaStatus.getBoolean("active"));
+        assertEquals(2, gemmaStatus.getJSONArray("installedOptionalArtifacts").length());
+    }
+
+    @Test public void inferenceHostReusesPersistentStreamAcrossTurnsAndClosesOnUnloadOrSwitch() throws Exception {
+        Path tempDir = Files.createTempDirectory("alpha-local-llm-reuse-");
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            tempDir.resolve("models").toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 7326L; }
+                @Override public long freeDiskMb() { return 100_000L; }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline reuse test"); }
+        );
+
+        AtomicInteger openContexts = new AtomicInteger(0);
+        AtomicInteger closeContexts = new AtomicInteger(0);
+        AtomicInteger openStreams = new AtomicInteger(0);
+        AtomicInteger resetStreams = new AtomicInteger(0);
+        AtomicInteger closeStreams = new AtomicInteger(0);
+        List<String> closeOrder = new ArrayList<>();
+        AtomicBoolean allowReset = new AtomicBoolean(true);
+
+        AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            private int turn;
+            @Override public boolean isAvailable() { return true; }
+            @Override public long openContext(String bundleDir) { return 100L + openContexts.incrementAndGet(); }
+            @Override public void closeContext(long contextHandle) {
+                closeOrder.add("context:" + contextHandle);
+                closeContexts.incrementAndGet();
+            }
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) { return new int[] { 1, 2, 3 }; }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
+                return 200L + openStreams.incrementAndGet();
+            }
+            @Override public void prefill(long streamHandle, int[] tokens) { turn++; }
+            @Override public String nextStep(long streamHandle, int maxStepTokens) {
+                return "{\"text\":\"Turn " + turn + " ok<end_of_turn>\",\"done\":true,\"nout\":3}";
+            }
+            @Override public void resetStream(long streamHandle) { resetStreams.incrementAndGet(); }
+            @Override public boolean tryResetStream(long streamHandle) {
+                resetStreams.incrementAndGet();
+                return allowReset.get();
+            }
+            @Override public void closeStream(long streamHandle) {
+                closeOrder.add("stream:" + streamHandle);
+                closeStreams.incrementAndGet();
+            }
+        };
+
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(
+            tempDir.resolve("ipc/local-llm.sock"),
+            manager,
+            fakeEngine,
+            hostUnixSocketServerFactory()
+        );
+
+        List<AlphaLocalChatTemplate.ChatMessage> msg = List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Hello"));
+        AlphaLocalChatTemplate.ParsedCompletion first = host.generate(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, msg, List.of(), 16, 0.2f, null);
+        assertEquals("Turn 1 ok", first.text());
+        assertTrue(host.lastGenerationMetrics().coldLoad());
+        assertEquals(1, openContexts.get());
+        assertEquals(1, openStreams.get());
+        assertEquals(0, resetStreams.get());
+        assertEquals(0, closeStreams.get());
+
+        AlphaLocalChatTemplate.ParsedCompletion second = host.generate(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, msg, List.of(), 32, 0.0f, null);
+        assertEquals("Turn 2 ok", second.text());
+        assertFalse(host.lastGenerationMetrics().coldLoad());
+        assertTrue(host.lastGenerationMetrics().tokensPerSecond() > 0.0d);
+        assertEquals(1, openContexts.get());
+        assertEquals(1, openStreams.get());
+        assertEquals(1, resetStreams.get());
+        assertEquals(0, closeStreams.get());
+
+        Thread.currentThread().interrupt();
+        try {
+            AlphaLocalChatTemplate.ParsedCompletion interrupted = host.generate(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, msg, List.of(), 0, 0.2f, null);
+            assertEquals("", interrupted.text());
+            assertEquals(1, openStreams.get());
+            assertEquals(2, resetStreams.get());
+        } finally {
+            assertTrue(Thread.interrupted());
+        }
+
+        allowReset.set(false);
+        AlphaLocalChatTemplate.ParsedCompletion fallback = host.generate(AlphaLocalLlmCatalog.DEFAULT_MODEL_ID, msg, List.of(), 32, 0.2f, null);
+        assertEquals("Turn 4 ok", fallback.text());
+        assertTrue(host.lastGenerationMetrics().coldLoad());
+        assertEquals(2, openStreams.get());
+        assertEquals(3, resetStreams.get());
+        assertEquals(1, closeStreams.get());
+
+        allowReset.set(true);
+        AlphaLocalChatTemplate.ParsedCompletion switched = host.generate("qwen3.5-4b-q4", msg, List.of(), 32, 0.2f, null);
+        assertEquals("Turn 5 ok", switched.text());
+        assertEquals(2, openContexts.get());
+        assertEquals(3, openStreams.get());
+        assertEquals(2, closeStreams.get());
+        assertEquals(1, closeContexts.get());
+
+        closeOrder.clear();
+        host.unload();
+        assertEquals(3, closeStreams.get());
+        assertEquals(2, closeContexts.get());
+        assertEquals(List.of("stream:203", "context:102"), closeOrder);
+    }
+
+    @Test public void inferenceHostBypassesMtpForLongPromptsAndReusesPlainStream() throws Exception {
+        Path tempDir = Files.createTempDirectory("alpha-local-llm-mtp-guard-");
+        Path modelsDir = tempDir.resolve("models");
+        Path socketPath = tempDir.resolve("ipc/local-llm.sock");
+        AlphaLocalLlmCatalog.ModelEntry gemma = AlphaLocalLlmCatalog.defaultChatModel();
+        AlphaLocalLlmCatalog.Artifact mtp = gemma.optionalArtifacts().get(0);
+        Path gemmaDir = modelsDir.resolve(gemma.id());
+        Files.createDirectories(gemmaDir.resolve("mtp"));
+        Files.write(gemmaDir.resolve(mtp.relativePath()), new byte[] { 1, 2, 3, 4 });
+
+        AlphaLocalModelManager manager = new AlphaLocalModelManager(
+            modelsDir.toFile(),
+            () -> false,
+            new AlphaLocalModelManager.DeviceMetricsProvider() {
+                @Override public long totalRamMb() { return 7326L; }
+                @Override public long freeDiskMb() { return 100_000L; }
+            },
+            (url, resumeFrom) -> { throw new IOException("Offline MTP guard test"); }
+        );
+
+        AtomicInteger openStreams = new AtomicInteger(0);
+        AtomicInteger resetStreams = new AtomicInteger(0);
+        AtomicInteger closeStreams = new AtomicInteger(0);
+        AtomicInteger forcedTokenCount = new AtomicInteger(0);
+        List<String> seenDrafters = new ArrayList<>();
+        java.util.Map<Long, Boolean> streamUsesMtp = new java.util.HashMap<>();
+
+        AlphaLocalInferenceHost.NativeLlmEngine fakeEngine = new AlphaLocalInferenceHost.NativeLlmEngine() {
+            @Override public boolean isAvailable() { return true; }
+            @Override public long openContext(String bundleDir) { return 301L; }
+            @Override public void closeContext(long contextHandle) {}
+            @Override public int[] tokenize(long contextHandle, byte[] promptUtf8) {
+                int override = forcedTokenCount.get();
+                int count = override > 0 ? override : Math.max(1, promptUtf8.length / 3);
+                int[] tokens = new int[count];
+                Arrays.fill(tokens, 7);
+                return tokens;
+            }
+            @Override public long openStream(long contextHandle, int maxTokens, float temperature, float topP, int topK, int nGpuLayers, String drafterPath) {
+                seenDrafters.add(drafterPath);
+                long handle = 400L + openStreams.incrementAndGet();
+                streamUsesMtp.put(handle, drafterPath != null && !drafterPath.isEmpty());
+                return handle;
+            }
+            @Override public void prefill(long streamHandle, int[] tokens) {
+                if (Boolean.TRUE.equals(streamUsesMtp.get(streamHandle)) && tokens.length > 512) {
+                    throw new AssertionError("MTP prefill exceeded 512-token native batch limit: " + tokens.length);
+                }
+            }
+            @Override public String nextStep(long streamHandle, int maxStepTokens) {
+                return "{\"text\":\"Safe reply<end_of_turn>\",\"done\":true,\"nout\":2}";
+            }
+            @Override public void resetStream(long streamHandle) { resetStreams.incrementAndGet(); }
+            @Override public boolean tryResetStream(long streamHandle) {
+                resetStreams.incrementAndGet();
+                return true;
+            }
+            @Override public void closeStream(long streamHandle) { closeStreams.incrementAndGet(); }
+        };
+
+        AlphaLocalInferenceHost host = new AlphaLocalInferenceHost(socketPath, manager, fakeEngine, hostUnixSocketServerFactory());
+        host.start();
+        try (SocketChannel client = openHostUnixClient(socketPath)) {
+            BufferedWriter out = new BufferedWriter(new OutputStreamWriter(Channels.newOutputStream(client), StandardCharsets.UTF_8));
+            BufferedReader in = new BufferedReader(new InputStreamReader(Channels.newInputStream(client), StandardCharsets.UTF_8));
+
+            out.write(new JSONObject()
+                .put("id", "short-1")
+                .put("op", "generate")
+                .put("modelId", gemma.id())
+                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", "Hello Alpha")))
+                .toString());
+            out.write('\n');
+            out.flush();
+            JSONObject shortResp = new JSONObject(in.readLine());
+            assertTrue(shortResp.getBoolean("ok"));
+            assertTrue(shortResp.getBoolean("mtpActive"));
+            assertTrue(host.lastGenerationMetrics().mtpActive());
+            assertEquals(1, openStreams.get());
+            assertTrue(seenDrafters.get(0).endsWith(mtp.relativePath()));
+
+            String longPlannerPrompt = "You are Alpha, an on-device assistant. " + "planner context step ".repeat(115);
+            assertTrue(longPlannerPrompt.length() >= 2400);
+            out.write(new JSONObject()
+                .put("id", "long-1")
+                .put("op", "generate")
+                .put("modelId", gemma.id())
+                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", longPlannerPrompt)))
+                .toString());
+            out.write('\n');
+            out.flush();
+            JSONObject longFirst = new JSONObject(in.readLine());
+            assertTrue(longFirst.getBoolean("ok"));
+            assertFalse(longFirst.getBoolean("mtpActive"));
+            assertFalse(host.lastGenerationMetrics().mtpActive());
+            assertTrue(host.lastGenerationMetrics().promptTokens() > AlphaLocalInferenceHost.MTP_MAX_SAFE_PROMPT_TOKENS);
+            assertEquals(2, openStreams.get());
+            assertEquals(1, closeStreams.get());
+            assertEquals("", seenDrafters.get(1));
+
+            out.write(new JSONObject().put("id", "status-1").put("op", "status").toString());
+            out.write('\n');
+            out.flush();
+            JSONObject statusResp = new JSONObject(in.readLine());
+            assertTrue(statusResp.getBoolean("ok"));
+            assertFalse(statusResp.getBoolean("mtpActive"));
+
+            out.write(new JSONObject()
+                .put("id", "long-2")
+                .put("op", "generate")
+                .put("modelId", gemma.id())
+                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", longPlannerPrompt + " turn 2")))
+                .toString());
+            out.write('\n');
+            out.flush();
+            JSONObject longSecond = new JSONObject(in.readLine());
+            assertTrue(longSecond.getBoolean("ok"));
+            assertFalse(longSecond.getBoolean("mtpActive"));
+            assertFalse(longSecond.getBoolean("coldLoad"));
+            assertEquals(2, openStreams.get());
+            assertEquals(1, resetStreams.get());
+            assertEquals(1, closeStreams.get());
+
+            forcedTokenCount.set(AlphaLocalInferenceHost.MTP_MAX_SAFE_PROMPT_TOKENS);
+            AlphaLocalChatTemplate.ParsedCompletion exactLimit = host.generate(
+                gemma.id(),
+                List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Boundary 500")),
+                List.of(),
+                32,
+                0.0f,
+                null
+            );
+            assertEquals("Safe reply", exactLimit.text());
+            assertTrue(host.lastGenerationMetrics().mtpActive());
+            assertEquals(3, openStreams.get());
+            assertTrue(seenDrafters.get(2).endsWith(mtp.relativePath()));
+
+            forcedTokenCount.set(AlphaLocalInferenceHost.MTP_MAX_SAFE_PROMPT_TOKENS + 1);
+            AlphaLocalChatTemplate.ParsedCompletion overLimit = host.generate(
+                gemma.id(),
+                List.of(AlphaLocalChatTemplate.ChatMessage.of("user", "Boundary 501")),
+                List.of(),
+                32,
+                0.0f,
+                null
+            );
+            assertEquals("Safe reply", overLimit.text());
+            assertFalse(host.lastGenerationMetrics().mtpActive());
+            assertEquals(4, openStreams.get());
+            assertEquals("", seenDrafters.get(3));
+        } finally {
+            host.stop();
+        }
+    }
+
+    private static void createSparseFile(Path path, long sizeBytes) throws IOException {
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(path.toFile(), "rw")) {
+            raf.setLength(sizeBytes);
+        }
+    }
+
     private static AlphaLocalInferenceHost.SocketServerFactory hostUnixSocketServerFactory() {
         return path -> {
             try {

@@ -5,7 +5,10 @@ lemma finish_ensures(s: Os)
   ensures (inv(s) ==> canFinish(s) ==> alwaysKnownGoodWasInstalled(finish(s)))
   ensures (inv(s) ==> canFinish(s) ==> alwaysInstalledWasApplied(finish(s)))
   ensures (inv(s) ==> canFinish(s) ==> alwaysNotRunUntilRun(finish(s)))
+  ensures (inv(s) ==> canFinish(s) ==> alwaysOsPointerFollowsVerifiedDownload(finish(s)))
+  ensures (inv(s) ==> canFinish(s) ==> alwaysOsReadBackMatchesCandidate(finish(s)))
   ensures (inv(s) ==> canFinish(s) ==> stepTheImageChangesOnlyByUpdateOrFallback(s, "finish", finish(s)))
+  ensures (inv(s) ==> canFinish(s) ==> stepOsPointerTimestampOnlyAdvances(s, "finish", finish(s)))
 {
   if inv(s) && canFinish(s) {
     FinishFilter(s);

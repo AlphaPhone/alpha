@@ -1,11 +1,34 @@
-// spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/provider.md, "Story: See where my requests go"; spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"; spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/google.md, "Story: See my Google accounts"; spec/app/account/access.md, "Story: Decide what the agent may change in Google"; spec/app/account/records.md, "Story: Restart after a failure that kept records"
-import { together } from "../runtime/index.vibe"
+// spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/provider.md, "Story: See where my requests go"; spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"; spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/google.md, "Story: See my Google accounts"; spec/app/account/access.md, "Story: Decide what the agent may change in Google"; spec/app/account/records.md, "Story: Restart after a failure that kept records"; spec/app/update/index.md, "Alpha holds what the phone reports, the owner's activity, the check, the saved offer and whether an install is under way"
+import * as Resident from "../../gen/app__account.effect.vibe"
+import * as Session from "../../gen/app__account__session.effect.vibe"
+import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
+import { started, together } from "../runtime/index.vibe"
+import { Engagements } from "../update/activity.vibe"
 import { billingMachine, changeMachine, codesMachine, planMachine } from "./machines.vibe"
 import { accountShelfLive } from "./bridge.vibe"
 import { accessMachine, googleMachine } from "./google.vibe"
 import { providerMachine } from "./provider.vibe"
 import { bindingMachine, recordsMachine, residentMachine } from "./resident.vibe"
 import { sessionMachine, signInMachine } from "./session.vibe"
+
+const accountConnecting = started(effect {
+  const ctx = try Effect.context<never>()
+  const engaged = Context.getOption(ctx, Engagements)
+  if (Option.isNone(engaged)) return
+  const resident = try Resident.Machine
+  const session = try Session.Machine
+  const signIn = try SignIn.Machine
+  const states = Stream.zipLatestAll(resident.changes, session.changes, signIn.changes)
+  const busy = Stream.changes(Stream.map(states, ([res, ses, auth]) =>
+    res.phase === "Starting" || res.phase === "Stopping"
+      || ses.work !== "Resting"
+      || auth.work !== "Resting" || auth.step === "Browser",
+  ))
+  try ensuring(
+    Stream.runForEach(busy, (connecting) => engaged.value.report("account", { connecting })),
+    ignore(engaged.value.report("account", { connecting: false })),
+  )
+}, "reporting account connection activity for updates")
 
 /**
  * Resident account machines ready to be added to `resident.vibe` by `@areas-builder`:
@@ -25,6 +48,7 @@ const accountResident = together(
   codesMachine,
   googleMachine,
   accessMachine,
+  accountConnecting,
 )
 
 /** Complete account area layer including Account's own kept-records review machine. */
