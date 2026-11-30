@@ -283,9 +283,10 @@ pure def readBackAnswered(c: Composer, ticket: int, ok: bool, wasSent: bool, by:
 
 ### A send posts with the "Also send to channel" choice the owner saw when tapping Send
 
-Only a thread reply offers the choice, so a send outside a thread never goes to
-the channel. Moving to another target or switching the choice while the send is
-recorded changes nothing about it.
+A message sent directly to a channel posts there with reply broadcasting off.
+For a thread reply, the choice records whether Slack also posts it to the parent
+channel. Moving to another target or switching the choice after tapping Send
+preserves the recorded target and broadcast choice.
 
 ```quint
 pure def alwaysSendBroadcastOnlyInThread(c: Composer): bool =
