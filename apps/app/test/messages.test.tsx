@@ -397,7 +397,7 @@ describe("Messages on an Alpha image", () => {
     await press("Allow Contacts access");
     await ready(alpha.runtime, Messages, "New draft", (s) => s.pane === "New" && s.book.grant === "Granted" && s.picker.status === "Loaded" && s.choices === 2);
 
-    // spec/app/messages/index.md, "A search starts the choices afresh, and more are read only when the phone said there are more": a search that matches no one says so
+    // spec/app/messages/index.md, "A search starts the choices afresh, and more are read only when the phone said there are more"; spec/app/messages/index.md, "A read of the choices that found no one is told apart from a failed read and missing access": a search that matches no one says so
     await fill("To", "Zed");
     await ready(alpha.runtime, Messages, "No contact matches", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.choices === 0);
     await vi.waitFor(async () => {
