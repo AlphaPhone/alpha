@@ -183,6 +183,7 @@ export function Wallet({ runtime, alpha }: WalletProps) {
   const refresh = { type: "refresh" } as const;
   const read = state.standing.status === "Loaded";
   const refused = state.changing.outcome === "Refused";
+  const making = state.change === "Making" && state.changing.outcome === "Sent";
   return (
     <section aria-label="Wallet" className="flex flex-1 flex-col gap-4 px-4 pt-2 pb-28">
       {state.standing.status === "Failed" && (
@@ -192,12 +193,11 @@ export function Wallet({ runtime, alpha }: WalletProps) {
       )}
       {state.custody === "SignInRequired" && <WalletSignIn alpha={alpha} />}
       {refused && <Alert variant="warn">{state.change === "Making" ? "Couldn’t create wallet" : "Couldn’t switch wallet"}</Alert>}
-      {state.custody === "NoWallet" && !read && state.standing.status !== "Failed" && <Spinner label="Reading the wallet" className="self-center" />}
-      {state.custody === "NoWallet" && read && (
+      {state.custody === "NoWallet" && making && <Spinner label="Setting up your wallet" className="self-center" />}
+      {state.custody === "NoWallet" && !making && !read && state.standing.status !== "Failed" && <Spinner label="Reading the wallet" className="self-center" />}
+      {state.custody === "NoWallet" && !making && read && (
         <EmptyState icon={<WalletIcon />} title={state.canHold ? "No wallet" : "Wallet unsupported"}>
-          {(can(make) || (state.canHold && state.change === "Making" && state.changing.outcome === "Sent")) && (
-            <Button loading={!can(make)} onClick={() => void send(make)}>Make wallet</Button>
-          )}
+          {can(make) && <Button onClick={() => void send(make)}>Make wallet</Button>}
         </EmptyState>
       )}
       {state.custody === "Off" && (
