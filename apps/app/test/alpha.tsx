@@ -1,4 +1,4 @@
-import { type Context, Effect, type Layer, type ManagedRuntime, Stream } from "effect";
+import { Cause, type Context, Effect, Exit, type Layer, type ManagedRuntime, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -42,7 +42,12 @@ export const filledPhoneKeypad = (alpha: Alpha, digits: number) =>
 
 const closing: (() => Promise<void>)[] = [];
 /** What each open Alpha was opened with: the world a journey moves, and the screens its `until` loads. */
-const opened = new WeakMap<Alpha, { world?: Scene; mounts: readonly Mount[] }>();
+const opened = new WeakMap<Alpha, {
+  readonly world?: Scene;
+  readonly mounts: readonly Mount[];
+  readonly stopping: AbortController;
+  readonly waiting: Set<Promise<void>>;
+}>();
 
 /** Reset document-level styles, alpha data attributes, fake browser overlays, and visibility state between tests. */
 export function resetDocument() {
@@ -90,7 +95,8 @@ export async function openOver(
       ? options.requireNativeSignIn === true
       : false;
   const alpha = boot(platform, mounts, requireNativeSignIn);
-  opened.set(alpha, { world, mounts });
+  const fixture = { world, mounts, stopping: new AbortController(), waiting: new Set<Promise<void>>() };
+  opened.set(alpha, fixture);
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   await drawn(async () => {
@@ -101,9 +107,14 @@ export async function openOver(
   const close = async () => {
     if (!open) return;
     open = false;
-    await drawn(() => root.unmount());
-    host.remove();
-    await alpha.dispose();
+    fixture.stopping.abort();
+    await Promise.allSettled(fixture.waiting);
+    try {
+      await drawn(() => root.unmount());
+    } finally {
+      host.remove();
+      await alpha.dispose();
+    }
   };
   closing.push(close);
   return { alpha, close };
@@ -111,10 +122,20 @@ export async function openOver(
 
 /** Wait, with every screen of `alpha` loaded, until the machine `key` names in `runtime` reaches a state `ok` accepts, and React has drawn it. */
 export async function until<I, S>(alpha: Alpha, runtime: ManagedRuntime.ManagedRuntime<I, unknown>, key: Context.Key<I, { readonly changes: Stream.Stream<S> }>, ok: (state: S) => boolean) {
-  await drawn(async () => {
-    await Promise.allSettled((opened.get(alpha)?.mounts ?? []).map((mount) => mount.load()));
-    await runtime.runPromise(Effect.flatMap(key, (machine) => Stream.runHead(Stream.filter(machine.changes, ok))));
+  const fixture = opened.get(alpha);
+  let failure: Cause.Cause<unknown> | undefined;
+  const waiting = drawn(async () => {
+    await Promise.allSettled((fixture?.mounts ?? []).map((mount) => mount.load()));
+    const outcome = await runtime.runPromiseExit(Effect.flatMap(key, (machine) => Stream.runHead(Stream.filter(machine.changes, ok))), { signal: fixture?.stopping.signal });
+    if (Exit.isFailure(outcome)) failure = outcome.cause;
   });
+  fixture?.waiting.add(waiting);
+  try {
+    await waiting;
+    if (failure !== undefined) throw Cause.squash(failure);
+  } finally {
+    fixture?.waiting.delete(waiting);
+  }
 }
 
 /** Let `ms` pass, in the world and on the clock of `alpha`. */
