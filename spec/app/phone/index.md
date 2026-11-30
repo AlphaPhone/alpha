@@ -3,9 +3,8 @@
 The phone app on an Alpha image that admits it: Recents, the Keypad and,
 while the carrier's visual voicemail is ready, Voicemail as tabs, and a
 Contacts tab, which opens [Contacts](../contacts/): Contacts has no Home
-tile. Alpha
-never calls on its own. Every call the owner starts here is handed to the
-phone: placed through Telecom where Alpha holds the dialer role, else opened
+tile. Alpha never calls on its own. Every call the owner starts here is
+handed to the phone: placed through Telecom where Alpha holds the dialer role, else opened
 in the dial screen with the number, and the phone's own call screen owns
 every live call. Alpha keeps only what the phone last said
 about calls and the carrier. Other areas read those facts, for example to

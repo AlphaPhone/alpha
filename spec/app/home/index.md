@@ -301,9 +301,9 @@ pure def tryAgain(h: Home, shell: S::Shell): Moved = thenReadApps(List(), h, fal
 
 ### Apps also lists Alpha's own apps that are not on Home, and opens one as its tile would
 
-Every admitted Alpha app but Wallet starts on Home. Wallet, and any app
-removed from Home, stays in the catalog so the owner can add it. Contacts is
-not in the catalog: it opens from Phone's Contacts tab.
+Every admitted Alpha app but Wallet and Contacts starts on Home. Wallet,
+and any app removed from Home, stays in the catalog so the owner can add
+it. Contacts is not in the catalog: it opens from Phone's Contacts tab.
 
 ```quint
 pure def drawerViews(h: Home, shell: S::Shell): List[S::View] = if (onPhone(h)) hiddenApps(h, shell) else List()

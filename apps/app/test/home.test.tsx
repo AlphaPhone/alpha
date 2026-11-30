@@ -195,6 +195,7 @@ describe("Home on a phone", () => {
     // spec/app/home/tiles.md, "A saved record that fits is shown as saved but for Contacts; any other comes back as the defaults, and only an unreadable one counts as a failed read": on an image that admits Contacts, a saved Contacts tile is left out and a saved Wallet kept.
     localStorage.setItem(savedKey, written([{ tag: "Own", view: "Contacts" }, { tag: "Own", view: "Wallet" }, { tag: "Own", view: "Inbox" }]));
     const onImage = await open(holdingHome({ ...scene(), phone: true, image: true }), only("home"));
+    await until(onImage.alpha, onImage.alpha.runtime, Shell, (s) => s.image && s.contacts);
     await until(onImage.alpha, home.runtime(onImage.alpha), Home.Machine, (state) => state.tiles.load.status === "Loaded");
     expect(tiles()).toEqual(["view:Wallet", "view:Inbox"]);
     await onImage.close();
