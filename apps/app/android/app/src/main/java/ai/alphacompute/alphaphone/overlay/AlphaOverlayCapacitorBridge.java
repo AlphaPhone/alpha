@@ -785,6 +785,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 String value = AlphaPreferencesProvider.readForCore(appContext, key);
                 JSONObject out = new JSONObject();
                 try {
+                    out.put("found", value != null);
                     out.put("value", value == null ? JSONObject.NULL : value);
                 } catch (JSONException ignored) {
                 }
@@ -798,7 +799,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                     return;
                 }
                 if (AlphaPreferencesProvider.writeForCore(appContext, key, value)) {
-                    resolveCall(callId, new JSONObject());
+                    resolveCall(callId, jsonObject("ok", true));
                 } else {
                     rejectCall(callId, "FAILED", "Could not persist preference");
                 }
@@ -810,7 +811,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                     return;
                 }
                 if (AlphaPreferencesProvider.removeForCore(appContext, key)) {
-                    resolveCall(callId, new JSONObject());
+                    resolveCall(callId, jsonObject("ok", true));
                 } else {
                     rejectCall(callId, "FAILED", "Could not remove preference");
                 }
