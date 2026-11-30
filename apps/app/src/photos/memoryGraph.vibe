@@ -28,7 +28,7 @@ export interface PhotoGraphSnapshot {
   readonly answer?: PhotoGraphAnswer
 }
 
-const defaultBatchSize = 40
+const scanAllBatchSize = 0
 
 const emptySnapshot: PhotoGraphSnapshot = {
   records: [],
@@ -93,7 +93,7 @@ effect function refreshSnapshot(): {
   const prev = shelf.snapshot()
   const screenshotsOnly = prev.screenshotsOnly
   const status = service.status(screenshotsOnly) catch () => undefined
-  const page = service.searchMemory("", 200, screenshotsOnly) catch () => ({
+  const page = service.searchMemory("", 1000, screenshotsOnly) catch () => ({
     records: [] as readonly PhotoGraphRecord[],
     totalCount: 0,
     remainingUnindexed: prev.remainingUnindexed,
@@ -105,6 +105,7 @@ effect function refreshSnapshot(): {
   const remainingUnindexed = status?.remainingUnindexed ?? page.remainingUnindexed
   const skippedCount = status?.skippedCount ?? prev.skippedCount
   const photoAccess = status?.photoAccess ?? prev.photoAccess
+  const nativeIdle = status !== undefined && !status.isScanning
   shelf.set({
     records: page.records,
     places,
@@ -114,6 +115,7 @@ effect function refreshSnapshot(): {
     remainingUnindexed,
     skippedCount,
     photoAccess,
+    ...(nativeIdle ? { scanProgress: undefined } : {}),
   })
   return { records: page.records, places, deadlines, totalIndexed, remainingUnindexed }
 }
@@ -124,7 +126,7 @@ effect function runScan(ticket: number): Event!!PhotoGraphWorld {
   const prev = shelf.snapshot()
   const screenshotsOnly = prev.screenshotsOnly
   const scopeWord = screenshotsOnly ? "screenshots" : "photos"
-  const plannedBatch = prev.remainingUnindexed > 0 ? Math.min(defaultBatchSize, prev.remainingUnindexed) : defaultBatchSize
+  const plannedBatch = prev.remainingUnindexed > 0 ? prev.remainingUnindexed : 1
   shelf.set({
     scanProgress: {
       totalInLibrary: prev.totalInLibrary,
@@ -137,7 +139,7 @@ effect function runScan(ticket: number): Event!!PhotoGraphWorld {
     },
     statusText: `Scanning ${scopeWord}…`,
   })
-  const scan = service.scanScreenshots(defaultBatchSize, screenshotsOnly) catch () => undefined
+  const scan = service.scanScreenshots(scanAllBatchSize, screenshotsOnly) catch () => undefined
   const loaded = try refreshSnapshot()
   const added = scan?.newlyIndexed ?? 0
   shelf.set({
@@ -293,7 +295,7 @@ export const pickPhotoGraphImages = effect {
   const shelf = try PhotoGraphShelf
   if (!service.present || shelf.snapshot().pickingPhotos) return false
   shelf.set({ pickingPhotos: true })
-  const res = service.pickPhotos(50) catch () => undefined
+  const res = service.pickPhotos(0) catch () => undefined
   shelf.set({
     pickingPhotos: false,
     scanProgress: undefined,

@@ -320,11 +320,11 @@ export const phonePhotoGraph = Layer.sync(PhotoGraph, () => {
     scanProgress,
     memoryChanged,
     status: (screenshotsOnly = true) => Effect.map(called(() => client().getStatus({ screenshotsOnly })), normalizeStatus),
-    scanScreenshots: (batchSize = 40, screenshotsOnly = true) => Effect.map(
+    scanScreenshots: (batchSize = 0, screenshotsOnly = true) => Effect.map(
       called(() => client().scanScreenshots({ screenshotsOnly, batchSize, limit: batchSize })),
       normalizeScanResult,
     ),
-    pickPhotos: (limit = 50) => Effect.map(
+    pickPhotos: (limit = 0) => Effect.map(
       called(() => client().pickPhotos({ limit })),
       normalizeScanResult,
     ),

@@ -7,46 +7,46 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		075862D0BC095A39CBCD5414 /* AlphaSafariExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 9CAD6C78E2193A274C500684 /* AlphaSafariExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		1BBA6B2C99EBF54FAFF9DB1C /* public in Resources */ = {isa = PBXBuildFile; fileRef = C5E523A3A0A296B7B79F332C /* public */; };
-		1D634094A9B9E8751017F987 /* popup.css in Resources */ = {isa = PBXBuildFile; fileRef = E6349F7FF5C28E94B3E99F6E /* popup.css */; };
-		31F6FB6C4F075FD76F6B3419 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A4205078CC52BB93F0C9797C /* Assets.xcassets */; };
-		3622185D48373EEA8B0C78EC /* popup.html in Resources */ = {isa = PBXBuildFile; fileRef = A37F0BAFDB34A413C9C25D92 /* popup.html */; };
-		4C4E19C7558F28C7794E1EED /* AlphaPhoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA0EA084868C7193ADCA913D /* AlphaPhoneApp.swift */; };
-		6C5D7BFE828BC340A21B33FF /* ElizaPhotoGraphCore in Frameworks */ = {isa = PBXBuildFile; productRef = 308ED3D629691B823A9801B6 /* ElizaPhotoGraphCore */; };
-		7B6E0F6487D6841F83287C5F /* manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = 3F33D08879F5942C24FED850 /* manifest.json */; };
-		9453E85AAD473FE9B7A95278 /* ElizaMemoryGraphCore in Frameworks */ = {isa = PBXBuildFile; productRef = A8E663DBEF42DA25F487B16B /* ElizaMemoryGraphCore */; };
-		A0FC36569566D63D214CCFD6 /* background.js in Resources */ = {isa = PBXBuildFile; fileRef = 49BF74FAB3947997A035CC83 /* background.js */; };
-		A53841EF1F3FBECFF967E150 /* popup.js in Resources */ = {isa = PBXBuildFile; fileRef = C5CF7111F0879EEEBCD1F4D3 /* popup.js */; };
-		B07D63100E126007B6AE3174 /* ElizaOSBridges in Frameworks */ = {isa = PBXBuildFile; productRef = 921AFF7692E1C0FF21147598 /* ElizaOSBridges */; };
-		BAA691F394517E0F8D2586D2 /* ElizaMemoryGraphCore in Frameworks */ = {isa = PBXBuildFile; productRef = 25EA6A62159AE07500F80F2A /* ElizaMemoryGraphCore */; };
-		BB486534F44DE36DB55A5970 /* AlphaWebViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F73AAD432A2C88E566409081 /* AlphaWebViewController.swift */; };
-		D51919EB41D37AED3579D407 /* SafariWebExtensionHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66F2BF54FE49535D1F92FDDA /* SafariWebExtensionHandler.swift */; };
-		D797E7FCC7D06E3539FDA26A /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D4BC78F876C314C8E7267621 /* Foundation.framework */; };
-		D7C20B8C2F480A04868E5465 /* content.js in Resources */ = {isa = PBXBuildFile; fileRef = F13A9E20EFEBB74533900ABF /* content.js */; };
-		DAD58F6F3F7C83C73221B697 /* ElizaSafariExtensionCore in Frameworks */ = {isa = PBXBuildFile; productRef = 3051077E87D92F11EF01DAE3 /* ElizaSafariExtensionCore */; };
-		E5C435DEFD1B8944E947CB03 /* ElizaSafariExtensionCore in Frameworks */ = {isa = PBXBuildFile; productRef = 3B7185AF647BCEE803740239 /* ElizaSafariExtensionCore */; };
-		FDE561F31D000763480D74A3 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D4BC78F876C314C8E7267621 /* Foundation.framework */; };
+		02E1FE1588F6D6192059ADBD /* ElizaOSBridges in Frameworks */ = {isa = PBXBuildFile; productRef = 6770B465947CD95755C11023 /* ElizaOSBridges */; };
+		19F056A41114A5BA56E8A2CE /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E7C1862D500E19479831BF2C /* Foundation.framework */; };
+		32A8C271F82A6BA6B2C81118 /* ElizaSafariExtensionCore in Frameworks */ = {isa = PBXBuildFile; productRef = F63E11FD839EE481F5E44EEF /* ElizaSafariExtensionCore */; };
+		378AE0111BF45B2933B2699D /* ElizaMemoryGraphCore in Frameworks */ = {isa = PBXBuildFile; productRef = 49A180B777BC5277A493DBCC /* ElizaMemoryGraphCore */; };
+		52C317FF91CBFD2ED57DB556 /* ElizaPhotoGraphCore in Frameworks */ = {isa = PBXBuildFile; productRef = EDC81A5EE52A75BE71FCFBEA /* ElizaPhotoGraphCore */; };
+		5D75E5CC5B39D254106183C9 /* popup.html in Resources */ = {isa = PBXBuildFile; fileRef = 02151DB8535AC1E84F46A862 /* popup.html */; };
+		656C58FCF04D280F3D953B43 /* popup.css in Resources */ = {isa = PBXBuildFile; fileRef = 25AA5973E0B95423FB511162 /* popup.css */; };
+		69EEFB49BC1E9E0EA40EDDF9 /* AlphaSafariExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = CC03941BA736949897402837 /* AlphaSafariExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		6DD742573CCEC5C5F4F7DF24 /* public in Resources */ = {isa = PBXBuildFile; fileRef = 3E0464C638E789B3BADD84CD /* public */; };
+		778961182EC31240420A19D7 /* ElizaMemoryGraphCore in Frameworks */ = {isa = PBXBuildFile; productRef = 7E7B2E630BCA9B270839C9A7 /* ElizaMemoryGraphCore */; };
+		91A6E123D3F721FBD7A255F6 /* content.js in Resources */ = {isa = PBXBuildFile; fileRef = BCBF97FC23A9A3501DA43EA4 /* content.js */; };
+		966160C442146D8CF3E85F1E /* SafariWebExtensionHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EDED6F0CBD68F450E40D122 /* SafariWebExtensionHandler.swift */; };
+		AEEFD7732E10147EC191D838 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E7C1862D500E19479831BF2C /* Foundation.framework */; };
+		BF8C510A1D7F89915E44517D /* background.js in Resources */ = {isa = PBXBuildFile; fileRef = B7CAF63BC57F30E63DBA87C9 /* background.js */; };
+		CE5CC27B0B9746570913384F /* manifest.json in Resources */ = {isa = PBXBuildFile; fileRef = 082E96F787329C110E2FD2F8 /* manifest.json */; };
+		D25032BDEB2135335F63AFDA /* AlphaPhoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 737598E6F00BE18864DC1530 /* AlphaPhoneApp.swift */; };
+		D3067C8642002A5569BBF581 /* popup.js in Resources */ = {isa = PBXBuildFile; fileRef = 114898A494480591857CB526 /* popup.js */; };
+		DF5DD77A161E7C9E7CAC5700 /* AlphaWebViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E89049144FBCF9FF730F549 /* AlphaWebViewController.swift */; };
+		F408CBAAEA9E8DA5E78F049B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A79529F4C5B237C7C3120BE5 /* Assets.xcassets */; };
+		F6C93C46774C073FD5BFD454 /* ElizaSafariExtensionCore in Frameworks */ = {isa = PBXBuildFile; productRef = 292886D80FC49FE077299C17 /* ElizaSafariExtensionCore */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
-		D84EB28FF4037E373322F9CA /* PBXContainerItemProxy */ = {
+		6E85751933F08D7BA30C0CD8 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
-			containerPortal = 6D6605063B12743FABFB4FC3 /* Project object */;
+			containerPortal = B285EC2695C1FB067C02D6F0 /* Project object */;
 			proxyType = 1;
-			remoteGlobalIDString = DEACCE8EBB0F791B3E6E7B8C;
+			remoteGlobalIDString = 6493935CFC25BA5A2BB63E6D;
 			remoteInfo = AlphaSafariExtension;
 		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
-		FA84B494628311C3C0403BF9 /* Embed Foundation Extensions */ = {
+		1BA360FC1F25C7D9F84B8F19 /* Embed Foundation Extensions */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
 			dstPath = "";
 			dstSubfolderSpec = 13;
 			files = (
-				075862D0BC095A39CBCD5414 /* AlphaSafariExtension.appex in Embed Foundation Extensions */,
+				69EEFB49BC1E9E0EA40EDDF9 /* AlphaSafariExtension.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -54,155 +54,130 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		3F33D08879F5942C24FED850 /* manifest.json */ = {isa = PBXFileReference; includeInIndex = 1; name = manifest.json; path = "../../../../eliza/packages/plugin-native-safari-extension/extension/manifest.json"; sourceTree = "<group>"; };
-		49BF74FAB3947997A035CC83 /* background.js */ = {isa = PBXFileReference; includeInIndex = 1; name = background.js; path = "../../../../eliza/packages/plugin-native-safari-extension/extension/background.js"; sourceTree = "<group>"; };
-		66F2BF54FE49535D1F92FDDA /* SafariWebExtensionHandler.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SafariWebExtensionHandler.swift; path = AlphaSafariExtension/SafariWebExtensionHandler.swift; sourceTree = "<group>"; };
-		694486C1DB3EA987F6B06DE2 /* AlphaPhone.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AlphaPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		745B3E78E49B4645046316DE /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; name = Info.plist; path = AlphaPhone/Info.plist; sourceTree = "<group>"; };
-		9CAD6C78E2193A274C500684 /* AlphaSafariExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AlphaSafariExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-		A37F0BAFDB34A413C9C25D92 /* popup.html */ = {isa = PBXFileReference; includeInIndex = 1; name = popup.html; path = "../../../../eliza/packages/plugin-native-safari-extension/extension/popup.html"; sourceTree = "<group>"; };
-		A4205078CC52BB93F0C9797C /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = AlphaPhone/Assets.xcassets; sourceTree = "<group>"; };
-		C5CF7111F0879EEEBCD1F4D3 /* popup.js */ = {isa = PBXFileReference; includeInIndex = 1; name = popup.js; path = "../../../../eliza/packages/plugin-native-safari-extension/extension/popup.js"; sourceTree = "<group>"; };
-		C5E523A3A0A296B7B79F332C /* public */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
-		C841126166BDB8E92CF3821D /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; name = Info.plist; path = AlphaSafariExtension/Info.plist; sourceTree = "<group>"; };
-		D4BC78F876C314C8E7267621 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
-		DA0EA084868C7193ADCA913D /* AlphaPhoneApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = AlphaPhoneApp.swift; path = AlphaPhone/AlphaPhoneApp.swift; sourceTree = "<group>"; };
-		E6349F7FF5C28E94B3E99F6E /* popup.css */ = {isa = PBXFileReference; includeInIndex = 1; name = popup.css; path = "../../../../eliza/packages/plugin-native-safari-extension/extension/popup.css"; sourceTree = "<group>"; };
-		F13A9E20EFEBB74533900ABF /* content.js */ = {isa = PBXFileReference; includeInIndex = 1; name = content.js; path = "../../../../eliza/packages/plugin-native-safari-extension/extension/content.js"; sourceTree = "<group>"; };
-		F73AAD432A2C88E566409081 /* AlphaWebViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = AlphaWebViewController.swift; path = AlphaPhone/AlphaWebViewController.swift; sourceTree = "<group>"; };
+		02151DB8535AC1E84F46A862 /* popup.html */ = {isa = PBXFileReference; includeInIndex = 1; name = popup.html; path = "../../../../eliza/packages/plugin-native-safari-extension/extension/popup.html"; sourceTree = "<group>"; };
+		082E96F787329C110E2FD2F8 /* manifest.json */ = {isa = PBXFileReference; includeInIndex = 1; name = manifest.json; path = "../../../../eliza/packages/plugin-native-safari-extension/extension/manifest.json"; sourceTree = "<group>"; };
+		114898A494480591857CB526 /* popup.js */ = {isa = PBXFileReference; includeInIndex = 1; name = popup.js; path = "../../../../eliza/packages/plugin-native-safari-extension/extension/popup.js"; sourceTree = "<group>"; };
+		25AA5973E0B95423FB511162 /* popup.css */ = {isa = PBXFileReference; includeInIndex = 1; name = popup.css; path = "../../../../eliza/packages/plugin-native-safari-extension/extension/popup.css"; sourceTree = "<group>"; };
+		2716611EEDA9F91C2E10D393 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; name = Info.plist; path = AlphaPhone/Info.plist; sourceTree = "<group>"; };
+		3E0464C638E789B3BADD84CD /* public */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
+		483208FDE31BD98A3207383C /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; name = Info.plist; path = AlphaSafariExtension/Info.plist; sourceTree = "<group>"; };
+		4E89049144FBCF9FF730F549 /* AlphaWebViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = AlphaWebViewController.swift; path = AlphaPhone/AlphaWebViewController.swift; sourceTree = "<group>"; };
+		737598E6F00BE18864DC1530 /* AlphaPhoneApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = AlphaPhoneApp.swift; path = AlphaPhone/AlphaPhoneApp.swift; sourceTree = "<group>"; };
+		7EDED6F0CBD68F450E40D122 /* SafariWebExtensionHandler.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SafariWebExtensionHandler.swift; path = AlphaSafariExtension/SafariWebExtensionHandler.swift; sourceTree = "<group>"; };
+		9EFAC8B8D91A53CF3BDE1E35 /* AlphaPhone.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AlphaPhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A79529F4C5B237C7C3120BE5 /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; name = Assets.xcassets; path = AlphaPhone/Assets.xcassets; sourceTree = "<group>"; };
+		B7CAF63BC57F30E63DBA87C9 /* background.js */ = {isa = PBXFileReference; includeInIndex = 1; name = background.js; path = "../../../../eliza/packages/plugin-native-safari-extension/extension/background.js"; sourceTree = "<group>"; };
+		BCBF97FC23A9A3501DA43EA4 /* content.js */ = {isa = PBXFileReference; includeInIndex = 1; name = content.js; path = "../../../../eliza/packages/plugin-native-safari-extension/extension/content.js"; sourceTree = "<group>"; };
+		CC03941BA736949897402837 /* AlphaSafariExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AlphaSafariExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		E7C1862D500E19479831BF2C /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		AE76F7315E31A252B52081AE /* Frameworks */ = {
+		5A11AA9D88E268D76FB7309A /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				FDE561F31D000763480D74A3 /* Foundation.framework in Frameworks */,
-				BAA691F394517E0F8D2586D2 /* ElizaMemoryGraphCore in Frameworks */,
-				6C5D7BFE828BC340A21B33FF /* ElizaPhotoGraphCore in Frameworks */,
-				DAD58F6F3F7C83C73221B697 /* ElizaSafariExtensionCore in Frameworks */,
-				B07D63100E126007B6AE3174 /* ElizaOSBridges in Frameworks */,
+				19F056A41114A5BA56E8A2CE /* Foundation.framework in Frameworks */,
+				378AE0111BF45B2933B2699D /* ElizaMemoryGraphCore in Frameworks */,
+				F6C93C46774C073FD5BFD454 /* ElizaSafariExtensionCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		CCD334935C9613BA3BF3C9B6 /* Frameworks */ = {
+		61A4F85DAFF0745339B2393B /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				D797E7FCC7D06E3539FDA26A /* Foundation.framework in Frameworks */,
-				9453E85AAD473FE9B7A95278 /* ElizaMemoryGraphCore in Frameworks */,
-				E5C435DEFD1B8944E947CB03 /* ElizaSafariExtensionCore in Frameworks */,
+				AEEFD7732E10147EC191D838 /* Foundation.framework in Frameworks */,
+				778961182EC31240420A19D7 /* ElizaMemoryGraphCore in Frameworks */,
+				52C317FF91CBFD2ED57DB556 /* ElizaPhotoGraphCore in Frameworks */,
+				32A8C271F82A6BA6B2C81118 /* ElizaSafariExtensionCore in Frameworks */,
+				02E1FE1588F6D6192059ADBD /* ElizaOSBridges in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		1D5C17AF5AE105470CA27CDA /* Frameworks */ = {
+		6167B94CFC60458475898BED /* AlphaPhone */ = {
 			isa = PBXGroup;
 			children = (
-				75BC39F53B308F5ED533C712 /* iOS */,
-			);
-			name = Frameworks;
-			sourceTree = "<group>";
-		};
-		50BC5C886EF90E7414805DDB /* AlphaPhone */ = {
-			isa = PBXGroup;
-			children = (
-				DA0EA084868C7193ADCA913D /* AlphaPhoneApp.swift */,
-				F73AAD432A2C88E566409081 /* AlphaWebViewController.swift */,
-				745B3E78E49B4645046316DE /* Info.plist */,
-				A4205078CC52BB93F0C9797C /* Assets.xcassets */,
+				737598E6F00BE18864DC1530 /* AlphaPhoneApp.swift */,
+				4E89049144FBCF9FF730F549 /* AlphaWebViewController.swift */,
+				2716611EEDA9F91C2E10D393 /* Info.plist */,
+				A79529F4C5B237C7C3120BE5 /* Assets.xcassets */,
 			);
 			name = AlphaPhone;
 			sourceTree = "<group>";
 		};
-		5B597D438624E1D12CE38B51 /* AlphaSafariExtension */ = {
+		698597130A59B78BCB3E4ACC /* AlphaSafariExtension */ = {
 			isa = PBXGroup;
 			children = (
-				66F2BF54FE49535D1F92FDDA /* SafariWebExtensionHandler.swift */,
-				C841126166BDB8E92CF3821D /* Info.plist */,
+				7EDED6F0CBD68F450E40D122 /* SafariWebExtensionHandler.swift */,
+				483208FDE31BD98A3207383C /* Info.plist */,
 			);
 			name = AlphaSafariExtension;
 			sourceTree = "<group>";
 		};
-		75BC39F53B308F5ED533C712 /* iOS */ = {
+		9200F1F121085E3773EDEE28 /* SharedSafariExtensionResources */ = {
 			isa = PBXGroup;
 			children = (
-				D4BC78F876C314C8E7267621 /* Foundation.framework */,
+				B7CAF63BC57F30E63DBA87C9 /* background.js */,
+				BCBF97FC23A9A3501DA43EA4 /* content.js */,
+				082E96F787329C110E2FD2F8 /* manifest.json */,
+				25AA5973E0B95423FB511162 /* popup.css */,
+				02151DB8535AC1E84F46A862 /* popup.html */,
+				114898A494480591857CB526 /* popup.js */,
+			);
+			name = SharedSafariExtensionResources;
+			sourceTree = "<group>";
+		};
+		A8364E131FC770C13B30D5B9 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				CD27BEBD9CEDB77A6FD26F90 /* iOS */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		C4EC9E1DB0806552FFBEA715 = {
+			isa = PBXGroup;
+			children = (
+				CDDFA63CB2C6264163CBE016 /* Products */,
+				A8364E131FC770C13B30D5B9 /* Frameworks */,
+				6167B94CFC60458475898BED /* AlphaPhone */,
+				3E0464C638E789B3BADD84CD /* public */,
+				698597130A59B78BCB3E4ACC /* AlphaSafariExtension */,
+				9200F1F121085E3773EDEE28 /* SharedSafariExtensionResources */,
+			);
+			sourceTree = "<group>";
+		};
+		CD27BEBD9CEDB77A6FD26F90 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				E7C1862D500E19479831BF2C /* Foundation.framework */,
 			);
 			name = iOS;
 			sourceTree = "<group>";
 		};
-		AF4FE00F5155A34C4DF5FB79 = {
+		CDDFA63CB2C6264163CBE016 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				D3364EC1330B2A31D7471F5D /* Products */,
-				1D5C17AF5AE105470CA27CDA /* Frameworks */,
-				50BC5C886EF90E7414805DDB /* AlphaPhone */,
-				C5E523A3A0A296B7B79F332C /* public */,
-				5B597D438624E1D12CE38B51 /* AlphaSafariExtension */,
-				D7E64407F9D41AB187CAD314 /* SharedSafariExtensionResources */,
-			);
-			sourceTree = "<group>";
-		};
-		D3364EC1330B2A31D7471F5D /* Products */ = {
-			isa = PBXGroup;
-			children = (
-				694486C1DB3EA987F6B06DE2 /* AlphaPhone.app */,
-				9CAD6C78E2193A274C500684 /* AlphaSafariExtension.appex */,
+				9EFAC8B8D91A53CF3BDE1E35 /* AlphaPhone.app */,
+				CC03941BA736949897402837 /* AlphaSafariExtension.appex */,
 			);
 			name = Products;
-			sourceTree = "<group>";
-		};
-		D7E64407F9D41AB187CAD314 /* SharedSafariExtensionResources */ = {
-			isa = PBXGroup;
-			children = (
-				49BF74FAB3947997A035CC83 /* background.js */,
-				F13A9E20EFEBB74533900ABF /* content.js */,
-				3F33D08879F5942C24FED850 /* manifest.json */,
-				E6349F7FF5C28E94B3E99F6E /* popup.css */,
-				A37F0BAFDB34A413C9C25D92 /* popup.html */,
-				C5CF7111F0879EEEBCD1F4D3 /* popup.js */,
-			);
-			name = SharedSafariExtensionResources;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		A0886266C873360EAC84A44C /* AlphaPhone */ = {
+		6493935CFC25BA5A2BB63E6D /* AlphaSafariExtension */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 8113D434E3A804621C0F9836 /* Build configuration list for PBXNativeTarget "AlphaPhone" */;
+			buildConfigurationList = 249015B7D0F87E71A7B44D5D /* Build configuration list for PBXNativeTarget "AlphaSafariExtension" */;
 			buildPhases = (
-				7C29600936E0EF175703DF21 /* Sources */,
-				AE76F7315E31A252B52081AE /* Frameworks */,
-				2E148726898897731D0A9F3D /* Resources */,
-				FA84B494628311C3C0403BF9 /* Embed Foundation Extensions */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-				E192A27757C456E4835BE195 /* PBXTargetDependency */,
-			);
-			name = AlphaPhone;
-			packageProductDependencies = (
-				25EA6A62159AE07500F80F2A /* ElizaMemoryGraphCore */,
-				308ED3D629691B823A9801B6 /* ElizaPhotoGraphCore */,
-				3051077E87D92F11EF01DAE3 /* ElizaSafariExtensionCore */,
-				921AFF7692E1C0FF21147598 /* ElizaOSBridges */,
-			);
-			productName = AlphaPhone;
-			productReference = 694486C1DB3EA987F6B06DE2 /* AlphaPhone.app */;
-			productType = "com.apple.product-type.application";
-		};
-		DEACCE8EBB0F791B3E6E7B8C /* AlphaSafariExtension */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = 301D29B5D6CFAFD15E30C541 /* Build configuration list for PBXNativeTarget "AlphaSafariExtension" */;
-			buildPhases = (
-				D52441E8A42449A3D3C358EB /* Sources */,
-				CCD334935C9613BA3BF3C9B6 /* Frameworks */,
-				D402FFE1D20C7BA064353080 /* Resources */,
+				87BC8F041C7F04FF4E57790C /* Sources */,
+				5A11AA9D88E268D76FB7309A /* Frameworks */,
+				4BEBC62DD4DB920C0683DD19 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -210,23 +185,48 @@
 			);
 			name = AlphaSafariExtension;
 			packageProductDependencies = (
-				A8E663DBEF42DA25F487B16B /* ElizaMemoryGraphCore */,
-				3B7185AF647BCEE803740239 /* ElizaSafariExtensionCore */,
+				49A180B777BC5277A493DBCC /* ElizaMemoryGraphCore */,
+				292886D80FC49FE077299C17 /* ElizaSafariExtensionCore */,
 			);
 			productName = AlphaSafariExtension;
-			productReference = 9CAD6C78E2193A274C500684 /* AlphaSafariExtension.appex */;
+			productReference = CC03941BA736949897402837 /* AlphaSafariExtension.appex */;
 			productType = "com.apple.product-type.app-extension";
+		};
+		6730C8818F3BEC7736E24154 /* AlphaPhone */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 8A00B1B045F3DFC63C83CB28 /* Build configuration list for PBXNativeTarget "AlphaPhone" */;
+			buildPhases = (
+				2E14C717F0D21C8DB6BAC193 /* Sources */,
+				61A4F85DAFF0745339B2393B /* Frameworks */,
+				8EDCAED799865A65CB16F119 /* Resources */,
+				1BA360FC1F25C7D9F84B8F19 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				EB86EACA33E66E8DFA68E66F /* PBXTargetDependency */,
+			);
+			name = AlphaPhone;
+			packageProductDependencies = (
+				7E7B2E630BCA9B270839C9A7 /* ElizaMemoryGraphCore */,
+				EDC81A5EE52A75BE71FCFBEA /* ElizaPhotoGraphCore */,
+				F63E11FD839EE481F5E44EEF /* ElizaSafariExtensionCore */,
+				6770B465947CD95755C11023 /* ElizaOSBridges */,
+			);
+			productName = AlphaPhone;
+			productReference = 9EFAC8B8D91A53CF3BDE1E35 /* AlphaPhone.app */;
+			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
-		6D6605063B12743FABFB4FC3 /* Project object */ = {
+		B285EC2695C1FB067C02D6F0 /* Project object */ = {
 			isa = PBXProject;
 			attributes = {
 				LastSwiftUpdateCheck = 2720;
 				LastUpgradeCheck = 2720;
 			};
-			buildConfigurationList = FAC4D2F1293C565D16D8252B /* Build configuration list for PBXProject "AlphaPhone" */;
+			buildConfigurationList = DC8A17902203C12D0148C8B5 /* Build configuration list for PBXProject "AlphaPhone" */;
 			compatibilityVersion = "Xcode 3.2";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
@@ -234,147 +234,78 @@
 				en,
 				Base,
 			);
-			mainGroup = AF4FE00F5155A34C4DF5FB79;
+			mainGroup = C4EC9E1DB0806552FFBEA715;
 			minimizedProjectReferenceProxies = 0;
 			packageReferences = (
-				F59D23DF0312144DAF4EA4E0 /* XCLocalSwiftPackageReference "ios" */,
+				23288CCE183FA706EDBD97A1 /* XCLocalSwiftPackageReference "ios" */,
 			);
 			preferredProjectObjectVersion = 100;
-			productRefGroup = D3364EC1330B2A31D7471F5D /* Products */;
+			productRefGroup = CDDFA63CB2C6264163CBE016 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				A0886266C873360EAC84A44C /* AlphaPhone */,
-				DEACCE8EBB0F791B3E6E7B8C /* AlphaSafariExtension */,
+				6730C8818F3BEC7736E24154 /* AlphaPhone */,
+				6493935CFC25BA5A2BB63E6D /* AlphaSafariExtension */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		2E148726898897731D0A9F3D /* Resources */ = {
+		4BEBC62DD4DB920C0683DD19 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				31F6FB6C4F075FD76F6B3419 /* Assets.xcassets in Resources */,
-				1BBA6B2C99EBF54FAFF9DB1C /* public in Resources */,
+				BF8C510A1D7F89915E44517D /* background.js in Resources */,
+				91A6E123D3F721FBD7A255F6 /* content.js in Resources */,
+				CE5CC27B0B9746570913384F /* manifest.json in Resources */,
+				656C58FCF04D280F3D953B43 /* popup.css in Resources */,
+				5D75E5CC5B39D254106183C9 /* popup.html in Resources */,
+				D3067C8642002A5569BBF581 /* popup.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		D402FFE1D20C7BA064353080 /* Resources */ = {
+		8EDCAED799865A65CB16F119 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A0FC36569566D63D214CCFD6 /* background.js in Resources */,
-				D7C20B8C2F480A04868E5465 /* content.js in Resources */,
-				7B6E0F6487D6841F83287C5F /* manifest.json in Resources */,
-				1D634094A9B9E8751017F987 /* popup.css in Resources */,
-				3622185D48373EEA8B0C78EC /* popup.html in Resources */,
-				A53841EF1F3FBECFF967E150 /* popup.js in Resources */,
+				F408CBAAEA9E8DA5E78F049B /* Assets.xcassets in Resources */,
+				6DD742573CCEC5C5F4F7DF24 /* public in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		7C29600936E0EF175703DF21 /* Sources */ = {
+		2E14C717F0D21C8DB6BAC193 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				4C4E19C7558F28C7794E1EED /* AlphaPhoneApp.swift in Sources */,
-				BB486534F44DE36DB55A5970 /* AlphaWebViewController.swift in Sources */,
+				D25032BDEB2135335F63AFDA /* AlphaPhoneApp.swift in Sources */,
+				DF5DD77A161E7C9E7CAC5700 /* AlphaWebViewController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		D52441E8A42449A3D3C358EB /* Sources */ = {
+		87BC8F041C7F04FF4E57790C /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				D51919EB41D37AED3579D407 /* SafariWebExtensionHandler.swift in Sources */,
+				966160C442146D8CF3E85F1E /* SafariWebExtensionHandler.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		E192A27757C456E4835BE195 /* PBXTargetDependency */ = {
+		EB86EACA33E66E8DFA68E66F /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			name = AlphaSafariExtension;
-			target = DEACCE8EBB0F791B3E6E7B8C /* AlphaSafariExtension */;
-			targetProxy = D84EB28FF4037E373322F9CA /* PBXContainerItemProxy */;
+			target = 6493935CFC25BA5A2BB63E6D /* AlphaSafariExtension */;
+			targetProxy = 6E85751933F08D7BA30C0CD8 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
-		087B8C50B52F256B20E8F5F5 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				APPLICATION_EXTENSION_API_ONLY = YES;
-				CLANG_ENABLE_OBJC_WEAK = NO;
-				CODE_SIGN_IDENTITY = "-";
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
-				ELIZA_APP_GROUP_ID = group.ai.alphacompute.alphaphone;
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = AlphaSafariExtension/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = ai.alphacompute.alphaphone.Extension;
-				SDKROOT = iphoneos;
-				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 5.10;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = Debug;
-		};
-		1C094402EAF7BCB4B250CC22 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CLANG_ENABLE_OBJC_WEAK = NO;
-				CODE_SIGN_IDENTITY = "-";
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
-				ELIZA_APP_GROUP_ID = group.ai.alphacompute.alphaphone;
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = AlphaPhone/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = ai.alphacompute.alphaphone;
-				SDKROOT = iphoneos;
-				SWIFT_VERSION = 5.10;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = Debug;
-		};
-		4E0C93A1C9F071A08AF18D99 /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CLANG_ENABLE_OBJC_WEAK = NO;
-				CODE_SIGN_IDENTITY = "-";
-				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
-				ELIZA_APP_GROUP_ID = group.ai.alphacompute.alphaphone;
-				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = AlphaPhone/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
-				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = ai.alphacompute.alphaphone;
-				SDKROOT = iphoneos;
-				SWIFT_VERSION = 5.10;
-				TARGETED_DEVICE_FAMILY = "1,2";
-				VALIDATE_PRODUCT = YES;
-			};
-			name = Release;
-		};
-		67CE31CA452828E890371534 /* Release */ = {
+		1B68A81BFD66B10626D2E39E /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
@@ -428,7 +359,29 @@
 			};
 			name = Release;
 		};
-		7D8041444617B839EBC505DB /* Debug */ = {
+		23FD5F6702AF2E36C60616B5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ELIZA_APP_GROUP_ID = group.ai.alphacompute.alphaphone;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = AlphaSafariExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.alphacompute.alphaphone.Extension;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.10;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		44F36AA07794E1DD20B17D92 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
@@ -489,7 +442,7 @@
 			};
 			name = Debug;
 		};
-		EECF1A33D88623356D614E3B /* Release */ = {
+		A643E0D01485495497339006 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
@@ -512,32 +465,79 @@
 			};
 			name = Release;
 		};
+		BFF5207B0709D186AA05BD5F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ELIZA_APP_GROUP_ID = group.ai.alphacompute.alphaphone;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = AlphaPhone/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.alphacompute.alphaphone;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.10;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		F1BC1D729742B3EBE61DC966 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ELIZA_APP_GROUP_ID = group.ai.alphacompute.alphaphone;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = AlphaPhone/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.alphacompute.alphaphone;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.10;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		301D29B5D6CFAFD15E30C541 /* Build configuration list for PBXNativeTarget "AlphaSafariExtension" */ = {
+		249015B7D0F87E71A7B44D5D /* Build configuration list for PBXNativeTarget "AlphaSafariExtension" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				EECF1A33D88623356D614E3B /* Release */,
-				087B8C50B52F256B20E8F5F5 /* Debug */,
+				A643E0D01485495497339006 /* Release */,
+				23FD5F6702AF2E36C60616B5 /* Debug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		8113D434E3A804621C0F9836 /* Build configuration list for PBXNativeTarget "AlphaPhone" */ = {
+		8A00B1B045F3DFC63C83CB28 /* Build configuration list for PBXNativeTarget "AlphaPhone" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				4E0C93A1C9F071A08AF18D99 /* Release */,
-				1C094402EAF7BCB4B250CC22 /* Debug */,
+				F1BC1D729742B3EBE61DC966 /* Release */,
+				BFF5207B0709D186AA05BD5F /* Debug */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		FAC4D2F1293C565D16D8252B /* Build configuration list for PBXProject "AlphaPhone" */ = {
+		DC8A17902203C12D0148C8B5 /* Build configuration list for PBXProject "AlphaPhone" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				7D8041444617B839EBC505DB /* Debug */,
-				67CE31CA452828E890371534 /* Release */,
+				44F36AA07794E1DD20B17D92 /* Debug */,
+				1B68A81BFD66B10626D2E39E /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -545,44 +545,44 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		F59D23DF0312144DAF4EA4E0 /* XCLocalSwiftPackageReference "ios" */ = {
+		23288CCE183FA706EDBD97A1 /* XCLocalSwiftPackageReference "ios" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ../../../../eliza/packages/os/ios;
 		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		25EA6A62159AE07500F80F2A /* ElizaMemoryGraphCore */ = {
+		292886D80FC49FE077299C17 /* ElizaSafariExtensionCore */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = F59D23DF0312144DAF4EA4E0 /* XCLocalSwiftPackageReference "ios" */;
+			package = 23288CCE183FA706EDBD97A1 /* XCLocalSwiftPackageReference "ios" */;
+			productName = ElizaSafariExtensionCore;
+		};
+		49A180B777BC5277A493DBCC /* ElizaMemoryGraphCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 23288CCE183FA706EDBD97A1 /* XCLocalSwiftPackageReference "ios" */;
 			productName = ElizaMemoryGraphCore;
 		};
-		3051077E87D92F11EF01DAE3 /* ElizaSafariExtensionCore */ = {
+		6770B465947CD95755C11023 /* ElizaOSBridges */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = F59D23DF0312144DAF4EA4E0 /* XCLocalSwiftPackageReference "ios" */;
-			productName = ElizaSafariExtensionCore;
-		};
-		308ED3D629691B823A9801B6 /* ElizaPhotoGraphCore */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = F59D23DF0312144DAF4EA4E0 /* XCLocalSwiftPackageReference "ios" */;
-			productName = ElizaPhotoGraphCore;
-		};
-		3B7185AF647BCEE803740239 /* ElizaSafariExtensionCore */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = F59D23DF0312144DAF4EA4E0 /* XCLocalSwiftPackageReference "ios" */;
-			productName = ElizaSafariExtensionCore;
-		};
-		921AFF7692E1C0FF21147598 /* ElizaOSBridges */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = F59D23DF0312144DAF4EA4E0 /* XCLocalSwiftPackageReference "ios" */;
+			package = 23288CCE183FA706EDBD97A1 /* XCLocalSwiftPackageReference "ios" */;
 			productName = ElizaOSBridges;
 		};
-		A8E663DBEF42DA25F487B16B /* ElizaMemoryGraphCore */ = {
+		7E7B2E630BCA9B270839C9A7 /* ElizaMemoryGraphCore */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = F59D23DF0312144DAF4EA4E0 /* XCLocalSwiftPackageReference "ios" */;
+			package = 23288CCE183FA706EDBD97A1 /* XCLocalSwiftPackageReference "ios" */;
 			productName = ElizaMemoryGraphCore;
+		};
+		EDC81A5EE52A75BE71FCFBEA /* ElizaPhotoGraphCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 23288CCE183FA706EDBD97A1 /* XCLocalSwiftPackageReference "ios" */;
+			productName = ElizaPhotoGraphCore;
+		};
+		F63E11FD839EE481F5E44EEF /* ElizaSafariExtensionCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 23288CCE183FA706EDBD97A1 /* XCLocalSwiftPackageReference "ios" */;
+			productName = ElizaSafariExtensionCore;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
-	rootObject = 6D6605063B12743FABFB4FC3 /* Project object */;
+	rootObject = B285EC2695C1FB067C02D6F0 /* Project object */;
 }

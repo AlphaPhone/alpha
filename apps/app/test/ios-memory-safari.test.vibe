@@ -187,16 +187,17 @@ function makePhotoGraphLayer(placesCount: number, calls: PhotoGraphCalls) {
         statusText: "Indexed 2 new screenshots (25 left)",
       }
     },
-    pickPhotos: (limit = 50) => sync(() => {
+    pickPhotos: (limit = 0) => sync(() => {
       calls.picks += 1
+      const count = limit <= 0 ? 3 : Math.min(limit, 3)
       return {
-        totalAssets: Math.min(limit, 3),
-        totalInLibrary: 3,
-        batchTotal: 3,
-        scannedAssets: 3,
-        newlyIndexed: 3,
+        totalAssets: count,
+        totalInLibrary: count,
+        batchTotal: count,
+        scannedAssets: count,
+        newlyIndexed: count,
         remainingUnindexed: 0,
-        statusText: "Added 3 picked photos to Memory Graph",
+        statusText: `Added ${count} picked photos to Memory Graph`,
       }
     }),
     selectMorePhotos: () => sync(() => {

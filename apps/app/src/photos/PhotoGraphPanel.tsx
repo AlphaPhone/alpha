@@ -77,7 +77,7 @@ const filters: readonly { readonly id: MemoryFilter; readonly label: string }[] 
   { id: "Safari", label: "Safari" },
 ];
 
-const scanBatchSize = 40;
+const listPageSize = 80;
 
 function MemoryKindIcon({ record }: { readonly record: PhotoGraphRecord }) {
   if (record.kind === "place" || record.placeName !== null) return <MapPin className="size-5 text-alpha" />;
@@ -265,10 +265,8 @@ function PhotoGraphDetailSheet({ record, runtime, onClose }: PhotoGraphDetailShe
 }
 
 function scanButtonLabel(remainingUnindexed: number, screenshotsOnly: boolean): string {
-  if (remainingUnindexed <= 0) return screenshotsOnly ? "Scan screenshots" : "Scan library";
-  const batch = Math.min(scanBatchSize, remainingUnindexed);
-  if (remainingUnindexed > batch) return `Scan next ${batch} (${remainingUnindexed} left)`;
-  return `Scan next ${remainingUnindexed}`;
+  if (remainingUnindexed <= 0) return screenshotsOnly ? "Scan screenshots" : "Scan all photos";
+  return `Scan all (${remainingUnindexed} left)`;
 }
 
 function PhotoAccessNotice({
@@ -344,11 +342,14 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
   const [question, setQuestion] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(listPageSize);
   const state = graph.state;
   if (!state || !state.available) return null;
 
   const busy = state.scanning || snap.pickingPhotos;
   const visible = filterPhotoGraphRecords(snap.records, state.filter, searchQuery);
+  const rendered = visible.slice(0, visibleLimit);
+  const remainingRows = Math.max(0, visible.length - rendered.length);
   const selectedRecord = selectedId === null ? undefined : snap.records.find((item) => item.id === selectedId);
   const indexedCount = Math.max(snap.totalIndexed, snap.records.length);
   const progress = snap.scanProgress;
@@ -547,28 +548,40 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
           </p>
         </EmptyState>
       ) : (
-        <ListGroup>
-          {visible.map((record) => {
-            const trailingText = record.deadlineAt !== null && record.deadlineAt !== ""
-              ? `Due ${record.deadlineAt.slice(0, 10)}`
-              : record.amountText ?? record.placeName ?? record.kind;
-            return (
-              <ListRow
-                key={record.id}
-                title={record.title}
-                detail={record.summary}
-                leading={<MemoryThumbnail record={record} />}
-                trailing={(
-                  <>
-                    <span className="max-w-28 truncate text-caption text-muted-foreground">{trailingText}</span>
-                    <ChevronRight aria-hidden className="size-4 text-muted-foreground" />
-                  </>
-                )}
-                onClick={() => setSelectedId(record.id)}
-              />
-            );
-          })}
-        </ListGroup>
+        <>
+          <ListGroup>
+            {rendered.map((record) => {
+              const trailingText = record.deadlineAt !== null && record.deadlineAt !== ""
+                ? `Due ${record.deadlineAt.slice(0, 10)}`
+                : record.amountText ?? record.placeName ?? record.kind;
+              return (
+                <ListRow
+                  key={record.id}
+                  title={record.title}
+                  detail={record.summary}
+                  leading={<MemoryThumbnail record={record} />}
+                  trailing={(
+                    <>
+                      <span className="max-w-28 truncate text-caption text-muted-foreground">{trailingText}</span>
+                      <ChevronRight aria-hidden className="size-4 text-muted-foreground" />
+                    </>
+                  )}
+                  onClick={() => setSelectedId(record.id)}
+                />
+              );
+            })}
+          </ListGroup>
+          {remainingRows > 0 && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="self-center"
+              onClick={() => setVisibleLimit((prev) => prev + listPageSize)}
+            >
+              Show more ({remainingRows} remaining)
+            </Button>
+          )}
+        </>
       )}
 
       <PhotoGraphDetailSheet record={selectedRecord} runtime={runtime} onClose={() => setSelectedId(null)} />
