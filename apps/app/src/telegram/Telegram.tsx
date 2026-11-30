@@ -535,11 +535,9 @@ function ConversationView({
 
   const compState = composer.state;
   const missingSendRecord = snap.pendingSend === undefined;
-  const reportPreviousSend = (wasSent: boolean) => {
-    const ownerReadBack = { id: compState.sendOp.id, chat: compState.sendChat, wasSent };
-    runStore(runtime, (store) => store.update((current) => current.auth.grant === snap.auth.grant ? { ...current, ownerReadBack } : current), (_, store) =>
-      Effect.flatMap(ComposerMachine, (machine) => machine.send({ type: "readBack" }, "Owner", (current) =>
-        current.sendOp.id === ownerReadBack.id && current.sendChat === ownerReadBack.chat && store.snapshot().auth.grant === snap.auth.grant)));
+  const ownerAnswers = (arrived: boolean) => {
+    const event = { type: "ownerAnswered", arrived } as const;
+    if (composer.can(event, "Owner")) void composer.send(event, "Owner");
   };
   const isAlphaBar = compState.barTarget === "AlphaTarget";
   const alphaDraftText = compState.alphaRequests.find((item) => item.chat === state.chat)?.text ?? "";
@@ -659,18 +657,18 @@ function ConversationView({
           {compState.sendOp.outcome === "Unknown" && (compState.sendChat === state.chat || missingSendRecord) ? (
             <Banner
               variant="warn"
-              action={composer.can({ type: "readBack" }, "Owner") ? missingSendRecord ? (
+              action={composer.can({ type: "ownerAnswered", arrived: true }, "Owner") ? (
                 <div className="flex gap-2">
-                  <Button size="sm" variant="outline" onClick={() => reportPreviousSend(true)}>It arrived</Button>
-                  <Button size="sm" variant="outline" onClick={() => reportPreviousSend(false)}>It didn’t arrive</Button>
+                  <Button size="sm" variant="outline" onClick={() => ownerAnswers(true)}>It arrived</Button>
+                  <Button size="sm" variant="outline" onClick={() => ownerAnswers(false)}>It didn’t arrive</Button>
                 </div>
-              ) : (
+              ) : composer.can({ type: "readBack" }, "Owner") ? (
                 <Button size="sm" variant="outline" onClick={() => { void composer.send({ type: "readBack" }, "Owner"); }}>
                   Check status
                 </Button>
               ) : undefined}
             >
-              {missingSendRecord ? "Check the original Telegram chat. Did your earlier message arrive?" : "Send status unconfirmed"}
+              {compState.askOwner ? "Check the original Telegram chat. Did your earlier message arrive?" : "Send status unconfirmed"}
             </Banner>
           ) : null}
           <div role="log" aria-label="Telegram messages" className="flex flex-col gap-1.5">

@@ -87,13 +87,8 @@ effect function readBackSend(
   chat: number,
 ): Event!!(Telegram | MessagingSessions | TelegramStore | Auth.Machine) {
   const store = try TelegramStore
-  const { pendingSend: pending, ownerReadBack } = try store.get()
-  if (pending === undefined) {
-    if (ownerReadBack?.id !== id || ownerReadBack.chat !== chat) return { type: "readBackAnswered", ticket, ok: false, wasSent: false }
-    try store.update((snap) => ({ ...snap, ownerReadBack: undefined }))
-    return { type: "readBackAnswered", ticket, ok: true, wasSent: ownerReadBack.wasSent }
-  }
-  if (pending.id !== id || pending.chat !== chat) return { type: "readBackAnswered", ticket, ok: false, wasSent: false }
+  const pending = (try store.get()).pendingSend
+  if (pending?.id !== id || pending.chat !== chat) return { type: "noSendRecord", ticket }
   const read = try readBackHistory(chat)
   if (Option.isNone(read) || read.value.peerKey !== pending.peerKey) return { type: "readBackAnswered", ticket, ok: false, wasSent: false }
   const { peerKey, page: res } = read.value

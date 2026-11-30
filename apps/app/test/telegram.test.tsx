@@ -630,7 +630,7 @@ describe("Telegram user-account client over live HTTP+SSE provider", () => {
     expect(afterSignOutSnap.drafts.size).toBe(0);
   });
 
-  // spec/app/telegram/index.md, "Story: Browse and search my Telegram chats"; spec/app/telegram/composer.md, "Only the owner's tap sends: Recorded before Sent, read-back only on Unknown, confirmed clears the draft"
+  // spec/app/telegram/index.md, "Story: Browse and search my Telegram chats"; spec/app/telegram/composer.md, "Only the owner's tap sends: Recorded before Sent, read-back only on Unknown, confirmed clears the draft"; spec/app/telegram/composer.md, "A read-back that finds no record of the unconfirmed send asks the owner whether it arrived, and the owner's answer settles it as confirmed or refused"
   it('opens chats, writes drafts, and settles owner read-back without AsyncFiberError over async KeyValueStore and contested store writes (spec/app/telegram/composer.md, "Story: Draft and send Telegram messages under my sole authority")', async () => {
     const values = new Map<string, string>();
     let holdNextStoreWrite: {
@@ -684,6 +684,7 @@ describe("Telegram user-account client over live HTTP+SSE provider", () => {
     expect((await asyncRt.runPromise(TelegramStore.use((store) => store.get()))).pendingSend?.text).toBe("Latest draft before sending");
 
     await asyncRt.runPromise(TelegramStore.use((store) => store.update((snap) => ({ ...snap, pendingSend: undefined }))));
+    await clickButton("Check status");
     await vi.waitFor(() => expect(findButton("It arrived")).toBeDefined());
 
     async function whileStoreHeld(peer: string, action: () => Promise<void>) {
@@ -906,8 +907,8 @@ describe("Telegram on a phone", () => {
     expect(await rt.runPromise(grants)).toEqual([]);
   });
 
-  // spec/app/telegram/composer.md, "Only the owner's tap sends: Recorded before Sent, read-back only on Unknown, confirmed clears the draft"; spec/app/telegram/composer.md, "Session authentication opens composing; sign-out or revocation wipes all drafts, requests and active send bindings, and ends a send still in flight or unconfirmed as refused"
-  it.each(["kept", "legacy", "signed out"] as const)('settles a %s send cut off by a restart (spec/app/telegram/composer.md, "Story: Draft and send Telegram messages under my sole authority")', async (record) => {
+  // spec/app/telegram/composer.md, "Only the owner's tap sends: Recorded before Sent, read-back only on Unknown, confirmed clears the draft"; spec/app/telegram/composer.md, "Session authentication opens composing; sign-out or revocation wipes all drafts, requests and active send bindings, and ends a send still in flight or unconfirmed as refused"; spec/app/telegram/composer.md, "A read-back that finds no record of the unconfirmed send asks the owner whether it arrived, and the owner's answer settles it as confirmed or refused"
+  it.each(["kept", "legacy", "signed out"] as const)('settles a %s send cut off by a restart (spec/app/telegram/composer.md, "Story: Draft and send Telegram messages under my sole authority"; spec/app/telegram/composer.md, "Story: Settle a send Alpha kept no record of")', async (record) => {
     const phone = { ...scene(), phone: true };
     phone.telegram.enabled = true;
     const mounts = only("home", "view:Telegram");
@@ -975,8 +976,12 @@ describe("Telegram on a phone", () => {
     }
     await openChat(alpha, "after-restart");
     await clickButton("Check status");
+    if (record === "legacy") {
+      await untilArea(alpha, alpha.runtime, Composer.Machine, (state) => state.askOwner);
+      await clickButton("It arrived");
+    }
     await untilArea(alpha, alpha.runtime, Composer.Machine, (state) => state.sendOp.outcome !== "Unknown" && state.readback.status !== "Loading");
-    expect((await composerOf(alpha)).sendOp.outcome).toBe(record === "kept" ? "Confirmed" : "Refused");
+    expect((await composerOf(alpha)).sendOp.outcome).toBe("Confirmed");
     expect(phone.telegram.messages.map((sent) => [sent.peerKey, sent.text])).toEqual([["user:420", "Sent as Alpha stopped"]]);
   });
 });

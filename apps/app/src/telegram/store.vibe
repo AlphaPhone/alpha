@@ -130,7 +130,6 @@ export interface TelegramSnapshot {
   readonly historyByPeer: ReadonlyMap<string, ReadonlyArray<TelegramMessage>>
   readonly drafts: ReadonlyMap<number, string>
   readonly pendingSend: TelegramPendingSend | undefined
-  readonly ownerReadBack?: Pick<TelegramPendingSend, "id" | "chat"> & { readonly wasSent: boolean } | undefined
   readonly editDraft: TelegramEditDraft | undefined
   readonly agentStagedDraft: TelegramStagedDraft | undefined
   readonly agentMutationPayloads: ReadonlyMap<number, TelegramAgentMutationPayload>

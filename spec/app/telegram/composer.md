@@ -30,7 +30,7 @@ type AlphaRequest = { chat: int, text: str }
 type Composer = {
   authenticated: bool, chat: int, canPost: bool,
   slot: Slot, saved: int -> Author, alphaUndo: U::Undo, clock: int,
-  sendChat: int, sendOp: A::Attempt, readback: R::Read,
+  sendChat: int, sendOp: A::Attempt, readback: R::Read, askOwner: bool,
   barTarget: BarTarget, sheet: SheetHeight, alphaRequests: List[AlphaRequest],
 }
 
@@ -48,7 +48,7 @@ pure val undoWindow = 10000
 pure val initial: Composer = {
   authenticated: false, chat: 0, canPost: true,
   slot: emptySlot, saved: Map(), alphaUndo: U::free, clock: 0,
-  sendChat: 0, sendOp: A::plan(0), readback: R::unread,
+  sendChat: 0, sendOp: A::plan(0), readback: R::unread, askOwner: false,
   barTarget: ChatTarget, sheet: SheetClosed, alphaRequests: List(),
 }
 
@@ -197,6 +197,9 @@ pure def stepAlphaNeverOverwritesOwnerDraft(before: Composer, via: str, after: C
 
 ### Only the owner's tap sends: Recorded before Sent, read-back only on Unknown, confirmed clears the draft
 
+The phone does not read a send back while the owner is being asked whether
+it arrived.
+
 ```quint
 pure def canSend(c: Composer, by: Actor): bool =
   by == Owner and c.authenticated and c.chat > 0 and c.canPost and c.slot.author != Nobody
@@ -234,7 +237,7 @@ pure def sendAnswered(c: Composer, id: int, confirmed: bool, known: bool, by: Ac
   settledSend(A::conclude(c.sendOp, confirmed, known), c)
 
 pure def canReadBack(c: Composer, by: Actor): bool =
-  by != Agent and c.authenticated and sendingUnknown(c) and c.readback.status != R::Loading
+  by != Agent and c.authenticated and sendingUnknown(c) and c.readback.status != R::Loading and not(c.askOwner)
 
 pure def readBack(c: Composer, by: Actor): Moved =
   val rb = R::ask(c.readback)
@@ -330,4 +333,35 @@ pure def sometimesOwnerSentMessage(c: Composer): bool = c.sendOp.outcome == A::C
 pure def sometimesAlphaDraftUndone(c: Composer): bool = c.alphaUndo.holding == U::Undone
 pure def sometimesUnknownReadBackConfirmed(c: Composer): bool = c.sendOp.outcome == A::Confirmed and c.readback.ticket >= 1
 pure def sometimesAlphaRequestKeptWithChatClosed(c: Composer): bool = c.alphaRequests.length() > 0 and c.sheet == SheetClosed
+```
+
+## Story: Settle a send Alpha kept no record of
+
+> As the owner, when Alpha checks a send it could not confirm and finds it
+> kept no record of that message, I want to be asked whether it arrived, so
+> that my answer settles it and nothing is resent or marked unsent on a guess.
+
+### A read-back that finds no record of the unconfirmed send asks the owner whether it arrived, and the owner's answer settles it as confirmed or refused
+
+```quint
+pure def canNoSendRecord(c: Composer, ticket: int, by: Actor): bool =
+  by == Device and R::canAnswer(c.readback, ticket) and sendingUnknown(c)
+
+pure def noSendRecord(c: Composer, ticket: int, by: Actor): Composer =
+  { ...c, readback: R::answer(c.readback, true), askOwner: true }
+
+pure def canOwnerAnswered(c: Composer, arrived: bool, by: Actor): bool =
+  by == Owner and c.authenticated and c.askOwner and sendingUnknown(c)
+
+pure def ownerAnswered(c: Composer, arrived: bool, by: Actor): Moved =
+  settledSend({ ...c.sendOp, outcome: if (arrived) A::Confirmed else A::Refused }, { ...c, askOwner: false })
+```
+
+### The owner is asked only about a send whose outcome is still unknown
+
+```quint
+pure def alwaysOwnerAskedOnlyAboutAnUnknownSend(c: Composer): bool =
+  c.askOwner implies sendingUnknown(c)
+
+pure def sometimesOwnerAskedWhetherASendArrived(c: Composer): bool = c.askOwner
 ```
