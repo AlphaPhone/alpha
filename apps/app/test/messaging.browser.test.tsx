@@ -31,7 +31,7 @@ import "../src/main.css";
 
 const slackOrigin = inject("slackOrigin");
 const telegramOrigin = inject("telegramOrigin");
-const messagingMounts = only("home", "assistant", "notice", "view:Telegram", "view:Slack", "view:Settings");
+const messagingMounts = only("home", "assistant", "notice", "view:Telegram", "view:Slack", "view:Wallet", "view:Settings");
 
 afterEach(closeAll);
 
@@ -58,8 +58,9 @@ async function sendStagedDraft(alpha: Alpha, draft: MessagingDraftProposal) {
   await expect.element(askAlphaRegion.getByText("Sent", { exact: true })).toBeVisible();
 }
 
-async function openMessagingAlpha(options?: { readonly cleanDefaults?: boolean }) {
-  if (options?.cleanDefaults) localStorage.removeItem(savedKey);
+async function openMessagingAlpha(options?: { readonly cleanDefaults?: boolean; readonly savedRaw?: string }) {
+  if (options?.savedRaw !== undefined) localStorage.setItem(savedKey, options.savedRaw);
+  else if (options?.cleanDefaults) localStorage.removeItem(savedKey);
   else localStorage.setItem(savedKey, written(homeOrder.map((view) => ({ tag: "Own" as const, view }))));
   const platform = fakeWorld(scene(), {
     slack: Layer.provide(slackAt(slackOrigin, slackOrigin, "browser"), browserSlackHttp),
@@ -103,15 +104,20 @@ async function connectSlackWorkspace(
   return wsNum;
 }
 
+async function expectFrontTiles() {
+  for (const name of ["Telegram", "Slack", "Wallet"] as const) {
+    await expect.element(page.getByRole("button", { name })).toBeVisible();
+  }
+}
+
 describe("Messaging E2E", () => {
   // spec/app/home/tiles.md, "Story: Keep my apps on Home"; spec/app/settings/preferences.md, "Story: Decide whether Alpha asks before it acts"
   it("Home tiles and Privacy switches", async () => {
     await controlJson(telegramOrigin, "/__control/reset", {});
     await controlJson(slackOrigin, "/__control/reset", {});
-    await openMessagingAlpha({ cleanDefaults: true });
+    const opened = await openMessagingAlpha({ cleanDefaults: true });
 
-    await expect.element(page.getByRole("button", { name: "Telegram" })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Slack" })).toBeVisible();
+    await expectFrontTiles();
 
     await page.getByRole("button", { name: "Telegram" }).click();
     await expect.element(page.getByText("Sign in to Telegram")).toBeVisible();
@@ -119,6 +125,10 @@ describe("Messaging E2E", () => {
 
     await page.getByRole("button", { name: "Slack" }).click();
     await expect.element(page.getByText("Connect Slack")).toBeVisible();
+    await page.getByRole("button", { name: "Back" }).click();
+
+    await page.getByRole("button", { name: "Wallet" }).click();
+    await expect.element(page.getByRole("region", { name: "Wallet" })).toBeVisible();
     await page.getByRole("button", { name: "Back" }).click();
 
     await page.getByRole("button", { name: "Settings" }).click();
@@ -133,6 +143,16 @@ describe("Messaging E2E", () => {
     await expect.element(telegramSwitch).toHaveAttribute("aria-checked", "false");
     await page.getByText("Telegram screen").click();
     await expect.element(telegramSwitch).toHaveAttribute("aria-checked", "true");
+
+    await opened.close();
+    const upgraded = await openMessagingAlpha({
+      savedRaw: JSON.stringify({
+        version: 2,
+        tiles: [{ tag: "Own", view: "Inbox" }, { tag: "Own", view: "Calendar" }, { tag: "Own", view: "Settings" }],
+      }),
+    });
+    await expectFrontTiles();
+    await upgraded.close();
   });
 
   // spec/app/telegram/auth.md, "Story: Sign in to my Telegram user account"; spec/app/telegram/index.md, "Story: Browse and search my Telegram chats"; spec/app/telegram/composer.md, "Story: Draft and send Telegram messages under my sole authority"; spec/app/telegram/notices.md, "Story: Hear about new Telegram messages without noise"
