@@ -567,7 +567,7 @@ const readOsPointer = (port: ChannelPort): Effect.Effect<OsPointer, ReleaseRefus
   if ((read.redirects ?? 0) > maxOsRedirects) {
     return yield* new ReleaseRefused({ message: "the OS manifest exceeded the channel redirect limit" });
   }
-  const parsed: unknown = yield* attempt(() => JSON.parse(text(read)));
+  const parsed: unknown = yield* attempt(() => JSON.parse(text(read)) as unknown);
   const timestamp = typeof parsed === "object" && parsed !== null && "buildTimestamp" in parsed ? parsed.buildTimestamp : undefined;
   if (typeof timestamp !== "number" || !Number.isSafeInteger(timestamp) || timestamp <= 0) {
     return yield* new ReleaseRefused({ message: "the live OS manifest does not name a positive integer build timestamp" });
