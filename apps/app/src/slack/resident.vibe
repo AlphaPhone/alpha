@@ -6,7 +6,6 @@ import { waiting } from "../home/waiting.vibe"
 import { contained, started, together } from "../runtime/index.vibe"
 import * as Notices from "../../gen/app__slack__notices.effect.vibe"
 import * as Conversation from "../../gen/app__slack__conversation.effect.vibe"
-import * as Composer from "../../gen/app__slack__composer.effect.vibe"
 import * as Auth from "../../gen/app__slack__auth.effect.vibe"
 import * as Workspaces from "../../gen/app__slack.effect.vibe"
 import * as Preferences from "../../gen/app__settings__preferences.effect.vibe"
@@ -117,23 +116,14 @@ export const slackHomeCard = effect {
 /** Step back within the Slack area: Thread drawer -> Channel -> OAuth/Consent -> Shell. */
 export const slackBack = effect {
   const conv = try Conversation.Machine
-  const comp = try Composer.Machine
   const auth = try Auth.Machine
   const cState = try conv.get()
   if (Conversation.canCloseThread(cState)) {
     try contained(conv.send({ type: "closeThread" }), "Slack back close thread")
-    const compState = try comp.get()
-    if (Composer.canOpenTarget(compState, cState.workspace, cState.channel, 0, "Owner")) {
-      try contained(comp.send({ type: "openTarget", workspace: cState.workspace, channel: cState.channel, threadTs: 0 }, "Owner"), "Slack back composer to channel")
-    }
     return true
   }
   if (Conversation.canCloseChannel(cState)) {
     try contained(conv.send({ type: "closeChannel" }), "Slack back close channel")
-    const compState = try comp.get()
-    if (Composer.canCloseTarget(compState, "Owner")) {
-      try contained(comp.send({ type: "closeTarget" }, "Owner"), "Slack back close composer")
-    }
     return true
   }
   const aState = try auth.get()

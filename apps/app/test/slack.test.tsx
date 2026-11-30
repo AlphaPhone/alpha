@@ -146,13 +146,11 @@ const openChannel = (app: MountedSlack, ws: number, channel: number) => underAct
   await app.runtime.runPromise(Effect.flatMap(ConversationMachine, (m) => m.send({ type: "openChannel", workspace: ws, channel, kind: "PublicChannel", front: true })));
 });
 
-/** Open public channel `channel` of workspace `ws` in front with the composer aimed at it, and wait for its newest messages. */
+/** Open public channel `channel` of workspace `ws` in front, and wait for its newest messages and the composer to aim at it. */
 async function composeIn(app: MountedSlack, ws: number, channel: number) {
-  await underAct(async () => {
-    await app.runtime.runPromise(Effect.flatMap(ConversationMachine, (m) => m.send({ type: "openChannel", workspace: ws, channel, kind: "PublicChannel", front: true })));
-    await app.runtime.runPromise(Effect.flatMap(ComposerMachine, (m) => m.send({ type: "openTarget", workspace: ws, channel, threadTs: 0 }, "Owner")));
-  });
+  await openChannel(app, ws, channel);
   await waitFor(app.runtime, Effect.map(ConversationMachine, (m) => m.changes), (s) => s.channel === channel && s.newestLoaded);
+  await waitFor(app.runtime, Effect.map(ComposerMachine, (m) => m.changes), (s) => s.active.workspace === ws && s.active.channel === channel && s.active.threadTs === 0);
 }
 
 /** Mute `channel`. */
@@ -594,6 +592,34 @@ describe("Slack user-account client over live HTTP provider", () => {
     await muteChannel(app, engNum);
     await waitFor(app.runtime, Effect.map(WorkspacesMachine, (m) => m.changes), (s) => s.mutedChannels.includes(engNum));
     expect(findButton(app.host, "Unmute Alpha notifications")).toBeDefined();
+
+    // spec/app/slack/conversation.md, "Opening a channel reads its newest history; opening a thread drawer pins its parent and reads thread replies independently"; spec/app/slack/composer.md, "Opening or closing a `(workspace, channel, threadTs)` target restores its exact draft without losing unsaved edits": while a reaction is under way the thread stays open, and a reply still goes to the thread shown.
+    await underAct(() => {
+      findButton(app.host, "Back to conversations").click();
+    });
+    await waitFor(app.runtime, Effect.map(ConversationMachine, (m) => m.changes), (s) => s.channel === 0);
+    await composeIn(app, alphaWs, generalNum);
+    await underAct(() => {
+      [...app.host.querySelectorAll("button")].find((b) => /\d+ replies/.test(b.textContent ?? ""))?.click();
+    });
+    const thread = await waitFor(app.runtime, Effect.map(ConversationMachine, (m) => m.changes), (s) => s.threadTs > 0 && s.threadLoaded);
+    await waitFor(app.runtime, Effect.map(ComposerMachine, (m) => m.changes), (s) => s.active.threadTs === thread.threadTs);
+    await controlPost("/__control/fault", { path: "/api/reactions.add", status: 200, remaining: 1, stall: true });
+    await underAct(async () => {
+      await app.runtime.runPromise(Effect.flatMap(ConversationMachine, (m) => m.send({ type: "toggleReact", ts: thread.threadTs, emoji: "eyes", add: true })));
+    });
+    await waitFor(app.runtime, Effect.map(ConversationMachine, (m) => m.changes), (s) => s.opKind === "ToggleReact" && s.op.outcome === "Sent");
+    const back = findButton(app.host, "Back to channel");
+    expect(back.disabled).toBe(true);
+    await underAct(() => {
+      back.click();
+    });
+    const [shown, replying] = await app.runtime.runPromise(Effect.all([
+      Effect.flatMap(ConversationMachine, (m) => m.get()),
+      Effect.flatMap(ComposerMachine, (m) => m.get()),
+    ]));
+    const inThread = { workspace: alphaWs, channel: generalNum, threadTs: thread.threadTs };
+    expect([{ workspace: shown.workspace, channel: shown.channel, threadTs: shown.threadTs }, replying.active]).toEqual([inThread, inThread]);
   });
 
   // spec/app/slack/agent.md, "Ambient context is emitted ONLY for a connected workspace when non-sensitive and allowed by `SlackContext`, bounded to 15 messages and 6000 characters, with zero secrets"; spec/app/slack/agent.md, "Workspace-scoped direct reads and staged drafts never mutate state or send"; spec/app/slack/notices.md, "Own, muted and currently visible front target messages are suppressed; DMs, channel mentions and participated thread replies trigger"
