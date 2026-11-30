@@ -182,7 +182,7 @@ export effect function photoAction(input: DeviceOperation): (Receipt | undefined
       }
       if (input.type === "photos_album_create") {
         const letters = Array.from(input.name).length
-        if (letters < 1 || letters > 80 || now.albums.length >= 24) return undefined
+        if (letters < 1 || letters > 80 || now.made.length >= 24) return undefined
       }
       const facts = { items: picked, basis: now.revision, revision: now.revision, listed: true, running: Changes.running(now.job), allowed: true, secure: false }
       const event: Assistant.Event = input.type === "photos_album_create"

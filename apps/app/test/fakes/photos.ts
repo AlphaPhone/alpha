@@ -38,13 +38,15 @@ export interface PhotosScene {
   readonly editLookups: string[];
   selectedPicture?: (picture: Reviewed) => Promise<FixturePicture>;
   changeMany?: PhotosPlugin["changeMany"];
+  /** The albums the owner made on this phone. */
+  readonly albums: { id: string; name: string; revision: string; count: number; memberIds: string[] }[];
 }
 
 export function photosScene(): PhotosScene {
   return {
     access: { scope: "denied", images: "denied", videos: "denied" },
     rows: [row(3, "Park.jpg", false), row(2, "Camera.jpg", true, `data:image/jpeg;base64,${boardingPass}`), row(1, "Original.jpg", false)],
-    watching: false, changed: () => {}, promptCount: 0, settingsOpens: 0, readCount: 0, saves: [], editLookups: [],
+    watching: false, changed: () => {}, promptCount: 0, settingsOpens: 0, readCount: 0, saves: [], editLookups: [], albums: [],
   };
 }
 
@@ -164,7 +166,7 @@ export function alphaPhotos(scene: PhotosScene): Faked {
         savedEdits.delete(session);
         return Promise.resolve();
       },
-      albums: () => Promise.resolve({ items: [] }),
+      albums: () => Promise.resolve({ items: scene.albums }),
     };
   });
 }

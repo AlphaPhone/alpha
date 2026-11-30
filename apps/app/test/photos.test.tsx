@@ -91,6 +91,23 @@ it("Allow Photos and browse the library (spec/app/photos/index.md, \"Story: Give
   await until(alpha, runtime, Library, (state) => !state.visible);
 });
 
+it('Make an album beside the phone\'s own albums (spec/app/photos/albums.md, "Story: Keep albums")', async () => {
+  const world = { ...scene(), phone: true };
+  world.photos.access = { scope: "full", images: "full", videos: "denied" };
+  world.photos.albums.push(...Array.from({ length: 23 }, (_, at) => ({ id: `album-${at + 1}`, name: `Trip ${at + 1}`, revision: "1", count: 0, memberIds: [] })));
+  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
+  await press("Photos");
+  const runtime = photosArea.runtime(alpha);
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded");
+  await press("Albums");
+  // spec/app/photos/index.md, "The albums the owner made are among the albums listed"
+  await until(alpha, runtime, Library, (state) => state.tab === "Albums" && state.library.status === "Loaded" && state.made.length === 23 && state.albums.length > 23);
+  // spec/app/photos/albums.md, "Each change comes from its own dialog, or from the agent's album the owner confirmed: a new album or a new name has 1 to 80 characters, a new album is made only while fewer than 24 are kept, Delete and Rename change the album named, and Add and Remove carry photos"
+  await photoAction("New album", "Photos tools");
+  await fill("Album name", "Summer");
+  await drawn(() => expect(button("Save")?.disabled).toBe(false));
+});
+
 it('Use a photo in Messages from its still-open viewer (spec/app/photos/viewer.md, "Use in Messages offers the exact readable original of a permitted photo"; spec/app/messages/index.md, "A picture from Files is offered in a new recipient picker and can join only its chosen empty draft")', async () => {
   const world = { ...scene(), phone: true, image: true };
   world.photos.access = { scope: "full", images: "full", videos: "denied" };
