@@ -134,14 +134,29 @@ errors in subscribers, since Node reports a thrown subscriber error as an uncaug
 
 ## Releasing
 
-Alpha's launcher is released by `.github/workflows/release.yml` over `pnpm release` in `apps/app`
-([spec/release/index.md](spec/release/index.md)). A push to `main` or `develop` builds an unsigned candidate whose
-version is the workflow run number plus a fixed launcher version base. The workflow mirrors it privately and writes
-its signing plan, whose digest the run's summary shows. Read the plan, then
-dispatch the workflow with the candidate's run id, that digest and the voice qualification evidence: the protected
-`release` environment signs exactly the planned APK, delivers it with a receipt, qualifies it and publishes the APK
-before the manifest. Once the manifest reads back naming the release, run `pnpm release record` with the run's
-ledger and commit the raised floor in `apps/app/aosp/signing/release-signer.json` in a reviewed pull request.
+Alpha's launcher uses the [Release workflow](.github/workflows/release.yml) and the
+[release spec](spec/release/index.md). A push to `main` or `develop` builds an unsigned
+candidate. Use the successful `main` candidate from the exact reviewed commit.
+
+1. Read its signing plan and verify the plan and unsigned APK digests. The candidate
+   artifact is retained for one day. Dispatch the workflow on `main` with
+   `operation=deliver`, the candidate run ID and `plan-sha256`. Approve the protected
+   `release` environment. The signed APK goes to private Google Cloud Storage and the
+   run retains its receipt, including the exact object generation and signed APK digest.
+2. Give the device operator scoped read access to that generation or a private authenticated
+   download. Verify the downloaded APK's signer and digest, then qualify its voice on the
+   phone. Serve the content-free
+   [qualification JSON](https://gist.github.com/NubsCarson/36b61d83fd3402a5f65dc0dd5b5b9fa2)
+   at a runner-readable HTTPS URL. Complete qualification and upload within
+   24 hours of signed delivery.
+3. Dispatch `operation=publish` on `main` with `delivery-run` and `qualification`.
+   Approve the protected `release` environment. Verify the anonymous APK and manifest readback and the release ledger. If readback
+   is unsettled, inspect the live manifest and ledger before retrying. Commit the
+   resulting release floor in `apps/app/aosp/signing/release-signer.json` in a reviewed
+   pull request.
+
+The [Pixel production image and OS OTA handoff](docs/development.md#pixel-10a-production-build-and-ota)
+covers the separate operating-system release.
 
 ## Architecture
 
