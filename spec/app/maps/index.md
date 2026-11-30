@@ -197,7 +197,7 @@ type Effect =
   | KeepSaved({ saved: List[S::Saved], change: Change })
   | HandedOn({ place: int, kind: HandOff })
   | OpenEvent({ meeting: int })
-  | TellAgent({ ticket: int, place: int })
+  | TellAgent({ ticket: int, place: int, route: int })
   | BringMapsForward
   | TellArrival({ place: int })
 
@@ -1854,7 +1854,10 @@ pure def sometimesRerouteKept(m: Maps): bool = m.guideNotice == RerouteKept and 
 Each question is numbered. The agent names what it wants read by the
 handle and revision it was told; a read of a selection that has changed
 since is answered as not started, and never put to the owner. Every build
-offers the agent this read.
+offers the agent this read. The card the owner sees belongs to the
+Approvals area: it says whether a place or a route is read and what of it,
+and only the owner's approval there, while it is still current, is carried
+in as the approval of the question.
 
 ```quint
 pure def canAskToRead(m: Maps, revision: int): bool =
@@ -1866,6 +1869,8 @@ pure def askToRead(m: Maps, revision: int): Maps =
 
 ### Approving hands the agent the place shown, as a read sent once under its question's number, or starts guidance on the route shown
 
+The read names the route as well when one is shown to the agent.
+
 ```quint
 pure def canApprove(m: Maps): bool =
   V::canConfirm(m.review) and (m.question == ReadPlace or (m.question == StartTrip and canStartGuidance(m)))
@@ -1873,7 +1878,7 @@ pure def canApprove(m: Maps): bool =
 pure def approve(m: Maps): Stepped =
   if (m.question == ReadPlace)
     { state: { ...m, question: NoQuestion, review: V::confirm(m.review), telling: A::dispatch(A::record(A::plan(m.asked))) },
-      out: List(TellAgent({ ticket: m.asked, place: m.place })) }
+      out: List(TellAgent({ ticket: m.asked, place: m.place, route: if (shown(m, true) == ShowsRoute) m.trip.route else 0 })) }
   else startGuidance({ ...m, review: V::confirm(m.review) })
 
 pure def canDecline(m: Maps): bool = m.question != NoQuestion
@@ -1939,13 +1944,14 @@ pure def stepAChangeVoidsTheQuestion(before: Maps, after: Maps): bool =
 
 ### No place reaches the agent without the owner's approval of that place
 
-The owner's position never reaches it.
+The owner's position never reaches it: a route it is told never starts
+where the phone is.
 
 ```quint
 pure def stepNoPlaceToTheAgentWithoutApproval(before: Maps, via: str, after: Maps, out: List[Effect]): bool =
   out.every(e => match e {
     | TellAgent(t) => via == "approve" and before.question == ReadPlace and V::canConfirm(before.review)
-        and t.place == before.place
+        and t.place == before.place and (t.route == 0 or (t.route == before.trip.route and not(before.trip.fromThePhone)))
     | _ => true
   })
 ```

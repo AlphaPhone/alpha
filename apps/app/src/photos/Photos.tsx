@@ -51,6 +51,8 @@ type PhotosProps = Shown<PhotosRuntime>;
 
 const imageTypes = "image/jpeg,image/png,image/webp";
 
+const dialogChange = { NoDialog: "Remove", NewAlbum: "Create", RenameAlbum: "Rename", DeleteAlbum: "Delete", ChooseAlbum: "Add" } as const;
+
 type ImagePreview = { readonly source: File; readonly frame: BrowserEditFrame; readonly reading: AbortSignal };
 
 interface ImageChoiceProps {
@@ -267,6 +269,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const scanFromMenu = !browser && !selection && !inTrash && opened === 0 && state.visible && !secure && canScan;
   const status = inTrash ? bin.read.status : state.library.status;
   const dialog = state.shelf.dialog;
+  const albumOutcome = state.shelf.write.outcome === "Refused" && state.shelf.change === dialogChange[dialog] ? "Couldn’t change the album. Nothing was changed."
+    : state.shelf.write.outcome === "Unknown" && dialog === "NoDialog" ? "Couldn’t confirm the album change." : undefined;
   const request = agent.state?.stage === "Shown" ? agent.state.request : undefined;
   const reviewTitle = request?.ask === "Collect" ? `Create album ${request.name}?`
     : request?.change === "Trash" ? "Move photos to Recently deleted?"
@@ -322,6 +326,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         {!inTrash && state.filter !== "Everything" && owner(narrow("Everything")) &&
           <div className="mx-4 mb-2 self-start"><Chip clearLabel="Clear filter" onClear={() => talk(narrow("Everything"))}>{state.query || state.filter} {rows.length}{state.more && "+"}</Chip></div>}
         {inTrash && bin.expired && <Alert className="mx-4 mb-2">Confirmation expired</Alert>}
+        {!inTrash && dialog === "NoDialog" && albumOutcome && <Alert className="mx-4 mb-2">{albumOutcome}</Alert>}
         {albumList && <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-4", dockClearance)} data-alpha-app-scroll="photos">
           <div className="grid grid-cols-2 gap-x-3 gap-y-4 pt-2">
             {state.albums.map((number) => {
@@ -350,9 +355,10 @@ export function Photos({ runtime, alpha }: PhotosProps) {
             more={canMore ? () => inTrash ? binTalk({ type: "loadMore" }) : talk({ type: "loadMore" }) : undefined} />}
         {status === "Loading" && <div role="status" aria-label="Loading photos" className="grid place-items-center p-5"><Spinner /></div>}
         {status === "Loaded" && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35" icon={state.filter !== "Everything" && !inTrash ? <Search className="size-7" /> : <Image className="size-7" />} title={inTrash ? "Trash empty" : state.filter !== "Everything" ? "No matches" : "No photos"} />}
-        {status === "Failed" && <EmptyState className="m-4" icon={<Image className="size-7" />} title={state.locked ? "Phone locked" : "Couldn’t load"}>
+        {status === "Failed" && <EmptyState className="m-4" icon={<Image className="size-7" />} title={state.locked && !inTrash ? "Unlock the phone, then reopen Photos" : "Couldn’t load"}>
           {(inTrash ? binOwner({ type: "retry" }) : owner({ type: "retry" })) && <Button variant="secondary" onClick={() => inTrash ? binTalk({ type: "retry" }) : talk({ type: "retry" })}>Try again</Button>}
         </EmptyState>}
+        {secure && status === "Loaded" && <p className={cn("shrink-0 px-4 pt-2 text-center text-meta text-muted-foreground", dockClearance)}>Unlock to continue</p>}
         {actions.length > 0 && <ToolBar tools={actions} />}
         {!inTrash && owner({ type: "cancelRun" }) && <div className={cn("flex shrink-0 justify-center pt-2", dockClearance)}><Button variant="secondary" onClick={() => talk({ type: "cancelRun" })}>Stop</Button></div>}
         {inTrash && binOwner({ type: "cancelRecovery" }) && <div className={cn("flex shrink-0 justify-center pt-2", dockClearance)}><Button variant="secondary" onClick={() => binTalk({ type: "cancelRecovery" })}>Stop recovery</Button></div>}
@@ -380,13 +386,16 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         <SheetContent title={dialog === "NewAlbum" ? "New album" : dialog === "RenameAlbum" ? "Rename album" : "Add to album"}
           actions={dialog === "ChooseAlbum" ? owner({ type: "newAlbum" }) && <Button variant="secondary" onClick={() => { setName(""); talk({ type: "newAlbum" }); }}><Plus />New album</Button>
             : <><Button variant="secondary" onClick={() => talk({ type: "closeDialog" })}>Cancel</Button><Button disabled={!owner(albumName)} onClick={() => talk(albumName)}>Save</Button></>}>
+          {albumOutcome && <Alert className="mb-3">{albumOutcome}</Alert>}
           {dialog === "ChooseAlbum"
             ? (customAlbumRows.length > 0 ? customAlbumRows : <EmptyState icon={<Folder />} title="No albums" />)
             : <Input aria-label="Album name" maxLength={80} value={name} onChange={(event) => setName(event.currentTarget.value)} />}
         </SheetContent>
       </Sheet>
       <ConfirmDialog open={dialog === "DeleteAlbum"} title={`Delete ${album?.title ?? "album"}?`} destructive confirmLabel="Delete"
-        loading={state.shelf.write.outcome === "Sent"} onConfirm={() => talk({ type: "confirmDelete" })} onCancel={() => talk({ type: "closeDialog" })} />
+        loading={state.shelf.write.outcome === "Sent"} onConfirm={() => talk({ type: "confirmDelete" })} onCancel={() => talk({ type: "closeDialog" })}>
+        {albumOutcome}
+      </ConfirmDialog>
       <ConfirmDialog open={bin.confirm.showing} title="Delete photos forever" destructive={canConfirmForever} confirmLabel={canConfirmForever ? "Delete forever" : "OK"}
         onConfirm={() => binTalk(canConfirmForever ? { type: "confirmForever" } : { type: "cancelForever" })} onCancel={() => binTalk({ type: "cancelForever" })}>
         {canConfirmForever ? `${bin.prepared.length} ${bin.prepared.length === 1 ? "item" : "items"}` : "Selection changed"}

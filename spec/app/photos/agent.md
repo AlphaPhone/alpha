@@ -7,7 +7,8 @@ phone, never an upload: every request is shown to the owner first, a read
 returns only identities, revisions, kinds, dates and sizes in pixels, at
 most a hundred rows, and nothing changes unless the owner confirms exactly
 what was proposed. The card the owner sees belongs to the Approvals area,
-which sends the owner's answer and says when the request expired; this spec
+which shows what is read (which items, taken when, how many, and which of
+their fields), sends the owner's answer and says when the request expired; this spec
 keeps what is particular to photos: what is read and at which revision a
 change was proposed. Photos says whether it has access, whether it is on
 the lock screen, which revision it lists, whether the items are listed and

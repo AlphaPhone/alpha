@@ -29,14 +29,21 @@ type Receipt = OperationResultOf<Names>
 
 const changes = { trash: "Trash", share: "Share", favorite: "Favorite", unfavorite: "Unfavorite" } as const
 
-/** Only the public metadata admitted by the pinned agent contract. */
+// spec/app/photos/agent.md, "The agent asks for a search by kind, favourites, dates or the Camera and Screenshots albums, or for one item, reading only identities, revisions, kinds, dates and sizes in pixels, never from the lock screen or without access"
+/** Only the shared fields of an item: its identity, revision, kind, date taken and size in pixels. */
 function summary(item: MediaItem) {
   return {
     id: item.id, revision: item.mutationRevision ?? item.revision, kind: item.kind,
     takenAt: [item.takenAt, item.dateTaken, item.taken, item.date].find((date) => date !== undefined && date > 0) ?? 0, width: item.width, height: item.height,
-    ...(item.favorite === true ? { favorite: true as const } : {}),
-    ...(item.kind === "video" && item.duration !== undefined ? { duration: Math.round(item.duration) } : {}),
   }
+}
+
+const unbounded = Number.MAX_SAFE_INTEGER
+
+/** The phone's filter for the narrowing the owner confirmed; none for an album the phone's reviewed read cannot narrow to. */
+const filters: Record<Assistant.Narrowing, { readonly kind?: "image" | "video"; readonly favorites?: boolean } | undefined> = {
+  AllItems: {}, FavouritesOnly: { favorites: true }, NotFavourites: { favorites: false }, VideosOnly: { kind: "video" }, StillsOnly: { kind: "image" },
+  CameraAlbum: undefined, Screenshots: undefined,
 }
 
 effect function accepted(event: Assistant.Event, by: Actor) {
@@ -58,20 +65,24 @@ effect function read(op: Extract<Operation, { type: "photo_library_search" | "ph
   const fields = { columns: [...Assistant.sharedFields], allowed: true, secure: false }
   const wanted: Assistant.Event = inspect
     ? { type: "askInspect", photo: requestedPhoto ?? 0, ...fields }
-    : { type: "askSearch", narrowing, earliest: op.from ?? 0, latest: op.to ?? Number.MAX_SAFE_INTEGER, limit: op.limit ?? 20, ...fields }
+    : { type: "askSearch", narrowing, earliest: op.from ?? 0, latest: op.to ?? unbounded, limit: op.limit ?? 20, ...fields }
   if (!Exit.isSuccess(try accepted(wanted, "Agent"))) return undefined
   const confirmed = try accepted({ type: "confirm", revision: current.revision }, "Owner")
   if (!Exit.isSuccess(confirmed)) return undefined
   const ticket = confirmed.value.state.read.ticket
+  const asked = confirmed.value.out[0]
   let receipt: Receipt | undefined
   let count = 0
-  if (inspect && id !== undefined) {
+  if (asked?.tag === "InspectItem" && id !== undefined) {
     const item = tryPromise(() => reviewed.value.inspect(id, false)) catch () => undefined
     if (item !== undefined) { receipt = { kind: "photo_library_inspect", item: summary(item) }; count = 1 }
-  } else if (!inspect) {
-    const page = tryPromise(() => reviewed.value.page({ kind: op.kind, favorites: op.favorites, from: op.from, to: op.to, limit: op.limit ?? 20, thumbnails: false })) catch () => undefined
+  } else if (asked?.tag === "SearchLibrary" && filters[asked.narrowing] !== undefined) {
+    const filter = filters[asked.narrowing]
+    const from = asked.earliest === 0 ? undefined : asked.earliest
+    const to = asked.latest === unbounded ? undefined : asked.latest
+    const page = tryPromise(() => reviewed.value.page({ ...filter, from, to, limit: asked.limit, thumbnails: false })) catch () => undefined
     if (page !== undefined && (page.scope === "full" || page.scope === "partial" || page.scope === "selected") && !page.locked) {
-      const items = page.items.slice(0, op.limit ?? 20).map(summary)
+      const items = page.items.slice(0, asked.limit).map(summary)
       receipt = { kind: "photo_library_search", scope: page.scope, items, more: page.next !== null }
       count = items.length
     }

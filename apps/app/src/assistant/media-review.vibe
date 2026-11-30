@@ -536,7 +536,6 @@ function operation(raw: unknown) {
     case "camera_capture_photo":
     case "photos_filter":
     case "photos_open":
-    case "photo_library_search":
     case "photo_library_inspect":
     case "photo_library_select":
     case "photo_library_review":
@@ -545,6 +544,8 @@ function operation(raw: unknown) {
     case "files_open":
     case "files_folder_create":
       return value
+    case "photo_library_search":
+      return value.favorites !== undefined && (value.kind === "image" || value.kind === "video") ? undefined : value
     case "photos_album_create":
     case "photos_share":
       return value.ids !== undefined && value.ids.length > 0 ? value : undefined
@@ -567,6 +568,18 @@ function composeDetails(value: Extract<DeviceOperation, { type: "sms_compose" }>
 function pageWords(url: string): string {
   const parsed = URL.parse(url)
   return parsed === null ? url : `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}${parsed.search}`
+}
+
+const photoFields = "Shares only each item’s identity, revision, kind, date taken and size in pixels."
+
+/** The search the owner approves, in the words of what Photos reads: which items, taken when, how many, and which of their fields. */
+function searchWords(value: Extract<DeviceOperation, { type: "photo_library_search" }>): string {
+  const which = value.favorites === true ? "Favourites" : value.favorites === false ? "Items not marked favourite"
+    : value.kind === "video" ? "Videos" : value.kind === "image" ? "Photos" : "All items"
+  const day = (at: number) => new Date(at).toLocaleDateString()
+  const taken = value.from !== undefined && value.to !== undefined ? ` taken ${day(value.from)} to ${day(value.to)}`
+    : value.from !== undefined ? ` taken since ${day(value.from)}` : value.to !== undefined ? ` taken until ${day(value.to)}` : ""
+  return `${which}${taken}, up to ${value.limit ?? 20}. ${photoFields}`
 }
 
 function words(value: NonNullable<ReturnType<typeof operation>>): { title: string; detail: string } {
@@ -602,8 +615,8 @@ function words(value: NonNullable<ReturnType<typeof operation>>): { title: strin
     case "camera_capture_photo": return { title: "Take a photo", detail: value.lens === undefined ? "Open the viewfinder to review the shot" : `Open the ${value.lens === "front" ? "front" : "rear"} camera to review the shot` }
     case "photos_filter": return { title: "Filter Photos", detail: value.text ?? "Show the requested photos in your library" }
     case "photos_open": return { title: "Open a photo", detail: "Show the requested item in Photos" }
-    case "photo_library_search": return { title: "Read photo metadata", detail: "Find matching items in your permitted library" }
-    case "photo_library_inspect": return { title: "Read photo details", detail: "Read the requested item’s metadata" }
+    case "photo_library_search": return { title: "Read photo metadata", detail: searchWords(value) }
+    case "photo_library_inspect": return { title: "Read photo details", detail: `The requested item. ${photoFields}` }
     case "photo_library_select": return { title: "Select photos", detail: `Select ${value.ids.length} items in Photos` }
     case "photo_library_review": return { title: "Review photo changes", detail: `Review ${value.items.length} items in Photos` }
     case "photos_album_create": return { title: "Review a new album", detail: value.name }
@@ -617,7 +630,9 @@ function words(value: NonNullable<ReturnType<typeof operation>>): { title: strin
     case "browser_navigate": return { title: "Open this page?", detail: pageWords(value.url) }
     case "maps_read_selected": return {
       title: value.target.kind === "map-route" ? "Share this route" : "Share this place",
-      detail: "Share the place or route open in Maps with the agent: its name, position and provider.",
+      detail: value.target.kind === "map-route"
+        ? "Share the route open in Maps with the agent: where it starts and ends, how you travel, its distance and time, and its provider."
+        : "Share the place open in Maps with the agent: its name, position and provider.",
     }
   }
 }

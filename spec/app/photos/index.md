@@ -446,13 +446,16 @@ pure def sometimesLocked(s: Photos): bool = s.locked and s.visible
 
 ### The owner scrolls on to the next page while there is one, and tries a failed read again
 
+A library the phone said is locked is not tried again: the owner reopens
+Photos once the phone is unlocked.
+
 ```quint
 pure def canLoadMore(s: Photos, by: Actor): bool =
   by == Owner and s.visible and showsItems(s) and s.more and s.library.status == R::Loaded
 
 pure def loadMore(s: Photos, by: Actor): Done = fetching(true, List(), s)
 
-pure def canRetry(s: Photos, by: Actor): bool = by == Owner and s.visible and s.library.status == R::Failed
+pure def canRetry(s: Photos, by: Actor): bool = by == Owner and s.visible and s.library.status == R::Failed and not(s.locked)
 
 pure def retry(s: Photos, by: Actor): Done = listing(List(), s)
 ```

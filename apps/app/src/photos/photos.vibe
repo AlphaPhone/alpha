@@ -15,7 +15,7 @@ import { Time } from "../runtime/index.vibe"
 import { PhotosPort, saveBrowserCapture, type BrowserCapture, type PhotoHandoff } from "../platform/index.vibe"
 import type { BrowserEditFrame } from "../platform/index.vibe"
 import { answer, following, reacting, run, started, together, type Job } from "../runtime/index.vibe"
-import { Catalog, catalog, reviewed, taken, type ListedAlbum, type Row } from "./catalog.vibe"
+import { Catalog, catalog, reviewed, taken, type Decided, type ListedAlbum, type Row } from "./catalog.vibe"
 import { checkPreviousPendingCopy } from "../camera/previous.ts"
 import { OpenedPhoto } from "./viewer.vibe"
 
@@ -387,7 +387,7 @@ export effect function browserTargets(items: readonly number[]): BrowserCapture[
 }
 
 /** Resolve exactly the native rows a change intends; never replace a missing row with a different item. */
-export effect function targets(items: readonly number[]): Array<{ number: number; item: Reviewed }>!!Catalog {
+export effect function targets(items: readonly number[]): Decided[]!!Catalog {
   const { rows } = try (try Catalog).displayed()
   return items.flatMap((number) => {
     const item = reviewed(rows.get(number))
@@ -397,8 +397,8 @@ export effect function targets(items: readonly number[]): Array<{ number: number
 
 const operations = { Favorite: "favorite", Unfavorite: "unfavorite", Trash: "trash", Restore: "restore" } as const
 
-/** The native system-confirmed rows, with lost or unverified results never claimed as complete. */
-export effect function changedItems(change: Change, items: readonly number[]) {
+/** The native system-confirmed rows of `rows`, the phone's items as decided, with lost or unverified results never claimed as complete. */
+export effect function changedItems(change: Change, items: readonly number[], rows: readonly Decided[]) {
   const { phone, browser } = try PhotosPort
   if (Option.isSome(browser)) {
     const reviewed = try browserTargets(items)
@@ -432,7 +432,6 @@ export effect function changedItems(change: Change, items: readonly number[]) {
     try (try Catalog).publish(updated, updatedIds)
     return { done, stale, declined: false, known: changed !== undefined && !changed.some((row) => row.status === "unverified") }
   }
-  const rows = try targets(items)
   if (Option.isNone(phone) || rows.length !== items.length) return { done: [], stale: [...items], declined: false, known: true }
   const asked = rows.map((row) => row.item)
   if (change === "Share") {
@@ -465,8 +464,17 @@ export effect function changedItems(change: Change, items: readonly number[]) {
   return { done, stale, declined: false, known: reply !== undefined && !reply.outcomes.some((row) => row.status === "unverified") }
 }
 
+// spec/app/photos/changes.md, "A request ends as the phone answers it, item by item"
+/** The items of a run's request at the revisions the run was decided on: kept at its first request, before any of its own changes reread the library. */
+effect function decided(items: readonly number[]): Decided[]!!(Catalog | Library.Machine) {
+  const cache = try Catalog
+  const { job } = try (try Library.Machine).get()
+  if (job.done.length + job.stale.length + job.skipped.length + job.unsure.length === 0) try cache.pin(try targets([...items, ...job.left]))
+  return try cache.pinned(items)
+}
+
 effect function changed(attempt: number, change: Change, items: readonly number[]): Library.Event!!(PhotosPort | Catalog | Library.Machine | Device | Shell | Effect.Services<ReturnType<typeof say>>) {
-  const outcome = try changedItems(change, items)
+  const outcome = try changedItems(change, items, try decided(items))
   if (outcome.done.length > 0 && change !== "Share") try (try Catalog).changed()
   return { type: "changed", attempt, ...outcome }
 }
@@ -748,16 +756,28 @@ const batches = following(Library.Machine, (state) => ({ job: state.job, visible
   ({ job, visible }): Library.Event | undefined => visible && job.left.length > 0 && job.request.outcome !== "Sent"
     ? { type: "sendNext", items: job.change === "Share" ? job.left : job.left.slice(0, batchLimit) } : undefined, "Phone")
 
+// spec/app/photos/changes.md, "A request ends as the phone answers it, item by item"
+/** What the owner is told of the items a finished run left as they were, or nothing when every item it sent changed. */
+function leftAsTheyWere(job: Library.Photos["job"]): string | undefined {
+  const stale = job.stale.length
+  const others = job.skipped.length
+  if (job.declined) return "No photos were changed."
+  if (stale > 0) return `${stale} not changed: ${stale === 1 ? "it" : "they"} changed since you chose ${stale === 1 ? "it" : "them"}.`
+  if (others > 0) return `${others} not changed.`
+  return undefined
+}
+
 const notices = started(effect {
   const photos = try Library.Machine
   const time = try Time
   const device = try Device
   const outcomes = Stream.changesWith(Stream.map(photos.changes, (s) => ({
     attempt: s.job.request.id, undo: s.visible && s.job.undoable, visible: s.visible,
-    outcome: s.job.request.outcome, done: s.job.done.length,
-  })), (a, b) => a.attempt === b.attempt && a.outcome === b.outcome && a.undo === b.undo && a.visible === b.visible)
+    outcome: s.job.request.outcome, done: s.job.done.length, ended: Changes.running(s.job) ? undefined : leftAsTheyWere(s.job),
+  })), (a, b) => a.attempt === b.attempt && a.outcome === b.outcome && a.undo === b.undo && a.visible === b.visible && a.ended === b.ended)
   let previous = 0
   let reportedUnknown = 0
+  let reportedEnd = 0
   try Stream.runDrain(Stream.switchMap(outcomes, (state) => Stream.fromEffect(effect {
     if (previous > 0) {
       try withdraw("Photos", previous)
@@ -767,6 +787,9 @@ const notices = started(effect {
     if (state.outcome === "Unknown" && state.attempt !== reportedUnknown) {
       reportedUnknown = state.attempt
       try say("Some photo changes could not be confirmed.", true)
+    } else if (state.ended !== undefined && state.attempt > 0 && state.outcome !== "Sent" && state.attempt !== reportedEnd) {
+      reportedEnd = state.attempt
+      try say(state.ended, false)
     }
     if (state.undo) {
       const { attempt, done } = state
