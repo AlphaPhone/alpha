@@ -426,7 +426,7 @@ describe("Clock journeys", () => {
   it("World Clock add, search, reorder, and remove cities (spec/app/clock/world.md, \"Story: Track times around the world\")", async () => {
     const startMs = new Date(2026, 10, 24, 12, 0, 0, 0).getTime();
     const remote = emptyRemote(startMs);
-    const { waitFor } = await mountClock(startMs, remote);
+    const { waitFor, close } = await mountClock(startMs, remote);
 
     await clickTab("World");
     await waitFor(ClockView.Machine, (s) => s.tab === "World");
@@ -459,6 +459,16 @@ describe("Clock journeys", () => {
 
     const hanoi = WORLD_CITIES.find((c) => c.city === "Hanoi");
     expect(hanoi?.timeZone).toBe("Asia/Ho_Chi_Minh");
+
+    // spec/app/clock/world.md, "Reopening after a restart keeps the pinned cities as they were": a phone updated from the release before Ponta Delgada, Kabul and Darwin joined the catalog kept Tokyo and London under the ids that release gave them.
+    await close();
+    localStorage.setItem("alpha/app/clock/world@1", JSON.stringify({ cities: [118, 40] }));
+    const offline = emptyRemote(startMs);
+    offline.offline = true;
+    const updated = await mountClock(startMs, offline);
+    await clickTab("World");
+    await updated.waitFor(World.Machine, (s) => s.cities.length === 2);
+    expect([button("Remove Tokyo"), button("Remove London")].map(Boolean)).toEqual([true, true]);
   });
 
   it('Bidirectional agent sync, zero spurious PUTs on pull, deletedTimerIds tombstones, offline preservation, and restart persistence (spec/app/clock/alarms.md, "Syncing from the resident agent admits only valid, unique, bounded alarm lists"; spec/app/clock/timers.md, "Reopening after a restart finishes elapsed running timers and updates live remaining times")', async () => {
