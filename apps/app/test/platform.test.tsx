@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { CloudError, isCredentialInvalid } from "@elizaos/cloud";
+import type { CredentialId, EnvironmentName, SpeechSessionId, UtteranceId } from "@elizaos/os-bridges";
 import { type Context, Effect, Exit, Fiber, Layer, Option, Redacted, Stream } from "effect";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,7 +17,7 @@ import { Cloud, cloudAsked, cloudJsonBody } from "../src/platform/cloud.vibe";
 import { Device, testMocks } from "../src/platform/device.vibe";
 import { boundWaitSeconds, createPkcePair, mapHttpFailure, parseRetryAfter } from "../src/platform/messaging.vibe";
 import { NetworkLocation } from "../src/platform/networkLocation.vibe";
-import { pageSpeechBase } from "../src/platform/pageSpeech.ts";
+import { pageSpeechBase, pageSpeechRelay } from "../src/platform/pageSpeech.ts";
 import { Garbled, Refused, isDeclinedStatus, outcomeOf, resetOf } from "../src/platform/remote.vibe";
 import { assertSlackUserToken } from "../src/platform/slack.vibe";
 import { Telegram, telegramAt } from "../src/platform/telegram.vibe";
@@ -96,6 +97,141 @@ it('Talks in a page only through the relay at exactly "/cloud"', () => {
     document.head.querySelectorAll('meta[name="alpha-cloud-speech"]').forEach((meta) => meta.remove());
     if (devices) Object.defineProperty(navigator, "mediaDevices", devices);
     else Reflect.deleteProperty(navigator, "mediaDevices");
+  }
+});
+
+// spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
+it("Cleans up browser speech relay on malformed frames, throwing audio stop, and failed speak", async () => {
+  const originalDevices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+  const originalWs = globalThis.WebSocket;
+  const originalAudio = globalThis.AudioContext;
+  const originalWorklet = globalThis.AudioWorkletNode;
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith("/consent")) return Promise.resolve(Response.json({ consentNonce: "nonce-1" }));
+    if (url.endsWith("/session")) return Promise.resolve(Response.json({ version: 1, sessionId: "srv_1", token: "tok-1" }));
+    return Promise.resolve(new Response(null, { status: 204 }));
+  });
+
+  const sockets: FakeSocket[] = [];
+  class FakeSocket extends EventTarget {
+    static readonly CONNECTING = 0;
+    static readonly OPEN = 1;
+    static readonly CLOSING = 2;
+    static readonly CLOSED = 3;
+    readyState = FakeSocket.OPEN;
+    binaryType = "blob";
+    readonly sent: unknown[] = [];
+    failSend = false;
+    constructor(_url: string) {
+      super();
+      sockets.push(this);
+    }
+    send(payload: unknown) {
+      if (this.failSend) throw new Error("socket-send-failed");
+      this.sent.push(payload);
+    }
+    close() {
+      this.readyState = FakeSocket.CLOSED;
+    }
+    emit(type: string, data?: unknown) {
+      this.dispatchEvent(data === undefined ? new Event(type) : new MessageEvent(type, { data }));
+    }
+  }
+
+  let closedContexts = 0;
+  let stoppedTracks = 0;
+  class FakeAudioContext {
+    currentTime = 0;
+    destination = {};
+    audioWorklet = { addModule: () => Promise.resolve() };
+    createGain() { return { gain: { value: 1 }, connect: () => {} }; }
+    createMediaStreamSource() { return { connect: () => {} }; }
+    createBuffer(_ch: number, len: number, rate: number) {
+      return { duration: len / rate, copyToChannel: () => {} };
+    }
+    createBufferSource() {
+      return {
+        buffer: null,
+        onended: null as (() => void) | null,
+        connect: () => {},
+        start: () => {},
+        stop: () => { throw new DOMException("already stopped", "InvalidStateError"); },
+        disconnect: () => {},
+      };
+    }
+    resume() { return Promise.resolve(); }
+    close() {
+      closedContexts += 1;
+      return Promise.resolve();
+    }
+  }
+  class FakeWorkletNode {
+    port = { onmessage: null as ((event: MessageEvent) => void) | null };
+  }
+
+  Object.defineProperty(navigator, "mediaDevices", {
+    configurable: true,
+    value: {
+      getUserMedia: () => Promise.resolve({
+        getTracks: () => [{ stop: () => { stoppedTracks += 1; } }],
+        getAudioTracks: () => [{ getSettings: () => ({ echoCancellation: true }) }],
+      }),
+    },
+  });
+  Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: FakeSocket });
+  Object.defineProperty(globalThis, "AudioContext", { configurable: true, value: FakeAudioContext });
+  Object.defineProperty(globalThis, "AudioWorkletNode", { configurable: true, value: FakeWorkletNode });
+
+  try {
+    const relay = pageSpeechRelay("/cloud");
+    const events: unknown[] = [];
+    const listener = await relay.addListener("cloudSpeechEvent", (event) => { events.push(event); });
+
+    const speechAccount = { environment: "production" as EnvironmentName, credentialId: "page" as CredentialId };
+    const badHandshake = relay.startCloudSpeech({ ...speechAccount, sessionId: "sess_bad" as SpeechSessionId });
+    await vi.waitFor(() => expect(sockets.length).toBe(1));
+    sockets[0].emit("open");
+    sockets[0].emit("message", "not-json");
+    await expect(badHandshake).rejects.toMatchObject({ code: "protocol" });
+    expect(stoppedTracks).toBeGreaterThanOrEqual(1);
+
+    const tracksBefore = stoppedTracks;
+    const contextsBefore = closedContexts;
+    const goodStart = relay.startCloudSpeech({ ...speechAccount, sessionId: "sess_ok" as SpeechSessionId });
+    await vi.waitFor(() => expect(sockets.length).toBe(2));
+    const liveSocket = sockets[1];
+    liveSocket.emit("open");
+    liveSocket.emit("message", JSON.stringify({ t: "ready", version: 1, sampleRate: 16_000, channels: 1 }));
+    await goodStart;
+
+    liveSocket.failSend = true;
+    await expect(relay.speakCloudSpeech({ sessionId: "sess_ok" as SpeechSessionId, utteranceId: "u_fail" as UtteranceId, text: "Hello" })).rejects.toThrow("socket-send-failed");
+    liveSocket.failSend = false;
+    liveSocket.emit("message", JSON.stringify({ t: "complete", id: "u_fail" }));
+    expect(events.filter((e) => (e as { type?: string }).type === "audio-end")).toEqual([]);
+
+    await relay.speakCloudSpeech({ sessionId: "sess_ok" as SpeechSessionId, utteranceId: "u_ok" as UtteranceId, text: "Hello" });
+    const idBytes = new TextEncoder().encode("u_ok");
+    const audioFrame = new Uint8Array(2 + idBytes.length + 4);
+    audioFrame[0] = 1;
+    audioFrame[1] = idBytes.length;
+    audioFrame.set(idBytes, 2);
+    liveSocket.emit("message", audioFrame.buffer);
+
+    liveSocket.emit("message", "{bad-json");
+    expect(stoppedTracks).toBe(tracksBefore + 1);
+    expect(closedContexts).toBe(contextsBefore + 2);
+    expect(liveSocket.readyState).toBe(FakeSocket.CLOSED);
+    expect(events).toContainEqual({ sessionId: "sess_ok", type: "error", code: "protocol" });
+    await listener.remove();
+  } finally {
+    fetchSpy.mockRestore();
+    if (originalDevices) Object.defineProperty(navigator, "mediaDevices", originalDevices);
+    else Reflect.deleteProperty(navigator, "mediaDevices");
+    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: originalWs });
+    Object.defineProperty(globalThis, "AudioContext", { configurable: true, value: originalAudio });
+    Object.defineProperty(globalThis, "AudioWorkletNode", { configurable: true, value: originalWorklet });
   }
 });
 
