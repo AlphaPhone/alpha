@@ -142,12 +142,36 @@ export function pageSpeechRelay(base: string): CloudStreamPort {
     emit(own.sessionId, { type: "audio-end", utteranceId: id });
   };
 
+  const quietly = (run: () => void) => {
+    try {
+      run();
+    } catch {
+      return;
+    }
+  };
+
+  const stopSource = (source: AudioBufferSourceNode) => {
+    quietly(() => source.stop());
+    quietly(() => source.disconnect());
+  };
+
+  const parseFrame = <T extends Record<string, unknown>>(raw: string): T | undefined => {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return typeof parsed === "object" && parsed !== null ? (parsed as T) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const play = (own: Live, frame: Uint8Array) => {
+    if (frame.byteLength < 2 || frame[0] !== 1) return;
     const size = frame[1] ?? 0;
+    if (frame.byteLength < 2 + size + 2) return;
     const id = new TextDecoder().decode(frame.subarray(2, 2 + size));
     const utterance = own.utterances.get(id);
     const pcm = frame.subarray(2 + size);
-    if (frame[0] !== 1 || utterance === undefined || pcm.byteLength < 2) return;
+    if (utterance === undefined) return;
     const samples = floats(pcm);
     const buffer = own.output.createBuffer(1, samples.length, RATE);
     buffer.copyToChannel(samples, 0);
@@ -190,7 +214,7 @@ export function pageSpeechRelay(base: string): CloudStreamPort {
     if (own.ended) return;
     own.ended = true;
     if (live === own) live = undefined;
-    for (const utterance of own.utterances.values()) for (const source of utterance.sources) source.stop();
+    for (const utterance of own.utterances.values()) for (const source of utterance.sources) stopSource(source);
     own.utterances.clear();
     for (const track of own.microphone.getTracks()) track.stop();
     if (own.socket.readyState === WebSocket.OPEN || own.socket.readyState === WebSocket.CONNECTING) own.socket.close(1000);
@@ -203,7 +227,9 @@ export function pageSpeechRelay(base: string): CloudStreamPort {
   const received = (own: Live, data: unknown) => {
     if (own.ended) return;
     if (data instanceof ArrayBuffer) return play(own, new Uint8Array(data));
-    const frame = JSON.parse(String(data)) as { t?: string; id?: string; code?: string; event?: { type?: string; transcript?: string } };
+    if (typeof data !== "string") return close(own, "protocol");
+    const frame = parseFrame<{ t?: string; id?: string; code?: string; event?: { type?: string; transcript?: string } }>(data);
+    if (frame === undefined) return close(own, "protocol");
     if (frame.t === "stt") return heard(own, frame.event?.type ?? "", frame.event?.transcript ?? "");
     if (frame.t === "complete" && frame.id !== undefined) {
       const utterance = own.utterances.get(frame.id);
@@ -231,16 +257,35 @@ export function pageSpeechRelay(base: string): CloudStreamPort {
   };
 
   const opened = (socket: WebSocket, hello: string) => new Promise<void>((resolve, reject) => {
+    let done = false;
+    const finish = (settlePromise: () => void) => {
+      if (done) return;
+      done = true;
+      socket.removeEventListener("message", ready);
+      socket.removeEventListener("open", sendHello);
+      socket.removeEventListener("close", closed);
+      socket.removeEventListener("error", errored);
+      settlePromise();
+    };
+    const sendHello = () => {
+      try {
+        socket.send(hello);
+      } catch (failure) {
+        finish(() => reject(failure instanceof Error ? failure : Object.assign(new Error("Cloud speech failed to send hello"), { code: "connect" })));
+      }
+    };
     const ready = (message: MessageEvent) => {
       if (typeof message.data !== "string") return;
-      const frame = JSON.parse(message.data) as { t?: string; version?: number; sampleRate?: number; channels?: number; code?: string };
-      socket.removeEventListener("message", ready);
-      if (frame.t === "ready" && frame.version === 1 && frame.sampleRate === RATE && frame.channels === 1) resolve();
-      else reject(Object.assign(new Error("Cloud speech refused the session"), { code: frame.code ?? "protocol" }));
+      const frame = parseFrame<{ t?: string; version?: number; sampleRate?: number; channels?: number; code?: string }>(message.data);
+      if (frame?.t === "ready" && frame.version === 1 && frame.sampleRate === RATE && frame.channels === 1) finish(resolve);
+      else finish(() => reject(Object.assign(new Error("Cloud speech refused the session"), { code: frame?.code ?? "protocol" })));
     };
+    const closed = () => finish(() => reject(Object.assign(new Error("Cloud speech closed"), { code: "connection-lost" })));
+    const errored = () => finish(() => reject(Object.assign(new Error("Cloud speech connection error"), { code: "connection-lost" })));
     socket.addEventListener("message", ready);
-    socket.addEventListener("open", () => socket.send(hello), { once: true });
-    socket.addEventListener("close", () => reject(Object.assign(new Error("Cloud speech closed"), { code: "connection-lost" })), { once: true });
+    socket.addEventListener("open", sendHello, { once: true });
+    socket.addEventListener("close", closed, { once: true });
+    socket.addEventListener("error", errored, { once: true });
   });
 
   return {
@@ -299,11 +344,13 @@ export function pageSpeechRelay(base: string): CloudStreamPort {
       if (own?.sessionId !== sessionId || own.ended) return Promise.reject(Object.assign(new Error("Cloud speech is not connected"), { code: "not-connected" }));
       if (!identity.test(utteranceId)) return Promise.reject(new Error("Invalid speech identity"));
       try {
+        const parts = phrases(text);
         own.utterances.set(utteranceId, { started: false, complete: false, playing: 0, sources: new Set() });
-        for (const phrase of phrases(text)) own.socket.send(JSON.stringify({ t: "tts", id: utteranceId, text: phrase, flush: true }));
+        for (const phrase of parts) own.socket.send(JSON.stringify({ t: "tts", id: utteranceId, text: phrase, flush: true }));
         own.socket.send(JSON.stringify({ t: "finish", id: utteranceId }));
         return Promise.resolve();
       } catch (failure) {
+        own.utterances.delete(utteranceId);
         return Promise.reject(failure instanceof Error ? failure : new Error("Cloud speech failed to send"));
       }
     },
@@ -312,7 +359,7 @@ export function pageSpeechRelay(base: string): CloudStreamPort {
       if (own?.sessionId !== sessionId) return Promise.resolve();
       const utterance = own.utterances.get(utteranceId);
       own.utterances.delete(utteranceId);
-      for (const source of utterance?.sources ?? []) source.stop();
+      for (const source of utterance?.sources ?? []) stopSource(source);
       own.playhead = 0;
       if (own.socket.readyState === WebSocket.OPEN) own.socket.send(JSON.stringify({ t: "cancel", id: utteranceId }));
       return Promise.resolve();
