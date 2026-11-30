@@ -159,8 +159,15 @@ describe("Account", () => {
   });
 
   it("signs in by email and E.164 phone OTP, enforces resend cooldown, and adopts Google tab return (spec/app/account/signIn.md, \"Story: Sign in with a code\")", async () => {
+    // spec/app/account/signIn.md, "A restart ends whatever was under way and orphans an open browser visit"
+    localStorage.setItem(storeKey(SignIn.Machine.key, 1), JSON.stringify({
+      ...SignIn.initial, step: "Second", factor: "Passkey", ticket: 41, attempt: 23,
+    }));
     const { alpha, scene, runtime, advance } = await bootAccount({ signedIn: false });
     await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0);
+    expect(await runtime.runPromise(SignIn.Machine.use((m) => m.get()))).toMatchObject({
+      step: "Closed", factor: "Totp", ticket: 41, attempt: 23,
+    });
     await drawn(() => alpha.runtime.runPromise(openAccount()));
 
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
@@ -186,7 +193,7 @@ describe("Account", () => {
     await advance(31_000);
     await vi.waitFor(() => expect([resendButton()?.textContent, resendButton()?.disabled]).toEqual(["Resend code", false]));
     await press("Resend code");
-    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.attempt === 2 && s.work === "Resting");
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.attempt === codeState.attempt + 1 && s.work === "Resting");
 
     // spec/app/account/signIn.md, "The phone's answer hands the sign-in over, asks for a second check, counts a wrong code, or ends the attempt"
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: "000000", now: untimed, online: true })));
@@ -583,10 +590,7 @@ describe("Account", () => {
   });
 
   it("admits zero-sign-in local AI mode on startup, persists across restart, and stays safe on cold async runtimes (spec/app/account/provider.md, \"Story: See where my requests go\")", async () => {
-    // spec/app/account/signIn.md, "A restart ends whatever was under way and orphans an open browser visit"
-    const storeMap = new Map([[storeKey(SignIn.Machine.key, 1), JSON.stringify({
-      ...SignIn.initial, step: "Second", factor: "Passkey", ticket: 41, attempt: 23,
-    })]]);
+    const storeMap = new Map<string, string>();
     const persistedStore = Layer.succeed(
       KeyValueStore.KeyValueStore,
       KeyValueStore.makeStringOnly({
@@ -604,7 +608,6 @@ describe("Account", () => {
     const initialRead = await startupRoot.runtime.runPromise(Effect.map(signInShelf, (s) => s.snapshot()));
     const initialSignInState = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
     expect(initialRead.stage).toBe("Required");
-    expect(initialSignInState).toMatchObject({ attempt: 23, ticket: 41 });
 
     await drawn(async () => {
       reactRoot.render(
