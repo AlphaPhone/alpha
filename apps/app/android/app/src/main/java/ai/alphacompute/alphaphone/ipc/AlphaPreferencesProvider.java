@@ -16,6 +16,7 @@ import android.util.Log;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /** Signature-protected ContentProvider synchronizing allowlisted non-secret preferences across AlphaCore and thin apps. */
 public final class AlphaPreferencesProvider extends ContentProvider {
@@ -91,11 +92,13 @@ public final class AlphaPreferencesProvider extends ContentProvider {
         if (value == null || value.getBytes(StandardCharsets.UTF_8).length > MAX_PREF_VALUE_BYTES) {
             throw new IllegalArgumentException("Shared preference value is missing or oversized");
         }
-        boolean committed = store.edit().putString(key, value).commit();
-        if (committed && AlphaIpcContract.KEY_TEXT_SCALE.equals(key)) {
+        String previous = store.getString(key, null);
+        boolean unchanged = Objects.equals(previous, value);
+        boolean committed = unchanged || store.edit().putString(key, value).commit();
+        if (committed && !unchanged && AlphaIpcContract.KEY_TEXT_SCALE.equals(key)) {
             mirrorTextScale(context, value);
         }
-        if (committed) {
+        if (committed && !unchanged) {
             context.getContentResolver().notifyChange(AlphaIpcContract.preferenceKeyUri(key), null);
             notifyAgentIfAiPreference(context, key);
         }
@@ -150,11 +153,13 @@ public final class AlphaPreferencesProvider extends ContentProvider {
         if (context == null || !AlphaIpcContract.isSharedPreferenceKey(key) || value == null) return false;
         if (value.getBytes(StandardCharsets.UTF_8).length > MAX_PREF_VALUE_BYTES) return false;
         SharedPreferences store = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        boolean committed = store.edit().putString(key, value).commit();
-        if (committed && AlphaIpcContract.KEY_TEXT_SCALE.equals(key)) {
+        String previous = store.getString(key, null);
+        boolean unchanged = Objects.equals(previous, value);
+        boolean committed = unchanged || store.edit().putString(key, value).commit();
+        if (committed && !unchanged && AlphaIpcContract.KEY_TEXT_SCALE.equals(key)) {
             mirrorTextScale(context, value);
         }
-        if (committed) {
+        if (committed && !unchanged) {
             context.getContentResolver().notifyChange(AlphaIpcContract.preferenceKeyUri(key), null);
             notifyAgentIfAiPreference(context, key);
         }

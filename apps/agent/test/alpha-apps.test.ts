@@ -1201,4 +1201,51 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
       },
     );
   });
+
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("gives explicit ALPHA_LLM_MODE/ALPHA_LOCAL_MODEL env precedence over stale persisted state and syncs ELIZA_BRAIN_PROVIDER on activate", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-precedence-"));
+    try {
+      const stateFile = path.join(dir, "alpha-local-llm.json");
+      fs.writeFileSync(stateFile, JSON.stringify({ mode: "local", activeModelId: "gemma-4-e2b-it-q4", activeStatus: "ready" }));
+
+      const persistedFallback = new AlphaLocalLlmController({
+        stateDirectory: dir,
+        launchBackend: "cloud",
+        environment: { ALPHA_LOCAL_LLM_URL: "http://127.0.0.1:18080" },
+      });
+      expect(persistedFallback.mode()).toBe("local");
+      expect(persistedFallback.activeModelId()).toBe("gemma-4-e2b-it-q4");
+
+      const envOverride = new AlphaLocalLlmController({
+        stateDirectory: dir,
+        launchBackend: "cloud",
+        environment: {
+          ALPHA_LLM_MODE: "cloud",
+          ALPHA_LOCAL_MODEL: "qwen3.5-4b-q4",
+          ALPHA_LOCAL_LLM_URL: "http://127.0.0.1:18080",
+        },
+      });
+      expect(envOverride.mode()).toBe("cloud");
+      expect(envOverride.activeModelId()).toBe("qwen3.5-4b-q4");
+      expect(JSON.parse(fs.readFileSync(stateFile, "utf8"))).toMatchObject({
+        mode: "cloud",
+        activeModelId: "qwen3.5-4b-q4",
+        activeStatus: "idle",
+      });
+
+      const settings = new Map<string, string | boolean | null>();
+      envOverride.bindRuntime({
+        setSetting: (key: string, value: string | boolean | null) => { settings.set(key, value); },
+      });
+      expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("");
+
+      const activated = await envOverride.activate("gemma-4-e2b-it-q4");
+      expect(activated).toEqual({ ok: true, activeModelId: "gemma-4-e2b-it-q4", activeStatus: "ready" });
+      expect(envOverride.mode()).toBe("local");
+      expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("alpha-local-llm");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

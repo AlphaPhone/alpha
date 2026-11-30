@@ -569,17 +569,30 @@ export class AlphaLocalLlmController {
     this.loopbackUrl = envUrl !== undefined && envUrl !== "" && isLoopbackUrl(envUrl) ? envUrl.replace(/\/+$/, "") : undefined;
     const envMode = options.environment?.ALPHA_LLM_MODE?.trim() || options.environment?.ALPHA_AI_MODE?.trim();
     const envModel = options.environment?.ALPHA_LOCAL_MODEL?.trim();
+    const envModelId = catalogEntryById(envModel)?.id;
 
-    this.currentMode = isLocalAiMode(envMode)
-      ? envMode
-      : options.launchBackend === "none" && (this.socketPath !== undefined || this.loopbackUrl !== undefined)
-        ? "local"
-        : options.launchBackend === "own-key"
-          ? "own-key"
-          : "cloud";
-    this.currentModelId = catalogEntryById(envModel)?.id ?? LOCAL_LLM_DEFAULT_MODEL_ID;
+    this.currentMode = options.launchBackend === "none" && (this.socketPath !== undefined || this.loopbackUrl !== undefined)
+      ? "local"
+      : options.launchBackend === "own-key"
+        ? "own-key"
+        : "cloud";
+    this.currentModelId = LOCAL_LLM_DEFAULT_MODEL_ID;
     this.currentStatus = this.currentMode === "local" && this.hasLocalTransport() ? "ready" : "idle";
     this.loadPersistedState();
+    const priorMode = this.currentMode;
+    const priorModelId = this.currentModelId;
+    if (isLocalAiMode(envMode)) {
+      this.currentMode = envMode;
+    }
+    if (envModelId !== undefined) {
+      this.currentModelId = envModelId;
+    }
+    if (isLocalAiMode(envMode) || envModelId !== undefined) {
+      this.currentStatus = this.currentMode === "local" && this.hasLocalTransport() ? "ready" : "idle";
+      if (this.currentMode !== priorMode || this.currentModelId !== priorModelId) {
+        this.persistState();
+      }
+    }
   }
 
   /** Returns the active AI routing mode. */
@@ -671,10 +684,12 @@ export class AlphaLocalLlmController {
         return { ok: false, activeModelId: this.currentModelId, activeStatus: this.currentStatus };
       }
     }
+    this.currentMode = "local";
     this.currentModelId = entry.id;
     this.currentStatus = "ready";
     this.lastErrorMessage = null;
     this.persistState();
+    this.syncBrainProvider();
     return { ok: true, activeModelId: this.currentModelId, activeStatus: this.currentStatus };
   }
 

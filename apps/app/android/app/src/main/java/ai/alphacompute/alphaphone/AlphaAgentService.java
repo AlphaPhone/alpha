@@ -57,6 +57,7 @@ public final class AlphaAgentService extends AgentService {
     return thread;
   });
   private static SpeechHost sharedSpeech;
+  private static AutoCloseable pendingStartModeSync;
 
   private record SpeechHost(String name, InferenceHost host) {}
 
@@ -356,6 +357,7 @@ public final class AlphaAgentService extends AgentService {
       }
       AlphaLocalAgentRunner localRunner = AlphaLocalAgentRunner.shared(appContext);
       if (shouldUseLocalRunner(appContext)) {
+        cancelPendingStartModeSyncLocked();
         AgentService.stop(appContext);
         if (localRunner.isRunning()) {
           notifyRunningAgentModeAsync(resolvedMode, resolvedModel);
@@ -365,6 +367,7 @@ public final class AlphaAgentService extends AgentService {
         return;
       }
       if (localRunner.isActive()) {
+        cancelPendingStartModeSyncLocked();
         localRunner.stop();
         if (hasCloudCredentials(appContext)) {
           try {
@@ -376,8 +379,40 @@ public final class AlphaAgentService extends AgentService {
       }
       String state = AgentService.status(appContext).optString("state");
       if ("running".equals(state)) {
+        cancelPendingStartModeSyncLocked();
         notifyRunningAgentModeAsync(resolvedMode, resolvedModel);
+      } else if ("starting".equals(state)) {
+        scheduleStartModeSyncLocked(appContext);
       }
+    }
+  }
+
+  private static String resolvedLocalModel(Context appContext) {
+    AlphaLocalModelManager manager = AlphaLocalModelManager.shared(appContext);
+    String prefModel = AlphaPreferencesProvider.readForCore(appContext, AlphaIpcContract.KEY_LOCAL_MODEL);
+    return prefModel != null && AlphaLocalLlmCatalog.byId(prefModel.trim()) != null
+      ? prefModel.trim()
+      : manager.activeModelId();
+  }
+
+  private static void cancelPendingStartModeSyncLocked() {
+    closeQuietly(pendingStartModeSync);
+    pendingStartModeSync = null;
+  }
+
+  private static void scheduleStartModeSyncLocked(Context appContext) {
+    cancelPendingStartModeSyncLocked();
+    pendingStartModeSync = AgentService.onReady(() -> {
+      synchronized (AI_MODE_LOCK) {
+        cancelPendingStartModeSyncLocked();
+      }
+      if (!shouldUseLocalRunner(appContext)) {
+        notifyRunningAgentModeAsync(resolvedLlmMode(appContext), resolvedLocalModel(appContext));
+      }
+    });
+    if ("running".equals(AgentService.status(appContext).optString("state"))) {
+      cancelPendingStartModeSyncLocked();
+      notifyRunningAgentModeAsync(resolvedLlmMode(appContext), resolvedLocalModel(appContext));
     }
   }
 
@@ -425,6 +460,9 @@ public final class AlphaAgentService extends AgentService {
   }
 
   @Override public void onDestroy() {
+    synchronized (AI_MODE_LOCK) {
+      cancelPendingStartModeSyncLocked();
+    }
     AlphaControlRuntimeBridge.detach();
     AlphaLocalAgentRunner.shared(this).stop();
     SpeechHost stopped;
