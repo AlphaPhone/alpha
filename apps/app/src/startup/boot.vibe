@@ -183,16 +183,6 @@ const resuming = started(effect {
   })
 }, "startup facts resume")
 
-// spec/app/startup/index.md, "The connection resolves once: connected, unreachable, offline or being recovered, each said on Home"
-/** Resolve Startup's agent connection wait once. */
-export effect function resolveConnection(how: Startup.Outcome): boolean!!(Startup.Machine | StartupDesk) {
-  const boot = try Startup.Machine
-  if (!Startup.canResolve(try boot.get(), how)) return false
-  const ok = try contained(boot.send({ type: "resolve", how }), "resolving startup connection")
-  if (ok) (try StartupDesk).finishRetry(how)
-  return ok
-}
-
 // spec/app/startup/index.md, "Story: Wait for the agent"
 /** Retry connecting to the resident agent with bounded exponential backoff, updating StartupDesk and resolving Startup if still Pending. */
 export effect function retryAgentConnection(): Startup.Outcome!!(Startup.Machine | StartupDesk | Agent | Time) {
@@ -207,44 +197,6 @@ export effect function retryAgentConnection(): Startup.Outcome!!(Startup.Machine
     try ignore(boot.send({ type: "resolve", how: outcome }))
   }
   return outcome
-}
-
-// spec/app/startup/index.md, "Mock mode shows its banner on every surface, and Exit mock mode leaves it"
-/** Exit mock mode when currently mocking. */
-export effect function exitMockMode(): boolean!!Startup.Machine {
-  const boot = try Startup.Machine
-  if (!Startup.canExitMock(try boot.get())) return false
-  return try contained(boot.send({ type: "exitMock" }), "exiting mock mode")
-}
-
-// spec/app/startup/index.md, "The assistant surface notes each call when it arrives, and the newest replaces one not yet taken"
-/** Note an incoming assistant invocation on the assistant surface (or while starting). */
-export effect function summonAssistant(
-  origin: Call.Origin,
-  trusted: boolean,
-  locked: boolean,
-  cold: boolean,
-  account: number,
-): boolean!!Startup.Machine {
-  const boot = try Startup.Machine
-  if (!Startup.canSummon(try boot.get())) return false
-  return try contained(boot.send({ type: "summon", origin, trusted, locked, cold, at: untimed, account }), "summoning assistant")
-}
-
-// spec/app/startup/index.md, "A call is taken once Home takes input, and raises Ask Alpha listening only as Call says"
-/** Take the waiting assistant call once the surface is usable. */
-export effect function takeAssistantCall(over: boolean, account: number): boolean!!Startup.Machine {
-  const boot = try Startup.Machine
-  if (!Startup.canTake(try boot.get(), over)) return false
-  return try contained(boot.send({ type: "take", over, account, now: untimed }), "taking assistant call")
-}
-
-// spec/app/startup/index.md, "Close asks for the assistant surface to end, which Recovery ends once"
-/** Close the assistant-only surface. */
-export effect function closeAssistant(): boolean!!Startup.Machine {
-  const boot = try Startup.Machine
-  if (!Startup.canLeave(try boot.get())) return false
-  return try contained(boot.send({ type: "leave" }), "closing assistant surface")
 }
 
 const signInActiveStage = (stage: FirstRun["stage"]): boolean => stage !== "Disabled" && stage !== "Admitted"

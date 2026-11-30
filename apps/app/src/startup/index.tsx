@@ -3,16 +3,8 @@ import { Layer } from "effect";
 import { type Resident, type Shown, area } from "../runtime/ui.tsx";
 import { StartupOverlay } from "./Startup.tsx";
 
-export { StartupJournalView, StartupOverlay } from "./Startup.tsx";
-export {
-  StartupDesk,
-  closeAssistant,
-  exitMockMode,
-  resolveConnection,
-  retryAgentConnection,
-  summonAssistant,
-  takeAssistantCall,
-} from "./boot.vibe";
+export { StartupJournalView } from "./Startup.tsx";
+export { StartupDesk } from "./boot.vibe";
 export {
   clearJournal,
   harvestExit,
@@ -20,12 +12,9 @@ export {
   recordFailure,
 } from "./journal.vibe";
 export {
-  markPageDrawn,
-  reportPageFailure,
   reportPageLost,
   reportUnbuildable,
   requestReload,
-  requestReloadAnyway,
   requestSwitchHome,
 } from "./recovery.vibe";
 

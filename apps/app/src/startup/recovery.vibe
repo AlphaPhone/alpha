@@ -145,7 +145,7 @@ export effect function screenStopped(place: string): void!!Recovery.Machine {
 
 // spec/app/startup/recovery.md, "A page that starts runs once it has drawn"
 /** Mark `side` as having completed its first paint. */
-export effect function markPageDrawn(side: Recovery.Side): boolean!!Recovery.Machine {
+effect function markPageDrawn(side: Recovery.Side): boolean!!Recovery.Machine {
   const recovery = try Recovery.Machine
   if (!Recovery.canDrawn(try recovery.get(), side)) return false
   return try contained(recovery.send({ type: "drawn", side }, alpha), "marking page drawn")
@@ -153,7 +153,7 @@ export effect function markPageDrawn(side: Recovery.Side): boolean!!Recovery.Mac
 
 // spec/app/startup/recovery.md, "A failure before the page has drawn, or a failure to draw at any time, shows the failure screen once, cancels every dialog open on its surface, and is recorded"
 /** Report a page failure on HomeSide or AssistantSide. */
-export effect function reportPageFailure(side: Recovery.Side, kind: Journal.Kind): boolean!!Recovery.Machine {
+effect function reportPageFailure(side: Recovery.Side, kind: Journal.Kind): boolean!!Recovery.Machine {
   const recovery = try Recovery.Machine
   if (!Recovery.canBreaks(try recovery.get(), side, kind)) return false
   return try contained(recovery.send({ type: "breaks", side, kind }, alpha), "reporting page failure")
@@ -175,19 +175,6 @@ export effect function reportPageLost(side: Recovery.Side, crashed: boolean, dea
   return try contained(recovery.send({ type: "lost", side, crashed, death, launcher, now: untimed }, alpha), "reporting lost page")
 }
 
-// spec/app/startup/recovery.md, "A surface coming back rebuilds the page it lost while hidden"
-/** Mark `side` visible or hidden. */
-export effect function setSurfaceVisibility(side: Recovery.Side, visible: boolean, launcher: boolean): boolean!!Recovery.Machine {
-  const recovery = try Recovery.Machine
-  const state = try recovery.get()
-  if (visible) {
-    if (!Recovery.canShown(state, side)) return false
-    return try contained(recovery.send({ type: "shown", side, launcher, now: untimed }, alpha), "showing recovery surface")
-  }
-  if (!Recovery.canHidden(state, side)) return false
-  return try contained(recovery.send({ type: "hidden", side }, alpha), "hiding recovery surface")
-}
-
 // spec/app/startup/recovery.md, "Reload first asks every area holding a draft on that surface to put it on the phone, and rebuilds when they have"
 /** Request Reload for `side`, flushing drafts before rebuilding. Only the Owner may trigger it. */
 export effect function requestReload(side: Recovery.Side, by: Actor = "Owner"): boolean!!(Recovery.Machine | Time) {
@@ -195,15 +182,6 @@ export effect function requestReload(side: Recovery.Side, by: Actor = "Owner"): 
   const now = try (try Time).now()
   if (!Recovery.canReload(try recovery.get(), side, by, now)) return false
   return try contained(recovery.send({ type: "reload", side, now: untimed }, by), "requesting recovery reload")
-}
-
-// spec/app/startup/recovery.md, "When the drafts could not be written, or five seconds pass unanswered, the screen says unsaved edits would be lost, and only the owner's Reload anyway rebuilds over them"
-/** Request Reload anyway for `side` after drafts failed or timed out. Only the Owner may trigger it. */
-export effect function requestReloadAnyway(side: Recovery.Side, by: Actor = "Owner"): boolean!!(Recovery.Machine | Time) {
-  const recovery = try Recovery.Machine
-  const now = try (try Time).now()
-  if (!Recovery.canReloadAnyway(try recovery.get(), side, by, now)) return false
-  return try contained(recovery.send({ type: "reloadAnyway", side, now: untimed }, by), "requesting reload anyway")
 }
 
 // spec/app/startup/recovery.md, "Switch Home opens Android's choice of Home, then its default apps, then its Settings, from the failure screen or a phone without WebView, only where Alpha is Home"
