@@ -8,7 +8,6 @@ import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Startup } from "../gen/app__startup.effect.vibe";
 import * as AccessGen from "../gen/app__startup__access.ts";
 import { Machine as Access } from "../gen/app__startup__access.effect.vibe";
-import { Machine as Instance } from "../gen/app__startup__instance.effect.vibe";
 import * as JournalGen from "../gen/app__startup__journal.ts";
 import { Machine as Journal } from "../gen/app__startup__journal.effect.vibe";
 import { Machine as Recovery } from "../gen/app__startup__recovery.effect.vibe";
@@ -23,12 +22,9 @@ import { Agent } from "../src/platform/index.vibe";
 import startupArea, {
   StartupDesk,
   StartupJournalView,
-  answerHandOff,
   clearJournal,
   harvestExit,
   markPageDrawn,
-  ownerGone,
-  ownerToFront,
   pruneJournal,
   recordFailure,
   reportPageFailure,
@@ -36,7 +32,6 @@ import startupArea, {
   reportUnbuildable,
   requestReload,
   requestSwitchHome,
-  startInstance,
 } from "../src/startup/index.tsx";
 import { StartupSignIn, signInShelf } from "../src/startup/signIn.vibe";
 import { closeAll, drawn, later, only, open, openOver, press, underAct, until } from "./alpha.tsx";
@@ -216,27 +211,12 @@ describe("startup", () => {
     await until(alpha, runtime, Recovery, (s) => s.assistant.page === "Unbuildable");
   });
 
-  // spec/app/startup/instance.md, "Story: Stay one Home"; spec/app/startup/journal.md, "Story: Remember what went wrong"
-  it("Enforces single-Home instance handoff and 50-entry 30-day journal pruning (spec/app/startup/instance.md, \"Story: Stay one Home\"; spec/app/startup/journal.md, \"Story: Remember what went wrong\")", async () => {
+  // spec/app/startup/journal.md, "Story: Remember what went wrong"
+  it("Keeps a journal of fifty entries over thirty days (spec/app/startup/journal.md, \"Story: Remember what went wrong\")", async () => {
     underAct();
     const world = scene();
     const { alpha } = await open(world, startupMounts());
     const runtime = startupArea.runtime(alpha);
-
-    // spec/app/startup/instance.md, "A start reaches the page in its task, builds the first page, or hands itself to the owner"
-    await runtime.runPromise(startInstance(true));
-    await until(alpha, runtime, Instance, (s) => s.owner === "InHome" && s.homePage);
-    await runtime.runPromise(startInstance(false));
-    await until(alpha, runtime, Instance, (s) => s.unanswered === 1 && s.trusted);
-    await runtime.runPromise(startInstance(false));
-    await until(alpha, runtime, Instance, (s) => s.unanswered === 2 && s.trusted);
-    await runtime.runPromise(startInstance(false));
-    await until(alpha, runtime, Instance, (s) => !s.trusted && s.ordinaryPage && s.owner === "InOrdinary");
-    await runtime.runPromise(ownerToFront());
-    await until(alpha, runtime, Instance, (s) => s.unanswered === 0);
-    await runtime.runPromise(ownerGone());
-    await until(alpha, runtime, Instance, (s) => s.owner === "InHome" && !s.ordinaryPage);
-    expect(await runtime.runPromise(answerHandOff(999, true))).toBe(false);
 
     // spec/app/startup/journal.md, "A new entry pushes out the oldest once fifty are held"; spec/app/startup/journal.md, "At each start the journal drops what is older than thirty days, or dated further ahead than that"
     await runtime.runPromise(clearJournal(true));

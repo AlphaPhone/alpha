@@ -8,7 +8,6 @@ import { ClockRecords } from "../clock/shelf.vibe"
 import { detectHour24 } from "../clock/time.ts"
 import { Agent, Device, Launcher, native, testMocks, SystemSettings } from "../platform/index.vibe"
 import { type Job, type Shelf, answer, contained, due, reacting, run, started, together, untimed, Time } from "../runtime/index.vibe"
-import { startupInstance } from "./instance.vibe"
 import { startupJournal } from "./journal.vibe"
 import { closeAssistantSurface, startupRecovery } from "./recovery.vibe"
 import { beginWalkthrough, startupReview } from "./settingsAccess.vibe"
@@ -317,10 +316,9 @@ export const startupCore = together(
   resuming,
   probing,
   autoReconnect,
-  startupInstance,
   startupJournal,
   startupRecovery,
 )
 
-/** Complete Startup resident layer combining boot, instance, journal, recovery, and access walkthrough/review. */
+/** Complete Startup resident layer combining boot, journal, recovery, and access walkthrough/review. */
 export const startupResident = together(startupCore, startupReview)

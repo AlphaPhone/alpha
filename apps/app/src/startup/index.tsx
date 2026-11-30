@@ -14,12 +14,6 @@ export {
   takeAssistantCall,
 } from "./boot.vibe";
 export {
-  answerHandOff,
-  ownerGone,
-  ownerToFront,
-  startInstance,
-} from "./instance.vibe";
-export {
   clearJournal,
   harvestExit,
   pruneJournal,
