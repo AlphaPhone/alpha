@@ -272,9 +272,12 @@ pure def reschedule(s: Alarms, id: int, nextFireAt: int, now: int): Alarms =
 
 ### Syncing from the resident agent admits only valid, unique, bounded alarm lists
 
+The phone waits to replace its alarm list from the resident agent while a
+deletion is held for Undo.
+
 ```quint
 pure def canApplySync(s: Alarms, synced: List[Alarm], nextIssued: int): bool =
-  synced.length() <= maxAlarms and synced.every(a => validAlarm(a)) and uniqueIds(synced)
+  not(s.hasHidden) and synced.length() <= maxAlarms and synced.every(a => validAlarm(a)) and uniqueIds(synced)
     and nextIssued >= s.issued and synced.every(a => a.id <= nextIssued)
 
 pure def applySync(s: Alarms, synced: List[Alarm], nextIssued: int): Alarms =
