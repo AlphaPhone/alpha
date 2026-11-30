@@ -1761,16 +1761,18 @@ only when what is shown changes: the place, its route, the route chosen,
 the directions, or the agent's question. The handle is `maps_` and a random id: it is
 never a provider's place id, so the agent never sends it to the cloud as
 one, and a request whose only place is the handle goes back to the agent's
-planner to name the place. A route is named by its destination; a search is
-never readable. Outside Maps, or with the phone locked over it, nothing is
-shown.
+planner to name the place. A route is named by its destination; a route
+that starts where the phone is, from "My location" or rerouted on the way,
+is shown as its destination alone, so the phone's position never reaches
+the agent; a search is never readable. Outside Maps, or with the phone
+locked over it, nothing is shown.
 
 ```quint
 type Shown = ShowsNothing | ShowsPlace | ShowsRoute | ShowsSearch
 
 pure def shown(m: Maps, inFront: bool): Shown =
   if (not(inFront) or m.trip.away) ShowsNothing
-  else if (m.place > 0 and m.trip.route != 0 and (m.directions or m.trip.guidance != N::Stopped)) ShowsRoute
+  else if (m.place > 0 and m.trip.route != 0 and (m.directions or m.trip.guidance != N::Stopped) and not(m.trip.fromThePhone)) ShowsRoute
   else if (m.place > 0) ShowsPlace
   else if (m.searching) ShowsSearch
   else ShowsNothing
@@ -1783,6 +1785,13 @@ pure def stepTheRevisionChangesOnlyWithWhatIsShown(before: Maps, after: Maps): b
   after.review.revision != before.review.revision implies
     (after.place != before.place or after.trip.route != before.trip.route or after.chosen != before.chosen
       or after.directions != before.directions or after.question != before.question or shown(after, true) != shown(before, true))
+```
+
+### A route from where the phone is can be shown to the agent as its destination alone
+
+```quint
+pure def sometimesRouteFromThePhoneShownAsItsPlace(m: Maps): bool =
+  m.directions and m.trip.route != 0 and m.trip.fromThePhone and shown(m, true) == ShowsPlace
 ```
 
 ### The agent may propose a route to a place from coordinates, another place or the phone, which is put to the owner when it arrives
