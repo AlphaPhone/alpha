@@ -586,10 +586,12 @@ pure val eval_witness_sometimesWaitingToRetry = (
 ### A background update commits only on Android 12 or newer after startup, while the phone is unlocked, asleep, quiet and silently updatable
 
 When Alpha is not on screen, Android's background updater checks and stages a
-release only on an unmetered network with healthy battery, and commits it only
-when every admission condition holds — including silent self-update authority.
-Without silent authority, or if the screen wakes, the staged package stays
-cached without touching the running agent or opening an install prompt.
+release only on an unmetered network when the battery is not low. Once Alpha
+is ready, Android checks every commit condition, including silent self-update
+authority, before acquiring the agent pause, before stopping the agent, and
+before committing. If a check refuses the update, the package stays cached
+and Android opens no install prompt. If Alpha has already acquired the pause,
+it releases it when it abandons the install.
 
 ```quint
 type BackgroundEnv = {
