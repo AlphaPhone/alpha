@@ -24,7 +24,7 @@ import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import * as UpdatePage from "../gen/app__update__page.effect.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
 import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/account/index.tsx";
-import { normalizePhoneNumber } from "../src/account/phone.ts";
+import { formatUsdAmount, normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileShelf } from "../src/account/profile.vibe";
 import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_KEY, LOCAL_MODEL_KEY, VOICE_MODE_KEY } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
@@ -819,5 +819,90 @@ describe("Account", () => {
       type: "addFunds", amount: 10, signIn, origin: "ByOwner", elsewhere: false, now: untimed,
     }))));
     expect(addFunds._tag).toBe("Failure");
+  });
+
+  it('formats decimal allowance amounts, loads invoices without unlisted query params, and settles already-completed checkout starts (spec/app/account/billing.md, "A start that did not open is told as unavailable or unconfirmed")', async () => {
+    expect(formatUsdAmount("25.000000")).toBe("$25");
+    expect(formatUsdAmount("90.000000")).toBe("$90");
+    expect(formatUsdAmount("25.500000")).toBe("$25.50");
+    expect(formatUsdAmount("20")).toBe("$20");
+    expect(formatUsdAmount("n/a")).toBe("$n/a");
+
+    const startNow = 1_700_000_000_000;
+    const { alpha, scene, runtime } = await bootAccount({
+      now: startNow,
+      signedIn: true,
+      snapshot: makeSnapshot({ nowMs: startNow, planKey: "free", source: "free", balanceUsdMicros: 0 }),
+      offers: [
+        { key: "plus_monthly", name: "Alpha Plus", amountCents: 2000, currency: "usd", interval: "month", allowance: { amountUsd: "25.000000" } },
+        { key: "pro_monthly", name: "Alpha Pro", amountCents: 6000, currency: "usd", interval: "month", allowance: { amountUsd: "90.000000" } },
+      ],
+      checkoutStatus: "completed",
+    });
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0);
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Unfunded");
+
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    expect(document.body.textContent).toContain("Monthly allowance: $25");
+    expect(document.body.textContent).toContain("Monthly allowance: $90");
+    expect(document.body.textContent).not.toContain("25.000000");
+    expect(document.body.textContent).not.toContain("90.000000");
+    expect(document.body.textContent).toContain("INV-001");
+
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    await reviewAndChoosePro(runtime, signIn);
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && !b.pending && !b.unsettled && b.notice === "CheckoutUnavailable");
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member" && p.tier === "Pro");
+    expect(scene.openedExternalUrls).toEqual([]);
+  });
+
+  it('reauthenticates on Google disconnect when Cloud requires a fresh session via Google or email code (spec/app/account/google.md, "Story: Disconnect a Google account")', async () => {
+    const first = await bootAccount({
+      signedIn: true,
+      googleDisconnectReauthRequired: true,
+      googleReauthOutcome: "confirmed",
+    });
+    await waitFor(first.runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
+    const firstId = (await first.runtime.runPromise(Google.Machine.use((m) => m.get()))).links[0].id;
+
+    await first.runtime.runPromise(Google.Machine.use((m) => m.send({ type: "askDisconnect", account: firstId })));
+    await first.runtime.runPromise(Google.Machine.use((m) => m.send({ type: "confirmDisconnect" })));
+    await waitFor(first.runtime, Google.Machine, (g) => g.note === "Disconnected" && g.links.length === 0);
+    expect(first.scene.googleReauthCalls).toEqual([{ method: "google" }]);
+    expect(first.scene.disconnectedGrantIds).toEqual(["conn-1"]);
+
+    for (const dispose of disposers.splice(0)) await dispose();
+    await closeAll();
+
+    const { alpha, scene, runtime } = await bootAccount({
+      signedIn: true,
+      methods: { email: true, sms: false, google: false },
+      googleDisconnectReauthRequired: true,
+    });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
+    await openAccountTab(alpha, "Google");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("owner@gmail.com"));
+
+    const startDisconnectEmailReauth = async () => {
+      await press("Disconnect");
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Confirm disconnect"));
+      await press("Confirm disconnect");
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Confirm it’s you"));
+    };
+
+    await startDisconnectEmailReauth();
+    expect(scene.googleReauthCalls).toEqual([{ method: "email", email: "owner@alpha.test" }]);
+    expect(scene.disconnectedGrantIds).toEqual([]);
+
+    await press("Not now");
+    await waitFor(runtime, Google.Machine, (g) => g.work === "Resting" && g.note === "StillConnected" && g.links.length === 1);
+    expect(scene.disconnectedGrantIds).toEqual([]);
+
+    await startDisconnectEmailReauth();
+    await fill("Confirmation code", "123456");
+    await press("Verify code");
+    await waitFor(runtime, Google.Machine, (g) => g.note === "Disconnected" && g.links.length === 0);
+    expect(scene.disconnectedGrantIds).toEqual(["conn-1"]);
   });
 });
