@@ -1,7 +1,6 @@
-// spec/app/startup/index.md, "Story: Come up knowing where Alpha runs"; spec/app/startup/index.md, "Story: Start in mock mode only in a test build"; spec/app/startup/index.md, "Story: Show the surface that fits"; spec/app/startup/index.md, "Story: Wait for the agent"; spec/app/startup/index.md, "Story: Be called up as the assistant"; spec/app/startup/call.md, "Story: Listen only when I just asked for it"
+// spec/app/startup/index.md, "Story: Come up knowing where Alpha runs"; spec/app/startup/index.md, "Story: Start in mock mode only in a test build"; spec/app/startup/index.md, "Story: Show the surface that fits"; spec/app/startup/index.md, "Story: Wait for the agent"; spec/app/startup/index.md, "Story: Be called up as the assistant"
 import * as Startup from "../../gen/app__startup.effect.vibe"
 import * as Access from "../../gen/app__startup__access.effect.vibe"
-import type * as Call from "../../gen/app__startup__call.ts"
 import type * as Recovery from "../../gen/app__startup__recovery.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import { ClockRecords } from "../clock/shelf.vibe"
