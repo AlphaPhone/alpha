@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/signIn.md, "Story: Sign in with a code"; spec/app/account/provider.md, "Story: Use my own key"; spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"; spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/google.md, "Story: See my Google accounts"; spec/app/account/access.md, "Story: Decide what the agent may change in Google"; spec/app/account/outside.md, "Story: Keep the agent out of my account"; spec/app/account/records.md, "Story: Restart after a failure that kept records"
-import { type Context, Effect, Layer, type ManagedRuntime, Stream } from "effect";
+import { type Context, Effect, Exit, Layer, type ManagedRuntime, Stream } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { TestClock } from "effect/testing";
 import { createRoot } from "react-dom/client";
@@ -29,7 +29,7 @@ import { accountLayer, accountProfile, openAccount, profileShelf } from "../src/
 import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_KEY, LOCAL_MODEL_KEY, VOICE_MODE_KEY } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
-import { rooted, together, untimed, whole } from "../src/runtime/index.vibe";
+import { rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
 import { SignIn as StartupSignInView, useFirstRun } from "../src/startup/SignIn.tsx";
 import { StartupSignIn, checkSignIn, signInClock, signInShelf, startupSignIn } from "../src/startup/signIn.vibe";
 import { engagements } from "../src/update/activity.vibe";
@@ -261,6 +261,15 @@ describe("Account", () => {
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.restored);
     await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
     await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
+
+    // spec/app/account/binding.md, "Only the phone's answer binds the agent; a refusal leaves it unbound to be tried again, and an answer that cannot be trusted is shown as unconfirmed"
+    const bound = await runtime.runPromise(Binding.Machine.use((m) => m.get()));
+    const credential = scene.credentialId;
+    scene.credentialId = "replacement-credential";
+    await runtime.runPromise(Binding.Machine.use((m) => m.send({ type: "unbind" })));
+    await runtime.runPromise(Binding.Machine.use((m) => m.send({ type: "rebind", signIn: bound.signIn, cloud: true, busy: false, up: true })));
+    await waitFor(runtime, Binding.Machine, (b) => b.ticket > bound.ticket && b.status === "Unbound");
+    scene.credentialId = credential;
 
     // spec/app/account/session.md, "Story: Sign out"
     await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "askSignOut" })));
@@ -574,7 +583,10 @@ describe("Account", () => {
   });
 
   it("admits zero-sign-in local AI mode on startup, persists across restart, and stays safe on cold async runtimes (spec/app/account/provider.md, \"Story: See where my requests go\")", async () => {
-    const storeMap = new Map<string, string>();
+    // spec/app/account/signIn.md, "A restart ends whatever was under way and orphans an open browser visit"
+    const storeMap = new Map([[storeKey(SignIn.Machine.key, 1), JSON.stringify({
+      ...SignIn.initial, step: "Second", factor: "Passkey", ticket: 41, attempt: 23,
+    })]]);
     const persistedStore = Layer.succeed(
       KeyValueStore.KeyValueStore,
       KeyValueStore.makeStringOnly({
@@ -592,6 +604,7 @@ describe("Account", () => {
     const initialRead = await startupRoot.runtime.runPromise(Effect.map(signInShelf, (s) => s.snapshot()));
     const initialSignInState = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
     expect(initialRead.stage).toBe("Required");
+    expect(initialSignInState).toMatchObject({ attempt: 23, ticket: 41 });
 
     await drawn(async () => {
       reactRoot.render(
@@ -851,5 +864,101 @@ describe("Account", () => {
       type: "addFunds", amount: 10, signIn, origin: "ByOwner", elsewhere: false, now: untimed,
     }))));
     expect(addFunds._tag).toBe("Failure");
+  });
+
+  it.each(["completed", "embedded"] as const)(`loads invoices and reconciles a %s checkout without opening a browser (spec/app/account/billing.md, "A checkout Cloud already completed closes its visit and waits for the plan read"; spec/app/account/billing.md, "Cloud opens only the current sign-in's exact checkout before its deadline")`, async (checkoutStatus) => {
+    const startNow = 1_700_000_000_000;
+    const { alpha, scene, runtime } = await bootAccount({
+      now: startNow,
+      signedIn: true,
+      snapshot: makeSnapshot({ nowMs: startNow, planKey: "free", source: "free", balanceUsdMicros: 0 }),
+      offers: [
+        { key: "plus_monthly", name: "Alpha Plus", amountCents: 2000, currency: "usd", interval: "month", allowance: { amountUsd: "25.000000" } },
+        { key: "pro_monthly", name: "Alpha Pro", amountCents: 6000, currency: "usd", interval: "month", allowance: { amountUsd: "90.000000" } },
+      ],
+      checkoutStatus,
+      confirmCheckoutStatus: "open",
+    });
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0);
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Unfunded");
+
+    await openAccountTab(alpha, "Billing");
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    expect(document.body.textContent).toContain("INV-001");
+
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    const planRead = Promise.withResolvers<void>();
+    if (checkoutStatus === "completed") scene.holdSnapshot = planRead.promise;
+    await reviewAndChoosePro(runtime, signIn);
+    if (checkoutStatus === "embedded") {
+      await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.pending && b.checkout.session === "cs_1" && b.notice === "NotYetPaid");
+    } else {
+      try {
+        await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.unsettled && !b.pending && b.checkout.session === "" && b.notice === "Quiet");
+        expect((await runtime.runPromise(Plan.Machine.use((m) => m.get()))).standing).toBe("Unfunded");
+        const next = await runtime.runPromiseExit(Billing.Machine.use((m) => m.send({ type: "addFunds", amount: 10, signIn, origin: "ByOwner", elsewhere: false, now: untimed })));
+        expect(Exit.isFailure(next)).toBe(true);
+      } finally {
+        planRead.resolve();
+      }
+      await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member" && p.tier === "Pro");
+      await waitFor(runtime, Billing.Machine, (b) => !b.unsettled && b.notice === "Quiet");
+    }
+    expect(scene.openedExternalUrls).toEqual([]);
+  });
+
+  it('reauthenticates on Google disconnect when Cloud requires a fresh session via Google or email code (spec/app/account/google.md, "Story: Disconnect a Google account")', async () => {
+    const [linked] = accountScene().googleAccounts;
+    const first = await bootAccount({
+      signedIn: true,
+      googleAccounts: [{ ...linked, connectionId: null, identity: { email: "legacy@alpha.test" } }, linked],
+      googleDisconnectReauthRequired: true,
+      googleReauthOutcome: "confirmed",
+    });
+    await waitFor(first.runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 2);
+    const [legacy, named] = (await first.runtime.runPromise(Google.Machine.use((m) => m.get()))).links;
+    await first.runtime.runPromise(Google.Machine.use((m) => m.send({ type: "askDisconnect", account: legacy.id })));
+    await first.runtime.runPromise(Google.Machine.use((m) => m.send({ type: "confirmDisconnect" })));
+    await waitFor(first.runtime, Google.Machine, (g) => g.note === "StillConnected" && g.links.length === 2);
+    expect([first.scene.googleReauthCalls, first.scene.disconnectedGrantIds]).toEqual([[], []]);
+
+    await first.runtime.runPromise(Google.Machine.use((m) => m.send({ type: "askDisconnect", account: named.id })));
+    await first.runtime.runPromise(Google.Machine.use((m) => m.send({ type: "confirmDisconnect" })));
+    await waitFor(first.runtime, Google.Machine, (g) => g.note === "Disconnected" && g.links.length === 1);
+    expect(first.scene.googleReauthCalls).toEqual([{ method: "google" }]);
+    expect(first.scene.disconnectedGrantIds).toEqual(["conn-1"]);
+
+    for (const dispose of disposers.splice(0)) await dispose();
+    await closeAll();
+
+    const { alpha, scene, runtime } = await bootAccount({
+      signedIn: true,
+      methods: { email: true, sms: false, google: false },
+      googleDisconnectReauthRequired: true,
+    });
+    await waitFor(runtime, Google.Machine, (g) => g.list.status === "Loaded" && g.links.length === 1);
+    await openAccountTab(alpha, "Google");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("owner@gmail.com"));
+
+    const startDisconnectEmailReauth = async () => {
+      await press("Disconnect");
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Confirm disconnect"));
+      await press("Confirm disconnect");
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Confirm it’s you"));
+    };
+
+    await startDisconnectEmailReauth();
+    expect(scene.googleReauthCalls).toEqual([{ method: "email", email: "owner@alpha.test" }]);
+    expect(scene.disconnectedGrantIds).toEqual([]);
+
+    await press("Not now");
+    await waitFor(runtime, Google.Machine, (g) => g.work === "Resting" && g.note === "StillConnected" && g.links.length === 1);
+    expect(scene.disconnectedGrantIds).toEqual([]);
+
+    await startDisconnectEmailReauth();
+    await fill("Confirmation code", "123456");
+    await press("Verify code");
+    await waitFor(runtime, Google.Machine, (g) => g.note === "Disconnected" && g.links.length === 0);
+    expect(scene.disconnectedGrantIds).toEqual(["conn-1"]);
   });
 });

@@ -122,7 +122,7 @@ export const residentMachine = together(
  * The phone, not Alpha, frames the running agent's Cloud launch with the signed-in account's key and takes it away
  * at sign-out, so a bind asks the phone: the agent must be running, and Cloud AI needs the phone to hold a sign-in.
  */
-effect function bindCloudAi(ticket: number, cloud: boolean): Binding.Event!!(Agent | Cloud) {
+effect function bindCloudAi(ticket: number, signIn: number, cloud: boolean): Binding.Event!!(Agent | Cloud | Session.Machine | AccountShelf) {
   const life = (try Agent).life
   const current = life.status() catch () => undefined
   if (current === undefined) return { type: "bound", ticket, ok: false, known: false }
@@ -130,12 +130,18 @@ effect function bindCloudAi(ticket: number, cloud: boolean): Binding.Event!!(Age
   if (!cloud) return { type: "bound", ticket, ok: true, known: true }
   const held = try readSignInStatus()
   if (Option.isNone(held)) return { type: "bound", ticket, ok: false, known: false }
-  return { type: "bound", ticket, ok: held.value.account.kind === "signedIn", known: true }
+  const account = held.value.account
+  const session = try (try Session.Machine).get()
+  const identity = (try AccountShelf).snapshot().identity
+  const matches = account.kind === "signedIn" && identity !== undefined && Session.currentSignIn(session) === signIn
+    && session.account === identity.id && identity.userId === account.userId && identity.organizationId === account.organizationId
+    && identity.credentialId === account.credentialId
+  return { type: "bound", ticket, ok: matches, known: true }
 }
 
-function carryBinding(fx: Binding.Effect): Job<Binding.Event, Agent | Cloud, []> {
+function carryBinding(fx: Binding.Effect): Job<Binding.Event, Agent | Cloud | Session.Machine | AccountShelf, []> {
   return match (fx) {
-    when { tag: "Bind", let ticket, let cloud }: answer("bind cloud ai", bindCloudAi(ticket, cloud), { type: "bound", ticket, ok: false, known: false });
+    when { tag: "Bind", let ticket, let signIn, let cloud }: answer("bind cloud ai", bindCloudAi(ticket, signIn, cloud), { type: "bound", ticket, ok: false, known: false });
   }
 }
 

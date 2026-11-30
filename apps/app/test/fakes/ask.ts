@@ -35,6 +35,8 @@ export interface AskScene {
   holdPages?: boolean;
   readonly heldPages: (() => void)[];
   acknowledgment?: string;
+  /** An acknowledgment delivered in the same network chunk as the next stored reply. */
+  acknowledgeWithReady?: string;
   /** Text the agent streams before its acknowledgment, which it starts again after it, as eliza's planner does with a cue it displayed. */
   streamedBeforeAcknowledgment?: string;
   /** The next reply holds after its acknowledgment and tool frames, before any text, until the test runs its entry in `turns`. */
@@ -153,7 +155,7 @@ export function alphaAssistantDraft(scene: AskScene, authority: () => Pick<Draft
 }
 
 const encoder = new TextEncoder();
-const frame = (data: unknown) => encoder.encode(`data: ${JSON.stringify(data)}\n\n`);
+const frame = (...events: unknown[]) => encoder.encode(events.map((data) => `data: ${JSON.stringify(data)}\n\n`).join(""));
 /** What ends a turn, as eliza's agent names its messages (`.eliza/packages/agent/src/client/reply-frame.schema.vibe`, `DoneFrame`). */
 const named = (turn: number) => ({ messageId: `m${turn}a`, userMessageId: `m${turn}u`, agentName: "Alpha", actionResults: [] });
 /** A failed step's action result that eliza marked untold, as its agent lists it on the reply (eliza agent-host conversation planning). */
@@ -172,6 +174,7 @@ function reply(scene: AskScene, room: string, text: string, keep: (said: string,
   const actions = scene.nextActions?.(metadata, capabilities) ?? [];
   const holdDone = scene.holdDoneAfterReady;
   const holdReady = scene.holdReady;
+  const readyCue = scene.acknowledgeWithReady;
   let cancelled = false;
   const newestOnly = scene.nextNewestProgressOnly === true;
   scene.nextNewestProgressOnly = undefined;
@@ -182,6 +185,7 @@ function reply(scene: AskScene, room: string, text: string, keep: (said: string,
   scene.nextActions = undefined;
   scene.holdDoneAfterReady = undefined;
   scene.holdReady = undefined;
+  scene.acknowledgeWithReady = undefined;
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       if (!scene.noStatus) controller.enqueue(frame({ type: "status", activity: "thinking" }));
@@ -219,7 +223,8 @@ function reply(scene: AskScene, room: string, text: string, keep: (said: string,
           if (holdDone !== undefined) {
             const announce = () => {
               if (cancelled) return;
-              controller.enqueue(frame({ type: "reply_ready", fullText: full, actionResults: actions }));
+              const cue = readyCue === undefined ? [] : [{ type: "acknowledgment", text: readyCue }];
+              controller.enqueue(frame(...cue, { type: "reply_ready", fullText: full, actionResults: actions }));
               void holdDone.then(() => {
                 if (cancelled) return;
                 controller.enqueue(frame({ type: "done", fullText: full, ...named(scene.said.length), actionResults: actions }));

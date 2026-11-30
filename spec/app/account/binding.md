@@ -4,8 +4,8 @@ What the running resident [agent](./index.md) uses: Cloud AI for the
 account signed in, or nothing from Cloud. Alpha hands the agent no key:
 the phone frames the agent's Cloud launch with the signed-in account's
 key and takes it away when the sign-in ends, so a bind asks the phone
-whether the agent runs, and for Cloud AI whether the phone holds a
-sign-in. The sign-in comes from
+whether the agent runs, and for Cloud AI whether the phone still holds
+the account and credential for that sign-in. The sign-in comes from
 [Session](./session.md); whether Cloud AI is allowed from
 [Plan](./plan.md) with [AI provider](./provider.md); whether the agent is
 up from the agent's machine, whose `Unbind` is `unbind` here whenever the

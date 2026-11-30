@@ -10,7 +10,7 @@ import * as Plan from "../../gen/app__account__plan.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import { Cloud, Device } from "../platform/index.vibe"
-import { type Job, Time, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, Time, answer, contained, due, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { type AccountIdentity, AccountShelf, type NativeVerdict, identityFromSignInAccount, productionEnvironment, readSignInReadiness, readSignInStatus, signInBridge, verdictFromNative } from "./bridge.vibe"
 import { nowMillis, toMillis } from "./clock.vibe"
 import { normalizePhoneNumber } from "./phone.ts"
@@ -389,9 +389,16 @@ const tickResendCountdown = started(effect {
   try Stream.runForEach(ticks, (now) => shelf.update((current) => ({ ...current, signInClock: now })))
 }, "sign-in resend countdown")
 
+// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+/** Restart a retired Passkey second step with the request and browser visit counters it already had. */
+function stored(key: string, start = SignIn.initial) {
+  return Layer.provide(SignIn.stored(key, start), filledStore(key,
+    (kept) => kept.factor === "Passkey" ? { ...kept, factor: SignIn.initial.factor } : kept, SignIn.parseState))
+}
+
 /** Interactive sign-in flow machine supporting email OTP, E.164 phone OTP, Google browser tab, 2FA, and Back interruption. */
 export const signInMachine = together(
-  reacting(SignIn, { keep: 1, open: [{ type: "restart" }], carry: carrySignIn, timers: signInTimers }),
+  reacting({ ...SignIn, stored }, { keep: 1, open: [{ type: "restart" }], carry: carrySignIn, timers: signInTimers }),
   watchSignInSettled,
   tickResendCountdown,
 )

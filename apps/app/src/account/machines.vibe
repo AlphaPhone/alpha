@@ -157,7 +157,7 @@ effect function readOffersAndInvoices(check: number): Billing.Event!!(Cloud | Ac
   const shelf = try AccountShelf
   return effect {
     const offers = try timeout(tryPromise(() => cloud.client.plans()), "10 seconds")
-    const invoicesPage = ask(Cloud, HttpClientRequest.get("/api/v1/billing/invoices?limit=20"), InvoicePageSchema) catch () => undefined
+    const invoicesPage = ask(Cloud, HttpClientRequest.get("/api/v1/billing/invoices"), InvoicePageSchema) catch () => undefined
     try shelf.update((now) => ({
       ...now,
       offers,
@@ -165,6 +165,16 @@ effect function readOffersAndInvoices(check: number): Billing.Event!!(Cloud | Ac
     }))
     return { type: "offersRead", ticket: check, ok: true } satisfies Billing.Event
   } catch () => ({ type: "offersRead", ticket: check, ok: false } satisfies Billing.Event)
+}
+
+effect function openBillingUrl(visit: number, signIn: number, session: string, targetUrl: string | undefined, label: string): void!!(AccountShelf | Billing.Machine | Session.Machine) {
+  const shelf = try AccountShelf
+  const billing = try Billing.Machine
+  const owner = try Session.Machine
+  const opened = targetUrl !== undefined ? try shelf.openExternal(targetUrl) : false
+  if (!opened && Session.currentSignIn(try owner.get()) === signIn) {
+    try contained(billing.send({ type: "unopened", visit, signIn, session, now: untimed }), label)
+  }
 }
 
 effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!BillingPorts {
@@ -180,8 +190,12 @@ effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!Billing
     |> HttpClientRequest.bodyJsonUnsafe(%, { planKey, idempotencyKey: key, presentation: "mobile" }), visit)
   if (Session.currentSignIn(try owner.get()) !== signIn) return
   const startedCheckout = asked.confirmed ? (checkoutFromResponse(asked.body) catch () => undefined) : undefined
-  if (startedCheckout?.status !== "open" || !("checkoutUrl" in startedCheckout)) {
-    const unknown = startedCheckout === undefined && (!asked.known || asked.confirmed)
+  if (startedCheckout?.status === "completed") {
+    try contained(billing.send({ type: "checkoutCompleted", visit, signIn, command: startedCheckout.commandId }), "rechecking a completed checkout")
+    return
+  }
+  if (startedCheckout?.status !== "open") {
+    const unknown = !asked.known || (asked.confirmed && startedCheckout === undefined)
     try contained(billing.send({ type: "checkoutUnopened", visit, signIn, unknown }), "settling unopened checkout")
     return
   }
@@ -197,9 +211,7 @@ effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!Billing
   }), "keeping checkout")
   if (!kept || !Billing.canReturned(try billing.get(), visit, signIn, session, 0)) return
   try shelf.setCheckoutSession(session)
-  if (!(try shelf.openExternal(startedCheckout.checkoutUrl)) && Session.currentSignIn(try owner.get()) === signIn) {
-    try contained(billing.send({ type: "unopened", visit, signIn, session, now: untimed }), "leaving unopened checkout")
-  }
+  try openBillingUrl(visit, signIn, session, "checkoutUrl" in startedCheckout ? startedCheckout.checkoutUrl : undefined, "leaving unopened checkout")
 }
 
 effect function openPortalVisit(visit: number, preferredUrl?: string): void!!(Cloud | AccountShelf | Billing.Machine | Session.Machine) {
@@ -212,10 +224,7 @@ effect function openPortalVisit(visit: number, preferredUrl?: string): void!!(Cl
     ? preferredUrl
     : (ask(Cloud, HttpClientRequest.post("/api/v1/subscriptions/portal"), PortalReply) catch () => undefined)?.url
   if (Session.currentSignIn(try owner.get()) !== signIn || !Billing.canReturned(try billing.get(), visit, signIn, "", 0)) return
-  const opened = targetUrl !== undefined ? try shelf.openExternal(targetUrl) : false
-  if (!opened && Session.currentSignIn(try owner.get()) === signIn) {
-    try contained(billing.send({ type: "unopened", visit, signIn, session: "", now: untimed }), "leaving unopened billing portal")
-  }
+  try openBillingUrl(visit, signIn, "", targetUrl, "leaving unopened billing portal")
 }
 
 /** Opens a past invoice's page in the browser; one the phone could not open is told by Billing. */

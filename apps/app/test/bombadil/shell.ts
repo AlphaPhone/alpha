@@ -1,6 +1,24 @@
-// spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
+// spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"; spec/app/startup/index.md, "Until the connection has resolved, Home shows only the Alpha mark"; spec/app/startup/index.md, "A connection that has not resolved thirty seconds after start counts as unreachable"
 import { always } from "@antithesishq/bombadil";
-import { extract } from "@antithesishq/bombadil/browser";
+import { actions, extract } from "@antithesishq/bombadil/browser";
+
+let markFirstSeen: number | undefined;
+const startupMark = extract(({ document, window }) => {
+  const center = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+  if (!center?.closest('[role="status"][aria-label="Loading Alpha"]')) {
+    markFirstSeen = undefined;
+    return "absent";
+  }
+  const now = window.performance.now();
+  markFirstSeen ??= now;
+  return now - markFirstSeen <= 30_000 + 2_500 ? "loading" : "stalled";
+});
+
+/** While the startup mark covers the page, its owner can wait for Alpha again. */
+export const waitForStartup = actions(() => startupMark.current === "loading" ? ["Wait"] : []);
+
+/** The startup mark clears within the connection deadline plus Home's first-frame settling window. */
+export const startupMarkClears = always(() => startupMark.current !== "stalled");
 
 const offersImageApp = extract(({ document }) => {
   const imageOnly = ["Phone", "Messages", "Contacts"];

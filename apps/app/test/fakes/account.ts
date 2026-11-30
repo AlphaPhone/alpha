@@ -42,10 +42,11 @@ export interface AccountScene {
   snapshotStatus: number;
   offers: PlanOffer[];
   invoices: InvoicePage["invoices"];
-  checkoutStatus: "open" | "completed" | "expired";
+  checkoutStatus: "open" | "embedded" | "completed" | "expired";
   checkoutStatusCode: number;
   portalStatus: number;
   holdPortal?: Promise<void>;
+  holdSnapshot?: Promise<void>;
   confirmCheckoutStatus: "open" | "completed" | "expired";
   planChangeOutcome: "succeeded" | "awaiting_payment" | "rejected";
   referral: Referral;
@@ -54,6 +55,7 @@ export interface AccountScene {
   googleAccounts: FakeGoogleEntry[];
   googleConnectAuthUrl: string;
   googleConnectReauthRequired: boolean;
+  googleDisconnectReauthRequired: boolean;
   googleConnectStatus: number;
   googleStartFails: boolean;
   /** Whether the phone's own sign-in plugin is there: a plain browser page has none. */
@@ -190,6 +192,7 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     ],
     googleConnectAuthUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test",
     googleConnectReauthRequired: false,
+    googleDisconnectReauthRequired: false,
     googleConnectStatus: 200,
     googleStartFails: false,
     phoneSignIn: true,
@@ -230,7 +233,10 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     (req, url) => {
       if (req.method !== "GET" || url.pathname !== "/api/v1/billing/limits") return undefined;
       if (scene.snapshotStatus !== 200) return Response.json({ error: { code: "credential_invalid", reason: "token_revoked" } }, { status: scene.snapshotStatus });
-      return Response.json({ data: scene.snapshot });
+      const response = Response.json({ data: scene.snapshot });
+      const held = scene.holdSnapshot;
+      scene.holdSnapshot = undefined;
+      return held === undefined ? response : held.then(() => response);
     },
     (req, url) => (req.method === "GET" && url.pathname === "/api/v1/subscriptions/plans" ? Response.json({ plans: scene.offers }) : undefined),
     (req, url) => (req.method === "GET" && url.pathname === "/api/v1/billing/invoices" ? Response.json({ invoices: scene.invoices, nextCursor: null }) : undefined),
@@ -239,6 +245,16 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
       if (scene.checkoutStatusCode !== 200) return Response.json({ error: { code: "checkout_unavailable" } }, { status: scene.checkoutStatusCode });
       if (scene.checkoutStatus === "open") {
         return Response.json({ status: "open", commandId: "cmd-chk-1", checkoutUrl: "https://checkout.stripe.test/session/cs_1", sessionId: "cs_1", expiresAt: scene.now + 3_600_000 });
+      }
+      if (scene.checkoutStatus === "embedded") {
+        return Response.json({
+          status: "open", commandId: "cmd-chk-1", sessionId: "cs_1", uiMode: "embedded",
+          clientSecret: "fixture-client-secret", publishableKey: "fixture-publishable-key",
+          amountDueCents: 6000, currency: "usd", interval: "month", expiresAt: scene.now + 3_600_000,
+        });
+      }
+      if (scene.checkoutStatus === "completed") {
+        scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly", source: "subscription" });
       }
       return Response.json({ status: scene.checkoutStatus, commandId: "cmd-chk-1" });
     },
@@ -392,6 +408,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
           attemptCounter += 1;
           if (scene.googleReauthOutcome === "confirmed") {
             scene.googleConnectReauthRequired = false;
+            scene.googleDisconnectReauthRequired = false;
             return Promise.resolve({ request: requestCounter, attempt: attemptCounter, verdict: "account-confirmed" });
           }
           if (scene.googleReauthOutcome === "cancelled") {
@@ -409,6 +426,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         const settleConfirmed = () => {
           if (entry.reauth) {
             scene.googleConnectReauthRequired = false;
+            scene.googleDisconnectReauthRequired = false;
             return Promise.resolve({ request: requestCounter, attempt, verdict: "account-confirmed" as const });
           }
           scene.signedIn = true;
@@ -457,7 +475,13 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
     async request({ method, target, headers, body }: NativeCloudRequest) {
       if (target.startsWith("/api/v1/api-keys/")) throw rejection("not-listed");
       if (!scene.signedIn) throw rejection("sign-in-required");
+      if (method === "GET" && target.startsWith("/api/v1/billing/invoices?")) {
+        throw rejection("not-listed");
+      }
       if (method === "POST" && target === "/api/v1/eliza/google/connect/initiate" && scene.googleConnectReauthRequired) {
+        throw rejection("reauth-required");
+      }
+      if (method === "POST" && target === "/api/v1/eliza/google/disconnect" && scene.googleDisconnectReauthRequired) {
         throw rejection("reauth-required");
       }
       const response = await cloudAnswer(new Request(new URL(target, "http://cloud.phone"), {

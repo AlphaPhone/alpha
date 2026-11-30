@@ -182,6 +182,29 @@ pure def checkoutUnopened(b: Billing, visit: int, signIn: int, unknown: bool): M
     out: List(CheckPlan) }
 ```
 
+### A checkout Cloud already completed closes its visit and waits for the plan read
+
+When Cloud answers the current sign-in's reserved visit with a completed
+command, Alpha closes the visit without opening a browser or confirming a
+session. It requests the plan and holds further purchases until Cloud
+answers that read. The plan read determines membership.
+
+```quint
+pure def canCheckoutCompleted(b: Billing, visit: int, signIn: int, command: str): bool =
+  canCheckoutUnopened(b, visit, signIn, false) and signIn > 0 and command != "" and b.checkout.command == ""
+
+pure def checkoutCompleted(b: Billing, visit: int, signIn: int, command: str): Moved =
+  { state: { ...b, visit: O::back(b.visit), pending: false, checkout: noCheckout, unsettled: true, notice: Quiet },
+    out: List(CheckPlan) }
+
+pure def lawACompletedCheckoutOnlyRequestsThePlan(b: Billing, visit: int, signIn: int, command: str): bool =
+  val done = checkoutCompleted(b, visit, signIn, command)
+  canCheckoutCompleted(b, visit, signIn, command) implies (
+    visit == b.visit.number and signIn == b.checkout.signIn and command != "" and
+    not(done.state.visit.open) and not(done.state.pending) and done.state.unsettled and
+    done.state.checkout == noCheckout and done.state.notice == Quiet and done.out == List(CheckPlan))
+```
+
 ### Adding from five to a thousand dollars of funds opens Stripe's page
 
 ```quint
