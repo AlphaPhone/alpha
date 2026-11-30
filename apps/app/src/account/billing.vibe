@@ -101,7 +101,11 @@ effect function openCheckout(visit: number, tier: Tier) {
     else try failed(!asked.known || asked.confirmed)
     return
   }
-  if (started?.status !== "open" || !("checkoutUrl" in started)) {
+  if (started?.status === "completed") {
+    try contained(billing.send({ type: "checkoutCompleted", visit, signIn: 1, command: started.commandId }), "rechecking a completed checkout")
+    return
+  }
+  if (started?.status !== "open") {
     try failed(!asked.known || (asked.confirmed && started === undefined))
     return
   }
@@ -110,7 +114,7 @@ effect function openCheckout(visit: number, tier: Tier) {
   if (!opened) return
   const inFront = try accountIsInFront
   if (!Billing.canReturned(try billing.get(), visit, 1, started.sessionId, 0)) return
-  if (!inFront || !(try openCloudCheckout(started.checkoutUrl))) {
+  if (!inFront || !("checkoutUrl" in started) || !(try openCloudCheckout(started.checkoutUrl))) {
     try contained(billing.send({ type: "returned", visit, signIn: 1, session: started.sessionId, now: untimed }), "leaving unopened checkout")
   }
 }

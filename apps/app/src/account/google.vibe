@@ -63,7 +63,7 @@ schema GoogleConnectReply { authUrl: string }
 
 type PendingGoogleReauth =
   | { readonly kind: "Connect"; readonly tab: number; readonly capabilities: ReadonlyArray<GoogleCapability>; readonly email: string }
-  | { readonly kind: "Disconnect"; readonly ticket: number; readonly choice: { readonly grantId: string } | undefined; readonly email: string }
+  | { readonly kind: "Disconnect"; readonly ticket: number; readonly grantId: string; readonly email: string }
 
 type ConnectInitiate =
   | { readonly kind: "Opened"; readonly authUrl: string }
@@ -82,10 +82,10 @@ effect function initiateGoogleConnect(capabilities: ReadonlyArray<GoogleCapabili
   )
 }
 
-effect function requestGoogleDisconnect(choice: { readonly grantId: string } | undefined): ("Done" | "ReauthRequired")!!Cloud {
+effect function requestGoogleDisconnect(grantId: string): ("Done" | "ReauthRequired")!!Cloud {
   const cloud = try Cloud
   return effect {
-    try timeout(cloud.call(HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/v1/eliza/google/disconnect"), choice ?? {})), "10 seconds")
+    try timeout(cloud.call(HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/v1/eliza/google/disconnect"), { grantId })), "10 seconds")
     return "Done" as const
   } catch (cause) => (
     cause instanceof Refused && cause.status === 401 && cause.reason === "reauth_required"
@@ -117,10 +117,10 @@ export service GoogleConnectReauth {
   isConsentOpened(tab: number): boolean!!
   openConsentUrl(tab: number, authUrl: string): boolean!!(AccountShelf | Google.Machine)
   retryConnect(tab: number, capabilities: ReadonlyArray<GoogleCapability>): void!!(Cloud | AccountShelf | Google.Machine)
-  retryDisconnect(ticket: number, choice: { readonly grantId: string } | undefined): void!!(Cloud | Google.Machine)
+  retryDisconnect(ticket: number, grantId: string): void!!(Cloud | Google.Machine)
   syncState(openTab: number, disconnectTicket: number): void!!
   beginEmail(tab: number, capabilities: ReadonlyArray<GoogleCapability>, email: string): ("Confirmed" | "Waiting" | "Stale" | "Unavailable")!!(Cloud | AccountShelf | Google.Machine)
-  beginDisconnectEmail(ticket: number, choice: { readonly grantId: string } | undefined, email: string): ("Confirmed" | "Waiting" | "Stale" | "Unavailable")!!(Cloud | AccountShelf | Google.Machine)
+  beginDisconnectEmail(ticket: number, grantId: string, email: string): ("Confirmed" | "Waiting" | "Stale" | "Unavailable")!!(Cloud | AccountShelf | Google.Machine)
   verify(typed: string, factor?: SecondFactor): void!!(Cloud | AccountShelf | Google.Machine)
   sendSms(): void!!(Cloud | AccountShelf | Google.Machine)
   resend(): void!!(Cloud | AccountShelf | Google.Machine)
@@ -150,8 +150,9 @@ const googleConnectReauthLive = Layer.effect(GoogleConnectReauth, effect {
     else try finishGoogleTab(tab, "Broken")
   }
 
-  effect function retryDisconnect(ticket: number, choice: { readonly grantId: string } | undefined): void!!(Cloud | Google.Machine) {
-    try ignore(requestGoogleDisconnect(choice))
+  effect function retryDisconnect(ticket: number, grantId: string): void!!(Cloud | Google.Machine) {
+    if (!Google.canDisconnectAnswered(try (try Google.Machine).get(), ticket)) return
+    try requestGoogleDisconnect(grantId)
     try finishGoogleDisconnect(ticket)
   }
 
@@ -162,7 +163,7 @@ const googleConnectReauthLive = Layer.effect(GoogleConnectReauth, effect {
     },
     onConfirmed: (meta) => meta.kind === "Connect"
       ? retryConnect(meta.tab, meta.capabilities)
-      : retryDisconnect(meta.ticket, meta.choice),
+      : retryDisconnect(meta.ticket, meta.grantId),
     onFailed: (meta) => meta.kind === "Connect"
       ? finishGoogleTab(meta.tab, "Broken")
       : finishGoogleDisconnect(meta.ticket),
@@ -193,7 +194,7 @@ const googleConnectReauthLive = Layer.effect(GoogleConnectReauth, effect {
       else if (active?.kind === "Disconnect" && disconnectTicket !== active.ticket) try controller.clear()
     },
     beginEmail: (tab, capabilities, email) => controller.beginEmail({ kind: "Connect", tab, capabilities, email }),
-    beginDisconnectEmail: (ticket, choice, email) => controller.beginEmail({ kind: "Disconnect", ticket, choice, email }),
+    beginDisconnectEmail: (ticket, grantId, email) => controller.beginEmail({ kind: "Disconnect", ticket, grantId, email }),
     verify: (typed, factor) => gate.withPermits(1)(controller.verify(typed, factor)),
     sendSms: () => gate.withPermits(1)(controller.sendSms()),
     resend: () => gate.withPermits(1)(controller.resend()),
@@ -297,9 +298,13 @@ effect function disconnectGoogleAccount(ticket: number, account: number): void!!
   const shelf = try AccountShelf
   const google = try Google.Machine
   const reauth = try GoogleConnectReauth
-  const found = shelf.snapshot().googleAccounts.find((item) => item.id === account)
-  const choice = found !== undefined && found.grantId !== "" ? { grantId: found.grantId } : undefined
-  const first = try requestGoogleDisconnect(choice)
+  if (!Google.canDisconnectAnswered(try google.get(), ticket)) return
+  const grantId = shelf.snapshot().googleAccounts.find((item) => item.id === account)?.grantId
+  if (!grantId) {
+    try finishGoogleDisconnect(ticket)
+    return
+  }
+  const first = try requestGoogleDisconnect(grantId)
   if (first !== "ReauthRequired") {
     try finishGoogleDisconnect(ticket)
     return
@@ -307,7 +312,7 @@ effect function disconnectGoogleAccount(ticket: number, account: number): void!!
   const reauthStep = try tryGoogleReauth()
   if (!Google.canDisconnectAnswered(try google.get(), ticket)) return
   if (reauthStep === "Confirmed") {
-    try reauth.retryDisconnect(ticket, choice)
+    try reauth.retryDisconnect(ticket, grantId)
     return
   }
   if (reauthStep !== "UseEmail") {
@@ -319,10 +324,10 @@ effect function disconnectGoogleAccount(ticket: number, account: number): void!!
     try finishGoogleDisconnect(ticket)
     return
   }
-  const begun = try reauth.beginDisconnectEmail(ticket, choice, email)
+  const begun = try reauth.beginDisconnectEmail(ticket, grantId, email)
   if (begun === "Waiting" || begun === "Stale") return
   if (begun === "Confirmed") {
-    try reauth.retryDisconnect(ticket, choice)
+    try reauth.retryDisconnect(ticket, grantId)
     return
   }
   try finishGoogleDisconnect(ticket)

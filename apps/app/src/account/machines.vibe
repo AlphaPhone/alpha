@@ -195,7 +195,11 @@ effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!Billing
     |> HttpClientRequest.bodyJsonUnsafe(%, { planKey, idempotencyKey: key, presentation: "mobile" }), visit)
   if (Session.currentSignIn(try owner.get()) !== signIn) return
   const startedCheckout = asked.confirmed ? (checkoutFromResponse(asked.body) catch () => undefined) : undefined
-  if (startedCheckout?.status !== "open" || !("checkoutUrl" in startedCheckout)) {
+  if (startedCheckout?.status === "completed") {
+    try contained(billing.send({ type: "checkoutCompleted", visit, signIn, command: startedCheckout.commandId }), "rechecking a completed checkout")
+    return
+  }
+  if (startedCheckout?.status !== "open") {
     const unknown = !asked.known || (asked.confirmed && startedCheckout === undefined)
     try contained(billing.send({ type: "checkoutUnopened", visit, signIn, unknown }), "settling unopened checkout")
     return
@@ -212,7 +216,7 @@ effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!Billing
   }), "keeping checkout")
   if (!kept || !Billing.canReturned(try billing.get(), visit, signIn, session, 0)) return
   try shelf.setCheckoutSession(session)
-  try openBillingUrl(visit, signIn, session, startedCheckout.checkoutUrl, "leaving unopened checkout")
+  try openBillingUrl(visit, signIn, session, "checkoutUrl" in startedCheckout ? startedCheckout.checkoutUrl : undefined, "leaving unopened checkout")
 }
 
 effect function openPortalVisit(visit: number, preferredUrl?: string): void!!(Cloud | AccountShelf | Billing.Machine | Session.Machine) {
