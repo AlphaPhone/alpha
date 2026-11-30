@@ -2,14 +2,17 @@
 import { Banner, Button, Card, CardTitle, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, StatusDot } from "@repo/ui";
 import { Cpu, HardDrive } from "lucide-react";
 import { useState } from "react";
-import { shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
+import { sends, shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
-import type { LocalLlmModel } from "../platform/index.vibe";
+import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
+import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
+import { type LocalLlmModel, nativeReadingAvailable } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import {
   type AccountRuntime,
   type LocalLlmController,
   setAccountAiMode,
+  setAccountVoiceMode,
   useAccountShelf,
   useAccountTimed,
   useLocalLlmCatalog,
@@ -193,15 +196,79 @@ function LocalModelsSection({
   );
 }
 
-/** AI execution mode switcher (On-Device Gemma 4 / Alpha Cloud / Own Key), local GGUF catalog, and API key management UI. */
+function VoiceModeCard({
+  runtime,
+  voiceMode,
+  signedIn,
+  canBeginSignIn,
+  onBeginSignIn,
+}: {
+  readonly runtime: AccountRuntime;
+  readonly voiceMode: "local" | "cloud";
+  readonly signedIn: boolean;
+  readonly canBeginSignIn: boolean;
+  readonly onBeginSignIn: () => void;
+}) {
+  const localSpeechReady = nativeReadingAvailable();
+  const voiceCloudFallback = voiceMode === "cloud" && !signedIn;
+  const voiceDotStatus: "ok" | "warn" = voiceCloudFallback ? "warn" : "ok";
+  const voiceDotLabel = voiceMode === "local"
+    ? "On-device"
+    : voiceCloudFallback
+      ? "On-device fallback"
+      : "Eliza Cloud";
+  return (
+    <Card className="space-y-3 p-4" data-alpha-voice-selector="">
+      <div className="flex items-center justify-between gap-2">
+        <CardTitle>Voice</CardTitle>
+        <StatusDot status={voiceDotStatus} label={voiceDotLabel} showLabel />
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          variant={voiceMode === "local" ? "primary" : "secondary"}
+          size="sm"
+          aria-pressed={voiceMode === "local"}
+          onClick={() => { void setAccountVoiceMode(runtime, "local"); }}
+        >
+          On-Device (Paradee)
+        </Button>
+        <Button
+          variant={voiceMode === "cloud" ? "primary" : "secondary"}
+          size="sm"
+          aria-pressed={voiceMode === "cloud"}
+          onClick={() => { void setAccountVoiceMode(runtime, "cloud"); }}
+        >
+          Eliza Cloud
+        </Button>
+      </div>
+      <div className="flex items-center justify-between gap-2 text-caption text-muted-foreground">
+        <StatusDot
+          status={localSpeechReady ? "ok" : "off"}
+          label={localSpeechReady ? "Paradee TTS & STT ready" : "Paradee TTS & STT on phone"}
+          showLabel
+        />
+        {voiceCloudFallback && canBeginSignIn ? (
+          <Button size="sm" variant="secondary" onClick={onBeginSignIn}>
+            Sign in
+          </Button>
+        ) : null}
+      </div>
+    </Card>
+  );
+}
+
+/** Independent Language Model and Voice provider switchers, local GGUF catalog, and API key management UI. */
 export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) {
   const provider = useAccountTimed(runtime, useProvider);
+  const session = useAccountTimed(runtime, useSession);
+  const signIn = useAccountTimed(runtime, useSignIn);
   const shelf = useAccountShelf(runtime);
   const localLlm = useLocalLlmCatalog(runtime);
   const [keyInput, setKeyInput] = useState("");
   const state = provider.state;
   if (!state) return null;
 
+  const activeSends = sends(state.mode);
   const currentError = troubleText[state.trouble];
   const openTextEvent = { type: "openKeyForm", kind: "TextKey" } as const;
   const openVoiceEvent = { type: "openKeyForm", kind: "VoiceKey" } as const;
@@ -209,22 +276,30 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const useOwnEvent = { type: "offer", what: "UseText", origin: "ByOwner" } as const;
   const removeTextEvent = { type: "removeKey", kind: "TextKey", busy: false, origin: "ByOwner", now: untimed } as const;
   const removeVoiceEvent = { type: "removeKey", kind: "VoiceKey", busy: false, origin: "ByOwner", now: untimed } as const;
+  const beginSignInEvent = { type: "begin", origin: "ByOwner" } as const;
 
+  const signedIn = session.state !== undefined && session.state.account > 0 && session.state.known;
   const aiMode = shelf.aiMode;
-  const activeDotLabel = aiMode === "local"
+  const voiceMode = shelf.voiceMode;
+
+  const llmNeedsSignIn = aiMode === "cloud" && !signedIn;
+  const llmDotStatus: "ok" | "warn" = llmNeedsSignIn ? "warn" : "ok";
+  const llmDotLabel = aiMode === "local"
     ? "On-device"
-    : aiMode === "own-key"
+    : aiMode === "own-key" || activeSends.recipient === "Cerebras"
       ? "Own key"
-      : "Alpha Cloud";
+      : llmNeedsSignIn
+        ? "Sign in needed"
+        : "Eliza Cloud";
 
   return (
     <div className="space-y-3">
       {currentError ? <Banner variant="destructive">{currentError}</Banner> : null}
 
-      <Card className="space-y-3 p-4">
+      <Card className="space-y-3 p-4" data-alpha-llm-selector="">
         <div className="flex items-center justify-between gap-2">
-          <CardTitle>AI Mode</CardTitle>
-          <StatusDot status="ok" label={activeDotLabel} showLabel />
+          <CardTitle>Language Model</CardTitle>
+          <StatusDot status={llmDotStatus} label={llmDotLabel} showLabel />
         </div>
         {aiMode === "local" ? (
           <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
@@ -236,25 +311,28 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
           <Button
             variant={aiMode === "local" ? "primary" : "secondary"}
             size="sm"
+            aria-pressed={aiMode === "local"}
             onClick={() => {
               void setAccountAiMode(runtime, "local", shelf.localModel).then(() => { localLlm.refresh(); });
             }}
           >
-            On-Device (No Sign-In)
+            On-Device (Gemma 4)
           </Button>
           <Button
             variant={aiMode === "cloud" ? "primary" : "secondary"}
             size="sm"
+            aria-pressed={aiMode === "cloud"}
             onClick={() => {
               void setAccountAiMode(runtime, "cloud").then(() => { localLlm.refresh(); });
               if (provider.can(useCloudEvent)) void provider.send(useCloudEvent);
             }}
           >
-            Alpha Cloud
+            Eliza Cloud
           </Button>
           <Button
             variant={aiMode === "own-key" ? "primary" : "secondary"}
             size="sm"
+            aria-pressed={aiMode === "own-key"}
             onClick={() => {
               if (state.text) {
                 void setAccountAiMode(runtime, "own-key").then(() => { localLlm.refresh(); });
@@ -268,7 +346,23 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             Own API Key
           </Button>
         </div>
+        {llmNeedsSignIn && signIn.can(beginSignInEvent) ? (
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="text-caption text-muted-foreground">Sign in for Eliza Cloud</span>
+            <Button size="sm" variant="secondary" onClick={() => { void signIn.send(beginSignInEvent); }}>
+              Sign in
+            </Button>
+          </div>
+        ) : null}
       </Card>
+
+      <VoiceModeCard
+        runtime={runtime}
+        voiceMode={voiceMode}
+        signedIn={signedIn}
+        canBeginSignIn={signIn.can(beginSignInEvent)}
+        onBeginSignIn={() => { void signIn.send(beginSignInEvent); }}
+      />
 
       <LocalModelsSection runtime={runtime} localLlm={localLlm} />
 

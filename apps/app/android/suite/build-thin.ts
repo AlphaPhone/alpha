@@ -32,6 +32,7 @@ export interface BuildThinOptions {
   readonly json: boolean;
   readonly maxWorkers: number;
   readonly webConcurrency: number;
+  readonly versionCode: number | null;
 }
 
 export interface BuiltThinApk {
@@ -198,6 +199,7 @@ function parseCliArgs(argv: readonly string[]): BuildThinOptions {
   let json = false;
   let maxWorkers = 4;
   let webConcurrency = 4;
+  let versionCode: number | null = null;
   let appIds: string[] = [...DEFAULT_APP_IDS];
 
   for (let index = 0; index < argv.length; index++) {
@@ -222,6 +224,13 @@ function parseCliArgs(argv: readonly string[]): BuildThinOptions {
       if (!Number.isSafeInteger(value) || value < 1 || value > 8) throw new Error("--web-concurrency must be 1..8");
       index += 1;
       webConcurrency = value;
+    } else if (arg === "--version-code") {
+      const value = Number(argv[index + 1]);
+      if (!Number.isSafeInteger(value) || value < 1 || value > 2_100_000_000) {
+        throw new Error("--version-code must be a positive integer");
+      }
+      index += 1;
+      versionCode = value;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
@@ -237,7 +246,7 @@ function parseCliArgs(argv: readonly string[]): BuildThinOptions {
   for (const id of appIds) {
     if (!knownThin.has(id)) throw new Error(`Unknown thin app id "${id}" (available: ${[...knownThin].join(", ")})`);
   }
-  return { appIds, release, skipWeb, dryRun, json, maxWorkers, webConcurrency };
+  return { appIds, release, skipWeb, dryRun, json, maxWorkers, webConcurrency, versionCode };
 }
 
 async function main(argv: readonly string[]): Promise<number> {
@@ -251,11 +260,19 @@ async function main(argv: readonly string[]): Promise<number> {
   });
 
   const env = buildEnvironment(process.env);
+  const envVersionRaw = env.ALPHA_VERSION_CODE ?? env.ELIZAOS_VERSION_CODE;
+  const parsedEnvVersion = envVersionRaw !== undefined && /^\d+$/.test(envVersionRaw.trim())
+    ? Number(envVersionRaw.trim())
+    : null;
+  const effectiveVersionCode = options.versionCode
+    ?? (parsedEnvVersion !== null && parsedEnvVersion > 0 ? parsedEnvVersion : 707);
+  env.ALPHA_VERSION_CODE = String(effectiveVersionCode);
   const gradle = resolveGradleExecutable();
   const mode = options.release ? "release" : "debug";
   const tasks = selected.map((app) => gradleFlavorTask(app.id, options.release));
   const gradleArgs = [
     ...gradle.argsPrefix,
+    `-PalphaVersionCode=${String(effectiveVersionCode)}`,
     `--max-workers=${String(options.maxWorkers)}`,
     "--no-daemon",
     ...tasks,
@@ -266,6 +283,7 @@ async function main(argv: readonly string[]): Promise<number> {
       ok: true,
       dryRun: true,
       mode,
+      versionCode: effectiveVersionCode,
       count: selected.length,
       webConcurrency: Math.min(options.webConcurrency, selected.length),
       apps: selected.map((app) => ({

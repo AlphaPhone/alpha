@@ -915,3 +915,139 @@ describe("Publish a signed OS update", () => {
     expect((JSON.parse(new TextDecoder().decode(channel.assets["alpha-os-update.json"])) as OsManifestWire).buildTimestamp).toBe(1796000001);
   });
 });
+
+// spec/app/image/index.md, "Story: Stage Alpha into an image"
+describe("Stage Alpha NEXT Cuttlefish suite", () => {
+  const elf64 = (machine: number) => {
+    const buffer = Buffer.alloc(64);
+    buffer.writeUInt32BE(0x7f454c46, 0);
+    buffer[4] = 2;
+    buffer[5] = 1;
+    buffer.writeUInt16LE(machine, 18);
+    return buffer;
+  };
+  const storedApk = (directory: string, name: string, entries: Readonly<Record<string, Buffer>>) => {
+    const root = join(directory, `${name}-root`);
+    for (const [entry, data] of Object.entries(entries)) {
+      mkdirSync(join(root, entry, ".."), { recursive: true });
+      writeFileSync(join(root, entry), data);
+    }
+    const output = join(directory, name);
+    execFileSync("zip", ["-0qrX", output, "."], { cwd: root });
+    return output;
+  };
+
+  it("emits Cuttlefish product makefiles, privapp/default permissions, preferred home, roles overlay, sepolicy, and extracted x86_64 JNI", async () => {
+    const directory = scratch();
+    const apksDir = join(directory, "apks");
+    mkdirSync(apksDir, { recursive: true });
+    const registry = JSON.parse(readFileSync(place("android/suite/apps.json"), "utf8")) as { apps: { id: string }[] };
+    for (const entry of registry.apps) {
+      if (entry.id === "core") {
+        storedApk(apksDir, "core-debug.apk", {
+          "lib/x86_64/libeliza_node.so": elf64(0x3e),
+          "lib/x86_64/libelizainference.so": elf64(0x3e),
+        });
+      } else if (entry.id === "camera") {
+        storedApk(apksDir, "camera-debug.apk", {
+          "lib/x86_64/libimage_processing_util_jni.so": elf64(0x3e),
+        });
+      } else {
+        storedApk(apksDir, `${entry.id}-debug.apk`, {
+          "META-INF/MANIFEST.MF": Buffer.from("Manifest-Version: 1.0\n"),
+        });
+      }
+    }
+    const output = join(directory, "staged-cf");
+    const result = await run("suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play");
+    expect(result.ok).toBe(true);
+    const androidProducts = readFileSync(join(output, "AndroidProducts.mk"), "utf8");
+    const productMk = readFileSync(join(output, "alpha_cf_x86_64_phone.mk"), "utf8");
+    const suiteMk = readFileSync(join(output, "alpha-suite.mk"), "utf8");
+    const bp = readFileSync(join(output, "Android.bp"), "utf8");
+    const configFs = readFileSync(join(output, "config.fs"), "utf8");
+    const privapp = readFileSync(join(output, "permissions/privapp-permissions-alpha-suite.xml"), "utf8");
+    const defaultPerms = readFileSync(join(output, "default-permissions/default-permissions-alpha-suite.xml"), "utf8");
+    const preferredHome = readFileSync(join(output, "preferred-apps/alpha-home.xml"), "utf8");
+    const rolesBp = readFileSync(join(output, "roles/Android.bp"), "utf8");
+    const rolesManifest = readFileSync(join(output, "roles/AndroidManifest.xml"), "utf8");
+    const rolesConfig = readFileSync(join(output, "roles/res/values/config.xml"), "utf8");
+    const overlayConfig = readFileSync(join(output, "overlay-config/config.xml"), "utf8");
+    const partnerLayout = readFileSync(join(output, "launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
+    const partnerGridConfig = readFileSync(join(output, "launcher3/partner/res/values/config.xml"), "utf8");
+    const launcherOverlayConfig = readFileSync(join(output, "launcher3/overlay/res/values/config.xml"), "utf8");
+
+    expect(androidProducts).toContain("$(LOCAL_DIR)/alpha_cf_x86_64_phone.mk");
+    expect(androidProducts).toContain("alpha_cf_x86_64_phone-trunk_staging-userdebug");
+    expect(androidProducts).toContain("alpha_cf_x86_64_phone-cp2a-userdebug");
+    expect(productMk).toContain("$(SRC_TARGET_DIR)/product/core_64_bit_only.mk");
+    expect(productMk).toContain("device/google/cuttlefish/vsoc_x86_64_only/phone/aosp_cf.mk");
+    expect(productMk).toContain("PRODUCT_NAME := alpha_cf_x86_64_phone");
+    expect(productMk).toContain("PRODUCT_DEVICE := vsoc_x86_64_only");
+    expect(suiteMk).toContain("TARGET_FS_CONFIG_GEN += $(alpha_suite_dir)/config.fs");
+    expect(suiteMk).toContain("SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(alpha_suite_dir)/branding/launcher-policy");
+    expect(suiteMk).toContain("$(alpha_suite_dir)/overlay-config/config.xml:$(TARGET_COPY_OUT_PRODUCT)/overlay/config/config.xml");
+    expect(suiteMk).toContain("AlphaSuitePrivappPermissions");
+    expect(suiteMk).toContain("AlphaSuiteDefaultPermissions");
+    expect(suiteMk).toContain("AlphaHomePreferredApp");
+    expect(bp).toContain("prebuilt_priv_app_native {");
+    expect(bp).toContain("prebuilt_app_native {");
+    expect((bp.match(/android_app_import \{/g) ?? []).length).toBe(19);
+    expect((bp.match(/preprocessed: true,/g) ?? []).length).toBe(19);
+    for (const stockModule of ["Dialer", "messaging", "Contacts", "Calendar", "DeskClock", "Camera2", "Gallery2", "Browser2", "QuickSearchBox"]) {
+      expect(bp).toContain(`"${stockModule}",`);
+    }
+    expect(bp).not.toContain('"ThreadNetworkDemoApp"');
+    expect(bp).toContain('relative_install_path: "AlphaPhone/lib/x86_64"');
+    expect(bp).toContain('relative_install_path: "AlphaCameraApp/lib/x86_64"');
+    expect(configFs).toContain("[product/priv-app/AlphaPhone/lib/x86_64/libeliza_node.so]\nmode: 0755");
+    expect(configFs).toContain("[product/priv-app/AlphaPhone/lib/x86_64/libelizainference.so]\nmode: 0644");
+    expect(configFs).toContain("[product/app/AlphaCameraApp/lib/x86_64/libimage_processing_util_jni.so]\nmode: 0644");
+    expect(privapp).toContain('package="ai.alphacompute.alphaphone"');
+    expect(privapp).toContain("android.permission.READ_PRIVILEGED_PHONE_STATE");
+    expect(privapp).toContain("android.permission.INSTALL_SELF_UPDATES");
+    expect(privapp).toContain("android.permission.WRITE_SECURE_SETTINGS");
+    expect(privapp).toContain("android.permission.SCHEDULE_EXACT_ALARM");
+    expect(privapp).toContain('package="ai.alphacompute.phone"');
+    expect(defaultPerms).toContain('package="ai.alphacompute.alphaphone"');
+    expect(defaultPerms).toContain('fixed="false"');
+    expect(preferredHome).toContain("com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher");
+    expect(rolesBp).toContain('certificate: "platform"');
+    expect(rolesBp).toContain('sdk_version: "current"');
+    expect(rolesManifest).toContain('android:hasCode="false"');
+    expect(rolesManifest).toContain('android:priority="1000"');
+    expect(rolesConfig).not.toContain("config_defaultHomePackage");
+    expect(rolesConfig).toContain('<string name="config_defaultAssistant" translatable="false">ai.alphacompute.alphaphone</string>');
+    for (const rroPkg of [
+      "ai.alphacompute.alpha.overlay.framework",
+      "ai.alphacompute.alpha.overlay.roles",
+      "ai.alphacompute.alpha.overlay.webview",
+      "ai.alphacompute.alpha.overlay.launcher3",
+      "ai.alphacompute.alpha.overlay.settingsprovider",
+      "ai.alphacompute.alpha.overlay.settings",
+      "ai.alphacompute.alpha.overlay.systemui",
+    ]) {
+      expect(overlayConfig).toContain(`package="${rroPkg}" mutable="false" enabled="true"`);
+    }
+    expect(overlayConfig.indexOf("ai.alphacompute.alpha.overlay.framework")).toBeLessThan(
+      overlayConfig.indexOf("ai.alphacompute.alpha.overlay.roles"),
+    );
+    expect(overlayConfig).toContain('package="com.android.internal.systemui.navbar.gestural" mutable="true" enabled="true"');
+    expect(overlayConfig).toContain('package="com.android.internal.systemui.navbar.threebutton" mutable="true" enabled="false"');
+    expect(partnerLayout).not.toContain("xmlns:launcher");
+    expect(partnerLayout).not.toContain('container="-101"');
+    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(18);
+    expect(partnerGridConfig).toContain('<integer name="grid_num_rows">5</integer>');
+    expect(partnerGridConfig).toContain('<integer name="grid_num_columns">4</integer>');
+    expect(partnerGridConfig).toContain('<dimen name="grid_icon_size_dp">48dp</dimen>');
+    for (const filtered of [
+      "com.android.settings/com.android.settings.Settings",
+      "com.android.documentsui/com.android.documentsui.LauncherActivity",
+      "com.android.inputmethod.latin/com.android.inputmethod.latin.setup.SetupActivity",
+      "com.android.stk/com.android.stk.StkMain",
+      "com.android.threadnetwork.demoapp/com.android.threadnetwork.demoapp.MainActivity",
+    ]) {
+      expect(launcherOverlayConfig).toContain(`<item>${filtered}</item>`);
+    }
+  });
+});

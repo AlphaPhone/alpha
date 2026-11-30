@@ -43,6 +43,8 @@ public final class AlphaIpcContract {
     public static final String KEY_TEXT_SCALE = "alpha.textScale";
     public static final String KEY_INSTALL = "alpha.install";
     public static final String KEY_AI_MODE = "alpha.aiMode";
+    public static final String KEY_LLM_MODE = "alpha.llmMode";
+    public static final String KEY_VOICE_MODE = "alpha.voiceMode";
     public static final String KEY_LOCAL_MODEL = "alpha.localModel";
     public static final String KEY_LEGACY_APPEARANCE = "alpha.appearance.v1";
     public static final String KEY_LEGACY_PREFERENCES = "alpha.browser.device.v1";
@@ -53,6 +55,8 @@ public final class AlphaIpcContract {
         KEY_TEXT_SCALE,
         KEY_INSTALL,
         KEY_AI_MODE,
+        KEY_LLM_MODE,
+        KEY_VOICE_MODE,
         KEY_LOCAL_MODEL
     );
 
@@ -62,6 +66,8 @@ public final class AlphaIpcContract {
         KEY_TEXT_SCALE,
         KEY_INSTALL,
         KEY_AI_MODE,
+        KEY_LLM_MODE,
+        KEY_VOICE_MODE,
         KEY_LOCAL_MODEL,
         KEY_LEGACY_APPEARANCE,
         KEY_LEGACY_PREFERENCES

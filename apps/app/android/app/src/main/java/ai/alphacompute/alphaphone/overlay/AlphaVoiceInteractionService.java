@@ -1,7 +1,8 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.MainActivity;
-import ai.eliza.os.agent.AgentService;
 import android.content.Context;
 import android.os.Bundle;
 import android.service.voice.VoiceInteractionService;
@@ -20,6 +21,9 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
         super.onReady();
         liveService = new WeakReference<>(this);
         ensureResidentAgentStarted(this);
+        if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            AlphaBootReceiver.bootstrapHeadlessCore(this, "voice_interaction_ready");
+        }
     }
 
     @Override public void onShutdown() {
@@ -59,8 +63,19 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
         return showOverlay(context, buildOverlayArgs(entrySource, initialQuery, startVoice));
     }
 
-    /** Shows the active Ask Alpha {@link VoiceInteractionSession}, falling back to {@link MainActivity#openTextAsk} if unbound. */
+    /** Shows the active Ask Alpha overlay, expanding {@link AlphaFloatingOverlayController} in headless {@code core} mode or falling back to {@link MainActivity#openTextAsk}. */
     public static boolean showOverlay(Context context, Bundle args) {
+        if (BuildConfig.ALPHA_CORE_HEADLESS && context != null) {
+            ensureResidentAgentStarted(context);
+            Bundle payload = args == null ? new Bundle() : new Bundle(args);
+            AlphaFloatingOverlayService.start(context);
+            AlphaFloatingOverlayController.shared(context).expandFromAssist(
+                payload.getString(EXTRA_ENTRY_SOURCE),
+                payload.getString(EXTRA_INITIAL_QUERY),
+                payload.getBoolean(EXTRA_START_VOICE, false)
+            );
+            return true;
+        }
         if (showActiveOverlay(context, args)) return true;
         return MainActivity.openTextAsk(context);
     }
@@ -81,9 +96,9 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
     public static void ensureResidentAgentStarted(Context context) {
         if (context == null) return;
         try {
-            String state = AgentService.status(context).optString("state", "");
-            if ("stopped".equals(state)) {
-                AgentService.start(context);
+            String state = AlphaAgentService.status(context).optString("state", "");
+            if ("stopped".equals(state) || ("failed".equals(state) && AlphaAgentService.shouldUseLocalRunner(context))) {
+                AlphaAgentService.startAgent(context);
             }
         } catch (RuntimeException ignored) {
         }

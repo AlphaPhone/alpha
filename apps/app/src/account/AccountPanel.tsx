@@ -12,7 +12,7 @@ import type { Profile } from "./profile.vibe";
 import { ProviderView } from "./ProviderView.tsx";
 import { RecordsView } from "./RecordsView.tsx";
 import { SignInView } from "./SignInView.tsx";
-import { type AccountRuntime, currentMillis, setAccountAiMode, useAccountShelf, useAccountTimed } from "./useAccount.ts";
+import { type AccountRuntime, currentMillis, setAccountAiMode, setAccountVoiceMode, useAccountShelf, useAccountTimed } from "./useAccount.ts";
 
 const sessionTroubles: Partial<Record<SessionTrouble, string>> = {
   NotStored: "Couldn’t save sign-in",
@@ -163,7 +163,10 @@ export function AccountPanel({
                     size="sm"
                     variant="secondary"
                     onClick={() => {
-                      void setAccountAiMode(runtime, "local", shelf.localModel).then(() => { onRefresh?.(); });
+                      void Promise.all([
+                        setAccountAiMode(runtime, "local", shelf.localModel),
+                        setAccountVoiceMode(runtime, "local"),
+                      ]).then(() => { onRefresh?.(); });
                     }}
                   >
                     Use on-device AI

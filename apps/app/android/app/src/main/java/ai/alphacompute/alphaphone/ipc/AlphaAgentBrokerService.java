@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.ipc;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaAgentBroker;
@@ -67,7 +68,7 @@ public final class AlphaAgentBrokerService extends Service {
         @Override public String getStatusJson() {
             String callingPkg = requireAuthorizedPackage();
             Log.i(TAG, "getStatusJson caller=" + callingPkg);
-            return AgentService.status(AlphaAgentBrokerService.this).toString();
+            return AlphaAgentService.status(AlphaAgentBrokerService.this).toString();
         }
 
         @Override public String lifecycleCommand(String command) {
@@ -85,16 +86,16 @@ public final class AlphaAgentBrokerService extends Service {
             }
             return switch (command) {
                 case "start" -> {
-                    AgentService.start(AlphaAgentBrokerService.this);
-                    yield AgentService.status(AlphaAgentBrokerService.this).toString();
+                    AlphaAgentService.startAgent(AlphaAgentBrokerService.this);
+                    yield AlphaAgentService.status(AlphaAgentBrokerService.this).toString();
                 }
                 case "stop" -> {
-                    AgentService.stop(AlphaAgentBrokerService.this);
-                    yield AgentService.status(AlphaAgentBrokerService.this).toString();
+                    AlphaAgentService.stopAgent(AlphaAgentBrokerService.this);
+                    yield AlphaAgentService.status(AlphaAgentBrokerService.this).toString();
                 }
                 case "restart" -> {
-                    AgentService.restart(AlphaAgentBrokerService.this);
-                    yield AgentService.status(AlphaAgentBrokerService.this).toString();
+                    AlphaAgentService.restartAgent(AlphaAgentBrokerService.this);
+                    yield AlphaAgentService.status(AlphaAgentBrokerService.this).toString();
                 }
                 case "reviewRecovery" -> recoveryReviewJson(AgentService.reviewRecovery(AlphaAgentBrokerService.this));
                 default -> throw new IllegalArgumentException("Unsupported lifecycle command: " + command);
@@ -402,12 +403,12 @@ public final class AlphaAgentBrokerService extends Service {
         AtomicLong seq = new AtomicLong(0);
         Runnable push = () -> {
             try {
-                cb.onEvent(subId, seq.incrementAndGet(), AgentService.status(this).toString());
+                cb.onEvent(subId, seq.incrementAndGet(), AlphaAgentService.status(this).toString());
             } catch (RemoteException dead) {
                 cleanupSubscription(owner, subId);
             }
         };
-        AutoCloseable observer = AgentService.observe(push);
+        AutoCloseable observer = AlphaAgentService.observe(push);
         AutoCloseable previous = statusObservers.put(key, observer);
         if (previous != null) {
             try {

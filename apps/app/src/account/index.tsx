@@ -15,8 +15,9 @@ import { showing } from "../../gen/app__shell.ts";
 import {
   AI_MODE_KEY,
   type AiMode,
+  LLM_MODE_KEY,
   parseAiMode,
-  readStoredAiMode,
+  readStoredLlmMode,
   subscribeSharedPreferences,
 } from "../platform/index.vibe";
 import { area, type Alpha, type Area, type Resident, type Shown } from "../runtime/ui.tsx";
@@ -266,7 +267,7 @@ function aiModeStoreFor(alpha: Alpha): AiModeStore {
     for (const listener of listeners) listener();
   };
 
-  const syncMode = alpha.runtime.runSyncExit(readStoredAiMode());
+  const syncMode = alpha.runtime.runSyncExit(readStoredLlmMode());
   if (Exit.isSuccess(syncMode)) {
     current = syncMode.value;
     hydrated = true;
@@ -277,7 +278,7 @@ function aiModeStoreFor(alpha: Alpha): AiModeStore {
       listeners.add(listener);
       if (!hydrated) {
         hydrated = true;
-        void alpha.runtime.runPromise(readStoredAiMode()).then((mode) => {
+        void alpha.runtime.runPromise(readStoredLlmMode()).then((mode) => {
           if (mode !== current) {
             current = mode;
             notify();
@@ -286,7 +287,7 @@ function aiModeStoreFor(alpha: Alpha): AiModeStore {
       }
       if (stopPrefs === undefined) {
         stopPrefs = subscribeSharedPreferences((change) => {
-          if (change.key !== AI_MODE_KEY) return;
+          if (change.key !== LLM_MODE_KEY && change.key !== AI_MODE_KEY) return;
           const next = parseAiMode(change.value);
           if (next !== current) {
             current = next;

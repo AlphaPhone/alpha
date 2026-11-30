@@ -260,7 +260,10 @@ pure def fallback(s: Os, toStock: bool, image: str): Os =
 ### A phone can fall back from an interrupted update
 
 ```quint
-pure def sometimesRecoveredFromAnInterruption(s: Os): bool = s.seen.interruptedRan and not(s.resumed)
+pure def sometimesCanFallBackFromInterruption(s: Os): bool =
+  val recovered = fallback(s, true, stockFactoryImage)
+  s.apply == Interrupted and canFallback(s, true, stockFactoryImage)
+    and recovered.apply == Steady and recovered.installed == stock.build and recovered.seen.interruptedRan
 ```
 
 ## Story: Run the drills
@@ -519,8 +522,16 @@ pure def sometimesOsPublished(s: Os): bool = s.channel.stage == OsPublished and 
 
 pure def sometimesOsAbandoned(s: Os): bool = s.channel.stage == OsAbandoned
 
-pure def sometimesOsRepaired(s: Os): bool =
-  s.channel.stage == OsVerified and s.channel.pointerTimestamp > 0 and s.channel.pointerTimestamp < s.channel.candidateTimestamp
+pure def sometimesOsCanBeRepaired(s: Os): bool =
+  val namedBeforeRetry = s.channel.pointerTimestamp
+  val candidateBuildTime = s.channel.candidateTimestamp
+  val repairState = readBackOs(s, namedBeforeRetry)
+  val retryState = moveOsPointer(repairState, true, true)
+  val confirmedState = readBackOs(retryState, candidateBuildTime)
+  namedBeforeRetry > 0 and namedBeforeRetry < candidateBuildTime and canReadBackOs(s, namedBeforeRetry)
+    and repairState.channel.stage == OsVerified and repairState.channel.pointerTimestamp == namedBeforeRetry
+    and canMoveOsPointer(repairState, true, true) and canReadBackOs(retryState, candidateBuildTime)
+    and confirmedState.channel.pointerRead and confirmedState.channel.pointerTimestamp == candidateBuildTime
 ```
 
 ### What the simulator tries
@@ -556,6 +567,8 @@ pure val manifestValues =
 pure val observedTimestampValues = Set(0, 5, 10, 25)
 pure val namedTimestampValues = Set(0, 5, 10, 20, 25)
 pure val liveTimestampValues = Set(0, 10, 25)
+pure val eval_witness_sometimesCanFallBackFromInterruption = (("check", stock, release(1)), "startApply", "interrupt")
+pure val eval_witness_sometimesOsCanBeRepaired = (("observeOsPointer", 5), ("uploadOs", goodOsManifest, false), ("verifyOsDownload", true), ("moveOsPointer", true, true))
 pure val weight_pass = 12
 pure val weight_recordDrill = 6
 pure val weight_enable = 4

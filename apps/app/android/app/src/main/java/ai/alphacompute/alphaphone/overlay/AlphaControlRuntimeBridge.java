@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaUiControlExecutor;
 import ai.eliza.os.agent.AgentChannel;
@@ -9,7 +10,7 @@ import android.net.Uri;
 import android.util.Log;
 import java.util.concurrent.CompletableFuture;
 
-/** Connects {@link AlphaUiControlExecutor} to {@link AgentService} and relays {@code AssistContent.webUri} into {@link AlphaAccessibilityService}. */
+/** Connects {@link AlphaUiControlExecutor} to {@link AlphaAgentService} and relays {@code AssistContent.webUri} into {@link AlphaAccessibilityService}. */
 public final class AlphaControlRuntimeBridge {
     private static final String TAG = "AlphaControlBridge";
     private static final Object LOCK = new Object();
@@ -28,16 +29,16 @@ public final class AlphaControlRuntimeBridge {
             if (executor != null) return;
             AlphaUiControlExecutor created = new AlphaUiControlExecutor(appContext, AlphaControlRuntimeBridge::dispatchNativeRequest);
             executor = created;
-            readyObserver = AgentService.onReady(() -> startIfAttached(created));
-            statusObserver = AgentService.observe(() -> {
-                String state = AgentService.status(appContext).optString("state", "");
+            readyObserver = AlphaAgentService.onReady(() -> startIfAttached(created));
+            statusObserver = AlphaAgentService.observe(() -> {
+                String state = AlphaAgentService.status(appContext).optString("state", "");
                 if ("running".equals(state)) {
                     startIfAttached(created);
                 } else if ("stopped".equals(state) || "failed".equals(state) || "unavailable".equals(state)) {
                     created.stop();
                 }
             });
-            if ("running".equals(AgentService.status(appContext).optString("state", ""))) {
+            if ("running".equals(AlphaAgentService.status(appContext).optString("state", ""))) {
                 startIfAttached(created);
             }
         }

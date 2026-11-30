@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { CliContext, CommandResult } from "../runner.ts";
 import { findBinary } from "./alpha-next-walkthrough.ts";
@@ -7,9 +8,13 @@ import { findBinary } from "./alpha-next-walkthrough.ts";
 /** Validated action modes for `pnpm cli alpha-next gcp-aosp`. */
 export type GcpAospAction = "plan" | "bootstrap-script" | "provision" | "fetch" | "teardown";
 
+/** Validated AOSP device targets for `pnpm cli alpha-next gcp-aosp`. */
+export type GcpAospTarget = "pixel10a" | "cuttlefish";
+
 /** CLI flags for `pnpm cli alpha-next gcp-aosp`. */
 export interface GcpAospFlags {
   readonly action: GcpAospAction;
+  readonly target?: GcpAospTarget | undefined;
   readonly project: string | undefined;
   readonly zone: string | undefined;
   readonly machine: string | undefined;
@@ -31,9 +36,10 @@ export interface GcpMachineProfile {
   readonly estimatedBuildUsd: number;
 }
 
-/** Deterministic GCP AOSP build plan for Pixel 10a (`alpha_stallion_phone`). */
+/** Deterministic GCP AOSP build plan for Pixel 10a (`alpha_stallion_phone`) or Cuttlefish (`alpha_cf_x86_64_phone`). */
 export interface GcpAospPlan {
   readonly action: GcpAospAction;
+  readonly target: GcpAospTarget;
   readonly instanceName: string;
   readonly project: string;
   readonly zone: string;
@@ -54,6 +60,8 @@ export interface GcpAospPlan {
   readonly gcloudAvailable: boolean;
   readonly commands: {
     readonly provision: readonly string[];
+    readonly startInstance: readonly string[];
+    readonly sshTunnel: readonly string[];
     readonly fetch: readonly string[];
     readonly flashLocal: readonly string[];
     readonly teardown: readonly string[];
@@ -77,6 +85,12 @@ const DEFAULT_MACHINE = "c3-standard-44";
 const DEFAULT_BUCKET = "gs://alpha-next-aosp-artifacts";
 const DEFAULT_INSTANCE_NAME = "alpha-next-stallion-builder";
 const DEFAULT_LUNCH_TARGET = "alpha_stallion_phone-cp2a-userdebug";
+
+const CUTTLEFISH_DEFAULT_PROJECT = "elizaos-pixel11-20260825";
+const CUTTLEFISH_DEFAULT_ZONE = "us-east1-b";
+const CUTTLEFISH_DEFAULT_MACHINE = "n2-highmem-64";
+const CUTTLEFISH_DEFAULT_INSTANCE_NAME = "elizaos-pixel11-builder";
+const CUTTLEFISH_DEFAULT_LUNCH_TARGET = "alpha_cf_x86_64_phone-trunk_staging-userdebug";
 
 const MACHINE_PROFILES: Readonly<Record<string, Omit<GcpMachineProfile, "estimatedBuildUsd">>> = {
   "c3-standard-44": {
@@ -106,6 +120,15 @@ const MACHINE_PROFILES: Readonly<Record<string, Omit<GcpMachineProfile, "estimat
     hourlySpotUsd: 0.9,
     hourlyOnDemandUsd: 3.1,
   },
+  "n2-highmem-64": {
+    machineType: "n2-highmem-64",
+    vcpus: 64,
+    ramGb: 512,
+    diskGb: 1500,
+    estimatedBuildMinutes: 40,
+    hourlySpotUsd: 1.25,
+    hourlyOnDemandUsd: 4.18,
+  },
 };
 
 /** Validate whether a positional argument is a supported `gcp-aosp` action. */
@@ -117,6 +140,17 @@ export function isGcpAospAction(value: string): value is GcpAospAction {
     || value === "teardown";
 }
 
+/** Validate whether `--target` is a supported `gcp-aosp` device target. */
+export function isGcpAospTarget(value: string): value is GcpAospTarget {
+  return value === "pixel10a" || value === "cuttlefish";
+}
+
+function findGcloudBinary(): string | null {
+  const onPath = findBinary("gcloud");
+  if (onPath !== null) return onPath;
+  const userGcloud = path.join(os.homedir(), ".local/share/google-cloud-sdk/bin/gcloud");
+  return fs.existsSync(userGcloud) ? userGcloud : null;
+}
 function readJsonRecord(filePath: string): Record<string, unknown> {
   if (!fs.existsSync(filePath)) return {};
   try {
@@ -151,7 +185,7 @@ function normalizeBucket(raw: string | undefined): string {
   return trimmed.startsWith("gs://") ? trimmed : `gs://${trimmed}`;
 }
 
-function extractPinMetadata(rootDir: string): {
+function extractPinMetadata(rootDir: string, target: GcpAospTarget): {
   readonly aospTag: string;
   readonly deviceCodename: string;
   readonly lunchTarget: string;
@@ -161,14 +195,8 @@ function extractPinMetadata(rootDir: string): {
 } {
   const aospLock = readJsonRecord(path.join(rootDir, ".eliza/packages/os/aosp/aosp.lock.json"));
   const profiles = (aospLock.profiles ?? {}) as Record<string, Record<string, unknown>>;
-  const pixelProfile = profiles.pixel10a ?? {};
-  const manifest = (pixelProfile.manifest ?? {}) as Record<string, unknown>;
-  const release = readJsonRecord(path.join(rootDir, "apps/app/aosp/pixel10a-release.json"));
-  const releaseDevice = (release.device ?? {}) as Record<string, unknown>;
-  const releaseLunch = (release.lunch ?? {}) as Record<string, unknown>;
-  const channel = readJsonRecord(path.join(rootDir, "apps/app/aosp/pixel10a-ota-channel.json"));
-  const recovery = (channel.recovery ?? {}) as Record<string, Record<string, unknown>>;
-  const factory = recovery.stockFactoryImage ?? {};
+  const selectedProfile = target === "cuttlefish" ? (profiles.cuttlefish ?? profiles.pixel10a ?? {}) : (profiles.pixel10a ?? {});
+  const manifest = (selectedProfile.manifest ?? {}) as Record<string, unknown>;
   const gmsPin = readJsonRecord(path.join(rootDir, "apps/app/aosp/sandboxed-play/gmscompat-pin.json"));
   const gmsReposRaw = (gmsPin.repositories ?? {}) as Record<string, Record<string, unknown>>;
 
@@ -183,6 +211,27 @@ function extractPinMetadata(rootDir: string): {
     })
     .filter((entry) => entry.commit !== "");
 
+  if (target === "cuttlefish") {
+    const cfConfig = readJsonRecord(path.join(rootDir, "apps/app/aosp/cuttlefish.json"));
+    const productName = typeof cfConfig.productName === "string" ? cfConfig.productName : "alpha_cf_x86_64_phone";
+    const releaseConfig = typeof cfConfig.releaseConfig === "string" ? cfConfig.releaseConfig : "trunk_staging";
+    return {
+      aospTag: typeof manifest.tag === "string" ? manifest.tag : "android-17.0.0_r1",
+      deviceCodename: "vsoc_x86_64_only",
+      lunchTarget: `${productName}-${releaseConfig}-userdebug`,
+      factoryImageFilename: "",
+      factoryImageSha256: "",
+      gmsCompatRepos,
+    };
+  }
+
+  const release = readJsonRecord(path.join(rootDir, "apps/app/aosp/pixel10a-release.json"));
+  const releaseDevice = (release.device ?? {}) as Record<string, unknown>;
+  const releaseLunch = (release.lunch ?? {}) as Record<string, unknown>;
+  const channel = readJsonRecord(path.join(rootDir, "apps/app/aosp/pixel10a-ota-channel.json"));
+  const recovery = (channel.recovery ?? {}) as Record<string, Record<string, unknown>>;
+  const factory = recovery.stockFactoryImage ?? {};
+
   return {
     aospTag: typeof manifest.tag === "string" ? manifest.tag : "android-17.0.0_r1",
     deviceCodename: typeof releaseDevice.codename === "string" ? releaseDevice.codename : "stallion",
@@ -193,23 +242,26 @@ function extractPinMetadata(rootDir: string): {
   };
 }
 
-/** Build the deterministic GCP AOSP build plan for Pixel 10a (`alpha_stallion_phone`). */
+/** Build the deterministic GCP AOSP build plan for Pixel 10a (`alpha_stallion_phone`) or Cuttlefish (`alpha_cf_x86_64_phone`). */
 export function buildGcpAospPlan(flags: GcpAospFlags, ctx: CliContext): GcpAospPlan {
-  const project = flags.project ?? DEFAULT_PROJECT;
-  const zone = flags.zone ?? DEFAULT_ZONE;
+  const target: GcpAospTarget = flags.target ?? "pixel10a";
+  const isCuttlefish = target === "cuttlefish";
+  const instanceName = isCuttlefish ? CUTTLEFISH_DEFAULT_INSTANCE_NAME : DEFAULT_INSTANCE_NAME;
+  const project = flags.project ?? (isCuttlefish ? CUTTLEFISH_DEFAULT_PROJECT : DEFAULT_PROJECT);
+  const zone = flags.zone ?? (isCuttlefish ? CUTTLEFISH_DEFAULT_ZONE : DEFAULT_ZONE);
   const bucket = normalizeBucket(flags.bucket);
-  const machineType = flags.machine ?? DEFAULT_MACHINE;
+  const machineType = flags.machine ?? (isCuttlefish ? CUTTLEFISH_DEFAULT_MACHINE : DEFAULT_MACHINE);
   const machine = resolveMachineProfile(machineType, flags.spot);
-  const meta = extractPinMetadata(ctx.rootDir);
-  const gcloudPath = findBinary("gcloud");
-  const scriptPath = flags.out ? path.resolve(ctx.cwd, flags.out) : "/tmp/alpha-next-gcp-aosp-bootstrap.sh";
+  const meta = extractPinMetadata(ctx.rootDir, target);
+  const gcloudPath = findGcloudBinary();
+  const scriptPath = flags.out ? path.resolve(ctx.cwd, flags.out) : `/tmp/alpha-next-gcp-aosp-${target}-bootstrap.sh`;
 
   const provision = [
     "gcloud",
     "compute",
     "instances",
     "create",
-    DEFAULT_INSTANCE_NAME,
+    instanceName,
     `--project=${project}`,
     `--zone=${zone}`,
     `--machine-type=${machine.machineType}`,
@@ -218,31 +270,72 @@ export function buildGcpAospPlan(flags: GcpAospFlags, ctx: CliContext): GcpAospP
     `--boot-disk-size=${String(machine.diskGb)}GB`,
     "--boot-disk-type=pd-ssd",
     "--scopes=cloud-platform",
+    ...(isCuttlefish ? ["--enable-nested-virtualization"] : []),
     ...(flags.spot ? ["--provisioning-model=SPOT", "--instance-termination-action=STOP"] : []),
     `--metadata=ALPHA_BUCKET=${bucket},ALPHA_LUNCH=${meta.lunchTarget},ALPHA_AOSP_TAG=${meta.aospTag}`,
     `--metadata-from-file=startup-script=${scriptPath}`,
   ];
 
-  const fetch = [
+  const startInstance = [
     "gcloud",
-    "storage",
-    "cp",
-    `${bucket}/alpha-next-${meta.deviceCodename}-img.zip`,
-    `${bucket}/alpha-next-${meta.deviceCodename}-build-manifest.json`,
-    "./out-pixel10a/",
+    "compute",
+    "instances",
+    "start",
+    instanceName,
+    `--project=${project}`,
+    `--zone=${zone}`,
   ];
 
-  const flashLocal = [
-    "adb -s 67091JEA313850 reboot bootloader",
-    `fastboot -s 67091JEA313850 update ./out-pixel10a/alpha-next-${meta.deviceCodename}-img.zip`,
+  const sshTunnel = [
+    "gcloud",
+    "compute",
+    "ssh",
+    instanceName,
+    `--project=${project}`,
+    `--zone=${zone}`,
+    "--",
+    "-N",
+    "-L",
+    "16520:127.0.0.1:6520",
+    "-L",
+    "8443:127.0.0.1:8443",
   ];
+
+  const fetch = isCuttlefish
+    ? [
+      "gcloud",
+      "storage",
+      "cp",
+      `${bucket}/alpha-next-cuttlefish-img.zip`,
+      `${bucket}/cvd-host_package.tar.gz`,
+      "./out-cuttlefish/",
+    ]
+    : [
+      "gcloud",
+      "storage",
+      "cp",
+      `${bucket}/alpha-next-${meta.deviceCodename}-img.zip`,
+      `${bucket}/alpha-next-${meta.deviceCodename}-build-manifest.json`,
+      "./out-pixel10a/",
+    ];
+
+  const flashLocal = isCuttlefish
+    ? [
+      sshTunnel.join(" "),
+      "adb connect 127.0.0.1:16520",
+      "open https://localhost:8443",
+    ]
+    : [
+      "adb -s 67091JEA313850 reboot bootloader",
+      `fastboot -s 67091JEA313850 update ./out-pixel10a/alpha-next-${meta.deviceCodename}-img.zip`,
+    ];
 
   const teardown = [
     "gcloud",
     "compute",
     "instances",
-    "delete",
-    DEFAULT_INSTANCE_NAME,
+    isCuttlefish ? "stop" : "delete",
+    instanceName,
     `--project=${project}`,
     `--zone=${zone}`,
     "--quiet",
@@ -250,12 +343,13 @@ export function buildGcpAospPlan(flags: GcpAospFlags, ctx: CliContext): GcpAospP
 
   return {
     action: flags.action,
-    instanceName: DEFAULT_INSTANCE_NAME,
+    target,
+    instanceName,
     project,
     zone,
     bucket,
     spot: flags.spot,
-    lunchTarget: meta.lunchTarget,
+    lunchTarget: meta.lunchTarget || (isCuttlefish ? CUTTLEFISH_DEFAULT_LUNCH_TARGET : DEFAULT_LUNCH_TARGET),
     aospTag: meta.aospTag,
     deviceCodename: meta.deviceCodename,
     factoryImageFilename: meta.factoryImageFilename,
@@ -264,28 +358,48 @@ export function buildGcpAospPlan(flags: GcpAospFlags, ctx: CliContext): GcpAospP
     machine,
     gcloudPath,
     gcloudAvailable: gcloudPath !== null,
-    commands: { provision, fetch, flashLocal, teardown },
+    commands: { provision, startInstance, sshTunnel, fetch, flashLocal, teardown },
   };
 }
 
-/** Render the self-contained Ubuntu 24.04 GCP VM startup script to build Alpha NEXT for Pixel 10a. */
+/** Render the self-contained Ubuntu 24.04 GCP VM startup script to build Alpha NEXT for Pixel 10a or Cuttlefish. */
 export function renderGcpBootstrapScript(plan: GcpAospPlan): string {
   const jobs = String(plan.machine.vcpus);
+  const isCuttlefish = plan.target === "cuttlefish";
+  const stageTarget = isCuttlefish ? "cuttlefish" : "pixel10a";
+  const buildLines = isCuttlefish
+    ? [
+      `m -j${jobs} dist`,
+      'echo "[alpha-next] Cuttlefish images & cvd-host_package.tar.gz ready under ${AOSP_ROOT}/out/target/product/${DEVICE_CODENAME}"',
+      'echo "[alpha-next] Boot with: HOME=\\"${AOSP_ROOT}/out/cvd-home\\" cvd start --start_webrtc=true --daemon"',
+    ]
+    : [
+      `m -j${jobs} target-files-package dist`,
+      "",
+      'OUT_IMG="${AOSP_ROOT}/out/dist/alpha-next-${DEVICE_CODENAME}-img.zip"',
+      'TARGET_FILES="$(ls -1 "${AOSP_ROOT}"/out/dist/*-target_files-*.zip | head -n 1)"',
+      'img_from_target_files "${TARGET_FILES}" "${OUT_IMG}"',
+      'jq -n --arg tag "${AOSP_TAG}" --arg lunch "${LUNCH_TARGET}" --arg sha "$(sha256sum "${OUT_IMG}" | awk \'{print $1}\')" \\',
+      '  \'{aospTag:$tag, lunch:$lunch, imageSha256:$sha}\' > "${AOSP_ROOT}/out/dist/alpha-next-${DEVICE_CODENAME}-build-manifest.json"',
+      "",
+      'gcloud storage cp "${OUT_IMG}" "${OUTPUT_BUCKET}/alpha-next-${DEVICE_CODENAME}-img.zip"',
+      'gcloud storage cp "${AOSP_ROOT}/out/dist/alpha-next-${DEVICE_CODENAME}-build-manifest.json" "${OUTPUT_BUCKET}/alpha-next-${DEVICE_CODENAME}-build-manifest.json"',
+    ];
   return [
     "#!/usr/bin/env bash",
     "set -euo pipefail",
     "",
     'exec > >(tee -a /var/log/alpha-next-aosp-build.log) 2>&1',
     "",
-    'AOSP_ROOT="/mnt/aosp"',
-    'REPO_DIR="/mnt/alphaphone"',
+    'AOSP_ROOT="${ALPHA_AOSP_ROOT:-/mnt/aosp}"',
+    'REPO_DIR="${ALPHA_REPO_DIR:-/mnt/alphaphone}"',
     `AOSP_TAG="${plan.aospTag}"`,
     `LUNCH_TARGET="${plan.lunchTarget}"`,
     `DEVICE_CODENAME="${plan.deviceCodename}"`,
     `FACTORY_ZIP="${plan.factoryImageFilename}"`,
     `FACTORY_SHA256="${plan.factoryImageSha256}"`,
     `OUTPUT_BUCKET="${plan.bucket}"`,
-    'AUTO_SHUTDOWN="${ALPHA_AUTO_SHUTDOWN:-1}"',
+    `AUTO_SHUTDOWN="\${ALPHA_AUTO_SHUTDOWN:-${isCuttlefish ? "0" : "1"}}"`,
     "",
     "cleanup_and_shutdown() {",
     '  local exit_code=$?',
@@ -319,8 +433,10 @@ export function renderGcpBootstrapScript(plan: GcpAospPlan): string {
     "fi",
     "",
     'cd "${AOSP_ROOT}"',
-    'repo init -u https://android.googlesource.com/platform/manifest -b "${AOSP_TAG}" --depth=1',
-    `repo sync -c --no-tags --no-clone-bundle -j16`,
+    'if [ ! -d "${AOSP_ROOT}/build/make" ]; then',
+    '  repo init -u https://android.googlesource.com/platform/manifest -b "${AOSP_TAG}" --depth=1',
+    "  repo sync -c --no-tags --no-clone-bundle -j16",
+    "fi",
     "",
     'if [ -f "${REPO_DIR}/apps/app/aosp/build-host/soong-memory.patch" ]; then',
     '  git -C "${AOSP_ROOT}/build/soong" apply "${REPO_DIR}/apps/app/aosp/build-host/soong-memory.patch" || true',
@@ -331,15 +447,19 @@ export function renderGcpBootstrapScript(plan: GcpAospPlan): string {
     "",
     'python3 "${REPO_DIR}/apps/app/aosp/sandboxed-play/fetch-gmscompat.py" --aosp-root "${AOSP_ROOT}"',
     "",
-    'mkdir -p "${AOSP_ROOT}/vendor/google_devices"',
-    'if [ -f "/mnt/factory/${FACTORY_ZIP}" ]; then',
-    '  echo "${FACTORY_SHA256}  /mnt/factory/${FACTORY_ZIP}" | sha256sum -c -',
-    '  vendor/adevtool/bin/run generate-all -d "${DEVICE_CODENAME}" -s "/mnt/factory/${FACTORY_ZIP}"',
-    "fi",
-    "",
+    ...(isCuttlefish
+      ? []
+      : [
+        'mkdir -p "${AOSP_ROOT}/vendor/google_devices"',
+        'if [ -f "/mnt/factory/${FACTORY_ZIP}" ]; then',
+        '  echo "${FACTORY_SHA256}  /mnt/factory/${FACTORY_ZIP}" | sha256sum -c -',
+        '  vendor/adevtool/bin/run generate-all -d "${DEVICE_CODENAME}" -s "/mnt/factory/${FACTORY_ZIP}"',
+        "fi",
+        "",
+      ]),
     'rm -rf "${AOSP_ROOT}/vendor/alphaphone"',
     'node "${REPO_DIR}/apps/app/scripts/aosp.ts" suite stage \\',
-    '  --target pixel10a \\',
+    `  --target ${stageTarget} \\`,
     '  --output "${AOSP_ROOT}/vendor/alphaphone" \\',
     '  --apks-dir "${REPO_DIR}/apps/app/android/suite/out" \\',
     "  --with-launcher3 \\",
@@ -352,16 +472,7 @@ export function renderGcpBootstrapScript(plan: GcpAospPlan): string {
     "source build/envsetup.sh",
     'lunch "${LUNCH_TARGET}"',
     "set -u",
-    `m -j${jobs} target-files-package dist`,
-    "",
-    'OUT_IMG="${AOSP_ROOT}/out/dist/alpha-next-${DEVICE_CODENAME}-img.zip"',
-    'TARGET_FILES="$(ls -1 "${AOSP_ROOT}"/out/dist/*-target_files-*.zip | head -n 1)"',
-    'img_from_target_files "${TARGET_FILES}" "${OUT_IMG}"',
-    'jq -n --arg tag "${AOSP_TAG}" --arg lunch "${LUNCH_TARGET}" --arg sha "$(sha256sum "${OUT_IMG}" | awk \'{print $1}\')" \\',
-    '  \'{aospTag:$tag, lunch:$lunch, imageSha256:$sha}\' > "${AOSP_ROOT}/out/dist/alpha-next-${DEVICE_CODENAME}-build-manifest.json"',
-    "",
-    'gcloud storage cp "${OUT_IMG}" "${OUTPUT_BUCKET}/alpha-next-${DEVICE_CODENAME}-img.zip"',
-    'gcloud storage cp "${AOSP_ROOT}/out/dist/alpha-next-${DEVICE_CODENAME}-build-manifest.json" "${OUTPUT_BUCKET}/alpha-next-${DEVICE_CODENAME}-build-manifest.json"',
+    ...buildLines,
     "",
   ].join("\n");
 }

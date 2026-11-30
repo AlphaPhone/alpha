@@ -38,14 +38,56 @@ import org.json.JSONObject;
 public final class AlphaLocalInferenceHost {
     /** Relative path inside the application's files directory for the private local-LLM socket. */
     public static final String SOCKET_RELATIVE_PATH = "ipc/local-llm.sock";
-    private static final int DEFAULT_MAX_TOKENS = 1024;
+    /** Mean pooling strategy matching {@code ELIZA_POOLING_MEAN}. */
+    public static final int POOLING_MEAN = 1;
+    /** CLS pooling strategy matching {@code ELIZA_POOLING_CLS} (used by BGE Small EN v1.5). */
+    public static final int POOLING_CLS = 2;
+    /** Last-token pooling strategy matching {@code ELIZA_POOLING_LAST}. */
+    public static final int POOLING_LAST = 3;
+    /** Maximum prompt token count eligible for MTP speculative decoding (strictly below native {@code n_batch = 512}). */
+    public static final int MTP_MAX_SAFE_PROMPT_TOKENS = 500;
+    private static final int DEFAULT_MAX_TOKENS = 256;
+    private static final int MAX_EXPLICIT_TOKENS = 1024;
+    private static final int DEFAULT_STREAM_MAX_TOKENS = 4096;
     private static final int DEFAULT_STEP_TOKENS = 8;
     private static final int MAX_STEP_TOKENS = 256;
+    private static final float LOW_TEMPERATURE_SNAP_THRESHOLD = 0.25f;
+    private static final float DEFAULT_TOP_P = 0.95f;
+    private static final int DEFAULT_TOP_K = 40;
 
-    /** Native LLM engine abstraction isolating text decode from speech contexts. */
+    /** Timing and throughput breakdown captured for the most recent local generation turn. */
+    public record GenerationMetrics(
+        long loadMs,
+        long generateMs,
+        long totalLatencyMs,
+        double tokensPerSecond,
+        boolean coldLoad,
+        int promptTokens,
+        int completionTokens,
+        boolean mtpActive
+    ) {
+        /** Serializes these timing metrics to JSON. */
+        public JSONObject toJson() throws JSONException {
+            return new JSONObject()
+                .put("loadMs", loadMs)
+                .put("generateMs", generateMs)
+                .put("totalLatencyMs", totalLatencyMs)
+                .put("tokensPerSecond", Math.round(tokensPerSecond * 100.0d) / 100.0d)
+                .put("coldLoad", coldLoad)
+                .put("promptTokens", promptTokens)
+                .put("completionTokens", completionTokens)
+                .put("mtpActive", mtpActive);
+        }
+    }
+
+    /** Native LLM engine abstraction isolating text, vision, and embedding contexts from speech. */
     public interface NativeLlmEngine {
         /** Returns true when the native library supports streaming LLM decode. */
         boolean isAvailable();
+        /** Returns true when the native library supports mmproj vision description. */
+        default boolean isVisionAvailable() { return false; }
+        /** Returns true when the native library supports pooled text embeddings. */
+        default boolean isEmbedAvailable() { return false; }
         /** Opens a native model context anchored at {@code bundleDir}. */
         long openContext(String bundleDir);
         /** Destroys a native model context. */
@@ -60,8 +102,19 @@ public final class AlphaLocalInferenceHost {
         String nextStep(long streamHandle, int maxStepTokens);
         /** Resets KV cache state on an existing stream. */
         void resetStream(long streamHandle);
+        /** Resets KV cache state and returns true when the persistent stream can be reused. */
+        default boolean tryResetStream(long streamHandle) {
+            resetStream(streamHandle);
+            return true;
+        }
+        /** Resets KV cache while preserving the first {@code nKeep} tokens, returning kept count or negative on fallback. */
+        default int resetStreamKeep(long streamHandle, int nKeep) { return -1; }
         /** Closes a generation stream. */
         void closeStream(long streamHandle);
+        /** Describes raw image bytes using {@code mmprojPath} over the resident text model context. */
+        default String describeImage(long contextHandle, byte[] imageBytes, String mmprojPath, String prompt) { return null; }
+        /** Computes a pooled float embedding vector for UTF-8 text on an embedding context. */
+        default float[] embed(long contextHandle, byte[] textUtf8, int pooling) { return null; }
     }
 
     /** Callback receiving streamed text deltas during local generation. */
@@ -98,6 +151,7 @@ public final class AlphaLocalInferenceHost {
     private final NativeLlmEngine engine;
     private final SocketServerFactory socketFactory;
     private final Object textLock = new Object();
+    private final Object embeddingLock = new Object();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
     private final ExecutorService workers = Executors.newCachedThreadPool(task -> {
@@ -110,6 +164,16 @@ public final class AlphaLocalInferenceHost {
     private long textContextHandle;
     private String loadedBundleDir;
     private String loadedModelId;
+    private long activeStreamHandle;
+    private String activeStreamBundleDir;
+    private String activeStreamDrafterPath;
+    private int activeStreamMaxTokens;
+    private float activeStreamTemperature;
+    private volatile boolean activeStreamMtp;
+    private volatile GenerationMetrics lastGenerationMetrics;
+    private long embeddingContextHandle;
+    private String loadedEmbeddingBundleDir;
+    private String loadedEmbeddingModelId;
 
     /** Returns the process-wide shared inference host bound to {@code files/ipc/local-llm.sock}. */
     public static AlphaLocalInferenceHost shared(Context context) {
@@ -198,11 +262,103 @@ public final class AlphaLocalInferenceHost {
         cancelRequested.set(true);
     }
 
-    /** Cancels in-flight generation and releases the resident native text model context. */
+    /** Cancels in-flight generation and releases both native text and embedding model contexts. */
     public void unload() {
         cancelRequested.set(true);
         synchronized (textLock) {
             closeContextLocked();
+        }
+        synchronized (embeddingLock) {
+            closeEmbeddingContextLocked();
+        }
+    }
+
+    /** Reports whether on-device mmproj vision description is supported by the native library. */
+    public boolean isVisionAvailable() {
+        return engine.isVisionAvailable();
+    }
+
+    /** Reports whether on-device text embeddings are supported by the native library. */
+    public boolean isEmbedAvailable() {
+        return engine.isEmbedAvailable();
+    }
+
+    /** Returns timing and throughput metrics from the most recent completed generation turn, or null before first turn. */
+    public GenerationMetrics lastGenerationMetrics() {
+        return lastGenerationMetrics;
+    }
+
+    /** Describes {@code imageBytes} with the resident text model and its staged mmproj vision projector. */
+    public String describeImage(String requestedModelId, byte[] imageBytes, String prompt) throws IOException {
+        if (imageBytes == null || imageBytes.length == 0) {
+            throw new IOException("Image bytes are required");
+        }
+        String modelId = requestedModelId == null || requestedModelId.isBlank()
+            ? modelManager.activeModelId()
+            : requestedModelId.trim();
+        AlphaLocalLlmCatalog.ModelEntry entry = AlphaLocalLlmCatalog.byId(modelId);
+        String mmprojPath = resolveVisionMmprojPath(entry);
+        if (mmprojPath.isEmpty()) {
+            throw new IOException("Vision mmproj projector is not installed for " + modelId);
+        }
+        synchronized (textLock) {
+            if (!engine.isVisionAvailable()) {
+                throw new IOException("Native libelizainference vision support is unavailable");
+            }
+            if (textContextHandle == 0L || (entry != null && !entry.id().equals(loadedModelId))) {
+                File bundleDir = modelManager.modelBundleDir(modelId);
+                closeContextLocked();
+                long opened = engine.openContext(bundleDir.getAbsolutePath());
+                if (opened == 0L) {
+                    throw new IOException("Could not open local model context for " + modelId);
+                }
+                textContextHandle = opened;
+                loadedBundleDir = bundleDir.getAbsolutePath();
+                loadedModelId = modelId;
+            }
+            String result = engine.describeImage(
+                textContextHandle,
+                imageBytes,
+                mmprojPath,
+                prompt == null || prompt.isBlank() ? "Describe this image." : prompt
+            );
+            if (result == null) {
+                throw new IOException("Native describeImage returned null");
+            }
+            return result;
+        }
+    }
+
+    /** Computes a pooled float embedding vector using an isolated embedding context (default {@code bge-small-en-v1.5}). */
+    public float[] embed(String requestedModelId, String text, int pooling) throws IOException {
+        if (text == null) {
+            throw new IOException("Text is required for embedding");
+        }
+        String modelId = requestedModelId == null || requestedModelId.isBlank()
+            ? AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID
+            : requestedModelId.trim();
+        int resolvedPooling = pooling > 0 ? pooling : POOLING_CLS;
+        synchronized (embeddingLock) {
+            if (!engine.isEmbedAvailable()) {
+                throw new IOException("Native libelizainference embedding support is unavailable");
+            }
+            File bundleDir = modelManager.modelBundleDir(modelId);
+            String bundlePath = bundleDir.getAbsolutePath();
+            if (embeddingContextHandle == 0L || !bundlePath.equals(loadedEmbeddingBundleDir)) {
+                closeEmbeddingContextLocked();
+                long opened = engine.openContext(bundlePath);
+                if (opened == 0L) {
+                    throw new IOException("Could not open local embedding context for " + modelId);
+                }
+                embeddingContextHandle = opened;
+                loadedEmbeddingBundleDir = bundlePath;
+                loadedEmbeddingModelId = modelId;
+            }
+            float[] vector = engine.embed(embeddingContextHandle, text.getBytes(StandardCharsets.UTF_8), resolvedPooling);
+            if (vector == null || vector.length == 0) {
+                throw new IOException("Native embed returned empty vector");
+            }
+            return vector;
         }
     }
 
@@ -257,41 +413,53 @@ public final class AlphaLocalInferenceHost {
         String family = entry != null ? entry.family() : AlphaLocalChatTemplate.normalizeFamily(modelId);
         String prompt = AlphaLocalChatTemplate.formatPrompt(family, messages, tools);
         List<String> stops = AlphaLocalChatTemplate.stopSequences(family);
-        int tokenCap = maxTokens > 0 ? maxTokens : DEFAULT_MAX_TOKENS;
+        int tokenCap = maxTokens > 0 ? Math.min(maxTokens, MAX_EXPLICIT_TOKENS) : DEFAULT_MAX_TOKENS;
 
         cancelRequested.set(false);
         synchronized (textLock) {
             if (!engine.isAvailable()) {
                 throw new IOException("Native libelizainference text stream is unavailable");
             }
-            if (textContextHandle == 0L || (entry != null && !entry.id().equals(loadedModelId))) {
-                File bundleDir = modelManager.modelBundleDir(modelId);
+            long turnStartNs = System.nanoTime();
+            long loadStartNs = turnStartNs;
+            boolean coldLoad = false;
+            File bundleDir = modelManager.modelBundleDir(modelId);
+            String bundlePath = bundleDir.getAbsolutePath();
+            if (textContextHandle == 0L || !bundlePath.equals(loadedBundleDir)) {
                 closeContextLocked();
-                long opened = engine.openContext(bundleDir.getAbsolutePath());
+                long opened = engine.openContext(bundlePath);
                 if (opened == 0L) {
                     throw new IOException("Could not open local model context for " + modelId);
                 }
                 textContextHandle = opened;
-                loadedBundleDir = bundleDir.getAbsolutePath();
+                loadedBundleDir = bundlePath;
                 loadedModelId = modelId;
+                coldLoad = true;
             }
             byte[] promptUtf8 = prompt.getBytes(StandardCharsets.UTF_8);
             int[] promptTokens = engine.tokenize(textContextHandle, promptUtf8);
             if (promptTokens == null || promptTokens.length == 0) {
                 throw new IOException("Prompt tokenization returned no tokens");
             }
-            String drafterPath = resolveDrafterPath(entry);
-            long stream = engine.openStream(textContextHandle, tokenCap, temperature, 0.95f, 40, 0, drafterPath);
-            if (stream == 0L) {
-                throw new IOException("Native LLM stream open failed");
+            String candidateDrafterPath = resolveDrafterPath(entry);
+            String effectiveDrafterPath = promptTokens.length <= MTP_MAX_SAFE_PROMPT_TOKENS
+                ? candidateDrafterPath
+                : "";
+            boolean mtpActive = !effectiveDrafterPath.isEmpty();
+            long stream = acquireOrResetStreamLocked(bundlePath, effectiveDrafterPath, tokenCap, temperature);
+            if (activeStreamHandle == stream && !coldLoad && streamOpenedInLastAcquire) {
+                coldLoad = true;
             }
+            long loadEndNs = System.nanoTime();
+            long loadMs = Math.max(0L, (loadEndNs - loadStartNs) / 1_000_000L);
+            long generateStartNs = loadEndNs;
             try {
                 engine.prefill(stream, promptTokens);
                 StringBuilder accumulated = new StringBuilder();
                 int emittedOffset = 0;
                 int produced = 0;
                 int maxStopLen = maxLength(stops);
-                while (produced < tokenCap && !cancelRequested.get()) {
+                while (produced < tokenCap && !cancelRequested.get() && !Thread.currentThread().isInterrupted()) {
                     int stepCap = Math.min(Math.min(DEFAULT_STEP_TOKENS, MAX_STEP_TOKENS), tokenCap - produced);
                     String stepJson = engine.nextStep(stream, stepCap);
                     if (stepJson == null || stepJson.isEmpty()) break;
@@ -320,16 +488,76 @@ public final class AlphaLocalInferenceHost {
                     }
                     if (done || nout <= 0) break;
                 }
-                if (deltaConsumer != null && accumulated.length() > emittedOffset && !cancelRequested.get()) {
+                if (deltaConsumer != null && accumulated.length() > emittedOffset && !cancelRequested.get() && !Thread.currentThread().isInterrupted()) {
                     deltaConsumer.onDelta(accumulated.substring(emittedOffset));
                 }
+                long generateEndNs = System.nanoTime();
+                long generateMs = Math.max(1L, (generateEndNs - generateStartNs) / 1_000_000L);
+                long totalLatencyMs = Math.max(generateMs, (generateEndNs - turnStartNs) / 1_000_000L);
+                double tokensPerSecond = produced > 0 ? (produced * 1000.0d) / generateMs : 0.0d;
+                lastGenerationMetrics = new GenerationMetrics(
+                    loadMs,
+                    generateMs,
+                    totalLatencyMs,
+                    tokensPerSecond,
+                    coldLoad,
+                    promptTokens.length,
+                    produced,
+                    mtpActive
+                );
                 return AlphaLocalChatTemplate.parseOutput(family, accumulated.toString(), promptTokens.length, produced);
             } catch (JSONException malformedStep) {
+                closeStreamLocked();
                 throw new IOException("Malformed native decode step JSON", malformedStep);
-            } finally {
-                engine.closeStream(stream);
+            } catch (IOException | RuntimeException failed) {
+                closeStreamLocked();
+                throw failed;
             }
         }
+    }
+
+    private boolean streamOpenedInLastAcquire;
+
+    private static float normalizeStreamTemperature(float temperature) {
+        if (!Float.isFinite(temperature) || temperature <= LOW_TEMPERATURE_SNAP_THRESHOLD) {
+            return 0.0f;
+        }
+        return temperature;
+    }
+
+    private long acquireOrResetStreamLocked(String bundlePath, String drafterPath, int tokenCap, float temperature)
+        throws IOException {
+        streamOpenedInLastAcquire = false;
+        float normalizedTemp = normalizeStreamTemperature(temperature);
+        boolean matches = activeStreamHandle != 0L
+            && bundlePath.equals(activeStreamBundleDir)
+            && drafterPath.equals(activeStreamDrafterPath)
+            && activeStreamMaxTokens >= tokenCap
+            && Math.abs(activeStreamTemperature - normalizedTemp) <= LOW_TEMPERATURE_SNAP_THRESHOLD;
+        if (matches) {
+            try {
+                if (engine.tryResetStream(activeStreamHandle)) {
+                    return activeStreamHandle;
+                }
+            } catch (RuntimeException ignored) {
+            }
+            closeStreamLocked();
+        } else if (activeStreamHandle != 0L) {
+            closeStreamLocked();
+        }
+        int streamCapacity = Math.max(DEFAULT_STREAM_MAX_TOKENS, tokenCap);
+        long opened = engine.openStream(textContextHandle, streamCapacity, normalizedTemp, DEFAULT_TOP_P, DEFAULT_TOP_K, 0, drafterPath);
+        if (opened == 0L) {
+            throw new IOException("Native LLM stream open failed");
+        }
+        activeStreamHandle = opened;
+        activeStreamBundleDir = bundlePath;
+        activeStreamDrafterPath = drafterPath;
+        activeStreamMaxTokens = streamCapacity;
+        activeStreamTemperature = normalizedTemp;
+        activeStreamMtp = !drafterPath.isEmpty();
+        streamOpenedInLastAcquire = true;
+        return opened;
     }
 
     private void acceptLoop() {
@@ -370,7 +598,12 @@ public final class AlphaLocalInferenceHost {
                 case "status" -> writeLine(writer, modelManager.statusJson(engine.isAvailable(), socketPath.toString())
                     .put("id", id)
                     .put("ok", true)
-                    .put("loadedModelId", loadedModelId == null ? JSONObject.NULL : loadedModelId));
+                    .put("llmMode", modelManager.mode())
+                    .put("visionAvailable", engine.isVisionAvailable())
+                    .put("embedAvailable", engine.isEmbedAvailable())
+                    .put("mtpActive", activeStreamMtp)
+                    .put("loadedModelId", loadedModelId == null ? JSONObject.NULL : loadedModelId)
+                    .put("loadedEmbeddingModelId", loadedEmbeddingModelId == null ? JSONObject.NULL : loadedEmbeddingModelId));
                 case "catalog" -> writeLine(writer, AlphaLocalLlmCatalog.catalogJson(8192L, 0L)
                     .put("id", id)
                     .put("ok", true));
@@ -385,6 +618,8 @@ public final class AlphaLocalInferenceHost {
                 }
                 case "generate" -> handleGenerate(id, req, false, writer);
                 case "generate_stream" -> handleGenerate(id, req, true, writer);
+                case "describe_image" -> handleDescribeImage(id, req, writer);
+                case "embed" -> handleEmbed(id, req, writer);
                 default -> writeLine(writer, errorJson("OP_REFUSED", "Unsupported operation: " + op).put("id", id));
             }
         } catch (JSONException malformed) {
@@ -417,6 +652,15 @@ public final class AlphaLocalInferenceHost {
                 .put("id", id)
                 .put("ok", true)
                 .put("modelId", modelId);
+            GenerationMetrics metrics = lastGenerationMetrics;
+            if (metrics != null) {
+                reply.put("loadMs", metrics.loadMs())
+                    .put("generateMs", metrics.generateMs())
+                    .put("totalLatencyMs", metrics.totalLatencyMs())
+                    .put("tokensPerSecond", Math.round(metrics.tokensPerSecond() * 100.0d) / 100.0d)
+                    .put("coldLoad", metrics.coldLoad())
+                    .put("mtpActive", metrics.mtpActive());
+            }
             if (stream) {
                 reply.put("event", "done");
             }
@@ -431,7 +675,66 @@ public final class AlphaLocalInferenceHost {
         }
     }
 
+    private void handleDescribeImage(String id, JSONObject req, BufferedWriter writer)
+        throws IOException, JSONException {
+        String modelId = req.optString("modelId", modelManager.activeModelId());
+        String imageBase64 = req.optString("imageBase64", "");
+        String prompt = req.optString("prompt", "Describe this image.");
+        try {
+            byte[] imageBytes = java.util.Base64.getDecoder().decode(imageBase64);
+            String description = describeImage(modelId, imageBytes, prompt);
+            writeLine(writer, new JSONObject()
+                .put("id", id)
+                .put("ok", true)
+                .put("modelId", modelId)
+                .put("text", description));
+        } catch (IllegalArgumentException | IOException failed) {
+            writeLine(writer, errorJson(
+                "VISION_FAILED",
+                failed.getMessage() == null ? "Local vision failed" : failed.getMessage()
+            ).put("id", id));
+        }
+    }
+
+    private void handleEmbed(String id, JSONObject req, BufferedWriter writer)
+        throws IOException, JSONException {
+        String modelId = req.optString("modelId", AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID);
+        String text = req.optString("text", "");
+        int pooling = req.optInt("pooling", POOLING_CLS);
+        try {
+            float[] vector = embed(modelId, text, pooling);
+            JSONArray embedding = new JSONArray();
+            for (float v : vector) {
+                embedding.put(v);
+            }
+            writeLine(writer, new JSONObject()
+                .put("id", id)
+                .put("ok", true)
+                .put("modelId", modelId)
+                .put("dimensions", vector.length)
+                .put("embedding", embedding));
+        } catch (IOException failed) {
+            writeLine(writer, errorJson(
+                "EMBED_FAILED",
+                failed.getMessage() == null ? "Local embedding failed" : failed.getMessage()
+            ).put("id", id));
+        }
+    }
+
+    private void closeStreamLocked() {
+        if (activeStreamHandle != 0L) {
+            engine.closeStream(activeStreamHandle);
+            activeStreamHandle = 0L;
+        }
+        activeStreamBundleDir = null;
+        activeStreamDrafterPath = null;
+        activeStreamMaxTokens = 0;
+        activeStreamTemperature = 0f;
+        activeStreamMtp = false;
+    }
+
     private void closeContextLocked() {
+        closeStreamLocked();
         if (textContextHandle != 0L) {
             engine.closeContext(textContextHandle);
             textContextHandle = 0L;
@@ -440,12 +743,32 @@ public final class AlphaLocalInferenceHost {
         loadedModelId = null;
     }
 
+    private void closeEmbeddingContextLocked() {
+        if (embeddingContextHandle != 0L) {
+            engine.closeContext(embeddingContextHandle);
+            embeddingContextHandle = 0L;
+        }
+        loadedEmbeddingBundleDir = null;
+        loadedEmbeddingModelId = null;
+    }
+
     private String resolveDrafterPath(AlphaLocalLlmCatalog.ModelEntry entry) {
         if (entry == null) return "";
         for (AlphaLocalLlmCatalog.Artifact artifact : entry.optionalArtifacts()) {
             if ("mtp".equals(artifact.role())) {
                 File drafter = new File(modelManager.modelBundleDir(entry.id()), artifact.relativePath());
                 if (drafter.isFile()) return drafter.getAbsolutePath();
+            }
+        }
+        return "";
+    }
+
+    private String resolveVisionMmprojPath(AlphaLocalLlmCatalog.ModelEntry entry) {
+        if (entry == null) return "";
+        for (AlphaLocalLlmCatalog.Artifact artifact : entry.optionalArtifacts()) {
+            if ("vision".equals(artifact.role())) {
+                File mmproj = new File(modelManager.modelBundleDir(entry.id()), artifact.relativePath());
+                if (mmproj.isFile()) return mmproj.getAbsolutePath();
             }
         }
         return "";
@@ -556,6 +879,8 @@ public final class AlphaLocalInferenceHost {
         private static final String VOICE_NATIVE_CLASS = "ai.eliza.voice.VoiceNative";
         private volatile boolean resolved;
         private Method llmStreamSupported;
+        private Method embedSupported;
+        private Method visionSupported;
         private Method contextCreateUtf8;
         private Method contextDestroy;
         private Method tokenizeWithOptionsUtf8;
@@ -563,7 +888,10 @@ public final class AlphaLocalInferenceHost {
         private Method llmStreamPrefill;
         private Method llmStreamNext;
         private Method llmStreamReset;
+        private Method llmStreamResetKeep;
         private Method llmStreamClose;
+        private Method describeImage;
+        private Method embedWithOptionsUtf8;
 
         private synchronized boolean ensureResolved() {
             if (resolved) return llmStreamSupported != null;
@@ -579,6 +907,11 @@ public final class AlphaLocalInferenceHost {
                 llmStreamNext = accessible(cls.getDeclaredMethod("nativeLlmStreamNext", long.class, int.class));
                 llmStreamReset = accessible(cls.getDeclaredMethod("nativeLlmStreamReset", long.class));
                 llmStreamClose = accessible(cls.getDeclaredMethod("nativeLlmStreamClose", long.class));
+                llmStreamResetKeep = optionalAccessible(cls, "nativeLlmStreamResetKeep", long.class, int.class);
+                embedSupported = optionalAccessible(cls, "nativeEmbedSupported");
+                embedWithOptionsUtf8 = optionalAccessible(cls, "nativeEmbedWithOptionsUtf8", long.class, byte[].class, int.class, boolean.class);
+                visionSupported = optionalAccessible(cls, "nativeVisionSupported");
+                describeImage = optionalAccessible(cls, "nativeDescribeImage", long.class, byte[].class, String.class, String.class);
                 return true;
             } catch (ReflectiveOperationException | LinkageError unavailable) {
                 llmStreamSupported = null;
@@ -591,10 +924,38 @@ public final class AlphaLocalInferenceHost {
             return method;
         }
 
+        private static Method optionalAccessible(Class<?> cls, String name, Class<?>... params) {
+            try {
+                return accessible(cls.getDeclaredMethod(name, params));
+            } catch (ReflectiveOperationException unavailable) {
+                return null;
+            }
+        }
+
         @Override public boolean isAvailable() {
             if (!ensureResolved()) return false;
             try {
                 Object result = llmStreamSupported.invoke(null);
+                return result instanceof Integer code && code == 1;
+            } catch (ReflectiveOperationException | LinkageError unavailable) {
+                return false;
+            }
+        }
+
+        @Override public boolean isVisionAvailable() {
+            if (!ensureResolved() || visionSupported == null || describeImage == null) return false;
+            try {
+                Object result = visionSupported.invoke(null);
+                return result instanceof Integer code && code == 1;
+            } catch (ReflectiveOperationException | LinkageError unavailable) {
+                return false;
+            }
+        }
+
+        @Override public boolean isEmbedAvailable() {
+            if (!ensureResolved() || embedSupported == null || embedWithOptionsUtf8 == null) return false;
+            try {
+                Object result = embedSupported.invoke(null);
                 return result instanceof Integer code && code == 1;
             } catch (ReflectiveOperationException | LinkageError unavailable) {
                 return false;
@@ -659,10 +1020,26 @@ public final class AlphaLocalInferenceHost {
         }
 
         @Override public void resetStream(long streamHandle) {
-            if (!ensureResolved() || streamHandle == 0L) return;
+            tryResetStream(streamHandle);
+        }
+
+        @Override public boolean tryResetStream(long streamHandle) {
+            if (!ensureResolved() || streamHandle == 0L) return false;
             try {
-                llmStreamReset.invoke(null, streamHandle);
+                Object result = llmStreamReset.invoke(null, streamHandle);
+                return result instanceof Integer code && code == 1;
+            } catch (ReflectiveOperationException | LinkageError failed) {
+                return false;
+            }
+        }
+
+        @Override public int resetStreamKeep(long streamHandle, int nKeep) {
+            if (!ensureResolved() || streamHandle == 0L || llmStreamResetKeep == null) return -1;
+            try {
+                Object result = llmStreamResetKeep.invoke(null, streamHandle, nKeep);
+                return result instanceof Integer kept ? kept : -1;
             } catch (ReflectiveOperationException | LinkageError ignored) {
+                return -1;
             }
         }
 
@@ -671,6 +1048,26 @@ public final class AlphaLocalInferenceHost {
             try {
                 llmStreamClose.invoke(null, streamHandle);
             } catch (ReflectiveOperationException | LinkageError ignored) {
+            }
+        }
+
+        @Override public String describeImage(long contextHandle, byte[] imageBytes, String mmprojPath, String prompt) {
+            if (!ensureResolved() || describeImage == null || contextHandle == 0L) return null;
+            try {
+                Object result = describeImage.invoke(null, contextHandle, imageBytes, mmprojPath == null ? "" : mmprojPath, prompt == null ? "" : prompt);
+                return result instanceof String text ? text : null;
+            } catch (ReflectiveOperationException | LinkageError failed) {
+                throw new IllegalStateException("nativeDescribeImage failed", failed);
+            }
+        }
+
+        @Override public float[] embed(long contextHandle, byte[] textUtf8, int pooling) {
+            if (!ensureResolved() || embedWithOptionsUtf8 == null || contextHandle == 0L) return null;
+            try {
+                Object result = embedWithOptionsUtf8.invoke(null, contextHandle, textUtf8, pooling, false);
+                return result instanceof float[] vector ? vector : null;
+            } catch (ReflectiveOperationException | LinkageError failed) {
+                throw new IllegalStateException("nativeEmbedWithOptionsUtf8 failed", failed);
             }
         }
     }
