@@ -227,19 +227,23 @@ uses its own enrolled grant. The Worker rereads each message at Slack with that
 grant before returning it. A phone can connect directly to Slack when live
 notices have not been configured.
 
-### The API Worker serves only while the profile in its assets is the text its pinned digest names, and otherwise asks the caller to retry
+### The API Worker serves only while its bundled profile matches the pinned digest, and otherwise asks the caller to retry
 
-The profile is larger than a Worker variable may be, so the Worker's static
-assets carry it beside eliza's return pages, and a variable pins its digest.
+The API Worker bundles the exact UTF-8 profile text from the release. A runtime
+variable pins its SHA-256 digest. Before serving a request the Worker checks the
+digest and verifies locally that staging and production both satisfy Alpha’s
+Cerebras chat rule. A new profile requires a matching bundle and digest.
+Only browser page requests need the static asset service.
 
 ```quint
 type WorkerAnswer = Served | Unavailable
+type ProfileEvidence = { pinMatches: bool, chatRoutesFit: bool }
 
-pure def workerAnswer(pinned: bool, found: bool, matches: bool): WorkerAnswer =
-  if (pinned and found and matches) Served else Unavailable
+pure def workerAnswer(profile: ProfileEvidence): WorkerAnswer =
+  if (profile.pinMatches and profile.chatRoutesFit) Served else Unavailable
 
-pure def lawServesOnlyThePinnedProfile(pinned: bool, found: bool, matches: bool): bool =
-  workerAnswer(pinned, found, matches) == Served implies (pinned and found and matches)
+pure def lawServesOnlyThePinnedProfile(pinMatches: bool, chatRoutesFit: bool): bool =
+  (workerAnswer({ pinMatches: pinMatches, chatRoutesFit: chatRoutesFit }) == Served) == (pinMatches and chatRoutesFit)
 ```
 
 ### The API Worker's bindings repeat its profile's origins and database, and its registry is Alpha's registration of that environment
