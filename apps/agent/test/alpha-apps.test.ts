@@ -858,6 +858,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(isBlockedTarget("proton.android.pass")).toBe(true);
     expect(isBlockedTarget("ai.alphacompute.alphaphone")).toBe(true);
     expect(isBlockedTarget("ai.alphacompute.wallet")).toBe(true);
+    expect(isBlockedTarget("ai.alphacompute.calendar")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.PurchaseActivity")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity")).toBe(false);
     expect(isBlockedTarget("org.mozilla.firefox", "org.mozilla.fenix.HomeActivity")).toBe(false);
@@ -1029,12 +1030,22 @@ describe("Bounded external app control in the Alpha product plugin", () => {
       parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", direction: "down" } },
     });
     expect(afterStop?.success).toBe(false);
-    expect((afterStop?.data as { code: string }).code).toBe("KILL_SWITCH_ACTIVE");
+    expect(afterStop?.data).toMatchObject({ code: "LEASE_REQUIRED", leaseRequest: { packageName: "org.mozilla.firefox", requestedOp: "ui_scroll" } });
+    expect(coordinator.nextPending(clock)).toBeNull();
 
     const overBudget = coordinator.grantLease({ packageName: "org.mozilla.firefox", maxOps: MAX_LEASE_OPS + 1, durationMs: 30_000 }, clock);
     expect(overBudget.ok).toBe(false);
     const expiredCheck = coordinator.snapshot(clock + 1_000);
     expect(expiredCheck.killed).toBe(true);
+
+    const approvedAgain = await callRoute(routes, "POST", "/api/alpha/control/lease", {
+      body: { packageName: "org.mozilla.firefox", maxOps: 2, durationMs: 60_000 },
+    });
+    expect(approvedAgain.status).toBe(200);
+    const scrollAgain = await action.handler(runtime, emptyMessage("Scroll after approving again"), emptyState, {
+      parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", direction: "down" } },
+    });
+    expect(scrollAgain?.success).toBe(true);
     const stateRoute = await callRoute(routes, "GET", "/api/alpha/control/state");
     expect(stateRoute.status).toBe(200);
   });

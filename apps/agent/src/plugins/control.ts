@@ -85,11 +85,10 @@ export const BLOCKED_PACKAGES: ReadonlySet<string> = new Set([
   "keepass2android.keepass2android",
   "com.google.android.apps.authenticator2",
   "com.authy.authy",
-  "ai.alphacompute.alphaphone",
-  "ai.alphacompute.settings",
-  "ai.alphacompute.wallet",
-  "ai.alphacompute.passwords",
 ]);
+
+/** Alpha's own packages, the core that hosts the owner's approvals and overlay and every suite app, are never a control target. */
+export const ALPHA_PACKAGE_PREFIX = "ai.alphacompute.";
 
 /** Sensitive activity substrings blocked within otherwise installable packages such as Play Store and GMS. */
 export const BLOCKED_ACTIVITY_SUBSTRINGS: ReadonlyMap<string, readonly string[]> = new Map([
@@ -262,7 +261,7 @@ export function isValidPackageName(value: string): boolean {
 /** Whether `packageName` (optionally with `activityName`) is hard-blocked from agent actuation. */
 export function isBlockedTarget(packageName: string, activityName?: string): boolean {
   const pkg = packageName.trim();
-  if (pkg === "" || BLOCKED_PACKAGES.has(pkg)) return true;
+  if (pkg === "" || pkg.startsWith(ALPHA_PACKAGE_PREFIX) || BLOCKED_PACKAGES.has(pkg)) return true;
   const restrictedActivities = BLOCKED_ACTIVITY_SUBSTRINGS.get(pkg);
   if (restrictedActivities === undefined) return false;
   const activity = (activityName ?? "").trim();
@@ -548,6 +547,7 @@ function opSnapshotId(op: ControlOpPayload, currentSnapId: number): number {
 
 /** Control effect emitted by coordinator transitions, matching spec/app/control/index.md. */
 export type CoordinatorEffect =
+  | { readonly tag: "DispatchOp"; readonly pending: PendingControlOp }
   | { readonly tag: "HaltBridge"; readonly reason: string }
   | { readonly tag: "ClearOverlay" };
 
@@ -699,7 +699,7 @@ export class AlphaControlCoordinator {
   }
 
   /** Engage the kill-switch immediately, revoking any active lease and preempting in-flight work. */
-  stop(reason: string, nowMs: number): ControlCoordinatorState {
+  stop(reason: string, nowMs: number): { readonly state: ControlCoordinatorState; readonly effects: readonly CoordinatorEffect[] } {
     if (this.lease.status === "LeaseActive") {
       this.lease = { ...this.lease, status: "LeaseRevoked" };
     }
@@ -708,7 +708,7 @@ export class AlphaControlCoordinator {
     }
     this.leaseRequest = null;
     this.killed = true;
-    return this.readState();
+    return { state: this.readState(), effects: [{ tag: "HaltBridge", reason: reason || "kill_switch" }, { tag: "ClearOverlay" }] };
   }
 
   /** Record a fresh native observation from AlphaAccessibilityService. */
@@ -805,10 +805,9 @@ export class AlphaControlCoordinator {
     nowMs: number,
     overrides?: { readonly opId?: number; readonly snapshotId?: number; readonly expectedPackage?: string },
   ):
-    | { readonly ok: true; readonly pending: PendingControlOp }
+    | { readonly ok: true; readonly pending: PendingControlOp; readonly effects: readonly CoordinatorEffect[] }
     | { readonly ok: false; readonly code: string; readonly status: number } {
     if (this.tier === "TierNone") return { ok: false, code: "CONTROL_TIER_UNAVAILABLE", status: 409 };
-    if (this.killed) return { ok: false, code: "KILL_SWITCH_ACTIVE", status: 409 };
     if (this.pending !== null) return { ok: false, code: "OPERATION_IN_FLIGHT", status: 409 };
     if (this.foreground.protection !== "ScreenClear") return { ok: false, code: "PROTECTED_SCREEN", status: 409 };
     if (this.foreground.targetKind === "BlockedApp") return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
@@ -824,6 +823,7 @@ export class AlphaControlCoordinator {
       this.leaseRequest = { packageName: targetPackage, requestedOp: op.type, requestedAt: nowMs };
       return { ok: false, code: "LEASE_REQUIRED", status: 403 };
     }
+    if (this.killed) return { ok: false, code: "KILL_SWITCH_ACTIVE", status: 409 };
     if (this.lease.usedOps >= this.lease.maxOps || nowMs >= this.lease.expiresAtMs) {
       return { ok: false, code: "LEASE_EXHAUSTED", status: 403 };
     }
@@ -858,7 +858,7 @@ export class AlphaControlCoordinator {
       createdAtMs: nowMs,
     };
     this.pending = pending;
-    return { ok: true, pending };
+    return { ok: true, pending, effects: [{ tag: "DispatchOp", pending }] };
   }
 
   /** Return the current pending operation for the native executor, or null if idle/expired. */
@@ -1163,7 +1163,7 @@ export function controlRoutes(
       handler: ({ body }) => {
         const rec = asRecord(body);
         const reason = readString(rec, "reason") ?? "kill_switch";
-        return Promise.resolve({ status: 200, body: { ...coordinator.stop(reason, now()) } });
+        return Promise.resolve({ status: 200, body: { ...coordinator.stop(reason, now()).state } });
       },
     },
     {
