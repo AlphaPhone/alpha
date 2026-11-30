@@ -8,8 +8,7 @@ import { billReturned, Device, takeBillingReturn } from "../platform/index.vibe"
 import { attemptedUsing } from "../platform/index.vibe"
 import type { Attempts } from "../runtime/index.vibe"
 import { contained, due, type Job, reacting, run, started, together, untimed } from "../runtime/index.vibe"
-import * as Plan from "../../gen/app__account__plan.effect.vibe"
-import { accountIsInFront, AccountWrites, type Buyer, buyerOf, type Catalog, currentSignIn, type PurchaseVisibility, readAccount, readCatalog, sameBuyer } from "./profile.vibe"
+import { accountIsInFront, AccountWrites, type Buyer, buyerOf, type Catalog, type PurchaseVisibility, readAccount, readCatalog, sameBuyer, signInOf } from "./profile.vibe"
 
 interface Purchase {
   readonly visit: number
@@ -71,17 +70,16 @@ export effect function choosePurchase(catalog: Catalog, offer: PlanOffer, review
     if (!(try accountIsInFront) || !Codes.quiet(try (try Codes.Machine).get())) return
     const state = try billing.get()
     const tier = tierOf(offer)
-    const signIn = try currentSignIn()
-    const standing = (try (try Plan.Machine).get()).standing
+    const signIn = signInOf(buyer)
     if (state.reviewNumber !== reviewNumber || state.offers.ticket !== catalog.ticket
-      || !Billing.canChoosePlan(state, tier, reviewNumber, signIn, standing, "ByOwner", false, untimed)) return
+      || !Billing.canChoosePlan(state, tier, reviewNumber, signIn, "Unfunded", "ByOwner", false, untimed)) return
     if (checked?.plan.account.status !== "active" || checked.plan.plan.source !== "free" || checked.plan.balance.usdMicros > 0
       || !checked.offers.some((found) => offerMatches(found, offer))) {
       try contained(billing.send({ type: "askOffers", signIn }), "refreshing the reviewed plan")
       return
     }
     try (try Purchases).hold({ visit: state.visit.number + 1, buyer })
-    if (try contained(billing.send({ type: "choosePlan", tier, reviewed: reviewNumber, signIn, standing, origin: "ByOwner", elsewhere: false, now: untimed }), "starting checkout")) try sync(refresh)
+    if (try contained(billing.send({ type: "choosePlan", tier, reviewed: reviewNumber, signIn, standing: "Unfunded", origin: "ByOwner", elsewhere: false, now: untimed }), "starting checkout")) try sync(refresh)
   })
 }
 
@@ -89,7 +87,7 @@ effect function openCheckout(visit: number, tier: Tier) {
   const billing = try Billing.Machine
   const cloud = try Cloud
   const purchase = try (try Purchases).get()
-  const signIn = try currentSignIn()
+  const signIn = purchase?.visit === visit ? signInOf(purchase.buyer) : (try billing.get()).checkout.signIn
   const failed = (unknown: boolean) => contained(billing.send({ type: "checkoutUnopened", visit, signIn, unknown }), "settling checkout start")
   if (purchase?.visit !== visit || !(try accountIsInFront) || !sameBuyer(purchase.buyer, try currentBuyer(cloud))) {
     try failed(false)

@@ -8,7 +8,7 @@ import { type Account, Cloud } from "../platform/index.vibe"
 import { attemptedUsing } from "../platform/index.vibe"
 import { type Job, answer, contained, reacting, run } from "../runtime/index.vibe"
 import { type Attempts } from "../runtime/index.vibe"
-import { accountIsInFront, AccountWrites, type Buyer, buyerOf, currentSignIn, readAccount, sameBuyer } from "./profile.vibe"
+import { accountIsInFront, AccountWrites, type Buyer, buyerOf, readAccount, sameBuyer, signInOf } from "./profile.vibe"
 import { purchaseVisibility } from "./billing.vibe"
 
 module receipts {
@@ -90,7 +90,7 @@ export effect function submitCode(raw: string, kind: "redeem" | "applyReferral" 
     if (current.authority !== buyer.credentialId || !(try accountIsInFront)) return false
     const billing = try (try Billing.Machine).get()
     const elsewhere = billing.pending || billing.unsettled || billing.visit.open || billing.visit.orphan || billing.confirm.outcome === "Sent"
-    const signIn = try currentSignIn()
+    const signIn = signInOf(buyer)
     const event: Model.Event = { type: kind, code: receipt, signIn, origin: "ByOwner", elsewhere }
     const allowed = kind === "redeem" ? Model.canRedeem(current, receipt, signIn, "ByOwner", elsewhere)
       : Model.canApplyReferral(current, receipt, signIn, "ByOwner", elsewhere)
@@ -121,7 +121,7 @@ effect function redeemed(attempt: number, receipt: string): Model.Event!!(Needs 
 
 /** Show the latest referral only after an explicit read in that Account visit. */
 export effect function readReferral(): void!!(Model.Machine | View) {
-  if (try accountIsInFront) try ignore(contained((try Model.Machine).send({ type: "readReferral", signIn: try currentSignIn() }), "reading a referral"))
+  if (try accountIsInFront) try ignore(contained((try Model.Machine).send({ type: "readReferral", signIn: 1 }), "reading a referral"))
 }
 
 export effect function referralCode(owner: string): (string | undefined)!!SubmissionSlot {
