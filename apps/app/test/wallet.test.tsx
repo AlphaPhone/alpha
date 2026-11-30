@@ -258,6 +258,32 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect(world.wallet.askings.at(-1)).toEqual({ family: "solana", recipient: payee, amount: "0.5" });
   });
 
+  it("Send pins the first loaded holding even when Send opened before holdings arrived (spec/app/wallet/transfer.md, \"The owner asks for a transfer of an amount written exactly in the asset's own units, to a recipient, once\")", async () => {
+    const world = holding(phone);
+    world.wallet.holdingsUnreachable = true;
+    const { alpha, runtime, sending } = await opened(world);
+    await until(alpha, runtime, Ledger, (s) => s.standing.status === "Loaded" && s.holdings.status === "Failed");
+
+    await press("Send");
+    await until(alpha, runtime, Sending, (s) => s.stage === "Writing");
+    expect(button("Review")?.disabled).toBe(true);
+
+    world.wallet.holdingsUnreachable = false;
+    await returned(alpha, runtime);
+    await until(alpha, runtime, Ledger, (s) => s.holdings.status === "Loaded" && s.held[0]?.family === "Evm");
+
+    world.wallet.holdings.reverse();
+    await later(alpha, 20_000);
+    await until(alpha, runtime, Ledger, (s) => s.holdings.status === "Loaded" && s.held[0]?.family === "Solana");
+
+    await fill("Recipient", friend);
+    await fill("Amount", "0.5");
+    await pressOnTop("Review");
+    await until(alpha, runtime, Sending, (s) => s.stage === "Reviewing");
+    expect((await sending()).terms.network).toBe("Ethereum");
+    expect(world.wallet.askings.at(-1)).toEqual({ family: "evm", recipient: friend, amount: "0.5" });
+  });
+
   it("Decide what my agent asked (spec/app/wallet/index.md, \"Story: Decide what my agent asked\"; spec/app/wallet/transfer.md, \"Story: Decide what my agent asked\")", async () => {
     const world = holding(phone);
     world.wallet.requests.push({ id: 1, family: "evm", asset: "native", symbol: "ETH", recipient: friend, amount: "1", asker: "owner" });
