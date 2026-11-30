@@ -796,7 +796,7 @@ describe("Telegram on a phone", () => {
   });
 
   // spec/app/telegram/composer.md, "Only the owner's tap sends: Recorded before Sent, read-back only on Unknown, confirmed clears the draft"
-  it('reads back a send cut off by a restart in the chat it went to (spec/app/telegram/composer.md, "Story: Draft and send Telegram messages under my sole authority")', async () => {
+  it.each(["kept", "legacy"] as const)('recovers a %s send cut off by a restart (spec/app/telegram/composer.md, "Story: Draft and send Telegram messages under my sole authority")', async (record) => {
     const phone = { ...scene(), phone: true };
     phone.telegram.enabled = true;
     const mounts = only("home", "view:Telegram");
@@ -817,6 +817,22 @@ describe("Telegram on a phone", () => {
     await clickButton("Verify code");
     await untilArea(first.alpha, first.alpha.runtime, Auth.Machine, (s) => s.step === "Authenticated");
     await openChat(first.alpha, "before-restart");
+    const storeKey = "alpha/app/telegram/store@1";
+    await fillField("Message", "Sent as Alpha stopped");
+    if (record === "kept") {
+      const setItem = localStorage.setItem.bind(localStorage);
+      const full = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+        if (key === storeKey) throw new Error("Storage quota exceeded");
+        setItem(key, value);
+      });
+      try {
+        await clickButton("Send");
+        await untilArea(first.alpha, first.alpha.runtime, Composer.Machine, (state) => state.sendOp.outcome === "Refused");
+        expect(phone.telegram.messages).toHaveLength(0);
+      } finally {
+        full.mockRestore();
+      }
+    }
     const held = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     phone.telegram.beforeSendReply = () => {
@@ -824,11 +840,11 @@ describe("Telegram on a phone", () => {
       held.resolve();
       return release.promise;
     };
-    await fillField("Message", "Sent as Alpha stopped");
     await clickButton("Send");
     await held.promise;
     await first.close();
     release.resolve();
+    if (record === "legacy") localStorage.removeItem(storeKey);
 
     const { alpha } = await open(phone, mounts);
     await untilArea(alpha, alpha.runtime, Auth.Machine, (s) => s.step === "Authenticated");
@@ -838,8 +854,9 @@ describe("Telegram on a phone", () => {
     for (const send of phone.telegram.listeners) send({ _type: "updateNewMessage", pts: ++phone.telegram.pts, date: 1_700_000_000, message });
     await vi.waitFor(async () => expect((await alpha.runtime.runPromise(TelegramStore.use((store) => store.get()))).historyByPeer.has("chat:131")).toBe(true));
     await openChat(alpha, "after-restart");
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Send status unconfirmed"));
-    await clickButton("Check status");
+    const action = record === "kept" ? "Check status" : "It arrived";
+    await vi.waitFor(() => expect(findButton(action)).toBeDefined());
+    await clickButton(action);
     await untilArea(alpha, alpha.runtime, Composer.Machine, (state) => state.sendOp.outcome !== "Unknown" && state.readback.status !== "Loading");
     expect((await alpha.runtime.runPromise(Composer.Machine.use((machine) => machine.get()))).sendOp.outcome).toBe("Confirmed");
     expect(phone.telegram.messages.map((sent) => [sent.peerKey, sent.text])).toEqual([["user:420", "Sent as Alpha stopped"]]);
