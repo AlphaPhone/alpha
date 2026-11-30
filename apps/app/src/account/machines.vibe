@@ -167,11 +167,14 @@ effect function readOffersAndInvoices(check: number): Billing.Event!!(Cloud | Ac
   } catch () => ({ type: "offersRead", ticket: check, ok: false } satisfies Billing.Event)
 }
 
+const billingPortalUnavailable = "Could not open Stripe billing. Try again."
+
 effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!BillingPorts {
   const cloud = try Cloud
   const shelf = try AccountShelf
   const attempts = try Attempts
   const billing = try Billing.Machine
+  try shelf.update((now) => ({ ...now, portalNotice: undefined }))
   const key = try attempts.key(visit)
   const planKey = tier === "Pro" ? "pro_monthly" as const : "plus_monthly" as const
   const req = HttpClientRequest.post("/api/v1/subscriptions/checkout")
@@ -181,8 +184,14 @@ effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!Billing
     const body = try cloud.call(req)
     return try checkoutFromResponse(body)
   } catch () => undefined
-  if (startedCheckout === undefined) return
   const signIn = Session.currentSignIn(try (try Session.Machine).get())
+  if (startedCheckout === undefined) {
+    const current = try billing.get()
+    if (Billing.canCheckoutUnopened(current, visit, signIn, false)) {
+      try contained(billing.send({ type: "checkoutUnopened", visit, signIn, unknown: false }), "settling unopened checkout")
+    }
+    return
+  }
   if (startedCheckout.status === "open") {
     try shelf.setCheckoutSession(startedCheckout.sessionId)
     try contained(billing.send({
@@ -195,7 +204,13 @@ effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!Billing
       now: untimed,
     }), "keeping checkout")
     if ("checkoutUrl" in startedCheckout) {
-      try shelf.openExternal(startedCheckout.checkoutUrl)
+      const opened = try shelf.openExternal(startedCheckout.checkoutUrl)
+      if (!opened) {
+        try shelf.update((now) => ({ ...now, portalNotice: billingPortalUnavailable }))
+        if (Billing.canStopWaiting(try billing.get(), 0)) {
+          try contained(billing.send({ type: "stopWaiting", now: untimed }), "leaving unopened checkout")
+        }
+      }
     }
     return
   }
@@ -209,21 +224,29 @@ effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!Billing
   }
 }
 
-effect function openFundsVisit(): void!!(Cloud | AccountShelf) {
+effect function openPortalVisit(preferredUrl?: string): void!!(Cloud | AccountShelf | Billing.Machine) {
   const shelf = try AccountShelf
-  const portal = ask(Cloud, HttpClientRequest.post("/api/v1/subscriptions/portal"), PortalReply) catch () => undefined
-  if (portal !== undefined) try shelf.openExternal(portal.url)
+  const billing = try Billing.Machine
+  try shelf.update((now) => ({ ...now, portalNotice: undefined }))
+  const targetUrl = preferredUrl !== undefined
+    ? preferredUrl
+    : (ask(Cloud, HttpClientRequest.post("/api/v1/subscriptions/portal"), PortalReply) catch () => undefined)?.url
+  const opened = targetUrl !== undefined ? try shelf.openExternal(targetUrl) : false
+  if (!opened) {
+    try shelf.update((now) => ({ ...now, portalNotice: billingPortalUnavailable }))
+    if (Billing.canStopWaiting(try billing.get(), 0)) {
+      try contained(billing.send({ type: "stopWaiting", now: untimed }), "leaving unopened billing portal")
+    }
+  }
 }
 
-effect function openInvoiceVisit(): void!!(Cloud | AccountShelf) {
+effect function openFundsVisit(): void!!(Cloud | AccountShelf | Billing.Machine) {
+  try openPortalVisit()
+}
+
+effect function openInvoiceVisit(): void!!(Cloud | AccountShelf | Billing.Machine) {
   const shelf = try AccountShelf
-  const heldUrl = try shelf.invoiceUrl()
-  if (heldUrl !== undefined) {
-    try shelf.openExternal(heldUrl)
-    return
-  }
-  const portal = ask(Cloud, HttpClientRequest.post("/api/v1/subscriptions/portal"), PortalReply) catch () => undefined
-  if (portal !== undefined) try shelf.openExternal(portal.url)
+  try openPortalVisit(try shelf.invoiceUrl())
 }
 
 effect function confirmCheckoutAttempt(attempt: number): Billing.Event!!(Cloud | AccountShelf | Billing.Machine) {

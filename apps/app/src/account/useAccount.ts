@@ -130,9 +130,21 @@ export function setAccountAiMode(runtime: AccountRuntime, mode: AiMode, localMod
   return runtime.runPromise(AccountShelf.use((service) => service.setAiMode(mode, localModel))).catch(() => false);
 }
 
-/** Opens an external Cloud billing or invoice URL via AccountShelf. */
-export function openAccountExternal(runtime: AccountRuntime, url: string): Promise<boolean> {
-  return runtime.runPromise(AccountShelf.use((service) => service.openExternal(url))).catch(() => false);
+const portalFailureMessage = "Could not open Stripe billing. Try again.";
+
+/** Opens an external Cloud billing or invoice URL via AccountShelf, surfacing a notice if opening fails. */
+export async function openAccountExternal(runtime: AccountRuntime, url: string): Promise<boolean> {
+  await runtime.runPromise(AccountShelf.use((service) => service.update((now) => ({ ...now, portalNotice: undefined })))).catch(() => undefined);
+  const opened = await runtime.runPromise(AccountShelf.use((service) => service.openExternal(url))).catch(() => false);
+  if (!opened) {
+    await runtime.runPromise(AccountShelf.use((service) => service.update((now) => ({ ...now, portalNotice: portalFailureMessage })))).catch(() => undefined);
+  }
+  return opened;
+}
+
+/** Clears any displayed Stripe billing portal failure banner on AccountShelf. */
+export function dismissAccountPortalNotice(runtime: AccountRuntime): Promise<void> {
+  return runtime.runPromise(AccountShelf.use((service) => service.update((now) => ({ ...now, portalNotice: undefined })))).catch(() => undefined);
 }
 
 interface LocalLlmActions {

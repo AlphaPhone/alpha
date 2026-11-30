@@ -179,11 +179,18 @@ export effect function recheckPlan() {
 
 schema PortalReply { readonly url: string }
 
-effect function openBillingPortal(): void!!Cloud {
+effect function openBillingPortal(): void!!(Cloud | Billing.Machine) {
+  const billing = try Billing.Machine
   const portal = ask(Cloud, HttpClientRequest.post("/api/v1/subscriptions/portal"), PortalReply) catch () => undefined
-  if (portal === undefined) return
-  if (registered("ElizaCloud")) {
-    try ignore(tryPromise(() => cloudPlugin().openExternal({ url: portal.url, environment: CLOUD_ENVIRONMENT })))
+  let opened = false
+  if (portal !== undefined && registered("ElizaCloud")) {
+    opened = effect {
+      try tryPromise(() => cloudPlugin().openExternal({ url: portal.url, environment: CLOUD_ENVIRONMENT }))
+      return true
+    } catch () => false
+  }
+  if (!opened && Billing.canStopWaiting(try billing.get(), 0)) {
+    try contained(billing.send({ type: "stopWaiting", now: untimed }), "leaving unopened billing portal")
   }
 }
 

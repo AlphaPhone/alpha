@@ -43,6 +43,8 @@ export interface AccountScene {
   offers: PlanOffer[];
   invoices: InvoicePage["invoices"];
   checkoutStatus: "open" | "completed" | "expired";
+  checkoutFails: boolean;
+  portalStatus: number;
   confirmCheckoutStatus: "open" | "completed" | "expired";
   planChangeOutcome: "succeeded" | "awaiting_payment" | "rejected";
   referral: Referral;
@@ -52,6 +54,7 @@ export interface AccountScene {
   googleConnectAuthUrl: string;
   googleConnectReauthRequired: boolean;
   googleConnectStatus: number;
+  googleStartFails: boolean;
   googleReauthOutcome: "confirmed" | "cancelled" | "failed";
   googleReauthCalls: Array<{ readonly method: string; readonly email?: string }>;
   openExternalFails: boolean;
@@ -166,6 +169,8 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
       { id: "inv-1", number: "INV-001", date: now - 86_400_000, status: "paid", amountDueCents: 2000, amountPaidCents: 2000, currency: "usd", hostedInvoiceUrl: "https://stripe.test/inv/1" },
     ],
     checkoutStatus: "open",
+    checkoutFails: false,
+    portalStatus: 200,
     confirmCheckoutStatus: "completed",
     planChangeOutcome: "succeeded",
     referral: { code: "ALPHA-REF", total_referrals: 2, is_active: true },
@@ -183,6 +188,7 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     googleConnectAuthUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test",
     googleConnectReauthRequired: false,
     googleConnectStatus: 200,
+    googleStartFails: false,
     googleReauthOutcome: "confirmed",
     googleReauthCalls: [],
     openExternalFails: false,
@@ -226,6 +232,7 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     (req, url) => (req.method === "GET" && url.pathname === "/api/v1/billing/invoices" ? Response.json({ invoices: scene.invoices, nextCursor: null }) : undefined),
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/checkout") return undefined;
+      if (scene.checkoutFails) return Response.json({ error: { code: "service_unavailable" } }, { status: 503 });
       if (scene.checkoutStatus === "open") {
         return Response.json({ status: "open", commandId: "cmd-chk-1", checkoutUrl: "https://checkout.stripe.test/session/cs_1", sessionId: "cs_1", expiresAt: scene.now + 3_600_000 });
       }
@@ -239,7 +246,11 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
       }
       return Response.json({ status: scene.confirmCheckoutStatus, commandId: "cmd-chk-1", checkoutUrl: "https://checkout.stripe.test/session/cs_1", sessionId: "cs_1", expiresAt: scene.now + 3_600_000 });
     },
-    (req, url) => (req.method === "POST" && url.pathname === "/api/v1/subscriptions/portal" ? Response.json({ url: "https://billing.stripe.test/portal" }) : undefined),
+    (req, url) => {
+      if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/portal") return undefined;
+      if (scene.portalStatus !== 200) return Response.json({ error: { code: "portal_unavailable" } }, { status: scene.portalStatus });
+      return Response.json({ url: "https://billing.stripe.test/portal" });
+    },
     (req, url) => {
       if (req.method !== "POST" || (url.pathname !== "/api/v1/subscriptions/upgrade/review" && url.pathname !== "/api/v1/subscriptions/downgrade/review")) return undefined;
       const upgrade = url.pathname.includes("upgrade");
@@ -359,7 +370,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         }
         return startCode();
       },
-      startGoogle: () => startCode(),
+      startGoogle: () => (scene.googleStartFails ? Promise.reject(rejection("browser-unavailable")) : startCode()),
       upgradeMailLease: () => Promise.resolve({ request: ++requestCounter, attempt: ++attemptCounter, verdict: "account-confirmed" }),
       cancelMailLeaseUpgrade: () => Promise.resolve({ cancelled: true }),
       reauthenticate: (options) => {
