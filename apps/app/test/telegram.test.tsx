@@ -726,6 +726,17 @@ describe("Telegram user-account client over live HTTP+SSE provider", () => {
 describe("Telegram on a phone", () => {
   afterEach(closeAll);
 
+  type Alpha = Awaited<ReturnType<typeof open>>["alpha"];
+  /** From phone entry, sign in with the provider's test number and code, and wait until signed in. */
+  const signInOnPhone = async (alpha: Alpha) => {
+    await fillField("Phone number", "+9996621234");
+    await clickButton("Send code");
+    await untilArea(alpha, alpha.runtime, Auth.Machine, (s) => s.step === "CodePending");
+    await fillField("Verification code", "22222");
+    await clickButton("Verify code");
+    await untilArea(alpha, alpha.runtime, Auth.Machine, (s) => s.step === "Authenticated");
+  };
+
   // spec/app/telegram/notices.md, "Story: Hear about new Telegram messages without noise"
   it('keeps a pending sign-in bound to the Cloud account that requested it (spec/app/telegram/auth.md, "Story: Sign in to my Telegram user account")', async () => {
     const phone = { ...scene(), phone: true };
@@ -750,12 +761,7 @@ describe("Telegram on a phone", () => {
     phone.voice.organizationId = originalOwner;
     expect(await alpha.runtime.runPromise(grants)).toEqual([]);
 
-    await fillField("Phone number", "+9996621234");
-    await clickButton("Send code");
-    await untilArea(alpha, alpha.runtime, Auth.Machine, (s) => s.step === "CodePending");
-    await fillField("Verification code", "22222");
-    await clickButton("Verify code");
-    await untilArea(alpha, alpha.runtime, Auth.Machine, (s) => s.step === "Authenticated");
+    await signInOnPhone(alpha);
     const tray = phone.messagingNotices;
     const incoming = (id: number, missingGroup = false) => {
       const date = 1_700_000_000;
@@ -905,16 +911,6 @@ describe("Telegram on a phone", () => {
     const phone = { ...scene(), phone: true };
     phone.telegram.enabled = true;
     const mounts = only("home", "view:Telegram");
-    type Alpha = Awaited<ReturnType<typeof open>>["alpha"];
-    const signInByPhone = async (alpha: Alpha) => {
-      await clickButton("Continue");
-      await fillField("Phone number", "+9996621234");
-      await clickButton("Send code");
-      await untilArea(alpha, alpha.runtime, Auth.Machine, (s) => s.step === "CodePending");
-      await fillField("Verification code", "22222");
-      await clickButton("Verify code");
-      await untilArea(alpha, alpha.runtime, Auth.Machine, (s) => s.step === "Authenticated");
-    };
     const openChat = async (alpha: Alpha, id: string) => {
       const bridge = await alpha.runtime.runPromise(MessagingBridge);
       bridge.stageDraft({ id, platform: "Telegram", target: "Maya", targetId: "user:420", body: "", revision: 1, status: "draft" });
@@ -925,7 +921,8 @@ describe("Telegram on a phone", () => {
     const first = await open(phone, mounts);
     await untilArea(first.alpha, home.runtime(first.alpha), Home.Machine, (s) => s.tiles.load.status === "Loaded");
     await press("Telegram");
-    await signInByPhone(first.alpha);
+    await clickButton("Continue");
+    await signInOnPhone(first.alpha);
     const storeKey = "alpha/app/telegram/store@1";
     const setItem = localStorage.setItem.bind(localStorage);
     const full = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
@@ -966,7 +963,8 @@ describe("Telegram on a phone", () => {
       await alpha.runtime.runPromise(Auth.Machine.use((machine) => machine.send({ type: "signOut" })));
       await untilArea(alpha, alpha.runtime, Auth.Machine, (s) => s.step === "SignedOut" && s.work === "Idle");
       expect((await composerOf(alpha)).sendOp.outcome).toBe("Refused");
-      await signInByPhone(alpha);
+      await clickButton("Continue");
+      await signInOnPhone(alpha);
       await openChat(alpha, "after-sign-in");
       expect(findButton("Check status")).toBeUndefined();
       await fillField("Message", "First word of the new session");
