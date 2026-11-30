@@ -33,9 +33,11 @@ lemma SendReqView(c: Composer, workspace: int, channel: int, threadTs: int, by_:
 }
 
 lemma workspaceRevoked_ensures(c: Composer, workspace: int, by_: Actor)
+  ensures (inv(c) ==> canWorkspaceRevoked(c, workspace, by_) ==> alwaysSendBroadcastOnlyInThread(workspaceRevoked(c, workspace, by_)))
   ensures (inv(c) ==> canWorkspaceRevoked(c, workspace, by_) ==> alwaysBarTargetMatchesSheet(workspaceRevoked(c, workspace, by_)))
   ensures (inv(c) ==> canWorkspaceRevoked(c, workspace, by_) ==> alwaysBroadcastOnlyInThread(workspaceRevoked(c, workspace, by_)))
   ensures (inv(c) ==> canWorkspaceRevoked(c, workspace, by_) ==> alwaysWorkspaceAndSlotConsistent(workspaceRevoked(c, workspace, by_)))
+  ensures (inv(c) ==> canWorkspaceRevoked(c, workspace, by_) ==> stepSendKeepsItsBroadcast(c, "workspaceRevoked", workspaceRevoked(c, workspace, by_), []))
   ensures (inv(c) ==> canWorkspaceRevoked(c, workspace, by_) ==> stepAlphaNeverOverwritesOwnerDraft(c, "workspaceRevoked", workspaceRevoked(c, workspace, by_)))
   ensures (inv(c) ==> canWorkspaceRevoked(c, workspace, by_) ==> stepOnlyOwnersTapSends(c, "workspaceRevoked", workspaceRevoked(c, workspace, by_), []))
   ensures (inv(c) ==> canWorkspaceRevoked(c, workspace, by_) ==> stepUnknownSendIsReadBackOnly(c, "workspaceRevoked", workspaceRevoked(c, workspace, by_), []))
@@ -59,9 +61,11 @@ lemma workspaceRevoked_ensures(c: Composer, workspace: int, by_: Actor)
 }
 
 lemma draftSaved_ensures(c: Composer, by_: Actor)
+  ensures (inv(c) ==> canDraftSaved(c, by_) ==> alwaysSendBroadcastOnlyInThread(draftSaved(c, by_)))
   ensures (inv(c) ==> canDraftSaved(c, by_) ==> alwaysBarTargetMatchesSheet(draftSaved(c, by_)))
   ensures (inv(c) ==> canDraftSaved(c, by_) ==> alwaysBroadcastOnlyInThread(draftSaved(c, by_)))
   ensures (inv(c) ==> canDraftSaved(c, by_) ==> alwaysWorkspaceAndSlotConsistent(draftSaved(c, by_)))
+  ensures (inv(c) ==> canDraftSaved(c, by_) ==> stepSendKeepsItsBroadcast(c, "draftSaved", draftSaved(c, by_), []))
   ensures (inv(c) ==> canDraftSaved(c, by_) ==> stepAlphaNeverOverwritesOwnerDraft(c, "draftSaved", draftSaved(c, by_)))
   ensures (inv(c) ==> canDraftSaved(c, by_) ==> stepOnlyOwnersTapSends(c, "draftSaved", draftSaved(c, by_), []))
   ensures (inv(c) ==> canDraftSaved(c, by_) ==> stepUnknownSendIsReadBackOnly(c, "draftSaved", draftSaved(c, by_), []))
@@ -73,9 +77,11 @@ lemma draftSaved_ensures(c: Composer, by_: Actor)
 }
 
 lemma draftCollided_ensures(c: Composer, held: int, theirs: Author, by_: Actor)
+  ensures (inv(c) ==> canDraftCollided(c, held, theirs, by_) ==> alwaysSendBroadcastOnlyInThread(draftCollided(c, held, theirs, by_)))
   ensures (inv(c) ==> canDraftCollided(c, held, theirs, by_) ==> alwaysBarTargetMatchesSheet(draftCollided(c, held, theirs, by_)))
   ensures (inv(c) ==> canDraftCollided(c, held, theirs, by_) ==> alwaysBroadcastOnlyInThread(draftCollided(c, held, theirs, by_)))
   ensures (inv(c) ==> canDraftCollided(c, held, theirs, by_) ==> alwaysWorkspaceAndSlotConsistent(draftCollided(c, held, theirs, by_)))
+  ensures (inv(c) ==> canDraftCollided(c, held, theirs, by_) ==> stepSendKeepsItsBroadcast(c, "draftCollided", draftCollided(c, held, theirs, by_), []))
   ensures (inv(c) ==> canDraftCollided(c, held, theirs, by_) ==> stepAlphaNeverOverwritesOwnerDraft(c, "draftCollided", draftCollided(c, held, theirs, by_)))
   ensures (inv(c) ==> canDraftCollided(c, held, theirs, by_) ==> stepOnlyOwnersTapSends(c, "draftCollided", draftCollided(c, held, theirs, by_), []))
   ensures (inv(c) ==> canDraftCollided(c, held, theirs, by_) ==> stepUnknownSendIsReadBackOnly(c, "draftCollided", draftCollided(c, held, theirs, by_), []))
@@ -87,9 +93,11 @@ lemma draftCollided_ensures(c: Composer, held: int, theirs: Author, by_: Actor)
 }
 
 lemma sendAnswered_ensures(c: Composer, id: int, confirmed: bool, known: bool, by_: Actor)
+  ensures (inv(c) ==> canSendAnswered(c, id, by_) ==> alwaysSendBroadcastOnlyInThread(sendAnswered(c, id, confirmed, known, by_).state))
   ensures (inv(c) ==> canSendAnswered(c, id, by_) ==> alwaysBarTargetMatchesSheet(sendAnswered(c, id, confirmed, known, by_).state))
   ensures (inv(c) ==> canSendAnswered(c, id, by_) ==> alwaysBroadcastOnlyInThread(sendAnswered(c, id, confirmed, known, by_).state))
   ensures (inv(c) ==> canSendAnswered(c, id, by_) ==> alwaysWorkspaceAndSlotConsistent(sendAnswered(c, id, confirmed, known, by_).state))
+  ensures (inv(c) ==> canSendAnswered(c, id, by_) ==> stepSendKeepsItsBroadcast(c, "sendAnswered", sendAnswered(c, id, confirmed, known, by_).state, sendAnswered(c, id, confirmed, known, by_).out))
   ensures (inv(c) ==> canSendAnswered(c, id, by_) ==> stepAlphaNeverOverwritesOwnerDraft(c, "sendAnswered", sendAnswered(c, id, confirmed, known, by_).state))
   ensures (inv(c) ==> canSendAnswered(c, id, by_) ==> stepOnlyOwnersTapSends(c, "sendAnswered", sendAnswered(c, id, confirmed, known, by_).state, sendAnswered(c, id, confirmed, known, by_).out))
   ensures (inv(c) ==> canSendAnswered(c, id, by_) ==> stepUnknownSendIsReadBackOnly(c, "sendAnswered", sendAnswered(c, id, confirmed, known, by_).state, sendAnswered(c, id, confirmed, known, by_).out))
@@ -101,9 +109,11 @@ lemma sendAnswered_ensures(c: Composer, id: int, confirmed: bool, known: bool, b
 }
 
 lemma readBackAnswered_ensures(c: Composer, ticket: int, ok: bool, wasSent: bool, by_: Actor)
+  ensures (inv(c) ==> canReadBackAnswered(c, ticket, by_) ==> alwaysSendBroadcastOnlyInThread(readBackAnswered(c, ticket, ok, wasSent, by_).state))
   ensures (inv(c) ==> canReadBackAnswered(c, ticket, by_) ==> alwaysBarTargetMatchesSheet(readBackAnswered(c, ticket, ok, wasSent, by_).state))
   ensures (inv(c) ==> canReadBackAnswered(c, ticket, by_) ==> alwaysBroadcastOnlyInThread(readBackAnswered(c, ticket, ok, wasSent, by_).state))
   ensures (inv(c) ==> canReadBackAnswered(c, ticket, by_) ==> alwaysWorkspaceAndSlotConsistent(readBackAnswered(c, ticket, ok, wasSent, by_).state))
+  ensures (inv(c) ==> canReadBackAnswered(c, ticket, by_) ==> stepSendKeepsItsBroadcast(c, "readBackAnswered", readBackAnswered(c, ticket, ok, wasSent, by_).state, readBackAnswered(c, ticket, ok, wasSent, by_).out))
   ensures (inv(c) ==> canReadBackAnswered(c, ticket, by_) ==> stepAlphaNeverOverwritesOwnerDraft(c, "readBackAnswered", readBackAnswered(c, ticket, ok, wasSent, by_).state))
   ensures (inv(c) ==> canReadBackAnswered(c, ticket, by_) ==> stepOnlyOwnersTapSends(c, "readBackAnswered", readBackAnswered(c, ticket, ok, wasSent, by_).state, readBackAnswered(c, ticket, ok, wasSent, by_).out))
   ensures (inv(c) ==> canReadBackAnswered(c, ticket, by_) ==> stepUnknownSendIsReadBackOnly(c, "readBackAnswered", readBackAnswered(c, ticket, ok, wasSent, by_).state, readBackAnswered(c, ticket, ok, wasSent, by_).out))
@@ -115,9 +125,11 @@ lemma readBackAnswered_ensures(c: Composer, ticket: int, ok: bool, wasSent: bool
 }
 
 lemma typeAlphaRequest_ensures(c: Composer, workspace: int, channel: int, threadTs: int, text: string, by_: Actor)
+  ensures (inv(c) ==> canTypeAlphaRequest(c, workspace, channel, threadTs, text, by_) ==> alwaysSendBroadcastOnlyInThread(typeAlphaRequest(c, workspace, channel, threadTs, text, by_)))
   ensures (inv(c) ==> canTypeAlphaRequest(c, workspace, channel, threadTs, text, by_) ==> alwaysBarTargetMatchesSheet(typeAlphaRequest(c, workspace, channel, threadTs, text, by_)))
   ensures (inv(c) ==> canTypeAlphaRequest(c, workspace, channel, threadTs, text, by_) ==> alwaysBroadcastOnlyInThread(typeAlphaRequest(c, workspace, channel, threadTs, text, by_)))
   ensures (inv(c) ==> canTypeAlphaRequest(c, workspace, channel, threadTs, text, by_) ==> alwaysWorkspaceAndSlotConsistent(typeAlphaRequest(c, workspace, channel, threadTs, text, by_)))
+  ensures (inv(c) ==> canTypeAlphaRequest(c, workspace, channel, threadTs, text, by_) ==> stepSendKeepsItsBroadcast(c, "typeAlphaRequest", typeAlphaRequest(c, workspace, channel, threadTs, text, by_), []))
   ensures (inv(c) ==> canTypeAlphaRequest(c, workspace, channel, threadTs, text, by_) ==> stepAlphaNeverOverwritesOwnerDraft(c, "typeAlphaRequest", typeAlphaRequest(c, workspace, channel, threadTs, text, by_)))
   ensures (inv(c) ==> canTypeAlphaRequest(c, workspace, channel, threadTs, text, by_) ==> stepOnlyOwnersTapSends(c, "typeAlphaRequest", typeAlphaRequest(c, workspace, channel, threadTs, text, by_), []))
   ensures (inv(c) ==> canTypeAlphaRequest(c, workspace, channel, threadTs, text, by_) ==> stepUnknownSendIsReadBackOnly(c, "typeAlphaRequest", typeAlphaRequest(c, workspace, channel, threadTs, text, by_), []))
@@ -134,9 +146,11 @@ lemma typeAlphaRequest_ensures(c: Composer, workspace: int, channel: int, thread
 }
 
 lemma sendAlphaRequest_ensures(c: Composer, workspace: int, channel: int, threadTs: int, by_: Actor)
+  ensures (inv(c) ==> canSendAlphaRequest(c, workspace, channel, threadTs, by_) ==> alwaysSendBroadcastOnlyInThread(sendAlphaRequest(c, workspace, channel, threadTs, by_)))
   ensures (inv(c) ==> canSendAlphaRequest(c, workspace, channel, threadTs, by_) ==> alwaysBarTargetMatchesSheet(sendAlphaRequest(c, workspace, channel, threadTs, by_)))
   ensures (inv(c) ==> canSendAlphaRequest(c, workspace, channel, threadTs, by_) ==> alwaysBroadcastOnlyInThread(sendAlphaRequest(c, workspace, channel, threadTs, by_)))
   ensures (inv(c) ==> canSendAlphaRequest(c, workspace, channel, threadTs, by_) ==> alwaysWorkspaceAndSlotConsistent(sendAlphaRequest(c, workspace, channel, threadTs, by_)))
+  ensures (inv(c) ==> canSendAlphaRequest(c, workspace, channel, threadTs, by_) ==> stepSendKeepsItsBroadcast(c, "sendAlphaRequest", sendAlphaRequest(c, workspace, channel, threadTs, by_), []))
   ensures (inv(c) ==> canSendAlphaRequest(c, workspace, channel, threadTs, by_) ==> stepAlphaNeverOverwritesOwnerDraft(c, "sendAlphaRequest", sendAlphaRequest(c, workspace, channel, threadTs, by_)))
   ensures (inv(c) ==> canSendAlphaRequest(c, workspace, channel, threadTs, by_) ==> stepOnlyOwnersTapSends(c, "sendAlphaRequest", sendAlphaRequest(c, workspace, channel, threadTs, by_), []))
   ensures (inv(c) ==> canSendAlphaRequest(c, workspace, channel, threadTs, by_) ==> stepUnknownSendIsReadBackOnly(c, "sendAlphaRequest", sendAlphaRequest(c, workspace, channel, threadTs, by_), []))
