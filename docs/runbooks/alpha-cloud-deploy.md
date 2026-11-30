@@ -7,7 +7,7 @@ to read it first.
 **What you are deploying:** Alpha Phone's own backend. It provides sign-in (email code and
 Google), AI inference (Cerebras), voice, subscriptions (Stripe), Maps and the Gmail/Calendar
 connector, for the Android app `ai.alphacompute.alphaphone`. It runs entirely on Cloudflare
-Workers plus two Postgres databases and an Upstash Redis store. Nothing here changes the app that
+Workers plus two Postgres databases and a durable Redis REST cache in each environment. Nothing here changes the app that
 users have today. Phones keep using the current Cloud until a separate cutover release, which the
 owner approves (last section).
 
@@ -50,7 +50,7 @@ Worker names (from `cloud/resources.json`):
 |---|---|
 | **Cloudflare** (shared by both environments) | The account that owns the `alphacompute.cc` zone, on **Workers Paid with Containers** (the sign-in service runs in a Cloudflare container). Note its account ID. Create an API token for that account with Workers Scripts, Workers Routes, Workers KV, R2, Hyperdrive and Containers **Edit**, plus Zone **Read** and DNS **Edit** on `alphacompute.cc`. Do **not** use the Eliza Labs Cloudflare account. |
 | **Postgres**, two databases per environment | One for the Cloud (`DATABASE_URL`) and one for sign-in (`STEWARD_DATABASE_URL`). Use Neon, Supabase or Railway, reachable from the internet over TLS (Cloudflare Hyperdrive connects to the Cloud database). Use a **direct** connection string, not a transaction pooler (Supabase: port 5432, not 6543). The Cloud database role must be able to run `SELECT pg_catalog.pg_control_system()` (see step 4). |
-| **Upstash Redis** | Create a Redis database, then copy its REST URL and token. |
+| **Redis REST** | The Alpha Railway project has a persistent Redis volume and an authenticated HTTPS service for each environment. Store its endpoint and token in that environment’s private configuration. |
 | **Cerebras** | An API key (inference model `qwen-3.8-27b`). |
 | **Resend** | Add and verify the domain `alphacompute.cc` (it gives you DNS records to add in Cloudflare), then create an API key. |
 | **Google Cloud** (one AlphaCompute project) | An OAuth client of type *Web application*. Add these **Authorized redirect URIs** for each environment you deploy: `https://login.alphacompute.cc/auth/oauth/google/callback`, `https://api.alphacompute.cc/api/v1/oauth/google/callback`, and the same two with `login-staging.` and `api-staging.`. Configure the OAuth consent screen. Gmail and Calendar scopes need Google's verification before the public can use them; start that early (it can take weeks). Optional: a Maps Platform key restricted to Geocoding, Places and Routes. |
@@ -226,6 +226,7 @@ tenant, pricing and smoke.
 - In `eliza-research/alpha` → Settings → Environments, create `alpha-cloud-staging` and
   `alpha-cloud-production`. Give each two secrets:
   - `CLOUDFLARE_API_TOKEN`
+  - `INFERENCE_CACHE_URL` and `INFERENCE_CACHE_TOKEN` for that environment’s Redis REST service
   - `ALPHA_CLOUD_ENV`: the **entire completed** env file from step 3, including the generated
     values
 - Run it from Actions → Cloud deploy → *Run workflow*: choose the environment, `check` or
