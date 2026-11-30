@@ -79,8 +79,7 @@ pure val weight_readBackAnswered = 4
 ### Session authentication opens composing; sign-out or revocation wipes all drafts, requests and active send bindings, and ends a send still in flight or unconfirmed as refused
 
 The signed-out phone keeps no record of that send to read back, so the next
-session starts with nothing owed instead of a question about a message it
-cannot name.
+session starts with nothing owed.
 
 ```quint
 pure def canSessionChanged(c: Composer, authenticated: bool, by: Actor): bool =
@@ -362,6 +361,10 @@ pure def ownerAnswered(c: Composer, arrived: bool, by: Actor): Moved =
 ```quint
 pure def alwaysOwnerAskedOnlyAboutAnUnknownSend(c: Composer): bool =
   c.askOwner implies sendingUnknown(c)
+```
 
+### The owner can be asked whether a send arrived
+
+```quint
 pure def sometimesOwnerAskedWhetherASendArrived(c: Composer): bool = c.askOwner
 ```
