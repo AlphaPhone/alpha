@@ -1906,11 +1906,14 @@ describe("on a phone", () => {
     Object.assign(earlier, { title: "camera setup, moved" });
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
-    await drawn(() => {});
-    const rows = () => Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? "");
-    const at = (text: string) => rows().findIndex((row) => row.includes(text));
-    const ended = "Sent, not yet visible";
-    expect([at(ended) - at("I've proposed camera setup"), at("I've proposed lens check") > at(ended)]).toEqual([1, true]);
+    await vi.waitFor(async () => {
+      await drawn(() => {});
+      const rows = Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? "");
+      const earlierReply = rows.findIndex((row) => row.includes("I've proposed camera setup"));
+      const laterReply = rows.findIndex((row) => row.includes("I've proposed lens check"));
+      const outcome = rows.findIndex((row) => row.includes("Sent, not yet visible"));
+      expect([earlierReply >= 0, outcome - earlierReply, laterReply > outcome]).toEqual([true, 1, true]);
+    });
   });
 
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
@@ -1929,9 +1932,11 @@ describe("on a phone", () => {
     Object.assign(fields, { title: "camera setup, moved" });
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
-    await drawn(() => {});
-    const rows = Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? "");
-    expect(rows.at(-1)).toContain("Sent, not yet visible");
+    await vi.waitFor(async () => {
+      await drawn(() => {});
+      const rows = Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? "");
+      expect(rows.at(-1)).toContain("Sent, not yet visible");
+    });
   });
 
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"; spec/app/calendar/agent.md, "Only the owner approves, and approving sends the change once, under a new number"
