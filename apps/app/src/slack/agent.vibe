@@ -145,7 +145,7 @@ effect function applyApprovedMutation(
   channel: number,
   ts: number,
   tool: MutationTool,
-): Event!!(Slack | SlackLedger | MessagingSessions | Auth.Machine | Notices.Machine) {
+): Event!!(Slack | SlackLedger | MessagingSessions | Auth.Machine | Notices.Machine | Workspaces.Machine) {
   const ledger = try SlackLedger
   const payload = ledger.pendingAgentMutation()
   const ownerId = ledger.workspaceMeta(workspace)?.ownerUserId ?? ""
@@ -175,7 +175,10 @@ effect function applyApprovedMutation(
     const out = try runChannelAction(workspace, channel, (s, t, cid) => s.markRead(t, cid, latest), (_r, _cid, st) => st.setChannelRead(workspace, channel, latest))
     return { type: "answered", attempt: turn, ...out }
   }
-  const ok = try muteSlackNotices(workspace, channel, Boolean(payload.muted))
+  const muted = Boolean(payload.muted)
+  const ok = try muteSlackNotices(workspace, channel, muted)
+  const list = try Workspaces.Machine
+  if (ok && Workspaces.canMuteHeard(try list.get(), channel, muted)) try contained(list.send({ type: "muteHeard", channel, muted }), "Slack mute approved through Alpha")
   return { type: "answered", attempt: turn, ok, known: true }
 }
 
@@ -197,7 +200,7 @@ effect function readBackMutation(
 
 function carry(
   fx: Out,
-): Job<Event, Slack | SlackLedger | MessagingSessions | Auth.Machine | Composer.Machine | Notices.Machine, [by: Actor]> {
+): Job<Event, Slack | SlackLedger | MessagingSessions | Auth.Machine | Composer.Machine | Notices.Machine | Workspaces.Machine, [by: Actor]> {
   return match (fx) {
     when { tag: "RunReadTool", let tool, let workspace, let channel, let threadTs, let limit, let query }:
       run("slack-agent-read", executeReadTool(tool, workspace, channel, threadTs, limit, query), "Device");

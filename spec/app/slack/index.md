@@ -288,6 +288,16 @@ pure def restart(s: WorkspaceList): WorkspaceList =
   }
 ```
 
+### A channel mute the owner approved through Ask Alpha shows on the channel's mute control, which can undo it
+
+```quint
+pure def canMuteHeard(s: WorkspaceList, channel: int, muted: bool): bool =
+  channel > 0 and muted != s.mutedChannels.contains(channel)
+
+pure def muteHeard(s: WorkspaceList, channel: int, muted: bool): WorkspaceList =
+  { ...s, mutedChannels: if (muted) s.mutedChannels.union(Set(channel)) else s.mutedChannels.exclude(Set(channel)) }
+```
+
 ### Strict per-workspace isolation, credential-bound offline cache, single-use cursors and Home attention
 
 ```quint

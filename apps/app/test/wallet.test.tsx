@@ -243,6 +243,19 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await pressOnTop("Approve");
     await until(alpha, runtime, Sending, (s) => s.said === "Submitted");
     expect([world.wallet.decisions.slice(3), (await sending()).spent]).toEqual([[{ id: 3, decision: "approve" }, { id: 3, decision: "approve" }], [1, 2, 3]]);
+    await press("OK");
+
+    // spec/app/wallet/transfer.md, "The owner asks for a transfer of an amount written exactly in the asset's own units, to a recipient, once": the holding chosen stays chosen when a refresh lists the holdings in another order.
+    await press("Send");
+    await press("Send from 4 SOL on Solana");
+    world.wallet.holdings.reverse();
+    await later(alpha, 20_000);
+    await until(alpha, runtime, Ledger, (s) => s.holdings.status === "Loaded" && s.held[0]?.family === "Solana");
+    await fill("Recipient", payee);
+    await fill("Amount", "0.5");
+    await pressOnTop("Review");
+    await until(alpha, runtime, Sending, (s) => s.stage === "Reviewing");
+    expect(world.wallet.askings.at(-1)).toEqual({ family: "solana", recipient: payee, amount: "0.5" });
   });
 
   it("Decide what my agent asked (spec/app/wallet/index.md, \"Story: Decide what my agent asked\"; spec/app/wallet/transfer.md, \"Story: Decide what my agent asked\")", async () => {
