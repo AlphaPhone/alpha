@@ -63,7 +63,7 @@ it("Preserves the owner's tile selection when upgrading an earlier launcher reco
     }
   }
 
-  const explicit = await saved(written(own("Notes")));
+  const explicit = await saved(written([{ tag: "Own", view: "Notes" }]));
   expect(explicit).toEqual({ found: "Saved", tiles: own("Notes") });
 
   const duplicates = own("Notes", "Notes");
