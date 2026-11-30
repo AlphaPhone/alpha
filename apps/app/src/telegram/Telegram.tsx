@@ -522,6 +522,12 @@ function ConversationView({
   const canPostHere = composable(state);
 
   const compState = composer.state;
+  const missingSendRecord = snap.pendingSend === undefined;
+  const reportPreviousSend = (wasSent: boolean) => {
+    const ownerReadBack = { id: compState.sendOp.id, chat: compState.sendChat, wasSent };
+    withStore(runtime, (store) => store.update((current) => ({ ...current, ownerReadBack })));
+    void composer.send({ type: "readBack" }, "Owner");
+  };
   const isAlphaBar = compState.barTarget === "AlphaTarget";
   const alphaDraftText = compState.alphaRequests.find((item) => item.chat === state.chat)?.text ?? "";
   const chatDraftText = snap.drafts.get(state.chat) ?? "";
@@ -653,16 +659,21 @@ function ConversationView({
           ) : null}
           {state.read.status === "Failed" ? <Banner variant="destructive">Couldn’t load messages</Banner> : null}
           {!canPostHere ? <Banner variant="warn">Read-only channel</Banner> : null}
-          {compState.sendOp.outcome === "Unknown" && compState.sendChat === state.chat ? (
+          {compState.sendOp.outcome === "Unknown" && (compState.sendChat === state.chat || missingSendRecord) ? (
             <Banner
               variant="warn"
-              action={composer.can({ type: "readBack" }, "Owner") ? (
+              action={composer.can({ type: "readBack" }, "Owner") ? missingSendRecord ? (
+                <div className="flex gap-2">
+                  <Button size="sm" variant="outline" onClick={() => reportPreviousSend(true)}>It arrived</Button>
+                  <Button size="sm" variant="outline" onClick={() => reportPreviousSend(false)}>It didn’t arrive</Button>
+                </div>
+              ) : (
                 <Button size="sm" variant="outline" onClick={() => { void composer.send({ type: "readBack" }, "Owner"); }}>
                   Check status
                 </Button>
               ) : undefined}
             >
-              Send status unconfirmed
+              {missingSendRecord ? "Check the original Telegram chat. Did your earlier message arrive?" : "Send status unconfirmed"}
             </Banner>
           ) : null}
           <div role="log" aria-label="Telegram messages" className="flex flex-col gap-1.5">

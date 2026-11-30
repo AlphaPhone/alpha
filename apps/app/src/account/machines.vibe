@@ -157,7 +157,7 @@ effect function readOffersAndInvoices(check: number): Billing.Event!!(Cloud | Ac
   const shelf = try AccountShelf
   return effect {
     const offers = try timeout(tryPromise(() => cloud.client.plans()), "10 seconds")
-    const invoicesPage = ask(Cloud, HttpClientRequest.get("/api/v1/billing/invoices?limit=20"), InvoicePageSchema) catch () => undefined
+    const invoicesPage = ask(Cloud, HttpClientRequest.get("/api/v1/billing/invoices"), InvoicePageSchema) catch () => undefined
     try shelf.update((now) => ({
       ...now,
       offers,
@@ -168,6 +168,18 @@ effect function readOffersAndInvoices(check: number): Billing.Event!!(Cloud | Ac
 }
 
 const billingPortalUnavailable = "Could not open Stripe billing. Try again."
+
+effect function openBillingUrl(visit: number, signIn: number, session: string, targetUrl: string | undefined, label: string): void!!(AccountShelf | Billing.Machine | Session.Machine) {
+  const shelf = try AccountShelf
+  const billing = try Billing.Machine
+  const owner = try Session.Machine
+  const opened = targetUrl !== undefined ? try shelf.openExternal(targetUrl) : false
+  if (!opened && Session.currentSignIn(try owner.get()) === signIn
+    && (try contained(billing.send({ type: "returned", visit, signIn, session, now: untimed }), label))
+    && (try billing.get()).visit.number === visit) {
+    try shelf.update((now) => ({ ...now, portalNotice: billingPortalUnavailable }))
+  }
+}
 
 effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!BillingPorts {
   const cloud = try Cloud
@@ -183,40 +195,28 @@ effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!Billing
     |> HttpClientRequest.bodyJsonUnsafe(%, { planKey, idempotencyKey: key, presentation: "mobile" }), visit)
   if (Session.currentSignIn(try owner.get()) !== signIn) return
   const startedCheckout = asked.confirmed ? (checkoutFromResponse(asked.body) catch () => undefined) : undefined
-  if (startedCheckout === undefined) {
-    const unknown = !asked.known || asked.confirmed
+  if (startedCheckout?.status === "completed") {
+    try contained(billing.send({ type: "checkoutCompleted", visit, signIn, command: startedCheckout.commandId }), "rechecking a completed checkout")
+    return
+  }
+  if (startedCheckout?.status !== "open") {
+    const unknown = !asked.known || (asked.confirmed && startedCheckout === undefined)
     try contained(billing.send({ type: "checkoutUnopened", visit, signIn, unknown }), "settling unopened checkout")
     return
   }
-  if (startedCheckout.status === "open") {
-    const session = startedCheckout.sessionId
-    const kept = try contained(billing.send({
-      type: "checkoutOpened",
-      visit,
-      signIn,
-      command: startedCheckout.commandId,
-      session,
-      expiresAt: toMillis(startedCheckout.expiresAt),
-      now: untimed,
-    }), "keeping checkout")
-    if (!kept || !Billing.canReturned(try billing.get(), visit, signIn, session, 0)) return
-    try shelf.setCheckoutSession(session)
-    const opened = "checkoutUrl" in startedCheckout && (try shelf.openExternal(startedCheckout.checkoutUrl))
-    if (!opened && Session.currentSignIn(try owner.get()) === signIn
-      && (try contained(billing.send({ type: "returned", visit, signIn, session, now: untimed }), "leaving unopened checkout"))
-      && (try billing.get()).visit.number === visit) {
-      try shelf.update((now) => ({ ...now, portalNotice: billingPortalUnavailable }))
-    }
-    return
-  }
-  if (startedCheckout.status === "completed") {
-    const current = try billing.get()
-    const signIn = current.checkout.signIn
-    const session = current.checkout.session
-    if (Billing.canReturned(current, visit, signIn, session, 0)) {
-      try contained(billing.send({ type: "returned", visit, signIn, session, now: untimed }), "checkout already completed")
-    }
-  }
+  const session = startedCheckout.sessionId
+  const kept = try contained(billing.send({
+    type: "checkoutOpened",
+    visit,
+    signIn,
+    command: startedCheckout.commandId,
+    session,
+    expiresAt: toMillis(startedCheckout.expiresAt),
+    now: untimed,
+  }), "keeping checkout")
+  if (!kept || !Billing.canReturned(try billing.get(), visit, signIn, session, 0)) return
+  try shelf.setCheckoutSession(session)
+  try openBillingUrl(visit, signIn, session, "checkoutUrl" in startedCheckout ? startedCheckout.checkoutUrl : undefined, "leaving unopened checkout")
 }
 
 effect function openPortalVisit(visit: number, preferredUrl?: string): void!!(Cloud | AccountShelf | Billing.Machine | Session.Machine) {
@@ -230,12 +230,7 @@ effect function openPortalVisit(visit: number, preferredUrl?: string): void!!(Cl
     ? preferredUrl
     : (ask(Cloud, HttpClientRequest.post("/api/v1/subscriptions/portal"), PortalReply) catch () => undefined)?.url
   if (Session.currentSignIn(try owner.get()) !== signIn || !Billing.canReturned(try billing.get(), visit, signIn, "", 0)) return
-  const opened = targetUrl !== undefined ? try shelf.openExternal(targetUrl) : false
-  if (!opened && Session.currentSignIn(try owner.get()) === signIn
-    && (try contained(billing.send({ type: "returned", visit, signIn, session: "", now: untimed }), "leaving unopened billing portal"))
-    && (try billing.get()).visit.number === visit) {
-    try shelf.update((now) => ({ ...now, portalNotice: billingPortalUnavailable }))
-  }
+  try openBillingUrl(visit, signIn, "", targetUrl, "leaving unopened billing portal")
 }
 
 effect function confirmCheckoutAttempt(attempt: number): Billing.Event!!(Cloud | AccountShelf | Billing.Machine) {
