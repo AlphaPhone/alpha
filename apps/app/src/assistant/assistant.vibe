@@ -875,7 +875,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         show({ type: "acknowledge", turn: ticket, units: said.length }, () => {
           if (board.draftSeat !== seat) return
           acknowledged = true
-          if (board.snapshot().reply === "") board.change({ label: said })
+          board.change({ reply: "", label: said })
         })
       },
       onStatus: (activity: string) => { if (board.draftSeat === seat && labelled()) board.change({ label: activity }) },
