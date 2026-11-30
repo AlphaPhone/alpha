@@ -215,7 +215,6 @@ effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!Billing
 }
 
 effect function openPortalVisit(visit: number, preferredUrl?: string): void!!(Cloud | AccountShelf | Billing.Machine | Session.Machine) {
-  const shelf = try AccountShelf
   const billing = try Billing.Machine
   const owner = try Session.Machine
   const signIn = Session.currentSignIn(try owner.get())
