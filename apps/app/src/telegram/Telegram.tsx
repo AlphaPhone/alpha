@@ -28,7 +28,7 @@ import {
   TabsTrigger,
   WalletQr,
 } from "@repo/ui";
-import { Effect, type ManagedRuntime } from "effect";
+import { Effect, Exit, type ManagedRuntime } from "effect";
 import { ArrowLeft, Bell, BellOff, LogOut, MessageSquare, MoreVertical } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { Machine as ChatListMachine } from "../../gen/app__telegram.effect.vibe";
@@ -53,6 +53,7 @@ import { untimed } from "../runtime/index.vibe";
 import { Time } from "../runtime/index.vibe";
 import {
   TelegramStore,
+  type TelegramSnapshot,
   chatKindOf,
   dialogTitle,
   isDialogMuted,
@@ -83,8 +84,26 @@ const TROUBLE_MESSAGES: Readonly<Partial<Record<Trouble, string>>> = {
 
 const QUICK_REACTION = "👍";
 
-function withStore<A>(runtime: Runtime, fn: (store: TelegramStore["Service"]) => Effect.Effect<A>): A {
-  return runtime.runSync(Effect.flatMap(TelegramStore, fn));
+function runStore<A>(
+  runtime: Runtime,
+  fn: (store: TelegramStore["Service"]) => Effect.Effect<A>,
+  after?: (value: A) => void,
+): void {
+  void runtime.runPromiseExit(Effect.flatMap(TelegramStore, fn)).then((exit) => {
+    if (Exit.isSuccess(exit)) after?.(exit.value);
+  });
+}
+
+function updateChatDraft(
+  current: TelegramSnapshot,
+  chat: number,
+  text: string,
+  clearStaged = false,
+): TelegramSnapshot {
+  const drafts = new Map(current.drafts);
+  if (text === "") drafts.delete(chat);
+  else drafts.set(chat, text);
+  return clearStaged ? { ...current, drafts, agentStagedDraft: undefined } : { ...current, drafts };
 }
 
 function formatUnixTime(seconds: number): string {
@@ -331,18 +350,22 @@ function ChatListView({
   const { state, can, send } = list;
 
   const openDialog = (dialog: TelegramDialogSummary) => {
-    const chatId = withStore(runtime, (store) => store.chatIdOf(dialog.peer_key));
     const kind = chatKindOf(dialog, snap.chats);
-    const event = { type: "openChat", chat: chatId, kind, canPost: dialog.can_post, front: true } as const;
-    if (conv.can(event)) void conv.send(event);
+    runStore(runtime, (store) => store.chatIdOf(dialog.peer_key), (chatId) => {
+      if (chatId <= 0) return;
+      const event = { type: "openChat", chat: chatId, kind, canPost: dialog.can_post, front: true } as const;
+      if (conv.can(event)) void conv.send(event);
+    });
   };
 
   const openPeerKey = (peerKey: string) => {
     const found = snap.dialogs.find((item) => item.peer_key === peerKey);
     if (found) { openDialog(found); return; }
-    const chatId = withStore(runtime, (store) => store.chatIdOf(peerKey));
-    const event = { type: "openChat", chat: chatId, kind: "DirectMessage" as const, canPost: true, front: true } as const;
-    if (conv.can(event)) void conv.send(event);
+    runStore(runtime, (store) => store.chatIdOf(peerKey), (chatId) => {
+      if (chatId <= 0) return;
+      const event = { type: "openChat", chat: chatId, kind: "DirectMessage" as const, canPost: true, front: true } as const;
+      if (conv.can(event)) void conv.send(event);
+    });
   };
 
   const selectTab = (value: string) => {
@@ -513,7 +536,7 @@ function ConversationView({
   if (!conv.state || !composer.state || conv.state.chat === 0) return null;
 
   const { state, can, send } = conv;
-  const peerKey = withStore(runtime, (store) => store.peerKeyOf(state.chat));
+  const peerKey = runtime.runSync(Effect.flatMap(TelegramStore, (store) => store.peerKeyOf(state.chat)));
   const dialog = peerKey === undefined ? undefined : snap.dialogs.find((item) => item.peer_key === peerKey);
   const title = dialog === undefined ? (peerKey ?? "Chat") : dialogTitle(dialog, snap.users, snap.chats);
   const messages = peerKey === undefined ? [] : (snap.historyByPeer.get(peerKey) ?? []);
@@ -525,8 +548,9 @@ function ConversationView({
   const missingSendRecord = snap.pendingSend === undefined;
   const reportPreviousSend = (wasSent: boolean) => {
     const ownerReadBack = { id: compState.sendOp.id, chat: compState.sendChat, wasSent };
-    withStore(runtime, (store) => store.update((current) => ({ ...current, ownerReadBack })));
-    void composer.send({ type: "readBack" }, "Owner");
+    runStore(runtime, (store) => store.update((current) => ({ ...current, ownerReadBack })), () => {
+      if (composer.can({ type: "readBack" }, "Owner")) void composer.send({ type: "readBack" }, "Owner");
+    });
   };
   const isAlphaBar = compState.barTarget === "AlphaTarget";
   const alphaDraftText = compState.alphaRequests.find((item) => item.chat === state.chat)?.text ?? "";
@@ -546,10 +570,7 @@ function ConversationView({
       : undefined;
 
   const writeDraft = (next: string) => {
-    if (isEditing) {
-      setEditText(next);
-      return;
-    }
+    if (isEditing) { setEditText(next); return; }
     if (isAlphaBar) {
       const event = { type: "typeAlphaRequest", chat: state.chat, text: next } as const;
       if (composer.can(event, "Owner")) void composer.send(event, "Owner");
@@ -557,35 +578,27 @@ function ConversationView({
     }
     const event = { type: "typeDraft", empty: next.trim() === "" } as const;
     if (!composer.can(event, "Owner")) return;
-    withStore(runtime, (store) => store.update((current) => {
-      const nextDrafts = new Map(current.drafts);
-      if (next === "") nextDrafts.delete(state.chat);
-      else nextDrafts.set(state.chat, next);
-      return { ...current, drafts: nextDrafts };
-    }));
-    void composer.send(event, "Owner");
+    const chat = state.chat;
+    runStore(runtime, (store) => store.update((current) => updateChatDraft(current, chat, next)), () => {
+      if (composer.can(event, "Owner")) void composer.send(event, "Owner");
+    });
   };
 
   const sendMessage = () => {
     if (isEditing && editMessageId !== undefined) {
       const editEvent = { type: "startEdit", msg: editMessageId } as const;
-      if (!can(editEvent) || editText.trim() === "") return;
-      withStore(runtime, (store) => store.update((current) => ({
-        ...current,
-        editDraft: { chat: state.chat, messageId: editMessageId, text: editText.trim() },
-      })));
+      const trimmed = editText.trim();
+      if (!can(editEvent) || trimmed === "") return;
+      const editDraft = { chat: state.chat, messageId: editMessageId, text: trimmed };
       setEditMessageId(undefined);
       setEditText("");
-      void send(editEvent);
+      runStore(runtime, (store) => store.update((current) => ({ ...current, editDraft })), () => {
+        if (can(editEvent)) void send(editEvent);
+      });
       return;
     }
-    if (isAlphaBar) {
-      const alphaSend = { type: "sendAlphaRequest", chat: state.chat } as const;
-      if (composer.can(alphaSend, "Owner")) void composer.send(alphaSend, "Owner");
-      return;
-    }
-    const ownerSend = { type: "send" } as const;
-    if (composer.can(ownerSend, "Owner")) void composer.send(ownerSend, "Owner");
+    const event = isAlphaBar ? ({ type: "sendAlphaRequest", chat: state.chat } as const) : ({ type: "send" } as const);
+    if (composer.can(event, "Owner")) void composer.send(event, "Owner");
   };
 
   const stagedAlpha = compState.chat === state.chat && compState.slot.author === "AlphaWrote" && chatDraftText !== ""
@@ -600,12 +613,11 @@ function ConversationView({
         : undefined,
       onUndo: composer.can({ type: "undoAlphaDraft", now: untimed }, "Owner")
         ? () => {
-          withStore(runtime, (store) => store.update((current) => {
-            const nextDrafts = new Map(current.drafts);
-            nextDrafts.delete(state.chat);
-            return { ...current, drafts: nextDrafts, agentStagedDraft: undefined };
-          }));
-          void composer.send({ type: "undoAlphaDraft", now: untimed }, "Owner");
+          const chat = state.chat;
+          const undoEvent = { type: "undoAlphaDraft", now: untimed } as const;
+          runStore(runtime, (store) => store.update((current) => updateChatDraft(current, chat, "", true)), () => {
+            if (composer.can(undoEvent, "Owner")) void composer.send(undoEvent, "Owner");
+          });
         }
         : undefined,
     }

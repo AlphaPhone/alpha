@@ -63,7 +63,10 @@ async function controlJson(origin: string, path: string, body?: unknown): Promis
   return response.json();
 }
 
-function buildTestLayer(origin: string) {
+function buildTestLayer(
+  origin: string,
+  kvLayer: Layer.Layer<KeyValueStore.KeyValueStore> = KeyValueStore.layerMemory,
+) {
   const base = Layer.mergeAll(
     browserDevice,
     browserVoiceBridge,
@@ -72,7 +75,7 @@ function buildTestLayer(origin: string) {
     Layer.provide(telegramAt(origin), NodeHttpClient.layerNodeHttp),
     Layer.provideMerge(Layer.effectDiscard(TestClock.setTime(1_700_000_000_000)), TestClock.layer()),
   );
-  const platform = Layer.provideMerge(grounded, Layer.provideMerge(base, KeyValueStore.layerMemory));
+  const platform = Layer.provideMerge(grounded, Layer.provideMerge(base, kvLayer));
   const prefsLayer = Preferences.machine();
   const appMachines = whole(together(shell, toasts, telegramResident));
   return Layer.provideMerge(appMachines, Layer.merge(platform, prefsLayer));
@@ -182,12 +185,32 @@ describe("Telegram user-account client over live HTTP+SSE provider", () => {
     await provider.stop();
   });
 
-  beforeEach(async () => {
-    await controlJson(provider.origin, "/__control/reset", {});
+  async function unmountScreen(): Promise<void> {
+    if (root) {
+      const mounted = root;
+      root = undefined;
+      await drawn(() => {
+        mounted.unmount();
+      });
+    }
+    if (runtime) {
+      const active = runtime;
+      runtime = undefined;
+      await active.dispose();
+    }
+    container?.remove();
+    container = undefined;
+  }
+
+  async function mountScreen(
+    kvLayer: Layer.Layer<KeyValueStore.KeyValueStore> = KeyValueStore.layerMemory,
+  ): Promise<TestRuntime> {
+    await unmountScreen();
     document.body.innerHTML = "";
-    const layer = buildTestLayer(provider.origin);
-    runtime = ManagedRuntime.make(layer);
-    await runtime.runPromise(
+    const layer = buildTestLayer(provider.origin, kvLayer);
+    const activeRuntime = ManagedRuntime.make(layer);
+    runtime = activeRuntime;
+    await activeRuntime.runPromise(
       Effect.gen(function* () {
         const shellMachine = yield* Shell.Machine;
         yield* Effect.ignore(shellMachine.send({ type: "openView", view: "Telegram" }));
@@ -223,28 +246,18 @@ describe("Telegram user-account client over live HTTP+SSE provider", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    const activeRuntime = runtime;
     await drawn(() => {
       root?.render(<TelegramScreen runtime={activeRuntime} />);
     });
+    return activeRuntime;
+  }
+
+  beforeEach(async () => {
+    await controlJson(provider.origin, "/__control/reset", {});
+    await mountScreen();
   });
 
-  afterEach(async () => {
-    if (root) {
-      const mounted = root;
-      root = undefined;
-      await drawn(() => {
-        mounted.unmount();
-      });
-    }
-    if (runtime) {
-      const active = runtime;
-      runtime = undefined;
-      await active.dispose();
-    }
-    container?.remove();
-    container = undefined;
-  });
+  afterEach(unmountScreen);
 
   // spec/app/telegram/auth.md, "Story: Sign in to my Telegram user account"
   it("authenticates via Phone->OTP, 2FA password, and QR login while rejecting bot tokens and honoring FloodWait", async () => {
@@ -615,6 +628,72 @@ describe("Telegram user-account client over live HTTP+SSE provider", () => {
     const afterSignOutSnap = await rt.runPromise(TelegramStore.use((s) => s.get()));
     expect(afterSignOutSnap.dialogs).toEqual([]);
     expect(afterSignOutSnap.drafts.size).toBe(0);
+  });
+
+  // spec/app/telegram/index.md, "Story: Browse and search my Telegram chats"; spec/app/telegram/composer.md, "Only the owner's tap sends: Recorded before Sent, read-back only on Unknown, confirmed clears the draft"
+  it('opens chats, writes drafts, and settles owner read-back without AsyncFiberError over async KeyValueStore and contested store writes (spec/app/telegram/composer.md, "Story: Draft and send Telegram messages under my sole authority")', async () => {
+    const values = new Map<string, string>();
+    let holdNextStoreWrite: {
+      readonly entered: PromiseWithResolvers<void>;
+      readonly release: PromiseWithResolvers<void>;
+    } | undefined;
+    const asyncKv = Layer.succeed(
+      KeyValueStore.KeyValueStore,
+      KeyValueStore.makeStringOnly({
+        get: (key) => Effect.promise(() => Promise.resolve(values.get(key))),
+        set: (key, value) => Effect.promise(async () => {
+          await Promise.resolve();
+          if (key === "alpha/app/telegram/store@1" && holdNextStoreWrite !== undefined) {
+            const held = holdNextStoreWrite;
+            holdNextStoreWrite = undefined;
+            held.entered.resolve();
+            await held.release.promise;
+          }
+          values.set(key, value);
+        }),
+        remove: (key) => Effect.promise(() => {
+          values.delete(key);
+          return Promise.resolve();
+        }),
+        clear: Effect.promise(() => {
+          values.clear();
+          return Promise.resolve();
+        }),
+        size: Effect.promise(() => Promise.resolve(values.size)),
+        keys: Effect.promise(() => Promise.resolve([...values.keys()])),
+      }),
+    );
+
+    const asyncRt = await mountScreen(asyncKv);
+    await clickButton("Continue");
+    await signIn(asyncRt);
+
+    await clickRowContaining("Alpha Core");
+    await until(asyncRt, convChanges, (s) => s.chat > 0 && s.newestLoaded);
+    await until(asyncRt, compChanges, (s) => s.chat > 0 && s.canPost);
+
+    await fillField("Message", "Async store draft");
+    await until(asyncRt, compChanges, (s) => s.slot.author === "OwnerWrote");
+
+    await controlJson(provider.origin, "/__control/fault", { path: "/rpc/messages.sendMessage", status: 503, remaining: 1 });
+    await clickButton("Send");
+    await until(asyncRt, compChanges, (s) => s.sendOp.outcome === "Unknown");
+
+    await asyncRt.runPromise(TelegramStore.use((store) => store.update((snap) => ({ ...snap, pendingSend: undefined }))));
+    await vi.waitFor(() => expect(findButton("It arrived")).toBeDefined());
+
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    holdNextStoreWrite = { entered, release };
+    const contested = asyncRt.runPromise(TelegramStore.use((store) => store.chatIdOf("user:contested-lock")));
+    await entered.promise;
+
+    await clickButton("It arrived");
+    release.resolve();
+    await contested;
+
+    await until(asyncRt, compChanges, (s) => s.sendOp.outcome === "Confirmed" && s.readback.status !== "Loading");
+    expect((await asyncRt.runPromise(Composer.Machine.use((machine) => machine.get()))).sendOp.outcome).toBe("Confirmed");
   });
 });
 
