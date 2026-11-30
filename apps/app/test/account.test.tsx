@@ -26,7 +26,7 @@ import { AccountShelf } from "../src/account/bridge.vibe";
 import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/account/index.tsx";
 import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileShelf } from "../src/account/profile.vibe";
-import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LOCAL_MODEL_KEY } from "../src/platform/index.vibe";
+import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_KEY, LOCAL_MODEL_KEY, VOICE_MODE_KEY } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
 import { rooted, together, untimed, whole } from "../src/runtime/index.vibe";
@@ -591,6 +591,8 @@ describe("Account", () => {
       });
     });
     expect(storeMap.get(AI_MODE_KEY)).toBe("local");
+    expect(storeMap.get(LLM_MODE_KEY)).toBe("local");
+    expect(storeMap.get(VOICE_MODE_KEY)).toBe("local");
     expect(storeMap.get(LOCAL_MODEL_KEY)).toBe(DEFAULT_LOCAL_MODEL_ID);
 
     const { startupRoot: restartedRoot } = await bootStartupSignIn(platform);
@@ -700,15 +702,33 @@ describe("Account", () => {
     const { alpha, scene, runtime } = await bootFreeAccount();
 
     await openAccountTab(alpha, "AI");
-    expect(document.body.textContent).toContain("On-Device (No Sign-In)");
+    expect(document.body.textContent).toContain("Language Model");
+    expect(document.body.textContent).toContain("On-Device (Gemma 4)");
+    expect(document.body.textContent).toContain("Voice");
+    expect(document.body.textContent).toContain("On-Device (Paradee)");
     expect(document.body.textContent).toContain("Gemma 4 E2B IT (Q4_0)");
     expect(document.body.textContent).toContain("Qwen 3.5 4B (Q4_K_M)");
 
-    const localModeBtn = Array.from(document.querySelectorAll("button")).find((btn) => btn.textContent === "On-Device (No Sign-In)");
+    const localModeBtn = Array.from(document.querySelectorAll("button")).find((btn) => btn.textContent === "On-Device (Gemma 4)");
     await drawn(async () => {
       localModeBtn?.click();
       await vi.waitFor(() => expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode).toBe("local"));
     });
+    expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).voiceMode).toBe("cloud");
+
+    const localVoiceBtn = Array.from(document.querySelectorAll("button")).find((btn) => btn.textContent === "On-Device (Paradee)");
+    await drawn(async () => {
+      localVoiceBtn?.click();
+      await vi.waitFor(() => expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).voiceMode).toBe("local"));
+    });
+    expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode).toBe("local");
+
+    const cloudVoiceBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-alpha-voice-selector] button")).find((btn) => btn.textContent === "Eliza Cloud");
+    await drawn(async () => {
+      cloudVoiceBtn?.click();
+      await vi.waitFor(() => expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).voiceMode).toBe("cloud"));
+    });
+    expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode).toBe("local");
 
     await selectAccountTab("Billing");
     expect(document.body.textContent).toContain("On-device AI");

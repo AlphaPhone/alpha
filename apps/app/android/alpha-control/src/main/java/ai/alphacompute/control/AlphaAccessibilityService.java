@@ -48,6 +48,13 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         void onPhysicalPreemption(String packageName);
     }
 
+    /** Lifecycle and foreground listener used by the always-floating Ask Alpha native overlay. */
+    public interface OverlayLifecycleListener {
+        void onAccessibilityConnected(AlphaAccessibilityService service);
+        void onAccessibilityDisconnected();
+        void onForegroundWindowChanged(String packageName, String activityName, boolean protectedScreen, boolean blockedTarget);
+    }
+
     /** Immutable normalized UI node snapshot exported to the resident agent. */
     public static final class SerializedNode {
         public final String nodeId;
@@ -135,9 +142,11 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     private static final String TAG_SERVICE = "AlphaAccessibilityService";
     private static final String TAG_POLICY = "AlphaControlPolicy";
+    private static final String SELF_PACKAGE = "ai.alphacompute.alphaphone";
     private static final long RETRY_OBSERVE_INTERVAL_MS = 400L;
     private static final AtomicReference<AlphaAccessibilityService> LIVE = new AtomicReference<>();
     private static final AtomicReference<ControlListener> LISTENER = new AtomicReference<>();
+    private static final AtomicReference<OverlayLifecycleListener> OVERLAY_LISTENER = new AtomicReference<>();
     private static final Map<String, String> ASSIST_WEB_URIS = new ConcurrentHashMap<>();
     private static final AtomicBoolean ACTUATION_IN_PROGRESS = new AtomicBoolean(false);
     private static final Executor SCREENSHOT_EXECUTOR = Executors.newSingleThreadExecutor((runnable) -> {
@@ -167,6 +176,25 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         LISTENER.set(listener);
     }
 
+    /** Register the always-floating overlay lifecycle listener, immediately notifying if already connected. */
+    public static void setOverlayLifecycleListener(OverlayLifecycleListener listener) {
+        OVERLAY_LISTENER.set(listener);
+        AlphaAccessibilityService current = LIVE.get();
+        if (listener != null && current != null) {
+            listener.onAccessibilityConnected(current);
+        }
+    }
+
+    /** Returns the last observed non-overlay foreground application package name. */
+    public String currentForegroundPackage() {
+        return activePackage;
+    }
+
+    /** Returns the last observed non-overlay foreground activity class name. */
+    public String currentForegroundActivity() {
+        return activeActivity;
+    }
+
     /** Record a canonical URL supplied by VoiceInteractionSession AssistContent.getWebUri(). */
     public static void updateAssistWebUri(String packageName, String webUri) {
         if (packageName == null || packageName.isBlank()) return;
@@ -189,6 +217,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         Log.i(TAG_SERVICE, "event=connected tier=TierAccessibility");
         ControlListener listener = LISTENER.get();
         if (listener != null) listener.onServiceStateChanged(true);
+        OverlayLifecycleListener overlayListener = OVERLAY_LISTENER.get();
+        if (overlayListener != null) overlayListener.onAccessibilityConnected(this);
     }
 
     @Override
@@ -200,11 +230,15 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             if (listener != null) listener.onPhysicalPreemption(activePackage);
             return;
         }
+        CharSequence rawEventPkg = event.getPackageName();
+        if (rawEventPkg != null && SELF_PACKAGE.equals(rawEventPkg.toString())) {
+            return;
+        }
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             String previousPackage = activePackage;
             CharSequence pkg = event.getPackageName();
             CharSequence cls = event.getClassName();
-            if (pkg != null && pkg.length() > 0) {
+            if (pkg != null && pkg.length() > 0 && !SELF_PACKAGE.equals(pkg.toString())) {
                 activePackage = pkg.toString();
             }
             activeActivity = resolveNextActivity(
@@ -219,6 +253,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 lastObservedNodes.set(0);
                 lastRetryObserveElapsedMs.set(0L);
             }
+            notifyOverlayForeground(activePackage, activeActivity);
             ControlListener listener = LISTENER.get();
             if (listener != null) {
                 if (AlphaControlPolicy.isBlockedTarget(activePackage, activeActivity)) {
@@ -283,6 +318,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         lastRetryObserveElapsedMs.set(0L);
         ControlListener listener = LISTENER.get();
         if (listener != null) listener.onServiceStateChanged(false);
+        OverlayLifecycleListener overlayListener = OVERLAY_LISTENER.get();
+        if (overlayListener != null) overlayListener.onAccessibilityDisconnected();
         super.onDestroy();
     }
 
@@ -313,17 +350,17 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         boolean flagSecure = activeWindowFlagSecure;
 
         AccessibilityNodeInfo primaryRoot = primaryAppWindow != null ? primaryAppWindow.getRoot() : null;
-        if (primaryRoot == null) {
+        if (primaryRoot == null && !isSelfNode(activeWindowRoot)) {
             primaryRoot = activeWindowRoot;
         }
-        if (primaryRoot == null) {
+        if (primaryRoot == null && !isSelfNode(sourceRoot)) {
             primaryRoot = sourceRoot;
         }
         if (primaryAppWindow != null) {
             CharSequence title = primaryAppWindow.getTitle();
             if (title != null) windowTitle = title.toString();
         }
-        if (primaryRoot != null && primaryRoot.getPackageName() != null) {
+        if (primaryRoot != null && primaryRoot.getPackageName() != null && !isSelfNode(primaryRoot)) {
             pkg = primaryRoot.getPackageName().toString();
         }
         if (hasSystemSecurityOverlay(windows)) {
@@ -588,15 +625,47 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
     }
 
+    private void notifyOverlayForeground(String pkg, String activity) {
+        OverlayLifecycleListener overlayListener = OVERLAY_LISTENER.get();
+        if (overlayListener == null) return;
+        KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+        boolean locked = keyguard != null && (keyguard.isKeyguardLocked() || keyguard.isDeviceLocked());
+        List<AccessibilityWindowInfo> windows = getWindows();
+        AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
+        AccessibilityNodeInfo primaryRoot = primary != null ? primary.getRoot() : null;
+        boolean sensitive = isSensitiveViewActive(windows, primaryRoot);
+        boolean securityOverlay = hasSystemSecurityOverlay(windows);
+        String effectivePkg = securityOverlay ? "com.android.permissioncontroller" : (pkg == null ? "" : pkg);
+        boolean privateTab = AlphaControlPolicy.isPrivateBrowserWindow(
+            effectivePkg,
+            primary != null && primary.getTitle() != null ? primary.getTitle().toString() : "",
+            activeWindowFlagSecure
+        );
+        boolean protectedScreen = locked || activeWindowFlagSecure || privateTab || sensitive || securityOverlay;
+        boolean blockedTarget = !effectivePkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(effectivePkg, activity);
+        overlayListener.onForegroundWindowChanged(effectivePkg, activity == null ? "" : activity, protectedScreen, blockedTarget);
+    }
+
+    private static boolean isSelfNode(AccessibilityNodeInfo node) {
+        if (node == null || node.getPackageName() == null) return false;
+        return SELF_PACKAGE.equals(node.getPackageName().toString());
+    }
+
+    private static boolean isSelfOverlayWindow(AccessibilityWindowInfo window) {
+        if (window == null) return true;
+        if (window.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) return true;
+        return isSelfNode(window.getRoot());
+    }
+
     private static AccessibilityWindowInfo findPrimaryAppWindow(List<AccessibilityWindowInfo> windows) {
         if (windows == null) return null;
         for (AccessibilityWindowInfo window : windows) {
-            if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION && window.isActive()) {
+            if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION && window.isActive() && !isSelfOverlayWindow(window)) {
                 return window;
             }
         }
         for (AccessibilityWindowInfo window : windows) {
-            if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
+            if (window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION && !isSelfOverlayWindow(window)) {
                 return window;
             }
         }

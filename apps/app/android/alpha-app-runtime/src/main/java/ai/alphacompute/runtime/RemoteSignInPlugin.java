@@ -38,7 +38,9 @@ public final class RemoteSignInPlugin extends Plugin {
         @Override public void onEvent(String subId, long index, String eventJson) {
             if (destroyed) return;
             String eventName = subId == null || subId.isBlank() ? "signInSettled" : subId;
-            if (!"signInSettled".equals(eventName) && !"billingReturned".equals(eventName)) {
+            if (!"signInSettled".equals(eventName)
+                && !"billingReturned".equals(eventName)
+                && !"signInReadinessChanged".equals(eventName)) {
                 return;
             }
             JSObject payload;
@@ -129,40 +131,76 @@ public final class RemoteSignInPlugin extends Plugin {
         String argsJson = call.getData() == null ? "{}" : call.getData().toString();
         try {
             workers.execute(() -> {
+                boolean statusQuery = "status".equals(method);
                 IAlphaPlatformBroker broker = connector == null ? null : connector.connect();
                 if (broker == null) {
-                    call.reject("SignInUnavailable", "SignInUnavailable");
+                    if (statusQuery) {
+                        call.resolve(signedOutStatus());
+                    } else {
+                        call.reject("SignInUnavailable", "SignInUnavailable");
+                    }
                     return;
                 }
                 ensureObserverRegistered(broker);
                 try {
                     String raw = broker.signInCall(method, argsJson);
                     if (raw == null || raw.isBlank()) {
-                        call.reject("Rejected", "Rejected");
+                        if (statusQuery) {
+                            call.resolve(signedOutStatus());
+                        } else {
+                            call.reject("Rejected", "Rejected");
+                        }
                         return;
                     }
                     JSObject parsed = new JSObject(raw);
                     if (parsed.has("error") && !parsed.optBoolean("ok", true)) {
+                        if (statusQuery) {
+                            call.resolve(signedOutStatus());
+                            return;
+                        }
                         String code = parsed.optString("error", "Rejected");
                         String message = parsed.optString("message", code);
                         call.reject(message, code);
                         return;
                     }
-                    if ("status".equals(method)) {
+                    if (statusQuery) {
                         call.resolve(normalizeStatusReply(parsed));
                         return;
                     }
                     call.resolve(parsed);
                 } catch (JSONException malformed) {
-                    call.reject("MalformedSignInReply", "MalformedSignInReply");
+                    if (statusQuery) {
+                        call.resolve(signedOutStatus());
+                    } else {
+                        call.reject("MalformedSignInReply", "MalformedSignInReply");
+                    }
                 } catch (RemoteException | SecurityException refused) {
+                    if (statusQuery && refused instanceof RemoteException) {
+                        call.resolve(signedOutStatus());
+                        return;
+                    }
                     String code = refused instanceof SecurityException ? "Rejected" : "SignInUnavailable";
                     call.reject(code, code);
                 }
             });
         } catch (RejectedExecutionException closed) {
-            call.reject("SignInUnavailable", "SignInUnavailable");
+            if ("status".equals(method)) {
+                call.resolve(signedOutStatus());
+            } else {
+                call.reject("SignInUnavailable", "SignInUnavailable");
+            }
         }
+    }
+
+    private static JSObject signedOutStatus() {
+        return new JSObject()
+            .put("environment", "production")
+            .put("methodsKnown", false)
+            .put("email", false)
+            .put("sms", false)
+            .put("google", false)
+            .put("googleMode", "browser")
+            .put("account", new JSObject().put("signedIn", false));
     }
 
     private static JSObject normalizeStatusReply(JSObject raw) throws JSONException {

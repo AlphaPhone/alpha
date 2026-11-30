@@ -13,7 +13,7 @@ android_app {
         local_include_dirs: ["aidl"],
     },
     privileged: true,
-    product_specific: true,
+    system_ext_specific: true,
     certificate: "platform",
     platform_apis: true,
     required: ["AlphaControlBridgePrivappPermissions"],
@@ -24,5 +24,5 @@ prebuilt_etc {
     src: "privapp-permissions-alpha-control.xml",
     sub_dir: "permissions",
     filename_from_src: true,
-    product_specific: true,
+    system_ext_specific: true,
 }

@@ -5,6 +5,7 @@ import { fresh } from "../runtime/index.vibe"
 import { Agent } from "./agent.vibe"
 import { registered } from "./device.vibe"
 import { pageMicrophone, pageSpeechBase, pageSpeechRelay } from "./pageSpeech.ts"
+import { readInProcessSharedPreference } from "./sharedStore.vibe"
 import { TurnGap } from "./turnGap.ts"
 
 export type VoiceGrant = "granted" | "denied" | "prompt" | "unknown"
@@ -154,6 +155,25 @@ module capacitor {
     return (signIn ??= signInClient())
   }
 
+  interface SharedPrefsPlugin {
+    get(options: { readonly key: string }): Promise<{ readonly value?: string | null }>
+  }
+
+  let sharedPrefs: SharedPrefsPlugin | undefined
+  /** @throws {never} */
+  export function sharedPrefsPlugin(): SharedPrefsPlugin {
+    return (sharedPrefs ??= registerPlugin<SharedPrefsPlugin>("AlphaPreferences"))
+  }
+
+  /** @throws {never} */
+  export function readLocalStorageKey(key: string): string | undefined {
+    try {
+      return typeof localStorage !== "undefined" ? (localStorage.getItem(key) ?? undefined) : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   /** @throws {never} */
   export function makeAbort(): AbortController {
     return new AbortController()
@@ -166,7 +186,7 @@ module capacitor {
     }
   }
 }
-import { type NativePageSpeech, type SavedNoteWindow, localPlugin, makeAbort, makeSessionGuard, readSavedNote, readVoicemail, relayPlugin, signInAccounts } from capacitor
+import { type NativePageSpeech, type SavedNoteWindow, localPlugin, makeAbort, makeSessionGuard, readLocalStorageKey, readSavedNote, readVoicemail, relayPlugin, sharedPrefsPlugin, signInAccounts } from capacitor
 export { type NativePageSpeech, type SavedNoteWindow, readSavedNote, signInAccounts }
 
 export error VoiceBridgeFailed { method: string; cause: unknown }
@@ -243,6 +263,7 @@ export effect function transcribeVoicemail(id: string): string!VoiceBridgeFailed
 }
 const CLOUD_STREAM_PLUGIN = "ElizaCloudSpeech"
 const SIGN_IN_PLUGIN = "ElizaSignIn"
+const PREFS_PLUGIN = "AlphaPreferences"
 /** The cloud the phone signs in to, whose account the relay speaks for. */
 export const CLOUD_ENVIRONMENT = "production" as EnvironmentName
 /** The key a page names to its own Cloud, whose server holds the account's real key: the page never holds one. */
@@ -451,14 +472,49 @@ effect function signedInKey(accounts: ReturnType<typeof signInAccounts>): Creden
   return status.account.credentialId
 }
 
+/** True when the owner selected on-device Local Voice mode (`alpha.voiceMode`, falling back to `alpha.aiMode`). */
+effect function localVoiceModeActive(): boolean!! {
+  if (registered(PREFS_PLUGIN)) {
+    const voiceReply = try Effect.orElseSucceed(
+      timeout(tryPromise(() => sharedPrefsPlugin().get({ key: "alpha.voiceMode" })), RELAY_WARMUP_BOUND),
+      () => ({ value: undefined }),
+    )
+    if (typeof voiceReply.value === "string") {
+      const trimmed = voiceReply.value.trim()
+      if (trimmed === "local") return true
+      if (trimmed === "cloud") return false
+    }
+    const legacyReply = try Effect.orElseSucceed(
+      timeout(tryPromise(() => sharedPrefsPlugin().get({ key: "alpha.aiMode" })), RELAY_WARMUP_BOUND),
+      () => ({ value: undefined }),
+    )
+    if (typeof legacyReply.value === "string" && legacyReply.value.trim() !== "") return legacyReply.value.trim() === "local"
+  }
+  const inProcessVoice = readInProcessSharedPreference("alpha.voiceMode")
+  if (typeof inProcessVoice === "string") {
+    const trimmed = inProcessVoice.trim()
+    if (trimmed === "local") return true
+    if (trimmed === "cloud") return false
+  }
+  const storedVoice = readLocalStorageKey("alpha.voiceMode")?.trim()
+  if (storedVoice === "local") return true
+  if (storedVoice === "cloud") return false
+  const inProcessLegacy = readInProcessSharedPreference("alpha.aiMode")
+  if (typeof inProcessLegacy === "string" && inProcessLegacy.trim() !== "") return inProcessLegacy.trim() === "local"
+  return readLocalStorageKey("alpha.aiMode")?.trim() === "local"
+}
+
 /** Who the phone's sign-in says holds its Cloud key now, or unknown where there is no sign-in to ask or it did not answer in time. */
 function signedInAccount(): CloudSignIn!! {
-  return registered(SIGN_IN_PLUGIN)
-    ? Effect.orElseSucceed(
+  return effect {
+    if (try localVoiceModeActive()) return { kind: "signedOut" }
+    if (!registered(SIGN_IN_PLUGIN)) return { kind: "unknown" }
+    return try Effect.orElseSucceed(
       Effect.map(timeout(tryPromise(() => signInAccounts().status({ environment: CLOUD_ENVIRONMENT })), RELAY_WARMUP_BOUND), (status): CloudSignIn =>
         status.account.kind === "signedIn" ? { kind: "signedIn", credential: status.account.credentialId } : { kind: "signedOut" }),
-      (): CloudSignIn => ({ kind: "unknown" }))
-    : succeed<CloudSignIn>({ kind: "unknown" })
+      (): CloudSignIn => ({ kind: "unknown" }),
+    )
+  }
 }
 
 /** Each sign-in the phone settles on an account, as eliza's sign-in client hears it. */
@@ -1342,7 +1398,7 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
     const flight = try Deferred.make<void>()
     prewarmFlight = flight
     try ensuring(effect {
-      if (network && registered(CLOUD_STREAM_PLUGIN)) {
+      if (network && registered(CLOUD_STREAM_PLUGIN) && !(try localVoiceModeActive())) {
         const relay = relayPlugin()
         const accounts = signInAccounts()
         const epoch = accountEpoch
@@ -1373,7 +1429,7 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   effect function openMic(session: number, network: boolean, preview?: VoicePreview): boolean!VoiceBridgeFailed!Agent {
     const reopen = activeSession === session
     activeSession = session
-    if (network && registered(CLOUD_STREAM_PLUGIN)) {
+    if (network && registered(CLOUD_STREAM_PLUGIN) && !(try localVoiceModeActive())) {
       const credentialId = cloudSpeech?.session === session ? PAGE_CREDENTIAL : (cloudKey ?? (try signedInKey(signInAccounts())))
       return try cloudMic.listen(session, credentialId, relayPlugin(), preview)
     }

@@ -196,7 +196,7 @@ public class MainActivity extends BridgeActivity {
   homeTask = state == null ? isHomeTaskStart(getIntent()) : state.getBoolean(HOME_TASK, isHomeTaskStart(getIntent()));
   if (isHome(getIntent())) SmsNoticeOpenRequest.clear();
   captureNavigationOpen(getIntent());
-  registerPlugin(ai.eliza.os.agent.AgentPlugin.class);
+  registerPlugin(AlphaAgentPlugin.class);
   registerPlugin(ai.eliza.plugins.signin.ElizaSignInPlugin.class);
   registerPlugin(ai.eliza.plugins.signin.ElizaCloudPlugin.class);
   registerPlugin(ai.eliza.plugins.securestore.SecureStorePlugin.class);
@@ -234,6 +234,7 @@ public class MainActivity extends BridgeActivity {
   registerPlugin(AlphaCallStatePlugin.class);
   registerPlugin(AlphaLocalSpeechPlugin.class);
   registerPlugin(AlphaCloudSpeechPlugin.class);
+  registerPlugin(ai.alphacompute.alphaphone.ipc.AlphaCorePreferencesPlugin.class);
   registerPlugin(ai.alphacompute.localllm.AlphaLocalLlmPlugin.class);
   registerPlugin(ai.alphacompute.alphaphone.overlay.AlphaOverlayHostPlugin.class);
   boolean image = AlphaImageCapability.verified(this);

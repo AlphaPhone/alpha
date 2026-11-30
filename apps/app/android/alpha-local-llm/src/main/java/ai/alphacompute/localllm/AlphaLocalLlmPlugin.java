@@ -1,6 +1,8 @@
 package ai.alphacompute.localllm;
 
 import android.content.Context;
+import android.net.Uri;
+import android.os.Bundle;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -101,6 +103,21 @@ public final class AlphaLocalLlmPlugin extends Plugin {
         dispatch(call, "generate", call.getData());
     }
 
+    /** Describes a base64-encoded image using the active local vision mmproj model. */
+    @PluginMethod public void describeImage(PluginCall call) {
+        dispatch(call, "describeImage", call.getData());
+    }
+
+    /** Computes an on-device embedding vector using {@code bge-small-en-v1.5} in an isolated context. */
+    @PluginMethod public void embed(PluginCall call) {
+        dispatch(call, "embed", call.getData());
+    }
+
+    /** Adopts any pre-staged GGUF models already placed in {@code getNoBackupFilesDir()/local-models}. */
+    @PluginMethod public void adoptPreStaged(PluginCall call) {
+        dispatch(call, "adoptPreStaged", call.getData());
+    }
+
     /** Switches persisted AI routing mode ({@code local}, {@code cloud}, or {@code own-key}). */
     @PluginMethod public void setMode(PluginCall call) {
         dispatch(call, "setMode", call.getData());
@@ -172,18 +189,82 @@ public final class AlphaLocalLlmPlugin extends Plugin {
                     ? AlphaLocalChatTemplate.parseMessages(rawMessages)
                     : List.of(AlphaLocalChatTemplate.ChatMessage.of("user", input.optString("prompt", "")));
                 List<AlphaLocalChatTemplate.ToolSpec> tools = AlphaLocalChatTemplate.parseTools(input.optJSONArray("tools"));
-                int maxTokens = input.optInt("maxTokens", 1024);
+                int maxTokens = input.optInt("maxTokens", 256);
                 float temperature = (float) input.optDouble("temperature", 0.2d);
                 AlphaLocalChatTemplate.ParsedCompletion completion = host.generate(modelId, messages, tools, maxTokens, temperature, null);
-                yield completion.toStructuredJson().put("modelId", modelId);
+                JSONObject reply = completion.toStructuredJson().put("modelId", modelId);
+                AlphaLocalInferenceHost.GenerationMetrics metrics = host.lastGenerationMetrics();
+                if (metrics != null) {
+                    reply.put("loadMs", metrics.loadMs())
+                        .put("generateMs", metrics.generateMs())
+                        .put("totalLatencyMs", metrics.totalLatencyMs())
+                        .put("tokensPerSecond", Math.round(metrics.tokensPerSecond() * 100.0d) / 100.0d)
+                        .put("coldLoad", metrics.coldLoad())
+                        .put("mtpActive", metrics.mtpActive());
+                }
+                yield reply;
+            }
+            case "describeImage" -> {
+                String modelId = input.optString("modelId", manager.activeModelId());
+                String imageBase64 = input.optString("imageBase64", "");
+                String prompt = input.optString("prompt", "Describe this image.");
+                byte[] imageBytes = java.util.Base64.getDecoder().decode(imageBase64);
+                String description = host.describeImage(modelId, imageBytes, prompt);
+                yield new JSONObject().put("ok", true).put("modelId", modelId).put("text", description);
+            }
+            case "embed" -> {
+                String modelId = input.optString("modelId", AlphaLocalLlmCatalog.DEFAULT_EMBEDDING_ID);
+                String text = input.optString("text", "");
+                int pooling = input.optInt("pooling", AlphaLocalInferenceHost.POOLING_CLS);
+                float[] vector = host.embed(modelId, text, pooling);
+                JSONArray values = new JSONArray();
+                for (float v : vector) {
+                    values.put(v);
+                }
+                yield new JSONObject()
+                    .put("ok", true)
+                    .put("modelId", modelId)
+                    .put("dimensions", vector.length)
+                    .put("embedding", values);
+            }
+            case "adoptPreStaged" -> {
+                int adopted = manager.adoptPreStagedModels();
+                yield manager.statusJson(host.isEngineAvailable(), host.socketPath().toString())
+                    .put("ok", true)
+                    .put("adoptedCount", adopted);
             }
             case "setMode" -> {
                 String mode = input.optString("mode", "");
                 String modelId = input.has("modelId") && !input.isNull("modelId") ? input.optString("modelId", null) : null;
-                yield manager.setMode(mode, modelId);
+                JSONObject updated = manager.setMode(mode, modelId);
+                syncSharedLlmPreferences(context, manager.mode(), manager.activeModelId());
+                yield updated;
             }
             default -> throw new AlphaLocalModelManager.ModelRefusedException("UNSUPPORTED_METHOD", "Unsupported AlphaLocalLlm method: " + method);
         };
+    }
+
+    private static void syncSharedLlmPreferences(Context context, String mode, String modelId) {
+        if (context == null || mode == null || mode.isBlank()) return;
+        Uri authority = Uri.parse("content://ai.alphacompute.alphaphone.preferences");
+        writePreferenceIfChanged(context, authority, "alpha.llmMode", mode);
+        writePreferenceIfChanged(context, authority, "alpha.aiMode", mode);
+        if (modelId != null && !modelId.isBlank()) {
+            writePreferenceIfChanged(context, authority, "alpha.localModel", modelId);
+        }
+    }
+
+    private static void writePreferenceIfChanged(Context context, Uri authority, String key, String value) {
+        try {
+            Bundle current = context.getContentResolver().call(authority, "get", key, null);
+            if (current != null && current.getBoolean("found", false) && value.equals(current.getString("value"))) {
+                return;
+            }
+            Bundle extras = new Bundle();
+            extras.putString("value", value);
+            context.getContentResolver().call(authority, "set", key, extras);
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private void emitDownloadProgress(AlphaLocalModelManager.DownloadProgress progress) {

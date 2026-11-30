@@ -52,10 +52,10 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
   super.load();
   PasswordSurfaces.addListener(secretSurface);
   var credentials = new AlphaAgentCredentials(getContext());
-  heldSpeechOwner = AlphaTalkTransport.signedInAccount(credentials);
+  heldSpeechOwner = AlphaTalkTransport.effectiveAccount(getContext(), credentials);
   speechOwner = credentials.reader().listen(notice -> mainHandler().post(() -> {
    if (destroyed()) return;
-   Account current = AlphaTalkTransport.signedInAccount(credentials);
+   Account current = AlphaTalkTransport.effectiveAccount(getContext(), credentials);
    if (!Objects.equals(current, heldSpeechOwner)) {
     heldSpeechOwner = current;
     retireSpeechAuthority();
@@ -75,12 +75,17 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
   return PasswordSurfaces.visible();
  }
 
+ protected boolean isHeadlessHost() {
+  return false;
+ }
+
  void cancelReadingSpeech(String requestId) {
   cancelBrowserSpeech(requestId);
  }
 
  private boolean speechInFront() {
-  return (AlphaDevicePlugin.shareForeground(getActivity())
+  return (isHeadlessHost()
+    || AlphaDevicePlugin.shareForeground(getActivity())
     || ai.alphacompute.alphaphone.overlay.AlphaOverlayHostPlugin.isOverlayForeground(getContext()))
    && !PasswordSurfaces.visible();
  }

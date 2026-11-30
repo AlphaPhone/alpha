@@ -1,6 +1,6 @@
 // spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation"; spec/app/voice/route.md, "Story: Choose where speech is processed"
 import * as Voice from "../../gen/app__voice.effect.vibe"
-import { Device, type CloudSignIn, VoiceBridge } from "../platform/index.vibe"
+import { Device, type CloudSignIn, VoiceBridge, subscribeSharedPreferences } from "../platform/index.vibe"
 import { contained, started } from "../runtime/index.vibe"
 
 module pure {
@@ -23,11 +23,17 @@ function changed(voice: Voice.Voice, account: CloudSignIn): Voice.Event | undefi
   return told.account === voice.route.account && told.key === voice.route.key ? undefined : told
 }
 
-/** Voice told the phone's Cloud account: at launch, on each return to the foreground and when a sign-in settles. */
+/** Voice told the phone's Cloud account: at launch, on each return to the foreground, when AI mode changes, and when a sign-in settles. */
 export const signedIn = started(effect {
   const bridge = try VoiceBridge
   const device = try Device
   const voice = try Voice.Machine
+  const voiceModeChanges = Stream.callback<void>((queue) => acquireRelease(
+    sync(() => subscribeSharedPreferences((change) => {
+      if (change.key === null || change.key === "alpha.voiceMode" || change.key === "alpha.aiMode") Queue.offerUnsafe(queue, undefined)
+    })),
+    (off) => sync(off),
+  ))
   const read = effect {
     const event = changed(try voice.get(), try bridge.account())
     if (event === undefined) return
@@ -35,5 +41,8 @@ export const signedIn = started(effect {
     try contained(voice.send(event), "voice hearing the account")
   }
   try read
-  try Stream.runForEach(Stream.merge(Stream.filter(device.visible, (shown) => shown), bridge.signIns), () => read)
+  try Stream.runForEach(
+    Stream.mergeAll([Stream.as(Stream.filter(device.visible, (shown) => shown), undefined), bridge.signIns, voiceModeChanges], { concurrency: "unbounded" }),
+    () => read,
+  )
 }, "voice following the account")

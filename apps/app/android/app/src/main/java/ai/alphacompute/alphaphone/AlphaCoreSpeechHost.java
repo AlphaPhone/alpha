@@ -163,6 +163,10 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
             return null;
         }
 
+        @Override protected boolean isHeadlessHost() {
+            return true;
+        }
+
         @Override public Map<String, PermissionState> getPermissionStates() {
             return Collections.singletonMap("microphone", microphoneState(appContext));
         }
