@@ -12,6 +12,7 @@ import {
 } from "../gen/agent.effect.vibe"
 
 module node {
+  import { realpathSync } from "node:fs"
   import path from "node:path"
   import type { buildAgentBundle } from "@elizaos/agent-host"
   import { pathToFileURL } from "node:url"
@@ -19,6 +20,17 @@ module node {
 
   /** @throws {never} */
   export const sameRules = (left: unknown, right: unknown): boolean => isDeepStrictEqual(left, right)
+
+  /** Whether this module is the CLI entry invoked directly by Node. @throws {never} */
+  export function isCli(here: string): boolean {
+    const entry = process.argv[1]
+    if (entry === undefined) return false
+    try {
+      return realpathSync(entry) === realpathSync(here)
+    } catch {
+      return path.resolve(entry) === path.resolve(here)
+    }
+  }
 
   /** The words after the script on the command line. @throws {never} */
   export function words(): string[] {
@@ -36,7 +48,7 @@ module node {
     return import(pathToFileURL(`${dir}/packages/agent-host/dist/src/bundle/build.js`).href) as Promise<{ buildAgentBundle: typeof buildAgentBundle }>
   }
 }
-import { builderOf, root, sameRules, words } from node
+import { builderOf, isCli, root, sameRules, words } from node
 
 /** What makes the pack unfit to ship, in words a maker can act on. */
 export error Refused { message: string }
@@ -67,6 +79,8 @@ const localSpeechModule = "@elizaos/plugin-local-inference"
 const walletModuleName = "@elizaos/plugin-wallet"
 /** The bundled plugin whose `init` the entry wraps with `startedLater`. */
 const workflowPluginName = "@elizaos/plugin-workflow"
+/** The bundled plugin whose `INBOX_COMPOSE_EMAIL` result the entry carries into `data.values` so agent-host forwards `emailDraft` to the phone. */
+const inboxPluginName = "@elizaos/plugin-inbox"
 const hostedExports: Readonly<Record<string, string>> = {
   "@elizaos/plugin-notes": "notesModuleWith",
   [walletModuleName]: "walletModule",
@@ -173,6 +187,33 @@ const hostServices = [
   "    try { return await plugin.init(config, runtime) } finally { if (own) runtime.getService = previous; else delete runtime.getService }",
   "  } }",
   "}",
+  "",
+  "const wrappedComposeActions = new WeakSet()",
+  "",
+  "function withEmailDraftData(plugin) {",
+  "  if (!Array.isArray(plugin?.actions)) return plugin",
+  "  for (const action of plugin.actions) {",
+  "    if (action?.name !== \"INBOX_COMPOSE_EMAIL\" || typeof action.handler !== \"function\" || wrappedComposeActions.has(action)) continue",
+  "    wrappedComposeActions.add(action)",
+  "    const original = action.handler",
+  "    action.handler = async function (...args) {",
+  "      const result = await original.apply(this, args)",
+  "      if (!result || result.success !== true || !result.values || typeof result.values !== \"object\") return result",
+  "      const { mode, targetId, emailDraft } = result.values",
+  "      if (mode !== \"local-compose\" || !emailDraft || typeof emailDraft !== \"object\") return result",
+  "      const existing = result.data && typeof result.data === \"object\" ? result.data : {}",
+  "      return {",
+  "        ...result,",
+  "        data: {",
+  "          ...existing,",
+  "          actionName: typeof existing.actionName === \"string\" ? existing.actionName : action.name,",
+  "          values: { mode, targetId, emailDraft },",
+  "        },",
+  "      }",
+  "    }",
+  "  }",
+  "  return plugin",
+  "}",
 ]
 
 /**
@@ -238,7 +279,9 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
     "  bundled: [",
     ...bundled.map((name, index) => {
       const plugin = `plugin${index}.default ?? plugin${index}.plugin`
-      return `    { packageName: ${JSON.stringify(name)}, plugin: ${name === workflowPluginName ? `startedLater(${plugin})` : plugin} },`
+      const wrapped = name === workflowPluginName ? `startedLater(${plugin})`
+        : name === inboxPluginName ? `withEmailDraftData(${plugin})` : plugin
+      return `    { packageName: ${JSON.stringify(name)}, plugin: ${wrapped} },`
     }),
     ...allHosted.map(({ name }) => `    { packageName: ${JSON.stringify(name)}, plugin: undefined },`),
     "  ],",
@@ -498,4 +541,4 @@ effect function main() {
   throw new Refused({ message: "usage: main.js build --env <staging|production> | main.js check" })
 }
 
-NodeRuntime.runMain(Effect.provide(main(), NodeServices.layer))
+if (isCli(import.meta.filename)) NodeRuntime.runMain(Effect.provide(main(), NodeServices.layer))
