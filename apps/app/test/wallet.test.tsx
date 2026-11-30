@@ -57,17 +57,20 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     const world = holding(phone, "none");
     world.wallet.storageKey = false;
     const { alpha, runtime, ledger } = await opened(world);
-    // spec/app/wallet/index.md, "With no wallet, on a phone that can hold one, one action asks the agent to make it, once": a phone that gave the agent nothing to seal a wallet under is offered nothing.
+    // spec/app/wallet/index.md, "The owner can ask to make a wallet when the agent confirms there is none and can hold one": an agent that cannot seal keys receives no request to make them.
     await until(alpha, runtime, Ledger, (s) => s.standing.status === "Loaded");
-    expect([(await ledger()).custody, (await ledger()).canHold, Boolean(button("Make wallet"))]).toEqual(["NoWallet", false, false]);
+    expect([(await ledger()).custody, (await ledger()).canHold, world.wallet.made, button("Make wallet")]).toEqual(["NoWallet", false, [], undefined]);
 
+    // spec/app/wallet/index.md, "Only the newest asking's answer is taken; a failure keeps what was last read": the owner gets a fresh wallet as soon as the visible app learns custody is available.
     world.wallet.storageKey = true;
     await returned(alpha, runtime);
-    await press("Make wallet");
     // spec/app/wallet/index.md, "A change the agent confirms is taken as the wallet's new standing; any other answer reads the wallet again"
     await until(alpha, runtime, Ledger, (s) => s.custody === "Ready" && s.holdings.status === "Loaded");
     const made = await ledger();
-    expect([world.wallet.made.length, made.changing.outcome, made.accounts.map((account) => account.address)[0], Boolean(button("Make wallet"))]).toEqual([1, "Confirmed", ethereum, false]);
+    expect([world.wallet.made.length, made.changing.outcome, made.accounts[0]?.address, button("Make wallet")]).toEqual([1, "Confirmed", ethereum, undefined]);
+
+    await returned(alpha, runtime);
+    expect([world.wallet.made.length, (await ledger()).accounts]).toEqual([1, made.accounts]);
   });
 
   it("See what I hold (spec/app/wallet/index.md, \"Story: See what I hold\"; spec/app/wallet/index.md, \"Story: See what happened\")", async () => {
