@@ -31,16 +31,19 @@ it("Uses Home defaults to complete older launcher records while preserving the o
   const sunday = await legacy(["alpha:files", "alpha:inventory", "alpha:automations"]);
   expect(sunday.tiles.slice(0, 3)).toEqual([{ tag: "Own", view: "Files" }, { tag: "Own", view: "Wallet" }, { tag: "Own", view: "Workflows" }]);
 
-  const upgradedTiles = [
+  const upgradedFromV1 = [
     { tag: "Own", view: "Inbox" },
+    { tag: "Own", view: "Telegram" },
+    { tag: "Own", view: "Slack" },
     { tag: "Own", view: "Calendar" },
     { tag: "Own", view: "Clock" },
     { tag: "Own", view: "Reminders" },
     { tag: "Own", view: "Notes" },
+    { tag: "Own", view: "Wallet" },
   ];
 
   const legacyV2 = await legacy(["alpha:inbox", "alpha:calendar", "alpha:notes"], 2);
-  expect(legacyV2).toEqual({ found: "Saved", tiles: upgradedTiles });
+  expect(legacyV2).toEqual({ found: "Saved", tiles: upgradedFromV1 });
 
   const saved = (raw: string) => Effect.runPromise(parsedTiles((key) => Effect.succeed(key === savedKey ? raw : undefined)));
 
@@ -48,7 +51,7 @@ it("Uses Home defaults to complete older launcher records while preserving the o
     version: 1,
     tiles: [{ tag: "Own", view: "Inbox" }, { tag: "Own", view: "Calendar" }, { tag: "Own", view: "Notes" }],
   }));
-  expect(preClockV1).toEqual({ found: "Saved", tiles: upgradedTiles });
+  expect(preClockV1).toEqual({ found: "Saved", tiles: upgradedFromV1 });
 
   const noCalendarV1 = await saved(JSON.stringify({
     version: 1,
@@ -59,22 +62,64 @@ it("Uses Home defaults to complete older launcher records while preserving the o
     tiles: [
       { tag: "Own", view: "Notes" },
       { tag: "Own", view: "Files" },
+      { tag: "Own", view: "Telegram" },
+      { tag: "Own", view: "Slack" },
       { tag: "Own", view: "Clock" },
       { tag: "Own", view: "Reminders" },
+      { tag: "Own", view: "Wallet" },
     ],
   });
 
-  const explicitV2 = await saved(written([{ tag: "Own", view: "Notes" }]));
-  expect(explicitV2).toEqual({ found: "Saved", tiles: [{ tag: "Own", view: "Notes" }] });
+  const preMessagingV2 = await saved(JSON.stringify({
+    version: 2,
+    tiles: [
+      { tag: "Own", view: "Inbox" },
+      { tag: "Own", view: "Calendar" },
+      { tag: "Own", view: "Reminders" },
+      { tag: "Own", view: "Workflows" },
+      { tag: "Own", view: "Settings" },
+    ],
+  }));
+  expect(preMessagingV2).toEqual({
+    found: "Saved",
+    tiles: [
+      { tag: "Own", view: "Inbox" },
+      { tag: "Own", view: "Telegram" },
+      { tag: "Own", view: "Slack" },
+      { tag: "Own", view: "Calendar" },
+      { tag: "Own", view: "Reminders" },
+      { tag: "Own", view: "Workflows" },
+      { tag: "Own", view: "Wallet" },
+      { tag: "Own", view: "Settings" },
+    ],
+  });
 
-  const emptyV2 = await saved(written([]));
-  expect(emptyV2).toEqual({ found: "Saved", tiles: [] });
+  const partialV2 = await saved(JSON.stringify({
+    version: 2,
+    tiles: [{ tag: "Own", view: "Wallet" }, { tag: "Own", view: "Inbox" }, { tag: "Own", view: "Settings" }],
+  }));
+  expect(partialV2).toEqual({
+    found: "Saved",
+    tiles: [
+      { tag: "Own", view: "Wallet" },
+      { tag: "Own", view: "Inbox" },
+      { tag: "Own", view: "Telegram" },
+      { tag: "Own", view: "Slack" },
+      { tag: "Own", view: "Settings" },
+    ],
+  });
 
-  const dupV1 = await saved(JSON.stringify({
-    version: 1,
+  const explicitV3 = await saved(written([{ tag: "Own", view: "Notes" }]));
+  expect(explicitV3).toEqual({ found: "Saved", tiles: [{ tag: "Own", view: "Notes" }] });
+
+  const emptyV3 = await saved(written([]));
+  expect(emptyV3).toEqual({ found: "Saved", tiles: [] });
+
+  const dupV2 = await saved(JSON.stringify({
+    version: 2,
     tiles: [{ tag: "Own", view: "Notes" }, { tag: "Own", view: "Notes" }],
   }));
-  expect(dupV1).toEqual({
+  expect(dupV2).toEqual({
     found: "Saved",
     tiles: [{ tag: "Own", view: "Notes" }, { tag: "Own", view: "Notes" }],
   });

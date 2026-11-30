@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
-import { hostProfile } from "../scripts/android.ts";
+import { environment, hostProfile } from "../scripts/android.ts";
 
 const appDir = join(import.meta.dirname, "..");
 
@@ -69,5 +69,18 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
     expect(coreManifest).toContain("android.permission.WRITE_SECURE_SETTINGS");
     expect(coreManifest).toContain(".overlay.AlphaBootReceiver");
     expect(coreManifest).toContain(".overlay.AlphaFloatingOverlayService");
+
+    const cleanEnv = environment({
+      ELIZA_DEV_ALLOW_TEST_MOCKS: "1",
+      ALPHA_FAKES: "phone",
+      VITE_ALPHA_SURFACE: "overlay",
+      VITE_ALPHA_VIEW: "Slack",
+    });
+    expect([
+      cleanEnv.ELIZA_DEV_ALLOW_TEST_MOCKS,
+      cleanEnv.ALPHA_FAKES,
+      cleanEnv.VITE_ALPHA_SURFACE,
+      cleanEnv.VITE_ALPHA_VIEW,
+    ]).toEqual([undefined, undefined, undefined, undefined]);
   });
 });
