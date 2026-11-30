@@ -56,11 +56,13 @@ pnpm typecheck                       # VibeLang / TypeScript typecheck across th
 Alpha's deployment profile in `packages/deployment`.
 
 ```sh
-pnpm cloud                           # Build @repo/cloud and run the local Cloud server
+pnpm cloud check                     # Build @repo/cloud, then check its profiles, registration and route table (no network)
+pnpm --filter @repo/app dev          # The app over a local eliza cloud (apps/app/README.md)
 ```
 
-See [alpha-cloud.md](alpha-cloud.md) and [runbooks/alpha-cloud-deploy.md](runbooks/alpha-cloud-deploy.md)
-for staging and production deployment procedures.
+`pnpm cloud <command>` is the operator's command line; with no command it prints its usage. The
+staging and production procedure is the "Alpha Cloud" section of the [README](../README.md#alpha-cloud),
+and the rules it follows are [spec/cloud/](../spec/cloud/index.md).
 
 ## Android builds
 
