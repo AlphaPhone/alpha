@@ -823,6 +823,12 @@ describe("Account", () => {
     await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && !b.pending && b.notice === "CheckoutUnavailable");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Checkout unavailable"));
 
+    scene.checkoutStatusCode = 200;
+    scene.checkoutStatus = "expired";
+    await reviewAndChoosePro(runtime, signIn);
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && !b.pending && b.notice === "CheckoutUnavailable");
+    scene.checkoutStatus = "open";
+
     scene.checkoutStatusCode = 503;
     await reviewAndChoosePro(runtime, signIn);
     await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.pending && b.notice === "ConfirmUnknown");

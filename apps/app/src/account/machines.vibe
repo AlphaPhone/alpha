@@ -183,39 +183,28 @@ effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!Billing
     |> HttpClientRequest.bodyJsonUnsafe(%, { planKey, idempotencyKey: key, presentation: "mobile" }), visit)
   if (Session.currentSignIn(try owner.get()) !== signIn) return
   const startedCheckout = asked.confirmed ? (checkoutFromResponse(asked.body) catch () => undefined) : undefined
-  if (startedCheckout === undefined) {
-    const unknown = !asked.known || asked.confirmed
+  if (startedCheckout?.status !== "open" || !("checkoutUrl" in startedCheckout)) {
+    const unknown = startedCheckout === undefined && (!asked.known || asked.confirmed)
     try contained(billing.send({ type: "checkoutUnopened", visit, signIn, unknown }), "settling unopened checkout")
     return
   }
-  if (startedCheckout.status === "open") {
-    const session = startedCheckout.sessionId
-    const kept = try contained(billing.send({
-      type: "checkoutOpened",
-      visit,
-      signIn,
-      command: startedCheckout.commandId,
-      session,
-      expiresAt: toMillis(startedCheckout.expiresAt),
-      now: untimed,
-    }), "keeping checkout")
-    if (!kept || !Billing.canReturned(try billing.get(), visit, signIn, session, 0)) return
-    try shelf.setCheckoutSession(session)
-    const opened = "checkoutUrl" in startedCheckout && (try shelf.openExternal(startedCheckout.checkoutUrl))
-    if (!opened && Session.currentSignIn(try owner.get()) === signIn
-      && (try contained(billing.send({ type: "returned", visit, signIn, session, now: untimed }), "leaving unopened checkout"))
-      && (try billing.get()).visit.number === visit) {
-      try shelf.update((now) => ({ ...now, portalNotice: billingPortalUnavailable }))
-    }
-    return
-  }
-  if (startedCheckout.status === "completed") {
-    const current = try billing.get()
-    const signIn = current.checkout.signIn
-    const session = current.checkout.session
-    if (Billing.canReturned(current, visit, signIn, session, 0)) {
-      try contained(billing.send({ type: "returned", visit, signIn, session, now: untimed }), "checkout already completed")
-    }
+  const session = startedCheckout.sessionId
+  const kept = try contained(billing.send({
+    type: "checkoutOpened",
+    visit,
+    signIn,
+    command: startedCheckout.commandId,
+    session,
+    expiresAt: toMillis(startedCheckout.expiresAt),
+    now: untimed,
+  }), "keeping checkout")
+  if (!kept || !Billing.canReturned(try billing.get(), visit, signIn, session, 0)) return
+  try shelf.setCheckoutSession(session)
+  const opened = try shelf.openExternal(startedCheckout.checkoutUrl)
+  if (!opened && Session.currentSignIn(try owner.get()) === signIn
+    && (try contained(billing.send({ type: "returned", visit, signIn, session, now: untimed }), "leaving unopened checkout"))
+    && (try billing.get()).visit.number === visit) {
+    try shelf.update((now) => ({ ...now, portalNotice: billingPortalUnavailable }))
   }
 }
 
