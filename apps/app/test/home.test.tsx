@@ -15,6 +15,7 @@ import home from "../src/home/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, closeAll, drawn, fill, hardware, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
+import { saveEarlierDefaultHome } from "./fakes/launcher.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { agentEvent } from "./fakes/calendar.ts";
 import { actInApps, chooseApp, closeApps, openApps, told } from "../src/home/home.vibe";
@@ -189,12 +190,7 @@ describe("Home on a phone", () => {
     await customized.close();
 
     localStorage.removeItem(savedKey);
-    localStorage.setItem("alpha.launcher.favorites.v1", JSON.stringify({
-      version: 2,
-      defaultPolicy: "alpha-apps",
-      keys: "phone messages inbox calendar browser camera photos maps notes contacts files automations settings"
-        .split(" ").map((app) => `alpha:${app}`),
-    }));
+    saveEarlierDefaultHome();
     const android = await openLauncher();
     expect(tiles()).toEqual(alphaApps);
 

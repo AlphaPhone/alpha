@@ -1,6 +1,16 @@
 // spec/app/home/index.md, "Story: Open an app"; spec/app/home/index.md, "Story: See the apps on this phone"
 import type { LauncherApp, NotificationShadeOutcome } from "@elizaos/os-bridges";
 
+/** Seed the default Home record saved by the earlier Alpha launcher. */
+export function saveEarlierDefaultHome(): void {
+  localStorage.setItem("alpha.launcher.favorites.v1", JSON.stringify({
+    version: 2,
+    defaultPolicy: "alpha-apps",
+    keys: "phone messages inbox calendar browser camera photos maps notes contacts files automations settings"
+      .split(" ").map((app) => `alpha:${app}`),
+  }));
+}
+
 /** What the fake phone's launcher holds: its apps, how it answers, and what Home asked of it. */
 export interface LauncherScene {
   /** Alpha is the phone's launcher, and Android hands it the shade. */
