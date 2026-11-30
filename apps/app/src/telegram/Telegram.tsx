@@ -89,7 +89,7 @@ function runStore<A>(
   fn: (store: TelegramStore["Service"]) => Effect.Effect<A>,
   after: (value: A, store: TelegramStore["Service"]) => Effect.Effect<unknown, unknown, ConversationMachine | ComposerMachine>,
 ): void {
-  void runtime.runPromiseExit(TelegramStore.use((store) => Effect.flatMap(fn(store), (value) => after(value, store))));
+  void runtime.runPromiseExit(Effect.flatMap(TelegramStore, (store) => Effect.flatMap(fn(store), (value) => after(value, store))));
 }
 
 function updateChatDraft(
@@ -352,7 +352,7 @@ function ChatListView({
     runStore(runtime, (store) => store.chatIdOf(peerKey), (chat, store) => {
       const event = { type: "openChat", chat, kind, canPost: dialog?.can_post ?? true, front: true } as const;
       return chat > 0 && conv.can(event)
-        ? ConversationMachine.use((machine) => machine.send(event, (current) => current.chat === 0 && store.snapshot().auth.grant === snap.auth.grant))
+        ? Effect.flatMap(ConversationMachine, (machine) => machine.send(event, (current) => current.chat === 0 && store.snapshot().auth.grant === snap.auth.grant))
         : Effect.void;
     });
   };
@@ -538,7 +538,7 @@ function ConversationView({
   const reportPreviousSend = (wasSent: boolean) => {
     const ownerReadBack = { id: compState.sendOp.id, chat: compState.sendChat, wasSent };
     runStore(runtime, (store) => store.update((current) => current.auth.grant === snap.auth.grant ? { ...current, ownerReadBack } : current), (_, store) =>
-      ComposerMachine.use((machine) => machine.send({ type: "readBack" }, "Owner", (current) =>
+      Effect.flatMap(ComposerMachine, (machine) => machine.send({ type: "readBack" }, "Owner", (current) =>
         current.sendOp.id === ownerReadBack.id && current.sendChat === ownerReadBack.chat && store.snapshot().auth.grant === snap.auth.grant)));
   };
   const isAlphaBar = compState.barTarget === "AlphaTarget";
@@ -569,8 +569,8 @@ function ConversationView({
     if (!composer.can(event, "Owner")) return;
     const chat = state.chat;
     void runtime.runPromiseExit(Effect.all([
-      TelegramStore.use((store) => store.update((current) => current.auth.grant === snap.auth.grant ? updateChatDraft(current, chat, next) : current)),
-      ComposerMachine.use((machine) => machine.send(event, "Owner", (current) => current.chat === chat && current.barTarget === "ChatTarget")),
+      Effect.flatMap(TelegramStore, (store) => store.update((current) => current.auth.grant === snap.auth.grant ? updateChatDraft(current, chat, next) : current)),
+      Effect.flatMap(ComposerMachine, (machine) => machine.send(event, "Owner", (current) => current.chat === chat && current.barTarget === "ChatTarget")),
     ], { concurrency: "unbounded", discard: true }));
   };
 
@@ -583,7 +583,7 @@ function ConversationView({
       setEditMessageId(undefined);
       setEditText("");
       runStore(runtime, (store) => store.update((current) => current.auth.grant === snap.auth.grant ? { ...current, editDraft } : current), (_, store) =>
-        ConversationMachine.use((machine) => machine.send(editEvent, (current) => current.chat === editDraft.chat && store.snapshot().auth.grant === snap.auth.grant)));
+        Effect.flatMap(ConversationMachine, (machine) => machine.send(editEvent, (current) => current.chat === editDraft.chat && store.snapshot().auth.grant === snap.auth.grant)));
       return;
     }
     const event = isAlphaBar ? ({ type: "sendAlphaRequest", chat: state.chat } as const) : ({ type: "send" } as const);

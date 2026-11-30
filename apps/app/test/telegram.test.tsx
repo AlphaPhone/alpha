@@ -686,14 +686,14 @@ describe("Telegram user-account client over live HTTP+SSE provider", () => {
     await asyncRt.runPromise(TelegramStore.use((store) => store.update((snap) => ({ ...snap, pendingSend: undefined }))));
     await vi.waitFor(() => expect(findButton("It arrived")).toBeDefined());
 
-    async function whileStoreHeld(peer: string, use: () => Promise<void>) {
+    async function whileStoreHeld(peer: string, action: () => Promise<void>) {
       const entered = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       holdNextStoreWrite = { entered, release };
-      const contested = asyncRt.runPromise(TelegramStore.use((store) => store.chatIdOf(peer)));
+      const contested = asyncRt.runPromise(Effect.flatMap(TelegramStore, (store) => store.chatIdOf(peer)));
       await entered.promise;
       try {
-        await use();
+        await action();
       } finally {
         release.resolve();
         await contested;
