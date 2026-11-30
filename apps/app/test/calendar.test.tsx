@@ -1310,6 +1310,7 @@ describe("on a phone", () => {
   it("Approve what the agent changes (spec/app/calendar/agent.md, \"Story: Approve what the agent changes\"; spec/app/calendar/agent.md, \"Story: Know what the agent's change did\"; spec/app/calendar/agent.md, \"Story: Read where a Calendar request stands\")", async () => {
     const { world, alpha, runtime, reread } = await onPhoneCalendar();
     const lunch = { source: { calendarId: "eliza-calendar/primary" }, eventId: "ev-team-lunch", expectedVersion: "1" };
+    const proposedTime = () => document.querySelectorAll("section[aria-label='Calendar change'] dd")[1]?.textContent;
 
     // spec/app/calendar/agent.md, "A card that leaves out a field its change would set can be declined, never approved"; spec/app/calendar/agent.md, "The owner declines, or the agent withdraws, and nothing is sent"
     world.calendar.approvals.push(agentRequest("approval-1", { action: "respond_invitation", account: "owner", target: lunch, scope: "instance", response: "tentative", colour: "red" }));
@@ -1321,19 +1322,24 @@ describe("on a phone", () => {
     expect(world.calendar.writes).toEqual(["reject approval-1"]);
 
     // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"; spec/app/calendar/agent.md, "What is sent is exactly the change approved, for the revision the agent selected"; spec/app/calendar/agent.md, "The read back says whether the change is there as approved, and the agent is told"
-    const start = new Date(world.at(1, 15)).toISOString();
-    const end = new Date(world.at(1, 16)).toISOString();
+    const start = "2026-11-25T10:30:00.000Z";
+    const end = "2026-11-25T11:30:00.000Z";
+    const timeZone = "Pacific/Auckland";
     world.calendar.approvals.push(agentRequest("approval-2", {
       action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
-      fields: { title: "Coffee with Ana", description: "", location: "Corner cafe", startAt: start, endAt: end, isAllDay: false, timeZone: "Europe/Lisbon" },
+      fields: { title: "Coffee with Ana", description: "", location: "Corner cafe", startAt: start, endAt: end, isAllDay: false, timeZone },
     }));
     await reread();
     await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && a.change === "Create" && a.complete);
-    expect(["Coffee with Ana", "Corner cafe", "Europe/Lisbon", "Waiting for you"].map((text) => document.body.textContent?.includes(text))).toEqual([true, true, true, true]);
+    expect(["Coffee with Ana", "Corner cafe", "Waiting for you"].map((text) => document.body.textContent?.includes(text))).toEqual([true, true, true]);
+    const localRange = new Intl.DateTimeFormat(undefined, {
+      weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone,
+    });
+    expect(proposedTime()).toBe(`${localRange.formatRange(Date.parse(start), Date.parse(end))} (${timeZone})`);
     await press("Approve");
     await until(alpha, runtime, Changes, (a) => a.result === "Done");
     expect(world.calendar.writes).toEqual(["reject approval-1", "approve approval-2", "create ev-coffee-with-ana"]);
-    expect(world.calendar.events.find((event) => event.title === "Coffee with Ana")?.startAt).toBe(start);
+    expect(world.calendar.events.find((event) => event.title === "Coffee with Ana")).toMatchObject({ startAt: start, endAt: end });
 
     // spec/app/calendar/agent.md, "When the event changes in Google, the card waiting for the owner no longer counts"; spec/app/calendar/agent.md, "A card voided by a change in Google is shown again at the event's new revision, marked updated"
     world.calendar.approvals.push(agentRequest("approval-3", { action: "respond_invitation", account: "owner", target: lunch, scope: "instance", response: "tentative" }));
@@ -1349,12 +1355,20 @@ describe("on a phone", () => {
     expect(world.calendar.writes.slice(3)).toEqual(["approve approval-3", "answer ev-team-lunch tentative"]);
 
     // spec/app/calendar/agent.md, "The request is read again at the tap; a newer revision is shown as updated, and nothing is sent": the agent revised its request after the card showed it.
+    const repeatedStart = "2027-11-07T05:15:00.000Z";
+    const repeatedEnd = "2027-11-07T06:15:00.000Z";
+    const easternTime = "America/New_York";
     world.calendar.approvals.push(agentRequest("approval-4", {
       action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
-      fields: { title: "Walk", description: "", location: "", startAt: start, endAt: end, isAllDay: false, timeZone: "Europe/Lisbon" },
+      fields: { title: "Walk", description: "", location: "", startAt: repeatedStart, endAt: repeatedEnd, isAllDay: false, timeZone: easternTime },
     }));
     await reread();
     await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && a.change === "Create" && !a.updated);
+    const easternClock = new Intl.DateTimeFormat(undefined, {
+      weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: easternTime,
+    });
+    const repeatedTime = easternClock.format(Date.parse(repeatedStart));
+    expect(proposedTime()).toBe(`${repeatedTime} (UTC−04:00) – ${repeatedTime} (UTC−05:00) (${easternTime})`);
     const walk = world.calendar.approvals.find((one) => one.id === "approval-4");
     if (!walk) throw new Error("no request");
     walk.revision = "r2";
@@ -1364,6 +1378,18 @@ describe("on a phone", () => {
     await press("Approve");
     await until(alpha, runtime, Changes, (a) => a.result === "Done");
     expect(world.calendar.writes.slice(5)).toEqual(["approve approval-4", "create ev-walk"]);
+
+    // spec/app/calendar/agent.md, "A card that leaves out a field its change would set can be declined, never approved"
+    world.calendar.approvals.push(agentRequest("approval-5", {
+      action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
+      fields: { title: "Unreviewable event", description: "", location: "", startAt: start, endAt: end, isAllDay: false, timeZone: "Mars/Olympus" },
+    }));
+    await reread();
+    await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && !a.complete);
+    expect([Boolean(button("Approve")), Boolean(button("Decline"))]).toEqual([false, true]);
+    await press("Decline");
+    await until(alpha, runtime, Changes, (a) => a.result === "Declined");
+    expect(world.calendar.writes.slice(7)).toEqual(["reject approval-5"]);
   });
 
   it('Shows requested UTC dates on single-day and multi-day all-day approval cards (spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it")', async () => {
