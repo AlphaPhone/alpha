@@ -42,6 +42,8 @@ const routeTargets: Record<Recovery.Route, Target> = {
 
 const recoveryHold = "startup-recovery"
 
+const alpha: Actor = "Alpha"
+
 const routes: ReadonlyArray<Recovery.Route> = ["Chooser", "DefaultApps", "AndroidSettings"]
 
 // spec/app/startup/recovery.md, "Switch Home opens Android's choice of Home, then its default apps, then its Settings, from the failure screen or a phone without WebView, only where Alpha is Home"
@@ -74,8 +76,8 @@ const recoveryDesk = Layer.succeed(RecoveryDesk, {
 // spec/app/startup/recovery.md, "Reload first asks every area holding a draft on that surface to put it on the phone, and rebuilds when they have"
 function carry(fx: Recovery.Effect): Job<Recovery.Event, RecoveryDesk | Journal.Machine | Layers.Machine | SystemSettings | Engagements | Time, [Actor]> {
   return match (fx) {
-    when { tag: "Record", let kind }: run(`recovery-record-${kind}`, ignore(recordFailure(kind)), "Owner" as Actor);
-    when { tag: "CancelDialogs", let side }: run(`recovery-cancel-${side}`, effect { try (try RecoveryDesk).cancelDialogs() }, "Owner" as Actor);
+    when { tag: "Record", let kind }: run(`recovery-record-${kind}`, ignore(recordFailure(kind)), alpha);
+    when { tag: "CancelDialogs", let side }: run(`recovery-cancel-${side}`, effect { try (try RecoveryDesk).cancelDialogs() }, alpha);
     when { tag: "Rebuild", let side, let page, let at }: answer(
       `recovery-rebuild-${side}`,
       effect {
@@ -84,7 +86,7 @@ function carry(fx: Recovery.Effect): Job<Recovery.Event, RecoveryDesk | Journal.
         return { type: "rebuilt", side, number: page, at: untimed } as const
       },
       { type: "rebuilt", side, number: page, at: untimed } as const,
-      "Owner" as Actor,
+      alpha,
     );
     when { tag: "Flush", let side, let ticket }: answer(
       `recovery-flush-${side}`,
@@ -93,7 +95,7 @@ function carry(fx: Recovery.Effect): Job<Recovery.Event, RecoveryDesk | Journal.
         return { type: "flushed", side, ticket, ok, now: untimed } as const
       },
       { type: "flushed", side, ticket, ok: false, now: untimed } as const,
-      "Owner" as Actor,
+      alpha,
     );
     when { tag: "SwitchHome", let route, let ticket }: answer(
       `recovery-switch-${ticket}`,
@@ -102,7 +104,7 @@ function carry(fx: Recovery.Effect): Job<Recovery.Event, RecoveryDesk | Journal.
         return opened ? { type: "opened", ticket } as const : { type: "notOpened", ticket } as const
       },
       { type: "notOpened", ticket } as const,
-      "Owner" as Actor,
+      alpha,
     );
   }
 }
@@ -146,7 +148,7 @@ export effect function screenStopped(place: string): void!!Recovery.Machine {
 export effect function markPageDrawn(side: Recovery.Side): boolean!!Recovery.Machine {
   const recovery = try Recovery.Machine
   if (!Recovery.canDrawn(try recovery.get(), side)) return false
-  return try contained(recovery.send({ type: "drawn", side }, "Owner"), "marking page drawn")
+  return try contained(recovery.send({ type: "drawn", side }, alpha), "marking page drawn")
 }
 
 // spec/app/startup/recovery.md, "A failure before the page has drawn, or a failure to draw at any time, shows the failure screen once, cancels every dialog open on its surface, and is recorded"
@@ -154,7 +156,7 @@ export effect function markPageDrawn(side: Recovery.Side): boolean!!Recovery.Mac
 export effect function reportPageFailure(side: Recovery.Side, kind: Journal.Kind): boolean!!Recovery.Machine {
   const recovery = try Recovery.Machine
   if (!Recovery.canBreaks(try recovery.get(), side, kind)) return false
-  return try contained(recovery.send({ type: "breaks", side, kind }, "Owner"), "reporting page failure")
+  return try contained(recovery.send({ type: "breaks", side, kind }, alpha), "reporting page failure")
 }
 
 // spec/app/startup/recovery.md, "A phone without Android's WebView says so, is recorded, and is never rebuilt"
@@ -162,7 +164,7 @@ export effect function reportPageFailure(side: Recovery.Side, kind: Journal.Kind
 export effect function reportUnbuildable(side: Recovery.Side): boolean!!Recovery.Machine {
   const recovery = try Recovery.Machine
   if (!Recovery.canUnbuildable(try recovery.get(), side)) return false
-  return try contained(recovery.send({ type: "unbuildable", side }, "Owner"), "reporting missing WebView")
+  return try contained(recovery.send({ type: "unbuildable", side }, alpha), "reporting missing WebView")
 }
 
 // spec/app/startup/recovery.md, "A page reports its own loss, of a death newer than the one it was built after; what it held but had not written is lost with it"
@@ -170,7 +172,7 @@ export effect function reportUnbuildable(side: Recovery.Side): boolean!!Recovery
 export effect function reportPageLost(side: Recovery.Side, crashed: boolean, death: number, launcher: boolean): boolean!!Recovery.Machine {
   const recovery = try Recovery.Machine
   if (!Recovery.canLost(try recovery.get(), side, death)) return false
-  return try contained(recovery.send({ type: "lost", side, crashed, death, launcher, now: untimed }, "Owner"), "reporting lost page")
+  return try contained(recovery.send({ type: "lost", side, crashed, death, launcher, now: untimed }, alpha), "reporting lost page")
 }
 
 // spec/app/startup/recovery.md, "A surface coming back rebuilds the page it lost while hidden"
@@ -180,10 +182,10 @@ export effect function setSurfaceVisibility(side: Recovery.Side, visible: boolea
   const state = try recovery.get()
   if (visible) {
     if (!Recovery.canShown(state, side)) return false
-    return try contained(recovery.send({ type: "shown", side, launcher, now: untimed }, "Owner"), "showing recovery surface")
+    return try contained(recovery.send({ type: "shown", side, launcher, now: untimed }, alpha), "showing recovery surface")
   }
   if (!Recovery.canHidden(state, side)) return false
-  return try contained(recovery.send({ type: "hidden", side }, "Owner"), "hiding recovery surface")
+  return try contained(recovery.send({ type: "hidden", side }, alpha), "hiding recovery surface")
 }
 
 // spec/app/startup/recovery.md, "Reload first asks every area holding a draft on that surface to put it on the phone, and rebuilds when they have"
@@ -217,7 +219,7 @@ export effect function requestSwitchHome(launcher: boolean, by: Actor = "Owner")
 export effect function closeAssistantSurface(): boolean!!Recovery.Machine {
   const recovery = try Recovery.Machine
   if (!Recovery.canClosedSurface(try recovery.get())) return false
-  return try contained(recovery.send({ type: "closedSurface" }, "Owner"), "closing assistant surface")
+  return try contained(recovery.send({ type: "closedSurface" }, alpha), "closing assistant surface")
 }
 
 /** Resident recovery coordinator for HomeSide and AssistantSide surfaces. */

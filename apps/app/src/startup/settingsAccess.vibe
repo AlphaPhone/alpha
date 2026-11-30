@@ -27,6 +27,8 @@ const reviewed: Record<Steps.Key, { access: Permission; target: Target }> = {
   Notifications: { access: "NotificationsAccess", target: "AlphaAlerts" },
 }
 
+const alpha: Actor = "Alpha"
+
 export type AccessSurface = Device | Access.Machine | Shell | Layers.Machine | Update.Machine | StartupSignIn
 type AccessWorld = AccessStart | SystemSettings | Device | Access.Machine | Shell | Layers.Machine | Update.Machine | KeyValueStore.KeyValueStore
 
@@ -92,15 +94,15 @@ effect function check(key: Steps.Key, ticket: number, work: "Check" | "OpenSetti
 
 function carry(result: Access.Effect): Job<Access.Event, AccessWorld, [Actor]> {
   return match (result) {
-    when { tag: "AccessStarted" }: run("access started", effect { try (try AccessStart).markReady() }, "Owner" as Actor);
-    when { tag: "Check", let key, let ticket }: answer(`access ${key}`, check(key, ticket, "Check"), { type: "failed", ticket, key } as const, "Owner" as Actor);
-    when { tag: "OpenSettings", let key, let ticket }: answer(`access ${key}`, check(key, ticket, "OpenSettings"), { type: "failed", ticket, key } as const, "Owner" as Actor);
-    when { tag: "Ask", let key, let ticket }: answer(`access ${key}`, check(key, ticket, "Ask"), { type: "failed", ticket, key } as const, "Owner" as Actor);
-    when { tag: "Save", let ticket }: answer("save access", savedAccess(ticket), { type: "saved", ticket, ok: false, now: untimed }, "Owner" as Actor);
+    when { tag: "AccessStarted" }: run("access started", effect { try (try AccessStart).markReady() }, alpha);
+    when { tag: "Check", let key, let ticket }: answer(`access ${key}`, check(key, ticket, "Check"), { type: "failed", ticket, key } as const, alpha);
+    when { tag: "OpenSettings", let key, let ticket }: answer(`access ${key}`, check(key, ticket, "OpenSettings"), { type: "failed", ticket, key } as const, alpha);
+    when { tag: "Ask", let key, let ticket }: answer(`access ${key}`, check(key, ticket, "Ask"), { type: "failed", ticket, key } as const, alpha);
+    when { tag: "Save", let ticket }: answer("save access", savedAccess(ticket), { type: "saved", ticket, ok: false, now: untimed }, alpha);
     when { tag: "GoHome" }: run("access home", effect {
       const covered = try accessCover()
       try ignore((try Shell).send({ type: "goHome" }, (where) => !covered(where)))
-    }, "Owner" as Actor);
+    }, alpha);
   }
 }
 
@@ -137,13 +139,13 @@ export const startupAccessLifecycle = (enabled: boolean) => Layer.effectDiscard(
       const hidden = covered()
       const state = try access.get()
       if (Access.canContext(state, hidden)) {
-        try ignore(access.send({ type: "context", covered: hidden, now: untimed }, "Owner", () => confirmed() && covered() === hidden))
+        try ignore(access.send({ type: "context", covered: hidden, now: untimed }, alpha, () => confirmed() && covered() === hidden))
       }
       if (!inFront() || Access.completed(state)) return
       if (!Access.setUp(state)) {
         const upTo = try legacyAccessSteps()
-        if (upTo > 0) try ignore(access.send({ type: "carriedOver", upTo }, "Owner", inFront))
-        if (!(try contained(access.send({ type: "welcome", created: false, now: untimed }, "Owner", inFront), "opening startup access"))) return
+        if (upTo > 0) try ignore(access.send({ type: "carriedOver", upTo }, alpha, inFront))
+        if (!(try contained(access.send({ type: "welcome", created: false, now: untimed }, alpha, inFront), "opening startup access"))) return
       }
       if (inFront()) try checkStale(inFront)
     })
@@ -152,7 +154,7 @@ export const startupAccessLifecycle = (enabled: boolean) => Layer.effectDiscard(
 
 effect function refreshed(): void!!Access.Machine {
   const access = try Access.Machine
-  try ignore(access.send({ type: "resumed" }, "Owner"))
+  try ignore(access.send({ type: "resumed" }, alpha))
   try checkStale()
 }
 
@@ -160,7 +162,7 @@ effect function checkStale(current: () => boolean = () => true): void!!Access.Ma
   const access = try Access.Machine
   for (const key of (try access.get()).stale) {
     if (!current()) return
-    try ignore(access.send({ type: "check", key }, "Owner", current))
+    try ignore(access.send({ type: "check", key }, alpha, current))
   }
 }
 
@@ -182,11 +184,11 @@ export const openReview = effect {
   if (!here()) return
   const access = try Access.Machine
   if (Option.isNone(signedIn)) {
-    try ignore(access.send({ type: "signedOut" }, "Owner", here))
+    try ignore(access.send({ type: "signedOut" }, alpha, here))
     if (here()) try say("Alpha could not confirm your sign-in", true)
     return
   }
-  if (!Access.setUp(try access.get())) try ignore(access.send({ type: "welcome", created: false, now: untimed }, "Owner", here))
+  if (!Access.setUp(try access.get())) try ignore(access.send({ type: "welcome", created: false, now: untimed }, alpha, here))
   if (try contained(access.send({ type: "reopen", now: untimed }, "Owner", here), "opening the access review")) try refreshed()
 }
 
@@ -212,7 +214,7 @@ const progressing = started(effect {
   const access = try Access.Machine
   const covered = try accessCover()
   try Stream.runForEach(access.changes, effect (state) => {
-    if (!covered() && Access.canPass(state)) try ignore(access.send({ type: "pass", now: untimed }, "Owner", () => !covered()))
+    if (!covered() && Access.canPass(state)) try ignore(access.send({ type: "pass", now: untimed }, alpha, () => !covered()))
   })
 }, "passing the accesses the image granted ahead")
 
@@ -227,7 +229,7 @@ export const reviewBack = effect {
 export effect function beginWalkthrough(phone: boolean, pregrants: boolean): void!!Access.Machine {
   const access = try Access.Machine
   if (!Access.canBegin(try access.get())) return
-  try ignore(access.send({ type: "begin", phone, pregrants, now: untimed }, "Owner"))
+  try ignore(access.send({ type: "begin", phone, pregrants, now: untimed }, alpha))
   try checkStale()
 }
 
@@ -235,11 +237,11 @@ export effect function beginWalkthrough(phone: boolean, pregrants: boolean): voi
 export const startupReview = Layer.provideMerge(together(
   reacting(Access, {
     keep: accessVersion,
-    open: [{ type: "restart" }, "Owner"],
+    open: [{ type: "restart" }, alpha],
     carry,
     timers: (state) => {
       const clock = state.since + 20000
-      return Access.canTick(state, clock) ? [due<Access.Event, [Actor]>("access-timeout", clock, { type: "tick", clock }, "Owner")] : []
+      return Access.canTick(state, clock) ? [due<Access.Event, [Actor]>("access-timeout", clock, { type: "tick", clock }, alpha)] : []
     },
   }),
   revisiting,

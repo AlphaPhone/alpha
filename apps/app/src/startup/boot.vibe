@@ -316,7 +316,7 @@ const troubling = started(effect {
   const desk = try StartupDesk
   try Stream.runForEach(Stream.zipLatest(boot.changes, access.changes), effect ([state, walk]) => {
     const failed = (state.connection === "Unreachable" || state.connection === "Offline") && desk.snapshot().agentHealthy !== true
-    if (failed && Access.canTrouble(walk, "ConnectionFailed")) try ignore(contained(access.send({ type: "trouble", why: "ConnectionFailed" }, "Owner"), "telling the walkthrough the connection failed"))
+    if (failed && Access.canTrouble(walk, "ConnectionFailed")) try ignore(contained(access.send({ type: "trouble", why: "ConnectionFailed" }, "Alpha"), "telling the walkthrough the connection failed"))
   })
 }, "telling a quiet finish the connection failed")
 
