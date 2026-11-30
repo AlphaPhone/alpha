@@ -503,7 +503,8 @@ async function keptOver(stored: ReadonlyMap<string, unknown>) {
       const found = await runtime.runPromise(Effect.serviceOption(Machine));
       if (Option.isSome(found)) return [key, await runtime.runPromise(found.value.get())] as const;
     }
-    return [key, undefined] as const;
+    const persisted = localStorage.getItem(key);
+    return [key, persisted === null ? undefined : (await machineOf(key)).parseState(JSON.parse(persisted))] as const;
   })));
   let settled = await states();
   for (let turn = 0, steady = 0; turn < 50 && steady < 3; turn++) {
