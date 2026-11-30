@@ -30,7 +30,8 @@ import {
   sharedStore,
   subscribeSharedPreferences,
 } from "../src/platform/sharedStore.vibe";
-import { install, timeOver, whole } from "../src/runtime/index.vibe";
+import { Device, phoneDevice } from "../src/platform/device.vibe";
+import { Install, install, timeOver, whole } from "../src/runtime/index.vibe";
 import {
   SURFACE_VIEWS,
   lockNameFor,
@@ -146,6 +147,7 @@ describe("Shared preference store split routing", () => {
 
     const remoteData = new Map<string, string>([["alpha.appearance.v1", "light"]]);
     const remoteCalls: string[] = [];
+    let reachable = true;
     let emitPrefChange: ((event: string, data: unknown) => void) | undefined;
     const unplug = plugIn({
       AlphaPreferences: (emit) => {
@@ -153,18 +155,19 @@ describe("Shared preference store split routing", () => {
         return {
           get: (options: { readonly key: string }) => {
             remoteCalls.push(`get:${options.key}`);
+            if (!reachable) return Promise.reject(new Error("AlphaPreferences unavailable"));
             const value = remoteData.get(options.key);
-            return Promise.resolve(value === undefined ? { value: null } : { value });
+            return Promise.resolve({ found: value !== undefined, value: value ?? null });
           },
           set: (options: { readonly key: string; readonly value: string }) => {
             remoteCalls.push(`set:${options.key}`);
-            remoteData.set(options.key, options.value);
-            return Promise.resolve();
+            if (reachable) remoteData.set(options.key, options.value);
+            return Promise.resolve({ ok: reachable });
           },
           remove: (options: { readonly key: string }) => {
             remoteCalls.push(`remove:${options.key}`);
-            remoteData.delete(options.key);
-            return Promise.resolve();
+            if (reachable) remoteData.delete(options.key);
+            return Promise.resolve({ ok: reachable });
           },
           snapshot: () => {
             remoteCalls.push("snapshot");
@@ -236,6 +239,25 @@ describe("Shared preference store split routing", () => {
       emitPrefChange?.("changed", { key: "alpha.appearance", value: "light" });
       expect(heard).toEqual([{ key: "alpha.appearance", value: "light" }]);
       stopSub();
+
+      // spec/app/settings/preferences.md, "The size shown is the one the phone says it applied; when it cannot say, Alpha says so and reads the size again"; spec/kit/attempt.md, "A retry keeps the number of the attempt it retries": an unreachable phone keeps no size and its install name is never written over.
+      remoteData.set("alpha.install", "kept-install");
+      reachable = false;
+      remoteCalls.length = 0;
+      const unreachable = await Effect.runPromise(
+        Effect.gen(function* () {
+          const store = yield* KeyValueStore.KeyValueStore;
+          const device = yield* Device;
+          return {
+            kept: yield* device.setTextScale(120),
+            read: yield* Effect.exit(store.get("alpha.appearance")),
+            install: yield* Install,
+          };
+        }).pipe(Effect.provide(Layer.mergeAll(phoneDevice, install).pipe(Layer.provideMerge(sharedStore(KeyValueStore.layerMemory))))),
+      );
+      expect([unreachable.kept, unreachable.read._tag, unreachable.install.id === "kept-install"]).toEqual([false, "Failure", false]);
+      expect(remoteData.get("alpha.install")).toBe("kept-install");
+      expect(remoteCalls).not.toContain("set:alpha.install");
     } finally {
       unplug();
     }
