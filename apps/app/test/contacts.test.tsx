@@ -52,6 +52,16 @@ const launch = (name: "Contacts" | "Messages") => drawn(() => {
   tile.click();
 });
 
+const enabled = (name: string | RegExp) => vi.waitFor(async () => {
+  await drawn(() => undefined);
+  expect(button(name)?.disabled).toBe(false);
+}, { timeout: 12_000, interval: 50 });
+
+async function pressEnabled(name: string | RegExp) {
+  await enabled(name);
+  await press(name);
+}
+
 async function openContacts(world: Scene) {
   const running = await open(world);
   await until(running.alpha, running.alpha.runtime, Shell, (s) => s.contacts);
@@ -72,23 +82,18 @@ describe("Contacts on an Alpha image", () => {
       await until(alpha, alpha.runtime, Contacts, (state) => state.opened && state.card.status === "Loaded");
     };
     const to = () => document.querySelector<HTMLInputElement>('input[aria-label="To"]')?.value;
-    const enabled = (name: string) => vi.waitFor(async () => {
-      await drawn(() => undefined);
-      expect(button(name)?.disabled).toBe(false);
-    }, { timeout: 12_000, interval: 50 });
     /** Return to Contacts on the Ask Alpha stage, and wait until it reads Maya's card again. */
     const returnToCard = async () => {
-      await enabled("Return to Contacts");
-      await press("Return to Contacts");
+      await pressEnabled("Return to Contacts");
       await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Contacts" && state.assistant === "Sheet");
       await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.opened && state.contact === "7" && state.card.status === "Loaded");
     };
 
     // spec/app/messages/index.md, "New message reads the contacts that have a number and brings back the owner's unsent New draft"; spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open"
     await show("Maya Chen");
-    await press("Open Alpha");
+    await pressEnabled("Open Alpha");
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
-    await press("Message +14155550100");
+    await pressEnabled("Message +14155550100");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Contacts,Messages" && state.assistant === "Sheet");
     await until(alpha, alpha.runtime, Messages, (state) => state.front && state.pane === "Threads");
     await enabled("Retry");
@@ -104,8 +109,7 @@ describe("Contacts on an Alpha image", () => {
     expect(saved).toBeDefined();
 
     // spec/app/phone/comms.md, "A view change while the conversation is open keeps the sheet's height and remembers the view it left"
-    await enabled("Expand chat");
-    await press("Expand chat");
+    await pressEnabled("Expand chat");
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Full");
     expect(document.querySelector("[data-alpha-shell-page]")?.hasAttribute("inert")).toBe(true);
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Current view"]')?.textContent).toContain("Maya Chen · Messages"), { timeout: 12_000 });
@@ -118,7 +122,7 @@ describe("Contacts on an Alpha image", () => {
     expect(button("Message +14155550100")).toBeDefined();
 
     // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"; spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open"
-    await press("Call +14155550100");
+    await pressEnabled("Call +14155550100");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Contacts,Phone" && state.assistant === "Sheet");
     await filledPhoneKeypad(alpha, 12);
     expect(document.querySelector<HTMLInputElement>("[data-alpha-phone-number]")?.value).toBe("+14155550100");
@@ -131,7 +135,7 @@ describe("Contacts on an Alpha image", () => {
     await hardware("home");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
     await show("Ben Ortiz");
-    await press("Message +14155550122");
+    await pressEnabled("Message +14155550122");
     await until(alpha, alpha.runtime, Messages, (state) => state.pane === "New" && state.newDraft.recipient > 0);
     expect(to()).toBe("+14155550100");
     expect(world.secrets.get(slot)).toBe(saved);
@@ -154,6 +158,7 @@ describe("Contacts on an Alpha image", () => {
     await showContact();
 
     const search = async () => {
+      await enabled("Chat actions");
       chatAction("Search chat");
       await until(alpha, runtime, Search, (state) => state.open && state.origin.tag === "ContactDock");
     };
@@ -164,7 +169,10 @@ describe("Contacts on an Alpha image", () => {
     await hardware("back");
     await until(alpha, runtime, Search, (state) => !state.open);
     await until(alpha, alpha.runtime, Contacts, (state) => state.opened && state.contact === "7");
-    await drawn(() => vi.waitFor(() => expect(document.activeElement).toBe(button("Chat actions"))));
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect(document.activeElement).toBe(button("Chat actions"));
+    });
 
     await search();
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Search chats"]')?.value).toBe("");
@@ -175,7 +183,7 @@ describe("Contacts on an Alpha image", () => {
     await search();
     await fill("Search chats", "friday");
     await until(alpha, runtime, Search, (state) => state.hits.status === "Loaded" && state.shown === 1);
-    await press(/^Friday at noon/);
+    await pressEnabled(/^Friday at noon/);
     await until(alpha, runtime, Chats, (state) => state.around > 0 && state.page.status === "Loaded");
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Full" && state.trail.at(-1) === "Contacts");
     expect(world.ask.said).toEqual([]);
