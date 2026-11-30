@@ -314,7 +314,7 @@ describe("Updates", () => {
     world.update.state = { activationId: "a9", bridgeId: "b9", outcome: "canceled", resume: true, idle: true };
     tell(world.update, "alphaUpdateSettled");
     await until(alpha, alpha.runtime, Page.Machine, (s) => s.activation === 0 && !s.frozen);
-    // spec/app/update/index.md, "A check is due fifteen minutes after one that was answered, a minute after one that failed, and at once before the first or when the clock went back"
+    // spec/app/update/index.md, "A check is due fifteen minutes after one that was answered, a minute after one that failed, and at once before the first or when the clock went back"; spec/app/update/index.md, "When the install ends, is put off, or finds its offer changed or withdrawn, Alpha is free again": the release Android took waits for the next check.
     await later(alpha, 600_000);
     expect([world.update.checks.length, world.update.installs.length]).toEqual([1, 1]);
     await later(alpha, 300_000);
