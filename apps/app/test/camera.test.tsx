@@ -69,10 +69,12 @@ describe("Camera on a phone", () => {
     const cameraSession = await onCamera();
     const { alpha, runtime, world } = cameraSession;
 
-    // spec/app/camera/index.md, "Story: Frame the shot": v119's Camera header holds only back, flip and flash.
+    // spec/app/camera/index.md, "Story: Frame the shot": v119's Camera header holds only back, flip and flash, and landscape controls clear the Ask Alpha dock.
     expect(button("Framing grid")).toBeUndefined();
     expect(button("Aspect ratio 4:3")).toBeUndefined();
     expect(button("Timer off")).toBeUndefined();
+    expect(document.querySelector('[data-alpha-camera="modes"]')?.className).toContain("landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(2))]");
+    expect(document.querySelector('[data-alpha-camera="capture"]')?.className).toContain("landscape:bottom-(--alpha-dock-clearance,0px)");
     await press("Take photo");
     await until(alpha, runtime, Machine, (state) => state.last > 0 && state.shot === 0);
     expect(world.camera.photos).toMatchObject([{ saveToGallery: true, thumbnailOnly: true }]);
