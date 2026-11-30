@@ -76,7 +76,11 @@ pure val weight_draftSaved = 4
 pure val weight_readBackAnswered = 4
 ```
 
-### Session authentication opens composing; sign-out or revocation wipes all drafts, requests and active send bindings
+### Session authentication opens composing; sign-out or revocation wipes all drafts, requests and active send bindings, and ends a send still in flight or unconfirmed as refused
+
+The signed-out phone keeps no record of that send to read back, so the next
+session starts with nothing owed instead of a question about a message it
+cannot name.
 
 ```quint
 pure def canSessionChanged(c: Composer, authenticated: bool, by: Actor): bool =
@@ -86,7 +90,7 @@ pure def sessionChanged(c: Composer, authenticated: bool, by: Actor): Composer =
   if (authenticated) { ...c, authenticated: true }
   else {
     ...initial, clock: c.clock, sendChat: c.sendChat,
-    sendOp: if (sendingBusy(c)) A::conclude(c.sendOp, false, false) else c.sendOp,
+    sendOp: if (sendingBusy(c) or sendingUnknown(c)) A::conclude(c.sendOp, false, true) else c.sendOp,
     readback: R::drop(c.readback),
   }
 ```
