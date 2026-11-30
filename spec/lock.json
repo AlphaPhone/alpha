@@ -118,8 +118,8 @@
         "4d41ca786fab"
       ],
       "Story: Operate Alpha's own cloud / Chat on Alpha's own cloud is Alpha's model, and a request that names no cap is quoted and sent at the longest reply its provider generates": [
-        "f1d845ae515a",
-        "87e1f1f2d806"
+        "8e7ce7622e96",
+        "a573e90626b5"
       ],
       "## Story: Reach my account's services from the app": [
         "af310073e49f"
@@ -165,7 +165,7 @@
         "09901db5ebc4"
       ],
       "Story: Run Alpha's agent on the phone / The wallet can be made only on a launch with the signed-in account's storage key": [
-        "884a668cc3cf",
+        "a0b093d03d97",
         "1e7b241b158a"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, and every other action the bundle registers is listed as refused with its reason": [
@@ -241,10 +241,10 @@
         "4162a17526f4",
         "7cd8464fdc8d"
       ],
-      "Story: Run Alpha's agent on the phone / The agent's text goes to the owner's cloud account, which is asked for the model the old agent used": [
-        "996580a7db4a",
+      "Story: Run Alpha's agent on the phone / In cloud mode the agent asks the owner's cloud account for the model the old agent used": [
+        "7777d634f4d4",
         "07023e61097d",
-        "7506c29b2f58"
+        "d9d2b7bfb4e2"
       ],
       "## Story: Build the pack only from the pinned eliza": [
         "b677227a026d"
@@ -7784,8 +7784,8 @@
         "a2b42aa9ed71"
       ],
       "Story: Ring, snooze, dismiss, and recover alarms / Syncing from the resident agent admits only valid, unique, bounded alarm lists": [
-        "e3b0c44298fc",
-        "1262d850bad9",
+        "15c8b50441a7",
+        "c6dd58cc9773",
         "a2b42aa9ed71"
       ],
       "Story: Ring, snooze, dismiss, and recover alarms / Safety invariants hold in every reachable state": [
@@ -11134,34 +11134,34 @@
         "81448e35960e"
       ],
       "Story: Enrol the image's updater / The channel is pinned to its manifest, hosts, product, device, OTA certificate and AVB key, with no key rotation, no data wipe and no downgrade": [
-        "67dfc7df8dbb",
-        "18c1f9ef5d0c",
-        "965bd8c112af"
+        "6ebbc200a3c3",
+        "746903695905",
+        "689e172f3ecf"
       ],
       "Story: Enrol the image's updater / Enrolment is staged only with exactly the pinned profile, and staged disabled": [
         "e3b0c44298fc",
         "cd33d056802b",
-        "279e33183868"
+        "76650754178a"
       ],
       "Story: Enrol the image's updater / A gate passes once, and physical recovery only after all four drills passed": [
         "e3b0c44298fc",
         "fcd387634269",
-        "279e33183868"
+        "7064e8abe158"
       ],
       "Story: Enrol the image's updater / The updater is enabled only when every gate has passed": [
         "e3b0c44298fc",
         "1f3a0ec7f2fb",
-        "279e33183868"
+        "7064e8abe158"
       ],
       "Story: Enrol the image's updater / Physical recovery has passed only with all four drills passed": [
         "e3b0c44298fc",
         "ee78a9b90219",
-        "c0e030b982ab"
+        "576d5ebb3c76"
       ],
       "Story: Enrol the image's updater / Enrolment can be staged and still disabled": [
         "e3b0c44298fc",
         "f79e86f14af2",
-        "279e33183868"
+        "7064e8abe158"
       ],
       "## Story: Update an image by hand": [
         "5bd9350024ce"
@@ -11169,27 +11169,27 @@
       "Story: Update an image by hand / Two release records are compatible only from the installed build to a newer one of the pinned product, device and keys that wipes nothing": [
         "e3b0c44298fc",
         "8fe0f4a8371f",
-        "279e33183868"
+        "7064e8abe158"
       ],
       "Story: Update an image by hand / A checked update is applied with a journal, can be interrupted, and resumes from the journal": [
         "e3b0c44298fc",
         "085057149ca2",
-        "279e33183868"
+        "7064e8abe158"
       ],
       "Story: Update an image by hand / A finished update installs its target; a signed update has then been run, and an interrupted one recovered": [
         "e3b0c44298fc",
         "580517cbfda5",
-        "279e33183868"
+        "7064e8abe158"
       ],
       "Story: Update an image by hand / An update in progress always targets a newer compatible release with the pinned keys and no wipe": [
         "e3b0c44298fc",
         "9cc7fa23b41f",
-        "279e33183868"
+        "7064e8abe158"
       ],
       "Story: Update an image by hand / A build is installed only by finishing an update or by falling back": [
         "e3b0c44298fc",
         "6be401db6471",
-        "279e33183868"
+        "7064e8abe158"
       ],
       "## Story: Recover an image": [
         "301612f12ddb"
@@ -11197,22 +11197,22 @@
       "Story: Recover an image / A release is kept as known-good only once it has been installed": [
         "e3b0c44298fc",
         "6885ee1f03ca",
-        "279e33183868"
+        "7064e8abe158"
       ],
       "Story: Recover an image / The phone runs the stock image or a release that was applied to it": [
         "cb897cc848f5",
         "39ddee5c6b1f",
-        "279e33183868"
+        "7064e8abe158"
       ],
       "Story: Recover an image / A phone falls back, when steady or interrupted, to the pinned stock factory image or to the known-good release": [
         "96699492c5ec",
         "b84a6cf6113a",
-        "f823633084a3"
+        "4a774250ebb8"
       ],
       "Story: Recover an image / A phone can fall back from an interrupted update": [
         "e3b0c44298fc",
-        "ce54dd755232",
-        "279e33183868"
+        "9c8dbdb6447f",
+        "7064e8abe158"
       ],
       "## Story: Run the drills": [
         "ed397c2cc00c"
@@ -11220,22 +11220,22 @@
       "Story: Run the drills / A drill's result is recorded by the release owner only once that drill has been run, and a failed drill takes back physical recovery and turns the updater off": [
         "e3b0c44298fc",
         "fb6d6db8bce0",
-        "279e33183868"
+        "7064e8abe158"
       ],
       "Story: Run the drills / A drill that has not been run says \"not run\"": [
         "e3b0c44298fc",
         "c953d1c74958",
-        "279e33183868"
+        "7064e8abe158"
       ],
       "Story: Run the drills / Every drill can pass": [
         "e3b0c44298fc",
         "ba5493ecd208",
-        "c0e030b982ab"
+        "576d5ebb3c76"
       ],
       "Story: Run the drills / The updater can be enabled": [
         "e3b0c44298fc",
         "ce5a7a140f89",
-        "279e33183868"
+        "7064e8abe158"
       ],
       "## Story: Sign a preserving OS update": [
         "d4353516217a"
@@ -11252,10 +11252,67 @@
         "9c43dde3d0cc",
         "35367a982207"
       ],
-      "Story: Sign a preserving OS update / What the simulator tries": [
+      "## Story: Publish a signed OS update": [
+        "7d75c040ac70"
+      ],
+      "Story: Publish a signed OS update / The OS channel lives on Alpha's repository, AlphaPhone/alpha, under os-pilot, and keeps archives of its earlier repository names valid": [
+        "5c0c42cb22b9",
+        "90183beac4cf"
+      ],
+      "Story: Publish a signed OS update / An OS manifest is admitted only for schema 1, the pinned product, device and enrolled release key, over anonymous HTTPS on an allowed host within three redirects, up to 12 GiB, with no wipe and no downgrade": [
         "e3b0c44298fc",
-        "636e7cc98f29",
-        "39e49ad6662d"
+        "6e24b57bfc0c",
+        "c0bb377b0d15"
+      ],
+      "Story: Publish a signed OS update / Observing the live OS manifest raises the channel's pointer timestamp and never lowers it": [
+        "e3b0c44298fc",
+        "9202bab1d975",
+        "7064e8abe158"
+      ],
+      "Story: Publish a signed OS update / An admitted OS archive is uploaded immutably above the channel's current timestamp; an existing object of the same name is reused, never overwritten": [
+        "e3b0c44298fc",
+        "01006e95fa7f",
+        "7064e8abe158"
+      ],
+      "Story: Publish a signed OS update / The anonymous OS download must verify exact size, digest and enrolled certificate before the manifest pointer moves, and an unverified upload can be abandoned": [
+        "e3b0c44298fc",
+        "d41d924eab69",
+        "7064e8abe158"
+      ],
+      "Story: Publish a signed OS update / The OS manifest moves only after the download verified, with the archive present, the channel unchanged and the candidate newer than the pointer; reading the manifest back settles, repairs or abandons it": [
+        "e3b0c44298fc",
+        "95bb08220c60",
+        "7064e8abe158"
+      ],
+      "Story: Publish a signed OS update / The OS manifest pointer only moves after its archive verified anonymously": [
+        "e3b0c44298fc",
+        "cc3107cef156",
+        "7064e8abe158"
+      ],
+      "Story: Publish a signed OS update / An OS manifest read back as naming this release matches its candidate timestamp": [
+        "e3b0c44298fc",
+        "9eaa58dc5cfc",
+        "7064e8abe158"
+      ],
+      "Story: Publish a signed OS update / The published OS timestamp never falls, and moves only from a verified newer candidate": [
+        "e3b0c44298fc",
+        "55c3c9bfdaab",
+        "7064e8abe158"
+      ],
+      "Story: Publish a signed OS update / The OS channel is healthy only when its live manifest is valid and at least the last observed timestamp": [
+        "e3b0c44298fc",
+        "8d70f8dfda34",
+        "7064e8abe158"
+      ],
+      "Story: Publish a signed OS update / An OS update can be published, abandoned or repaired": [
+        "e3b0c44298fc",
+        "3b574d88a3c7",
+        "27d44e2a3e8b"
+      ],
+      "Story: Publish a signed OS update / What the simulator tries": [
+        "e3b0c44298fc",
+        "fb971a529586",
+        "454692eb0e26"
       ]
     },
     "spec/release/pilot.md": {
@@ -11526,9 +11583,9 @@
         "f19e5c070eed",
         "dc2aeb641b23"
       ],
-      "Story: Qualify and publish a release / Phones read the launcher channel from the stable release of Alpha's repository, eliza-research/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid": [
-        "9befbb561fd8",
-        "858f4ae54b04"
+      "Story: Qualify and publish a release / Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid": [
+        "85b40ab6b7d0",
+        "d596ea753387"
       ],
       "Story: Qualify and publish a release / A manifest read back as naming this release names exactly it": [
         "be9bef6db0b1",
@@ -11639,7 +11696,7 @@
       "Story: Update an Alpha Pixel by cable, and get back / Alpha has one update channel, stable, for alpha_stallion_phone on stallion, and refuses downgrades": [
         "f7d302d0a271",
         "40a5955fc46d",
-        "279e33183868"
+        "7064e8abe158"
       ],
       "Story: Update an Alpha Pixel by cable, and get back / A launcher replaced by cable on a pilot phone passes only as Pilot says: the run recorded, and the agent back": [
         "89abab824d21",
@@ -17261,7 +17318,7 @@
     },
     "spec/app/passwords/index.md": {
       "@document": [
-        "df81597c2ef1"
+        "ecc4eee0f541"
       ],
       "## Story: Unlock my passwords": [
         "73ba0b27b5e8"
@@ -19627,69 +19684,69 @@
         "e357e7bd949e"
       ],
       "Story: Change what only Android can change / Each Android page is offered on the Settings page it belongs to": [
-        "449d263d7b22",
-        "b4fa8d30d1a3",
+        "0299824bc08a",
+        "be3410c1ad5b",
         "ca4e25d8ab5e"
       ],
       "Story: Change what only Android can change / Alpha's alert, permission and photo pages open for Alpha itself, never for another app, and a channel's page names its channel": [
         "e3b0c44298fc",
         "b3313e2c67e1",
-        "9238905c765f"
+        "6a254ea114fb"
       ],
       "Story: Change what only Android can change / Android holds the last start of one of its pages, and what Alpha said about it": [
         "36e9ad2649fb",
         "e0483103ea5d",
-        "ce4e5f2c2d56"
+        "a09c129ae74d"
       ],
       "Story: Change what only Android can change / One start of an Android page is in flight at a time, from the page that offers it": [
         "f52e74036fbf",
         "059464af4ebb",
-        "f1f389a785bb"
+        "62e24480efaa"
       ],
       "Story: Change what only Android can change / Android says whether it opened that page, a nearby one, or none": [
         "04d3363c0f79",
         "46e57551c5bb",
-        "94c94b9c1f58"
+        "ae94e818c32a"
       ],
       "Story: Change what only Android can change / A start not answered within ten seconds is given up, Alpha says Android did not answer, and the owner may try again": [
         "91f5b62f5a1f",
         "fac0a690c4a4",
-        "c58827bc120f"
+        "da3edc648ce5"
       ],
       "Story: Change what only Android can change / Every start of an Android page ends, answered or given up": [
         "e3b0c44298fc",
         "380b9405d501",
-        "8aaa2bd67e3f"
+        "31e30f2985e8"
       ],
       "Story: Change what only Android can change / Alpha says a nearby page opened only when Android said so, for a page that has one, and unavailable or no answer only for a start that failed": [
         "e3b0c44298fc",
         "578f76c104a1",
-        "6262c70a35fd"
+        "6afa38fbc3e7"
       ],
       "Story: Change what only Android can change / Android is asked to open a page only by its row, alone, for Alpha itself when the page is about Alpha, and never while another start is in flight": [
         "e3b0c44298fc",
         "2bcff3f4fb5f",
-        "8aaa2bd67e3f"
+        "31e30f2985e8"
       ],
       "Story: Change what only Android can change / Android can open a nearby page": [
         "e3b0c44298fc",
         "4aa229f55a19",
-        "8aaa2bd67e3f"
+        "31e30f2985e8"
       ],
       "Story: Change what only Android can change / Android can refuse a page": [
         "e3b0c44298fc",
         "18d63133fdae",
-        "8aaa2bd67e3f"
+        "31e30f2985e8"
       ],
       "Story: Change what only Android can change / A start can go unanswered and be given up": [
         "e3b0c44298fc",
         "ed663f623823",
-        "8aaa2bd67e3f"
+        "31e30f2985e8"
       ],
       "Story: Change what only Android can change / A channel's own page can open": [
         "e3b0c44298fc",
         "17bb3b424457",
-        "8aaa2bd67e3f"
+        "31e30f2985e8"
       ]
     },
     "spec/app/settings/carrier.md": {
@@ -22682,7 +22739,16 @@
       "Story: Install an update / An automatic update can wait to be tried again": [
         "e3b0c44298fc",
         "4880f06f3aa6",
-        "f7075fbbe6d5"
+        "0c2ba9101aa3"
+      ],
+      "Story: Install an update / A background update commits only on Android 12 or newer after startup, while the phone is unlocked, asleep, quiet and silently updatable": [
+        "0ce200558d65",
+        "6f2c76e54b14"
+      ],
+      "Story: Install an update / Background updates skip a release after three install failures, while a manual install still tries it": [
+        "acb7a6460898",
+        "0b8675d24223",
+        "78d81a510704"
       ],
       "Story: Install an update / Every check and every install ends, so Settings never waits on one for ever": [
         "b1a75d4a2173",
@@ -22703,7 +22769,7 @@
         "89025b1a686e"
       ],
       "Story: Allow automatic updates / Android's install permission is unsupported, required, starting or supported": [
-        "9aa8e9cca7fb",
+        "858b81228593",
         "b2ef1eadd10d",
         "ab393a561b75"
       ],
@@ -22742,8 +22808,8 @@
       ],
       "Story: Settings rows / What the simulator tries": [
         "e3b0c44298fc",
-        "7a7447e4ed64",
-        "92d1b4c66331"
+        "7f3077a16e41",
+        "6844f31c7b95"
       ]
     },
     "spec/app/update/page.md": {
@@ -23441,10 +23507,10 @@
     },
     "spec/app/wallet/index.md": {
       "@document": [
-        "b11206483de2"
+        "a4381a22f0ca"
       ],
       "## Story: Make my wallet": [
-        "b26d38531356"
+        "4af7fb5873ec"
       ],
       "Story: Make my wallet / Wallet holds what the agent last said of the wallet, the change it was last asked to make, and each list as last read": [
         "22c1c711c2d0",
@@ -23466,39 +23532,39 @@
         "a483743639c1",
         "ca2337da675b"
       ],
+      "Story: Make my wallet / The owner can ask to make a wallet when the agent confirms there is none and can hold one": [
+        "d418d4ce10d9",
+        "343b2d047707",
+        "35bbaec5cb02"
+      ],
       "Story: Make my wallet / Only the newest asking's answer is taken; a failure keeps what was last read": [
-        "e3b0c44298fc",
-        "801ec4c50a66",
-        "4cb919561836"
+        "577ec74bb628",
+        "971d2c11de98",
+        "b318076281b6"
       ],
       "Story: Make my wallet / A signed-out owner can open Alpha to sign in before using Wallet": [
         "3aba0daee3e9",
         "765c3f525f3a",
         "023dab28a430"
       ],
-      "Story: Make my wallet / With no wallet, on a phone that can hold one, one action asks the agent to make it, once": [
-        "e2e8095d9e23",
-        "eff864e46873",
-        "35bbaec5cb02"
-      ],
       "Story: Make my wallet / A change the agent confirms is taken as the wallet's new standing; any other answer reads the wallet again": [
         "d71ee2415fb7",
         "161a2a07da90",
         "d08ec69d25eb"
       ],
-      "Story: Make my wallet / The agent is asked to make or switch the wallet only by the owner's own action": [
+      "Story: Make my wallet / Making requires Wallet to be open and the agent to confirm no wallet, and only the owner switches it": [
         "e3b0c44298fc",
-        "ddc64c02af5d",
-        "023dab28a430"
+        "2fa886e161e8",
+        "a8d3b8016827"
       ],
       "Story: Make my wallet / When Alpha opens again, every read under way is dropped, an open address is put away, and a change that was sent is unknown": [
         "f04e56edc4d2",
         "72aceb295ecd",
-        "037d2e74c25e"
+        "cbd2c1770537"
       ],
       "Story: Make my wallet / A wallet can be made, a phone can be unable to hold one, and a change's outcome can be unknown": [
         "e3b0c44298fc",
-        "04ee035d0de9",
+        "8b858125703e",
         "023dab28a430"
       ],
       "## Story: See what I hold": [
@@ -23579,7 +23645,7 @@
       "Story: Switch the wallet off and on / The owner switches off a wallet that serves and on one that is off, one change at a time": [
         "e3b0c44298fc",
         "01f0de2d03b0",
-        "667d1d600642"
+        "e36f8c1923cb"
       ],
       "Story: Switch the wallet off and on / The wallet can be switched off, and switched on again": [
         "e3b0c44298fc",
@@ -24963,68 +25029,68 @@
       ],
       "Story: Bring a deployment up, one confirmed step at a time / Each environment records how many steps were read back, whether one is running, whether the last read-back failed, and the pin it is at": [
         "e3b0c44298fc",
-        "5364cd847834",
+        "d24f5e1161a9",
         "b496c96c4c6b"
       ],
       "Story: Bring a deployment up, one confirmed step at a time / A new eliza pin starts both environments again from the first step, once nothing is running": [
         "e3b0c44298fc",
         "1793a25d4c52",
-        "9fa4645414dd"
+        "698a48a95a20"
       ],
       "Story: Bring a deployment up, one confirmed step at a time / A step runs only after the prior read-back, one per environment, with staging up at the same pin before production and an admitted trigger before serving": [
-        "245384388278",
-        "982f79c08400",
-        "9fa4645414dd"
+        "355f2976b9a4",
+        "1760befda0f5",
+        "698a48a95a20"
       ],
       "Story: Bring a deployment up, one confirmed step at a time / A read-back settles the running step: it counts only if it passed, and a step that failed may run again": [
         "a2a81e02523c",
         "0d42952b8867",
-        "9fa4645414dd"
+        "698a48a95a20"
       ],
       "Story: Bring a deployment up, one confirmed step at a time / Production has begun only after staging was up at the same pin": [
         "e3b0c44298fc",
         "024e2207bd52",
-        "9fa4645414dd"
+        "698a48a95a20"
       ],
       "Story: Bring a deployment up, one confirmed step at a time / Both environments are at the current pin, and neither has read back more steps than there are": [
         "e3b0c44298fc",
         "939754ad3020",
-        "9fa4645414dd"
+        "698a48a95a20"
       ],
       "Story: Bring a deployment up, one confirmed step at a time / A step runs only while one is left to run": [
         "a0fd802060ba",
         "94a11e3d2a9b",
-        "9fa4645414dd"
+        "698a48a95a20"
       ],
       "Story: Bring a deployment up, one confirmed step at a time / A step counts only through its own read-back, one at a time": [
         "e3b0c44298fc",
         "5dd2f3eb508f",
-        "9fa4645414dd"
+        "698a48a95a20"
       ],
       "Story: Bring a deployment up, one confirmed step at a time / What runs is the next step of its environment, and a serve uses an admitted trigger": [
         "e3b0c44298fc",
         "04fd5849e357",
-        "fa7b18bd47d1"
+        "997f8cf13c87"
       ],
       "Story: Bring a deployment up, one confirmed step at a time / A step that runs is always read back, passed or failed": [
         "c7a5be3faa36",
         "dab055315130",
-        "9fa4645414dd"
+        "698a48a95a20"
       ],
       "Story: Bring a deployment up, one confirmed step at a time / Staging can be up": [
         "e3b0c44298fc",
         "18c38a6070be",
-        "9fa4645414dd"
+        "698a48a95a20"
       ],
       "Story: Bring a deployment up, one confirmed step at a time / Production can be up": [
         "e3b0c44298fc",
         "037bf5c492d1",
-        "9fa4645414dd"
+        "698a48a95a20"
       ],
       "Story: Bring a deployment up, one confirmed step at a time / A step can fail and wait to run again": [
         "e3b0c44298fc",
         "51e2d9532e79",
-        "9fa4645414dd"
+        "698a48a95a20"
       ]
     },
     "spec/cloud/rollout.md": {
@@ -25126,9 +25192,9 @@
       "## Story: Serve one reviewed profile from the API Worker": [
         "04167c7bbf85"
       ],
-      "Story: Serve one reviewed profile from the API Worker / The API Worker serves only while the profile in its assets is the text its pinned digest names, and otherwise asks the caller to retry": [
-        "9536e65111b2",
-        "b6dda98eefdb"
+      "Story: Serve one reviewed profile from the API Worker / The API Worker serves only while its bundled profile matches the pinned digest, and otherwise asks the caller to retry": [
+        "1795724557b3",
+        "2d4e79919b4a"
       ],
       "Story: Serve one reviewed profile from the API Worker / The API Worker's bindings repeat its profile's origins and database, and its registry is Alpha's registration of that environment": [
         "037c56596bc9",

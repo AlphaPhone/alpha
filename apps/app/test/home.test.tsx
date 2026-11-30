@@ -15,6 +15,7 @@ import home from "../src/home/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, closeAll, drawn, fill, hardware, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
+import { saveEarlierDefaultHome } from "./fakes/launcher.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { agentEvent } from "./fakes/calendar.ts";
 import { actInApps, chooseApp, closeApps, openApps, told } from "../src/home/home.vibe";
@@ -156,33 +157,51 @@ describe("Home on a phone", () => {
     expect([tiles(), localStorage.getItem(savedKey)]).toEqual([["view:Reminders", "view:Clock", "view:Notes"], chosen]);
   });
 
-  it('Surfaces Clock and Reminders on upgraded v1 launcher records across browser and Android monolith, and keeps later removals (spec/app/home/tiles.md, "What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults")', async () => {
+  it('Upgrades older Home records and keeps later removals (spec/app/home/tiles.md, "What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults")', async () => {
     const legacyV1 = JSON.stringify({
       version: 1,
       tiles: [{ tag: "Own", view: "Inbox" }, { tag: "Own", view: "Calendar" }, { tag: "Own", view: "Notes" }],
     });
     localStorage.setItem(savedKey, legacyV1);
 
+    const olderTiles = ["view:Inbox", "view:Calendar", "view:Clock", "view:Reminders", "view:Notes"];
     const browser = await open({ ...scene(), phone: false }, only("home"));
     await until(browser.alpha, home.runtime(browser.alpha), Home.Machine, (state) => state.tiles.load.status === "Loaded");
-    expect(tiles()).toEqual(["view:Inbox", "view:Calendar", "view:Clock", "view:Reminders", "view:Notes"]);
+    expect(tiles()).toEqual(olderTiles);
     await browser.close();
 
     const phoneWorld = holdingHome({ ...scene(), phone: true });
-    const android = await open(phoneWorld, only("home"));
-    const homes = home.runtime(android.alpha);
-    await until(android.alpha, homes, Home.Machine, (state) => state.host === "AsLauncher" && state.tiles.load.status === "Loaded");
-    expect(tiles()).toEqual(["view:Inbox", "view:Calendar", "view:Clock", "view:Reminders", "view:Notes"]);
+    const openLauncher = async () => {
+      const launched = await open(phoneWorld, only("home"));
+      const homes = home.runtime(launched.alpha);
+      await until(launched.alpha, homes, Home.Machine, (state) => state.host === "AsLauncher" && state.tiles.load.status === "Loaded");
+      return { ...launched, homes };
+    };
+    const earlierAndroid = await openLauncher();
+    expect(tiles()).toEqual(olderTiles);
+    await earlierAndroid.close();
 
-    await drawn(() => held("Clock"));
-    await until(android.alpha, homes, Home.Machine, (state) => state.editing);
-    await press("Remove Clock");
-    await until(android.alpha, homes, Home.Machine, (state) => state.tiles.save.outcome === "Confirmed");
+    localStorage.setItem(savedKey, JSON.stringify({
+      version: 2,
+      tiles: [{ tag: "Own", view: "Wallet" }, { tag: "Own", view: "Inbox" }, { tag: "Own", view: "Settings" }],
+    }));
+    const customized = await openLauncher();
+    expect(tiles()).toEqual(["view:Wallet", "view:Inbox", "view:Settings"]);
+    await customized.close();
+
+    localStorage.removeItem(savedKey);
+    saveEarlierDefaultHome();
+    const android = await openLauncher();
+    expect(tiles()).toEqual(alphaApps);
+
+    await drawn(() => held("Slack"));
+    await until(android.alpha, android.homes, Home.Machine, (state) => state.editing);
+    await press("Remove Slack");
+    await until(android.alpha, android.homes, Home.Machine, (state) => state.tiles.save.outcome === "Confirmed");
     await android.close();
 
-    const restarted = await open(phoneWorld, only("home"));
-    await until(restarted.alpha, home.runtime(restarted.alpha), Home.Machine, (state) => state.tiles.load.status === "Loaded");
-    expect(tiles()).toEqual(["view:Inbox", "view:Calendar", "view:Reminders", "view:Notes"]);
+    await openLauncher();
+    expect(tiles()).toEqual(alphaApps.filter((tile) => tile !== "view:Slack"));
   });
 
   it.each([false, true])("Opens an app or Apps beside the landscape Ask sheet with coarse pointer %s (spec/app/home/index.md, \"An Alpha tile beside the landscape Ask sheet opens its app and lowers Ask Alpha to rest\"; spec/app/shell/index.md, \"Apps can open beside the landscape Ask sheet and Close leaves Ask open\")", async (coarse) => {
@@ -395,7 +414,8 @@ describe("Home on a phone", () => {
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
     await press("Wallet");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Wallet");
-    await hardware("home");
+    await vi.waitFor(() => expect(document.querySelector("section[aria-label='Wallet']")).not.toBeNull());
+    await press("Back");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
     await press("Slack");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");

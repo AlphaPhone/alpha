@@ -37,11 +37,6 @@ const inZone = (host: string, zone: string) => {
   return h === z || h.endsWith("." + z)
 }
 
-/** The profile text the API Worker reads from its assets: byte for byte the text CLOUD_PROFILE_SHA256 names. */
-function profileText(profile: CloudProfile): string {
-  return JSON.stringify(profile)
-}
-
 /** The static assets directory of one environment's API Worker, beside its Wrangler file: eliza's pages and the profile. */
 export function assetsDirectory(environment: CloudEnvironment): string {
   return `./assets.${environment}`
@@ -60,12 +55,12 @@ function registryVariable(registration: Registration, environment: CloudEnvironm
 }
 
 /** The plain variables of one environment's API Worker: its profile's origins and database, Alpha's registration, and the plan the Worker sells. */
-function apiVars(profile: CloudProfile, environment: CloudEnvironment, registration: Registration): Readonly<Record<string, string>> {
+function apiVars(profile: CloudProfile, environment: CloudEnvironment, registration: Registration, digest: string): Readonly<Record<string, string>> {
   const settings = profile.environments[environment]
   const plan = settings.billing?.plans.plus_monthly
   const signIn = entryOf(registration).signInReturn
   return {
-    CLOUD_PROFILE_SHA256: sha256Hex(profileText(profile)),
+    CLOUD_PROFILE_SHA256: digest,
     CLOUD_ENVIRONMENT: environment,
     PUBLIC_API_ORIGIN: settings.api,
     WEB_ORIGIN: settings.web,
@@ -118,10 +113,11 @@ export effect function renderEnvironment(templates: { readonly api: unknown; rea
   const settings = profile.environments[environment]
   const shared = { workerName: resources.workerName, accountId: resources.accountId, hyperdriveId: resources.hyperdriveId, apiHost: hostOf(settings.api), webHost: hostOf(settings.web) }
   const sendEmail = settings.mail.kind === "binding" ? [{ name: settings.mail.binding, allowed_sender_addresses: [settings.mailSender] }] : []
+  const text = JSON.stringify(profile)
   const rendered = {
-    api: filled(templates.api, { ...shared, main: paths.apiMain, assetsDirectory: paths.assets, sendEmail, vars: apiVars(profile, environment, registration) }),
+    api: filled(templates.api, { ...shared, main: paths.apiMain, assetsDirectory: paths.assets, sendEmail, profileLiteral: JSON.stringify(text), vars: apiVars(profile, environment, registration, sha256Hex(text)) }),
     edge: filled(templates.edge, { ...shared, main: paths.edgeMain, vars: edgeVars(profile, environment) }),
-    profile: profileText(profile),
+    profile: text,
   }
   const leak = leakedElizaHost(JSON.stringify(rendered))
   if (!renderAccepted(problems, leak !== undefined)) throw new RenderRefused({ problem: [...problems, ...(leak === undefined ? [] : [`names ${leak}`])].join(", ") })

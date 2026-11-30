@@ -24,6 +24,7 @@ import { telegramAt } from "../src/platform/telegram.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { SlackLedger } from "../src/slack/ledger.vibe";
 import { closeAll, coverLifted, later, only, openOver, until } from "./alpha.tsx";
+import { saveEarlierDefaultHome } from "./fakes/launcher.ts";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { slackAt } from "../src/platform/slack.vibe";
@@ -31,7 +32,7 @@ import "../src/main.css";
 
 const slackOrigin = inject("slackOrigin");
 const telegramOrigin = inject("telegramOrigin");
-const messagingMounts = only("home", "assistant", "notice", "view:Telegram", "view:Slack", "view:Settings");
+const messagingMounts = only("home", "assistant", "notice", "view:Telegram", "view:Slack", "view:Wallet", "view:Settings");
 
 afterEach(closeAll);
 
@@ -103,6 +104,12 @@ async function connectSlackWorkspace(
   return wsNum;
 }
 
+async function expectFrontTiles() {
+  for (const name of ["Telegram", "Slack", "Wallet"] as const) {
+    await expect.element(page.getByRole("button", { name })).toBeVisible();
+  }
+}
+
 describe("Messaging E2E", () => {
   // spec/app/home/tiles.md, "Story: Keep my apps on Home"; spec/app/settings/preferences.md, "Story: Decide whether Alpha asks before it acts"
   it("Home tiles and Privacy switches", async () => {
@@ -110,8 +117,7 @@ describe("Messaging E2E", () => {
     await controlJson(slackOrigin, "/__control/reset", {});
     await openMessagingAlpha({ cleanDefaults: true });
 
-    await expect.element(page.getByRole("button", { name: "Telegram" })).toBeVisible();
-    await expect.element(page.getByRole("button", { name: "Slack" })).toBeVisible();
+    await expectFrontTiles();
 
     await page.getByRole("button", { name: "Telegram" }).click();
     await expect.element(page.getByText("Sign in to Telegram")).toBeVisible();
@@ -119,6 +125,10 @@ describe("Messaging E2E", () => {
 
     await page.getByRole("button", { name: "Slack" }).click();
     await expect.element(page.getByText("Connect Slack")).toBeVisible();
+    await page.getByRole("button", { name: "Back" }).click();
+
+    await page.getByRole("button", { name: "Wallet" }).click();
+    await expect.element(page.getByRole("region", { name: "Wallet" })).toBeVisible();
     await page.getByRole("button", { name: "Back" }).click();
 
     await page.getByRole("button", { name: "Settings" }).click();
@@ -133,6 +143,11 @@ describe("Messaging E2E", () => {
     await expect.element(telegramSwitch).toHaveAttribute("aria-checked", "false");
     await page.getByText("Telegram screen").click();
     await expect.element(telegramSwitch).toHaveAttribute("aria-checked", "true");
+
+    await closeAll();
+    saveEarlierDefaultHome();
+    await openMessagingAlpha({ cleanDefaults: true });
+    await expectFrontTiles();
   });
 
   // spec/app/telegram/auth.md, "Story: Sign in to my Telegram user account"; spec/app/telegram/index.md, "Story: Browse and search my Telegram chats"; spec/app/telegram/composer.md, "Story: Draft and send Telegram messages under my sole authority"; spec/app/telegram/notices.md, "Story: Hear about new Telegram messages without noise"
