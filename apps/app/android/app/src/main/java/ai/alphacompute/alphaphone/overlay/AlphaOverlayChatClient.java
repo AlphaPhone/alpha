@@ -359,17 +359,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private boolean shouldAttachVisionDescription(String prompt, ScreenSnapshot screen) {
-        if (screen == null || !screen.canShare()) return false;
-        if (screen.readableNodes < 3) return true;
+        if (screen == null || !screen.canShare() || prompt == null) return false;
         String lower = prompt.toLowerCase(Locale.ROOT);
-        return lower.contains("screen")
-            || lower.contains("see")
-            || lower.contains("look")
-            || lower.contains("image")
-            || lower.contains("photo")
-            || lower.contains("picture")
-            || lower.contains("chart")
-            || lower.contains("describe");
+        return lower.contains("on my screen")
+            || lower.contains("describe this")
+            || lower.contains("describe the screen")
+            || lower.contains("what do you see")
+            || lower.contains("look at my screen")
+            || lower.contains("screenshot");
     }
 
     private String describeCurrentScreen(ScreenSnapshot screen) {

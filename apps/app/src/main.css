@@ -14,6 +14,20 @@ h1[tabindex="-1"]:focus-visible,
   outline: none;
 }
 
+[data-alpha-surface="app"] [data-alpha-comms-dock] {
+  display: none !important;
+}
+
+[data-alpha-surface="app"] {
+  --alpha-dock-overlap: 84px !important;
+  --alpha-dock-clearance: 84px !important;
+}
+
+[data-alpha-surface="app"]:not([data-alpha-view="Camera"]):not([data-alpha-view="Maps"]) [data-alpha-shell-page],
+[data-alpha-surface="app"] [role="dialog"] {
+  padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+}
+
 body:has([data-alpha-desktop-preview]) {
   min-height: 100dvh;
   overflow: hidden;

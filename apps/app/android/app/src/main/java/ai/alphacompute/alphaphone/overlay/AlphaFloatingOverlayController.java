@@ -145,6 +145,7 @@ public final class AlphaFloatingOverlayController implements
     private boolean keyguardHidden;
     private boolean sensitiveHidden;
     private boolean dodging;
+    private boolean turnInFlight;
     private int navBottomInsetPx;
     private int imeBottomInsetPx;
     private String pendingLeasePackage = "";
@@ -317,6 +318,7 @@ public final class AlphaFloatingOverlayController implements
 
     @Override public void onAssistantDone(String finalText, boolean spoken) {
         mainHandler.post(() -> {
+            turnInFlight = false;
             if (finalText != null && !finalText.isEmpty()) {
                 if (activeAssistantBubble == null) {
                     appendMessageBubble(false, finalText);
@@ -327,22 +329,27 @@ public final class AlphaFloatingOverlayController implements
                 appendMessageBubble(false, "Done.");
             }
             activeAssistantBubble = null;
-            sendButton.setEnabled(true);
-            sendButton.setAlpha(1f);
+            if (sendButton != null) {
+                sendButton.setEnabled(true);
+                sendButton.setAlpha(1f);
+            }
             scrollToLatestMessage();
         });
     }
 
     @Override public void onAssistantError(String message) {
         mainHandler.post(() -> {
+            turnInFlight = false;
             if (activeAssistantBubble == null) {
                 appendMessageBubble(false, message);
             } else {
                 activeAssistantBubble.setText(message);
             }
             activeAssistantBubble = null;
-            sendButton.setEnabled(true);
-            sendButton.setAlpha(1f);
+            if (sendButton != null) {
+                sendButton.setEnabled(true);
+                sendButton.setAlpha(1f);
+            }
             scrollToLatestMessage();
         });
     }
@@ -439,6 +446,15 @@ public final class AlphaFloatingOverlayController implements
 
     private void detachWindow() {
         unregisterBackCallback();
+        if (restoreDodgeTask != null) {
+            mainHandler.removeCallbacks(restoreDodgeTask);
+            restoreDodgeTask = null;
+        }
+        if (keyguardPollTask != null) {
+            mainHandler.removeCallbacks(keyguardPollTask);
+            keyguardPollTask = null;
+        }
+        dodging = false;
         if (activeWindowManager != null && rootView != null) {
             try {
                 activeWindowManager.removeViewImmediate(rootView);
@@ -449,6 +465,23 @@ public final class AlphaFloatingOverlayController implements
         activeWindowType = 0;
         rootView = null;
         layoutParams = null;
+        pillContainer = null;
+        pillLabel = null;
+        pillActiveDot = null;
+        pillMicButton = null;
+        pillCancelButton = null;
+        sheetScrim = null;
+        sheetCard = null;
+        seeScreenChip = null;
+        voiceStatusView = null;
+        leaseBar = null;
+        leasePromptText = null;
+        messagesScroll = null;
+        messagesList = null;
+        inputField = null;
+        sheetMicButton = null;
+        sendButton = null;
+        activeAssistantBubble = null;
         mode = Mode.HIDDEN;
     }
 
@@ -736,10 +769,16 @@ public final class AlphaFloatingOverlayController implements
         input.setMaxLines(3);
         input.setPadding(dp(6), dp(6), dp(6), dp(6));
         input.setOnEditorActionListener((view, actionId, event) -> {
-            if (actionId == EditorInfo.IME_ACTION_SEND
-                || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_UP)) {
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
                 submitCurrentInput(false);
                 return true;
+            }
+            if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) return true;
+                if (event.getAction() == KeyEvent.ACTION_UP) {
+                    submitCurrentInput(false);
+                    return true;
+                }
             }
             return false;
         });
@@ -810,14 +849,17 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void submitCurrentInput(boolean speakReply) {
-        if (inputField == null) return;
+        if (inputField == null || turnInFlight) return;
         String text = inputField.getText() == null ? "" : inputField.getText().toString().trim();
         if (text.isEmpty()) return;
+        turnInFlight = true;
         inputField.setText("");
         appendMessageBubble(true, text);
         activeAssistantBubble = appendMessageBubble(false, "Thinking...");
-        sendButton.setEnabled(false);
-        sendButton.setAlpha(0.55f);
+        if (sendButton != null) {
+            sendButton.setEnabled(false);
+            sendButton.setAlpha(0.55f);
+        }
         scrollToLatestMessage();
         chatClient.sendPrompt(text, capturedScreen, seeScreenEnabled, speakReply);
     }
