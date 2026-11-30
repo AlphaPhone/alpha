@@ -34,7 +34,7 @@ type AlphaRequest = { target: TargetKey, text: str }
 type Composer = {
   connectedWorkspaces: Set[int], active: TargetKey, replyBroadcast: bool,
   slot: Slot, saved: List[SavedEntry], alphaUndo: U::Undo, clock: int,
-  sendTarget: TargetKey, sendOp: A::Attempt, readback: R::Read,
+  sendTarget: TargetKey, sendBroadcast: bool, sendOp: A::Attempt, readback: R::Read,
   barTarget: BarTarget, sheet: SheetHeight, alphaRequests: List[AlphaRequest],
 }
 
@@ -53,7 +53,7 @@ pure val undoWindow = 10000
 pure val initial: Composer = {
   connectedWorkspaces: Set(), active: noTarget, replyBroadcast: false,
   slot: emptySlot, saved: List(), alphaUndo: U::free, clock: 0,
-  sendTarget: noTarget, sendOp: A::plan(0), readback: R::unread,
+  sendTarget: noTarget, sendBroadcast: false, sendOp: A::plan(0), readback: R::unread,
   barTarget: ChannelTarget, sheet: SheetClosed, alphaRequests: List(),
 }
 
@@ -234,9 +234,10 @@ pure def canSend(c: Composer, by: Actor): bool =
 
 pure def send(c: Composer, by: Actor): Moved =
   val op = A::record(A::plan(c.sendOp.id + 1))
+  val broadcast = c.replyBroadcast and c.active.threadTs > 0
   {
-    state: { ...c, sendTarget: c.active, sendOp: op, alphaUndo: U::free },
-    out: List(RecordSend({ id: op.id, target: c.active, broadcast: c.replyBroadcast })),
+    state: { ...c, sendTarget: c.active, sendBroadcast: broadcast, sendOp: op, alphaUndo: U::free },
+    out: List(RecordSend({ id: op.id, target: c.active, broadcast: broadcast })),
   }
 
 pure def canSendRecorded(c: Composer, id: int, by: Actor): bool =
@@ -245,7 +246,7 @@ pure def canSendRecorded(c: Composer, id: int, by: Actor): bool =
 pure def sendRecorded(c: Composer, id: int, ok: bool, by: Actor): Moved =
   if (ok) {
     state: { ...c, sendOp: A::dispatch(c.sendOp) },
-    out: List(DispatchSend({ id: id, target: c.sendTarget, broadcast: c.replyBroadcast and c.sendTarget.threadTs > 0 })),
+    out: List(DispatchSend({ id: id, target: c.sendTarget, broadcast: c.sendBroadcast })),
   }
   else { state: { ...c, sendOp: A::conclude(c.sendOp, false, true) }, out: List() }
 
@@ -278,6 +279,25 @@ pure def readBackAnswered(c: Composer, ticket: int, ok: bool, wasSent: bool, by:
   val rb = R::answer(c.readback, ok)
   if (not(ok)) { state: { ...c, readback: rb }, out: List() }
   else settledSend({ ...c.sendOp, outcome: if (wasSent) A::Confirmed else A::Refused }, { ...c, readback: rb })
+```
+
+### A send posts with the "Also send to channel" choice the owner saw when tapping Send
+
+Moving to another target or switching the choice while the send is recorded
+changes nothing about it.
+
+```quint
+pure def alwaysSendBroadcastOnlyInThread(c: Composer): bool =
+  c.sendBroadcast implies c.sendTarget.threadTs > 0
+
+pure def stepSendKeepsItsBroadcast(before: Composer, via: str, after: Composer, out: List[Effect]): bool =
+  (if (via == "send") after.sendBroadcast == (before.replyBroadcast and before.active.threadTs > 0)
+   else after.sendBroadcast == before.sendBroadcast)
+    and out.every(e => match e {
+      | RecordSend(r) => r.broadcast == after.sendBroadcast
+      | DispatchSend(d) => d.broadcast == before.sendBroadcast
+      | _ => true
+    })
 ```
 
 ### AP-16 split-stage keeps bar target matched to sheet height and Ask Alpha requests separate from Slack drafts
@@ -316,7 +336,7 @@ pure def sendAlphaRequest(c: Composer, workspace: int, channel: int, threadTs: i
 
 pure def restart(c: Composer): Composer = {
   ...initial, connectedWorkspaces: c.connectedWorkspaces, saved: c.saved, clock: c.clock,
-  sendTarget: c.sendTarget,
+  sendTarget: c.sendTarget, sendBroadcast: c.sendBroadcast,
   sendOp: if (sendingBusy(c)) A::conclude(c.sendOp, false, false) else c.sendOp,
   readback: R::drop(c.readback),
   alphaRequests: c.alphaRequests,
