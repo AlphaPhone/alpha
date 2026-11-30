@@ -14,7 +14,6 @@ export {
   takeAssistantCall,
 } from "./boot.vibe";
 export {
-  InstanceDesk,
   answerHandOff,
   ownerGone,
   ownerToFront,
@@ -27,7 +26,6 @@ export {
   recordFailure,
 } from "./journal.vibe";
 export {
-  RecoveryDesk,
   markPageDrawn,
   reportPageFailure,
   reportPageLost,
@@ -36,12 +34,6 @@ export {
   requestReloadAnyway,
   requestSwitchHome,
 } from "./recovery.vibe";
-export {
-  AccessDesk,
-  beginWalkthrough,
-  reportFinishTrouble,
-  welcomeOwner,
-} from "./settingsAccess.vibe";
 
 function Screen({ runtime }: Shown<Resident>) {
   return <StartupOverlay runtime={runtime} />;

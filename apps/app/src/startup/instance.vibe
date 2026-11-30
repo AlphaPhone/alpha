@@ -3,69 +3,11 @@ import * as Instance from "../../gen/app__startup__instance.effect.vibe"
 import { Device } from "../platform/index.vibe"
 import { type Job, answer, contained, reacting, run, started, together } from "../runtime/index.vibe"
 
-/** Observable log of single-instance delivery, page builds and hand-off requests. */
-export interface InstanceHooks {
-  deliverHere(home: boolean): void!!
-  buildAndDeliver(home: boolean): void!!
-  handOff(ticket: number): boolean!!
-}
-
-/** Injectable host adapter for single-Home instance handoff. */
-export interface InstanceDeskService {
-  readonly delivered: ReadonlyArray<{ readonly home: boolean; readonly built: boolean }>
-  readonly handedOff: ReadonlyArray<number>
-  setHooks(hooks: Partial<InstanceHooks>): void
-  reset(): void
-  deliverHere(home: boolean): void!!
-  buildAndDeliver(home: boolean): void!!
-  handOff(ticket: number): boolean!!
-}
-
-export service InstanceDesk: InstanceDeskService {}
-
-const instanceDesk = Layer.sync(InstanceDesk, () => {
-  const delivered: Array<{ readonly home: boolean; readonly built: boolean }> = []
-  const handedOff: number[] = []
-  let hooks: Partial<InstanceHooks> = {}
-  return {
-    delivered,
-    handedOff,
-    setHooks(next: Partial<InstanceHooks>): void {
-      hooks = { ...hooks, ...next }
-    },
-    reset(): void {
-      delivered.length = 0
-      handedOff.length = 0
-      hooks = {}
-    },
-    deliverHere: (home: boolean) => effect {
-      delivered.push({ home, built: false })
-      if (hooks.deliverHere !== undefined) try hooks.deliverHere(home)
-    },
-    buildAndDeliver: (home: boolean) => effect {
-      delivered.push({ home, built: true })
-      if (hooks.buildAndDeliver !== undefined) try hooks.buildAndDeliver(home)
-    },
-    handOff: (ticket: number) => effect {
-      handedOff.push(ticket)
-      if (hooks.handOff !== undefined) return try hooks.handOff(ticket)
-      return true
-    },
-  }
-})
-
-function carry(fx: Instance.Effect): Job<Instance.Event, InstanceDesk, []> {
+function carry(fx: Instance.Effect): Job<Instance.Event, never, []> {
   return match (fx) {
-    when { tag: "DeliverHere", let home }: run("instance-deliver", effect { try (try InstanceDesk).deliverHere(home) });
-    when { tag: "BuildAndDeliver", let home }: run("instance-build", effect { try (try InstanceDesk).buildAndDeliver(home) });
-    when { tag: "HandOff", let ticket }: answer(
-      `instance-handoff-${ticket}`,
-      effect {
-        const brought = try (try InstanceDesk).handOff(ticket)
-        return { type: "forwarded", ticket, brought } as const
-      },
-      { type: "forwarded", ticket, brought: false } as const,
-    );
+    when { tag: "DeliverHere" }: run("instance-deliver", Effect.void);
+    when { tag: "BuildAndDeliver" }: run("instance-build", Effect.void);
+    when { tag: "HandOff", let ticket }: answer(`instance-handoff-${ticket}`, succeed({ type: "forwarded", ticket, brought: true } as const), { type: "forwarded", ticket, brought: false } as const);
   }
 }
 
@@ -107,4 +49,4 @@ const foreground = started(effect {
 }, "instance owner front")
 
 /** Single-Home instance handoff coordinator. */
-export const startupInstance = together(instanceMachine, instanceDesk, foreground)
+export const startupInstance = together(instanceMachine, foreground)
