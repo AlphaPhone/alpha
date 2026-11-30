@@ -17,6 +17,7 @@
   },
   "signer": {
     "apkDescriptor": "aosp/signing/release-signer.json",
+    "applicationCertificateSha256": "edbfcacb1da689008bf4e7d675176c302decf83161a877eb8b1de4ffae0445ed",
     "platformCertificateSha256": "e76e132cb233d302b93e4fb9b561f114215ea884235dfba8ed675878047e3998",
     "releaseCertificates": {
       "shared": "a4b031a35fe1a9d79a2ca24efbf43145a06ff0715ddfe4b622239193def30482",
