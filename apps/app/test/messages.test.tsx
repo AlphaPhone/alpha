@@ -1095,6 +1095,67 @@ describe("Messages on an Alpha image", () => {
       .toEqual([selected ? "Shared the open thread." : scope === "whole number" ? "+14155550122" : "Latest incoming SMS sender ends in 0122.", offered - 1, true, true]);
   });
 
+  it(`Omits messages.read.v1 from turns without an open conversation and shows a declinable notice if messages_read_selected is proposed anyway (spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it")`, async () => {
+    const world = image();
+    const review = textReview(world.notes.owner, "read-without-thread", { type: "messages_read_selected" });
+    review.extraCapabilities.push("sms.latest-sender.v2");
+    const { alpha, runtime } = await openTextReview(world, review);
+    await ready(alpha.runtime, Shell, "Alpha image admitted", (state) => state.image);
+    await openHomeConversation(alpha, runtime);
+
+    const declared: string[][] = [];
+    world.ask.nextReplyChunks = ["Review this request on your phone before it can run."];
+    world.ask.nextActions = (_, capabilities) => {
+      declared.push([...capabilities]);
+      const chat = [...world.ask.kept].at(-1);
+      const owner = chat?.[1].messages.at(-1);
+      if (!chat || owner?.role !== "user" || !("clientMessageId" in owner) || typeof owner.clientMessageId !== "string") throw new Error("The fake resident did not retain the owner turn");
+      review.readOrigin = { version: 1, requestId: owner.clientMessageId, conversationId: chat[0], inReplyTo: owner.id };
+      return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
+    };
+    await fill("Message Alpha", "Read my latest 3 text messages");
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await ready(runtime, Conversation, "The fallback notice returned", (state) => review.pendingReads >= 1 && state.turn.reply === "Complete");
+
+    expect(declared[0]).toContain("sms.latest-sender.v2");
+    expect(declared[0]).not.toContain("messages.read.v1");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Open a conversation in Messages to share it."));
+    expect(button("Approve")).toBeUndefined();
+    expect(button("Decline")).toBeDefined();
+
+    await press("Decline");
+    await vi.waitFor(() => expect(review.rejections).toEqual(["read-without-thread"]));
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Open a conversation in Messages to share it."));
+    expect([review.decisions, review.claims, review.receipts, review.completions, world.telephony.sent]).toEqual([[], [], [], [], []]);
+  });
+
+  it(`Declares messages.read.v1 on turns sent while a Messages conversation is open and loaded (spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it")`, async () => {
+    const world = image();
+    const review = textReview(world.notes.owner, "read-open-thread-cap", { type: "messages_read_selected" });
+    review.extraCapabilities.push("sms.latest-sender.v2");
+    const { alpha, runtime } = await openTextReview(world, review);
+    await openMaya(alpha);
+    await ready(runtime, Conversation, "Ask Alpha sees Messages", (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Messages");
+    await press("Open Alpha");
+    await ready(alpha.runtime, Shell, "Ask Alpha open", (state) => state.assistant === "Sheet");
+
+    let sentCapabilities: string[] | undefined;
+    world.ask.nextReplyChunks = ["Open thread ready."];
+    world.ask.nextActions = (_, capabilities) => {
+      sentCapabilities = [...capabilities];
+      return [];
+    };
+    await vi.waitFor(() => expect(document.querySelector('textarea[aria-label="Ask Alpha"]')).not.toBeNull());
+    await fill("Ask Alpha", "Read my open messages");
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await ready(runtime, Conversation, "Open-thread turn finished", (state) => sentCapabilities !== undefined && state.turn.reply === "Complete");
+
+    expect(sentCapabilities).toContain("messages.read.v1");
+    expect(sentCapabilities).toContain("sms.latest-sender.v2");
+  });
+
   it(`Opens the exact notified conversation and follows an owner's safe link tap (spec/app/messages/index.md, "A message notification opens its exact conversation once access is available"; spec/app/messages/index.md, "Story: Read a conversation")`, async () => {
     const world = image();
     world.telephony.texts.push({ id: 2, thread: 23, address: "+14155550122", box: "inbox", date: 1_700_000_060_000, body: "Lunch? http://news.example/lunch or https://example-user@private.example/lunch", read: false });
