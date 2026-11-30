@@ -12,7 +12,7 @@ authenticated. What the owner alone may do is answered here once, for
 > step, or rebuild and switch my Home; the agent may at most ask to show
 > me something.
 
-### The owner or the agent sends each event, and only the owner answers
+### Each event names the owner, agent or Alpha as its sender, and only the owner answers
 
 Allow, Settings, Check, Continue, Skip, Done and "Set up Alpha access" in
 Access, and Reload, Reload anyway and Switch Home in Recovery, are the

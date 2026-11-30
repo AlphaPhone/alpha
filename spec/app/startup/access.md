@@ -116,15 +116,13 @@ pure def busy(s: Access): bool =
 ### Each time Alpha starts, the walkthrough waits for Startup, with the choices last saved and nothing in flight
 
 No answer can cross a restart, so every reading and save in flight is
-dropped, and so is an asking whose save had not landed. Until Startup
-begins it again, nothing of the walkthrough is set up or shown.
+dropped, and so is an asking whose save had not landed. The previous
+surface's offered accesses and pending checks are cleared. Startup says
+which accesses to offer when it begins again.
 
 ```quint
 pure def restart(s: Access): Access =
-  {
-    ...s, begun: false, choices: s.kept, reads: Map(), store: R::unread, acted: Set(), prompting: false,
-    stalled: false, notice: Quiet, covered: false, finish: F::restarted(s.finish), look: NotLooking,
-  }
+  { ...initial, grants: s.grants, choices: s.kept, kept: s.kept, ahead: s.ahead, finish: F::restarted(s.finish) }
 ```
 
 ### Alpha starts, or starts again, with the choices last saved and every asking Android showed, and reads every access again
@@ -141,13 +139,8 @@ pure def canBegin(s: Access): bool = not(s.begun)
 
 pure def begin(s: Access, phone: bool, pregrants: bool, now: int): Moved =
   val steps = S::everyKey.filter(key => S::offeredOn(phone, key))
-  val restarted = {
-    ...s, begun: true, steps: steps, pregrants: pregrants, choices: s.kept,
-    reads: Map(), store: R::unread, known: Set(), promptless: Set(), off: Set(), stale: steps,
-    acted: Set(), prompting: false, since: now, stalled: false, notice: Quiet, covered: false,
-    finish: F::restarted(s.finish), look: NotLooking,
-  }
-  { state: restarted, out: List(AccessStarted) }
+  val ready = { ...restart(s), begun: true, steps: steps, pregrants: pregrants, stale: steps, since: now }
+  { state: ready, out: List(AccessStarted) }
 ```
 
 ### A walkthrough an earlier version of Alpha finished counts the accesses it covered as passed, as continued

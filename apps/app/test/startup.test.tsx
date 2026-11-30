@@ -193,7 +193,7 @@ describe("startup", () => {
     await until(alpha, runtime, Recovery, (s) => s.home.page === "Broken" && s.home.failure === "FailedToDraw");
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("Something went wrong");
 
-    // spec/app/startup/actor.md, "The owner or the agent sends each event, and only the owner answers"
+    // spec/app/startup/actor.md, "Each event names the owner, agent or Alpha as its sender, and only the owner answers"
     expect(await runtime.runPromise(requestReload("HomeSide", "Agent"))).toBe(false);
 
     // spec/app/startup/recovery.md, "Switch Home opens Android's choice of Home, then its default apps, then its Settings, from the failure screen or a phone without WebView, only where Alpha is Home"
