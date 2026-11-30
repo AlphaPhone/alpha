@@ -10,6 +10,7 @@ class RelaySocket extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
   static last: RelaySocket | undefined;
+  readonly sentFrames: Array<{ readonly t?: string; readonly id?: string; readonly text?: string }> = [];
   readyState = RelaySocket.CONNECTING;
   binaryType = "blob";
   /** @throws {never} */
@@ -23,7 +24,10 @@ class RelaySocket extends EventTarget {
   }
   /** @throws {never} */
   send(data: unknown) {
-    if (typeof data === "string" && (JSON.parse(data) as { t?: string }).t === "hello") void Promise.resolve().then(() => this.frame({ t: "ready", version: 1, sampleRate: 16000, channels: 1 }));
+    if (typeof data !== "string") return;
+    const parsed = JSON.parse(data) as { t?: string; id?: string; text?: string };
+    this.sentFrames.push(parsed);
+    if (parsed.t === "hello") void Promise.resolve().then(() => this.frame({ t: "ready", version: 1, sampleRate: 16000, channels: 1 }));
   }
   /** @throws {never} */
   frame(frame: unknown) {
@@ -100,6 +104,9 @@ async function pageBridge() {
     sent: () => events.flatMap((event) => event.kind === "speechEnd" ? [event.text] : []),
     openMic: (session: number) => run(bridge.openMic(session, true)),
     closeMic: (session: number) => run(bridge.closeMic(session)),
+    playSentence: (session: number, turn: number, text: string) => run(bridge.playSentence(session, turn, text, false)),
+    playCue: (session: number, turn: number, text: string) => run(bridge.playCue(session, turn, text, () => undefined)),
+    hush: (turn: number) => run(bridge.hush(turn)),
     stop: async () => {
       await run(bridge.shut(1));
       await runtime.runPromise(Fiber.interrupt(fiber));
@@ -154,5 +161,40 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     relay.speechEnds(asked);
     await closing;
     await expectSentOnce(page, 50);
+  });
+
+  // spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"
+  it("scopes page hush to the active playback turn and cancels all concurrent speech on that turn", async () => {
+    const page = await pageBridge();
+    await page.openMic(1);
+    const socket = RelaySocket.last;
+    expect(socket).toBeDefined();
+
+    const turnTwo = page.playSentence(1, 2, "Turn two reply.");
+    await pause(10);
+    const turnTwoId = socket?.sentFrames.find((frame) => frame.t === "tts" && frame.text === "Turn two reply.")?.id;
+    expect(turnTwoId).toBeDefined();
+
+    await page.hush(1);
+    await pause(10);
+    expect(socket?.sentFrames.filter((frame) => frame.t === "cancel")).toEqual([]);
+
+    await page.hush(2);
+    await turnTwo.catch(() => undefined);
+    expect(socket?.sentFrames.filter((frame) => frame.t === "cancel").map((frame) => frame.id)).toEqual([turnTwoId]);
+
+    const cue = page.playCue(1, 3, "Checking.");
+    const reply = page.playSentence(1, 3, "Done.");
+    await pause(10);
+    const turnThreeIds = socket?.sentFrames
+      .filter((frame) => frame.t === "tts" && (frame.text === "Checking." || frame.text === "Done."))
+      .map((frame) => frame.id);
+    expect(turnThreeIds?.length).toBe(2);
+
+    await page.hush(3);
+    await Promise.allSettled([cue, reply]);
+    const cancelled = socket?.sentFrames.filter((frame) => frame.t === "cancel").map((frame) => frame.id);
+    expect(cancelled).toEqual(expect.arrayContaining(turnThreeIds ?? []));
+    await page.stop();
   });
 });
