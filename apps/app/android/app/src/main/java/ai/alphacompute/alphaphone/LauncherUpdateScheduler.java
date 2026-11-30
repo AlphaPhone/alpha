@@ -15,17 +15,17 @@ import java.util.concurrent.TimeUnit;
 final class LauncherUpdateScheduler {
  static final String PERIODIC_WORK = "alpha-launcher-auto-update";
  static final String BOOT_WORK = "alpha-launcher-boot-update";
+ private static final Constraints CONSTRAINTS = new Constraints.Builder()
+  .setRequiredNetworkType(NetworkType.UNMETERED)
+  .setRequiresBatteryNotLow(true)
+  .build();
 
  private LauncherUpdateScheduler() {}
 
  static void ensureScheduled(Context context) {
-  Constraints constraints = new Constraints.Builder()
-   .setRequiredNetworkType(NetworkType.UNMETERED)
-   .setRequiresBatteryNotLow(true)
-   .build();
   PeriodicWorkRequest periodic = new PeriodicWorkRequest.Builder(
    LauncherUpdateWorker.class, 6, TimeUnit.HOURS, 1, TimeUnit.HOURS)
-   .setConstraints(constraints)
+   .setConstraints(CONSTRAINTS)
    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 5, TimeUnit.MINUTES)
    .build();
   WorkManager.getInstance(context.getApplicationContext())
@@ -33,12 +33,9 @@ final class LauncherUpdateScheduler {
  }
 
  static void scheduleBootCheck(Context context) {
-  Constraints constraints = new Constraints.Builder()
-   .setRequiredNetworkType(NetworkType.UNMETERED)
-   .build();
   OneTimeWorkRequest bootCheck = new OneTimeWorkRequest.Builder(LauncherUpdateWorker.class)
    .setInitialDelay(45, TimeUnit.SECONDS)
-   .setConstraints(constraints)
+   .setConstraints(CONSTRAINTS)
    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES)
    .build();
   WorkManager.getInstance(context.getApplicationContext())

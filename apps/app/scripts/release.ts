@@ -37,7 +37,7 @@ const PILOT_LOCKS = join(homedir(), ".local", "state", "alpha-pilot");
 const ELIZA_LOCK = join(app, "../../eliza.lock.json");
 
 export class UsageError extends Data.TaggedError("UsageError")<{ readonly message: string }> {}
-export class ReleaseRefused extends Data.TaggedError("ReleaseRefused")<{ readonly message: string }> {}
+export class ReleaseRefused extends Data.TaggedError("ReleaseRefused")<{ readonly message: string; readonly httpStatus?: number }> {}
 
 const USAGE = [
   "pnpm release channel",
@@ -63,7 +63,7 @@ const USAGE = [
   "pnpm release os-sign --plan FILE --plan-sha256 HEX --target-files FILE --ota-tools FILE --work NEW_DIR [--scratch TMPFS_DIR]",
   "pnpm release os-manifest --ota FILE --asset NAME --out NEW_FILE [--receipt FILE] [--tag TAG]",
   "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--execute]",
-  "pnpm release os-status [--run FILE] [--min-timestamp N]",
+  "pnpm release os-status [--run FILE] [--min-timestamp N] [--manifest FILE]",
 ].join("\n");
 
 /** The manifest phones read, at the release of the channel's tag. */
@@ -291,7 +291,7 @@ function singleAnonymousHop(
         }
         if (statusCode < 200 || statusCode >= 300) {
           res.resume();
-          fail(new Error(`${url} answered ${statusCode}`));
+          fail(new ReleaseRefused({ message: `${url} answered ${statusCode}`, httpStatus: statusCode }));
           return;
         }
         const hash = createHash("sha256");
@@ -378,7 +378,7 @@ const anonymousRead = (
     }
     throw new Error(`${url} redirects more than ${maxHops} times`);
   },
-  catch: refused,
+  catch: (cause) => cause instanceof ReleaseRefused ? cause : refused(cause),
 });
 
 const gh = (...args: string[]) => Effect.try({ try: () => execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }), catch: refused });
@@ -429,7 +429,7 @@ export function githubChannelFor(
   tag: string,
   repo: string = channelRepository,
   repoId: number = channelRepositoryId,
-  allowedHosts?: ReadonlySet<string>,
+  policy: Pick<NonNullable<Parameters<typeof anonymousRead>[2]>, "allowedHosts" | "maxHops"> = {},
   runGh: (...args: string[]) => Effect.Effect<string, ReleaseRefused> = gh,
 ): ChannelPort {
   const repoFlag = `--repo=${repo}`;
@@ -451,21 +451,21 @@ export function githubChannelFor(
         (staged) => Effect.sync(() => { staged.cleanup(); }),
       );
     }),
-    read: (url, bound) => anonymousRead(url, bound, { allowedHosts }),
-    download: (url, bound, destination) => anonymousRead(url, bound, { allowedHosts, destination }),
+    read: (url, bound) => anonymousRead(url, bound, policy),
+    download: (url, bound, destination) => anonymousRead(url, bound, { ...policy, destination }),
     recordFile: SIGNER,
   };
 }
 
 /** Builds the launcher GitHub release channel over `runGh`. */
 export function createGithubChannel(runGh: (...args: string[]) => Effect.Effect<string, ReleaseRefused> = gh): ChannelPort {
-  return githubChannelFor(channelTag, channelRepository, channelRepositoryId, undefined, runGh);
+  return githubChannelFor(channelTag, channelRepository, channelRepositoryId, {}, runGh);
 }
 
 /** The launcher channel on GitHub: its stable release through `gh`, and what anyone downloads from it. */
 export const githubChannel: ChannelPort = createGithubChannel();
 /** The OS channel on GitHub: its `os-pilot` release through `gh`, and what anyone downloads from it. */
-export const githubOsChannel: ChannelPort = githubChannelFor(osChannelTag, osChannelRepository, osChannelRepositoryId, OS_ALLOWED_HOSTS);
+export const githubOsChannel: ChannelPort = githubChannelFor(osChannelTag, osChannelRepository, osChannelRepositoryId, { allowedHosts: OS_ALLOWED_HOSTS, maxHops: maxOsRedirects });
 
 const text = (served: Served) => new TextDecoder().decode(served.bytes);
 
@@ -553,17 +553,26 @@ const OS_ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/;
 
 const osRunOf = (file: string) => ledger<Os.Os, Os.Event>(Os, file);
 
-/** The build timestamp the OS channel manifest names now, or 0 where none exists. */
-const osNamedTimestamp = (port: ChannelPort) => Effect.gen(function* () {
-  const read = yield* Effect.exit(port.read(osManifestUrl(), MANIFEST_BYTES));
-  if (read._tag !== "Success") return 0;
-  const parsed = yield* attempt(() => JSON.parse(text(read.value)) as { readonly buildTimestamp?: unknown });
-  if (parsed === null || typeof parsed !== "object") return yield* new ReleaseRefused({ message: "the OS channel manifest is not a JSON object" });
-  if (parsed.buildTimestamp === undefined) return 0;
-  if (typeof parsed.buildTimestamp !== "number" || !Number.isSafeInteger(parsed.buildTimestamp) || parsed.buildTimestamp < 0) {
-    return yield* new ReleaseRefused({ message: `the OS channel manifest has invalid buildTimestamp ${JSON.stringify(parsed.buildTimestamp)}` });
+type OsPointer = { readonly kind: "Absent" } | { readonly kind: "Named"; readonly timestamp: number; readonly sha256: string };
+
+const readOsPointer = (port: ChannelPort): Effect.Effect<OsPointer, ReleaseRefused | UsageError> => Effect.gen(function* () {
+  const read = yield* Effect.catch(port.read(osManifestUrl(), MANIFEST_BYTES), (failure) =>
+    failure.httpStatus === 404 ? Effect.succeed(undefined) : Effect.fail(failure));
+  if (read === undefined) {
+    if ((yield* port.listed).includes(osChannelManifest)) {
+      return yield* new ReleaseRefused({ message: "the listed OS manifest could not be read anonymously" });
+    }
+    return { kind: "Absent" };
   }
-  return parsed.buildTimestamp;
+  if ((read.redirects ?? 0) > maxOsRedirects) {
+    return yield* new ReleaseRefused({ message: "the OS manifest exceeded the channel redirect limit" });
+  }
+  const parsed: unknown = yield* attempt(() => JSON.parse(text(read)));
+  const timestamp = typeof parsed === "object" && parsed !== null && "buildTimestamp" in parsed ? parsed.buildTimestamp : undefined;
+  if (typeof timestamp !== "number" || !Number.isSafeInteger(timestamp) || timestamp <= 0) {
+    return yield* new ReleaseRefused({ message: "the live OS manifest does not name a positive integer build timestamp" });
+  }
+  return { kind: "Named", timestamp, sha256: read.sha256 };
 });
 
 /** Translates a candidate or live OS manifest into the domain facts `spec/release/os.md` checks. */
@@ -645,37 +654,65 @@ export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, mani
   readonly manifest: OsManifestWire;
   readonly modelManifest: OsManifest;
 }) => Effect.gen(function* () {
-  const named0 = yield* osNamedTimestamp(port);
-  if (run.can({ type: "observeOsPointer", observedTimestamp: named0 })) {
-    yield* attempt(() => run.take({ type: "observeOsPointer", observedTimestamp: named0 }));
-  }
-  const kept0 = yield* port.listed;
-  if (run.state.channel.stage !== "OsVerified") {
-    const existing = kept0.includes(assetName);
+  const expectedSha256 = yield* attempt(() => sha256File(manifestFile));
+  const before = yield* readOsPointer(port);
+  const observe = { type: "observeOsPointer" as const, observedTimestamp: before.kind === "Named" ? before.timestamp : 0 };
+  if (run.can(observe)) yield* attempt(() => run.take(observe));
+
+  const pendingReadBack = run.state.channel.stage === "OsPublished" && !run.state.channel.pointerRead;
+  const resuming = pendingReadBack || run.state.channel.stage === "OsVerified";
+  if (resuming) {
+    if (run.state.channel.candidateTimestamp !== manifest.buildTimestamp) {
+      return yield* new ReleaseRefused({ message: "the OS publication ledger belongs to another candidate timestamp" });
+    }
+  } else {
+    const existing = (yield* port.listed).includes(assetName);
     const upload = { type: "uploadOs" as const, manifest: modelManifest, existing };
     if (!run.can(upload)) return yield* new ReleaseRefused({ message: `the OS spec refuses uploading ${assetName}: ${JSON.stringify(run.state.channel)}` });
     if (!existing) yield* port.upload(ota, assetName, false);
     yield* attempt(() => run.take(upload));
-    const served = yield* port.read(manifest.url, maxOsBytes);
-    const exact = served.size === manifest.sizeBytes && served.sha256 === manifest.sha256 && (served.redirects ?? 0) <= maxOsRedirects;
-    yield* attempt(() => run.take({ type: "verifyOsDownload", exact }));
-    if (!exact) return yield* new ReleaseRefused({ message: "the anonymous OS download did not match size, digest and redirect cap; the manifest is not moved" });
   }
-  const move = { type: "moveOsPointer" as const, present: (yield* port.listed).includes(assetName), unchanged: (yield* osNamedTimestamp(port)) === named0 };
-  if (!run.can(move)) return yield* new ReleaseRefused({ message: `the OS manifest is not moved: ${JSON.stringify(move)} at ${JSON.stringify(run.state.channel)}` });
-  yield* port.upload(manifestFile, osChannelManifest, true);
-  yield* attempt(() => run.take(move));
-  const after = yield* osNamedTimestamp(port);
-  return yield* attempt(() => run.take({ type: "readBackOs", namedTimestamp: after }));
+
+  const served = yield* port.read(manifest.url, maxOsBytes);
+  const exact = served.size === manifest.sizeBytes && served.sha256 === manifest.sha256 && (served.redirects ?? 0) <= maxOsRedirects;
+  if (!resuming) yield* attempt(() => run.take({ type: "verifyOsDownload", exact }));
+  if (!exact) return yield* new ReleaseRefused({ message: "the anonymous OS download did not match size, digest and redirect cap; the manifest is not moved" });
+
+  if (!pendingReadBack) {
+    const present = (yield* port.listed).includes(assetName);
+    const current = yield* readOsPointer(port);
+    const unchanged = current.kind === "Absent" ? before.kind === "Absent"
+      : before.kind === "Named" && current.timestamp === before.timestamp && current.sha256 === before.sha256;
+    const move = { type: "moveOsPointer" as const, present, unchanged };
+    if (!run.can(move)) return yield* new ReleaseRefused({ message: `the OS manifest is not moved: ${JSON.stringify(move)} at ${JSON.stringify(run.state.channel)}` });
+    yield* port.upload(manifestFile, osChannelManifest, current.kind === "Named");
+    yield* attempt(() => run.take(move));
+  }
+
+  const after = yield* readOsPointer(port);
+  const exactPointer = after.kind === "Named" && after.timestamp === manifest.buildTimestamp && after.sha256 === expectedSha256;
+  if (after.kind === "Named" && after.timestamp === manifest.buildTimestamp && !exactPointer) {
+    return yield* new ReleaseRefused({ message: "the live OS manifest has the candidate timestamp but different bytes" });
+  }
+  const readBack = { type: "readBackOs" as const, namedTimestamp: after.kind === "Named" ? after.timestamp : 0 };
+  if (run.can(readBack)) yield* attempt(() => run.take(readBack));
+  if (!exactPointer || run.state.channel.stage !== "OsPublished" || !run.state.channel.pointerRead) {
+    return yield* new ReleaseRefused({ message: `the expected OS manifest is not live: ${JSON.stringify(run.state.channel)}` });
+  }
+  return run.state;
 });
 
 /** Verifies the live OS channel manifest, anonymous archive download, whole-file CMS signer, metadata, redirect cap, and timestamp floor. */
-export const checkOsChannelStatus = ({ port, minTimestamp = 0, expectedCert = Os.pinned.certificate }: {
+export const checkOsChannelStatus = ({ port, minTimestamp = 0, expectedCert = Os.pinned.certificate, expectedManifestSha256 }: {
   readonly port: ChannelPort;
   readonly minTimestamp?: number;
   readonly expectedCert?: string;
+  readonly expectedManifestSha256?: string;
 }) => Effect.gen(function* () {
   const manifestRead = yield* port.read(osManifestUrl(), MANIFEST_BYTES);
+  if (expectedManifestSha256 !== undefined && manifestRead.sha256 !== expectedManifestSha256) {
+    return yield* new ReleaseRefused({ message: "the live OS manifest differs from the expected bytes" });
+  }
   const manifestRedirects = manifestRead.redirects ?? 0;
   const manifest = yield* attempt(() => JSON.parse(text(manifestRead)) as Partial<OsManifestWire>);
   const assetName = typeof manifest.url === "string" ? manifest.url.split("/").at(-1) ?? "" : "";
@@ -1034,7 +1071,7 @@ const commands = {
     return { plan, executed: true, state: yield* publishOsRelease({ run, port: osPort, ota, manifestFile, assetName, manifest, modelManifest }) };
   }),
   "os-status": (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
-    const found = yield* attempt(() => flags(argv, ["run", "min-timestamp"]));
+    const found = yield* attempt(() => flags(argv, ["run", "min-timestamp", "manifest"]));
     let minTimestamp = 0;
     if (found.values.run !== undefined) {
       const runState = yield* attempt(() => osRunOf(found.values.run ?? "").state);
@@ -1044,7 +1081,9 @@ const commands = {
       minTimestamp = Math.max(minTimestamp, yield* attempt(() => whole(found.values["min-timestamp"] ?? "", "min-timestamp")));
     }
     const osPort = port === githubChannel ? githubOsChannel : port;
-    return yield* checkOsChannelStatus({ port: osPort, minTimestamp, expectedCert: Os.pinned.certificate });
+    const manifestFile = found.values.manifest;
+    const expectedManifest = manifestFile === undefined ? {} : { expectedManifestSha256: yield* attempt(() => sha256File(manifestFile)) };
+    return yield* checkOsChannelStatus({ port: osPort, minTimestamp, ...expectedManifest });
   }),
 } as const;
 
