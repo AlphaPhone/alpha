@@ -381,17 +381,34 @@ describe("Messages on an Alpha image", () => {
     expect(title()).toBe(displayNumber("+14155550100"));
   });
 
-  it("Start a new message to a number I type (spec/app/messages/index.md, \"Story: Start a new message\")", async () => {
+  it("Start a new message to a contact I pick or a number I type (spec/app/messages/index.md, \"Story: Start a new message\")", async () => {
     const world = image();
+    world.telephony.contacts = false;
     const { alpha, close } = await openImage(world);
     await openMessages(alpha);
     await ready(alpha.runtime, Messages, "Messages state", (s) => s.list.status === "Loaded");
 
-    // spec/app/messages/index.md, "New message reads the contacts that have a number and brings back the owner's unsent New draft"
+    // spec/app/messages/index.md, "New message reads the contacts that have a number and brings back the owner's unsent New draft": with no saved New draft, the installed drafts port answers and New opens
     await press("New message");
-    await ready(alpha.runtime, Messages, "New draft", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.choices === 2);
+    await ready(alpha.runtime, Messages, "New draft without Contacts access", (s) => s.pane === "New" && s.book.grant === "Unasked" && s.picker.status !== "Loading");
+    expect(document.body.textContent).not.toContain("Couldn’t open draft");
+
+    // spec/app/messages/index.md, "Alpha asks for SMS access, or in the picker for address-book access, only from the Allow control, and only once each"; spec/app/messages/index.md, "Access that arrives reads the pane again, and access that goes forgets what it showed"
+    await press("Allow Contacts access");
+    await ready(alpha.runtime, Messages, "New draft", (s) => s.pane === "New" && s.book.grant === "Granted" && s.picker.status === "Loaded" && s.choices === 2);
+
+    // spec/app/messages/index.md, "A search starts the choices afresh, and more are read only when the phone said there are more"; spec/app/messages/index.md, "A read of the choices that found no one is told apart from a failed read and missing access": a search that matches no one says so
+    await fill("To", "Zed");
+    await ready(alpha.runtime, Messages, "No contact matches", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.choices === 0);
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect(document.querySelector("[data-alpha-messages-picks]")?.textContent).toBe("No matching contacts");
+    }, { timeout: 12_000 });
+    await fill("To", "");
+    await ready(alpha.runtime, Messages, "Every contact again", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.choices === 2);
     const body = "Meet at five";
     const message = () => document.querySelector<HTMLTextAreaElement>("[data-alpha-messages-composer] textarea");
+    const to = () => document.querySelector<HTMLInputElement>("[data-alpha-messages-recipients]")?.value;
     await vi.waitFor(() => expect(message()?.getAttribute("aria-label")).toBe("Message"));
     await fill("Message", body);
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(true));
@@ -402,6 +419,7 @@ describe("Messages on an Alpha image", () => {
     await ready(alpha.runtime, Messages, "Ben addressed in New", (s) => s.pane === "New" && s.newDraft.recipient > 0);
     expect(message()?.value).toBe(body);
     await vi.waitFor(() => expect(message()?.getAttribute("aria-label")).toBe("Text Ben"), { timeout: 12_000 });
+    expect(to()).toBe("+14155550122");
     await press("Choose contacts");
     await ready(alpha.runtime, Messages, "Recipient picker open", (s) => s.newDraft.picking);
     await press("Dictate a text to Ben");
@@ -446,7 +464,6 @@ describe("Messages on an Alpha image", () => {
     const sent = [...world.telephony.sent];
     const first = { token: "first-android-text", recipients: ["+14155550122"], body: "Draft from Android" };
     const second = { token: "second-android-text", recipients: ["+14155550100"], body: "A different Android draft" };
-    const to = () => document.querySelector<HTMLInputElement>("[data-alpha-messages-recipients]")?.value;
     const bridge = (globalThis as { Capacitor?: { nativePromise(name: string, method: string, input: unknown): Promise<unknown> } }).Capacitor;
     if (!bridge) throw new Error("The phone fixture has no native bridge");
     const nativePromise = bridge.nativePromise.bind(bridge);

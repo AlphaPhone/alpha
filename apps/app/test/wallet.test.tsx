@@ -25,7 +25,7 @@ function holding(phone: boolean, custody: Scene["wallet"]["custody"] = "ready"):
   return world;
 }
 
-/** Alpha over `world` with Wallet on top, as its Home tile opens it; an Alpha that stopped there opens there again. */
+/** Alpha over `world` with Wallet on top, as its Home tile opens it once the owner adds Wallet from Add to Home; an Alpha that stopped there opens there again. */
 async function opened(world: Scene) {
   const running = await open(world, only("view:Wallet"));
   const runtime = wallet.runtime(running.alpha);

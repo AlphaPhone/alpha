@@ -1,5 +1,5 @@
 // spec/app/home/tiles.md, "Story: Keep my apps on Home"
-import { type Found, type Tile, defaults, homeOrder, maxTiles } from "../../gen/app__home__tiles.effect.vibe"
+import { type Found, type Tile, defaults, maxTiles } from "../../gen/app__home__tiles.effect.vibe"
 import type { View } from "../../gen/app__shell.effect.vibe"
 import { viewOrder } from "../shell/index.vibe"
 
@@ -70,7 +70,7 @@ function tileOf(tile: OwnTile | InstalledTile): Tile | undefined {
   return view === undefined ? undefined : { tag: "Own", view }
 }
 
-/** An earlier Alpha's record as today's tiles: its own apps renamed, the ones that left the product dropped, each once. */
+/** An earlier Alpha's record as today's tiles: its own apps renamed, the ones that left the product dropped, each once; a version 1 record's additions followed by today's defaults, and an untouched earlier default Home as today's defaults. */
 function earlierTiles(record: Earlier): Tile[] {
   const tiles: Tile[] = []
   const add = (tile: Tile) => { if (!tiles.some((one) => tileKey(one) === tileKey(tile))) tiles.push(tile) }
@@ -81,7 +81,7 @@ function earlierTiles(record: Earlier): Tile[] {
     } else if (key !== "" && (record.version === 1 || record.defaultPolicy !== undefined)) add({ tag: "Installed", app: key })
   }
   if (record.version === 1) {
-    for (const view of homeOrder) add({ tag: "Own", view })
+    for (const tile of defaults) add(tile)
     return tiles
   }
   if (record.defaultPolicy === "alpha-apps"
