@@ -135,9 +135,8 @@ pure def lawTheWalletHoldsNothingOfValue(chain: str): bool =
 
 A signed-in phone gives the resident wallet the same account-bound storage
 key it releases for the task store. The wallet uses that key to seal its
-own keys on this phone when the owner chooses Make wallet. Opening Wallet
-with no wallet yet only offers that choice. Without the launch key the
-wallet cannot be made.
+own keys on this phone when Alpha asks the agent to make it. Without the
+launch key the wallet cannot be made.
 
 ```quint
 pure val walletKeysAllowed = true
