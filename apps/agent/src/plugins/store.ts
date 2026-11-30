@@ -362,18 +362,26 @@ function writeAtomic(file: string, data: unknown): void {
   fs.renameSync(temp, file);
 }
 
-function readJson(file: string): unknown {
+function parseJson(contents: string): unknown {
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
+    return JSON.parse(contents);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
     return undefined;
   }
 }
 
-/** The snapshot kept in `file`, or undefined when there is none; a file that does not decode is moved aside, never written over. */
+/** The snapshot kept in `file`, or undefined when absent or moved aside after decoding fails. Other read errors propagate. */
 function loadSnapshot<T>(file: string | undefined, decode: (raw: unknown) => T | undefined): T | undefined {
-  if (file === undefined || !fs.existsSync(file)) return undefined;
-  const snapshot = decode(readJson(file));
+  if (file === undefined) return undefined;
+  let contents: string;
+  try {
+    contents = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+  const snapshot = decode(parseJson(contents));
   if (snapshot === undefined) fs.renameSync(file, `${file}.unreadable-${randomUUID()}`);
   return snapshot;
 }

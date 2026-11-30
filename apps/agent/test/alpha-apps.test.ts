@@ -375,6 +375,13 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
       expect(afterDamage.store.getClock().alarms).toEqual([]);
       afterDamage.store.syncClock({ world: [] });
       expect(afterDamage.kept()).toEqual([damagedClock]);
+
+      const blocked = path.join(dir, "read-failure");
+      const blockedClock = path.join(blocked, "alpha-apps", "clock.json");
+      fs.mkdirSync(blockedClock, { recursive: true });
+      fs.writeFileSync(path.join(blockedClock, "kept"), "preserve");
+      expect(() => new AlphaAppsStore({ stateDirectory: blocked })).toThrow(expect.objectContaining({ code: "EISDIR" }));
+      expect(fs.readFileSync(path.join(blockedClock, "kept"), "utf8")).toBe("preserve");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
