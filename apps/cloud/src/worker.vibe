@@ -58,13 +58,12 @@ async function serveMailbox(request: Request, env: AlphaCloudBindings, bound: Cl
 export function alphaCloudWorker(profile: string | undefined) {
   const digest = profile === undefined ? undefined : sha256Hex(profile)
   const profiledBindings = new WeakMap<AlphaCloudBindings, CloudBindings>()
-  let approved: boolean | undefined
+  let chatRoutesFit: boolean | undefined
 
   function bindingsOf(env: AlphaCloudBindings): CloudBindings | undefined {
-    const pinned = env.CLOUD_PROFILE_SHA256
-    if (profile === undefined || workerAnswer(Boolean(pinned), true, digest === pinned) === "Unavailable") return undefined
-    approved ??= Effect.runSync(Effect.orElseSucceed(acceptsChatProfile(profile), () => false))
-    if (!approved) return undefined
+    if (profile === undefined) return undefined
+    chatRoutesFit ??= Effect.runSync(Effect.orElseSucceed(acceptsChatProfile(profile), () => false))
+    if (workerAnswer({ pinMatches: digest === env.CLOUD_PROFILE_SHA256, chatRoutesFit }) === "Unavailable") return undefined
     const bound = profiledBindings.get(env)
     if (bound && bound.ASSETS === env.ASSETS) return bound
     const bindings = { ...env, CLOUD_PROFILE: profile }

@@ -231,17 +231,19 @@ notices have not been configured.
 
 The API Worker bundles the exact UTF-8 profile text from the release. A runtime
 variable pins its SHA-256 digest. Before serving a request the Worker checks the
-digest and Alpha’s Cerebras chat rule locally. A new profile requires a matching
-bundle and digest. Only browser page requests need the static asset service.
+digest and verifies locally that staging and production both satisfy Alpha’s
+Cerebras chat rule. A new profile requires a matching bundle and digest.
+Only browser page requests need the static asset service.
 
 ```quint
 type WorkerAnswer = Served | Unavailable
+type ProfileEvidence = { pinMatches: bool, chatRoutesFit: bool }
 
-pure def workerAnswer(pinned: bool, found: bool, matches: bool): WorkerAnswer =
-  if (pinned and found and matches) Served else Unavailable
+pure def workerAnswer(profile: ProfileEvidence): WorkerAnswer =
+  if (profile.pinMatches and profile.chatRoutesFit) Served else Unavailable
 
-pure def lawServesOnlyThePinnedProfile(pinned: bool, found: bool, matches: bool): bool =
-  workerAnswer(pinned, found, matches) == Served implies (pinned and found and matches)
+pure def lawServesOnlyThePinnedProfile(pinMatches: bool, chatRoutesFit: bool): bool =
+  (workerAnswer({ pinMatches: pinMatches, chatRoutesFit: chatRoutesFit }) == Served) == (pinMatches and chatRoutesFit)
 ```
 
 ### The API Worker's bindings repeat its profile's origins and database, and its registry is Alpha's registration of that environment
