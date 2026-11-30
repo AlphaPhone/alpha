@@ -28,7 +28,7 @@ import {
   TabsTrigger,
   WalletQr,
 } from "@repo/ui";
-import { Effect, Exit, type ManagedRuntime } from "effect";
+import { Effect, type ManagedRuntime } from "effect";
 import { ArrowLeft, Bell, BellOff, LogOut, MessageSquare, MoreVertical } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { Machine as ChatListMachine } from "../../gen/app__telegram.effect.vibe";
@@ -37,9 +37,9 @@ import { useMachine as useChatList } from "../../gen/app__telegram.react.ts";
 import type { Machine as AuthMachine } from "../../gen/app__telegram__auth.effect.vibe";
 import { type Auth, type Trouble, sensitive } from "../../gen/app__telegram__auth.ts";
 import { useMachine as useAuth } from "../../gen/app__telegram__auth.react.ts";
-import type { Machine as ComposerMachine } from "../../gen/app__telegram__composer.effect.vibe";
+import { Machine as ComposerMachine } from "../../gen/app__telegram__composer.effect.vibe";
 import { useMachine as useComposer } from "../../gen/app__telegram__composer.react.ts";
-import type { Machine as ConversationMachine } from "../../gen/app__telegram__conversation.effect.vibe";
+import { Machine as ConversationMachine } from "../../gen/app__telegram__conversation.effect.vibe";
 import { composable } from "../../gen/app__telegram__conversation.ts";
 import { useMachine as useConversation } from "../../gen/app__telegram__conversation.react.ts";
 import { useMachine as useNotices } from "../../gen/app__telegram__notices.react.ts";
@@ -87,23 +87,20 @@ const QUICK_REACTION = "👍";
 function runStore<A>(
   runtime: Runtime,
   fn: (store: TelegramStore["Service"]) => Effect.Effect<A>,
-  after?: (value: A) => void,
+  after: (value: A, store: TelegramStore["Service"]) => Effect.Effect<unknown, unknown, ConversationMachine | ComposerMachine>,
 ): void {
-  void runtime.runPromiseExit(Effect.flatMap(TelegramStore, fn)).then((exit) => {
-    if (Exit.isSuccess(exit)) after?.(exit.value);
-  });
+  void runtime.runPromiseExit(TelegramStore.use((store) => Effect.flatMap(fn(store), (value) => after(value, store))));
 }
 
 function updateChatDraft(
   current: TelegramSnapshot,
   chat: number,
   text: string,
-  clearStaged = false,
 ): TelegramSnapshot {
   const drafts = new Map(current.drafts);
   if (text === "") drafts.delete(chat);
   else drafts.set(chat, text);
-  return clearStaged ? { ...current, drafts, agentStagedDraft: undefined } : { ...current, drafts };
+  return { ...current, drafts };
 }
 
 function formatUnixTime(seconds: number): string {
@@ -349,22 +346,14 @@ function ChatListView({
   if (!list.state) return null;
   const { state, can, send } = list;
 
-  const openDialog = (dialog: TelegramDialogSummary) => {
-    const kind = chatKindOf(dialog, snap.chats);
-    runStore(runtime, (store) => store.chatIdOf(dialog.peer_key), (chatId) => {
-      if (chatId <= 0) return;
-      const event = { type: "openChat", chat: chatId, kind, canPost: dialog.can_post, front: true } as const;
-      if (conv.can(event)) void conv.send(event);
-    });
-  };
-
   const openPeerKey = (peerKey: string) => {
-    const found = snap.dialogs.find((item) => item.peer_key === peerKey);
-    if (found) { openDialog(found); return; }
-    runStore(runtime, (store) => store.chatIdOf(peerKey), (chatId) => {
-      if (chatId <= 0) return;
-      const event = { type: "openChat", chat: chatId, kind: "DirectMessage" as const, canPost: true, front: true } as const;
-      if (conv.can(event)) void conv.send(event);
+    const dialog = snap.dialogs.find((item) => item.peer_key === peerKey);
+    const kind = dialog === undefined ? "DirectMessage" : chatKindOf(dialog, snap.chats);
+    runStore(runtime, (store) => store.chatIdOf(peerKey), (chat, store) => {
+      const event = { type: "openChat", chat, kind, canPost: dialog?.can_post ?? true, front: true } as const;
+      return chat > 0 && conv.can(event)
+        ? ConversationMachine.use((machine) => machine.send(event, (current) => current.chat === 0 && store.snapshot().auth.grant === snap.auth.grant))
+        : Effect.void;
     });
   };
 
@@ -500,7 +489,7 @@ function ChatListView({
                   pinned={dialog.pinned}
                   unreadCount={dialog.unread_count}
                   mentionCount={dialog.unread_mentions_count}
-                  onSelect={() => { openDialog(dialog); }}
+                  onSelect={() => { openPeerKey(dialog.peer_key); }}
                 />
               </li>
             );
@@ -548,9 +537,9 @@ function ConversationView({
   const missingSendRecord = snap.pendingSend === undefined;
   const reportPreviousSend = (wasSent: boolean) => {
     const ownerReadBack = { id: compState.sendOp.id, chat: compState.sendChat, wasSent };
-    runStore(runtime, (store) => store.update((current) => ({ ...current, ownerReadBack })), () => {
-      if (composer.can({ type: "readBack" }, "Owner")) void composer.send({ type: "readBack" }, "Owner");
-    });
+    runStore(runtime, (store) => store.update((current) => current.auth.grant === snap.auth.grant ? { ...current, ownerReadBack } : current), (_, store) =>
+      ComposerMachine.use((machine) => machine.send({ type: "readBack" }, "Owner", (current) =>
+        current.sendOp.id === ownerReadBack.id && current.sendChat === ownerReadBack.chat && store.snapshot().auth.grant === snap.auth.grant)));
   };
   const isAlphaBar = compState.barTarget === "AlphaTarget";
   const alphaDraftText = compState.alphaRequests.find((item) => item.chat === state.chat)?.text ?? "";
@@ -579,9 +568,10 @@ function ConversationView({
     const event = { type: "typeDraft", empty: next.trim() === "" } as const;
     if (!composer.can(event, "Owner")) return;
     const chat = state.chat;
-    runStore(runtime, (store) => store.update((current) => updateChatDraft(current, chat, next)), () => {
-      if (composer.can(event, "Owner")) void composer.send(event, "Owner");
-    });
+    void runtime.runPromiseExit(Effect.all([
+      TelegramStore.use((store) => store.update((current) => current.auth.grant === snap.auth.grant ? updateChatDraft(current, chat, next) : current)),
+      ComposerMachine.use((machine) => machine.send(event, "Owner", (current) => current.chat === chat && current.barTarget === "ChatTarget")),
+    ], { concurrency: "unbounded", discard: true }));
   };
 
   const sendMessage = () => {
@@ -592,9 +582,8 @@ function ConversationView({
       const editDraft = { chat: state.chat, messageId: editMessageId, text: trimmed };
       setEditMessageId(undefined);
       setEditText("");
-      runStore(runtime, (store) => store.update((current) => ({ ...current, editDraft })), () => {
-        if (can(editEvent)) void send(editEvent);
-      });
+      runStore(runtime, (store) => store.update((current) => current.auth.grant === snap.auth.grant ? { ...current, editDraft } : current), (_, store) =>
+        ConversationMachine.use((machine) => machine.send(editEvent, (current) => current.chat === editDraft.chat && store.snapshot().auth.grant === snap.auth.grant)));
       return;
     }
     const event = isAlphaBar ? ({ type: "sendAlphaRequest", chat: state.chat } as const) : ({ type: "send" } as const);
@@ -613,11 +602,7 @@ function ConversationView({
         : undefined,
       onUndo: composer.can({ type: "undoAlphaDraft", now: untimed }, "Owner")
         ? () => {
-          const chat = state.chat;
-          const undoEvent = { type: "undoAlphaDraft", now: untimed } as const;
-          runStore(runtime, (store) => store.update((current) => updateChatDraft(current, chat, "", true)), () => {
-            if (composer.can(undoEvent, "Owner")) void composer.send(undoEvent, "Owner");
-          });
+          void composer.send({ type: "undoAlphaDraft", now: untimed }, "Owner");
         }
         : undefined,
     }

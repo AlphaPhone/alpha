@@ -22,12 +22,11 @@ import {
 effect function recordSend(id: number, chat: number): Event!!(TelegramStore | Conversation.Machine | Attempts) {
   const store = try TelegramStore
   const peerKey = try store.peerKeyOf(chat)
-  const text = ((try store.get()).drafts.get(chat) ?? "").trim()
-  if (peerKey === undefined || text === "") return { type: "sendRecorded", id, ok: false }
+  if (peerKey === undefined) return { type: "sendRecorded", id, ok: false }
   const conv = try (try Conversation.Machine).get()
   const replyToMsgId = conv.chat === chat && conv.replyTo > 0 ? conv.replyTo : undefined
   const idempotencyKey = try (try Attempts).key(id)
-  const ok = try store.recordSend({ id, chat, peerKey, text, replyToMsgId, idempotencyKey })
+  const ok = try store.recordSend({ id, chat, peerKey, replyToMsgId, idempotencyKey })
   return { type: "sendRecorded", id, ok }
 }
 

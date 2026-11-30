@@ -58,7 +58,7 @@ effect function markChatRead(chat: number, upTo: number): void!!(Telegram | Mess
 // spec/app/telegram/conversation.md, "Message edit, reviewed delete and reaction toggle execute one attempt at a time with honest outcomes"
 effect function applyEdit(id: number, chat: number, msg: number): Event!!(Telegram | MessagingSessions | TelegramStore | Auth.Machine) {
   const draft = (try (try TelegramStore).get()).editDraft
-  if (draft === undefined || draft.messageId !== msg) return { type: "mutationAnswered", id, ok: false, known: true }
+  if (draft?.chat !== chat || draft.messageId !== msg) return { type: "mutationAnswered", id, ok: false, known: true }
   const outcome = try runPeerMutation(
     chat,
     (client, token, peerKey) => client.editMessage(token, { peer: peerKey, id: msg, message: draft.text }),

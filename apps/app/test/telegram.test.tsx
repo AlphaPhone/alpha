@@ -676,24 +676,50 @@ describe("Telegram user-account client over live HTTP+SSE provider", () => {
     await until(asyncRt, compChanges, (s) => s.slot.author === "OwnerWrote");
 
     await controlJson(provider.origin, "/__control/fault", { path: "/rpc/messages.sendMessage", status: 503, remaining: 1 });
-    await clickButton("Send");
+    await whileStoreHeld("user:contested-send", async () => {
+      await fillField("Message", "Latest draft before sending");
+      await clickButton("Send");
+    });
     await until(asyncRt, compChanges, (s) => s.sendOp.outcome === "Unknown");
+    expect((await asyncRt.runPromise(TelegramStore.use((store) => store.get()))).pendingSend?.text).toBe("Latest draft before sending");
 
     await asyncRt.runPromise(TelegramStore.use((store) => store.update((snap) => ({ ...snap, pendingSend: undefined }))));
     await vi.waitFor(() => expect(findButton("It arrived")).toBeDefined());
 
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    holdNextStoreWrite = { entered, release };
-    const contested = asyncRt.runPromise(TelegramStore.use((store) => store.chatIdOf("user:contested-lock")));
-    await entered.promise;
+    async function whileStoreHeld(peer: string, use: () => Promise<void>) {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      holdNextStoreWrite = { entered, release };
+      const contested = asyncRt.runPromise(TelegramStore.use((store) => store.chatIdOf(peer)));
+      await entered.promise;
+      try {
+        await use();
+      } finally {
+        release.resolve();
+        await contested;
+      }
+    }
 
-    await clickButton("It arrived");
-    release.resolve();
-    await contested;
+    await whileStoreHeld("user:contested-readback", () => clickButton("It arrived"));
 
     await until(asyncRt, compChanges, (s) => s.sendOp.outcome === "Confirmed" && s.readback.status !== "Loading");
     expect((await asyncRt.runPromise(Composer.Machine.use((machine) => machine.get()))).sendOp.outcome).toBe("Confirmed");
+
+    // spec/app/telegram/conversation.md, "Message edit, reviewed delete and reaction toggle execute one attempt at a time with honest outcomes"
+    const other = await asyncRt.runPromise(TelegramStore.use((store) => store.chatIdOf("user:2001")));
+    const edits = () => controlJson(provider.origin, "/__control/requests?path=/rpc/messages.editMessage");
+    const before = await edits();
+    await clickButton("Edit");
+    await fillField("Edit message", "This edit belongs in Alpha Core");
+    await whileStoreHeld("user:contested-edit", async () => {
+      await clickButton("Save edit");
+      await asyncRt.runPromise(Conversation.Machine.use((machine) => machine.send({
+        type: "openChat", chat: other, kind: "DirectMessage", canPost: true, front: true,
+      })));
+    });
+    const visible = await until(asyncRt, convChanges, (s) => s.chat === other && s.newestLoaded);
+    expect(visible.opKind).not.toBe("EditMsg");
+    expect(await edits()).toEqual(before);
   });
 });
 
