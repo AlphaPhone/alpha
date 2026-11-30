@@ -11,7 +11,7 @@ import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import { Cloud, Device } from "../platform/index.vibe"
 import { type Job, type Time, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
-import { AccountShelf, identityFromSignInAccount, productionEnvironment, readSignInReadiness, readSignInStatus, signInBridge, verdictFromNative } from "./bridge.vibe"
+import { type AccountIdentity, AccountShelf, type NativeVerdict, identityFromSignInAccount, productionEnvironment, readSignInReadiness, readSignInStatus, signInBridge, verdictFromNative } from "./bridge.vibe"
 import { accountIdNumber, nowMillis, toMillis } from "./clock.vibe"
 import { normalizePhoneNumber } from "./phone.ts"
 
@@ -76,14 +76,7 @@ effect function storeVerifiedSignIn(ticket: number): Session.Event!!(Cloud | Acc
     return { type: "signInStored", ticket, ok: false, revoked: true, endsAt: 0 }
   }
   const previous = shelf.snapshot().identity
-  let revoked = true
-  if (previous !== undefined && previous.id !== pending.account) {
-    const cloud = try Cloud
-    revoked = effect {
-      try timeout(tryPromise(() => cloud.client.revokeSelf()), "5 seconds")
-      return true
-    } catch () => false
-  }
+  const revoked = previous === undefined || previous.id === pending.account
   const status = try readSignInStatus()
   const nativeEnds = Option.isSome(status) && status.value.account.kind === "signedIn"
     ? toMillis(status.value.account.keyExpiresAt)
@@ -231,35 +224,24 @@ effect function sendOtpCode(ticket: number, method: Session.Method, address: str
   return { type: "sent", ticket, accepted: true, now: untimed }
 }
 
-effect function storePendingSignIn(
-  account: number,
-  credentialId: string,
-  method: Session.Method,
-  address: string,
-  created: boolean,
-  endsAt: number,
-): void!!AccountShelf {
+effect function storePendingSignIn(identity: AccountIdentity, method: Session.Method, address: string, created: boolean): void!!AccountShelf {
   try (try AccountShelf).setPendingSignIn({
-    account,
-    userId: `user-${account}`,
-    organizationId: `org-${account}`,
-    credentialId,
-    email: method === "Email" ? address : "",
-    phone: method === "Phone" ? address : "",
-    name: "",
+    account: identity.id,
+    userId: identity.userId,
+    organizationId: identity.organizationId,
+    credentialId: identity.credentialId,
+    email: method === "Email" ? address : identity.email,
+    phone: method === "Phone" ? address : identity.phone,
+    name: identity.name,
     method,
     created,
-    endsAt,
+    endsAt: identity.endsAt,
   })
 }
 
-effect function storeNativeVerdict(
-  mapped: ReturnType<typeof verdictFromNative>,
-  method: Session.Method,
-  address: string,
-): void!!AccountShelf {
-  if (mapped.verdict === "Passed" || mapped.verdict === "Created") {
-    try storePendingSignIn(mapped.account, mapped.credentialId, method, address, mapped.verdict === "Created", mapped.endsAt)
+effect function storeNativeVerdict(mapped: NativeVerdict, method: Session.Method, address: string): void!!AccountShelf {
+  if (mapped.identity !== undefined && (mapped.verdict === "Passed" || mapped.verdict === "Created")) {
+    try storePendingSignIn(mapped.identity, method, address, mapped.verdict === "Created")
   }
 }
 
@@ -278,7 +260,8 @@ effect function verifyOtpCode(ticket: number, attempt: number, code: string): Si
   if (bridge === undefined) {
     const acct = accountIdNumber(state.address || "owner@alpha.test")
     const nowMs = try nowMillis()
-    try storePendingSignIn(acct, `cred-${acct}`, state.method, state.address, false, nowMs + 30 * 86_400_000)
+    const identity = { id: acct, userId: `user-${acct}`, organizationId: `org-${acct}`, credentialId: `cred-${acct}`, email: "", phone: "", name: "", endsAt: nowMs + 30 * 86_400_000 }
+    try storePendingSignIn(identity, state.method, state.address, false)
     return { type: "verified", ticket, verdict: "Passed", account: acct, factor: state.factor, free, now: untimed }
   }
   const nativeId = try shelf.nativeAttempt(attempt)
@@ -290,7 +273,7 @@ effect function verifyOtpCode(ticket: number, attempt: number, code: string): Si
   if (receipt === undefined) {
     return { type: "verified", ticket, verdict: "Unreachable", account: 0, factor: state.factor, free, now: untimed }
   }
-  const mapped = verdictFromNative(receipt.verdict)
+  const mapped = try verdictFromNative(bridge, receipt.verdict)
   try storeNativeVerdict(mapped, state.method, state.address)
   return { type: "verified", ticket, verdict: mapped.verdict, account: mapped.account, factor: mapped.factor, free, now: untimed }
 }
@@ -318,12 +301,12 @@ effect function openGoogleSignIn(tab: number): void!!SignInPorts {
     return
   }
   try shelf.setLatestNativeAttempt(receipt.attempt)
+  if (receipt.verdict.kind === "CodeOnItsWay") return
+  const mapped = try verdictFromNative(bridge, receipt.verdict)
   const signIn = try SignIn.Machine
   const session = try Session.Machine
   const current = try signIn.get()
   const free = (try session.get()).work === "Resting"
-  if (receipt.verdict.kind === "CodeOnItsWay") return
-  const mapped = verdictFromNative(receipt.verdict)
   try storeNativeVerdict(mapped, "Google", "")
   if (SignIn.canReturned(current, tab, mapped.verdict, mapped.account)) {
     try contained(signIn.send({ type: "returned", tab, verdict: mapped.verdict, account: mapped.account, factor: mapped.factor, free, now: untimed }), "google sign-in returned")
@@ -389,10 +372,12 @@ const watchSignInSettled = started(effect {
   const shelf = try AccountShelf
   const signIn = try SignIn.Machine
   const session = try Session.Machine
+  const bridge = signInBridge()
+  if (bridge === undefined) return
   try Stream.runForEach(shelf.signInEvent(), effect (receipt) => {
+    const mapped = try verdictFromNative(bridge, receipt.verdict)
     const state = try signIn.get()
     const free = (try session.get()).work === "Resting"
-    const mapped = verdictFromNative(receipt.verdict)
     if (state.step === "Browser" && state.tab.open && SignIn.canReturned(state, state.tab.number, mapped.verdict, mapped.account)) {
       try storeNativeVerdict(mapped, "Google", "")
       try contained(signIn.send({ type: "returned", tab: state.tab.number, verdict: mapped.verdict, account: mapped.account, factor: mapped.factor, free, now: untimed }), "google sign-in settled")

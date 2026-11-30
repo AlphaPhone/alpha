@@ -1,4 +1,3 @@
-// spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/index.md, "A start takes the next number and launches the agent, or joins the one the phone already runs"; spec/app/account/index.md, "The agent is down once the phone confirms that it stopped, and a stop it did not confirm is shown and can be tried again"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"
 package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
@@ -67,6 +66,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
         AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
         assertTrue("Local runner must be immediately active after handoff", runner.isActive());
         assertNotEquals("stopped", AlphaAgentService.status(app).optString("state"));
+        assertTrue(AlphaAgentService.shouldPreserveLocalRuntime(runner.isActive()));
 
         controller.destroy();
 
@@ -77,6 +77,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
         AlphaAgentService.stopAgent(app);
         assertFalse(runner.isActive());
+        assertFalse(AlphaAgentService.shouldPreserveLocalRuntime(runner.isActive()));
     }
 
     @Test
@@ -92,6 +93,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
         assertEquals(Service.START_NOT_STICKY, startMode);
         assertFalse("Explicit ACTION_STOP must deactivate the local runner", runner.isActive());
+        assertFalse(AlphaAgentService.shouldPreserveLocalRuntime(runner.isActive()));
 
         controller.destroy();
         assertFalse(runner.isActive());

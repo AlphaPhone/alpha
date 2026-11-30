@@ -15,7 +15,7 @@ import { useMachine as useSession } from "../../gen/app__account__session.react.
 import { untimed } from "../runtime/index.vibe";
 import type { PlanOffer } from "@elizaos/cloud";
 import type { InvoiceEntry } from "./bridge.vibe";
-import { formatDate, formatUsdAmount, formatUsdCents, formatUsdMicros } from "./phone.ts";
+import { formatDate, formatUsdCents, formatUsdMicros } from "./phone.ts";
 import { type AccountRuntime, dismissAccountPortalNotice, openAccountExternal, useAccountShelf, useAccountTimed } from "./useAccount.ts";
 
 const standingLabels: Record<Standing, string> = {
@@ -167,12 +167,11 @@ function OffersAndInvoices({
           {offers.map((offer) => {
             const tier = offer.key === "pro_monthly" ? "Pro" : "Plus";
             const reviewEvent = { type: "reviewPlan", tier, ticket: offersTicket } as const;
-            const allowance = formatUsdAmount(offer.allowance.amountUsd);
             return (
               <ListRow
                 key={offer.key}
                 title={`${offer.name} - ${formatUsdCents(offer.amountCents)}/${offer.interval}`}
-                detail={allowance !== undefined ? `Monthly allowance: ${allowance}` : undefined}
+                detail={`Monthly allowance: $${offer.allowance.amountUsd}`}
                 trailing={
                   <Button
                     size="sm"

@@ -1,4 +1,3 @@
-// spec/app/voice/dictation.md, "Story: Dictate instead of typing"; spec/app/voice/dictation.md, "Stopping keeps the clip and transcribes it"; spec/app/voice/dictation.md, "Closing the recorder abandons what it was doing, and a late answer to it is refused"; spec/app/voice/route.md, "Story: Choose where speech is processed"
 package ai.alphacompute.alphaphone.overlay;
 
 import static org.junit.Assert.assertEquals;
@@ -72,6 +71,9 @@ public final class AlphaOverlayChatClientVoiceTest {
 
     @Test
     public void voiceCaptureTargetsSupportedAlphaVoiceCloudPluginMethods() {
+        assertEquals("AlphaVoiceCloud", AlphaOverlayChatClient.voiceCapturePlugin());
+        assertEquals("transcribeLocalRecording", AlphaOverlayChatClient.voiceTranscribeMethod());
+
         Set<String> localMethods = pluginMethodNames(AlphaLocalSpeechPlugin.class);
         assertTrue(localMethods.contains("startRecording"));
         assertTrue(localMethods.contains("stopRecording"));

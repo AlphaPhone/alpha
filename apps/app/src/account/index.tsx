@@ -27,7 +27,6 @@ import { checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
 import { accountAccess, checkCodePlan, codes, readReferral, referralCode, submitCode } from "./codes.vibe";
 import { managePlan } from "./change.vibe";
 import { ManagePlan } from "./ManagePlan.tsx";
-import { formatUsdAmount } from "./phone.ts";
 import { type AccountWrites, accountLayer, accountWrites, closeCatalog, openCatalog, type Catalog, type Profile, type ProfileShelf, profileLive, profileShelf, settingsIsInFront } from "./profile.vibe";
 
 const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
@@ -106,14 +105,14 @@ function Plans({ runtime, shelf, canSubscribe, subscription }: {
         <ul aria-label="Plans" className="grid gap-3 pb-1">
           {offers.map((offer) => {
             const review = { type: "reviewPlan", tier: tierOf(offer), ticket: catalog?.ticket ?? 0 } as const;
-            const allowance = formatUsdAmount(offer.allowance.amountUsd);
+            const allowance = /^\d+(?:\.\d+)?$/.test(offer.allowance.amountUsd) ? Number(offer.allowance.amountUsd) : Number.NaN;
             return (
               <li key={offer.key} className="grid gap-1 rounded-tile border border-border p-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3">
                   <strong className="text-lg font-semibold">{offer.name}</strong>
                   <span className="text-sm">{price(offer.amountCents)}<span className="text-muted-foreground">/month</span></span>
                 </div>
-                {allowance !== undefined ? <p className="text-sm text-muted-foreground">{allowance}/mo allowance</p> : null}
+                {Number.isFinite(allowance) ? <p className="text-sm text-muted-foreground">{price(Math.round(allowance * 100))}/mo allowance</p> : null}
                 {canSubscribe && catalog?.buyer && !shown && can(review)
                   ? <Button className="mt-2" aria-label={`Review ${offer.name} subscription`} onClick={() => void send(review)}>Subscribe</Button> : null}
               </li>

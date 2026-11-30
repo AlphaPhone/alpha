@@ -1,5 +1,4 @@
 // spec/app/telegram/index.md, "Story: Browse and search my Telegram chats"; spec/app/telegram/auth.md, "Story: Sign in to my Telegram user account"
-import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import type { Failure as ListFailure } from "../../gen/app__telegram.effect.vibe"
 import type { MutationTool, Told } from "../../gen/app__telegram__agent.effect.vibe"
 import type { ChatKind } from "../../gen/app__telegram__conversation.effect.vibe"
@@ -52,29 +51,14 @@ export interface TelegramEditDraft {
 }
 
 /** Outgoing send payload captured at `RecordSend` and dispatched once under `idempotencyKey`. */
-export schema TelegramPendingSend {
+export interface TelegramPendingSend {
   readonly id: number
   readonly chat: number
   readonly peerKey: string
   readonly text: string
-  readonly replyToMsgId?: number | undefined
+  readonly replyToMsgId: number | undefined
   readonly idempotencyKey: string
 }
-
-/** The number a provider peer is known by in the spec machines. */
-schema TelegramPeerNumber {
-  readonly peer: string
-  readonly chat: number
-}
-
-/** What `TelegramStore` keeps across launches: the numbers kept machines name chats by, and the send whose outcome is owed. */
-schema TelegramKept {
-  readonly next: number
-  readonly peers: ReadonlyArray<TelegramPeerNumber>
-  readonly send?: TelegramPendingSend | undefined
-}
-
-const TELEGRAM_KEPT_KEY = "alpha/app/telegram/store@1"
 
 /** Staged Ask Alpha draft details held until the owner edits, sends, or undoes. */
 export interface TelegramStagedDraft {
@@ -130,7 +114,6 @@ export interface TelegramSnapshot {
   readonly historyByPeer: ReadonlyMap<string, ReadonlyArray<TelegramMessage>>
   readonly drafts: ReadonlyMap<number, string>
   readonly pendingSend: TelegramPendingSend | undefined
-  readonly ownerReadBack?: Pick<TelegramPendingSend, "id" | "chat"> & { readonly wasSent: boolean } | undefined
   readonly editDraft: TelegramEditDraft | undefined
   readonly agentStagedDraft: TelegramStagedDraft | undefined
   readonly agentMutationPayloads: ReadonlyMap<number, TelegramAgentMutationPayload>
@@ -183,7 +166,6 @@ export service TelegramStore {
   snapshot(): TelegramSnapshot
   subscribe(listener: () => void): () => void
   update(fn: (current: TelegramSnapshot) => TelegramSnapshot): TelegramSnapshot!!
-  recordSend(send: TelegramPendingSend): boolean!!
   chatIdOf(peerKey: string): number!!
   peerKeyOf(chatId: number): (string | undefined)!!
   nextCursorId(opaque: string): number!!
@@ -191,34 +173,18 @@ export service TelegramStore {
   wipe(): void!!
 }
 
-/** Layer providing the Telegram runtime store, keeping chat numbers and the owed send in `KeyValueStore`. */
-export const telegramStore = Layer.effect(TelegramStore, effect {
-  const kv = try KeyValueStore.KeyValueStore
-  const raw = kv.get(TELEGRAM_KEPT_KEY) catch () => null
-  const kept = raw === undefined || raw === null ? undefined : Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(TelegramKept))(raw))
-  let current: TelegramSnapshot = { ...blankSnapshot(1), pendingSend: kept?.send }
-  let nextChat = kept?.next ?? 1
+/** Layer providing the in-memory Telegram runtime store. */
+export const telegramStore = Layer.sync(TelegramStore, () => {
+  let current = blankSnapshot(1)
+  let nextChat = 1
   let nextCursor = 1
-  const peerToId = new Map<string, number>(kept?.peers.map((one) => [one.peer, one.chat]))
-  const idToPeer = new Map<number, string>(kept?.peers.map((one) => [one.chat, one.peer]))
+  const peerToId = new Map<string, number>()
+  const idToPeer = new Map<number, string>()
   const cursors = new Map<number, string>()
   const listeners = new Set<() => void>()
 
-  function publish(next: TelegramSnapshot): TelegramSnapshot {
-    current = { ...next, version: current.version + 1 }
+  function notify(): void {
     for (const listener of [...listeners]) listener()
-    return current
-  }
-
-  const writes = try Semaphore.make(1)
-  const keep = (send: TelegramPendingSend | undefined, added?: TelegramPeerNumber) => effect {
-    if (raw === null) return false
-    const peers = [...peerToId].map(([peer, chat]) => ({ peer, chat }))
-    if (added !== undefined) peers.push(added)
-    try kv.set(TELEGRAM_KEPT_KEY, JSON.stringify({
-      next: added === undefined ? nextChat : added.chat + 1, peers, send,
-    } satisfies TelegramKept))
-    return true
   }
 
   return {
@@ -228,23 +194,16 @@ export const telegramStore = Layer.effect(TelegramStore, effect {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
-    update: (fn: (state: TelegramSnapshot) => TelegramSnapshot) => Semaphore.withPermit(writes, effect {
+    update: (fn: (state: TelegramSnapshot) => TelegramSnapshot) => sync(() => {
       const updated = fn(current)
-      if (updated.pendingSend !== current.pendingSend) try ignore(keep(updated.pendingSend))
-      return publish(updated)
+      current = { ...updated, version: current.version + 1 }
+      notify()
+      return current
     }),
-    recordSend: (send: TelegramPendingSend) => Semaphore.withPermit(writes, effect {
-      if (idToPeer.get(send.chat) !== send.peerKey) return false
-      const saved = keep(send) catch () => false
-      if (saved) publish({ ...current, pendingSend: send })
-      return saved
-    }),
-    chatIdOf: (peerKey: string) => Semaphore.withPermit(writes, effect {
+    chatIdOf: (peerKey: string) => sync(() => {
       const known = peerToId.get(peerKey)
       if (known !== undefined) return known
       const allocated = nextChat
-      const saved = keep(current.pendingSend, { peer: peerKey, chat: allocated }) catch () => false
-      if (!saved) return 0
       nextChat += 1
       peerToId.set(peerKey, allocated)
       idToPeer.set(allocated, peerKey)
@@ -259,12 +218,12 @@ export const telegramStore = Layer.effect(TelegramStore, effect {
       return allocated
     }),
     cursorValue: (id: number) => sync(() => (id === 0 ? undefined : cursors.get(id))),
-    wipe: () => Semaphore.withPermit(writes, effect {
+    wipe: () => sync(() => {
       peerToId.clear()
       idToPeer.clear()
       cursors.clear()
-      publish(blankSnapshot(current.version + 1))
-      try ignore(keep(undefined))
+      current = blankSnapshot(current.version + 1)
+      notify()
     }),
   }
 })

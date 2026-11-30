@@ -597,6 +597,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
+    static String voiceCapturePlugin() {
+        return VOICE_CAPTURE_PLUGIN;
+    }
+
+    static String voiceTranscribeMethod() {
+        return VOICE_TRANSCRIBE_METHOD;
+    }
+
     static String resolveRecordingId(JSONObject stopResult, String fallbackRecordingId) {
         String fromResult = stopResult == null ? "" : stopResult.optString("recordingId", "").trim();
         if (!fromResult.isEmpty()) return fromResult;

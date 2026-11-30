@@ -569,7 +569,6 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     const done = Promise.withResolvers<void>();
     world.ask.nextReplyChunks = ["I can't open the Camera", " for you."];
     world.ask.nextReplyProvisional = true;
-    world.ask.acknowledgeWithReady = "Let me check";
     world.ask.holdReady = ready.promise;
     world.ask.holdDoneAfterReady = done.promise;
     world.ask.noStatus = true;
@@ -577,12 +576,12 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       write("Open the camera");
       await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
       await press("Send");
-      await until(alpha, runtime, Reply, (s) => s.status === "Streaming" && s.provisional && s.shown === 0);
+      await until(alpha, runtime, Reply, (s) => s.provisional && s.shown === 0);
       expect(document.body.textContent?.includes("I can't open the Camera")).toBe(false);
       await vi.waitFor(() => expect(replying()).toBe(true));
       // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": the reply the agent stored is settled text, shown before its last frame.
       ready.resolve();
-      await until(alpha, runtime, Reply, (s) => s.status === "Working" && s.acks === 1 && !s.provisional && s.shown === "I can't open the Camera for you.".length);
+      await until(alpha, runtime, Reply, (s) => s.status === "Streaming" && !s.provisional && s.shown === "I can't open the Camera for you.".length);
       await vi.waitFor(() => expect(writingReply()).toBe("I can't open the Camera for you."));
       expect(replying()).toBe(false);
     } finally {

@@ -786,7 +786,6 @@ export class AlphaLocalLlmController {
 
       const processLines = async () => {
         for (let idx = buffer.indexOf("\n"); idx >= 0; idx = buffer.indexOf("\n")) {
-          if (settled) return;
           const line = buffer.slice(0, idx).trim();
           buffer = buffer.slice(idx + 1);
           if (line === "") continue;
@@ -798,7 +797,6 @@ export class AlphaLocalLlmController {
               accumulated += delta;
               if (params.onStreamChunk !== undefined) {
                 await params.onStreamChunk(delta, undefined, accumulated);
-                if (settled) return;
               }
             }
             continue;
@@ -860,7 +858,6 @@ export class AlphaLocalLlmController {
     if (baseUrl === undefined || !isLoopbackUrl(baseUrl)) {
       throw new Error("Local LLM loopback URL is missing or non-loopback");
     }
-    if (params.signal?.aborted) throw new Error("The local model call was aborted");
     const streamed = params.stream === true || params.onStreamChunk !== undefined;
     const payload = JSON.stringify({
       model: this.currentModelId,
@@ -872,26 +869,6 @@ export class AlphaLocalLlmController {
     });
 
     return new Promise<LocalGenerateResult>((resolve, reject) => {
-      let settled = false;
-      let activeRes: http.IncomingMessage | undefined;
-
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        activeRes?.destroy();
-        req.destroy();
-        reject(new Error("The local model call was aborted"));
-      };
-      const finish = (fn: () => void) => {
-        if (settled) return;
-        settled = true;
-        params.signal?.removeEventListener("abort", onAbort);
-        fn();
-      };
-      const fail = (err: unknown) => {
-        finish(() => reject(err instanceof Error ? err : new Error(String(err))));
-      };
-
       const req = http.request(
         `${baseUrl}/v1/chat/completions`,
         {
@@ -903,18 +880,13 @@ export class AlphaLocalLlmController {
           signal: params.signal,
         },
         (res) => {
-          activeRes = res;
           const status = res.statusCode ?? 0;
           const contentType = String(res.headers["content-type"] ?? "");
           if (status < 200 || status >= 300) {
             let errBody = "";
-            res.setEncoding("utf8")
-              .on("data", (d: string) => { errBody += d; })
-              .on("error", fail)
-              .on("end", () => fail(new Error(`Local loopback LLM answered ${status}: ${errBody}`)))
-              .on("close", () => {
-                if (!settled && !res.complete) fail(new Error(`Local loopback LLM connection closed during ${status} response`));
-              });
+            res.setEncoding("utf8").on("data", (d: string) => { errBody += d; }).on("end", () => {
+              reject(new Error(`Local loopback LLM answered ${status}: ${errBody}`));
+            });
             return;
           }
           if (streamed && contentType.startsWith("text/event-stream")) {
@@ -922,13 +894,11 @@ export class AlphaLocalLlmController {
             let text = "";
             let finishReason = "stop";
             let usage: LocalTokenUsage | undefined;
-            const callAcc: ({ id: string; name: string; arguments: string } | undefined)[] = [];
+            const callAcc: { id: string; name: string; arguments: string }[] = [];
             let queue = Promise.resolve();
-            let ended = false;
 
             const drain = async () => {
               for (let idx = pending.indexOf("\n"); idx >= 0; idx = pending.indexOf("\n")) {
-                if (settled) return;
                 const rawLine = pending.slice(0, idx).trim();
                 pending = pending.slice(idx + 1);
                 if (!rawLine.startsWith("data:")) continue;
@@ -944,13 +914,12 @@ export class AlphaLocalLlmController {
                   text += delta.content;
                   if (params.onStreamChunk !== undefined) {
                     await params.onStreamChunk(delta.content, undefined, text);
-                    if (settled) return;
                   }
                 }
                 if (Array.isArray(delta.tool_calls)) {
                   for (const pieceRaw of delta.tool_calls) {
                     const piece = asRecord(pieceRaw);
-                    const index = typeof piece.index === "number" && Number.isInteger(piece.index) && piece.index >= 0 ? piece.index : 0;
+                    const index = typeof piece.index === "number" ? piece.index : 0;
                     const entry = callAcc[index] ?? { id: "", name: "", arguments: "" };
                     callAcc[index] = entry;
                     if (typeof piece.id === "string" && piece.id !== "") entry.id = piece.id;
@@ -962,86 +931,56 @@ export class AlphaLocalLlmController {
               }
             };
 
-            const enqueueDrain = () => {
-              queue = queue.then(() => drain()).catch((err: unknown) => {
-                res.destroy();
-                fail(err);
-              });
-            };
-
             res.setEncoding("utf8");
             res.on("data", (chunk: string) => {
-              if (settled) return;
               pending += chunk;
-              enqueueDrain();
+              queue = queue.then(() => drain());
             });
-            res.on("error", fail);
             res.on("end", () => {
-              ended = true;
-              if (!settled && pending.trim() !== "") {
-                pending += "\n";
-                enqueueDrain();
-              }
               void queue.then(() => {
-                if (settled) return;
-                const definedCalls = callAcc.filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
-                if (definedCalls.length > 0) {
-                  const calls: LocalToolCall[] = definedCalls.map((c) => ({
+                if (callAcc.length > 0) {
+                  const calls: LocalToolCall[] = callAcc.map((c) => ({
                     id: c.id === "" ? `call_local_${randomUUID()}` : c.id,
                     name: c.name,
                     arguments: parseJsonRecord(c.arguments) ?? c.arguments,
                   }));
-                  finish(() => resolve({ text: text.trim(), toolCalls: calls, finishReason: "tool_calls", ...(usage === undefined ? {} : { usage }) }));
+                  resolve({ text: text.trim(), toolCalls: calls, finishReason: "tool_calls", ...(usage === undefined ? {} : { usage }) });
                   return;
                 }
                 const parsed = parseLocalModelOutput(text, allowedToolNames, usage);
-                finish(() => resolve({ ...parsed, finishReason: parsed.toolCalls.length > 0 ? "tool_calls" : finishReason }));
-              }, fail);
-            });
-            res.on("close", () => {
-              void queue.finally(() => {
-                if (!settled && !ended) {
-                  fail(new Error("Local loopback LLM stream closed before completion"));
-                }
-              });
+                resolve({ ...parsed, finishReason: parsed.toolCalls.length > 0 ? "tool_calls" : finishReason });
+              }, reject);
             });
             return;
           }
 
           let body = "";
-          res.setEncoding("utf8")
-            .on("data", (chunk: string) => { body += chunk; })
-            .on("error", fail)
-            .on("end", () => {
-              try {
-                const decoded = asRecord(JSON.parse(body) as unknown);
-                const choices = Array.isArray(decoded.choices) ? decoded.choices : [];
-                const first = asRecord(choices[0]);
-                const message = asRecord(first.message);
-                const rawContent = typeof message.content === "string" ? message.content : "";
-                const usage = parseUsageRecord(decoded.usage);
-                const wireCalls = parseWireToolCalls(message.tool_calls);
-                if (wireCalls.length > 0) {
-                  finish(() => resolve({
-                    text: rawContent,
-                    toolCalls: wireCalls,
-                    finishReason: typeof first.finish_reason === "string" ? first.finish_reason : "tool_calls",
-                    ...(usage === undefined ? {} : { usage }),
-                  }));
-                  return;
-                }
-                finish(() => resolve(parseLocalModelOutput(rawContent, allowedToolNames, usage)));
-              } catch (err) {
-                fail(err);
+          res.setEncoding("utf8").on("data", (chunk: string) => { body += chunk; }).on("end", () => {
+            try {
+              const decoded = asRecord(JSON.parse(body) as unknown);
+              const choices = Array.isArray(decoded.choices) ? decoded.choices : [];
+              const first = asRecord(choices[0]);
+              const message = asRecord(first.message);
+              const rawContent = typeof message.content === "string" ? message.content : "";
+              const usage = parseUsageRecord(decoded.usage);
+              const wireCalls = parseWireToolCalls(message.tool_calls);
+              if (wireCalls.length > 0) {
+                resolve({
+                  text: rawContent,
+                  toolCalls: wireCalls,
+                  finishReason: typeof first.finish_reason === "string" ? first.finish_reason : "tool_calls",
+                  ...(usage === undefined ? {} : { usage }),
+                });
+                return;
               }
-            })
-            .on("close", () => {
-              if (!settled && !res.complete) fail(new Error("Local loopback LLM response closed before completion"));
-            });
+              resolve(parseLocalModelOutput(rawContent, allowedToolNames, usage));
+            } catch (err) {
+              reject(err instanceof Error ? err : new Error(String(err)));
+            }
+          });
         },
       );
-      params.signal?.addEventListener("abort", onAbort, { once: true });
-      req.once("error", fail).end(payload);
+      req.once("error", reject).end(payload);
     });
   }
 

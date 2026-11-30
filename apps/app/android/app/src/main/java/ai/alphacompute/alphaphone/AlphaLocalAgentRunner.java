@@ -223,6 +223,7 @@ public final class AlphaLocalAgentRunner {
     synchronized (lifecycleLock) {
       desiredRunning = false;
       serial.execute(() -> {
+        if (desiredRunning) return;
         restartAttempt = 0;
         cancelRestartLocked();
         teardownChildLocked();

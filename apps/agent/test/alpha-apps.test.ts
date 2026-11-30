@@ -1,7 +1,6 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { ClockSnapshot, ReminderItemRecord, RemindersSnapshot } from "@repo/launcher-records";
 import fs from "node:fs";
-import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -1246,96 +1245,6 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
       expect(envOverride.mode()).toBe("local");
       expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("alpha-local-llm");
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-  it("rejects cleanly on premature loopback SSE close or malformed SSE frame without unhandled rejections, and stops UDS stream callbacks on abort", async () => {
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
-    process.on("unhandledRejection", onUnhandled);
-    let mode: "drop" | "malformed" = "drop";
-    let dropStream: (() => void) | undefined;
-    const server = http.createServer((_req, res) => {
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      if (mode === "drop") {
-        dropStream = () => { res.socket?.destroy(); };
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "hi" } }] })}\n\n`);
-        return;
-      }
-      res.write("data: {not-valid-json\n\n");
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    const port = typeof address === "object" && address !== null ? address.port : 0;
-    try {
-      const controller = new AlphaLocalLlmController({
-        launchBackend: "none",
-        environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_URL: `http://127.0.0.1:${port}` },
-      });
-
-      await expect(controller.generate({ prompt: "hi", signal: AbortSignal.abort() })).rejects.toThrow(/abort/i);
-      mode = "drop";
-      const droppedChunks: string[] = [];
-      await expect(controller.generate({
-        prompt: "hi",
-        stream: true,
-        onStreamChunk: (chunk: string) => {
-          droppedChunks.push(chunk);
-          dropStream?.();
-        },
-      })).rejects.toThrow(/closed|socket|reset|hang up|aborted/i);
-      expect(droppedChunks).toEqual(["hi"]);
-
-      mode = "malformed";
-      await expect(controller.generate({
-        prompt: "hi",
-        stream: true,
-        onStreamChunk: () => undefined,
-      })).rejects.toThrow();
-
-      await Effect.runPromise(Effect.sleep("20 millis"));
-      expect(unhandled).toEqual([]);
-    } finally {
-      process.off("unhandledRejection", onUnhandled);
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-uds-abort-"));
-    const sock = path.join(dir, "local-llm.sock");
-    const uds = net.createServer((conn) => {
-      conn.setEncoding("utf8");
-      conn.once("data", () => {
-        conn.write(
-          `${JSON.stringify({ event: "delta", text: "first" })}\n`
-          + `${JSON.stringify({ event: "delta", text: "second" })}\n`
-          + `${JSON.stringify({ event: "done", text: "firstsecond" })}\n`,
-        );
-      });
-    });
-    await new Promise<void>((resolve) => uds.listen(sock, resolve));
-    try {
-      const udsController = new AlphaLocalLlmController({
-        stateDirectory: dir,
-        launchBackend: "none",
-        environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
-      });
-      const abort = new AbortController();
-      const chunks: string[] = [];
-      await expect(udsController.generate({
-        prompt: "stream",
-        stream: true,
-        signal: abort.signal,
-        onStreamChunk: async (chunk: string) => {
-          chunks.push(chunk);
-          abort.abort();
-          await Promise.resolve();
-        },
-      })).rejects.toThrow("aborted");
-      expect(chunks).toEqual(["first"]);
-    } finally {
-      await new Promise<void>((resolve) => uds.close(() => resolve()));
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -258,7 +258,6 @@ export function slackRoutes(scene: SlackScene, now: () => number): Route[] {
 
 export interface TelegramScene {
   beforeMeReply?: () => Promise<void>;
-  beforeSendReply?: () => Promise<void>;
   enabled: boolean;
   sessionToken: string;
   revoked: boolean;
@@ -341,10 +340,8 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
             return Response.json({ ok: true, _type: "authorization", session_token: scene.sessionToken, user: selfUser() });
           case "/rpc/messages.getDialogs":
             return Response.json({ ok: true, dialogs: [], chats: [], users: [selfUser()], messages: [], folders: [], next_cursor: "", has_more: false, pts: scene.pts });
-          case "/rpc/messages.getHistory": {
-            const messages = scene.messages.filter((sent) => sent.peerKey === body.peer).reverse().map((sent) => rpcMessage(sent.id, sent.peerKey, sent.date, sent.text));
-            return Response.json({ ok: true, messages, count: messages.length, next_cursor: "", has_more: false, pts: scene.pts });
-          }
+          case "/rpc/messages.getHistory":
+            return Response.json({ ok: true, messages: [], count: 0, next_cursor: "", has_more: false, pts: scene.pts });
           case "/rpc/messages.sendMessage": {
             const id = scene.nextMessageId++;
             const date = Math.floor(now() / 1000);
@@ -352,8 +349,7 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
             const text = typeof body.message === "string" ? body.message : "";
             scene.pts += 1;
             scene.messages.push({ id, peerKey, text, date, out: true });
-            const reply = Response.json({ ok: true, pts: scene.pts, message: rpcMessage(id, peerKey, date, text) });
-            return scene.beforeSendReply ? scene.beforeSendReply().then(() => reply) : reply;
+            return Response.json({ ok: true, pts: scene.pts, message: rpcMessage(id, peerKey, date, text) });
           }
           case "/rpc/messages.editMessage": {
             const id = typeof body.id === "number" ? body.id : 1;

@@ -175,7 +175,6 @@ public final class AlphaAgentService extends AgentService {
       return;
     }
     AlphaLocalAgentRunner.shared(appContext).stop();
-    AlphaControlRuntimeBridge.attach(appContext);
     AgentService.start(appContext);
   }
 
@@ -197,7 +196,6 @@ public final class AlphaAgentService extends AgentService {
       return;
     }
     AlphaLocalAgentRunner.shared(appContext).stop();
-    AlphaControlRuntimeBridge.attach(appContext);
     String state = AgentService.status(appContext).optString("state", "");
     if ("running".equals(state) || "starting".equals(state)) {
       AgentService.restart(appContext);
@@ -460,6 +458,10 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
+  static boolean shouldPreserveLocalRuntime(boolean localRunnerActive) {
+    return localRunnerActive;
+  }
+
   private static void teardownLocalRuntime(Context context) {
     Context appContext = context.getApplicationContext();
     AlphaControlRuntimeBridge.detach();
@@ -481,7 +483,7 @@ public final class AlphaAgentService extends AgentService {
     synchronized (AI_MODE_LOCK) {
       cancelPendingStartModeSyncLocked();
     }
-    if (!AlphaLocalAgentRunner.shared(this).isActive()) {
+    if (!shouldPreserveLocalRuntime(AlphaLocalAgentRunner.shared(this).isActive())) {
       teardownLocalRuntime(this);
     }
     super.onDestroy();

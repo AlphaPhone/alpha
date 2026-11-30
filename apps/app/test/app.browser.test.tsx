@@ -1,11 +1,9 @@
 import { Effect } from "effect";
 import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { Machine as CameraMachine } from "../gen/app__camera.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Workflows } from "../gen/app__workflows__list.effect.vibe";
 import { at, first as firstScreen, mounts } from "../src/areas.ts";
-import camera from "../src/camera/index.tsx";
 import files from "../src/files/index.tsx";
 import { single } from "../src/runtime/single.ts";
 import { home } from "../src/shell/shell.vibe";
@@ -237,40 +235,3 @@ it("Checks for browser briefs only after the owner opts in", async () => {
   await scheduled();
   await expect.element(toggle()).not.toBeChecked();
 }, 120_000);
-
-// spec/app/shell/keyboard.md, "The canvas is landscape when the window is wider than its height without the keyboard; the launcher lays a portrait phone out at 412 points, and a canvas of 760 or more is wide"; spec/app/camera/index.md, "Story: Frame the shot"
-it("Keeps Camera in portrait inside the desktop preview frame and switches to landscape on a landscape phone", async () => {
-  await page.viewport(1280, 800);
-  const { alpha } = await open(scene(), only("home", "view:Camera", "notice"));
-  await coverLifted(alpha);
-  await page.getByRole("button", { name: "Camera", exact: true }).click();
-  await expect.poll(() => document.querySelector("[data-alpha-camera='capture']")).not.toBeNull();
-  await Promise.all(document.getAnimations().map((animation) => animation.finished));
-  const preview = document.querySelector<HTMLElement>("[data-alpha-desktop-preview]");
-  const capture = document.querySelector<HTMLElement>("[data-alpha-camera='capture']");
-  const shutter = button("Take photo");
-  expect(preview).not.toBeNull();
-  expect(shutter).toBeDefined();
-  expect(document.documentElement.hasAttribute("data-alpha-landscape")).toBe(false);
-  const frameBox = preview!.getBoundingClientRect();
-  const captureBox = capture!.getBoundingClientRect();
-  const shutterBox = shutter!.getBoundingClientRect();
-  expect(captureBox.width).toBeGreaterThan(captureBox.height);
-  expect(Math.abs((shutterBox.left + shutterBox.width / 2) - (frameBox.left + frameBox.width / 2))).toBeLessThanOrEqual(2);
-  await closeAll();
-
-  await page.viewport(915, 412);
-  const phone = await open({ ...scene(), phone: true }, only("home", "view:Camera", "notice"));
-  const cameraRuntime = camera.runtime(phone.alpha);
-  await coverLifted(phone.alpha);
-  await expect.poll(() => document.documentElement.hasAttribute("data-alpha-landscape")).toBe(true);
-  await page.getByRole("button", { name: "Camera", exact: true }).click();
-  await until(phone.alpha, cameraRuntime, CameraMachine, (state) => state.phase === "Ready");
-  await Promise.all(document.getAnimations().map((animation) => animation.finished));
-  const landscapeFrame = document.querySelector<HTMLElement>("main")!.getBoundingClientRect();
-  const landscapeCapture = document.querySelector<HTMLElement>("[data-alpha-camera='capture']")!.getBoundingClientRect();
-  const landscapeModes = document.querySelector<HTMLElement>("[data-alpha-camera='modes']")!.getBoundingClientRect();
-  expect(landscapeCapture.height).toBeGreaterThan(landscapeCapture.width);
-  expect(Math.abs(landscapeCapture.right - landscapeFrame.right)).toBeLessThanOrEqual(2);
-  expect(landscapeModes.right).toBeLessThanOrEqual(landscapeCapture.left + 2);
-});

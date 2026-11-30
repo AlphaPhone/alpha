@@ -426,7 +426,6 @@ module pure {
   import { withoutTurnTags } from "../assistant/words.ts"
 
   const controlTags = ["APPROVAL", "PROPOSAL", "REVIEW", "DRAFT", "CALENDAR_APPROVAL", "EMAIL_DRAFT"] as const
-  const controlTagPattern = new RegExp(`\\[(${controlTags.join("|")})[^\\]]*\\]`, "gi")
 
   function holdControlTag(text: string): string {
     const open = text.lastIndexOf("[")
@@ -438,7 +437,7 @@ module pure {
   /** The reply's speakable text, without the agent's turn tag: each run of spaces is one space and each line break is kept as one, so no spoken form joins two lines. @throws {never} */
   export function speakableText(text: string, streaming = false): string {
     const stripped = withoutTurnTags(text, streaming)
-      .replace(controlTagPattern, "")
+      .replace(/\[(APPROVAL|PROPOSAL|REVIEW|DRAFT|CALENDAR_APPROVAL|EMAIL_DRAFT)[^\]]*\]/gi, "")
     return (streaming ? holdControlTag(stripped) : stripped)
       .replace(/:[ \t]*(?=\r?\n)/g, ".")
       .replace(/\s*\n\s*/g, "\n")
