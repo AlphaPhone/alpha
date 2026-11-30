@@ -31,6 +31,7 @@ const nodeLicenceBySource = new Map([
   ["a7f6204ff63b6a2cd274d48903285abb86ed53a99070e532d4c2fd787457d9e6", "8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c"],
 ]);
 const mockSwitches = ["ELIZA_DEV_ALLOW_TEST_MOCKS", "VITE_ELIZA_DEV_ALLOW_TEST_MOCKS", "ALPHA_FAKES"];
+const surfaceOverrides = ["VITE_ALPHA_SURFACE", "VITE_ALPHA_VIEW"];
 const signingNames = ["ELIZAOS_KEYSTORE_PATH", "ELIZAOS_KEYSTORE_PASSWORD", "ELIZAOS_KEY_ALIAS", "ELIZAOS_KEY_PASSWORD"];
 const usage = "Usage: node scripts/android.ts <pin|inputs|pack|stage|web|host|build [--release] [--flavor launcher|core]|verify [--debug-only|--release-only] [--flavor launcher|core]|audit DIR>";
 
@@ -89,10 +90,10 @@ function releaseSignerMeta(): { readonly signerSha256: string; readonly versionC
   return { signerSha256, versionCode };
 }
 
-/** The environment every build step runs in: never the test mocks, Java and the Android SDK found. */
+/** The environment every build step runs in: monolithic launcher surface, never test mocks, Java and the Android SDK found. */
 export function environment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
-  for (const name of mockSwitches) delete env[name];
+  for (const name of [...mockSwitches, ...surfaceOverrides]) delete env[name];
   if ((env.ELIZAOS_VERSION_CODE ?? "").trim() === "" && (base.ALPHA_VERSION_CODE ?? "").trim() !== "") {
     env.ELIZAOS_VERSION_CODE = base.ALPHA_VERSION_CODE?.trim();
   }
@@ -354,6 +355,7 @@ const DEVELOPMENT_TEXT = [
 const TEST_ONLY_PATH = /(?:^|\/)(?:fixtures?(?:[.-][^/]*)?\.(?:js|mjs|css|json)|[^/]+\.meta(?:[.-][^/]*)?\.js|[^/]+\.stories(?:[.-][^/]*)?\.js|storybook-static\/|mockServiceWorker\.js$)/i;
 const ENGINE_PATH = /\.(?:onnx|ort|gguf|tflite|safetensors|pte)$|onnxruntime|ort-wasm|sherpa|k2fsa/i;
 const TEXT_FILE = /\.(?:html?|js|mjs|cjs|css|json|txt|svg|xml|webmanifest)$/i;
+const REQUIRED_MONOLITH_MOUNTS = ["view:Telegram", "view:Slack", "view:Wallet"] as const;
 
 function parseCsp(policy: string): Map<string, readonly string[]> {
   const directives = new Map<string, readonly string[]>();
@@ -414,6 +416,7 @@ export function auditBundle(directory: string): string[] {
     findings.push("ocr/tessdata-LICENSE.txt: missing or differs from the packaged training data license");
   }
   const { files, symlinks } = scanDirectoryEntries(directory);
+  const foundMounts = new Set<string>();
   for (const symlink of symlinks) findings.push(`${symlink}: symbolic link in production bundle`);
   for (const file of files) {
     if (file.endsWith(".map")) findings.push(`${file}: source map`);
@@ -421,8 +424,14 @@ export function auditBundle(directory: string): string[] {
     if (ENGINE_PATH.test(file)) findings.push(`${file}: on-device inference engine or model`);
     if (!TEXT_FILE.test(file)) continue;
     const text = readFileSync(join(directory, file), "utf8");
+    if (/\.(?:js|mjs|cjs)$/i.test(file)) {
+      for (const mount of REQUIRED_MONOLITH_MOUNTS) if (text.includes(mount)) foundMounts.add(mount);
+    }
     for (const marker of DEVELOPMENT_TEXT) if (text.includes(marker)) findings.push(`${file}: ${marker}`);
     if (/xoxb-[A-Za-z0-9]/.test(text)) findings.push(`${file}: Slack bot token literal`);
+  }
+  for (const mount of REQUIRED_MONOLITH_MOUNTS) {
+    if (!foundMounts.has(mount)) findings.push(`monolithic launcher bundle lacks ${mount}`);
   }
   return findings;
 }
