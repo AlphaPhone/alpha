@@ -61,7 +61,12 @@ public final class AlphaPreferencesPlugin extends Plugin {
             call.reject("Preference key not shared", AlphaIpcContract.FAIL_ROUTE_REFUSED);
             return;
         }
-        String value = readKey(key);
+        Bundle reply = callProvider(AlphaIpcContract.PREF_METHOD_GET, key, null);
+        if (reply == null) {
+            call.reject("AlphaPreferences unavailable", AlphaIpcContract.FAIL_NOT_READY);
+            return;
+        }
+        String value = valueOf(reply);
         call.resolve(new JSObject()
             .put("found", value != null)
             .put("value", value == null ? JSONObject.NULL : value));
@@ -108,7 +113,11 @@ public final class AlphaPreferencesPlugin extends Plugin {
 
     private String readKey(String key) {
         Bundle reply = callProvider(AlphaIpcContract.PREF_METHOD_GET, key, null);
-        if (reply == null || !reply.getBoolean(AlphaIpcContract.PREF_RESULT_FOUND, false)) return null;
+        return reply == null ? null : valueOf(reply);
+    }
+
+    private static String valueOf(Bundle reply) {
+        if (!reply.getBoolean(AlphaIpcContract.PREF_RESULT_FOUND, false)) return null;
         return reply.getString(AlphaIpcContract.PREF_ARG_VALUE);
     }
 

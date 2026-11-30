@@ -42,14 +42,24 @@ module bridge {
   }
 
   interface AlphaPreferencesPlugin {
-    get(options: { readonly key: string }): Promise<{ readonly value?: string | null }>
-    set(options: { readonly key: string; readonly value: string }): Promise<void>
-    remove(options: { readonly key: string }): Promise<void>
+    get(options: { readonly key: string }): Promise<{ readonly found: boolean; readonly value: string | null }>
+    set(options: { readonly key: string; readonly value: string }): Promise<WriteReply>
+    remove(options: { readonly key: string }): Promise<WriteReply>
     snapshot(): Promise<{ readonly values?: Record<string, string> }>
     addListener(
       eventName: "changed",
       listener: (event: SharedPreferenceChange) => void,
     ): Promise<{ remove(): Promise<void> }>
+  }
+
+  /** Whether the phone committed a write or removal; a provider it could not reach or that refused it answers `false`. */
+  export interface WriteReply {
+    readonly ok: boolean
+  }
+
+  /** A write's answer, failing where the phone did not commit it. */
+  export async function committed(reply: Promise<WriteReply>): Promise<void> {
+    if (!(await reply).ok) throw new Error("AlphaPreferences did not commit the change")
   }
 
   let cached: AlphaPreferencesPlugin | undefined
@@ -69,7 +79,7 @@ module bridge {
     return new TextDecoder().decode(value)
   }
 }
-import { type SharedPreferenceChange, decodeUtf8, encodeUtf8, preferencesPlugin } from bridge
+import { type SharedPreferenceChange, committed, decodeUtf8, encodeUtf8, preferencesPlugin } from bridge
 export type { SharedPreferenceChange }
 
 const pluginName = "AlphaPreferences"
@@ -93,15 +103,15 @@ export function sharedStore(
       Layer.effect(KeyValueStore.KeyValueStore, effect {
         const localStore = try KeyValueStore.KeyValueStore
         const remoteGet = (key: string) => tryPromise({
-          try: () => remote.get({ key }).then((reply) => (typeof reply.value === "string" ? reply.value : undefined)),
+          try: () => remote.get({ key }).then((reply) => (reply.found && typeof reply.value === "string" ? reply.value : undefined)),
           catch: (cause) => storeError("get", key, cause),
         })
         const remoteSet = (key: string, value: string) => tryPromise({
-          try: () => remote.set({ key, value }),
+          try: () => committed(remote.set({ key, value })),
           catch: (cause) => storeError("set", key, cause),
         })
         const remoteRemove = (key: string) => tryPromise({
-          try: () => remote.remove({ key }),
+          try: () => committed(remote.remove({ key })),
           catch: (cause) => storeError("remove", key, cause),
         })
         const remoteKeys = () => tryPromise({

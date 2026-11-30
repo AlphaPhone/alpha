@@ -124,6 +124,7 @@ export interface AccountDetailsSnapshot {
   readonly billingAuthorized: boolean
   readonly verifyOwnerRequested: boolean
   readonly lastExternalUrl: string | undefined
+  readonly portalNotice: string | undefined
   readonly online: boolean
   readonly aiMode: AiMode
   readonly localModel: string
@@ -148,6 +149,7 @@ export const emptyAccountDetailsSnapshot: AccountDetailsSnapshot = {
   billingAuthorized: true,
   verifyOwnerRequested: false,
   lastExternalUrl: undefined,
+  portalNotice: undefined,
   online: true,
   aiMode: "cloud",
   localModel: DEFAULT_LOCAL_MODEL_ID,

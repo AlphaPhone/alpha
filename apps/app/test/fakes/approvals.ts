@@ -11,6 +11,8 @@ export interface ApprovalsHarness {
   readonly continuedCalls: string[];
   setJournal(result: Journal): void;
   setClaim(result: Claim): void;
+  /** Whether the agent answers a claim or a telling at all; unreachable, each fails as a request that never arrived. */
+  setReachable(reachable: boolean): void;
   setWaiting(ids: readonly string[] | undefined): void;
   setAnswer(reply: { readonly ok: boolean; readonly answer?: string }): void;
 }
@@ -19,6 +21,7 @@ export interface ApprovalsHarness {
 export function approvalsHarness(): ApprovalsHarness {
   let journalResult: Journal = "Written";
   let claimResult: Claim = "Granted";
+  let reachable = true;
   let waitingIds: readonly string[] | undefined = [];
   let answerReply: { readonly ok: boolean; readonly answer?: string } = { ok: true, answer: "Read answer" };
   const journalCalls: string[] = [];
@@ -33,11 +36,11 @@ export function approvalsHarness(): ApprovalsHarness {
     },
     claim(detail) {
       claimCalls.push(detail.proposalId);
-      return Promise.resolve(claimResult);
+      return reachable ? Promise.resolve(claimResult) : Promise.reject(new Error("agent unreachable"));
     },
     tell(detail) {
       toldCalls.push(detail.proposalId);
-      return Promise.resolve(true);
+      return reachable ? Promise.resolve(true) : Promise.reject(new Error("agent unreachable"));
     },
     listWaiting() {
       return Promise.resolve(waitingIds);
@@ -56,6 +59,7 @@ export function approvalsHarness(): ApprovalsHarness {
     continuedCalls,
     setJournal(result) { journalResult = result; },
     setClaim(result) { claimResult = result; },
+    setReachable(next) { reachable = next; },
     setWaiting(ids) { waitingIds = ids; },
     setAnswer(reply) { answerReply = reply; },
   };
