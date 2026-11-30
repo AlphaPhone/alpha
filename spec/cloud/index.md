@@ -180,8 +180,10 @@ pure def mailsAsAlpha(sender: str, binding: str): bool =
 
 ### Chat on Alpha's own cloud is Alpha's model, and a request that names no cap is quoted and sent at the longest reply its provider generates
 
-eliza's cloud quotes a call at its model's default cap and refuses one for a
-model that has none; it forwards only the caller's own cap. Alpha's phone
+Alpha's cloud sends chat requests directly to Cerebras in both hosted
+environments. Clef uses its own decision endpoint. Eliza's cloud quotes a
+call at its model's default cap and refuses one for a model that has none.
+It forwards only the caller's own cap. Alpha's phone
 names none, so the model's default is the longest reply its provider
 generates, never a shorter one.
 
@@ -189,8 +191,9 @@ generates, never a shorter one.
 pure val alphaModel = "qwen-3.8-27b"
 pure val alphaModelLongestReply = 40960
 
-pure def chatModelFits(model: str, upstream: str, defaultCap: int): bool =
-  model == alphaModel and upstream == alphaModel and defaultCap == alphaModelLongestReply
+pure def chatModelFits(endpoint: str, model: str, upstream: str, defaultCap: int): bool =
+  endpoint == "https://api.cerebras.ai/v1" and model == alphaModel and
+  upstream == alphaModel and defaultCap == alphaModelLongestReply
 ```
 
 ## Story: Reach my account's services from the app

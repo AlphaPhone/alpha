@@ -227,10 +227,12 @@ uses its own enrolled grant. The Worker rereads each message at Slack with that
 grant before returning it. A phone can connect directly to Slack when live
 notices have not been configured.
 
-### The API Worker serves only while the profile in its assets is the text its pinned digest names, and otherwise asks the caller to retry
+### The API Worker serves only while its bundled profile matches the pinned digest, and otherwise asks the caller to retry
 
-The profile is larger than a Worker variable may be, so the Worker's static
-assets carry it beside eliza's return pages, and a variable pins its digest.
+The API Worker bundles the exact UTF-8 profile text from the release. A runtime
+variable pins its SHA-256 digest. Before serving a request the Worker checks the
+digest and Alpha’s Cerebras chat rule locally. A new profile requires a matching
+bundle and digest. Only browser page requests need the static asset service.
 
 ```quint
 type WorkerAnswer = Served | Unavailable
