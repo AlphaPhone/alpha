@@ -193,6 +193,9 @@ describe("Account", () => {
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.google);
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "chooseGoogle", now: untimed, online: true })));
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Browser" && s.tab.open);
+    // spec/app/account/signIn.md, "A browser visit that does not come back within ten minutes ends, and its return is then refused": the phone answers the start only when the owner finishes in the browser, which may take minutes
+    await advance(120_000);
+    expect(await runtime.runPromise(SignIn.Machine.use((m) => m.get()))).toMatchObject({ step: "Browser", tab: { open: true }, trouble: "Fine" });
     scene.emitSignInSettled?.({ request: 99, attempt: 99, verdict: "signed-in-as", credentialId: "cred-google-2", google: "connected" });
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
     await waitFor(runtime, Session.Machine, (s) => s.how === "Google" && s.work === "Resting");

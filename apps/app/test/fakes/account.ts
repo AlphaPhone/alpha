@@ -344,7 +344,11 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   const activeAttempts = new Map<number, { secondFactorPending: boolean; reauth: boolean }>();
 
   const elizaSignInFake = plugin<ElizaSignInPlugin, { signInSettled: unknown }>((emit) => {
-    scene.emitSignInSettled = (receipt) => emit("signInSettled", receipt);
+    const googleStarts: ((receipt: unknown) => void)[] = [];
+    scene.emitSignInSettled = (receipt) => {
+      emit("signInSettled", receipt);
+      for (const answer of googleStarts.splice(0)) answer(receipt);
+    };
     const currentAccount = () => scene.signedIn
       ? { signedIn: true, userId: scene.userId, organizationId: scene.organizationId, credentialId: scene.credentialId, keyExpiresAt: scene.keyExpiresAt }
       : { signedIn: false };
@@ -374,7 +378,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         }
         return startCode();
       },
-      startGoogle: () => (scene.googleStartFails ? Promise.reject(rejection("browser-unavailable")) : startCode()),
+      startGoogle: () => (scene.googleStartFails ? Promise.reject(rejection("browser-unavailable")) : new Promise((answer) => googleStarts.push(answer))),
       upgradeMailLease: () => Promise.resolve({ request: ++requestCounter, attempt: ++attemptCounter, verdict: "account-confirmed" }),
       cancelMailLeaseUpgrade: () => Promise.resolve({ cancelled: true }),
       reauthenticate: (options) => {

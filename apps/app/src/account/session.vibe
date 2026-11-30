@@ -279,6 +279,7 @@ effect function settleGoogleUnreachable(tab: number): void!!SignInPorts {
   }
 }
 
+/** Opens Google in the browser. The phone answers the start only once the visit settles, so the visit waits for that answer or its settled receipt; only a refused start ends it at once, and the spec's ten minutes end one never answered. */
 effect function openGoogleSignIn(tab: number): void!!SignInPorts {
   const shelf = try AccountShelf
   const bridge = signInBridge()
@@ -286,7 +287,7 @@ effect function openGoogleSignIn(tab: number): void!!SignInPorts {
     try settleGoogleUnreachable(tab)
     return
   }
-  const receipt = timeout(tryPromise(() => bridge.start({ method: "google", environment: productionEnvironment })), "10 seconds") catch () => undefined
+  const receipt = tryPromise(() => bridge.start({ method: "google", environment: productionEnvironment })) catch () => undefined
   if (receipt === undefined) {
     try settleGoogleUnreachable(tab)
     return
@@ -298,8 +299,8 @@ effect function openGoogleSignIn(tab: number): void!!SignInPorts {
   const session = try Session.Machine
   const current = try signIn.get()
   const free = (try session.get()).work === "Resting"
-  try storeNativeVerdict(mapped, "Google", "")
   if (SignIn.canReturned(current, tab, mapped.verdict, mapped.account)) {
+    try storeNativeVerdict(mapped, "Google", "")
     try contained(signIn.send({ type: "returned", tab, verdict: mapped.verdict, account: mapped.account, factor: mapped.factor, free, now: untimed }), "google sign-in returned")
   }
 }
