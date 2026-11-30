@@ -27,7 +27,7 @@ import { phoneClockAlerts } from "../src/platform/clock-alerts.vibe";
 import { cloudAt } from "../src/platform/cloud.vibe";
 import { pagePlatform } from "../src/platform/platform.vibe";
 import { button, closeAll, drawn, fill, only, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
-import { installClockScheduler } from "./fakes/clock.ts";
+import { installClockScheduler, syncedClock } from "./fakes/clock.ts";
 import { answering, fetched } from "./fakes/routes.ts";
 
 underAct();
@@ -85,8 +85,8 @@ function makePlatform(startMs: number, remote: RemoteClock) {
       }
       if (request.method === "PUT") {
         remote.puts += 1;
-        return request.json().then((body) => {
-          remote.snapshot = body as ClockSnapshot;
+        return request.json().then((body: ClockSnapshot) => {
+          remote.snapshot = syncedClock(remote.snapshot, body, body.updatedAtMs);
           remote.notifyPut();
           return Response.json(remote.snapshot);
         });
@@ -194,12 +194,18 @@ describe("Clock journeys", () => {
     await press("Undo");
     await waitFor(Alarms.Machine, (s) => s.items.length === 2 && !s.hasHidden);
     expect(document.body.textContent).toContain("Morning workout");
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    expect({ labels: remote.snapshot.alarms.map((a) => a.label).sort(), deleted: remote.snapshot.deletedAlarmIds })
+      .toEqual({ labels: ["Backup alarm", "Morning workout"], deleted: [] });
+    await waitFor(Alarms.Machine, (s) => s.items.length === 2);
 
     const secondDelete = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => (b.getAttribute("aria-label") ?? "").startsWith("Delete alarm"))[1];
     await drawn(() => secondDelete?.click());
     await waitFor(Alarms.Machine, (s) => s.items.length === 1 && s.hasHidden);
     await advance(5_500);
     await waitFor(Alarms.Machine, (s) => s.items.length === 1 && !s.hasHidden);
+    await expect.poll(() => ({ count: remote.snapshot.alarms.length, deleted: remote.snapshot.deletedAlarmIds.length })).toEqual({ count: 1, deleted: 1 });
 
     // spec/app/clock/alarms.md, "An enabled alarm rings only once its scheduled or snoozed time has come"
     await advance(120_000);

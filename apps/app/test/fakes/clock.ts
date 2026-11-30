@@ -112,6 +112,46 @@ const snapshotOf = (scene: ClockScene) => ({
   deletedTimerIds: scene.deletedTimerIds,
 });
 
+interface Revised {
+  readonly id: string;
+  readonly revision: number;
+  readonly updatedAtMs: number;
+}
+
+interface ClockLists<A extends Revised, T extends Revised, W> {
+  readonly version: number;
+  readonly alarms: readonly A[];
+  readonly timers: readonly T[];
+  readonly world: readonly W[];
+  readonly deletedAlarmIds: readonly string[];
+  readonly deletedTimerIds: readonly string[];
+}
+
+function newest<R extends Revised>(current: readonly R[], incoming: readonly R[] | undefined, deleted: ReadonlySet<string>): R[] {
+  const byId = new Map(current.filter((record) => !deleted.has(record.id)).map((record) => [record.id, record]));
+  for (const record of incoming ?? []) {
+    if (deleted.has(record.id)) continue;
+    const kept = byId.get(record.id);
+    if (kept === undefined || record.revision > kept.revision || (record.revision === kept.revision && record.updatedAtMs >= kept.updatedAtMs)) byId.set(record.id, record);
+  }
+  return [...byId.values()];
+}
+
+/** The resident agent's merge of a Clock `PUT`, as its `syncClock` does it: tombstones accumulate, a tombstoned record is dropped, each record keeps its newest revision, and the version moves past both sides. */
+export function syncedClock<A extends Revised, T extends Revised, W>(current: ClockLists<A, T, W>, incoming: Partial<ClockLists<A, T, W>>, ts: number) {
+  const deletedAlarmIds = [...new Set([...current.deletedAlarmIds, ...(incoming.deletedAlarmIds ?? [])])];
+  const deletedTimerIds = [...new Set([...current.deletedTimerIds, ...(incoming.deletedTimerIds ?? [])])];
+  return {
+    version: Math.max(current.version, incoming.version ?? 0) + 1,
+    updatedAtMs: ts,
+    alarms: newest(current.alarms, incoming.alarms, new Set(deletedAlarmIds)),
+    timers: newest(current.timers, incoming.timers, new Set(deletedTimerIds)),
+    world: [...(incoming.world ?? current.world)],
+    deletedAlarmIds,
+    deletedTimerIds,
+  };
+}
+
 /** Fake agent routes serving `/api/alpha/clock/*` over `scene`. */
 export function clockRoutes(scene: ClockScene, now: () => number): Route[] {
   const failIfConfigured = () =>
@@ -131,14 +171,7 @@ export function clockRoutes(scene: ClockScene, now: () => number): Route[] {
       if (request.method === "GET") return Response.json(snapshotOf(scene));
       if (request.method === "PUT") {
         return readJsonBody(request).then((body) => {
-          const ts = now();
-          if (Array.isArray(body.alarms)) scene.alarms = body.alarms as FakeClockAlarm[];
-          if (Array.isArray(body.timers)) scene.timers = body.timers as FakeClockTimer[];
-          if (Array.isArray(body.world)) scene.world = body.world as FakeWorldCity[];
-          if (Array.isArray(body.deletedAlarmIds)) scene.deletedAlarmIds = body.deletedAlarmIds as string[];
-          if (Array.isArray(body.deletedTimerIds)) scene.deletedTimerIds = body.deletedTimerIds as string[];
-          scene.version += 1;
-          scene.updatedAtMs = ts;
+          Object.assign(scene, syncedClock(scene, body as Partial<ClockScene>, now()));
           return Response.json(snapshotOf(scene));
         });
       }
