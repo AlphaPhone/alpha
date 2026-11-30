@@ -770,7 +770,13 @@ function suiteAppIsPrivileged(entry: SuiteAppEntry): boolean {
 
 function privilegedPermissionsForSuiteApp(entry: SuiteAppEntry): readonly string[] {
   if (entry.id === "core") {
-    return [...new Set([...alphaPrivileged, "android.permission.WRITE_SECURE_SETTINGS"])];
+    return [
+      ...new Set([
+        ...alphaPrivileged,
+        "android.permission.WRITE_SECURE_SETTINGS",
+        "android.permission.SCHEDULE_EXACT_ALARM",
+      ]),
+    ];
   }
   return entry.permissions.filter((permission) => PRIVILEGED_SUITE_PERMISSIONS.has(permission));
 }

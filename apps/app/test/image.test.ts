@@ -1007,6 +1007,7 @@ describe("Stage Alpha NEXT Cuttlefish suite", () => {
     expect(privapp).toContain("android.permission.READ_PRIVILEGED_PHONE_STATE");
     expect(privapp).toContain("android.permission.INSTALL_SELF_UPDATES");
     expect(privapp).toContain("android.permission.WRITE_SECURE_SETTINGS");
+    expect(privapp).toContain("android.permission.SCHEDULE_EXACT_ALARM");
     expect(privapp).toContain('package="ai.alphacompute.phone"');
     expect(defaultPerms).toContain('package="ai.alphacompute.alphaphone"');
     expect(defaultPerms).toContain('fixed="false"');
