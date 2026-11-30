@@ -21,6 +21,7 @@ import {
   subscribeSharedPreferences,
 } from "../platform/index.vibe";
 import { area, type Alpha, type Area, type Resident, type Shown } from "../runtime/ui.tsx";
+import { formatUsdAmount } from "./phone.ts";
 import { AccountPanel } from "./AccountPanel.tsx";
 import { accountMachines } from "./account.vibe";
 import { checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
@@ -112,7 +113,7 @@ function Plans({ runtime, shelf, canSubscribe, subscription }: {
                   <strong className="text-lg font-semibold">{offer.name}</strong>
                   <span className="text-sm">{price(offer.amountCents)}<span className="text-muted-foreground">/month</span></span>
                 </div>
-                {Number.isFinite(allowance) ? <p className="text-sm text-muted-foreground">{price(Math.round(allowance * 100))}/mo allowance</p> : null}
+                {Number.isFinite(allowance) ? <p className="text-sm text-muted-foreground">{formatUsdAmount(offer.allowance.amountUsd)}/mo allowance</p> : null}
                 {canSubscribe && catalog?.buyer && !shown && can(review)
                   ? <Button className="mt-2" aria-label={`Review ${offer.name} subscription`} onClick={() => void send(review)}>Subscribe</Button> : null}
               </li>

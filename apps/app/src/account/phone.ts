@@ -4,6 +4,9 @@ import { opaque } from "../../gen/app__account__signIn.effect.vibe";
 const formatting = /[\s().-]/g;
 const allDigits = /^\d+$/;
 const decimalUsd = /^\d+(?:\.\d+)?$/;
+const allowanceUsd = new Intl.NumberFormat("en-US", {
+  style: "currency", currency: "USD", useGrouping: false, trailingZeroDisplay: "stripIfInteger",
+});
 
 /**
  * Normalizes a typed phone number into E.164 international form when unambiguous:
@@ -53,10 +56,7 @@ export function formatUsdMicros(micros: number): string {
 export function formatUsdAmount(raw: string): string {
   const trimmed = raw.trim();
   if (!decimalUsd.test(trimmed)) return `$${trimmed}`;
-  const value = Number(trimmed);
-  if (!Number.isFinite(value)) return `$${trimmed}`;
-  const cents = Math.round(value * 100);
-  return cents % 100 === 0 ? `$${cents / 100}` : formatUsdCents(cents);
+  return allowanceUsd.format(trimmed as Intl.StringNumericLiteral);
 }
 
 /** Formats a Unix timestamp in seconds or milliseconds as a short locale date. */

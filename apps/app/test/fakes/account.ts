@@ -42,10 +42,11 @@ export interface AccountScene {
   snapshotStatus: number;
   offers: PlanOffer[];
   invoices: InvoicePage["invoices"];
-  checkoutStatus: "open" | "completed" | "expired";
+  checkoutStatus: "open" | "embedded" | "completed" | "expired";
   checkoutStatusCode: number;
   portalStatus: number;
   holdPortal?: Promise<void>;
+  holdSnapshot?: Promise<void>;
   confirmCheckoutStatus: "open" | "completed" | "expired";
   planChangeOutcome: "succeeded" | "awaiting_payment" | "rejected";
   referral: Referral;
@@ -229,7 +230,10 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     (req, url) => {
       if (req.method !== "GET" || url.pathname !== "/api/v1/billing/limits") return undefined;
       if (scene.snapshotStatus !== 200) return Response.json({ error: { code: "credential_invalid", reason: "token_revoked" } }, { status: scene.snapshotStatus });
-      return Response.json({ data: scene.snapshot });
+      const response = Response.json({ data: scene.snapshot });
+      const held = scene.holdSnapshot;
+      scene.holdSnapshot = undefined;
+      return held === undefined ? response : held.then(() => response);
     },
     (req, url) => (req.method === "GET" && url.pathname === "/api/v1/subscriptions/plans" ? Response.json({ plans: scene.offers }) : undefined),
     (req, url) => (req.method === "GET" && url.pathname === "/api/v1/billing/invoices" ? Response.json({ invoices: scene.invoices, nextCursor: null }) : undefined),
@@ -238,6 +242,13 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
       if (scene.checkoutStatusCode !== 200) return Response.json({ error: { code: "checkout_unavailable" } }, { status: scene.checkoutStatusCode });
       if (scene.checkoutStatus === "open") {
         return Response.json({ status: "open", commandId: "cmd-chk-1", checkoutUrl: "https://checkout.stripe.test/session/cs_1", sessionId: "cs_1", expiresAt: scene.now + 3_600_000 });
+      }
+      if (scene.checkoutStatus === "embedded") {
+        return Response.json({
+          status: "open", commandId: "cmd-chk-1", sessionId: "cs_1", uiMode: "embedded",
+          clientSecret: "fixture-client-secret", publishableKey: "fixture-publishable-key",
+          amountDueCents: 6000, currency: "usd", interval: "month", expiresAt: scene.now + 3_600_000,
+        });
       }
       if (scene.checkoutStatus === "completed") {
         scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly", source: "subscription" });
