@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.ipc;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
@@ -11,7 +12,7 @@ import ai.alphacompute.ipc.IAlphaCloudCallback;
 import ai.alphacompute.ipc.IAlphaEventCallback;
 import ai.alphacompute.ipc.IAlphaPlatformBroker;
 import ai.alphacompute.ipc.PfdStreams;
-import ai.eliza.os.agent.AgentService;
+import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.plugins.securestore.nativeonly.SecureSlotPolicy.Caller;
 import ai.eliza.plugins.securestore.nativeonly.SecureSlotPolicy.ExchangeOutcome;
 import ai.eliza.plugins.securestore.nativeonly.SecureSlots;
@@ -20,9 +21,7 @@ import ai.eliza.plugins.signin.CloudRequests;
 import ai.eliza.plugins.signin.DeviceCustody;
 import ai.eliza.plugins.signin.LargeBodyGrant;
 import android.app.Service;
-import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
@@ -56,12 +55,8 @@ import org.json.JSONObject;
 /** Signature-protected Binder broker anchoring Cloud custody, Sign-In state, SecureStore slots, and Google consent in AlphaCore. */
 public final class AlphaPlatformBrokerService extends Service {
     private static final String CAPACITOR_CONFIG = "capacitor.config.json";
-    private static final String AGENT_CONSENT_STORE = "alpha-agent";
-    private static final String CONSENT_GMAIL = "google-gmail-changes";
-    private static final String CONSENT_CALENDAR = "google-calendar-edits";
     private static final int MAX_CLOUD_REPLY_BYTES = 64 * 1024 * 1024;
     private static final long CORE_SPEECH_TIMEOUT_MS = 15_000L;
-    private static final Object CONSENT_LOCK = new Object();
 
     private volatile AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
     private final ExecutorService workers = Executors.newFixedThreadPool(4, task -> {
@@ -531,36 +526,8 @@ public final class AlphaPlatformBrokerService extends Service {
         return encodeExchangeOutcome(outcome);
     }
 
-    private boolean keepGoogleConsent(boolean gmailChanges, boolean calendarEdits) {
-        synchronized (CONSENT_LOCK) {
-            SharedPreferences prefs = getSharedPreferences(AGENT_CONSENT_STORE, Context.MODE_PRIVATE);
-            boolean hadPrevious = prefs.contains(CONSENT_GMAIL) && prefs.contains(CONSENT_CALENDAR);
-            boolean prevGmail = prefs.getBoolean(CONSENT_GMAIL, false);
-            boolean prevCalendar = prefs.getBoolean(CONSENT_CALENDAR, false);
-            if (hadPrevious && prevGmail == gmailChanges && prevCalendar == calendarEdits) {
-                return true;
-            }
-            if (!prefs.edit().putBoolean(CONSENT_GMAIL, gmailChanges).putBoolean(CONSENT_CALENDAR, calendarEdits).commit()) {
-                return false;
-            }
-            String state = AgentService.status(this).optString("state");
-            if (!"running".equals(state) && !"starting".equals(state)) {
-                return true;
-            }
-            try {
-                AgentService.restart(this);
-                return true;
-            } catch (IllegalStateException refused) {
-                SharedPreferences.Editor revert = prefs.edit();
-                if (hadPrevious) {
-                    revert.putBoolean(CONSENT_GMAIL, prevGmail).putBoolean(CONSENT_CALENDAR, prevCalendar);
-                } else {
-                    revert.remove(CONSENT_GMAIL).remove(CONSENT_CALENDAR);
-                }
-                revert.commit();
-                return false;
-            }
-        }
+    boolean keepGoogleConsent(boolean gmailChanges, boolean calendarEdits) {
+        return AlphaAgentService.keep(this, new AgentConfig.GoogleConsent(gmailChanges, calendarEdits));
     }
 
     private String loadCloudRoutesJson() {

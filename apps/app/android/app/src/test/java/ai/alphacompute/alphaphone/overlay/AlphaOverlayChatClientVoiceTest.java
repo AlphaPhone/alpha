@@ -1,0 +1,236 @@
+package ai.alphacompute.alphaphone.overlay;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import ai.alphacompute.alphaphone.AlphaCloudSpeechPlugin;
+import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin;
+import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
+import ai.alphacompute.ipc.AlphaIpcContract;
+import android.app.Application;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+
+/**
+ * Verifies native floating overlay voice capture, collapse cancellation, recordingId resolution,
+ * and local TTS length capping in {@link AlphaOverlayChatClient}.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 35)
+public final class AlphaOverlayChatClientVoiceTest {
+    private Application app;
+
+    private static final class RecordingListener implements AlphaOverlayChatClient.Listener {
+        final List<Boolean> listeningStates = new ArrayList<>();
+        final List<String> statusTexts = new ArrayList<>();
+        final List<String> transcripts = new ArrayList<>();
+
+        @Override public void onAssistantDelta(String accumulatedText) {}
+        @Override public void onAssistantDone(String finalText, boolean spoken) {}
+        @Override public void onAssistantError(String message) {}
+        @Override public void onVoiceState(boolean listening, String statusText) {
+            listeningStates.add(listening);
+            statusTexts.add(statusText);
+        }
+        @Override public void onVoiceTranscript(String transcript) {
+            transcripts.add(transcript);
+        }
+        @Override public void onLeaseRequested(String packageName, String appLabel) {}
+        @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
+    }
+
+    @Before
+    public void setUp() {
+        app = RuntimeEnvironment.getApplication();
+        AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "cloud");
+        AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
+    }
+
+    @After
+    public void tearDown() {
+        AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "cloud");
+        AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
+    }
+
+    @Test
+    public void voiceCaptureTargetsSupportedAlphaVoiceCloudPluginMethods() {
+        assertEquals("AlphaVoiceCloud", AlphaOverlayChatClient.voiceCapturePlugin());
+        assertEquals("transcribeLocalRecording", AlphaOverlayChatClient.voiceTranscribeMethod());
+
+        Set<String> localMethods = pluginMethodNames(AlphaLocalSpeechPlugin.class);
+        assertTrue(localMethods.contains("startRecording"));
+        assertTrue(localMethods.contains("stopRecording"));
+        assertTrue(localMethods.contains("cancelRecording"));
+        assertTrue(localMethods.contains("transcribeLocalRecording"));
+        assertTrue(localMethods.contains("synthesizeLocal"));
+        assertTrue(localMethods.contains("play"));
+
+        Set<String> cloudMethods = pluginMethodNames(AlphaCloudSpeechPlugin.class);
+        assertFalse(cloudMethods.contains("startRecording"));
+        assertFalse(cloudMethods.contains("stopRecording"));
+        assertFalse(cloudMethods.contains("transcribeRecording"));
+    }
+
+    @Test
+    public void cloudVoiceModeUsesAlphaVoiceCloudAndStopResultRecordingId() throws Exception {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "cloud"));
+        List<String> calls = new ArrayList<>();
+        AtomicReference<Consumer<JSONObject>> deferredStartResolve = new AtomicReference<>();
+        AtomicReference<String> transcribedRecordingId = new AtomicReference<>("");
+        RecordingListener listener = new RecordingListener();
+
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            calls.add(plugin + "." + method);
+            if ("startRecording".equals(method)) {
+                deferredStartResolve.set(resolve);
+                return true;
+            }
+            if ("stopRecording".equals(method)) {
+                try {
+                    resolve.accept(new JSONObject().put("recordingId", "rec-from-stop"));
+                } catch (JSONException impossible) {
+                    throw new AssertionError(impossible);
+                }
+                return true;
+            }
+            if ("transcribeLocalRecording".equals(method)) {
+                transcribedRecordingId.set(options.optString("recordingId", ""));
+                try {
+                    resolve.accept(new JSONObject().put("text", "Hello from Alpha"));
+                } catch (JSONException impossible) {
+                    throw new AssertionError(impossible);
+                }
+                return true;
+            }
+            return true;
+        });
+
+        try {
+            client.toggleVoiceInput();
+            client.toggleVoiceInput();
+
+            assertEquals(
+                List.of(
+                    "AlphaVoiceCloud.startRecording",
+                    "AlphaVoiceCloud.stopRecording",
+                    "AlphaVoiceCloud.transcribeLocalRecording"
+                ),
+                calls
+            );
+            assertEquals("rec-from-stop", transcribedRecordingId.get());
+            assertEquals(List.of("Hello from Alpha"), listener.transcripts);
+            assertFalse(listener.listeningStates.get(listener.listeningStates.size() - 1));
+
+            int statesBeforeStaleStart = listener.listeningStates.size();
+            deferredStartResolve.get().accept(new JSONObject().put("recordingId", "stale-start-id"));
+            assertEquals(
+                "Late startRecording resolve after stop must not flip UI back to listening",
+                statesBeforeStaleStart,
+                listener.listeningStates.size()
+            );
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    public void sheetCollapseCancelsActiveRecordingWithoutTranscribing() {
+        List<String> calls = new ArrayList<>();
+        RecordingListener listener = new RecordingListener();
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            calls.add(plugin + "." + method);
+            if ("startRecording".equals(method)) {
+                try {
+                    resolve.accept(new JSONObject().put("recordingId", "rec-1"));
+                } catch (JSONException impossible) {
+                    throw new AssertionError(impossible);
+                }
+            }
+            return true;
+        });
+
+        try {
+            client.toggleVoiceInput();
+            client.onSheetCollapsed();
+
+            assertEquals(
+                List.of("AlphaVoiceCloud.startRecording", "AlphaVoiceCloud.cancelRecording"),
+                calls
+            );
+            assertTrue(listener.transcripts.isEmpty());
+            assertFalse(listener.listeningStates.get(listener.listeningStates.size() - 1));
+            assertEquals("", listener.statusTexts.get(listener.statusTexts.size() - 1));
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    public void speakTextTruncatesWithinLocalBridgeMaxLength() {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "local"));
+        AtomicReference<String> spokenText = new AtomicReference<>("");
+        RecordingListener listener = new RecordingListener();
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if ("synthesizeLocal".equals(method)) {
+                spokenText.set(options.optString("text", ""));
+                resolve.accept(new JSONObject());
+            }
+            return true;
+        });
+
+        try {
+            client.speakText("x".repeat(750));
+            assertEquals(500, spokenText.get().length());
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    public void resolveRecordingIdPrefersStopResultAndFallsBack() throws Exception {
+        assertEquals(
+            "from-stop",
+            AlphaOverlayChatClient.resolveRecordingId(new JSONObject().put("recordingId", "from-stop"), "from-start")
+        );
+        assertEquals(
+            "from-start",
+            AlphaOverlayChatClient.resolveRecordingId(new JSONObject().put("recordingId", " "), "from-start")
+        );
+        assertEquals(
+            "from-start",
+            AlphaOverlayChatClient.resolveRecordingId(null, "from-start")
+        );
+        assertEquals("", AlphaOverlayChatClient.resolveRecordingId(null, null));
+    }
+
+    private static Set<String> pluginMethodNames(Class<?> pluginClass) {
+        Set<String> names = new HashSet<>();
+        for (Class<?> cursor = pluginClass; cursor != null && cursor != Object.class; cursor = cursor.getSuperclass()) {
+            for (Method method : cursor.getDeclaredMethods()) {
+                if (!method.isAnnotationPresent(PluginMethod.class)) continue;
+                Class<?>[] params = method.getParameterTypes();
+                if (params.length == 1 && params[0] == PluginCall.class) {
+                    names.add(method.getName());
+                }
+            }
+        }
+        return names;
+    }
+}
