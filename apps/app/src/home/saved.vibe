@@ -1,5 +1,5 @@
 // spec/app/home/tiles.md, "Story: Keep my apps on Home"
-import { type Found, type Tile, homeOrder, maxTiles } from "../../gen/app__home__tiles.effect.vibe"
+import { type Found, type Tile, defaults, homeOrder, maxTiles } from "../../gen/app__home__tiles.effect.vibe"
 import type { View } from "../../gen/app__shell.effect.vibe"
 import { viewOrder } from "../shell/index.vibe"
 
@@ -16,20 +16,14 @@ const earlierViews: Readonly<Record<string, View>> = {
   notes: "Notes", contacts: "Contacts", files: "Files", workflows: "Workflows", automations: "Workflows", wallet: "Wallet", inventory: "Wallet", settings: "Settings",
 }
 
-/** Built-in views added to default Home tiles in version 3 records, surfaced once on upgrade without disturbing newer owner edits. */
-const addedInV3: ReadonlyArray<View> = ["Telegram", "Slack", "Wallet"]
+/** Built-in views shipped after version 1 tile records, added once on upgrade without disturbing newer user edits. */
+const addedInV2: ReadonlyArray<View> = ["Clock", "Reminders"]
 
-/** Built-in views added after version 1 records (Clock and Reminders in v2, Telegram, Slack and Wallet in v3). */
-const addedFromV1: ReadonlyArray<View> = ["Telegram", "Slack", "Clock", "Reminders", "Wallet"]
-
-/** Where each upgraded default view inserts relative to surviving anchors, falling back to the end. */
-const upgradeAnchors: Readonly<Partial<Record<View, ReadonlyArray<{ readonly view: View; readonly after: boolean }>>>> = {
-  Telegram: [{ view: "Inbox", after: true }, { view: "Calendar", after: false }],
-  Slack: [{ view: "Telegram", after: true }, { view: "Inbox", after: true }, { view: "Calendar", after: false }],
-  Clock: [{ view: "Calendar", after: true }],
-  Reminders: [{ view: "Clock", after: true }, { view: "Calendar", after: true }],
-  Wallet: [{ view: "Workflows", after: true }, { view: "Settings", after: false }],
-}
+/** The older launcher default order before Clock, Reminders, Telegram, Slack and Wallet joined it. */
+const earlierDefaultHome: ReadonlyArray<View> = [
+  "Phone", "Messages", "Inbox", "Calendar", "Browser", "Camera", "Photos", "Maps",
+  "Notes", "Contacts", "Files", "Workflows", "Settings",
+]
 
 schema OwnTile { readonly tag: "Own"; readonly view: string }
 schema InstalledTile { readonly tag: "Installed"; readonly app: string }
@@ -55,21 +49,17 @@ function hasDuplicateTile(tiles: ReadonlyArray<Tile>): boolean {
   return false
 }
 
-function insertionIndex(out: ReadonlyArray<Tile>, view: View): number {
-  for (const anchor of upgradeAnchors[view] ?? []) {
-    const index = out.findIndex((tile) => tile.tag === "Own" && tile.view === anchor.view)
-    if (index >= 0) return anchor.after ? index + 1 : index
-  }
-  return out.length
-}
-
-function withAddedBuiltIns(tiles: ReadonlyArray<Tile>, views: ReadonlyArray<View>): Tile[] {
+function withAddedBuiltIns(tiles: ReadonlyArray<Tile>): Tile[] {
   if (hasDuplicateTile(tiles)) return [...tiles]
   const out = [...tiles]
   const hasView = (view: View) => out.some((tile) => tile.tag === "Own" && tile.view === view)
-  for (const view of views) {
+  const indexOfView = (view: View) => out.findIndex((tile) => tile.tag === "Own" && tile.view === view)
+  for (const view of addedInV2) {
     if (hasView(view) || out.length >= maxTiles) continue
-    out.splice(insertionIndex(out, view), 0, { tag: "Own", view })
+    const anchor = view === "Reminders" ? indexOfView("Clock") : indexOfView("Calendar")
+    const after = anchor >= 0 ? anchor : indexOfView("Calendar")
+    if (after >= 0) out.splice(after + 1, 0, { tag: "Own", view })
+    else out.push({ tag: "Own", view })
   }
   return out
 }
@@ -90,8 +80,16 @@ function earlierTiles(record: Earlier): Tile[] {
       if (view !== undefined) add({ tag: "Own", view })
     } else if (key !== "" && (record.version === 1 || record.defaultPolicy !== undefined)) add({ tag: "Installed", app: key })
   }
-  if (record.version === 1) for (const view of homeOrder) add({ tag: "Own", view })
-  return record.version === 2 ? withAddedBuiltIns(tiles, addedFromV1) : tiles
+  if (record.version === 1) {
+    for (const view of homeOrder) add({ tag: "Own", view })
+    return tiles
+  }
+  if (record.defaultPolicy === "alpha-apps"
+    && record.keys.length === earlierDefaultHome.length && tiles.length === earlierDefaultHome.length
+    && tiles.every((tile, index) => tile.tag === "Own" && tile.view === earlierDefaultHome[index])) {
+    return [...defaults]
+  }
+  return withAddedBuiltIns(tiles)
 }
 
 /** What was saved: today's record, else an earlier Alpha's turned into today's tiles, else none. A record that does not parse is unreadable. */
@@ -103,12 +101,7 @@ export effect function parsedTiles(read: (key: string) => (string | undefined)!!
     const tiles = record.value.tiles.map(tileOf)
     if (tiles.some((tile) => tile === undefined)) return { found: "Unreadable", tiles: [] }
     const valid = tiles.filter((tile) => tile !== undefined)
-    const migrated = record.value.version === 1
-      ? withAddedBuiltIns(valid, addedFromV1)
-      : record.value.version === 2
-        ? withAddedBuiltIns(valid, addedInV3)
-        : valid
-    return { found: "Saved", tiles: migrated }
+    return { found: "Saved", tiles: record.value.version === 1 ? withAddedBuiltIns(valid) : valid }
   }
   const earlier = try read(earlierKey)
   if (earlier === undefined) return { found: "Missing", tiles: [] }
