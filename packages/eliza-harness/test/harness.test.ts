@@ -194,19 +194,26 @@ describe("the eliza harness", () => {
     }
   });
 
-  it("lets one process at a time prepare a clone, so two that race for it never build it together", async () => {
+  it("keeps a shared clone with its active builder even after an hour", async () => {
     const root = scratch();
     try {
       const at = { commit: "0".repeat(40), root: path.join(root, "clone") };
       const seen: string[] = [];
       const work = (name: string) => async () => {
         seen.push(`${name} in`);
+        if (name === "a") {
+          const started = new Date(Date.now() - 7_200_000);
+          fs.utimesSync(`${at.root}.building`, started, started);
+        }
         await Effect.runPromise(Effect.sleep("200 millis"));
         seen.push(`${name} out`);
         return name;
       };
-      expect(await Promise.all([alone(at, work("a")), alone(at, work("b"))])).toEqual(["a", "b"]);
-      expect([[seen[0], seen[1]], [seen[2], seen[3]]].map(([enter, leave]) => enter?.split(" ")[0] === leave?.split(" ")[0])).toEqual([true, true]);
+      const workers = [alone(at, work("a")), alone(at, work("b"))];
+      const lockKept = fs.existsSync(`${at.root}.building`);
+      expect(await Promise.all(workers)).toEqual(["a", "b"]);
+      expect(lockKept).toBe(true);
+      expect(seen).toEqual(["a in", "a out", "b in", "b out"]);
       expect(fs.existsSync(`${at.root}.building`)).toBe(false);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });

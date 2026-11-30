@@ -167,10 +167,10 @@ export async function alone<A>(at: Pick<Checkout, "commit" | "root">, work: () =
     }
     const stat = fs.statSync(lock, { throwIfNoEntry: false });
     let stale = stat !== undefined && Date.now() - stat.mtimeMs > 3_600_000;
-    if (!stale && stat !== undefined && Date.now() - stat.mtimeMs > 5_000 && fs.existsSync(ownerFile)) {
+    if (stat !== undefined && Date.now() - stat.mtimeMs > 5_000 && fs.existsSync(ownerFile)) {
       try {
         const holder = JSON.parse(fs.readFileSync(ownerFile, "utf8")) as { readonly pid?: number };
-        if (typeof holder.pid === "number" && !pidAlive(holder.pid)) stale = true;
+        if (typeof holder.pid === "number") stale = !pidAlive(holder.pid);
       } catch {
         void 0;
       }
