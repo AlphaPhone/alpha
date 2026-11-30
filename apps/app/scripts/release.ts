@@ -277,7 +277,7 @@ function singleAnonymousHop(
     let sink: ReturnType<typeof createWriteStream> | undefined;
     const req = https.request(
       url,
-      { method: "GET", headers: { "cache-control": "no-store", "accept-encoding": "identity" }, timeout: IDLE_TIMEOUT_MS },
+      { method: "GET", headers: { "user-agent": "AlphaPhone-release", "cache-control": "no-store", "accept-encoding": "identity" }, timeout: IDLE_TIMEOUT_MS },
       (res) => {
         const statusCode = res.statusCode ?? 0;
         const location = typeof res.headers.location === "string" ? res.headers.location : null;
