@@ -26,18 +26,20 @@ async function launcher() {
   return alpha;
 }
 
-const tile = (view: "Contacts" | "Phone") => drawn(() => {
-  const found = document.querySelector<HTMLButtonElement>(`[data-home-tile='view:${view}']`);
-  if (!found) throw new Error(`No ${view} home tile`);
+const phoneTile = () => drawn(() => {
+  const found = document.querySelector<HTMLButtonElement>("[data-home-tile='view:Phone']");
+  if (!found) throw new Error("No Phone home tile");
   found.click();
 });
+
+const openContacts = (alpha: Alpha) => drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Contacts" }))));
 
 const trail = async (alpha: Alpha) => (await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()))).trail.join(",");
 
 describe('Contacts header without owner search (spec/app/contacts/index.md, "Filtering or changing the filter chip starts a new list")', () => {
   it(`On the launcher Contacts draws no Back or Search button, and Android's Back leaves Contacts (spec/app/contacts/index.md, "Filtering or changing the filter chip starts a new list")`, async () => {
     const alpha = await launcher();
-    await tile("Contacts");
+    await openContacts(alpha);
     await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.list.status === "Loaded");
     await vi.waitFor(() => expect(document.querySelector("main")?.hasAttribute("data-alpha-launcher")).toBe(true));
     expect([button("Back to apps"), button("Search contacts"), searchField(), Boolean(button("New contact"))]).toEqual([undefined, undefined, null, true]);
@@ -48,7 +50,7 @@ describe('Contacts header without owner search (spec/app/contacts/index.md, "Fil
 
   it(`On the launcher Phone's Contacts tab keeps tabs and New contact in one header row with no Search button (spec/app/contacts/index.md, "Filtering or changing the filter chip starts a new list")`, async () => {
     const alpha = await launcher();
-    await tile("Phone");
+    await phoneTile();
     await until(alpha, alpha.runtime, Phone, (state) => state.front);
     await drawn(() => {
       const found = document.querySelector<HTMLElement>("[data-alpha-phone-tab='contacts']");
@@ -76,7 +78,7 @@ describe('Contacts header without owner search (spec/app/contacts/index.md, "Fil
   it(`Off the launcher Contacts draws Back to apps and New contact without a Search button (spec/app/contacts/index.md, "Filtering or changing the filter chip starts a new list")`, async () => {
     const { alpha } = await open(alphaImage(), mounts);
     await until(alpha, alpha.runtime, Shell, (state) => state.image && state.contacts);
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Contacts" }))));
+    await openContacts(alpha);
     await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.list.status === "Loaded");
     expect(document.querySelector("main")?.hasAttribute("data-alpha-launcher")).toBe(false);
     await vi.waitFor(() => expect(button("Back to apps")).toBeDefined());

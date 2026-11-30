@@ -2,6 +2,7 @@
 
 The phone's address book, on an Alpha image that admits it: the list with
 favourites, one contact, and the form that adds or changes one.
+Contacts has no Home tile: it opens from Phone's Contacts tab.
 What the phone holds is kept in memory only while Contacts is showing.
 Calling or messaging a contact opens [Phone](../phone/) or
 [Messages](../messages/) with the number filled in; nothing is dialled or

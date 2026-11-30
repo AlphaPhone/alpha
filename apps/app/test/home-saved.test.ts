@@ -13,9 +13,17 @@ it("Preserves the owner's tile selection when upgrading an earlier launcher reco
     { tag: "Own", view: "Settings" },
     { tag: "Installed", app: "com.example.reader" },
     { tag: "Own", view: "Notes" },
-    ...["Phone", "Messages", "Inbox", "Telegram", "Slack", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Contacts", "Files", "Workflows", "Wallet"]
+    ...["Phone", "Messages", "Inbox", "Telegram", "Slack", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Files", "Workflows"]
       .map((view) => ({ tag: "Own", view })),
   ]);
+
+  const pixel = await legacy("phone messages inbox calendar browser camera photos maps notes contacts files automations settings"
+    .split(" ").map((app) => `alpha:${app}`), 2, "alpha-apps");
+  expect(pixel).toEqual({
+    found: "Saved",
+    tiles: ["Phone", "Messages", "Inbox", "Telegram", "Slack", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Notes", "Files", "Workflows", "Settings"]
+      .map((view) => ({ tag: "Own", view })),
+  });
 
   const selected = await legacy(["alpha:wallet", "alpha:clock", "alpha:reminders", "alpha:telegram", "alpha:slack", "alpha:notes"]);
   expect(selected.tiles.slice(0, 6)).toEqual([

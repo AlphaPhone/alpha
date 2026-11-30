@@ -301,8 +301,9 @@ pure def tryAgain(h: Home, shell: S::Shell): Moved = thenReadApps(List(), h, fal
 
 ### Apps also lists Alpha's own apps that are not on Home, and opens one as its tile would
 
-All admitted Alpha apps start on Home. An app removed from Home remains in
-the catalog so the owner can add it back.
+Every admitted Alpha app but Wallet starts on Home. Wallet, and any app
+removed from Home, stays in the catalog so the owner can add it. Contacts is
+not in the catalog: it opens from Phone's Contacts tab.
 
 ```quint
 pure def drawerViews(h: Home, shell: S::Shell): List[S::View] = if (onPhone(h)) hiddenApps(h, shell) else List()
@@ -533,8 +534,8 @@ pure def sometimesATileWaitsForItsApp(h: Home): bool =
 
 ### Add to Home adds one of Alpha's own apps it lists
 
-Any of Alpha's own apps removed from Home is available through Add to Home
-and is kept when saved on Home.
+Wallet, and any of Alpha's own apps removed from Home, is available through
+Add to Home and kept when saved on Home. Contacts never is.
 
 ```quint
 pure def holdsView(tiles: List[T::Tile], view: S::View): bool = tiles.some(t => T::shows(t, view))
