@@ -112,7 +112,7 @@ jobs:
           work="$OS_PUBLISH_WORK"
           pnpm -s release os-manifest --ota "$work/ota.zip" --asset "$ASSET_NAME" --out "$work/alpha-os-update.json"
           pnpm -s release os-publish --run "$work/os-run.json" --ota "$work/ota.zip" --manifest "$work/alpha-os-update.json" --execute
-          pnpm -s release os-status --run "$work/os-run.json"
+          pnpm -s release os-status --run "$work/os-run.json" --manifest "$work/alpha-os-update.json"
       - uses: actions/upload-artifact@v5
         if: always()
         with:

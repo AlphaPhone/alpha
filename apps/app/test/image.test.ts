@@ -179,7 +179,8 @@ function channelAt(
     read: (url, bound) => Effect.suspend(() => {
       const key = url.startsWith(base) ? url.slice(base.length) : (base === channelBase ? url : undefined);
       const bytes = key === undefined ? undefined : assets[key];
-      if (bytes === undefined || bytes.length > bound) return Effect.fail(new ReleaseRefused({ message: `${url} answered 404` }));
+      if (bytes === undefined) return Effect.fail(new ReleaseRefused({ message: `${url} answered 404`, httpStatus: 404 }));
+      if (bytes.length > bound) return Effect.fail(new ReleaseRefused({ message: `${url} exceeds the bound` }));
       const redirects = redirectsFor?.(url);
       return Effect.succeed({ size: bytes.length, sha256: digestOf(bytes), bytes, ...(redirects === undefined ? {} : { redirects }) });
     }),
@@ -778,7 +779,10 @@ describe("Publish a signed OS update", () => {
     }
     expect(channel.uploads).toEqual([firstAsset, "alpha-os-update.json"]);
     // spec/release/os.md, "The OS channel is healthy only when its live manifest is valid and at least the last observed timestamp"
-    const healthy = await Effect.runPromiseExit(checkOsChannelStatus({ port: channel.port, minTimestamp: 1796000001, expectedCert: enrolledCertSha }));
+    const healthy = await Effect.runPromiseExit(checkOsChannelStatus({
+      port: channel.port, minTimestamp: 1796000001, expectedCert: enrolledCertSha,
+      expectedManifestSha256: digestOf(readFileSync(manifest1File)),
+    }));
     expect(Exit.isSuccess(healthy)).toBe(true);
     if (Exit.isSuccess(healthy)) {
       expect(healthy.value).toMatchObject({ buildTimestamp: 1796000001, signer: enrolledCertSha, healthy: true });
@@ -787,6 +791,103 @@ describe("Publish a signed OS update", () => {
     expect(Exit.isFailure(staleFloor)).toBe(true);
     const wrongSigner = await Effect.runPromiseExit(checkOsChannelStatus({ port: channel.port, minTimestamp: 1796000001, expectedCert: "f".repeat(64) }));
     expect(Exit.isFailure(wrongSigner)).toBe(true);
+
+    const changedPointer = osChannelAt({
+      "alpha-os-update.json": json(manifest1),
+      [firstAsset]: bytes1,
+    });
+    const observedUrls: string[] = [];
+    const changedStatus = releasedOver({
+      ...changedPointer.port,
+      read: (url, bound) => {
+        observedUrls.push(url);
+        return changedPointer.port.read(url, bound);
+      },
+    });
+    expect(await changedStatus("os-status", "--manifest", manifest1File)).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+    expect(observedUrls).toEqual([osManifestUrl()]);
+
+    const priorManifest = json({ ...manifest1, buildTimestamp: 1796000000 });
+    const freshRun = (name: string) => ledger<Os.Os, Os.Event>(Os, join(directory, `${name}.json`));
+    const publish = (port: ChannelPort, candidate: ReturnType<typeof freshRun>) => Effect.runPromiseExit(publishOsRelease({
+      run: candidate, port, ota: ota1, manifestFile: manifest1File, assetName: firstAsset, manifest: manifest1,
+      modelManifest: osManifestFacts(manifest1, 0, true),
+    }));
+
+    const empty = osChannelAt();
+    const first = await publish({
+      ...empty.port,
+      upload: (file, name, clobber) => name === "alpha-os-update.json" && clobber
+        ? Effect.fail(new ReleaseRefused({ message: "the first manifest upload must be create-only" }))
+        : empty.port.upload(file, name, clobber),
+    }, freshRun("first-publish"));
+    expect(Exit.isSuccess(first)).toBe(true);
+    expect(digestOf(empty.assets["alpha-os-update.json"])).toBe(digestOf(readFileSync(manifest1File)));
+
+    const unobservable = osChannelAt({ "alpha-os-update.json": priorManifest });
+    for (const code of [503, 404]) {
+      const outage = {
+        ...unobservable.port,
+        read: () => Effect.fail(new ReleaseRefused({ message: "the live manifest is unavailable", httpStatus: code })),
+      };
+      expect(Exit.isFailure(await publish(outage, freshRun(`outage-${code}`)))).toBe(true);
+    }
+    expect(unobservable.uploads).toEqual([]);
+
+    const malformed = osChannelAt({ "alpha-os-update.json": json({}) });
+    expect(Exit.isFailure(await publish(malformed.port, freshRun("malformed")))).toBe(true);
+    expect(malformed.uploads).toEqual([]);
+
+    const changed = osChannelAt({ "alpha-os-update.json": priorManifest });
+    const changeWhileVerifying = {
+      ...changed.port,
+      read: (url: string, bound: number) => Effect.suspend(() => {
+        if (url === manifest1.url) {
+          changed.assets["alpha-os-update.json"] = json({ ...manifest1, buildTimestamp: 1796000000, url: osArchiveUrl(secondAsset) });
+        }
+        return changed.port.read(url, bound);
+      }),
+    };
+    expect(Exit.isFailure(await publish(changeWhileVerifying, freshRun("changed")))).toBe(true);
+    expect(changed.uploads).toEqual([firstAsset]);
+
+    const stale = osChannelAt({ "alpha-os-update.json": priorManifest });
+    const staleRun = freshRun("stale");
+    const staleUpload = {
+      ...stale.port,
+      upload: (file: string, name: string, clobber: boolean) => name === "alpha-os-update.json"
+        ? Effect.void : stale.port.upload(file, name, clobber),
+    };
+    expect(Exit.isFailure(await publish(staleUpload, staleRun))).toBe(true);
+    expect(staleRun.state.channel).toMatchObject({ stage: "OsVerified", pointerRead: false, pointerTimestamp: 1796000000 });
+    stale.assets[firstAsset] = json("unexpected bytes");
+    expect(Exit.isFailure(await publish(stale.port, staleRun))).toBe(true);
+    expect(stale.uploads).toEqual([firstAsset]);
+
+    const substituted = osChannelAt({ "alpha-os-update.json": priorManifest });
+    const differentReadBack = {
+      ...substituted.port,
+      upload: (file: string, name: string, clobber: boolean) => name === "alpha-os-update.json"
+        ? Effect.sync(() => { substituted.assets[name] = json(manifest1); })
+        : substituted.port.upload(file, name, clobber),
+    };
+    const substitutedRun = freshRun("substituted");
+    expect(Exit.isFailure(await publish(differentReadBack, substitutedRun))).toBe(true);
+    expect(substitutedRun.state.channel).toMatchObject({ stage: "OsPublished", pointerRead: false });
+
+    const delayed = osChannelAt({ "alpha-os-update.json": priorManifest });
+    const delayedRun = freshRun("delayed-read-back");
+    const unavailableAfterUpload = {
+      ...delayed.port,
+      read: (url: string, bound: number) => url === osManifestUrl() && delayed.uploads.includes("alpha-os-update.json")
+        ? Effect.fail(new ReleaseRefused({ message: "the uploaded manifest is temporarily unavailable", httpStatus: 503 }))
+        : delayed.port.read(url, bound),
+    };
+    expect(Exit.isFailure(await publish(unavailableAfterUpload, delayedRun))).toBe(true);
+    expect(delayedRun.state.channel).toMatchObject({ stage: "OsPublished", pointerRead: false });
+    expect(Exit.isSuccess(await publish(delayed.port, freshRun("delayed-read-back")))).toBe(true);
+    expect(freshRun("delayed-read-back").state.channel).toMatchObject({ stage: "OsPublished", pointerRead: true });
+    expect(delayed.uploads).toEqual([firstAsset, "alpha-os-update.json"]);
 
     const tooManyRedirects = osChannelAt(channel.assets, () => 4);
     const redirectFail = await Effect.runPromiseExit(checkOsChannelStatus({ port: tooManyRedirects.port, minTimestamp: 1796000001, expectedCert: enrolledCertSha }));
