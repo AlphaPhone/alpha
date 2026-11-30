@@ -295,7 +295,7 @@ describe(`Staging Cartesia template URL compatibility (spec/cloud/index.md, "Sto
     const renderedProfile = try Effect.try(() => JSON.parse(renderedProfileText) as CloudProfile)
     const renderedWranglerText = try files.readFileString(path.join(stagingOut, "wrangler.staging.json"))
     const renderedWrangler = try Effect.try(() =>
-      JSON.parse(renderedWranglerText) as { readonly vars?: Readonly<Record<string, string>> },
+      JSON.parse(renderedWranglerText) as { readonly vars?: Readonly<Record<string, string>>; readonly define: Readonly<Record<string, string>> },
     )
     const priorTextAfter = try files.readFileString(priorFile)
 
@@ -304,6 +304,7 @@ describe(`Staging Cartesia template URL compatibility (spec/cloud/index.md, "Sto
       assert.strictEqual(renderedProfile.environments.staging.speech?.realtimeUrl, canonicalOrigin)
       assert.strictEqual(renderedProfile.environments.production.speech?.realtimeUrl, canonicalOrigin)
       assert.strictEqual(renderedWrangler.vars?.CLOUD_PROFILE_SHA256, sha256Hex(renderedProfileText))
+      assert.strictEqual(renderedWrangler.define.ALPHA_DEPLOYMENT_PROFILE, JSON.stringify(renderedProfileText))
       assert.strictEqual(priorTextAfter, priorText)
     })
 
