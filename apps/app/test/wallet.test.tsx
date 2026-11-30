@@ -258,7 +258,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect(world.wallet.askings.at(-1)).toEqual({ family: "solana", recipient: payee, amount: "0.5" });
   });
 
-  it("Send pins the first loaded holding even when Send opened before holdings arrived (spec/app/wallet/transfer.md, \"The owner asks for a transfer of an amount written exactly in the asset's own units, to a recipient, once\")", async () => {
+  // spec/app/wallet/transfer.md, "The owner asks for a transfer of an amount written exactly in the asset's own units, to a recipient, once"
+  it("Send pins the first loaded holding even when Send opened before holdings arrived", async () => {
     const world = holding(phone);
     world.wallet.holdingsUnreachable = true;
     const { alpha, runtime, sending } = await opened(world);
