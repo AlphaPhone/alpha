@@ -10,14 +10,12 @@ of what was saved and the save on its way.
 Old saved names, such as the Workflows tile saved under its earlier name,
 or Wallet saved as `alpha:inventory` by a development build of that time
 (Alpha 45f6bed30, `alpha-product-registration.ts:308`, `:326`), are turned into today's tiles by the storage service as it parses the
-record; a record it cannot parse is unreadable. Alpha's own apps that came
-after a record was written, Clock and Reminders and later Telegram, Slack
-and Wallet, are added to it once as it is read, each after the nearest app
-before it in Home order, so an owner who takes one off again keeps it off.
-An earlier Alpha's record
+record; a record it cannot parse is unreadable. An earlier Alpha's record
 (`alpha.launcher.favorites.v1`, its versions 1 and 2) is read only while
-Home has no record of its own, so it is taken up once: the first save
-writes today's record, and the earlier one is never read again.
+Home has no record of its own. A version 2 record marked as Alpha's defaults
+and still in the earlier launcher default order picks up Telegram, Slack
+and Wallet in today's Home order. The first save writes today's record,
+and the earlier one is never read again.
 
 ## Story: Keep my apps on Home
 

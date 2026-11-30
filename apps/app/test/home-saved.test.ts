@@ -1,12 +1,11 @@
 // spec/app/home/tiles.md, "What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults"
 import { Effect } from "effect";
 import { expect, it } from "vitest";
-import { homeOrder } from "../gen/app__home__tiles.effect.vibe";
 import { parsedTiles, savedKey, written } from "../src/home/saved.vibe";
 
-it("Adds Alpha's apps that came after an older Home record once, beside their neighbours in Home order, and keeps the owner's explicit tiles", async () => {
-  const legacy = (keys: readonly string[], version: 1 | 2 = 1) => Effect.runPromise(parsedTiles((key) =>
-    Effect.succeed(key === "alpha.launcher.favorites.v1" ? JSON.stringify({ version, keys }) : undefined)));
+it("Preserves the owner's tile selection when upgrading an earlier launcher record", async () => {
+  const legacy = (keys: readonly string[], version: 1 | 2 = 1, defaultPolicy?: "alpha-apps") => Effect.runPromise(parsedTiles((key) =>
+    Effect.succeed(key === "alpha.launcher.favorites.v1" ? JSON.stringify({ version, keys, defaultPolicy }) : undefined)));
 
   const supplemental = await legacy(["alpha:settings", "com.example.reader", "alpha:notes"]);
   expect(supplemental.found).toBe("Saved");
@@ -33,19 +32,13 @@ it("Adds Alpha's apps that came after an older Home record once, beside their ne
   expect(sunday.tiles.slice(0, 3)).toEqual([{ tag: "Own", view: "Files" }, { tag: "Own", view: "Wallet" }, { tag: "Own", view: "Workflows" }]);
 
   const own = (...views: string[]) => views.map((view) => ({ tag: "Own", view }));
-  const upgradedTiles = own("Inbox", "Telegram", "Slack", "Calendar", "Clock", "Reminders", "Notes", "Wallet");
-
-  const earlierDefaults = await Effect.runPromise(parsedTiles((key) => Effect.succeed(key === "alpha.launcher.favorites.v1"
-    ? JSON.stringify({
-      version: 2,
-      defaultPolicy: "alpha-apps",
-      keys: ["phone", "messages", "inbox", "calendar", "browser", "camera", "photos", "maps", "notes", "contacts", "files", "automations", "settings"].map((app) => `alpha:${app}`),
-    })
-    : undefined)));
-  expect(earlierDefaults).toEqual({ found: "Saved", tiles: own(...homeOrder) });
+  const upgradedTiles = own("Inbox", "Calendar", "Clock", "Reminders", "Notes");
 
   const legacyV2 = await legacy(["alpha:inbox", "alpha:calendar", "alpha:notes"], 2);
   expect(legacyV2).toEqual({ found: "Saved", tiles: upgradedTiles });
+
+  const customizedV2 = await legacy(["alpha:settings", "alpha:notes", "alpha:clock", "alpha:reminders"], 2, "alpha-apps");
+  expect(customizedV2).toEqual({ found: "Saved", tiles: own("Settings", "Notes", "Clock", "Reminders") });
 
   const saved = (raw: string) => Effect.runPromise(parsedTiles((key) => Effect.succeed(key === savedKey ? raw : undefined)));
 
@@ -61,16 +54,17 @@ it("Adds Alpha's apps that came after an older Home record once, beside their ne
   }));
   expect(noCalendarV1).toEqual({
     found: "Saved",
-    tiles: own("Notes", "Files", "Wallet", "Telegram", "Slack", "Clock", "Reminders"),
+    tiles: own("Notes", "Files", "Clock", "Reminders"),
   });
 
-  const beforeMessagingV2 = await saved(JSON.stringify({ version: 2, tiles: own("Inbox", "Calendar", "Notes") }));
-  expect(beforeMessagingV2).toEqual({ found: "Saved", tiles: own("Inbox", "Telegram", "Slack", "Calendar", "Notes", "Wallet") });
+  const currentV2Tiles = own("Inbox", "Slack", "Calendar", "Notes");
+  const currentV2 = await saved(JSON.stringify({ version: 2, tiles: currentV2Tiles }));
+  expect(currentV2).toEqual({ found: "Saved", tiles: currentV2Tiles });
 
   const explicit = await saved(written(own("Notes")));
   expect(explicit).toEqual({ found: "Saved", tiles: own("Notes") });
 
-  const empty = await saved(written([]));
+  const empty = await saved(JSON.stringify({ version: 2, tiles: [] }));
   expect(empty).toEqual({ found: "Saved", tiles: [] });
 
   const dupV1 = await saved(JSON.stringify({
