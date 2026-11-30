@@ -14,6 +14,7 @@ import android.os.Bundle;
 import android.os.Process;
 import android.util.Log;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -25,6 +26,8 @@ public final class AlphaPreferencesProvider extends ContentProvider {
     private static final String APPEARANCE_PREFS = "alpha-appearance";
     private static final String TEXT_SCALE_INT_KEY = "text-scale-percent";
     private static final int MAX_PREF_VALUE_BYTES = 16_384;
+    private static final Object WRITE_LOCK = new Object();
+    private static final Map<String, String> unconfirmedWrites = new HashMap<>();
 
     private volatile AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
 
@@ -92,18 +95,8 @@ public final class AlphaPreferencesProvider extends ContentProvider {
         if (value == null || value.getBytes(StandardCharsets.UTF_8).length > MAX_PREF_VALUE_BYTES) {
             throw new IllegalArgumentException("Shared preference value is missing or oversized");
         }
-        String previous = store.getString(key, null);
-        boolean unchanged = Objects.equals(previous, value);
-        boolean committed = unchanged || store.edit().putString(key, value).commit();
-        if (committed && !unchanged && AlphaIpcContract.KEY_TEXT_SCALE.equals(key)) {
-            mirrorTextScale(context, value);
-        }
-        if (committed && !unchanged) {
-            context.getContentResolver().notifyChange(AlphaIpcContract.preferenceKeyUri(key), null);
-            notifyAgentIfAiPreference(context, key);
-        }
         Bundle reply = new Bundle();
-        reply.putBoolean(AlphaIpcContract.PREF_RESULT_OK, committed);
+        reply.putBoolean(AlphaIpcContract.PREF_RESULT_OK, changePreference(context, store, key, value));
         return reply;
     }
 
@@ -111,16 +104,8 @@ public final class AlphaPreferencesProvider extends ContentProvider {
         if (!policy.isSharedPreferenceWriteAllowed(callingPkg, key)) {
             throw new SecurityException("Package " + callingPkg + " may not remove shared key " + key);
         }
-        boolean committed = store.edit().remove(key).commit();
-        if (committed && AlphaIpcContract.KEY_TEXT_SCALE.equals(key)) {
-            context.getSharedPreferences(APPEARANCE_PREFS, Context.MODE_PRIVATE).edit().remove(TEXT_SCALE_INT_KEY).commit();
-        }
-        if (committed) {
-            context.getContentResolver().notifyChange(AlphaIpcContract.preferenceKeyUri(key), null);
-            notifyAgentIfAiPreference(context, key);
-        }
         Bundle reply = new Bundle();
-        reply.putBoolean(AlphaIpcContract.PREF_RESULT_OK, committed);
+        reply.putBoolean(AlphaIpcContract.PREF_RESULT_OK, changePreference(context, store, key, null));
         return reply;
     }
 
@@ -153,32 +138,40 @@ public final class AlphaPreferencesProvider extends ContentProvider {
         if (context == null || !AlphaIpcContract.isSharedPreferenceKey(key) || value == null) return false;
         if (value.getBytes(StandardCharsets.UTF_8).length > MAX_PREF_VALUE_BYTES) return false;
         SharedPreferences store = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        String previous = store.getString(key, null);
-        boolean unchanged = Objects.equals(previous, value);
-        boolean committed = unchanged || store.edit().putString(key, value).commit();
-        if (committed && !unchanged && AlphaIpcContract.KEY_TEXT_SCALE.equals(key)) {
-            mirrorTextScale(context, value);
-        }
-        if (committed && !unchanged) {
-            context.getContentResolver().notifyChange(AlphaIpcContract.preferenceKeyUri(key), null);
-            notifyAgentIfAiPreference(context, key);
-        }
-        return committed;
+        return changePreference(context, store, key, value);
     }
 
     /** In-process remove helper for AlphaCore's overlay surface. */
     public static boolean removeForCore(Context context, String key) {
         if (context == null || !AlphaIpcContract.isSharedPreferenceKey(key)) return false;
         SharedPreferences store = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        boolean committed = store.edit().remove(key).commit();
-        if (committed && AlphaIpcContract.KEY_TEXT_SCALE.equals(key)) {
-            context.getSharedPreferences(APPEARANCE_PREFS, Context.MODE_PRIVATE).edit().remove(TEXT_SCALE_INT_KEY).commit();
+        return changePreference(context, store, key, null);
+    }
+
+    private static boolean changePreference(Context context, SharedPreferences store, String key, String value) {
+        boolean changed;
+        synchronized (WRITE_LOCK) {
+            String previous = unconfirmedWrites.getOrDefault(key, store.getString(key, null));
+            SharedPreferences.Editor editor = store.edit();
+            if (!(value == null ? editor.remove(key) : editor.putString(key, value)).commit()) {
+                unconfirmedWrites.put(key, previous);
+                return false;
+            }
+            unconfirmedWrites.remove(key);
+            changed = value == null || !Objects.equals(previous, value);
+            if (changed && AlphaIpcContract.KEY_TEXT_SCALE.equals(key)) {
+                if (value == null) {
+                    context.getSharedPreferences(APPEARANCE_PREFS, Context.MODE_PRIVATE).edit().remove(TEXT_SCALE_INT_KEY).commit();
+                } else {
+                    mirrorTextScale(context, value);
+                }
+            }
         }
-        if (committed) {
+        if (changed) {
             context.getContentResolver().notifyChange(AlphaIpcContract.preferenceKeyUri(key), null);
             notifyAgentIfAiPreference(context, key);
         }
-        return committed;
+        return true;
     }
 
     private static void notifyAgentIfAiPreference(Context context, String key) {
