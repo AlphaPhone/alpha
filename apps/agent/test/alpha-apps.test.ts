@@ -19,6 +19,14 @@ const emptyMessage = (text: string, metadata?: Record<string, unknown>) =>
 
 const emptyState = {} as unknown as NonNullable<Parameters<AgentAction["handler"]>[2]>;
 
+function reloadAfterDamage(dir: string, name: "clock.json" | "reminders.json", damaged: string) {
+  const appsDir = path.join(dir, "alpha-apps");
+  fs.writeFileSync(path.join(appsDir, name), damaged);
+  const store = new AlphaAppsStore({ stateDirectory: dir });
+  const kept = () => fs.readdirSync(appsDir).filter((entry) => entry.startsWith(`${name}.unreadable-`)).map((entry) => fs.readFileSync(path.join(appsDir, entry), "utf8"));
+  return { store, kept };
+}
+
 function actionOf(plugin: ReturnType<typeof createAlphaAppsPlugin>["plugin"], name: string): AgentAction {
   const found = plugin.actions?.find((action) => action.name === name);
   if (found === undefined) throw new Error(`Missing action ${name}`);
@@ -361,6 +369,12 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
       expect((await callRoute(routes, "DELETE", "/api/alpha/clock/world/{id}", { params: { id: cityId } })).status).toBe(200);
       expect((await callRoute(routes, "DELETE", "/api/alpha/clock/timers/{id}", { params: { id: timerId } })).status).toBe(200);
       expect((await callRoute(routes, "DELETE", "/api/alpha/clock/alarms/{id}", { params: { id: alarmId } })).status).toBe(200);
+
+      const damagedClock = '{"version":4,"alarms":[{"id":"a1","hour":7';
+      const afterDamage = reloadAfterDamage(dir, "clock.json", damagedClock);
+      expect(afterDamage.store.getClock().alarms).toEqual([]);
+      afterDamage.store.syncClock({ world: [] });
+      expect(afterDamage.kept()).toEqual([damagedClock]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -452,6 +466,10 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
 
       const reloaded = new AlphaAppsStore({ stateDirectory: dir });
       expect(reloaded.getReminders().items.some((entry) => entry.title === "Weekly report")).toBe(true);
+
+      const afterDamage = reloadAfterDamage(dir, "reminders.json", "null");
+      expect(afterDamage.store.getReminders().items).toEqual([]);
+      expect(afterDamage.kept()).toEqual(["null"]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
