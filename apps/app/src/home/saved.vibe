@@ -16,17 +16,23 @@ const earlierViews: Readonly<Record<string, View>> = {
   notes: "Notes", contacts: "Contacts", files: "Files", workflows: "Workflows", automations: "Workflows", wallet: "Wallet", inventory: "Wallet", settings: "Settings",
 }
 
-/** Built-in views shipped after version 1 tile records, added once on upgrade without disturbing newer user edits. */
-const addedInV2: ReadonlyArray<View> = ["Clock", "Reminders"]
+/** The version today's record is written at. */
+const currentVersion = 3
+
+/** Alpha's own apps that came with each record version, added once to a record written before it. */
+const cameWith: ReadonlyArray<{ readonly version: number; readonly views: ReadonlyArray<View> }> = [
+  { version: 2, views: ["Clock", "Reminders"] },
+  { version: 3, views: ["Telegram", "Slack", "Wallet"] },
+]
 
 schema OwnTile { readonly tag: "Own"; readonly view: string }
 schema InstalledTile { readonly tag: "Installed"; readonly app: string }
-schema Saved { readonly version: 1 | 2; readonly tiles: (OwnTile | InstalledTile)[] }
+schema Saved { readonly version: 1 | 2 | 3; readonly tiles: (OwnTile | InstalledTile)[] }
 schema Earlier { readonly version: 1 | 2; readonly keys: string[]; readonly defaultPolicy?: string }
 
 /** `tiles` as they are kept. */
 export function written(tiles: ReadonlyArray<Tile>): string {
-  return JSON.stringify({ version: 2, tiles })
+  return JSON.stringify({ version: currentVersion, tiles })
 }
 
 function tileKey(tile: Tile): string {
@@ -43,17 +49,17 @@ function hasDuplicateTile(tiles: ReadonlyArray<Tile>): boolean {
   return false
 }
 
-function withAddedBuiltIns(tiles: ReadonlyArray<Tile>): Tile[] {
+/** `tiles` with each of Alpha's own apps that came after `version` and is not there, placed after the nearest app before it in Home order. */
+function withAppsAfter(version: number, tiles: ReadonlyArray<Tile>): Tile[] {
   if (hasDuplicateTile(tiles)) return [...tiles]
   const out = [...tiles]
-  const hasView = (view: View) => out.some((tile) => tile.tag === "Own" && tile.view === view)
   const indexOfView = (view: View) => out.findIndex((tile) => tile.tag === "Own" && tile.view === view)
-  for (const view of addedInV2) {
-    if (hasView(view) || out.length >= maxTiles) continue
-    const anchor = view === "Reminders" ? indexOfView("Clock") : indexOfView("Calendar")
-    const after = anchor >= 0 ? anchor : indexOfView("Calendar")
-    if (after >= 0) out.splice(after + 1, 0, { tag: "Own", view })
-    else out.push({ tag: "Own", view })
+  const later = cameWith.filter((added) => added.version > version).flatMap((added) => added.views)
+  for (const view of homeOrder.filter((one) => later.includes(one))) {
+    if (indexOfView(view) >= 0 || out.length >= maxTiles) continue
+    const before = homeOrder.slice(0, homeOrder.indexOf(view)).map(indexOfView).findLast((index) => index >= 0)
+    if (before === undefined) out.push({ tag: "Own", view })
+    else out.splice(before + 1, 0, { tag: "Own", view })
   }
   return out
 }
@@ -75,7 +81,7 @@ function earlierTiles(record: Earlier): Tile[] {
     } else if (key !== "" && (record.version === 1 || record.defaultPolicy !== undefined)) add({ tag: "Installed", app: key })
   }
   if (record.version === 1) for (const view of homeOrder) add({ tag: "Own", view })
-  return record.version === 2 ? withAddedBuiltIns(tiles) : tiles
+  return record.version === 2 ? withAppsAfter(1, tiles) : tiles
 }
 
 /** What was saved: today's record, else an earlier Alpha's turned into today's tiles, else none. A record that does not parse is unreadable. */
@@ -87,7 +93,7 @@ export effect function parsedTiles(read: (key: string) => (string | undefined)!!
     const tiles = record.value.tiles.map(tileOf)
     if (tiles.some((tile) => tile === undefined)) return { found: "Unreadable", tiles: [] }
     const valid = tiles.filter((tile) => tile !== undefined)
-    return { found: "Saved", tiles: record.value.version === 1 ? withAddedBuiltIns(valid) : valid }
+    return { found: "Saved", tiles: withAppsAfter(record.value.version, valid) }
   }
   const earlier = try read(earlierKey)
   if (earlier === undefined) return { found: "Missing", tiles: [] }
