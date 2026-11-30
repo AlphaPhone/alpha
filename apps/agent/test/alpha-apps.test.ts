@@ -1275,6 +1275,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_URL: `http://127.0.0.1:${port}` },
       });
 
+      await expect(controller.generate({ prompt: "hi", signal: AbortSignal.abort() })).rejects.toThrow(/abort/i);
       mode = "drop";
       const droppedChunks: string[] = [];
       await expect(controller.generate({

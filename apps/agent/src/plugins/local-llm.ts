@@ -860,6 +860,7 @@ export class AlphaLocalLlmController {
     if (baseUrl === undefined || !isLoopbackUrl(baseUrl)) {
       throw new Error("Local LLM loopback URL is missing or non-loopback");
     }
+    if (params.signal?.aborted) throw new Error("The local model call was aborted");
     const streamed = params.stream === true || params.onStreamChunk !== undefined;
     const payload = JSON.stringify({
       model: this.currentModelId,
@@ -1039,10 +1040,6 @@ export class AlphaLocalLlmController {
             });
         },
       );
-      if (params.signal?.aborted) {
-        onAbort();
-        return;
-      }
       params.signal?.addEventListener("abort", onAbort, { once: true });
       req.once("error", fail).end(payload);
     });
