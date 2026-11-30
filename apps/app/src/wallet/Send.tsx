@@ -7,6 +7,9 @@ import { atomicOf, shownUnits } from "@elizaos/plugin-wallet-client";
 /** Whether `amount` is more than nothing, written exactly in an asset of `decimals` places. */
 const exact = (amount: string, decimals: number) => /[1-9]/.test(atomicOf(amount, decimals) ?? "");
 
+/** The holding's own name among the wallet's holdings, kept whatever order the agent lists them in. */
+const keyOf = (holding: { readonly family: string; readonly asset: string }) => `${holding.family} ${holding.asset}`;
+
 /**
  * The send form: one of the holdings an account can send, a recipient and an amount in that asset's own units. What
  * is typed is the form's own until Review asks the agent for the transfer; the agent's review follows.
@@ -15,10 +18,10 @@ const exact = (amount: string, decimals: number) => /[1-9]/.test(atomicOf(amount
 export function Send({ ledger, sending }: { ledger: Ledger; sending: Transferring }) {
   const { state, can, send } = sending;
   const sendable = ledger.state.held.filter((holding) => ledger.state.accounts.some((account) => account.family === holding.family && account.canSend));
-  const [chosen, setChosen] = useState(0);
+  const [chosen, setChosen] = useState(() => (sendable[0] === undefined ? undefined : keyOf(sendable[0])));
   const [recipient, setRecipient] = useState("");
   const [amount, setAmount] = useState("");
-  const from = sendable[chosen] ?? sendable[0];
+  const from = chosen === undefined ? sendable[0] : sendable.find((holding) => keyOf(holding) === chosen);
   const close = { type: "close" } as const;
   const ask = {
     type: "ask", family: from?.family ?? "Evm", asset: from?.asset ?? "native", recipient: recipient.trim(), amount: amount.trim(),
@@ -33,17 +36,17 @@ export function Send({ ledger, sending }: { ledger: Ledger; sending: Transferrin
         <div className="flex flex-col gap-3 pb-2">
           {state.said === "TurnedDown" && <Alert variant="warn">{state.why === "" ? "Request declined" : state.why}</Alert>}
           <ListGroup surface="plain" aria-label="Send from">
-            {sendable.map((holding, index) => {
+            {sendable.map((holding) => {
               const held = shownUnits(holding.units, holding.decimals);
               const network = ledger.state.accounts.find((account) => account.family === holding.family)?.network ?? "";
               return (
                 <ListRow
-                  key={`${holding.family} ${holding.asset}`}
+                  key={keyOf(holding)}
                   selected={holding === from}
                   aria-label={`Send from ${held} ${holding.symbol} on ${network}`}
                   title={<WalletAmount amount={held} symbol={holding.symbol} />}
                   detail={network}
-                  onClick={() => setChosen(index)}
+                  onClick={() => setChosen(keyOf(holding))}
                 />
               );
             })}
