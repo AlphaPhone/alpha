@@ -13,6 +13,7 @@ import {
   AlphaAppsStore, AlphaControlCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS, alphaAppsModule, alphaAppsPluginName,
   createAlphaAppsPlugin, isBlockedTarget, notesTranscriptionRoutes, parseControlOp,
 } from "../src/plugins/index.ts";
+import { BLOCKED_PACKAGES } from "../src/plugins/control.ts";
 import {
   AlphaLocalLlmController, DEFAULT_LOCAL_MAX_TOKENS, MAX_LOCAL_PROMPT_CHARS,
   compactLocalPromptText, compactLocalUdsMessages,
@@ -856,12 +857,23 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(isBlockedTarget("com.google.android.packageinstaller")).toBe(true);
     expect(isBlockedTarget("com.android.settings")).toBe(true);
     expect(isBlockedTarget("proton.android.pass")).toBe(true);
-    expect(isBlockedTarget("ai.alphacompute.alphaphone")).toBe(true);
-    expect(isBlockedTarget("ai.alphacompute.wallet")).toBe(true);
-    expect(isBlockedTarget("ai.alphacompute.calendar")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.PurchaseActivity")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity")).toBe(false);
     expect(isBlockedTarget("org.mozilla.firefox", "org.mozilla.fenix.HomeActivity")).toBe(false);
+
+    const androidRoot = path.join(import.meta.dirname, "../../app/android");
+    const suite = JSON.parse(fs.readFileSync(path.join(androidRoot, "suite/apps.json"), "utf8")) as {
+      readonly apps: readonly { readonly applicationId: string; readonly allowedAgentRoutePrefixes: readonly string[] }[];
+    };
+    const reachesApprovals = suite.apps.map(({ applicationId, allowedAgentRoutePrefixes }) => ({
+      applicationId,
+      blocked: allowedAgentRoutePrefixes.includes("*") || allowedAgentRoutePrefixes.includes("/api/approvals"),
+    }));
+    expect(suite.apps.map(({ applicationId }) => ({ applicationId, blocked: isBlockedTarget(applicationId) }))).toEqual(reachesApprovals);
+
+    const javaPolicy = fs.readFileSync(path.join(androidRoot, "alpha-control/src/main/java/ai/alphacompute/control/AlphaControlPolicy.java"), "utf8");
+    const javaBlocked = [...javaPolicy.matchAll(/blocked\.add\("([^"]+)"\);/g)].map((match) => match[1]);
+    expect(new Set(javaBlocked)).toEqual(BLOCKED_PACKAGES);
   });
 
   // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active lease on a clear unblocked screen, binding the exact live snapshot for every UI operation"

@@ -248,11 +248,12 @@ pure def alwaysNoActionOnProtectedScreen(c: ControlState): bool =
 
 ### No operation is ever active over a blocked package, and snapshot-bound operations only run over an allowed foreground app
 
-A blocked app is one of Alpha's own (every package named
-`ai.alphacompute.…`, which hold the owner's approvals and the overlay), an
-Android permission, installer, system UI or settings screen, a wallet, a
-password manager or an authenticator, or a purchase, sign-in or security
-screen of Play or Google services. Every other app is allowed.
+A blocked app is Alpha's core, which hosts Home, the overlay and the
+owner's approvals, or another Alpha app that reaches the owner's approvals
+(Calendar, Workflows, Wallet and Settings); an Android permission,
+installer, system UI or settings screen; a wallet, a password manager or an
+authenticator; or a purchase, sign-in or security screen of Play or Google
+services. Every other app is allowed.
 
 ```quint
 pure def alwaysBlockedPackagesProtected(c: ControlState): bool =

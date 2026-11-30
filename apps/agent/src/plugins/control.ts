@@ -69,7 +69,7 @@ export const GLOBAL_ACTIONS = ["back", "home", "recents", "notifications", "dism
 /** Global action union. */
 export type GlobalActionKind = (typeof GLOBAL_ACTIONS)[number];
 
-/** Packages hard-blocked from agent observation actuation to prevent self-approval and security tampering. */
+/** Packages hard-blocked from agent observation and actuation to prevent self-approval and security tampering: Android's permission, installer, system UI and settings screens, wallets, password managers, authenticators, and Alpha's core and every Alpha app that reaches the owner's approvals. */
 export const BLOCKED_PACKAGES: ReadonlySet<string> = new Set([
   "com.android.permissioncontroller",
   "com.google.android.permissioncontroller",
@@ -85,10 +85,12 @@ export const BLOCKED_PACKAGES: ReadonlySet<string> = new Set([
   "keepass2android.keepass2android",
   "com.google.android.apps.authenticator2",
   "com.authy.authy",
+  "ai.alphacompute.alphaphone",
+  "ai.alphacompute.calendar",
+  "ai.alphacompute.workflows",
+  "ai.alphacompute.wallet",
+  "ai.alphacompute.settings",
 ]);
-
-/** Alpha's own packages, the core that hosts the owner's approvals and overlay and every suite app, are never a control target. */
-export const ALPHA_PACKAGE_PREFIX = "ai.alphacompute.";
 
 /** Sensitive activity substrings blocked within otherwise installable packages such as Play Store and GMS. */
 export const BLOCKED_ACTIVITY_SUBSTRINGS: ReadonlyMap<string, readonly string[]> = new Map([
@@ -261,7 +263,7 @@ export function isValidPackageName(value: string): boolean {
 /** Whether `packageName` (optionally with `activityName`) is hard-blocked from agent actuation. */
 export function isBlockedTarget(packageName: string, activityName?: string): boolean {
   const pkg = packageName.trim();
-  if (pkg === "" || pkg.startsWith(ALPHA_PACKAGE_PREFIX) || BLOCKED_PACKAGES.has(pkg)) return true;
+  if (pkg === "" || BLOCKED_PACKAGES.has(pkg)) return true;
   const restrictedActivities = BLOCKED_ACTIVITY_SUBSTRINGS.get(pkg);
   if (restrictedActivities === undefined) return false;
   const activity = (activityName ?? "").trim();

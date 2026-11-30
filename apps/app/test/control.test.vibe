@@ -131,29 +131,24 @@ function fakeControlAgent(): FakeControlAgent {
   }
 }
 
-/** The overlay once a poll after now has been answered: the clock moves past the next poll and every answer settles. */
-effect function polled(): State!!Overlay.Machine {
+/** The overlay's first state, from now on, that `settled` holds of. */
+effect function first(settled: (state: State) => boolean): State!!Overlay.Machine {
   const machine = try Overlay.Machine
-  const asked = (try machine.get()).control.ticket
+  const reached = try Stream.runHead(Stream.filter(machine.changes, settled))
+  return Option.getOrThrow(reached)
+}
+
+/** The overlay once a poll after now has been answered: the clock moves past the next poll and its answer settles. */
+effect function polled(): State!!Overlay.Machine {
+  const asked = (try (try Overlay.Machine).get()).control.ticket
   try TestClock.adjust("1500 millis")
-  for (let i = 0; i < 20; i++) {
-    const now = try machine.get()
-    if (now.control.ticket > asked && now.control.status !== "Loading") return now
-    try TestClock.adjust("10 millis")
-  }
-  return try machine.get()
+  return try first((now) => now.control.ticket > asked && now.control.status !== "Loading")
 }
 
 /** The overlay once what the owner sent has been answered by the agent and read again. */
 effect function sent(event: Overlay.Event): State!Overlay.Rejected!Overlay.Machine {
-  const machine = try Overlay.Machine
-  try machine.send(event)
-  for (let i = 0; i < 20; i++) {
-    const now = try machine.get()
-    if (now.control.status !== "Loading" && now.grant.outcome !== "Sent" && now.stopping.outcome !== "Sent") return now
-    try TestClock.adjust("10 millis")
-  }
-  return try machine.get()
+  try (try Overlay.Machine).send(event)
+  return try first((now) => now.control.status !== "Loading" && now.grant.outcome !== "Sent" && now.stopping.outcome !== "Sent")
 }
 
 describe('External app control from the overlay (spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app")', () => {

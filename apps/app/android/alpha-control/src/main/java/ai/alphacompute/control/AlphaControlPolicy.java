@@ -42,9 +42,6 @@ public final class AlphaControlPolicy {
     /** Hard-blocked packages that the agent may never observe or actuate. */
     public static final Set<String> BLOCKED_PACKAGES;
 
-    /** Alpha's own packages, the core that hosts the owner's approvals and overlay and every suite app, are never a control target. */
-    public static final String ALPHA_PACKAGE_PREFIX = "ai.alphacompute.";
-
     /** Activity substring markers blocked inside packages such as Play Store and GMS. */
     public static final Map<String, List<String>> BLOCKED_ACTIVITY_SUBSTRINGS;
 
@@ -70,6 +67,11 @@ public final class AlphaControlPolicy {
         blocked.add("keepass2android.keepass2android");
         blocked.add("com.google.android.apps.authenticator2");
         blocked.add("com.authy.authy");
+        blocked.add("ai.alphacompute.alphaphone");
+        blocked.add("ai.alphacompute.calendar");
+        blocked.add("ai.alphacompute.workflows");
+        blocked.add("ai.alphacompute.wallet");
+        blocked.add("ai.alphacompute.settings");
         BLOCKED_PACKAGES = Collections.unmodifiableSet(blocked);
 
         Map<String, List<String>> activities = new HashMap<>();
@@ -113,7 +115,7 @@ public final class AlphaControlPolicy {
     public static boolean isBlockedTarget(String packageName, String activityName) {
         if (packageName == null) return true;
         String pkg = packageName.trim();
-        if (pkg.isEmpty() || pkg.startsWith(ALPHA_PACKAGE_PREFIX) || BLOCKED_PACKAGES.contains(pkg)) return true;
+        if (pkg.isEmpty() || BLOCKED_PACKAGES.contains(pkg)) return true;
         List<String> restricted = BLOCKED_ACTIVITY_SUBSTRINGS.get(pkg);
         if (restricted == null || activityName == null) return false;
         String activity = activityName.trim();
