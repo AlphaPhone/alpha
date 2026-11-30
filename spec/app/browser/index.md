@@ -13,6 +13,7 @@ What one tab does is in the specs beside it:
 - [Site](./site.md): clearing a site's data
 - [Share](./share.md): sharing a page, copying its link and opening it in another browser
 - [Reading](./reading.md): reading a page for Ask Alpha and reading it aloud
+- [Safari Co-Pilot](./safariCopilot.md): Safari Web Extension passive capture privacy controls, active-tab analysis and owner-approved Safari actions
 
 Whether Alpha is in the foreground comes from the [Shell](../shell/), and
 the owner's approval of a page the agent wants to open from the approvals

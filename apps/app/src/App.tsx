@@ -31,7 +31,7 @@ import {
   watchAppSurface,
   watchOverlaySurface,
 } from "./platform/contextBridge.vibe";
-import { native } from "./platform/device.vibe";
+import { isIOS, native } from "./platform/device.vibe";
 import type { Alpha } from "./runtime/area.tsx";
 import { versions } from "./settings/build.ts";
 import { AppBack } from "./shell/AppBack.tsx";
@@ -535,7 +535,7 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
     return cause
       ? <StartupFailureScreen
           kind="FailedToStart"
-          platform={phone ? "android" : "web"}
+          platform={isIOS() ? "ios" : phone ? "android" : "web"}
           version={versions().app}
           asHome={asHome}
           switchFailed={switchFailed}

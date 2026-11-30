@@ -17,6 +17,8 @@ export type SettingsAppPageProps = SettingsAndroidProps & {
   app: App;
   /** Android-specific Calendar permissions follow the native host. */
   onPhone?: boolean;
+  /** Whether Android system permission handoff rows are offered on this host. */
+  showAndroidRows?: boolean;
   /** The actual Google grant reported for Calendar on this visit. */
   calendarStatus?: "checking" | "not-connected" | "read-only" | "connected" | "unchecked";
   /** What the phone said about each access the app uses; one it did not report is unavailable. */
@@ -58,9 +60,9 @@ const calendarDetails = {
  * Google account, and for the others the accesses the app uses and the way into Android's permissions.
  * @model spec/app/settings/index.md
  */
-export function SettingsAppPage({ app, onPhone = true, calendarStatus, grants = {}, read = "loaded", images = false, inboxWatch, saving, recovering, onImagesChange, onRecover, told, onBack, onHandOver, starting, onAndroid }: SettingsAppPageProps) {
+export function SettingsAppPage({ app, onPhone = true, showAndroidRows = true, calendarStatus, grants = {}, read = "loaded", images = false, inboxWatch, saving, recovering, onImagesChange, onRecover, told, onBack, onHandOver, starting, onAndroid }: SettingsAppPageProps) {
   const android = { starting, onAndroid };
-  const deviceSettings = app !== "calendar" || onPhone;
+  const deviceSettings = showAndroidRows && (app !== "calendar" || onPhone);
   const detail = calendarStatus === undefined || calendarStatus === "checking" ? undefined : calendarDetails[calendarStatus];
   const used = (deviceSettings ? accesses[app] : []).map((access) => ({ access, grant: grants[access] ?? ("unavailable" as const) }));
   return (
@@ -85,7 +87,7 @@ export function SettingsAppPage({ app, onPhone = true, calendarStatus, grants = 
           {used.map(({ access, grant }) => <SettingsAccessRow key={access} access={access} grant={grant} />)}
         </ListGroup>
       ) : null}
-      {app === "workflows" ? (
+      {showAndroidRows && app === "workflows" ? (
         <ListGroup>
           <SettingsAndroidRow target="workflow-alerts" title="Alerts" icon={<Bell />} {...android} />
         </ListGroup>

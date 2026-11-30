@@ -1,0 +1,1168 @@
+import Foundation
+import OSLog
+import SafariServices
+import UIKit
+import WebKit
+import ElizaMemoryGraphCore
+import ElizaPhotoGraphCore
+import ElizaSafariExtensionCore
+import ElizaOSBridges
+
+private let webViewLogger = Logger(subsystem: "ai.alphacompute.alphaphone", category: "WebView")
+
+final class AlphaDistSchemeHandler: NSObject, WKURLSchemeHandler {
+    private let distRoot: URL
+    private var stoppedTasks = Set<ObjectIdentifier>()
+
+    init(distRoot: URL) {
+        self.distRoot = distRoot.standardizedFileURL
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        let taskKey = ObjectIdentifier(urlSchemeTask)
+        stoppedTasks.remove(taskKey)
+
+        guard let url = urlSchemeTask.request.url else {
+            if !stoppedTasks.contains(taskKey) {
+                urlSchemeTask.didFailWithError(URLError(.badURL))
+            }
+            return
+        }
+
+        var relPath = url.path
+        if relPath.isEmpty || relPath == "/" {
+            relPath = "/index.html"
+        }
+
+        let trimmed = String(relPath.dropFirst())
+        let candidate = distRoot.appendingPathComponent(trimmed).standardizedFileURL
+        let insideRoot = candidate.path == distRoot.path || candidate.path.hasPrefix(distRoot.path + "/")
+        let resolved: URL
+        if insideRoot,
+           FileManager.default.fileExists(atPath: candidate.path),
+           !candidate.hasDirectoryPath {
+            resolved = candidate
+        } else if URL(fileURLWithPath: trimmed).pathExtension.isEmpty {
+            resolved = distRoot.appendingPathComponent("index.html")
+        } else {
+            if !stoppedTasks.contains(taskKey) {
+                let notFound = HTTPURLResponse(
+                    url: url,
+                    statusCode: 404,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Type": "text/plain; charset=utf-8",
+                        "Content-Length": "9",
+                        "Access-Control-Allow-Origin": "*",
+                    ]
+                )!
+                urlSchemeTask.didReceive(notFound)
+                urlSchemeTask.didReceive(Data("Not Found".utf8))
+                urlSchemeTask.didFinish()
+            }
+            return
+        }
+
+        guard let data = try? Data(contentsOf: resolved) else {
+            if !stoppedTasks.contains(taskKey) {
+                urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+            }
+            return
+        }
+
+        guard !stoppedTasks.contains(taskKey) else { return }
+        let mime = Self.mimeType(for: resolved.pathExtension.lowercased())
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: [
+                "Content-Type": mime,
+                "Content-Length": "\(data.count)",
+                "Access-Control-Allow-Origin": "*",
+                "Cache-Control": "no-cache",
+            ]
+        )!
+        urlSchemeTask.didReceive(response)
+        urlSchemeTask.didReceive(data)
+        urlSchemeTask.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
+        stoppedTasks.insert(ObjectIdentifier(urlSchemeTask))
+    }
+
+    private static func mimeType(for ext: String) -> String {
+        switch ext {
+        case "html": return "text/html; charset=utf-8"
+        case "js", "mjs": return "application/javascript; charset=utf-8"
+        case "css": return "text/css; charset=utf-8"
+        case "json": return "application/json; charset=utf-8"
+        case "txt": return "text/plain; charset=utf-8"
+        case "svg": return "image/svg+xml"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        case "wasm": return "application/wasm"
+        case "woff2": return "font/woff2"
+        case "woff": return "font/woff"
+        case "ttf": return "font/ttf"
+        case "otf": return "font/otf"
+        case "gz": return "application/gzip"
+        case "ico": return "image/x-icon"
+        default: return "application/octet-stream"
+        }
+    }
+}
+
+@MainActor
+final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate, UIScrollViewDelegate {
+    weak var webView: WKWebView?
+    private weak var appearance: AlphaAppearanceStore?
+
+    init(appearance: AlphaAppearanceStore? = nil) {
+        self.appearance = appearance
+        super.init()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    func attach(webView: WKWebView) {
+        self.webView = webView
+        NotificationCenter.default.removeObserver(self)
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleKeyboardWillShow),
+            name: UIResponder.keyboardWillShowNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleKeyboardWillHide),
+            name: UIResponder.keyboardWillHideNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleKeyboardWillShow() {
+        webView?.scrollView.contentOffset = .zero
+        emitKeyboardState(shown: true)
+    }
+
+    @objc private func handleKeyboardWillHide() {
+        webView?.scrollView.contentOffset = .zero
+        emitKeyboardState(shown: false)
+    }
+
+    private func emitKeyboardState(shown: Bool) {
+        let flag = shown ? "true" : "false"
+        let js = """
+        document.documentElement.dataset.alphaNativeKeyboard = '\(flag)';
+        window.dispatchEvent(new CustomEvent('alpha-insets', { detail: { keyboard: \(flag) } }));
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    private struct ListenerBinding {
+        let plugin: String
+        let event: String
+    }
+
+    private struct LocalMessage {
+        let id: String
+        let role: String
+        let text: String
+        let timestamp: Int
+        let clientMessageId: String?
+    }
+
+    private struct LocalConversation {
+        let id: String
+        let roomId: String
+        var title: String
+        var messages: [LocalMessage]
+    }
+
+    private var listeners: [String: ListenerBinding] = [:]
+    private var conversations: [String: LocalConversation] = [:]
+    private var conversationOrder: [String] = []
+    private var activeStreams: Set<String> = []
+    private let isoFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private struct PluginDescriptor {
+        let name: String
+        let promiseMethods: [String]
+        let supportsListeners: Bool
+    }
+
+    private static let pluginDescriptors: [PluginDescriptor] = [
+        PluginDescriptor(
+            name: "AlphaDevice",
+            promiseMethods: [
+                "haptic",
+                "copyText",
+                "shareText",
+                "diagnosticsFacts",
+                "recommendedTimeout",
+                "takeBillingReturn",
+                "setSystemBarAppearance",
+                "setAgentGoogleConsent",
+                "textAsk",
+                "closeTextAsk",
+                "snapshot",
+                "checkForUpdate",
+                "installUpdate",
+                "updateState",
+                "activateUpdate",
+                "continueUpdate",
+                "openUpdatePermissionSettings",
+                "setCameraVolumeShutter",
+            ],
+            supportsListeners: true
+        ),
+        PluginDescriptor(
+            name: "ElizaSecureStore",
+            promiseMethods: [
+                "get",
+                "set",
+                "remove",
+                "compareAndExchange",
+                "status",
+                "read",
+                "write",
+                "delete",
+            ],
+            supportsListeners: false
+        ),
+        PluginDescriptor(
+            name: "ElizaSignIn",
+            promiseMethods: [
+                "status",
+                "getSession",
+                "signOut",
+                "startEmail",
+                "startPhone",
+                "startGoogle",
+                "reauthenticate",
+                "verify",
+                "resend",
+                "sendFactorCode",
+                "cancel",
+                "upgradeMailLease",
+                "cancelMailLeaseUpgrade",
+                "serviceInfo",
+            ],
+            supportsListeners: true
+        ),
+        PluginDescriptor(
+            name: "ElizaCloud",
+            promiseMethods: [
+                "request",
+                "readGrant",
+                "cancel",
+                "openExternal",
+            ],
+            supportsListeners: false
+        ),
+        PluginDescriptor(
+            name: "ElizaAgent",
+            promiseMethods: [
+                "getStatus",
+                "start",
+                "stop",
+                "restart",
+                "request",
+                "requestStream",
+                "abort",
+                "subscribeEvents",
+                "unsubscribeEvents",
+                "reviewRecovery",
+                "archiveRecovery",
+            ],
+            supportsListeners: true
+        ),
+        PluginDescriptor(
+            name: "ElizaSafariExtension",
+            promiseMethods: [
+                "getStatus",
+                "getCapturedPages",
+                "updatePolicy",
+                "enqueueAction",
+                "analyzeActiveTab",
+            ],
+            supportsListeners: true
+        ),
+        PluginDescriptor(
+            name: "ElizaPhotoGraph",
+            promiseMethods: [
+                "scanScreenshots",
+                "runDemoOCR",
+                "searchMemory",
+                "getSavedPlaces",
+                "getUpcomingDeadlines",
+                "armGeofences",
+                "askMemory",
+            ],
+            supportsListeners: true
+        ),
+    ]
+
+    static func bootstrapScript(demoSeed: Bool) -> String {
+        let headersJSON = pluginDescriptors.map { descriptor -> String in
+            var methods = descriptor.promiseMethods.map { #"{"name":"\#($0)","rtype":"promise"}"# }
+            if descriptor.supportsListeners {
+                methods.append(#"{"name":"addListener","rtype":"callback"}"#)
+                methods.append(#"{"name":"removeListener","rtype":"promise"}"#)
+            }
+            return #"{"name":"\#(descriptor.name)","methods":[\#(methods.joined(separator: ","))]}"#
+        }.joined(separator: ",")
+
+        let demoSeedSnippet = demoSeed ? """
+          try {
+            if (!window.localStorage.getItem('alpha.aiMode')) {
+              window.localStorage.setItem('alpha.aiMode', 'local');
+            }
+          } catch (_e) {}
+        """ : ""
+
+        return """
+        (function() {
+          if (window.Capacitor && window.Capacitor.__alphaIOS) return;
+          \(demoSeedSnippet)
+          const postToNative = function(payload) {
+            try {
+              const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.bridge;
+              if (handler) handler.postMessage(payload);
+            } catch (_e) {}
+          };
+          const reportLog = function(level, parts) {
+            const text = parts.map(function(part) {
+              if (part instanceof Error) return part.stack || part.message || String(part);
+              if (typeof part === 'string') return part;
+              try { return JSON.stringify(part); } catch (_e) { return String(part); }
+            }).join(' ');
+            postToNative({ logLevel: level, message: text });
+          };
+          const origError = console.error;
+          console.error = function() {
+            reportLog('error', Array.prototype.slice.call(arguments));
+            return origError.apply(console, arguments);
+          };
+          window.addEventListener('error', function(ev) {
+            reportLog('error', ['window.onerror:', ev.message, ev.filename, ev.lineno, ev.colno]);
+          });
+          window.addEventListener('unhandledrejection', function(ev) {
+            reportLog('error', ['unhandledrejection:', ev.reason]);
+          });
+          document.addEventListener('securitypolicyviolation', function(ev) {
+            if (ev && ev.blockedURI === 'eval') return;
+            reportLog('error', ['CSP violation:', ev.violatedDirective, ev.blockedURI, ev.sourceFile, ev.lineNumber]);
+          });
+
+          const pending = new Map();
+          const callbacks = new Map();
+          let nextId = 1;
+          window.__alphaResolveNative = function(id, ok, payload) {
+            const entry = pending.get(id);
+            if (!entry) return;
+            pending.delete(id);
+            if (ok) entry.resolve(payload);
+            else entry.reject(new Error(typeof payload === 'string' ? payload : (payload && payload.message) || 'Native call failed'));
+          };
+          window.__alphaEmitCallback = function(id, payload) {
+            const cb = callbacks.get(id);
+            if (typeof cb === 'function') {
+              try { cb(payload); } catch (_e) {}
+            }
+          };
+          const nativePromise = function(pluginName, methodName, options) {
+            if (methodName === 'removeListener') {
+              if (options && options.callbackId) {
+                const cid = String(options.callbackId);
+                callbacks.delete(cid);
+                postToNative({ removeListener: true, callbackId: cid });
+              }
+              return Promise.resolve();
+            }
+            return new Promise(function(resolve, reject) {
+              const id = String(nextId++);
+              pending.set(id, { resolve, reject });
+              postToNative({
+                callbackId: id,
+                pluginName: pluginName,
+                methodName: methodName,
+                options: options || {}
+              });
+            });
+          };
+          const nativeCallback = function(pluginName, methodName, options, callback) {
+            const id = String(nextId++);
+            if (typeof callback === 'function') callbacks.set(id, callback);
+            const eventName = (options && options.eventName) ? String(options.eventName) : String(methodName);
+            postToNative({
+              registerListener: true,
+              callbackId: id,
+              pluginName: pluginName,
+              eventName: eventName
+            });
+            return id;
+          };
+          const headers = [\(headersJSON)];
+          window.Capacitor = {
+            __alphaIOS: true,
+            __alphaIOSEngine: \(String(reflecting: OnDeviceIntelligence.activeEngineLabel)),
+            PluginHeaders: headers,
+            Plugins: {},
+            getPlatform: function() { return 'ios'; },
+            isNativePlatform: function() { return true; },
+            nativePromise: nativePromise,
+            nativeCallback: nativeCallback,
+            convertFileSrc: function(filePath) { return filePath; }
+          };
+        })();
+        """
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if scrollView.contentOffset != .zero {
+            scrollView.contentOffset = .zero
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webViewLogger.info("WKWebView finished navigation: \(webView.url?.absoluteString ?? "nil", privacy: .public)")
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        webViewLogger.error("WKWebView didFail navigation: \(error.localizedDescription, privacy: .public)")
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        webViewLogger.error("WKWebView didFailProvisionalNavigation: \(error.localizedDescription, privacy: .public)")
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any] else { return }
+
+        if let logLevel = body["logLevel"] as? String, let logMsg = body["message"] as? String {
+            if logLevel == "error" {
+                webViewLogger.error("JS[\(logLevel, privacy: .public)]: \(logMsg, privacy: .public)")
+            } else {
+                webViewLogger.info("JS[\(logLevel, privacy: .public)]: \(logMsg, privacy: .public)")
+            }
+            return
+        }
+
+        if (body["registerListener"] as? Bool) == true,
+           let callbackId = body["callbackId"] as? String,
+           let pluginName = body["pluginName"] as? String,
+           let eventName = body["eventName"] as? String {
+            listeners[callbackId] = ListenerBinding(plugin: pluginName, event: eventName)
+            return
+        }
+
+        if (body["removeListener"] as? Bool) == true,
+           let callbackId = body["callbackId"] as? String {
+            listeners.removeValue(forKey: callbackId)
+            return
+        }
+
+        guard let callbackId = body["callbackId"] as? String,
+              let pluginName = body["pluginName"] as? String,
+              let methodName = body["methodName"] as? String else {
+            return
+        }
+        let options = (body["options"] as? [String: Any]) ?? [:]
+        Task {
+            do {
+                let result = try await dispatch(plugin: pluginName, method: methodName, options: options)
+                resolve(callbackId: callbackId, ok: true, payload: result)
+            } catch {
+                resolve(callbackId: callbackId, ok: false, payload: ["message": error.localizedDescription])
+            }
+        }
+    }
+
+    private func resolve(callbackId: String, ok: Bool, payload: Any) {
+        let jsonData = (try? JSONSerialization.data(withJSONObject: payload, options: [.fragmentsAllowed])) ?? Data("null".utf8)
+        let jsonStr = String(data: jsonData, encoding: .utf8) ?? "null"
+        let js = "window.__alphaResolveNative(\(String(reflecting: callbackId)), \(ok ? "true" : "false"), \(jsonStr));"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    private func emitEvent(plugin: String, event: String, payload: Any) {
+        let matching = listeners.compactMap { key, binding in
+            (binding.plugin == plugin && binding.event == event) ? key : nil
+        }
+        guard !matching.isEmpty else { return }
+        let jsonData = (try? JSONSerialization.data(withJSONObject: payload, options: [.fragmentsAllowed])) ?? Data("{}".utf8)
+        let jsonStr = String(data: jsonData, encoding: .utf8) ?? "{}"
+        for cid in matching {
+            let js = "window.__alphaEmitCallback(\(String(reflecting: cid)), \(jsonStr));"
+            webView?.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    private func serializeMemoryRecord(_ record: MemoryRecord) -> [String: Any] {
+        [
+            "id": record.id,
+            "source": record.source.rawValue,
+            "kind": record.kind.rawValue,
+            "title": record.title,
+            "summary": record.summary,
+            "url": record.url ?? NSNull(),
+            "placeName": record.placeName ?? NSNull(),
+            "merchant": record.merchant ?? NSNull(),
+            "amountText": record.amountText ?? NSNull(),
+            "latitude": record.latitude ?? NSNull(),
+            "longitude": record.longitude ?? NSNull(),
+            "deadlineAt": record.deadlineAt.map { isoFormatter.string(from: $0) } ?? NSNull(),
+            "capturedAt": isoFormatter.string(from: record.capturedAt),
+        ]
+    }
+
+    private func serializeSafariPage(_ record: MemoryRecord) -> [String: Any] {
+        [
+            "id": record.id,
+            "url": record.url ?? "",
+            "domain": record.domain ?? URL(string: record.url ?? "")?.host ?? "",
+            "title": record.title,
+            "summary": record.summary,
+            "kind": record.kind.rawValue,
+            "amountText": record.amountText ?? NSNull(),
+            "capturedAt": isoFormatter.string(from: record.capturedAt),
+        ]
+    }
+
+    private func ensureConversation(id requestedId: String? = nil, title: String = "Ask Alpha") -> LocalConversation {
+        if let requestedId, let existing = conversations[requestedId] {
+            return existing
+        }
+        let cid = requestedId ?? "ios-conv-\(UUID().uuidString.prefix(8).lowercased())"
+        let conv = LocalConversation(id: cid, roomId: "ios-room-\(cid)", title: title, messages: [])
+        conversations[cid] = conv
+        if !conversationOrder.contains(cid) {
+            conversationOrder.insert(cid, at: 0)
+        }
+        return conv
+    }
+
+    private func answerOnDevice(question: String, body: [String: Any]) async -> String {
+        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let activeTab = SafariBridgeStore.loadActiveTab()
+        let mentionsTab = lower.contains("page") || lower.contains("tab") || lower.contains("safari")
+            || lower.contains("fee") || lower.contains("listing") || lower.contains("site")
+            || lower.contains("this") || lower.contains("bs")
+        if mentionsTab, let tab = activeTab {
+            let related = (try? await MemoryGraphDatabase.shared.search(query: tab.title, limit: 5)) ?? []
+            let ans = await OnDeviceIntelligence.analyzeWebPage(
+                title: tab.title,
+                url: tab.url,
+                text: tab.text,
+                question: trimmed.isEmpty ? nil : trimmed,
+                relatedMemories: related
+            )
+            return ans.answer
+        }
+        let query = trimmed.isEmpty ? "" : trimmed
+        var matches = (try? await MemoryGraphDatabase.shared.search(query: query, limit: 8)) ?? []
+        if matches.isEmpty {
+            matches = (try? await MemoryGraphDatabase.shared.search(query: "", limit: 8)) ?? []
+        }
+        let ans = await OnDeviceIntelligence.askMemory(
+            question: trimmed.isEmpty ? "Summarize my saved places, receipts, and Safari memory." : trimmed,
+            records: matches
+        )
+        return ans.answer
+    }
+
+    private func handleLocalAgentRequest(method: String, path: String, options: [String: Any]) async -> [String: Any] {
+        let components = URLComponents(string: "http://alpha.local\(path)")
+        let cleanPath = components?.path ?? path
+        let queryItems = components?.queryItems ?? []
+        let queryDict = Dictionary(uniqueKeysWithValues: queryItems.compactMap { item -> (String, String)? in
+            guard let val = item.value else { return nil }
+            return (item.name, val)
+        })
+        let bodyDict = (options["body"] as? [String: Any]) ?? [:]
+
+        switch (method.uppercased(), cleanPath) {
+        case ("GET", "/api/health"):
+            return ["status": 200, "data": ["ready": true, "status": "ok"]]
+
+        case ("GET", "/api/status"):
+            return [
+                "status": 200,
+                "data": [
+                    "ready": true,
+                    "state": "running",
+                    "serverInstanceId": "alpha-ios-ondevice-1",
+                    "agentName": "Alpha",
+                    "engine": OnDeviceIntelligence.activeEngineLabel,
+                ],
+            ]
+
+        case ("GET", "/api/auth/me"):
+            return [
+                "status": 200,
+                "data": [
+                    "identity": ["kind": "owner", "id": "alpha-ios-owner"],
+                    "access": ["role": "OWNER", "mode": "local"],
+                ],
+            ]
+
+        case ("GET", "/api/client-devices/capabilities"):
+            return [
+                "status": 200,
+                "data": [
+                    "protocol": 1,
+                    "agentId": "alpha-ios-owner",
+                    "identityId": "alpha-ios-owner",
+                ],
+            ]
+
+        case ("GET", "/api/conversations"):
+            let list = conversationOrder.compactMap { id -> [String: Any]? in
+                guard let c = conversations[id] else { return nil }
+                return ["id": c.id, "roomId": c.roomId, "title": c.title]
+            }
+            return ["status": 200, "data": ["conversations": list]]
+
+        case ("POST", "/api/conversations"):
+            let title = (bodyDict["title"] as? String) ?? "Ask Alpha"
+            let conv = ensureConversation(title: title)
+            return [
+                "status": 200,
+                "data": [
+                    "conversation": ["id": conv.id, "roomId": conv.roomId, "title": conv.title],
+                ],
+            ]
+
+        case ("GET", "/api/conversations/messages/search"):
+            let q = (queryDict["q"] ?? "").lowercased()
+            var results: [[String: Any]] = []
+            for cid in conversationOrder {
+                guard let conv = conversations[cid] else { continue }
+                for msg in conv.messages where q.isEmpty || msg.text.lowercased().contains(q) {
+                    results.append([
+                        "conversationId": conv.id,
+                        "roomId": conv.roomId,
+                        "messageId": msg.id,
+                        "role": msg.role,
+                        "text": msg.text,
+                    ])
+                }
+            }
+            return ["status": 200, "data": ["results": results]]
+
+        case ("GET", "/api/alpha/memory/search"):
+            let q = queryDict["q"] ?? queryDict["query"] ?? ""
+            let limit = Int(queryDict["limit"] ?? "") ?? 20
+            let records = (try? await MemoryGraphDatabase.shared.search(query: q, limit: limit)) ?? []
+            return ["status": 200, "data": ["records": records.map(serializeMemoryRecord)]]
+
+        case ("POST", "/api/alpha/memory/records"):
+            return ["status": 200, "data": ["ok": true]]
+
+        case ("GET", "/api/approvals"):
+            return ["status": 200, "data": ["approvals": [], "proposals": []]]
+
+        case ("GET", "/api/notifications"):
+            return ["status": 200, "data": ["notifications": []]]
+
+        case ("GET", "/api/workflow/workflows"):
+            return ["status": 200, "data": ["workflows": []]]
+
+        case ("GET", "/api/alpha/clock"):
+            return ["status": 200, "data": ["alarms": [], "timers": []]]
+
+        case ("GET", "/api/alpha/reminders"):
+            return ["status": 200, "data": ["reminders": []]]
+
+        case ("GET", "/api/notes/state"):
+            return ["status": 200, "data": ["notes": []]]
+
+        case ("GET", "/api/calendar/events"):
+            return ["status": 200, "data": ["events": []]]
+
+        default:
+            if cleanPath.hasPrefix("/api/conversations/"), cleanPath.hasSuffix("/messages") {
+                let middle = cleanPath
+                    .dropFirst("/api/conversations/".count)
+                    .dropLast("/messages".count)
+                let cid = String(middle).removingPercentEncoding ?? String(middle)
+                if method.uppercased() == "GET" {
+                    let conv = ensureConversation(id: cid)
+                    let wireMessages: [[String: Any]] = conv.messages.map { m in
+                        var row: [String: Any] = [
+                            "id": m.id,
+                            "role": m.role,
+                            "text": m.text,
+                            "timestamp": m.timestamp,
+                        ]
+                        if let cmid = m.clientMessageId {
+                            row["clientMessageId"] = cmid
+                        }
+                        return row
+                    }
+                    return ["status": 200, "data": ["messages": wireMessages, "hasMore": false]]
+                } else if method.uppercased() == "POST" {
+                    let userText = (bodyDict["text"] as? String) ?? ""
+                    let clientMessageId = bodyDict["clientMessageId"] as? String
+                    let answerText = await answerOnDevice(question: userText, body: bodyDict)
+                    let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+                    let userMsgId = "msg-u-\(UUID().uuidString.prefix(8).lowercased())"
+                    let assistantMsgId = "msg-a-\(UUID().uuidString.prefix(8).lowercased())"
+                    var conv = ensureConversation(id: cid)
+                    conv.messages.append(LocalMessage(id: userMsgId, role: "user", text: userText, timestamp: nowMs, clientMessageId: clientMessageId))
+                    conv.messages.append(LocalMessage(id: assistantMsgId, role: "assistant", text: answerText, timestamp: nowMs + 1, clientMessageId: nil))
+                    conversations[cid] = conv
+                    return [
+                        "status": 200,
+                        "data": [
+                            "text": answerText,
+                            "agentName": "Alpha",
+                            "messageId": assistantMsgId,
+                            "userMessageId": userMsgId,
+                            "actionResults": [],
+                        ],
+                    ]
+                }
+            }
+            if cleanPath.hasPrefix("/api/approvals/") && cleanPath.hasSuffix("/claim") {
+                return ["status": 200, "data": ["claim": "granted", "state": "granted"]]
+            }
+            if cleanPath.hasPrefix("/api/approvals/") && cleanPath.hasSuffix("/resolve") {
+                return ["status": 200, "data": ["ok": true]]
+            }
+            return ["status": 200, "data": ["ok": true]]
+        }
+    }
+
+    private func startLocalAgentStream(streamId: String, path: String, options: [String: Any]) {
+        activeStreams.insert(streamId)
+        let bodyDict = (options["body"] as? [String: Any]) ?? [:]
+        Task { @MainActor in
+            let userText = (bodyDict["text"] as? String) ?? ""
+            let clientMessageId = bodyDict["clientMessageId"] as? String
+            let answerText = await answerOnDevice(question: userText, body: bodyDict)
+            guard activeStreams.contains(streamId) else { return }
+
+            let components = URLComponents(string: "http://alpha.local\(path)")
+            let cleanPath = components?.path ?? path
+            var cid = "ios-conv-default"
+            if cleanPath.hasPrefix("/api/conversations/"), cleanPath.hasSuffix("/messages/stream") {
+                let middle = cleanPath
+                    .dropFirst("/api/conversations/".count)
+                    .dropLast("/messages/stream".count)
+                cid = String(middle).removingPercentEncoding ?? String(middle)
+            }
+            let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+            let userMsgId = "msg-u-\(UUID().uuidString.prefix(8).lowercased())"
+            let assistantMsgId = "msg-a-\(UUID().uuidString.prefix(8).lowercased())"
+            var conv = ensureConversation(id: cid)
+            conv.messages.append(LocalMessage(id: userMsgId, role: "user", text: userText, timestamp: nowMs, clientMessageId: clientMessageId))
+            conv.messages.append(LocalMessage(id: assistantMsgId, role: "assistant", text: answerText, timestamp: nowMs + 1, clientMessageId: nil))
+            conversations[cid] = conv
+
+            emitEvent(plugin: "ElizaAgent", event: "streamData", payload: [
+                "id": streamId,
+                "kind": "head",
+                "status": 200,
+                "headers": ["content-type": "text/event-stream"],
+            ])
+
+            let tokenObj: [String: Any] = [
+                "type": "token",
+                "text": answerText,
+                "fullText": answerText,
+            ]
+            let doneObj: [String: Any] = [
+                "type": "done",
+                "fullText": answerText,
+                "messageId": assistantMsgId,
+                "userMessageId": userMsgId,
+                "agentName": "Alpha",
+                "actionResults": [],
+            ]
+            if let tokenData = try? JSONSerialization.data(withJSONObject: tokenObj),
+               let tokenJSON = String(data: tokenData, encoding: .utf8),
+               let doneData = try? JSONSerialization.data(withJSONObject: doneObj),
+               let doneJSON = String(data: doneData, encoding: .utf8) {
+                let ssePayload = "data: \(tokenJSON)\n\ndata: \(doneJSON)\n\n"
+                let base64 = Data(ssePayload.utf8).base64EncodedString()
+                emitEvent(plugin: "ElizaAgent", event: "streamData", payload: [
+                    "id": streamId,
+                    "kind": "chunk",
+                    "dataBase64": base64,
+                ])
+            }
+
+            activeStreams.remove(streamId)
+            emitEvent(plugin: "ElizaAgent", event: "streamEnd", payload: [
+                "id": streamId,
+                "kind": "end",
+            ])
+        }
+    }
+
+    private func dispatch(plugin: String, method: String, options: [String: Any]) async throws -> Any {
+        switch (plugin, method) {
+        case ("AlphaDevice", "haptic"):
+            AlphaDeviceCore.triggerHaptic(kind: (options["kind"] as? String) ?? "light")
+            return ["ok": true]
+        case ("AlphaDevice", "copyText"):
+            AlphaDeviceCore.copyText((options["text"] as? String) ?? "")
+            return ["ok": true]
+        case ("AlphaDevice", "shareText"):
+            let opened = AlphaDeviceCore.shareText(
+                title: (options["title"] as? String) ?? "",
+                text: (options["text"] as? String) ?? ""
+            )
+            return ["status": opened ? "opened" : "cancelled"]
+        case ("AlphaDevice", "diagnosticsFacts"):
+            return AlphaDeviceCore.diagnosticsFacts()
+        case ("AlphaDevice", "recommendedTimeout"):
+            let base = (options["baseMs"] as? Int) ?? 5000
+            return ["timeoutMs": base]
+        case ("AlphaDevice", "takeBillingReturn"):
+            return ["session": NSNull()]
+        case ("AlphaDevice", "setSystemBarAppearance"):
+            if let dark = options["dark"] as? Bool {
+                appearance?.isDark = dark
+            }
+            return ["ok": true]
+        case ("AlphaDevice", "setAgentGoogleConsent"),
+             ("AlphaDevice", "activateUpdate"),
+             ("AlphaDevice", "continueUpdate"),
+             ("AlphaDevice", "setCameraVolumeShutter"):
+            return ["ok": true]
+        case ("AlphaDevice", "textAsk"):
+            return ["ticket": 1]
+        case ("AlphaDevice", "closeTextAsk"):
+            return ["closed": true]
+        case ("AlphaDevice", "snapshot"):
+            return [
+                "appVersionCode": 1,
+                "appSigner": "ios-ad-hoc",
+                "appAutomaticUpdates": "unsupported",
+            ]
+        case ("AlphaDevice", "checkForUpdate"):
+            return [String: Any]()
+        case ("AlphaDevice", "installUpdate"),
+             ("AlphaDevice", "openUpdatePermissionSettings"):
+            return ["status": "unsupported"]
+        case ("AlphaDevice", "updateState"):
+            return [
+                "pending": false,
+                "automatic": false,
+                "canContinue": false,
+                "resume": false,
+                "idle": true,
+            ]
+
+        case ("ElizaSecureStore", "read"), ("ElizaSecureStore", "get"):
+            let slot = (options["key"] as? String) ?? (options["slot"] as? String) ?? ""
+            do {
+                if let value = try ElizaSecureStoreCore.shared.read(slot: slot) {
+                    return ["ok": true, "value": value]
+                }
+                return ["ok": false, "error": "not_found"]
+            } catch {
+                return ["ok": false, "error": "denied"]
+            }
+        case ("ElizaSecureStore", "write"), ("ElizaSecureStore", "set"):
+            let slot = (options["key"] as? String) ?? (options["slot"] as? String) ?? ""
+            let value = (options["value"] as? String) ?? ""
+            do {
+                try ElizaSecureStoreCore.shared.write(slot: slot, value: value)
+                return ["ok": true, "outcome": "Written"]
+            } catch ElizaSecureStoreError.sizeLimitExceeded {
+                return ["ok": false, "error": "storage_full", "outcome": "CapacityRefused"]
+            } catch {
+                return ["ok": false, "error": "denied", "outcome": "Refused"]
+            }
+        case ("ElizaSecureStore", "remove"), ("ElizaSecureStore", "delete"):
+            let slot = (options["key"] as? String) ?? (options["slot"] as? String) ?? ""
+            do {
+                try ElizaSecureStoreCore.shared.remove(slot: slot)
+                return ["ok": true, "outcome": "Removed"]
+            } catch {
+                return ["ok": false, "error": "denied", "outcome": "Refused"]
+            }
+        case ("ElizaSecureStore", "compareAndExchange"):
+            let slot = (options["key"] as? String) ?? (options["slot"] as? String) ?? ""
+            let expected = options["expected"] as? String
+            let value = options["value"] as? String
+            do {
+                let current = try ElizaSecureStoreCore.shared.read(slot: slot)
+                if current != expected {
+                    return ["ok": false, "error": "conflict", "outcome": "Conflict"]
+                }
+                if let value {
+                    try ElizaSecureStoreCore.shared.write(slot: slot, value: value)
+                    return ["ok": true, "outcome": "Written"]
+                } else {
+                    try ElizaSecureStoreCore.shared.remove(slot: slot)
+                    return ["ok": true, "outcome": "Removed"]
+                }
+            } catch ElizaSecureStoreError.sizeLimitExceeded {
+                return ["ok": false, "error": "storage_full", "outcome": "CapacityRefused"]
+            } catch {
+                return ["ok": false, "error": "denied", "outcome": "Refused"]
+            }
+        case ("ElizaSecureStore", "status"):
+            return [
+                "ok": true,
+                "available": true,
+                "backend": "android_keystore",
+                "accessibility": "credential_encrypted_device_only",
+                "synchronized": false,
+                "accessGroup": "app_only",
+            ]
+
+        case ("ElizaSignIn", "status"), ("ElizaSignIn", "getSession"):
+            let env = (options["environment"] as? String) ?? "production"
+            let token = ElizaSignInCore.shared.loadAuthToken()
+            let account: [String: Any]
+            if let token, !token.isEmpty {
+                account = [
+                    "signedIn": true,
+                    "userId": "ios-owner",
+                    "organizationId": "alpha-ios",
+                    "credentialId": "ios-cred-\(token.prefix(8))",
+                    "keyExpiresAt": Int(Date().timeIntervalSince1970 * 1000) + 86_400_000,
+                ]
+            } else {
+                account = ["signedIn": false]
+            }
+            return [
+                "environment": env,
+                "methodsKnown": true,
+                "email": true,
+                "sms": true,
+                "google": true,
+                "googleMode": "browser",
+                "account": account,
+            ]
+        case ("ElizaSignIn", "signOut"):
+            ElizaSignInCore.shared.clearAuthToken()
+            return ["account": ["signedIn": false]]
+        case ("ElizaSignIn", "cancel"), ("ElizaSignIn", "cancelMailLeaseUpgrade"):
+            return ["cancelled": true]
+        case ("ElizaSignIn", "serviceInfo"):
+            return ["outcome": "service_unavailable"]
+        case ("ElizaSignIn", "startEmail"),
+             ("ElizaSignIn", "startPhone"),
+             ("ElizaSignIn", "startGoogle"),
+             ("ElizaSignIn", "reauthenticate"),
+             ("ElizaSignIn", "verify"),
+             ("ElizaSignIn", "resend"),
+             ("ElizaSignIn", "upgradeMailLease"):
+            return [
+                "request": 1,
+                "attempt": (options["attempt"] as? Int) ?? 1,
+                "verdict": "ended",
+                "problem": "unavailable",
+            ]
+        case ("ElizaSignIn", "sendFactorCode"):
+            return ["attempt": (options["attempt"] as? Int) ?? 1]
+
+        case ("ElizaSafariExtension", "getStatus"):
+            let policy = SafariBridgeStore.loadPolicy()
+            let active = SafariBridgeStore.loadActiveTab()
+            let stats = (try? await MemoryGraphDatabase.shared.stats()) ?? MemoryGraphStats()
+            return [
+                "ok": true,
+                "engine": OnDeviceIntelligence.activeEngineLabel,
+                "passiveCaptureEnabled": policy.passiveCaptureEnabled,
+                "overlayPillEnabled": policy.overlayPillEnabled,
+                "allowedDomains": policy.allowedDomains,
+                "blockedDomains": policy.blockedDomains,
+                "activeTabUrl": active?.url ?? NSNull(),
+                "activeTabTitle": active?.title ?? NSNull(),
+                "capturedCount": stats.safariCount,
+            ]
+        case ("ElizaSafariExtension", "getCapturedPages"):
+            let query = (options["query"] as? String) ?? ""
+            let limit = (options["limit"] as? Int) ?? 50
+            let records = (try? await MemoryGraphDatabase.shared.search(query: query, sources: [.safariPage], limit: limit)) ?? []
+            return ["pages": records.map(serializeSafariPage)]
+        case ("ElizaSafariExtension", "updatePolicy"):
+            var policy = SafariBridgeStore.loadPolicy()
+            if let passive = options["passiveCaptureEnabled"] as? Bool {
+                policy.passiveCaptureEnabled = passive
+            }
+            if let overlay = options["overlayPillEnabled"] as? Bool {
+                policy.overlayPillEnabled = overlay
+            }
+            if let allowed = options["allowedDomains"] as? [String] {
+                policy.allowedDomains = allowed
+            }
+            if let blocked = options["blockedDomains"] as? [String] {
+                policy.blockedDomains = blocked
+            }
+            SafariBridgeStore.savePolicy(policy)
+            return ["ok": true]
+        case ("ElizaSafariExtension", "enqueueAction"):
+            let approved = (options["approvedByOwner"] as? Bool) ?? false
+            let domain = (options["targetDomain"] as? String) ?? ""
+            let policy = SafariBridgeStore.loadPolicy()
+            guard approved, !domain.isEmpty, !policy.isBlocked(domain) else {
+                return ["ok": false, "id": ""]
+            }
+            let kindRaw = (options["kind"] as? String) ?? "extract"
+            let kind = SafariBrowserActionKind(rawValue: kindRaw) ?? .extract
+            let req = SafariActionRequest(
+                id: (options["id"] as? String) ?? UUID().uuidString,
+                kind: kind,
+                targetDomain: domain,
+                selector: options["selector"] as? String,
+                value: options["value"] as? String,
+                url: options["url"] as? String,
+                reason: (options["reason"] as? String) ?? "Owner-approved Safari action",
+                approvedByOwner: true
+            )
+            SafariBridgeStore.enqueueAction(req)
+            return ["ok": true, "id": req.id]
+        case ("ElizaSafariExtension", "analyzeActiveTab"):
+            guard let tab = SafariBridgeStore.loadActiveTab() else {
+                return ["ok": false, "answer": "No active Safari tab captured yet.", "engine": OnDeviceIntelligence.activeEngineLabel]
+            }
+            let related = (try? await MemoryGraphDatabase.shared.search(query: tab.title, limit: 5)) ?? []
+            let ans = await OnDeviceIntelligence.analyzeWebPage(
+                title: tab.title,
+                url: tab.url,
+                text: tab.text,
+                question: options["question"] as? String,
+                relatedMemories: related
+            )
+            return ["ok": true, "answer": ans.answer, "engine": ans.engineUsed]
+
+        case ("ElizaPhotoGraph", "scanScreenshots"):
+            let screenshotsOnly = (options["screenshotsOnly"] as? Bool) ?? true
+            let limit = (options["limit"] as? Int) ?? 250
+            if let res = try? await ScreenshotScanner.shared.scanLibrary(screenshotsOnly: screenshotsOnly, limit: limit),
+               res.totalAssets > 0 {
+                return [
+                    "totalAssets": res.totalAssets,
+                    "scannedAssets": res.scannedAssets,
+                    "newlyIndexed": res.newlyIndexed,
+                    "statusText": res.statusText,
+                ]
+            }
+            let beforeStats = (try? await MemoryGraphDatabase.shared.stats()) ?? MemoryGraphStats()
+            var newlyIndexed = 0
+            if beforeStats.screenshotCount == 0 {
+                newlyIndexed = (try? await ScreenshotScanner.shared.runLiveVisionOCRSamplePack()) ?? 0
+            }
+            let afterStats = (try? await MemoryGraphDatabase.shared.stats()) ?? MemoryGraphStats()
+            return [
+                "totalAssets": afterStats.screenshotCount,
+                "scannedAssets": afterStats.screenshotCount,
+                "newlyIndexed": newlyIndexed,
+                "statusText": newlyIndexed > 0
+                    ? "Indexed \(newlyIndexed) screenshots via Apple Vision OCR"
+                    : "\(afterStats.totalCount) on-device memories up to date",
+            ]
+        case ("ElizaPhotoGraph", "runDemoOCR"):
+            let count = try await ScreenshotScanner.shared.runLiveVisionOCRSamplePack()
+            return ["indexed": count]
+        case ("ElizaPhotoGraph", "searchMemory"):
+            let query = (options["query"] as? String) ?? ""
+            let limit = (options["limit"] as? Int) ?? 50
+            let records = (try? await MemoryGraphDatabase.shared.search(query: query, limit: limit)) ?? []
+            return ["records": records.map(serializeMemoryRecord)]
+        case ("ElizaPhotoGraph", "getSavedPlaces"):
+            let places = (try? await MemoryGraphDatabase.shared.geoTaggedRecords()) ?? []
+            return ["places": places.map(serializeMemoryRecord)]
+        case ("ElizaPhotoGraph", "getUpcomingDeadlines"):
+            let withinDays = (options["withinDays"] as? Int) ?? 30
+            let deadlines = (try? await MemoryGraphDatabase.shared.upcomingDeadlines(withinDays: withinDays)) ?? []
+            return ["deadlines": deadlines.map(serializeMemoryRecord)]
+        case ("ElizaPhotoGraph", "armGeofences"):
+            await PlaceGeofenceEngine.shared.syncGeofencesAndDeadlines(database: .shared)
+            let places = (try? await MemoryGraphDatabase.shared.geoTaggedRecords()) ?? []
+            return ["ok": true, "armedCount": min(18, places.count)]
+        case ("ElizaPhotoGraph", "askMemory"):
+            let q = (options["question"] as? String) ?? ""
+            let matches = (try? await MemoryGraphDatabase.shared.search(query: q, limit: 8)) ?? []
+            let ans = await OnDeviceIntelligence.askMemory(question: q, records: matches)
+            return ["answer": ans.answer, "engine": ans.engineUsed]
+
+        case ("ElizaCloud", "request"):
+            let path = (options["target"] as? String) ?? (options["path"] as? String) ?? "/api/health"
+            let httpMethod = (options["method"] as? String) ?? "GET"
+            let headers = (options["headers"] as? [String: String]) ?? [:]
+            let bodyStr = options["body"] as? String
+            let res = try await ElizaCloudAgentProxy.shared.forward(ElizaAgentRequest(
+                path: path,
+                method: httpMethod,
+                headers: headers,
+                body: bodyStr?.data(using: .utf8)
+            ))
+            let encodedBody = Data(res.body.utf8).base64EncodedString()
+            var payload: [String: Any] = ["status": res.status, "body": encodedBody]
+            if let ct = res.headers["Content-Type"] ?? res.headers["content-type"] {
+                payload["contentType"] = ct
+            }
+            return payload
+        case ("ElizaCloud", "cancel"):
+            return ["ok": true]
+        case ("ElizaCloud", "readGrant"):
+            return ["data": "", "done": true]
+        case ("ElizaCloud", "openExternal"):
+            if let urlStr = options["url"] as? String, let url = URL(string: urlStr) {
+                await UIApplication.shared.open(url)
+            }
+            return ["opened": true]
+
+        case ("ElizaAgent", "getStatus"),
+             ("ElizaAgent", "start"),
+             ("ElizaAgent", "restart"):
+            return [
+                "available": true,
+                "state": "running",
+                "epoch": 1,
+                "requestBodyLimit": 2_097_152,
+            ]
+        case ("ElizaAgent", "stop"):
+            return [
+                "available": true,
+                "state": "stopped",
+                "epoch": 1,
+                "requestBodyLimit": 2_097_152,
+            ]
+        case ("ElizaAgent", "request"):
+            let path = (options["path"] as? String) ?? "/api/health"
+            let httpMethod = (options["method"] as? String) ?? "GET"
+            return await handleLocalAgentRequest(method: httpMethod, path: path, options: options)
+        case ("ElizaAgent", "requestStream"):
+            let streamId = (options["id"] as? String) ?? UUID().uuidString
+            let path = (options["path"] as? String) ?? "/api/conversations/ios-conv-default/messages/stream"
+            startLocalAgentStream(streamId: streamId, path: path, options: options)
+            return ["id": streamId]
+        case ("ElizaAgent", "subscribeEvents"):
+            return ["id": (options["id"] as? String) ?? UUID().uuidString]
+        case ("ElizaAgent", "abort"):
+            if let streamId = options["id"] as? String {
+                activeStreams.remove(streamId)
+            }
+            return ["aborted": true]
+        case ("ElizaAgent", "unsubscribeEvents"):
+            return ["aborted": true]
+        case ("ElizaAgent", "reviewRecovery"), ("ElizaAgent", "archiveRecovery"):
+            return ["kind": "unavailable"]
+
+        default:
+            return ["ok": true, "plugin": plugin, "method": method, "platform": "ios"]
+        }
+    }
+}

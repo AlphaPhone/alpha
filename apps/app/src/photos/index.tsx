@@ -8,5 +8,6 @@ import { back } from "./area.vibe";
 import { together } from "../runtime/index.vibe";
 import { imageScan } from "../files/scan.vibe";
 import { agentPhotos } from "./agent.vibe";
+import { memoryGraph } from "./memoryGraph.vibe";
 
-export default area(together(library, viewer, trash, agentPhotos, imageScan), Photos, { back });
+export default area(together(library, viewer, trash, agentPhotos, imageScan, memoryGraph), Photos, { back });

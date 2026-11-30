@@ -1,6 +1,6 @@
 // spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/index.md, "Story: Select photos"; spec/app/photos/index.md, "Story: Change albums from what I am looking at"; spec/app/photos/albums.md, "Story: Keep albums"; spec/app/photos/changes.md, "Story: Change many photos at once"
 import { Effect } from "effect";
-import { Camera, ChevronLeft, ChevronRight, Ellipsis, Folder, Heart, Image, Images, ListChecks, Pencil, Plus, Search, Share2, Trash2, Video, X } from "lucide-react";
+import { Camera, ChevronLeft, ChevronRight, Ellipsis, Folder, Heart, Image, Images, ListChecks, Pencil, Plus, Search, Share2, Sparkles, Trash2, Video, X } from "lucide-react";
 import { useCallback, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Alert, AppHeader, Button, Chip, ConfirmDialog, Dialog, DialogContent, DialogTitle, EmptyState, Input, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Spinner, cn, dockClearance } from "@repo/ui";
 import { useMachine as useLibrary } from "../../gen/app__photos.react.ts";
@@ -18,7 +18,7 @@ import { MediaGrid } from "./Grid.tsx";
 import { MediaViewer } from "./Viewer.tsx";
 import type { agentPhotos } from "./agent.vibe";
 import { consumeImageChoice, importImageChoice, openCameraAlbum, PhotoChooser, type library } from "./photos.vibe";
-import { native, renderBrowserPhoto, type BrowserEditFrame } from "../platform/index.vibe";
+import { isIOS, native, renderBrowserPhoto, type BrowserEditFrame } from "../platform/index.vibe";
 import type { trash } from "./trash.vibe";
 import type { viewer } from "./viewer.vibe";
 import type { Layer } from "effect";
@@ -27,8 +27,11 @@ import { scanSelectedImage, type imageScan } from "../files/scan.vibe";
 import { useMachine as useScan } from "../../gen/app__files__scan.react.ts";
 import { AppBack } from "../shell/ui.tsx";
 import { launcherFirstHeader, launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
+import { useMachine as useMemoryGraph } from "../../gen/app__photos__memoryGraph.react.ts";
+import type { memoryGraph } from "./memoryGraph.vibe";
+import { PhotoGraphPanel } from "./PhotoGraphPanel.tsx";
 
-type PhotosRuntime = Layer.Success<typeof agentPhotos> | Layer.Success<typeof library> | Layer.Success<typeof viewer> | Layer.Success<typeof trash> | Layer.Success<typeof imageScan> | Resident;
+type PhotosRuntime = Layer.Success<typeof agentPhotos> | Layer.Success<typeof library> | Layer.Success<typeof viewer> | Layer.Success<typeof trash> | Layer.Success<typeof imageScan> | Layer.Success<typeof memoryGraph> | Resident;
 
 interface Tool {
   readonly icon: ReactNode;
@@ -147,6 +150,51 @@ function ImageChoice({ runtime, choice, canScan, close, focusTools }: ImageChoic
   </Dialog>;
 }
 
+function PhotosSectionTabs({
+  activeTab,
+  memoryOpen,
+  memoryAvailable,
+  hasPrompts,
+  onSelectTab,
+  onOpenMemory,
+}: {
+  readonly activeTab: "Library" | "Albums";
+  readonly memoryOpen: boolean;
+  readonly memoryAvailable: boolean;
+  readonly hasPrompts: boolean;
+  readonly onSelectTab: (tab: "Library" | "Albums") => void;
+  readonly onOpenMemory: () => void;
+}) {
+  return (
+    <div role="group" aria-label="Photos sections" className={cn("mx-4 flex shrink-0 gap-0.75 rounded-segment bg-secondary p-1", activeTab === "Library" && !memoryOpen && !hasPrompts ? "mb-6" : "mb-3")}>
+      {([{ tab: "Library", icon: <Images /> }, { tab: "Albums", icon: <Folder /> }] as const).map(({ tab, icon }) => (
+        <button
+          key={tab}
+          type="button"
+          className={cn("flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-segment-option px-3 py-2 text-sm leading-tight font-semibold transition-colors duration-base focus-visible:outline-focus focus-visible:outline-offset-focus [&_svg]:size-4.5",
+            !memoryOpen && activeTab === tab ? "bg-foreground text-background" : "text-foreground")}
+          aria-pressed={!memoryOpen && activeTab === tab}
+          onClick={() => onSelectTab(tab)}
+        >
+          {icon}<span>{tab}</span>
+        </button>
+      ))}
+      {memoryAvailable && (
+        <button
+          key="Memory"
+          type="button"
+          className={cn("flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-segment-option px-3 py-2 text-sm leading-tight font-semibold transition-colors duration-base focus-visible:outline-focus focus-visible:outline-offset-focus [&_svg]:size-4.5",
+            memoryOpen ? "bg-foreground text-background" : "text-foreground")}
+          aria-pressed={memoryOpen}
+          onClick={onOpenMemory}
+        >
+          <Sparkles /><span>Memory</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** The Library, Albums and Recently deleted, with the viewer and edit surfaces over the grid. */
 export function Photos({ runtime, alpha }: PhotosProps) {
   const library = useLibrary(runtime);
@@ -155,6 +203,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const shell = useShell(alpha.runtime);
   const agent = useAgent(runtime);
   const scan = useScan(runtime);
+  const photoGraph = useMemoryGraph(runtime);
+  const [memoryOpen, setMemoryOpen] = useState(() => isIOS());
   const scanInputRef = useRef<HTMLInputElement>(null);
   const scanPicker = useCallback((node: HTMLInputElement | null) => {
     scanInputRef.current = node;
@@ -273,10 +323,12 @@ export function Photos({ runtime, alpha }: PhotosProps) {
     : request?.change === "Share" ? "Share photos?"
     : request?.change === "Unfavorite" ? "Remove from Favorites?" : "Favorite photos?";
   const accessPrompts: Array<{ readonly label: string; readonly event: Event }> = [];
-  if (owner({ type: "askAccess" })) accessPrompts.push({ label: "Allow access", event: { type: "askAccess" } });
-  if (owner({ type: "pickItems" })) accessPrompts.push({ label: "Choose items or allow all", event: { type: "pickItems" } });
-  if (owner({ type: "openSettings" })) {
-    accessPrompts.push({ label: state.access.grant === "Limited" ? "Allow all photos" : "Open settings", event: { type: "openSettings" } });
+  if (!isIOS()) {
+    if (owner({ type: "askAccess" })) accessPrompts.push({ label: "Allow access", event: { type: "askAccess" } });
+    if (owner({ type: "pickItems" })) accessPrompts.push({ label: "Choose items or allow all", event: { type: "pickItems" } });
+    if (owner({ type: "openSettings" })) {
+      accessPrompts.push({ label: state.access.grant === "Limited" ? "Allow all photos" : "Open settings", event: { type: "openSettings" } });
+    }
   }
   const albumName = { type: "saveAlbum", name: name.trim(), letters: Array.from(name.trim()).length } satisfies Event;
   const customAlbumRows = [...content.albums].flatMap(([number, card]) => card.owned && owner({ type: "addTo", album: number })
@@ -307,13 +359,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
       <Scan runtime={runtime} alpha={alpha} />
       <div key={album ? `album-${state.album}` : "photos"} inert={opened !== 0} aria-hidden={opened !== 0 || undefined} className={cn("flex min-h-0 flex-1 flex-col", launcherTop, album && "motion-safe:animate-rise")} data-alpha-subview="photos-list">
         {header}
-        {!selection && !inTrash && !album && (owner({ type: "showTab", tab: "Library" }) || owner({ type: "showTab", tab: "Albums" })) &&
-          <div role="group" aria-label="Photos sections" className={cn("mx-4 flex shrink-0 gap-0.75 rounded-segment bg-secondary p-1", state.tab === "Library" && accessPrompts.length === 0 ? "mb-6" : "mb-3")}>
-            {([{ tab: "Library", icon: <Images /> }, { tab: "Albums", icon: <Folder /> }] as const).map(({ tab, icon }) => <button key={tab} type="button"
-              className={cn("flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-segment-option px-3 py-2 text-sm leading-tight font-semibold transition-colors duration-base focus-visible:outline-focus focus-visible:outline-offset-focus [&_svg]:size-4.5",
-                state.tab === tab ? "bg-foreground text-background" : "text-foreground")} aria-pressed={state.tab === tab}
-              onClick={() => talk({ type: "showTab", tab })}>{icon}<span>{tab}</span></button>)}
-          </div>}
+        {!selection && !inTrash && !album && (owner({ type: "showTab", tab: "Library" }) || owner({ type: "showTab", tab: "Albums" }) || Boolean(photoGraph.state?.available)) && <PhotosSectionTabs activeTab={state.tab} memoryOpen={memoryOpen} memoryAvailable={Boolean(photoGraph.state?.available)} hasPrompts={accessPrompts.length > 0} onSelectTab={(tab) => { setMemoryOpen(false); talk({ type: "showTab", tab }); }} onOpenMemory={() => setMemoryOpen(true)} />}
+        {memoryOpen && photoGraph.state?.available ? <PhotoGraphPanel runtime={runtime} /> : <>
         {!inTrash && !selection && !album && !browser && state.tab === "Library" && accessPrompts.map(({ label, event }) => (
           <Button key={label} variant="secondary" aria-label={label} className="mx-4 mb-2 justify-start rounded-xl px-4" onClick={() => talk(event)}>
             <Image className="shrink-0 text-alpha" />{label}<ChevronRight className="ms-auto size-4.5 shrink-0 text-muted-foreground" />
@@ -356,6 +403,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         {actions.length > 0 && <ToolBar tools={actions} />}
         {!inTrash && owner({ type: "cancelRun" }) && <div className={cn("flex shrink-0 justify-center pt-2", dockClearance)}><Button variant="secondary" onClick={() => talk({ type: "cancelRun" })}>Stop</Button></div>}
         {inTrash && binOwner({ type: "cancelRecovery" }) && <div className={cn("flex shrink-0 justify-center pt-2", dockClearance)}><Button variant="secondary" onClick={() => binTalk({ type: "cancelRecovery" })}>Stop recovery</Button></div>}
+        </>}
       </div>
       <ConfirmDialog open={request !== undefined} title={reviewTitle}
         confirmLabel={request?.change === "Share" ? "Share" : "Confirm"} destructive={request?.change === "Trash"}

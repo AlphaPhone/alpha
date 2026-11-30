@@ -2,7 +2,7 @@
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { Agent } from "./agent.vibe"
 import { subscribePluginListener } from "./capacitor.ts"
-import { registered } from "./device.vibe"
+import { iosOnDeviceEngine, isIOS, registered } from "./device.vibe"
 
 /** Shared preference key selecting the active AI execution mode across AlphaCore and all thin apps. */
 export const AI_MODE_KEY = "alpha.aiMode"
@@ -411,6 +411,20 @@ export effect function writeStoredLocalModel(modelId: string): boolean!!KeyValue
 /** Reads the on-device LLM catalog and status from `AlphaLocalLlm`, the resident agent, or pinned defaults. */
 export effect function readLocalLlmCatalog(): LocalLlmCatalogSnapshot!!(KeyValueStore.KeyValueStore | Agent) {
   const storedMode = (try readStoredAiMode()) ?? "cloud"
+  if (isIOS()) {
+    return {
+      status: {
+        mode: storedMode,
+        activeModelId: iosOnDeviceEngine(),
+        loaded: true,
+        nativeAvailable: false,
+        totalRamMb: 0,
+        freeDiskMb: 0,
+        metered: false,
+      },
+      models: [],
+    }
+  }
   const storedModel = try readStoredLocalModel()
   let statusRaw: unknown
   let catalogRaw: unknown

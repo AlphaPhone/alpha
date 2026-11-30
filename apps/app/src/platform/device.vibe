@@ -35,6 +35,22 @@ module web {
   export function native(): boolean {
     return Capacitor.isNativePlatform()
   }
+  /** Whether the page runs inside the native iOS host. @throws {never} */
+  export function isIOS(): boolean {
+    if (!Capacitor.isNativePlatform()) return false
+    const cap = (globalThis as { Capacitor?: { readonly __alphaIOS?: boolean } }).Capacitor
+    return cap?.__alphaIOS === true || Capacitor.getPlatform() === "ios"
+  }
+  /** Whether the page runs inside the native Android host. @throws {never} */
+  export function isAndroidNative(): boolean {
+    return Capacitor.isNativePlatform() && !isIOS()
+  }
+  /** Label of the native iOS on-device intelligence engine exposed by the iOS host. @throws {never} */
+  export function iosOnDeviceEngine(): string {
+    const cap = (globalThis as { Capacitor?: { readonly __alphaIOSEngine?: string } }).Capacitor
+    const label = cap?.__alphaIOSEngine?.trim()
+    return label !== undefined && label !== "" ? label : "Apple FoundationModels (On-Device)"
+  }
   /** Text at `percent` of its size, published for CSS beside the measured scale, and the percent the page then has. @throws {never} */
   export function zoom(percent: number): number {
     document.documentElement.style.fontSize = `${percent}%`
@@ -65,7 +81,7 @@ module web {
     await navigator.clipboard.writeText(text)
   }
 }
-import { alpha, copyToBrowser, marked, native, page, pages, registered, shareWords, showing, zoom } from web
+import { alpha, copyToBrowser, iosOnDeviceEngine, isAndroidNative, isIOS, marked, native, page, pages, registered, shareWords, showing, zoom } from web
 
 /** A native signal stays subscribed for the lifetime of its consumer. */
 export function pluginChanges(subscribe: (notify: () => void) => Promise<{ remove(): Promise<void> }>): Stream.Stream<void> {
@@ -74,7 +90,7 @@ export function pluginChanges(subscribe: (notify: () => void) => Promise<{ remov
     (handle) => Option.isSome(handle) ? ignore(tryPromise(() => handle.value.remove())) : Effect.void,
   )))
 }
-export { native, registered }
+export { iosOnDeviceEngine, isAndroidNative, isIOS, native, registered }
 
 const CheckoutReturn = Schema.Struct({ session: Schema.NullOr(Schema.String.check(Schema.isPattern(/^cs_[A-Za-z0-9_]{1,250}$/))) })
 

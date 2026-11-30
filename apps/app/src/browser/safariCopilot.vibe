@@ -1,0 +1,204 @@
+// spec/app/browser/safariCopilot.md, "Story: Co-pilot Safari with privacy controls and owner-approved actions"; spec/app/approvals/proposal.md, "Story: Be asked before Alpha acts"
+import type { Result as ApprovalResult } from "../../gen/app__approvals__proposal.ts"
+import * as Copilot from "../../gen/app__browser__safariCopilot.effect.vibe"
+import type { Actor, Effect as Out, Event } from "../../gen/app__browser__safariCopilot.effect.vibe"
+import { submitProposal } from "../approvals/approvals.vibe"
+import {
+  SafariExtension,
+  isSensitiveSafariUrl,
+  type SafariActionPayload,
+  type SafariExtensionStatus,
+  type SafariPageSummary,
+  type SafariTabAnalysis,
+} from "../platform/index.vibe"
+import { type Job, Time, answer, contained, createShelf, reacting, run, started, together } from "../runtime/index.vibe"
+
+/** Snapshot of Safari Web Extension status, captured pages, active-tab analysis, and pending action detail. */
+export interface SafariCopilotSnapshot {
+  readonly status?: SafariExtensionStatus
+  readonly pages: readonly SafariPageSummary[]
+  readonly analysis?: SafariTabAnalysis
+  readonly pendingAction?: SafariActionPayload
+  readonly lastActionMessage: string
+}
+
+const emptySnapshot: SafariCopilotSnapshot = {
+  pages: [],
+  lastActionMessage: "",
+}
+
+/** Reactive shelf holding Safari Co-Pilot data beside the verified state machine. */
+export service SafariCopilotShelf {
+  readonly snapshot: () => SafariCopilotSnapshot
+  readonly subscribe: (listener: () => void) => () => void
+  set(next: Partial<SafariCopilotSnapshot>): void
+  nextActionId(): number
+  holdAction(id: number, payload: SafariActionPayload): void
+  takeAction(id: number): SafariActionPayload | undefined
+}
+
+const shelfLayer = Layer.sync(SafariCopilotShelf, () => {
+  const shelf = createShelf<SafariCopilotSnapshot>(emptySnapshot, { reset: () => emptySnapshot })
+  const actions = new Map<number, SafariActionPayload>()
+  let sequence = 1000
+  return {
+    snapshot: shelf.snapshot,
+    subscribe: shelf.subscribe,
+    set: (next: Partial<SafariCopilotSnapshot>) => {
+      shelf.set({ ...shelf.snapshot(), ...next })
+    },
+    nextActionId: () => {
+      sequence += 1
+      return sequence
+    },
+    holdAction: (id: number, payload: SafariActionPayload) => {
+      actions.set(id, payload)
+      shelf.set({ ...shelf.snapshot(), pendingAction: payload })
+    },
+    takeAction: (id: number) => {
+      const held = actions.get(id)
+      actions.delete(id)
+      return held
+    },
+  }
+})
+
+type CopilotWorld = SafariExtension | SafariCopilotShelf | Copilot.Machine
+
+effect function syncFromExtension(): void!!CopilotWorld {
+  const service = try SafariExtension
+  const machine = try Copilot.Machine
+  const shelf = try SafariCopilotShelf
+  if (Copilot.canBind(try machine.get(), service.present, "Phone")) {
+    try contained(machine.send({ type: "bind", present: service.present }, "Phone"), "binding Safari extension")
+  }
+  if (!service.present) return
+  const status = service.status() catch () => undefined
+  const pages = service.capturedPages("", 30) catch () => [] as readonly SafariPageSummary[]
+  shelf.set({ status, pages })
+  if (status !== undefined) {
+    const hasTab = status.activeTabUrl !== null && status.activeTabUrl !== ""
+    const sensitive = isSensitiveSafariUrl(status.activeTabUrl)
+    if (Copilot.canSyncTab(try machine.get(), hasTab, sensitive, "Phone")) {
+      try contained(machine.send({ type: "syncTab", hasTab, sensitive }, "Phone"), "syncing active Safari tab")
+    }
+    const current = try machine.get()
+    if (pages.length > current.captured && Copilot.canCapturePage(current, false, "Phone")) {
+      try contained(machine.send({ type: "capturePage", sensitive: false }, "Phone"), "recording captured Safari pages")
+    }
+  }
+}
+
+effect function savePolicy(passiveCapture: boolean, overlayPill: boolean): void!!CopilotWorld {
+  const service = try SafariExtension
+  const shelf = try SafariCopilotShelf
+  const ok = service.updatePolicy({ passiveCaptureEnabled: passiveCapture, overlayPillEnabled: overlayPill }) catch () => false
+  const prev = shelf.snapshot().status
+  if (ok && prev !== undefined) {
+    shelf.set({ status: { ...prev, passiveCaptureEnabled: passiveCapture, overlayPillEnabled: overlayPill } })
+  }
+}
+
+effect function runTabAnalysis(ticket: number): Event!!CopilotWorld {
+  const service = try SafariExtension
+  const shelf = try SafariCopilotShelf
+  const reply = service.analyzeActiveTab("Check this page for hidden fees, fine print, and conflicts with my saved memory.") catch () => undefined
+  if (reply === undefined) return { type: "finishAnalysis", ticket, ok: false }
+  shelf.set({ analysis: reply })
+  return { type: "finishAnalysis", ticket, ok: reply.ok }
+}
+
+effect function runApprovedAction(actionId: number): Event!!CopilotWorld {
+  const service = try SafariExtension
+  const shelf = try SafariCopilotShelf
+  const held = shelf.takeAction(actionId)
+  if (held === undefined) return { type: "completeAction", actionId, ok: false }
+  const reply = service.enqueueAction({ ...held, approvedByOwner: true }) catch () => undefined
+  const ok = reply?.ok === true
+  shelf.set({
+    pendingAction: undefined,
+    lastActionMessage: ok ? `Queued in Safari: ${held.reason}` : "Could not queue Safari action",
+  })
+  return { type: "completeAction", actionId, ok }
+}
+
+function carry(fx: Out): Job<Event, CopilotWorld, [Actor]> {
+  return match (fx) {
+    when { tag: "SavePolicy", let passiveCapture, let overlayPill }: run("safari-save-policy", savePolicy(passiveCapture, overlayPill), "Phone" as Actor);
+    when { tag: "AnalyzeTab", let ticket }: answer(`safari-analyze-${ticket}`, runTabAnalysis(ticket), { type: "finishAnalysis", ticket, ok: false }, "Phone" as Actor);
+    when { tag: "ExecuteSafariAction", let actionId }: answer(`safari-exec-${actionId}`, runApprovedAction(actionId), { type: "completeAction", actionId, ok: false }, "Phone" as Actor);
+  }
+}
+
+const bindOnStart = started(syncFromExtension(), "binding Safari Co-Pilot extension")
+
+/** Reload live Safari Web Extension status and captured pages from the host. */
+export const refreshSafariCopilot = syncFromExtension()
+
+/** Toggle passive capture or floating overlay pill policy as the owner. */
+export const updateSafariPolicy = (passiveCapture: boolean, overlayPill: boolean) => effect {
+  const machine = try Copilot.Machine
+  if (!Copilot.canSetPolicy(try machine.get(), passiveCapture, overlayPill, "Owner")) return false
+  return try contained(machine.send({ type: "setPolicy", passiveCapture, overlayPill }, "Owner"), "updating Safari capture policy")
+}
+
+/** Run an on-device BS and fee check on the active non-sensitive Safari tab. */
+export const analyzeSafariActiveTab = effect {
+  const machine = try Copilot.Machine
+  if (!Copilot.canAnalyzeTab(try machine.get(), "Owner")) return false
+  return try contained(machine.send({ type: "analyzeTab" }, "Owner"), "analyzing active Safari tab")
+}
+
+/**
+ * Propose a Safari action through Alpha's real Approvals overlay; execution runs only after explicit owner approval.
+ */
+export const proposeSafariAction = (
+  payload: Omit<SafariActionPayload, "approvedByOwner">,
+  actor: Actor = "Agent",
+) => effect {
+  const machine = try Copilot.Machine
+  const shelf = try SafariCopilotShelf
+  const service = try SafariExtension
+  const time = try Time
+  const actionId = shelf.nextActionId()
+  if (!Copilot.canProposeAction(try machine.get(), actionId, actor)) return false
+  const proposed = try contained(machine.send({ type: "proposeAction", actionId }, actor), "proposing Safari action")
+  if (!proposed) return false
+  const fullPayload: SafariActionPayload = { ...payload, approvedByOwner: false }
+  shelf.holdAction(actionId, fullPayload)
+  const now = try time.now()
+  const expires = now + 120_000
+  const queued = try submitProposal(
+    {
+      id: actionId,
+      proposalId: `safari-action-${actionId}`,
+      title: `Run Safari action on ${payload.targetDomain}?`,
+      detail: payload.reason,
+      operation: "Change",
+      available: service.present,
+      execute: async (): Promise<ApprovalResult> => {
+        const current = await Effect.runPromise(machine.get())
+        if (!Copilot.canApproveAction(current, actionId, "Owner")) return "Failed"
+        const approved = await Effect.runPromise(contained(machine.send({ type: "approveAction", actionId }, "Owner"), "approving Safari action"))
+        return approved ? "Done" : "Failed"
+      },
+    },
+    expires,
+    { presentNow: true },
+  )
+  if (!queued) {
+    shelf.takeAction(actionId)
+    shelf.set({ pendingAction: undefined })
+    if (Copilot.canDeclineAction(try machine.get(), actionId, "Owner")) {
+      try contained(machine.send({ type: "declineAction", actionId }, "Owner"), "clearing unqueued Safari action")
+    }
+  }
+  return queued
+}
+
+/** Safari Co-Pilot state machine, reactive shelf, and host binder for the Browser area. */
+export const safariCopilot = together(
+  shelfLayer,
+  reacting(Copilot, { carry }),
+  bindOnStart,
+)

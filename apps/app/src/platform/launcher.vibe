@@ -1,5 +1,6 @@
 // spec/app/home/index.md, "Story: Open an app"; spec/app/home/index.md, "Story: See the apps on this phone"
 import type { InstalledApp, SystemClient } from "@elizaos/os-bridges"
+import { isIOS } from "./device.vibe"
 
 module held {
   import type * as SystemBridge from "@elizaos/os-bridges"
@@ -80,6 +81,7 @@ export const phoneLauncher = Layer.effect(Launcher, effect {
   const refusalOf = (cause: unknown) => loaded.launcherRefusalCode(cause) ?? "failed"
   return {
     effect presentation() {
+      if (isIOS()) return { phone: false, launcher: false, assistant: false }
       const launch = tryPromise(() => system.getLaunchInfo()) catch () => ({ assistant: false })
       const status = tryPromise(() => system.getStatus()) catch () => undefined
       const launcher = status?.roles.some((role) => role.role === "home" && role.available && role.held) === true

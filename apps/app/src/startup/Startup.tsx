@@ -28,7 +28,7 @@ import type { Machine as RecoveryMachine } from "../../gen/app__startup__recover
 import { useMachine as useRecovery } from "../../gen/app__startup__recovery.react.ts";
 import { type Side, risky, sideOf } from "../../gen/app__startup__recovery.ts";
 import { type Key, word } from "../../gen/app__startup__steps.ts";
-import { type Agent, native, testMocks } from "../platform/index.vibe";
+import { type Agent, isIOS, native, testMocks } from "../platform/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed, Time } from "../runtime/index.vibe";
 import { StartupDesk, retryAgentConnection } from "./boot.vibe";
@@ -179,7 +179,7 @@ export function StartupOverlay({
         <StartupFailureScreen
           kind={failureKind}
           version={version}
-          platform={native() ? "android" : "web"}
+          platform={isIOS() ? "ios" : native() ? "android" : "web"}
           withoutWebView={surface.page === "Unbuildable"}
           saving={saving}
           unsaved={unsaved}

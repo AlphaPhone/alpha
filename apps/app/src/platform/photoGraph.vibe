@@ -1,0 +1,105 @@
+// spec/app/platform/index.md, "On-device Safari co-pilot and Photo Graph stay gated to hosts that register their native plugins"; spec/app/photos/memoryGraph.md, "Story: Index screenshots on device for Photo Graph"
+import { nativeExtensionAdmitted } from "../../gen/app__platform.effect.vibe"
+import { native, registered } from "./device.vibe"
+
+/** One indexed on-device Photo Graph or unified memory record returned by `ElizaPhotoGraph`. */
+export interface PhotoGraphRecord {
+  readonly id: string
+  readonly source: string
+  readonly kind: string
+  readonly title: string
+  readonly summary: string
+  readonly url: string | null
+  readonly placeName: string | null
+  readonly merchant: string | null
+  readonly amountText: string | null
+  readonly latitude: number | null
+  readonly longitude: number | null
+  readonly deadlineAt: string | null
+  readonly capturedAt: string
+}
+
+/** Incremental Vision OCR screenshot scan summary returned by `ElizaPhotoGraph`. */
+export interface PhotoGraphScanResult {
+  readonly totalAssets: number
+  readonly scannedAssets: number
+  readonly newlyIndexed: number
+  readonly statusText: string
+}
+
+/** On-device memory question answer returned by `ElizaPhotoGraph`. */
+export interface PhotoGraphAnswer {
+  readonly answer: string
+  readonly engine: string
+}
+
+/** The phone's Photo Graph plugin could not be reached or refused the call. */
+export error PhotoGraphUnread { cause: unknown }
+
+module held {
+  import { plugin as capacitorPlugin } from "./capacitor.ts"
+  import type { PhotoGraphAnswer, PhotoGraphRecord, PhotoGraphScanResult } from "./photoGraph.vibe"
+
+  interface PhotoGraphPlugin {
+    scanScreenshots(options?: { readonly screenshotsOnly?: boolean; readonly limit?: number }): Promise<PhotoGraphScanResult>
+    runDemoOCR(): Promise<{ readonly indexed: number }>
+    searchMemory(options?: { readonly query?: string; readonly limit?: number }): Promise<{ readonly records: readonly PhotoGraphRecord[] }>
+    getSavedPlaces(): Promise<{ readonly places: readonly PhotoGraphRecord[] }>
+    getUpcomingDeadlines(options?: { readonly withinDays?: number }): Promise<{ readonly deadlines: readonly PhotoGraphRecord[] }>
+    armGeofences(): Promise<{ readonly ok: boolean; readonly armedCount?: number }>
+    askMemory(options: { readonly question: string }): Promise<PhotoGraphAnswer>
+  }
+
+  let made: PhotoGraphPlugin | undefined
+  /** Capacitor proxy for `ElizaPhotoGraph`, bound once for the life of the page. @throws {never} */
+  export function client(): PhotoGraphPlugin {
+    return (made ??= capacitorPlugin<PhotoGraphPlugin>("ElizaPhotoGraph"))
+  }
+}
+import { client } from held
+
+/** The phone's on-device Photo Graph service, gated to hosts that register `ElizaPhotoGraph`. */
+export service PhotoGraph {
+  readonly present: boolean
+  scanScreenshots(limit?: number): PhotoGraphScanResult!PhotoGraphUnread
+  runDemoOCR(): number!PhotoGraphUnread
+  searchMemory(query?: string, limit?: number): ReadonlyArray<PhotoGraphRecord>!PhotoGraphUnread
+  savedPlaces(): ReadonlyArray<PhotoGraphRecord>!PhotoGraphUnread
+  upcomingDeadlines(withinDays?: number): ReadonlyArray<PhotoGraphRecord>!PhotoGraphUnread
+  armGeofences(): { readonly ok: boolean; readonly armedCount: number }!PhotoGraphUnread
+  askMemory(question: string): PhotoGraphAnswer!PhotoGraphUnread
+}
+
+const pluginName = "ElizaPhotoGraph"
+
+const absent = (): PhotoGraphUnread => new PhotoGraphUnread({ cause: "no Photo Graph plugin on this host" })
+
+/** On the phone: native `ElizaPhotoGraph` plugin when registered by the host. */
+export const phonePhotoGraph = Layer.sync(PhotoGraph, () => {
+  const present = nativeExtensionAdmitted(native(), registered(pluginName))
+  const called = <A>(run: () => Promise<A>) => present
+    ? tryPromise({ try: run, catch: (cause) => new PhotoGraphUnread({ cause }) })
+    : fail(absent())
+  return {
+    present,
+    scanScreenshots: (limit = 250) => called(() => client().scanScreenshots({ screenshotsOnly: true, limit })),
+    runDemoOCR: () => Effect.map(called(() => client().runDemoOCR()), (reply) => reply.indexed),
+    searchMemory: (query = "", limit = 40) => Effect.map(called(() => client().searchMemory({ query, limit })), (reply) => reply.records),
+    savedPlaces: () => Effect.map(called(() => client().getSavedPlaces()), (reply) => reply.places),
+    upcomingDeadlines: (withinDays = 30) => Effect.map(called(() => client().getUpcomingDeadlines({ withinDays })), (reply) => reply.deadlines),
+    armGeofences: () => Effect.map(called(() => client().armGeofences()), (reply) => ({ ok: reply.ok, armedCount: reply.armedCount ?? 0 })),
+    askMemory: (question: string) => called(() => client().askMemory({ question })),
+  }
+})
+
+/** In a browser: no native Photo Graph plugin. */
+export const browserPhotoGraph = Layer.succeed(PhotoGraph, {
+  present: false,
+  scanScreenshots: () => fail(absent()),
+  runDemoOCR: () => fail(absent()),
+  searchMemory: () => fail(absent()),
+  savedPlaces: () => fail(absent()),
+  upcomingDeadlines: () => fail(absent()),
+  armGeofences: () => fail(absent()),
+  askMemory: () => fail(absent()),
+})

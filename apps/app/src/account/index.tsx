@@ -1,6 +1,6 @@
 // spec/app/account/billing.md, "The plans and their prices are read from Cloud, and only the newest reading is taken"; spec/app/settings/index.md, "Each page links to what another area owns there"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"; spec/kit/read.md, "Story: Read from outside"
 import { AuthMark, Button, cn, Dialog, DialogContent, DialogTitle, Input, Sheet, SheetContent, Spinner, StatusDot } from "@repo/ui";
-import { ChevronDown, RotateCw, Ticket, X } from "lucide-react";
+import { ChevronDown, RotateCw, Ticket } from "lucide-react";
 import { normalizeSubscriptionCode, type SnapshotSubscription } from "@elizaos/cloud";
 import { Effect, Exit, Layer } from "effect";
 import { type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
@@ -443,11 +443,10 @@ export function AccountSheetFrame({ open, onClose, children }: { open: boolean; 
     <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent
         title="Account"
-        className="max-h-dvh max-w-105 gap-2.5 before:hidden bg-background px-6.5 pt-9 pb-[max(--spacing(7),var(--alpha-safe-bottom))] text-foreground [&_h2]:flex [&_h2]:min-h-12 [&_h2]:items-center [&_h2]:text-title"
+        closeLabel="Close Account"
+        className="max-h-[min(84dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(31)))] max-w-105 gap-2.5 bg-background px-6 pt-7 pb-[max(--spacing(5),var(--alpha-safe-bottom))] text-foreground [&_h2]:flex [&_h2]:min-h-10 [&_h2]:items-center [&_h2]:text-title"
         actions={<Button variant="secondary" className="mt-2 rounded-lg" onClick={onClose}>Done</Button>}
       >
-        <span aria-hidden className="absolute inset-x-0 top-3 mx-auto h-1 w-8 rounded-full bg-border" />
-        <Button variant="ghost" size="icon" aria-label="Close Account" className="absolute top-9 right-6.5 size-12" onClick={onClose}><X /></Button>
         {children}
       </SheetContent>
     </Sheet>

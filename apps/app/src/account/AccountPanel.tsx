@@ -4,7 +4,7 @@ import { Cpu } from "lucide-react";
 import { renewOffered, type Trouble as SessionTrouble } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
-import type { AiMode } from "../platform/index.vibe";
+import { type AiMode, iosOnDeviceEngine, isIOS } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { BillingView } from "./BillingView.tsx";
 import { GoogleView } from "./GoogleView.tsx";
@@ -75,7 +75,7 @@ export function AccountPanel({
   const localMode = shelf.aiMode === "local";
 
   return (
-    <div className="space-y-3 overflow-y-auto">
+    <div className="space-y-3">
       <VerifiedProfileSummary profile={profile} aiMode={shelf.aiMode} />
 
       {sesState && sesState.notice === "SignedOut" ? (
@@ -142,7 +142,7 @@ export function AccountPanel({
               ) : localMode ? (
                 <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
                   <Cpu aria-hidden className="size-4 shrink-0" />
-                  <span className="truncate">{shelf.localModel}</span>
+                  <span className="truncate">{isIOS() ? iosOnDeviceEngine() : shelf.localModel}</span>
                 </p>
               ) : null}
               {showRenew ? (

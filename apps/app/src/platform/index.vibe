@@ -55,3 +55,5 @@ export * from "./voice.vibe"
 export * from "./wifi.vibe"
 
 export * from "./clock-alerts.vibe"
+export * from "./safariExtension.vibe"
+export * from "./photoGraph.vibe"

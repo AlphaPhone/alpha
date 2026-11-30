@@ -151,14 +151,18 @@ pure def lawTheWalletRequiresTheLaunchKey(launchKey: bool): bool =
 The old agent had no allowlist: every action its plugins registered could
 run. The pack's plugins register those same actions under the pinned
 eliza's names, and Alpha's `alpha-apps` product plugin registers
-`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_WORLD`, `REMINDERS_MANAGE` and
-`DEVICE_CONTROL`.
+`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_WORLD`, `REMINDERS_MANAGE`,
+`DEVICE_CONTROL`, `MEMORY_GRAPH` and `SAFARI_COPILOT`.
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
 model's to decide. `DEVICE_CONTROL` lets the agent observe and act inside
 an owner-approved third-party app within the lease and screen-safety rules
-of `spec/app/control/index.md`. Eliza's
+of `spec/app/control/index.md`. `MEMORY_GRAPH` searches the owner's unified
+on-device Safari and Photo Graph memory (saved places, receipts, return
+deadlines) and `SAFARI_COPILOT` inspects the active non-sensitive Safari tab
+and proposes owner-approved Safari actions without ever executing without
+owner approval. Eliza's
 wallet module registers `WALLET`, which reads the wallet and asks for a
 transfer and can approve none.
 `BROWSER_OPEN` hands a web page the owner asks for to the screen they asked
@@ -174,7 +178,7 @@ calculator.
 ```quint
 pure val productPluginName: str = "alpha-apps"
 pure val coreActions: List[str] = List("REPLY", "IGNORE", "NONE")
-pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL")
+pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT")
 pure val allowedActions: List[str] = List(
   "REPLY", "IGNORE", "NONE",
   "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
@@ -186,7 +190,7 @@ pure val allowedActions: List[str] = List(
   "BROWSER", "BROWSER_BACK", "BROWSER_FORWARD", "BROWSER_RELOAD", "BROWSER_OPEN",
   "NOTES_LIST", "NOTES_GET", "NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_RESTORE", "NOTES_MOVE",
   "PROPOSE_DEVICE_ACTION", "VIEWS",
-  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL",
+  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT",
   "WALLET"
 )
 pure def lawCoreActionsAreAlwaysAllowed(a: str): bool = coreActions.includes(a) implies allowedActions.includes(a)
@@ -493,6 +497,9 @@ pure val pageRoutesTasksWallet: List[Route] = List(
   { method: Post, path: "/api/alpha/local-llm/mode", stream: false },
   { method: Post, path: "/api/alpha/local-llm/activate", stream: false },
   { method: Post, path: "/api/alpha/local-llm/delete", stream: false },
+  { method: Get, path: "/api/alpha/memory/search", stream: false },
+  { method: Post, path: "/api/alpha/memory/records", stream: false },
+  { method: Post, path: "/api/alpha/memory/safari-action", stream: false },
 )
 pure val controlLeasePath = "/api/alpha/control/lease"
 pure val controlStopPath = "/api/alpha/control/stop"

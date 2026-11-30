@@ -43,7 +43,7 @@ import { type Backs, home } from "../shell/index.vibe";
 import { isCommsView } from "../shell/views.tsx";
 import { type MediaCard, type MediaNote, MediaReview, namedReviewQuery } from "./media-review.vibe";
 import type { Agent } from "../platform/index.vibe";
-import { native, type Device } from "../platform/index.vibe";
+import { isIOS, native, type Device } from "../platform/index.vibe";
 import type { NoteStore } from "../platform/index.vibe";
 import type { Machine as NotesMachine } from "../../gen/app__notes.effect.vibe";
 import type { Documents } from "../platform/index.vibe";
@@ -392,7 +392,7 @@ function readCanvasMetrics(runtime: AssistantProps["runtime"]): { bar: number; l
     const found = yield* Effect.serviceOption(CanvasMachine);
     if (Option.isNone(found)) return { bar: 0, lift: 0 };
     const state = yield* found.value.get();
-    return { bar: state.bar, lift: state.covered ? Math.max(0, state.base.h - state.visible) : 0 };
+    return { bar: state.bar, lift: !isIOS() && state.covered ? Math.max(0, state.base.h - state.visible) : 0 };
   }));
   return held._tag === "Success" ? held.value : { bar: 0, lift: 0 };
 }

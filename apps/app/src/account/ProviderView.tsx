@@ -4,7 +4,7 @@ import { Cpu, HardDrive } from "lucide-react";
 import { useState } from "react";
 import { shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
-import type { LocalLlmModel } from "../platform/index.vibe";
+import { iosOnDeviceEngine, isIOS, type LocalLlmModel } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import {
   type AccountRuntime,
@@ -193,7 +193,26 @@ function LocalModelsSection({
   );
 }
 
-/** AI execution mode switcher (On-Device Gemma 4 / Alpha Cloud / Own Key), local GGUF catalog, and API key management UI. */
+/** Native iOS on-device intelligence status card replacing Android GGUF downloads on iOS. */
+function IOSOnDeviceIntelligenceSection() {
+  const engine = iosOnDeviceEngine();
+  return (
+    <ListGroup heading="On-device intelligence">
+      <ListRow
+        title={engine}
+        detail="Private on-device inference — no model downloads or sign-in required"
+        trailing={<StatusDot status="ok" label="Ready" showLabel />}
+      />
+      <ListRow
+        title="Apple Vision OCR & Photo Graph"
+        detail="Local SQLite FTS5 memory graph & Safari Co-Pilot"
+        trailing={<StatusDot status="ok" label="Active" showLabel />}
+      />
+    </ListGroup>
+  );
+}
+
+/** AI execution mode switcher (On-Device / Alpha Cloud / Own Key), local catalog, and API key management UI. */
 export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) {
   const provider = useAccountTimed(runtime, useProvider);
   const shelf = useAccountShelf(runtime);
@@ -210,6 +229,8 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const removeTextEvent = { type: "removeKey", kind: "TextKey", busy: false, origin: "ByOwner", now: untimed } as const;
   const removeVoiceEvent = { type: "removeKey", kind: "VoiceKey", busy: false, origin: "ByOwner", now: untimed } as const;
 
+  const onIOS = isIOS();
+  const activeLocalModelLabel = onIOS ? iosOnDeviceEngine() : shelf.localModel;
   const aiMode = shelf.aiMode;
   const activeDotLabel = aiMode === "local"
     ? "On-device"
@@ -229,7 +250,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
         {aiMode === "local" ? (
           <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
             <Cpu aria-hidden className="size-4 shrink-0" />
-            <span className="truncate">{shelf.localModel}</span>
+            <span className="truncate">{activeLocalModelLabel}</span>
           </p>
         ) : null}
         <div className="flex flex-wrap gap-2">
@@ -237,7 +258,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             variant={aiMode === "local" ? "primary" : "secondary"}
             size="sm"
             onClick={() => {
-              void setAccountAiMode(runtime, "local", shelf.localModel).then(() => { localLlm.refresh(); });
+              void setAccountAiMode(runtime, "local", onIOS ? activeLocalModelLabel : shelf.localModel).then(() => { localLlm.refresh(); });
             }}
           >
             On-Device (No Sign-In)
@@ -270,7 +291,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
         </div>
       </Card>
 
-      <LocalModelsSection runtime={runtime} localLlm={localLlm} />
+      {onIOS ? <IOSOnDeviceIntelligenceSection /> : <LocalModelsSection runtime={runtime} localLlm={localLlm} />}
 
       <ListGroup heading="Saved keys">
         <ListRow

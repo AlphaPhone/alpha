@@ -1,7 +1,7 @@
 // spec/app/passwords/index.md, "Story: Unlock my passwords"; spec/app/passwords/index.md, "Story: Add, change and delete a password"; spec/app/passwords/index.md, "Story: Recover a damaged vault"; spec/app/passwords/index.md, "Story: Fill passwords in"
 import { Banner, Button, Card, ConfirmDialog, EmptyState, ListGroup, ListRow, SearchField, Sheet, SheetContent, Spinner, StatusDot } from "@repo/ui";
 import { Effect } from "effect";
-import { KeyRound, Lock, Plus, ShieldAlert, Unlock, X } from "lucide-react";
+import { KeyRound, Lock, Plus, ShieldAlert, Unlock } from "lucide-react";
 import { useMemo, useSyncExternalStore } from "react";
 import { useMachine as usePasswords } from "../../gen/app__passwords.react.ts";
 import { useMachine as useLayers } from "../../gen/app__shell__layers.react.ts";
@@ -199,12 +199,10 @@ export function PasswordsOverlay({ runtime }: Shown<Resident>) {
         <Sheet open={isTop} onOpenChange={(open) => { if (!open) onClose(); }}>
           <SheetContent
             title="Password manager"
-            className="max-h-dvh max-w-105 gap-3 overflow-y-auto bg-background px-6 pt-8 pb-7 text-foreground"
+            closeLabel="Close Password manager"
+            className="max-h-[min(84dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(31)))] max-w-105 gap-3 bg-background px-6 pt-7 pb-[max(--spacing(5),var(--alpha-safe-bottom))] text-foreground"
             actions={<Button variant="secondary" onClick={onClose}>Done</Button>}
           >
-            <Button variant="ghost" size="icon" aria-label="Close Password manager" className="absolute top-6 right-5 size-10" onClick={onClose}>
-              <X />
-            </Button>
             <PasswordsBody runtime={runtime} machine={passwordsMachine} />
           </SheetContent>
         </Sheet>

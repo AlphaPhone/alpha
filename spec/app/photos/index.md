@@ -10,6 +10,8 @@ lists only what the camera took there. A change to many photos is a
 [Photos for Alpha](./agent.md), and what the owner confirms there is carried
 out here; a photo opened full screen, its editing and its video trim are the
 [Viewer](./viewer.md); deleted items wait in [Recently deleted](./trash.md);
+on-device Vision OCR indexing of screenshots, saved places and return deadlines
+is [Photo Graph](./memoryGraph.md);
 the senders are [Who acts on photos](./actor.md). Photos are taken in the
 [Camera](../camera/). The shell decides when Photos is showing and from
 where; Notices shows Undo and says when it is gone.

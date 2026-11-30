@@ -1,0 +1,176 @@
+// spec/app/photos/memoryGraph.md, "Story: Index screenshots on device for Photo Graph"
+import * as Graph from "../../gen/app__photos__memoryGraph.effect.vibe"
+import type { Effect as Out, Event, MemoryFilter } from "../../gen/app__photos__memoryGraph.effect.vibe"
+import { PhotoGraph, type PhotoGraphAnswer, type PhotoGraphRecord } from "../platform/index.vibe"
+import { type Job, answer, contained, createShelf, reacting, run, started, together } from "../runtime/index.vibe"
+
+/** Snapshot of indexed Photo Graph records, places, deadlines, and latest on-device answer. */
+export interface PhotoGraphSnapshot {
+  readonly records: readonly PhotoGraphRecord[]
+  readonly places: readonly PhotoGraphRecord[]
+  readonly deadlines: readonly PhotoGraphRecord[]
+  readonly statusText: string
+  readonly pendingQuestion: string
+  readonly answer?: PhotoGraphAnswer
+}
+
+const emptySnapshot: PhotoGraphSnapshot = {
+  records: [],
+  places: [],
+  deadlines: [],
+  statusText: "",
+  pendingQuestion: "",
+}
+
+/** Reactive shelf holding Photo Graph rows and answers beside the verified state machine. */
+export service PhotoGraphShelf {
+  readonly snapshot: () => PhotoGraphSnapshot
+  readonly subscribe: (listener: () => void) => () => void
+  set(next: Partial<PhotoGraphSnapshot>): void
+  setQuestion(question: string): void
+}
+
+const shelfLayer = Layer.sync(PhotoGraphShelf, () => {
+  const shelf = createShelf<PhotoGraphSnapshot>(emptySnapshot, { reset: () => emptySnapshot })
+  return {
+    snapshot: shelf.snapshot,
+    subscribe: shelf.subscribe,
+    set: (next: Partial<PhotoGraphSnapshot>) => {
+      shelf.set({ ...shelf.snapshot(), ...next })
+    },
+    setQuestion: (pendingQuestion: string) => {
+      shelf.set({ ...shelf.snapshot(), pendingQuestion })
+    },
+  }
+})
+
+type PhotoGraphWorld = PhotoGraph | PhotoGraphShelf | Graph.Machine
+
+effect function refreshSnapshot(): { readonly records: readonly PhotoGraphRecord[]; readonly places: readonly PhotoGraphRecord[]; readonly deadlines: readonly PhotoGraphRecord[] }!!(PhotoGraph | PhotoGraphShelf) {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  const records = (service.searchMemory("", 50) catch () => [] as readonly PhotoGraphRecord[])
+  const places = (service.savedPlaces() catch () => [] as readonly PhotoGraphRecord[])
+  const deadlines = (service.upcomingDeadlines(30) catch () => [] as readonly PhotoGraphRecord[])
+  shelf.set({ records, places, deadlines })
+  return { records, places, deadlines }
+}
+
+effect function runScan(ticket: number): Event!!PhotoGraphWorld {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  const scan = service.scanScreenshots(250) catch () => undefined
+  const loaded = try refreshSnapshot()
+  const added = scan?.newlyIndexed ?? loaded.records.length
+  if (scan !== undefined) shelf.set({ statusText: scan.statusText })
+  return {
+    type: "finishScan",
+    ticket,
+    added: Math.max(0, added),
+    places: loaded.places.length,
+    deadlines: loaded.deadlines.length,
+  }
+}
+
+effect function syncGeofences(): void!!PhotoGraphWorld {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  const reply = service.armGeofences() catch () => undefined
+  if (reply !== undefined) {
+    shelf.set({ statusText: reply.ok ? `Armed ${reply.armedCount} place geofences` : "Geofences unavailable" })
+  }
+}
+
+effect function runAsk(ticket: number): Event!!PhotoGraphWorld {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  const question = shelf.snapshot().pendingQuestion.trim()
+  if (question === "") return { type: "answerMemory", ticket, ok: false }
+  const reply = service.askMemory(question) catch () => undefined
+  if (reply === undefined) return { type: "answerMemory", ticket, ok: false }
+  shelf.set({ answer: reply })
+  return { type: "answerMemory", ticket, ok: true }
+}
+
+function carry(fx: Out): Job<Event, PhotoGraphWorld, []> {
+  return match (fx) {
+    when { tag: "RunScan", let ticket }: answer(`photo-graph-scan-${ticket}`, runScan(ticket), { type: "finishScan", ticket, added: 0, places: 0, deadlines: 0 });
+    when { tag: "SyncGeofences", let count }: run(`photo-graph-geofences-${count}`, syncGeofences());
+    when { tag: "AskPhotoMemory", let ticket }: answer(`photo-graph-ask-${ticket}`, runAsk(ticket), { type: "answerMemory", ticket, ok: false });
+  }
+}
+
+const bindOnStart = started(effect {
+  const service = try PhotoGraph
+  const machine = try Graph.Machine
+  if (Graph.canBind(try machine.get(), service.present)) {
+    try contained(machine.send({ type: "bind", present: service.present }), "binding Photo Graph availability")
+  }
+  if (!service.present) return
+  const loaded = try refreshSnapshot()
+  if (loaded.records.length > 0 && Graph.canStartScan(try machine.get())) {
+    const startedScan = try contained(machine.send({ type: "startScan" }), "hydrating initial Photo Graph snapshot")
+    if (startedScan) {
+      const current = try machine.get()
+      if (Graph.canFinishScan(current, current.scanTicket, loaded.records.length, loaded.places.length, loaded.deadlines.length)) {
+        try contained(machine.send({
+          type: "finishScan",
+          ticket: current.scanTicket,
+          added: loaded.records.length,
+          places: loaded.places.length,
+          deadlines: loaded.deadlines.length,
+        }), "recording hydrated Photo Graph snapshot")
+      }
+    }
+  }
+}, "binding Photo Graph host")
+
+/** Trigger an on-device Vision OCR scan of device screenshots. */
+export const scanPhotoGraph = effect {
+  const machine = try Graph.Machine
+  if (!Graph.canStartScan(try machine.get())) return false
+  return try contained(machine.send({ type: "startScan" }), "starting Vision OCR screenshot scan")
+}
+
+/** Arm local CoreLocation geofences for saved places, capped at twenty regions. */
+export const armPhotoGraphGeofences = effect {
+  const machine = try Graph.Machine
+  const shelf = try PhotoGraphShelf
+  const requested = shelf.snapshot().places.length
+  if (!Graph.canArmGeofences(try machine.get(), requested)) return false
+  return try contained(machine.send({ type: "armGeofences", requested }), "arming Photo Graph place geofences")
+}
+
+/** Switch the active Photo Graph category filter. */
+export const selectPhotoGraphFilter = (category: MemoryFilter) => effect {
+  const machine = try Graph.Machine
+  if (!Graph.canSetFilter(try machine.get(), category)) return false
+  return try contained(machine.send({ type: "setFilter", category }), "changing Photo Graph filter")
+}
+
+/** Ask an on-device question over the indexed Photo Graph memory. */
+export const askPhotoGraphMemory = (question: string) => effect {
+  const trimmed = question.trim()
+  if (trimmed === "") return false
+  const machine = try Graph.Machine
+  const shelf = try PhotoGraphShelf
+  if (!Graph.canAskMemory(try machine.get())) return false
+  shelf.setQuestion(trimmed)
+  return try contained(machine.send({ type: "askMemory" }), "asking Photo Graph memory")
+}
+
+/** Filter Photo Graph records by the verified machine's selected category. */
+export function filterPhotoGraphRecords(records: readonly PhotoGraphRecord[], category: MemoryFilter): readonly PhotoGraphRecord[] {
+  if (category === "AllMemories") return records
+  if (category === "Places") return records.filter((r) => r.kind === "place" || r.placeName !== null)
+  if (category === "Deadlines") return records.filter((r) => r.deadlineAt !== null && r.deadlineAt !== "")
+  if (category === "Receipts") return records.filter((r) => r.kind === "receipt")
+  return records.filter((r) => r.source === "safari_page" || r.source === "safariPage")
+}
+
+/** Photo Graph state machine, reactive shelf, and host binder for the Photos area. */
+export const memoryGraph = together(
+  shelfLayer,
+  reacting(Graph, { carry }),
+  bindOnStart,
+)

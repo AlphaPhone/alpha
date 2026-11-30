@@ -74,8 +74,7 @@ import { useMachine as useLayers } from "../../gen/app__shell__layers.react.ts";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import { listed, pageInert, top } from "../../gen/app__shell__layers.ts";
 import type { Alpha } from "../runtime/ui.tsx";
-import type { Device } from "../platform/index.vibe";
-import type { SystemSettings } from "../platform/index.vibe";
+import { isIOS, type Device, type SystemSettings } from "../platform/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import type { Time } from "../runtime/index.vibe";
@@ -325,6 +324,7 @@ function General({ runtime, alpha, common }: PageProps) {
       alerts={onPhone ? reading(facts, "Alerts") : browserAlertReading(browserAlerts)}
       image={pages?.image ?? false}
       onPhone={onPhone}
+      showCarrier={!isIOS()}
       reviewing={reset.state !== undefined && loading(reset.state.review)}
       onErase={reset.can(erase) ? () => void reset.send(erase) : undefined}
       said={reset.state && saidNames[reset.state.said]}
@@ -373,7 +373,7 @@ function Privacy({ runtime, alpha, common }: PageProps) {
   return (
     <>
       {recovery}
-      <SettingsPrivacyPage {...common} {...shown} onPhone={pages?.phone ?? false} onSetUpAccess={can(review) ? () => void send(review) : undefined}>
+      <SettingsPrivacyPage {...common} {...shown} onPhone={pages?.phone ?? false} showAccessSetup={!isIOS()} onSetUpAccess={can(review) ? () => void send(review) : undefined}>
         {alpha.slot("settings/voice")}
         <ListenerControls runtime={runtime} common={common} />
       </SettingsPrivacyPage>
@@ -490,6 +490,7 @@ function App({ runtime, alpha, common, app }: PageProps & { app: "inbox" | "work
       {...common}
       app={app}
       onPhone={phone}
+      showAndroidRows={!isIOS()}
       calendarStatus={app === "calendar" ? calendarStatuses[status] : undefined}
       inboxWatch={notices?.supported && delivery ? {
         phase: delivery.notificationsAllowed === false ? "noLongerAllowed" : inboxWatchPhases[delivery.status],
