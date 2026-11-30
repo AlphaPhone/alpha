@@ -10,9 +10,9 @@ import * as Plan from "../../gen/app__account__plan.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import { Cloud, Device } from "../platform/index.vibe"
-import { type Job, type Time, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, Time, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { type AccountIdentity, AccountShelf, type NativeVerdict, identityFromSignInAccount, productionEnvironment, readSignInReadiness, readSignInStatus, signInBridge, verdictFromNative } from "./bridge.vibe"
-import { accountIdNumber, nowMillis, toMillis } from "./clock.vibe"
+import { nowMillis, toMillis } from "./clock.vibe"
 import { normalizePhoneNumber } from "./phone.ts"
 
 SignIn.opaque.international = normalizePhoneNumber
@@ -199,12 +199,7 @@ effect function sendOtpCode(ticket: number, method: Session.Method, address: str
   const signIn = try SignIn.Machine
   const current = try signIn.get()
   const nextAttempt = current.attempt + 1
-  if (bridge === undefined) {
-    if (method === "Phone" && !address.startsWith("+")) {
-      return { type: "sent", ticket, accepted: false, now: untimed }
-    }
-    return { type: "sent", ticket, accepted: true, now: untimed }
-  }
+  if (bridge === undefined) return { type: "sent", ticket, accepted: false, now: untimed }
   const resolved = keeps > 0
     ? effect {
         const prevNative = try shelf.nativeAttempt(keeps)
@@ -258,11 +253,7 @@ effect function verifyOtpCode(ticket: number, attempt: number, code: string): Si
   }
   const verifiedCode = parsed.value
   if (bridge === undefined) {
-    const acct = accountIdNumber(state.address || "owner@alpha.test")
-    const nowMs = try nowMillis()
-    const identity = { id: acct, userId: `user-${acct}`, organizationId: `org-${acct}`, credentialId: `cred-${acct}`, email: "", phone: "", name: "", endsAt: nowMs + 30 * 86_400_000 }
-    try storePendingSignIn(identity, state.method, state.address, false)
-    return { type: "verified", ticket, verdict: "Passed", account: acct, factor: state.factor, free, now: untimed }
+    return { type: "verified", ticket, verdict: "Unreachable", account: 0, factor: state.factor, free, now: untimed }
   }
   const nativeId = try shelf.nativeAttempt(attempt)
   if (nativeId === undefined) {
@@ -349,7 +340,6 @@ function carrySignIn(fx: SignIn.Effect): Job<SignIn.Event, SignInPorts, []> {
     when { tag: "OpenBrowser", let tab }: run("open google sign-in", openGoogleSignIn(tab));
     when { tag: "SendCode", let ticket, let method, let address, let keeps }: answer("send code", sendOtpCode(ticket, method, address, keeps), { type: "sent", ticket, accepted: false, now: untimed });
     when { tag: "Verify", let ticket, let attempt, let code }: answer("verify code", verifyOtpCode(ticket, attempt, code), { type: "verified", ticket, verdict: "Unreachable", account: 0, factor: "Totp", free: true, now: untimed });
-    when { tag: "AskPasskey", let ticket, let attempt }: answer("ask passkey", verifyOtpCode(ticket, attempt, "000000"), { type: "verified", ticket, verdict: "Unreachable", account: 0, factor: "Passkey", free: true, now: untimed });
     when { tag: "Withdraw", let ticket }: answer("withdraw sign-in", withdrawAttempt(ticket), { type: "cancelled", ticket });
     when { tag: "Abandon", let attempt }: run("abandon attempt", abandonAttempt(attempt));
     when { tag: "DropSignIn" }: run("drop unverified sign-in", effect { try (try AccountShelf).setPendingSignIn(undefined) });
@@ -387,8 +377,20 @@ const watchSignInSettled = started(effect {
   })
 }, "sign-in settled watcher")
 
+const tickResendCountdown = started(effect {
+  const shelf = try AccountShelf
+  const signIn = try SignIn.Machine
+  const time = try Time
+  const deadlines = Stream.changes(Stream.map(signIn.changes, (state) => (state.step === "Code" ? state.resendAt : 0)))
+  const ticks = Stream.switchMap(deadlines, (deadline) => deadline <= 0
+    ? Stream.empty
+    : Stream.takeUntil(Stream.concat(Stream.fromEffect(time.now()), Stream.fromEffectSchedule(time.now(), Schedule.spaced("1 second"))), (now) => now >= deadline))
+  try Stream.runForEach(ticks, (now) => shelf.update((current) => ({ ...current, signInClock: now })))
+}, "sign-in resend countdown")
+
 /** Interactive sign-in flow machine supporting email OTP, E.164 phone OTP, Google browser tab, 2FA, and Back interruption. */
 export const signInMachine = together(
   reacting(SignIn, { keep: 1, open: [{ type: "restart" }], carry: carrySignIn, timers: signInTimers }),
   watchSignInSettled,
+  tickResendCountdown,
 )

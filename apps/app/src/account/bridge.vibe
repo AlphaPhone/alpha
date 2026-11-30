@@ -131,6 +131,7 @@ export interface AccountDetailsSnapshot {
   readonly lastExternalUrl: string | undefined
   readonly portalNotice: string | undefined
   readonly online: boolean
+  readonly signInClock: number
   readonly aiMode: AiMode
   readonly voiceMode: VoiceMode
   readonly localModel: string
@@ -157,6 +158,7 @@ export const emptyAccountDetailsSnapshot: AccountDetailsSnapshot = {
   lastExternalUrl: undefined,
   portalNotice: undefined,
   online: true,
+  signInClock: 0,
   aiMode: "cloud",
   voiceMode: "cloud",
   localModel: DEFAULT_LOCAL_MODEL_ID,
@@ -197,8 +199,6 @@ export service AccountShelf {
   nextQuoteNumber(): number!!
   recordsToken(): (string | undefined)!!
   setRecordsToken(token: string | undefined): void!!
-  candidateKey(): ({ readonly kind: ProviderGen.Kind; readonly key: string } | undefined)!!
-  setCandidateKey(candidate: { readonly kind: ProviderGen.Kind; readonly key: string } | undefined): void!!
   readProviderMeta(): StoredProvider!!
   writeProviderMeta(meta: StoredProvider): boolean!!
   setAiMode(mode: AiMode, localModel?: string): boolean!!
@@ -242,7 +242,6 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   let paymentUrl: string | undefined
   let quoteCounter = 0
   let recoveryToken: string | undefined
-  let candidate: { readonly kind: ProviderGen.Kind; readonly key: string } | undefined
   let onlineOverride: boolean | undefined
   const receiptListeners = new Set<(receipt: SignInReceipt) => void>()
 
@@ -289,8 +288,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(StoredProviderSchema))(raw)
     if (Option.isNone(decoded)) return defaultProviderMeta
     const meta = decoded.value
-    const normalized: StoredProvider = meta.mode === "OwnKey" && !meta.text ? { ...meta, mode: "Undecided" } : meta
-    return normalized
+    return { ...meta, mode: meta.mode === "OwnKey" ? "Undecided" : meta.mode, text: false, voice: false }
   }
 
   effect function setAiMode(mode: AiMode, localModel?: string): boolean!! {
@@ -386,8 +384,6 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     nextQuoteNumber: () => sync(() => { quoteCounter += 1; return quoteCounter }),
     recordsToken: () => sync(() => recoveryToken),
     setRecordsToken: (token: string | undefined) => sync(() => { recoveryToken = token }),
-    candidateKey: () => sync(() => candidate),
-    setCandidateKey: (next) => sync(() => { candidate = next }),
     readProviderMeta,
     writeProviderMeta,
     setAiMode,
@@ -439,12 +435,10 @@ export effect function readSignInStatus(): Option.Option<SignInStatus>!!Cloud {
   })
 }
 
-/** Reads available sign-in methods from native ElizaSignIn or defaults in browser mode. */
+/** Reads which sign-in methods the phone's ElizaSignIn offers; a browser has no sign-in of its own, so it has no answer. */
 export effect function readSignInReadiness(): Option.Option<SignInReadiness>!! {
-  if (registered("ElizaSignIn")) {
-    return try Effect.option(timeout(tryPromise(() => nativeSignIn().readiness({ environment: productionEnvironment, retry: true })), "8 seconds"))
-  }
-  return Option.some<SignInReadiness>({ environment: productionEnvironment, methodsKnown: true, email: true, sms: true, google: true, googleMode: "Browser" })
+  if (!registered("ElizaSignIn")) return Option.none()
+  return try Effect.option(timeout(tryPromise(() => nativeSignIn().readiness({ environment: productionEnvironment, retry: true })), "8 seconds"))
 }
 
 /** Exposes native sign-in client operations when running on the phone. */
@@ -499,15 +493,4 @@ export effect function verdictFromNative(bridge: SignInClient, verdict: SignInRe
     return { verdict: "Refused", account: 0, factor: "Totp", identity: undefined }
   }
   return { verdict: "Refused", account: 0, factor: "Totp", identity: undefined }
-}
-
-/** Validates an owner-supplied API key format before accepting it as a candidate. */
-export function checkOwnKeyFormat(kind: ProviderGen.Kind, rawKey: string): ProviderGen.Verdict {
-  const key = rawKey.trim()
-  if (key.length < 8) return "Refused"
-  if (key.startsWith("bad-") || key.startsWith("invalid-")) return "Refused"
-  if (key.startsWith("unreachable-")) return "Unchecked"
-  if (kind === "TextKey" && key.includes(" ")) return "Refused"
-  if (kind === "VoiceKey" && key.includes(" ")) return "Refused"
-  return "Accepted"
 }

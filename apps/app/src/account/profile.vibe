@@ -2,6 +2,7 @@
 import type { CredentialId } from "@elizaos/os-bridges"
 import { type Account as CloudProfile, CloudError, isCredentialInvalid, networkError, type PlanOffer, type SnapshotSubscription, subscriptionView } from "@elizaos/cloud"
 import * as Billing from "../../gen/app__account__billing.effect.vibe"
+import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Settings from "../../gen/app__settings.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
@@ -290,9 +291,14 @@ export effect function closeCatalog(publish: (catalog: Catalog | undefined) => v
 }
 
 /** Starts a catalog read only while the Account sheet is open. */
+/** The number of the sign-in in use now, which every billing, plan change and code event names so that one made under an earlier sign-in is refused. */
+export effect function currentSignIn(): number!!Session.Machine {
+  return Session.currentSignIn(try (try Session.Machine).get())
+}
+
 export effect function openCatalog() {
   if (!(try accountIsInFront)) return
-  try contained((try Billing.Machine).send({ type: "askOffers", signIn: 1 }), "asking for Plans")
+  try contained((try Billing.Machine).send({ type: "askOffers", signIn: try currentSignIn() }), "asking for Plans")
 }
 
 /** Publishes only the offer receipt of the current Account visit. */

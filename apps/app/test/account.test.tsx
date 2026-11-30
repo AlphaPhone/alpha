@@ -33,7 +33,7 @@ import { rooted, together, untimed, whole } from "../src/runtime/index.vibe";
 import { SignIn as StartupSignInView, useFirstRun } from "../src/startup/SignIn.tsx";
 import { StartupSignIn, checkSignIn, signInClock, signInShelf, startupSignIn } from "../src/startup/signIn.vibe";
 import { engagements } from "../src/update/activity.vibe";
-import { closeAll, drawn, fill, press, seen, underAct } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, press, seen, underAct } from "./alpha.tsx";
 import { type AccountScene, accountPlatform, accountScene, makeSnapshot } from "./fakes/account.ts";
 
 underAct();
@@ -150,8 +150,9 @@ describe("Account", () => {
   });
 
   it("signs in by email and E.164 phone OTP, enforces resend cooldown, and adopts Google tab return (spec/app/account/signIn.md, \"Story: Sign in with a code\")", async () => {
-    const { scene, runtime, advance } = await bootAccount({ signedIn: false });
+    const { alpha, scene, runtime, advance } = await bootAccount({ signedIn: false });
     await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0);
+    await drawn(() => alpha.runtime.runPromise(openAccount()));
 
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.sms && s.google);
@@ -168,8 +169,14 @@ describe("Account", () => {
 
     const codeState = await runtime.runPromise(SignIn.Machine.use((m) => m.get()));
     expect(SignIn.canResend(codeState, scene.now, true)).toBe(false);
-    await advance(61_000);
-    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "resend", now: untimed, online: true })));
+    // spec/app/account/signIn.md, "Another code is asked for on the code step once a minute has passed since the last went out": the screen counts the minute down and offers Resend once it is over, with nothing else changing
+    const resendButton = () => button(/^Resend/);
+    await vi.waitFor(() => expect([resendButton()?.textContent, resendButton()?.disabled]).toEqual(["Resend in 60s", true]));
+    await advance(30_000);
+    await vi.waitFor(() => expect([resendButton()?.textContent, resendButton()?.disabled]).toEqual(["Resend in 30s", true]));
+    await advance(31_000);
+    await vi.waitFor(() => expect([resendButton()?.textContent, resendButton()?.disabled]).toEqual(["Resend code", false]));
+    await press("Resend code");
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.attempt === 2 && s.work === "Resting");
 
     // spec/app/account/signIn.md, "The phone's answer hands the sign-in over, asks for a second check, counts a wrong code, or ends the attempt"
@@ -252,37 +259,22 @@ describe("Account", () => {
     expect(scene.signOutCalls).toBe(1);
   });
 
-  it("changes voice key without retyping Cerebras key and never switches to Cloud on key removal (spec/app/account/provider.md, \"Story: Use my own key\")", async () => {
+  it("answers a typed key as one that could not be checked, keeps no key and leaves where requests go as it was (spec/app/account/provider.md, \"Story: Use my own key\")", async () => {
     const { runtime } = await bootAccount({ signedIn: true });
     await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
     await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    const before = await runtime.runPromise(Provider.Machine.use((m) => m.get()));
 
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "openKeyForm", kind: "TextKey" })));
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "enterKey", key: "csk-valid-key-1234" })));
-    await waitFor(runtime, Provider.Machine, (p) => p.choice.showing && p.offer === "UseText");
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed })));
-    await waitFor(runtime, Provider.Machine, (p) => p.mode === "OwnKey" && p.text && !p.voice && p.work === "Resting");
-    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && !b.cloud);
-
-    // spec/app/account/provider.md, "A confirmed change to what the agent runs on waits for a reply in flight, then holds the agent; a voice key, or a text key saved beside Cloud, is used at once"
-    const residentBefore = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "openKeyForm", kind: "VoiceKey" })));
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "enterKey", key: "vk-voice-key-5678" })));
-    await waitFor(runtime, Provider.Machine, (p) => p.choice.showing && p.offer === "UseVoice");
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed })));
-    await waitFor(runtime, Provider.Machine, (p) => p.mode === "OwnKey" && p.text && p.voice && p.work === "Resting");
-    const residentAfter = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
-    expect(residentAfter.halt).toBe(residentBefore.halt);
-
-    // spec/app/account/provider.md, "A key the provider accepts is kept aside and offered with what it sends; one it refuses, or that could not be checked, changes nothing"
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "openKeyForm", kind: "VoiceKey" })));
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "enterKey", key: "bad-key" })));
-    await waitFor(runtime, Provider.Machine, (p) => p.trouble === "KeyRefused" && p.voice && p.text);
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "closeKeyForm" })));
-
-    // spec/app/account/provider.md, "Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key"
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "removeKey", kind: "TextKey", busy: false, origin: "ByOwner", now: untimed })));
-    await waitFor(runtime, Provider.Machine, (p) => p.mode === "Undecided" && !p.text && p.voice && p.work === "Resting");
+    // spec/app/account/provider.md, "A key the provider accepts is kept aside and offered with what it sends; one it refuses, or that could not be checked, changes nothing"; spec/app/account/provider.md, "A key that could not be checked has the status read again"
+    for (const kind of ["TextKey", "VoiceKey"] as const) {
+      await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "openKeyForm", kind })));
+      await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "enterKey", key: "csk-typed-key-1234" })));
+      await waitFor(runtime, Provider.Machine, (p) => p.trouble === "KeyUnchecked" && p.report.status === "Loaded" && p.work === "Resting");
+      const after = await runtime.runPromise(Provider.Machine.use((m) => m.get()));
+      expect([after.mode, after.text, after.voice, after.candidate, after.choice.showing]).toEqual([before.mode, false, false, false, false]);
+      await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "closeKeyForm" })));
+    }
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
   });
 
   it("honors the 7-day offline grace window and ends sign-in on Cloud 401 (spec/app/account/plan.md, \"Story: Know my plan\")", async () => {
