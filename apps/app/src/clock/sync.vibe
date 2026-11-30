@@ -86,6 +86,7 @@ function syncFingerprint(
 ): string {
   return JSON.stringify({
     alarms: alarmState.items,
+    heldAlarm: alarmState.hasHidden ? alarmState.hidden.id : 0,
     timers: timerState.items,
     world: worldState.cities,
     alarmMeta: [...meta.alarms.entries()].sort((a, b) => a[0] - b[0]),
@@ -221,6 +222,7 @@ effect function pushClockSnapshotLocked(
   const worldState = try (try World.Machine).get()
   const meta = records.snapshot()
   const seqBefore = meta.localSeq
+  const held = alarmState.hasHidden ? records.alarm(alarmState.hidden.id).remoteId : undefined
   const nextVersion = meta.version + 1
   const payload: ClockSnapshot = {
     version: nextVersion,
@@ -228,7 +230,7 @@ effect function pushClockSnapshotLocked(
     alarms: alarmState.items.map((item) => toWireAlarm(records, item)),
     timers: timerState.items.map((item) => toWireTimer(records, item)),
     world: toWireWorld(worldState.cities),
-    deletedAlarmIds: [...meta.deletedAlarmIds],
+    deletedAlarmIds: meta.deletedAlarmIds.filter((id) => id !== held),
     deletedTimerIds: [...meta.deletedTimerIds],
   }
   const request = HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.put("/api/alpha/clock"), payload)
@@ -237,7 +239,7 @@ effect function pushClockSnapshotLocked(
   if (Number.isFinite(answered.version) && answered.version >= 0) {
     records.setVersion(Math.floor(answered.version))
   }
-  records.clearDirty(seqBefore)
+  if (held === undefined) records.clearDirty(seqBefore)
   try persistClockMeta()
   coordinator.setLastSynced(syncFingerprint(alarmState, timerState, worldState, records.snapshot()))
   try confirmClockSnapshot()
