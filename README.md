@@ -129,7 +129,8 @@ because signed apps use them for sign-in and verified App Links.
 - **Accounts, per environment:** Cloudflare (Workers Paid, a token with
   Workers Scripts and Workers Routes Edit, Hyperdrive Edit, and Zone Read and
   DNS Edit on `alphaphone.dev`), an empty Postgres database on a direct TLS
-  connection (not a transaction pooler), Cerebras, Cartesia, and Google OAuth
+  connection (not a transaction pooler), a persistent Redis REST cache with
+  eviction disabled, Cerebras, Cartesia, and Google OAuth
   web clients for sign-in and the Gmail and Calendar connector with the redirect URIs
   `https://<api host>/api/v1/auth/google/callback` and
   `https://<api host>/api/v1/oauth/google/callback` (start Google's Gmail and
@@ -205,12 +206,17 @@ because signed apps use them for sign-in and verified App Links.
   `.github/workflows/cloud-deploy.yml` from a branch admitted by the selected
   GitHub environment. Staging admits `develop` and `main`. Production admits
   `main`. `bundle` needs only `ALPHA_CLOUD_PROFILE`. `deploy`
-  also needs `ALPHA_CLOUD_ENV`, `CLOUDFLARE_API_TOKEN` and
-  `ALPHA_CLOUD_DB_CA`, the dedicated PostgreSQL CA certificate for that
-  environment. The database commands verify the server certificate against
+  also needs `ALPHA_CLOUD_ENV`, `CLOUDFLARE_API_TOKEN`, `INFERENCE_CACHE_URL`,
+  `INFERENCE_CACHE_TOKEN` and `ALPHA_CLOUD_DB_CA`. The last secret holds the
+  environment's dedicated PostgreSQL CA. The database commands verify the server certificate against
   that CA. Railway's TCP proxy passes through the database certificate, whose
   name is `localhost`. Resource preflight and Worker deployment use the
   original database origin from `ALPHA_CLOUD_ENV`.
+- **Inference cutover:** Each environment in the Alpha Railway project has its own
+  Redis REST service and persistent volume. Stop admitting calls on the database-backed
+  revision and drain its provider requests before directing inference traffic to the
+  cache-backed Worker. For rollback, drain streams and reconcile pending usage before
+  reopening the older revision. Preserve the cache during rollback.
 - **Later:** a new eliza pin is a rebuild, then `check`, `preflight`,
   `migrate`, `deploy`, `prices` and `smoke`; changed operator inputs are
   another `deploy`.
