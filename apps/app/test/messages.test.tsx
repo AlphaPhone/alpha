@@ -15,6 +15,9 @@ import { Machine as Page } from "../gen/app__browser__address.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
+import { MediaReview } from "../src/assistant/media-review.vibe";
+import files from "../src/files/index.tsx";
+import { Machine as FilesBrowser } from "../gen/app__files.effect.vibe";
 import { readAgentSms } from "../src/messages/agent-send.vibe";
 import { answerReading } from "../src/contacts/reads.vibe";
 import { Drafts } from "../src/messages/composer.vibe";
@@ -1116,9 +1119,15 @@ describe("Messages on an Alpha image", () => {
     const world = image();
     const review = textReview(world.notes.owner, "read-without-thread", { type: "messages_read_selected" });
     review.extraCapabilities.push("sms.latest-sender.v2");
-    const { alpha, runtime } = await openTextReview(world, review);
+    world.telephony.textReview = review;
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
+    const runtime = assistant.runtime(alpha);
     await ready(alpha.runtime, Shell, "Alpha image admitted", (state) => state.image);
-    await openHomeConversation(alpha, runtime);
+    await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" }))));
+    await ready(files.runtime(alpha), FilesBrowser, "Files loaded", (state) => state.storage.status === "Loaded");
+    await ready(runtime, Conversation, "Ask Alpha sees Files", (state) => state.context.showing.tag === "App" && state.context.showing.view === "Files");
+    await press("Open conversation");
+    await ready(alpha.runtime, Shell, "Ask Alpha open over Files", (state) => state.assistant === "Sheet");
 
     const declared: string[][] = [];
     world.ask.nextReplyChunks = ["Review this request on your phone before it can run."];
@@ -1141,6 +1150,7 @@ describe("Messages on an Alpha image", () => {
     expect(button("Approve")).toBeUndefined();
     expect(button("Decline")).toBeDefined();
 
+    await drawn(() => runtime.runPromise(MediaReview.use((media) => media.reviewInFiles())));
     await press("Decline");
     await vi.waitFor(() => expect(review.rejections).toEqual(["read-without-thread"]));
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("Open a conversation in Messages to share it."));
