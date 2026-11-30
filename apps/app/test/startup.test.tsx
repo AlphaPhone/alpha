@@ -33,7 +33,7 @@ import startupArea, {
   requestSwitchHome,
 } from "../src/startup/index.tsx";
 import { StartupSignIn, signInShelf } from "../src/startup/signIn.vibe";
-import { closeAll, drawn, later, only, open, openOver, press, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, later, only, open, openOver, press, underAct, until } from "./alpha.tsx";
 import { accountPlatform, accountScene } from "./fakes/account.ts";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -159,10 +159,20 @@ describe("startup", () => {
     await first.close();
 
     // spec/app/startup/access.md, "A restart keeps exactly the choices that were saved and every asking Android showed, and reads every access again"
+    world.residentAvailable = false;
     const second = await openOver(fakeWorld(world), allMounts, { world, requireNativeSignIn: true });
     await until(second.alpha, second.alpha.runtime, Access, (s) => s.begun && walking(s) && AccessGen.nextKey(s) === "Camera");
     const kept = await second.alpha.runtime.runPromise(Access.use((access) => access.get()));
     expect([AccessGen.choiceOf(kept, "Notifications"), AccessGen.choiceOf(kept, "Microphone")]).toEqual(["Allowed", "Skipped"]);
+
+    // spec/app/startup/access.md, "A connection error or a sign-in needing attention that arrives after a quiet finish, before the sign-in has settled, shows \"All set\" saying so"
+    await until(second.alpha, second.alpha.runtime, Startup, (s) => s.connection === "Unreachable");
+    while (!AccessGen.completed(await second.alpha.runtime.runPromise(Access.use((access) => access.get())))) {
+      await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.completed(s) || AccessGen.canSkip(s, "Owner"));
+      if (button("Skip")) await press("Skip");
+    }
+    await until(second.alpha, second.alpha.runtime, Access, (s) => AccessGen.panel(s) === "AllSet" && s.finish.trouble === "ConnectionFailed");
+    expect(document.body.textContent).toContain("Connection failed");
   });
 
   // spec/app/startup/recovery.md, "Story: See that something went wrong, and get out of it"; spec/app/startup/recovery.md, "Story: Keep my drafts through a rebuild"; spec/app/startup/recovery.md, "Story: Come back after the page is lost"

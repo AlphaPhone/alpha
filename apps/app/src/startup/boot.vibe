@@ -1,6 +1,6 @@
 // spec/app/startup/index.md, "Story: Come up knowing where Alpha runs"; spec/app/startup/index.md, "Story: Start in mock mode only in a test build"; spec/app/startup/index.md, "Story: Show the surface that fits"; spec/app/startup/index.md, "Story: Wait for the agent"; spec/app/startup/index.md, "Story: Be called up as the assistant"; spec/app/startup/call.md, "Story: Listen only when I just asked for it"
 import * as Startup from "../../gen/app__startup.effect.vibe"
-import type * as Access from "../../gen/app__startup__access.effect.vibe"
+import * as Access from "../../gen/app__startup__access.effect.vibe"
 import type * as Call from "../../gen/app__startup__call.ts"
 import type * as Recovery from "../../gen/app__startup__recovery.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
@@ -309,6 +309,17 @@ const autoReconnect = started(effect {
   })
 }, "auto reconnecting resident agent")
 
+// spec/app/startup/access.md, "A connection error or a sign-in needing attention that arrives after a quiet finish, before the sign-in has settled, shows \"All set\" saying so"
+const troubling = started(effect {
+  const boot = try Startup.Machine
+  const access = try Access.Machine
+  const desk = try StartupDesk
+  try Stream.runForEach(Stream.zipLatest(boot.changes, access.changes), effect ([state, walk]) => {
+    const failed = (state.connection === "Unreachable" || state.connection === "Offline") && desk.snapshot().agentHealthy !== true
+    if (failed && Access.canTrouble(walk, "ConnectionFailed")) try ignore(contained(access.send({ type: "trouble", why: "ConnectionFailed" }, "Owner"), "telling the walkthrough the connection failed"))
+  })
+}, "telling a quiet finish the connection failed")
+
 /** Startup core machines without Access.Machine (safe alongside existing `startupReview` in resident.vibe). */
 export const startupCore = together(
   startupDesk,
@@ -316,6 +327,7 @@ export const startupCore = together(
   resuming,
   probing,
   autoReconnect,
+  troubling,
   startupJournal,
   startupRecovery,
 )
