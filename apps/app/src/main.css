@@ -2,7 +2,6 @@
 @import "@repo/design-system/theme.css";
 @import "@repo/ui/styles.css";
 
-/* spec/app/shell/keyboard.md, "The canvas is landscape when the window is wider than its height without the keyboard; the launcher lays a portrait phone out at 412 points, and a canvas of 760 or more is wide" */
 @custom-variant landscape (&:where([data-alpha-landscape], [data-alpha-landscape] *));
 @custom-variant portrait (&:where(:not([data-alpha-landscape]):not([data-alpha-landscape] *)));
 
