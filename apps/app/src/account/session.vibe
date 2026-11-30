@@ -121,7 +121,7 @@ effect function removeStoredSignIn(ticket: number): Session.Event!!(Cloud | Acco
   }
   if (removed) {
     try shelf.setPendingSignIn(undefined)
-    try shelf.update((now) => ({ ...now, identity: undefined, snapshot: undefined, subscription: undefined, quote: undefined, referral: undefined, googleAccounts: [] }))
+    try shelf.update((now) => ({ ...now, identity: undefined, snapshot: undefined, subscription: undefined, quote: undefined, referral: undefined, googleAccounts: [], portalNotice: undefined }))
   }
   return { type: "signedOut", ticket, removed }
 }
@@ -295,12 +295,28 @@ effect function verifyOtpCode(ticket: number, attempt: number, code: string): Si
   return { type: "verified", ticket, verdict: mapped.verdict, account: mapped.account, factor: mapped.factor, free, now: untimed }
 }
 
+effect function settleGoogleUnreachable(tab: number): void!!SignInPorts {
+  const signIn = try SignIn.Machine
+  const session = try Session.Machine
+  const current = try signIn.get()
+  const free = (try session.get()).work === "Resting"
+  if (SignIn.canReturned(current, tab, "Unreachable", 0)) {
+    try contained(signIn.send({ type: "returned", tab, verdict: "Unreachable", account: 0, factor: "Totp", free, now: untimed }), "google sign-in unreachable")
+  }
+}
+
 effect function openGoogleSignIn(tab: number): void!!SignInPorts {
   const shelf = try AccountShelf
   const bridge = signInBridge()
-  if (bridge === undefined) return
+  if (bridge === undefined) {
+    try settleGoogleUnreachable(tab)
+    return
+  }
   const receipt = timeout(tryPromise(() => bridge.start({ method: "google", environment: productionEnvironment })), "10 seconds") catch () => undefined
-  if (receipt === undefined) return
+  if (receipt === undefined) {
+    try settleGoogleUnreachable(tab)
+    return
+  }
   try shelf.setLatestNativeAttempt(receipt.attempt)
   const signIn = try SignIn.Machine
   const session = try Session.Machine

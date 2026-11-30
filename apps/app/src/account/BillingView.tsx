@@ -16,7 +16,7 @@ import { untimed } from "../runtime/index.vibe";
 import type { PlanOffer } from "@elizaos/cloud";
 import type { InvoiceEntry } from "./bridge.vibe";
 import { formatDate, formatUsdCents, formatUsdMicros } from "./phone.ts";
-import { type AccountRuntime, openAccountExternal, useAccountShelf, useAccountTimed } from "./useAccount.ts";
+import { type AccountRuntime, dismissAccountPortalNotice, openAccountExternal, useAccountShelf, useAccountTimed } from "./useAccount.ts";
 
 const standingLabels: Record<Standing, string> = {
   Checking: "Checking…",
@@ -35,6 +35,7 @@ const billingNotices: Partial<Record<BillingNotice, string>> = {
   NotYetPaid: "Not yet paid",
   CheckoutExpired: "Checkout expired",
   ConfirmUnknown: "Rechecking plan…",
+  CheckoutUnavailable: "Checkout unavailable",
 };
 
 const changeNotices: Partial<Record<ChangeNotice, string>> = {
@@ -169,7 +170,7 @@ function OffersAndInvoices({
             return (
               <ListRow
                 key={offer.key}
-                title={`${offer.name} — ${formatUsdCents(offer.amountCents)}/${offer.interval}`}
+                title={`${offer.name} - ${formatUsdCents(offer.amountCents)}/${offer.interval}`}
                 detail={`Monthly allowance: $${offer.allowance.amountUsd}`}
                 trailing={
                   <Button
@@ -353,6 +354,15 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         </Banner>
       ) : null}
 
+      {shelf.portalNotice ? (
+        <Banner
+          variant="warn"
+          action={<Button size="sm" variant="ghost" onClick={() => { void dismissAccountPortalNotice(runtime); }}>Dismiss</Button>}
+        >
+          {shelf.portalNotice}
+        </Banner>
+      ) : null}
+
       {changeNotices[chgState.notice] ? (
         <Banner
           variant={chgState.notice === "Changed" || chgState.notice === "Continues" || chgState.notice === "ChangesAtRenewal" || chgState.notice === "Ending" ? "info" : "warn"}
@@ -416,7 +426,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         <CardTitle>Add credits</CardTitle>
         <div className="flex items-end gap-2">
           <div className="flex-1 space-y-1">
-            <Label htmlFor="account-funds-amount">Amount ($5 – $1000)</Label>
+            <Label htmlFor="account-funds-amount">Amount ($5 - $1000)</Label>
             <Input
               id="account-funds-amount"
               inputMode="numeric"

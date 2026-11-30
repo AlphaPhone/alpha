@@ -38,7 +38,7 @@ export function AppHeader({ title, leading, titleControl, detail = false, classN
     )} {...props}>
       {leading}
       <h1 className={titleControl ? "sr-only" : cn(
-        "min-w-0 flex-1 text-xl font-semibold break-words in-data-[alpha-launcher]:font-display in-data-[alpha-launcher]:font-light in-data-[alpha-launcher]:[font-variation-settings:'opsz'_144]",
+        "min-w-0 flex-1 text-xl font-semibold break-words focus-visible:outline-none in-data-[alpha-keyboard]:focus-visible:outline-solid in-data-[alpha-launcher]:font-display in-data-[alpha-launcher]:font-light in-data-[alpha-launcher]:[font-variation-settings:'opsz'_144]",
         "in-data-[alpha-title-row]:order-1 in-data-[alpha-title-row]:basis-full in-data-[alpha-title-row]:wrap-anywhere in-data-[alpha-title-row]:not-in-data-[alpha-launcher]:px-2 in-data-[alpha-title-row]:not-in-data-[alpha-launcher]:pb-1.5",
         detail
           ? "in-data-[alpha-launcher]:truncate in-data-[alpha-launcher]:text-home-display in-data-[alpha-launcher]:tracking-tight in-data-[alpha-title-row]:overflow-visible in-data-[alpha-title-row]:whitespace-normal"
