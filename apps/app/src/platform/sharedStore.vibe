@@ -10,6 +10,8 @@ export const SHARED_PREFERENCE_KEYS = [
   "alpha.textScale",
   "alpha.install",
   "alpha.aiMode",
+  "alpha.llmMode",
+  "alpha.voiceMode",
   "alpha.localModel",
 ] as const
 
@@ -83,6 +85,25 @@ import { type SharedPreferenceChange, committed, decodeUtf8, encodeUtf8, prefere
 export type { SharedPreferenceChange }
 
 const pluginName = "AlphaPreferences"
+const inProcessListeners = new Set<(change: SharedPreferenceChange) => void>()
+const inProcessValues = new Map<string, string | null>()
+
+/** Publishes an in-process shared preference update so monolith and browser/test runtimes react live. */
+export function notifyLocalSharedPreference(key: string | null, value: string | null): void {
+  if (key === null) {
+    inProcessValues.clear()
+  } else {
+    inProcessValues.set(key, value)
+  }
+  for (const listener of [...inProcessListeners]) {
+    listener({ key, value })
+  }
+}
+
+/** Reads the most recent in-process shared preference value written through `sharedStore`. */
+export function readInProcessSharedPreference(key: string): string | null | undefined {
+  return inProcessValues.has(key) ? inProcessValues.get(key) : undefined
+}
 
 function storeError(method: string, key: string | undefined, cause: unknown): KeyValueStore.KeyValueStoreError {
   const message = cause instanceof Error ? cause.message : String(cause)
@@ -91,12 +112,13 @@ function storeError(method: string, key: string | undefined, cause: unknown): Ke
 
 /**
  * Split `KeyValueStore` Layer: routes only the allowlisted shared keys to `AlphaPreferences` when
- * registered, keeping every app-private key in `local`. Returns `local` unchanged off-device or in monolith builds.
+ * registered, keeping every app-private key in `local`. Returns `local` unchanged off-device.
  */
 export function sharedStore(
   local: Layer.Layer<KeyValueStore.KeyValueStore>,
 ): Layer.Layer<KeyValueStore.KeyValueStore> {
   return Layer.unwrap(sync(() => {
+    inProcessValues.clear()
     if (!registered(pluginName)) return local
     const remote = preferencesPlugin()
     return Layer.provide(
@@ -142,10 +164,19 @@ export function sharedStore(
   }))
 }
 
-/** Subscribe to cross-app shared preference updates when `AlphaPreferences` is registered. */
+/** Subscribe to cross-app and in-process shared preference updates across monolith, multi-app, and browser builds. */
 export function subscribeSharedPreferences(onChange: (change: SharedPreferenceChange) => void): () => void {
-  if (!registered(pluginName)) return () => {}
-  return subscribePluginListener((isActive) => preferencesPlugin().addListener("changed", (event) => {
-    if (isActive()) onChange(event)
-  }))
+  inProcessListeners.add(onChange)
+  const stopNative = registered(pluginName)
+    ? subscribePluginListener((isActive) => preferencesPlugin().addListener("changed", (event) => {
+      if (isActive()) {
+        if (event.key !== null) inProcessValues.set(event.key, event.value)
+        onChange(event)
+      }
+    }))
+    : undefined
+  return () => {
+    inProcessListeners.delete(onChange)
+    stopNative?.()
+  }
 }

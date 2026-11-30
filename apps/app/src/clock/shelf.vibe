@@ -16,6 +16,7 @@ export service ClockRecords {
 
 export interface SyncCoordinator {
   readonly lock: Semaphore.Semaphore
+  readonly alarmStateLock: Semaphore.Semaphore
   lastSynced(): string | undefined
   setLastSynced(key: string | undefined): void
 }
@@ -28,9 +29,11 @@ export service ClockSyncState {
 function makeSyncCoordinator(): SyncCoordinator!! {
   return effect {
     const lock = try Semaphore.make(1)
+    const alarmStateLock = try Semaphore.make(1)
     let synced: string | undefined
     return {
       lock,
+      alarmStateLock,
       lastSynced: () => synced,
       setLastSynced: (key: string | undefined) => {
         synced = key

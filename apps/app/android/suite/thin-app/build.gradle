@@ -1,9 +1,12 @@
 apply plugin: 'com.android.application'
 
 def appPkg = new groovy.json.JsonSlurper().parse(file('../../../package.json'))
-def resolvedVersionCode = System.getenv('ELIZAOS_VERSION_CODE')?.isInteger()
-    ? System.getenv('ELIZAOS_VERSION_CODE').toInteger()
-    : 121
+def rawVersionCode = project.findProperty('alphaVersionCode')
+    ?: System.getenv('ALPHA_VERSION_CODE')
+    ?: System.getenv('ELIZAOS_VERSION_CODE')
+def resolvedVersionCode = (rawVersionCode != null && rawVersionCode.toString().trim().isInteger() && rawVersionCode.toString().trim().toInteger() > 0)
+    ? rawVersionCode.toString().trim().toInteger()
+    : 707
 def resolvedVersionName = System.getenv('ELIZAOS_VERSION_NAME') ?: appPkg.version
 
 def resolveDebugKeystore = {

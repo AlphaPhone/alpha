@@ -13,9 +13,10 @@ it could not; Alpha says which.
 
 Android's settings home is offered on the first page, and the warning
 that its microphone may still be on can open it from Privacy.
-On a phone, General offers Wi-Fi, Bluetooth, mobile networks, airplane
-mode, the screen lock, default apps, and system updates when the phone
-provides a system updater; Display offers Android's display and
+On a phone, General is the page for Wi-Fi, Bluetooth, mobile networks,
+airplane mode, the screen lock, default apps, and system updates.
+Alpha shows the System update row there only when Android reports that
+a system package provides the updater. Display offers Android's display and
 brightness; Sound its sound and Do Not Disturb; Battery the battery saver;
 the Phone page default apps. Notifications offers Alpha's alerts, each of
 its channels and notification access; the Workflows page its own alerts.
@@ -27,11 +28,9 @@ Carrier & SIM setup offers About phone, mobile networks, the SIMs, the
 access point names and default apps; the Calendar, Camera,
 Maps and Notes pages Alpha's permissions, and the Photos page Alpha's
 photo access. Developer offers Android's developer options; About phone
-is on Carrier & SIM setup, not on About, as in Alpha's earlier build. The Passwords page opens Android's confirmation to use Alpha for autofill.
-The phone keeps Alpha's installed Autofill component and the native vault
-identity across an app update. The browser may fill only fields whose
-committed origin the native browser can attest. Typed or generated passwords
-stay in native password screens and never cross the page bridge.
+is on Carrier & SIM setup, not on About, as in Alpha's earlier build.
+The [Passwords](../passwords/index.md) page opens Android's confirmation
+to use Alpha for autofill.
 
 ```quint
 import index as I from "./index"

@@ -36,7 +36,12 @@ public final class AlphaApplication extends Application {
    if (main) AlphaNotificationOwner.observe(this, reader, notice);
    if (digests != null) digests.custodyChanged(notice);
    if (inbox != null && (notice instanceof Notice.Announce || notice instanceof Notice.SignedOutNotice || notice instanceof Notice.ExpiredNotice)) inbox.resume();
-   AgentService.credentialChanged(this);
+   if (AlphaAgentService.shouldUseLocalRunner(this)) {
+    AgentService.stop(this);
+   } else {
+    AlphaLocalAgentRunner.shared(this).stop();
+    AgentService.credentialChanged(this);
+   }
   });
   if (main) AlphaNotificationOwner.observe(this, reader, null);
   AlphaNotificationChannels.describe(this);

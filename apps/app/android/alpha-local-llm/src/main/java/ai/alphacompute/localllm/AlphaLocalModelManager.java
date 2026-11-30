@@ -171,6 +171,7 @@ public final class AlphaLocalModelManager {
             modelsRoot.mkdirs();
         }
         loadState();
+        adoptPreStagedModels();
     }
 
     /** Registers a callback invoked when memory pressure or model removal must release native state. */
@@ -198,6 +199,68 @@ public final class AlphaLocalModelManager {
     /** Returns the installed primary GGUF file path for {@code entry}. */
     public File modelFile(AlphaLocalLlmCatalog.ModelEntry entry) {
         return new File(modelBundleDir(entry.id()), entry.relativePath());
+    }
+
+    /** Returns the installed path for an optional companion artifact of {@code entry}. */
+    public File optionalArtifactFile(AlphaLocalLlmCatalog.ModelEntry entry, AlphaLocalLlmCatalog.Artifact artifact) {
+        return new File(modelBundleDir(entry.id()), artifact.relativePath());
+    }
+
+    /** Returns true when {@code artifact} exists on disk with its exact pinned byte length. */
+    public boolean isOptionalArtifactInstalled(AlphaLocalLlmCatalog.ModelEntry entry, AlphaLocalLlmCatalog.Artifact artifact) {
+        File file = optionalArtifactFile(entry, artifact);
+        return file.isFile() && file.length() == artifact.sizeBytes();
+    }
+
+    /**
+     * Scans {@code modelsRoot} for pre-staged GGUF bundles (or flat GGUF files placed directly
+     * in {@code modelsRoot}), normalizes them into canonical {@code <id>/text|mtp|vision/} paths,
+     * and marks the active chat model ready on first boot when already present on disk.
+     */
+    public int adoptPreStagedModels() {
+        int installedCount = 0;
+        String firstInstalledChatId = null;
+        for (AlphaLocalLlmCatalog.ModelEntry entry : AlphaLocalLlmCatalog.all()) {
+            adoptFlatPreStagedFile(new File(modelsRoot, entry.fileName()), modelFile(entry), entry.sizeBytes());
+            for (AlphaLocalLlmCatalog.Artifact artifact : entry.optionalArtifacts()) {
+                adoptFlatPreStagedFile(
+                    new File(modelsRoot, artifact.fileName()),
+                    optionalArtifactFile(entry, artifact),
+                    artifact.sizeBytes()
+                );
+            }
+            if (isInstalled(entry)) {
+                installedCount++;
+                if (firstInstalledChatId == null && "chat".equals(entry.role())) {
+                    firstInstalledChatId = entry.id();
+                }
+            }
+        }
+        synchronized (stateLock) {
+            AlphaLocalLlmCatalog.ModelEntry active = AlphaLocalLlmCatalog.byId(activeModelId);
+            if (active != null && isInstalled(active)) {
+                if ("idle".equals(activeStatus)) {
+                    activeStatus = "ready";
+                    persistStateLocked();
+                }
+            } else if (firstInstalledChatId != null && "idle".equals(activeStatus)) {
+                activeModelId = firstInstalledChatId;
+                activeStatus = "ready";
+                persistStateLocked();
+            }
+        }
+        return installedCount;
+    }
+
+    private static void adoptFlatPreStagedFile(File flatSource, File canonicalTarget, long expectedBytes) {
+        if (!flatSource.isFile() || flatSource.length() != expectedBytes) return;
+        if (canonicalTarget.isFile() && canonicalTarget.length() == expectedBytes) return;
+        File parent = canonicalTarget.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) return;
+        try {
+            Files.move(flatSource.toPath(), canonicalTarget.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException ignored) {
+        }
     }
 
     /** Returns the staging {@code .part} file path for resumable downloads of {@code entry}. */
@@ -580,11 +643,18 @@ public final class AlphaLocalModelManager {
                 : partialBytes > 0L ? "partial"
                 : progress != null && "failed".equals(progress.phase()) ? "failed"
                 : "absent";
+            JSONArray installedOptional = new JSONArray();
+            for (AlphaLocalLlmCatalog.Artifact artifact : entry.optionalArtifacts()) {
+                if (isOptionalArtifactInstalled(entry, artifact)) {
+                    installedOptional.put(artifact.role());
+                }
+            }
             item.put("installPhase", installPhase)
                 .put("installed", installed)
                 .put("active", entry.id().equals(currentActiveId) && "ready".equals(currentActiveStatus))
                 .put("downloadedBytes", partialBytes)
-                .put("percent", installed ? 100 : percentOf(partialBytes, entry.sizeBytes()));
+                .put("percent", installed ? 100 : percentOf(partialBytes, entry.sizeBytes()))
+                .put("installedOptionalArtifacts", installedOptional);
             if (progress != null && progress.error() != null) {
                 item.put("lastError", progress.error());
             }

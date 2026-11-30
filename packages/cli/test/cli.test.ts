@@ -17,6 +17,7 @@ import {
   commands,
   cssLengthToDp,
   defineCommand,
+  discoverLocalModels,
   evaluatePixelCompatibility,
   extractPackageUid,
   inspectAccessibilityDump,
@@ -24,12 +25,18 @@ import {
   inspectCorePackageDump,
   inspectCrossAppIpcLog,
   inspectLauncherActivities,
+  inspectLocalSelfTestLog,
   inspectThinAppLaunchLog,
   inspectVoiceAndOverlayDump,
+  mergeLocalSelfTestStages,
   oklchToHex,
   parsePixelPackageSummary,
   renderGcpBootstrapScript,
+  renderInstalledModelsManifest,
+  renderLocalModelStateJson,
+  renderSharedPrefsXml,
   resolveAndroidAvdHome,
+  resolveBackupPaths,
   resolveInstalledBlockedGuards,
   runCli,
   scanSecurityInvariants,
@@ -168,7 +175,7 @@ describe("project CLI", () => {
     expect(alphaNextHelp.usage).toContain("sync-tokens|sync-fonts|manifest|validate|emulator-e2e|walkthrough|gcp-aosp|pixel-deploy");
     expect(Object.keys(alphaNextHelp.flags).sort()).toEqual([
       "aapt2", "apk-dir", "avd", "bucket", "check", "dry-run", "execute",
-      "machine", "out", "project", "serial", "spot",
+      "machine", "models-dir", "out", "project", "serial", "spot",
       "suite", "target", "timeout", "tokens", "url", "with-fonts", "write", "zone",
     ]);
     expect(alphaNextHelp.flags.target?.short).toBe("t");
@@ -842,6 +849,39 @@ describe("project CLI", () => {
       cwd: templateRoot,
       io: badAction.io,
     })).toBe(2);
+
+    const cfPlanRec = createRecorder();
+    expect(await runCli({
+      argv: ["alpha-next", "gcp-aosp", "plan", "--target", "cuttlefish", "--json"],
+      commands,
+      rootDir: templateRoot,
+      cwd: templateRoot,
+      io: cfPlanRec.io,
+    })).toBe(0);
+    const cfPlan = parseJson(cfPlanRec.out()) as { readonly ok: boolean; readonly data: GcpAospReport };
+    expect(cfPlan.ok).toBe(true);
+    expect(cfPlan.data.plan.target).toBe("cuttlefish");
+    expect(cfPlan.data.plan.project).toBe("elizaos-pixel11-20260825");
+    expect(cfPlan.data.plan.zone).toBe("us-east1-b");
+    expect(cfPlan.data.plan.instanceName).toBe("elizaos-pixel11-builder");
+    expect(cfPlan.data.plan.machine.machineType).toBe("n2-highmem-64");
+    expect(cfPlan.data.plan.lunchTarget).toBe("alpha_cf_x86_64_phone-trunk_staging-userdebug");
+    expect(cfPlan.data.plan.commands.provision).toContain("--enable-nested-virtualization");
+    expect(cfPlan.data.plan.commands.sshTunnel).toContain("16520:127.0.0.1:6520");
+    expect(cfPlan.data.plan.commands.sshTunnel).toContain("8443:127.0.0.1:8443");
+    const cfScript = renderGcpBootstrapScript(cfPlan.data.plan);
+    expect(cfScript).toContain("--target cuttlefish");
+    expect(cfScript).toContain("alpha_cf_x86_64_phone-trunk_staging-userdebug");
+    expect(cfScript).toContain("cvd start --start_webrtc=true");
+
+    const badTarget = createRecorder();
+    expect(await runCli({
+      argv: ["alpha-next", "gcp-aosp", "plan", "--target", "bogus", "--json"],
+      commands,
+      rootDir: templateRoot,
+      cwd: templateRoot,
+      io: badTarget.io,
+    })).toBe(2);
   });
 
   test("alpha-next pixel-deploy parses installed Pixel state, flags cert/version mismatches, and stays read-only", async () => {
@@ -864,6 +904,7 @@ describe("project CLI", () => {
       deviceCodename: "stallion",
       displayId: "alpha_stallion_phone-userdebug 17 CP2A.260605.016 alpha.v703 test-keys",
       buildType: "userdebug",
+      isDebuggable: true,
       isUserdebug: true,
       bootloaderUnlocked: true,
       verityMode: "enforcing",
@@ -875,16 +916,116 @@ describe("project CLI", () => {
       coreCertSha256: "227ddd0bf51116a69fb6f8f8ceb32ee2df9ed086471bceec4f9a26f48f31d5d5",
       thinApkPaths: ["apps/app/android/suite/out/notes-debug.apk"],
     };
-    const compat = evaluatePixelCompatibility(device, localApks);
-    expect(compat.directAdbInstallPossible).toBe(false);
-    expect(compat.overlayfsRemountAvailable).toBe(true);
-    expect(compat.certMismatch).toBe(true);
-    expect(compat.versionDowngrade).toBe(true);
-    expect(compat.minRequiredVersionCode).toBe(704);
+    const tmpModels = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-next-models-"));
+    try {
+      fs.writeFileSync(path.join(tmpModels, "gemma-4-E2B-it-Q4_0.gguf"), "gemma4-bytes", "utf8");
+      fs.writeFileSync(path.join(tmpModels, "mtp-gemma-4-E2B-it-Q4_0.gguf"), "mtp-bytes", "utf8");
+      fs.writeFileSync(path.join(tmpModels, "mmproj-gemma-4-E2B-it-Q8_0.gguf"), "mmproj-bytes", "utf8");
+      fs.writeFileSync(path.join(tmpModels, "bge-small-en-v1.5-f16.gguf"), "bge-bytes", "utf8");
+      const discovered = discoverLocalModels(tmpModels);
+      expect(discovered.map((item) => item.role).sort()).toEqual(["chat", "embedding", "mtp", "vision"]);
+      expect(discovered.find((item) => item.role === "chat")?.deviceRelativePath).toBe("gemma-4-e2b-it-q4/text/gemma-4-E2B-it-Q4_0.gguf");
+      expect(renderLocalModelStateJson()).toContain('"mode": "local"');
+      expect(renderSharedPrefsXml()).toContain('name="alpha.aiMode">local</string>');
+      expect(renderInstalledModelsManifest(discovered)).toContain("gemma-4-E2B-it-Q4_0.gguf");
 
-    const steps = buildPixelDeploySteps("67091JEA313850", localApks, compat);
-    expect(steps.some((step) => step.includes("disable-verity"))).toBe(true);
-    expect(steps.some((step) => step.includes("android.app.role.HOME com.android.launcher3"))).toBe(true);
+      expect(resolveBackupPaths(708)).toEqual({
+        apkPath: "/data/local/tmp/AlphaPhone.v708.bak.apk",
+        libDir: "/data/local/tmp/AlphaPhone.v708.bak.lib",
+      });
+      expect(resolveBackupPaths(null).apkPath).toBe("/data/local/tmp/AlphaPhone.v0.bak.apk");
+
+      const compat = evaluatePixelCompatibility(device, localApks, discovered);
+      expect(compat.directAdbInstallPossible).toBe(false);
+      expect(compat.overlayfsRemountAvailable).toBe(true);
+      expect(compat.certMismatch).toBe(true);
+      expect(compat.versionDowngrade).toBe(true);
+      expect(compat.modelsReady).toBe(true);
+      expect(compat.minRequiredVersionCode).toBe(704);
+
+      const steps = buildPixelDeploySteps("67091JEA313850", localApks, compat, discovered);
+      expect(steps.some((step) => step.includes("AlphaPhone.v703.bak.apk"))).toBe(true);
+      expect(steps.some((step) => step.includes("pm disable-user --user 0 ai.eliza.systemupdater"))).toBe(true);
+      expect(steps.some((step) => step.includes("pm enable ai.eliza.systemupdater"))).toBe(true);
+      expect(steps.some((step) => step.includes("set-bypassing-role-qualification true"))).toBe(true);
+      expect(steps.some((step) => step.includes("AlphaPhone.auth.bak"))).toBe(true);
+      expect(steps.some((step) => step.includes("disable-verity"))).toBe(true);
+      expect(steps.some((step) => step.includes("gemma-4-E2B-it-Q4_0.gguf"))).toBe(true);
+      expect(steps.some((step) => step.includes("android.app.role.HOME com.android.launcher3"))).toBe(true);
+      expect(steps.some((step) => step.includes("--es stage voice"))).toBe(true);
+      expect(steps.some((step) => step.includes("--es stage llm"))).toBe(true);
+      expect(steps.some((step) => step.includes("--es stage agent"))).toBe(true);
+    } finally {
+      fs.rmSync(tmpModels, { recursive: true, force: true });
+    }
+
+    const parsedVoice = inspectLocalSelfTestLog(JSON.stringify({
+      stage: "summary",
+      ok: true,
+      requestedStage: "voice",
+      totalLatencyMs: 1665,
+      llmOk: true,
+      voiceOk: true,
+      agentOk: true,
+      llm: { stage: "llm", skipped: true, ok: true },
+      voice: { stage: "voice", ok: true, transcript: "Alpha Local Voice Check.", ttsLatencyMs: 564, asrLatencyMs: 960, vadMaxProb: 1.0 },
+      agent: { stage: "agent", skipped: true, ok: true },
+    }));
+    const parsedLlm = inspectLocalSelfTestLog(JSON.stringify({
+      stage: "summary",
+      ok: true,
+      requestedStage: "llm",
+      totalLatencyMs: 18400,
+      llmOk: true,
+      voiceOk: true,
+      agentOk: true,
+      llm: {
+        stage: "llm",
+        ok: true,
+        coldLatencyMs: 16200,
+        warmLatencyMs: 980,
+        warmTokensPerSecond: 16.3,
+        text: "Hello from Alpha.",
+        warmText: "Hello from Alpha on-device.",
+        embeddingOk: true,
+        embeddingDims: 384,
+        embeddingLatencyMs: 85,
+      },
+      voice: { stage: "voice", skipped: true, ok: true },
+      agent: { stage: "agent", skipped: true, ok: true },
+    }));
+    const parsedAgent = inspectLocalSelfTestLog(JSON.stringify({
+      stage: "summary",
+      ok: true,
+      requestedStage: "agent",
+      totalLatencyMs: 6200,
+      llmOk: true,
+      voiceOk: true,
+      agentOk: true,
+      llm: { stage: "llm", skipped: true, ok: true },
+      voice: { stage: "voice", skipped: true, ok: true },
+      agent: { stage: "agent", ok: true, zeroCloudCredentials: true, streamChunks: 6, replyPreview: "alpha ready", latencyMs: 6200 },
+    }));
+    const merged = mergeLocalSelfTestStages({ voice: parsedVoice, llm: parsedLlm, agent: parsedAgent });
+    expect(merged.completed).toBe(true);
+    expect(merged.passed).toBe(true);
+    expect(merged.llmOk).toBe(true);
+    expect(merged.voiceOk).toBe(true);
+    expect(merged.agentOk).toBe(true);
+    expect(merged.coldLatencyMs).toBe(16200);
+    expect(merged.warmLatencyMs).toBe(980);
+    expect(merged.warmTokensPerSecond).toBe(16.3);
+    expect(merged.tokensPerSecond).toBe(16.3);
+    expect(merged.warmText).toBe("Hello from Alpha on-device.");
+    expect(merged.embeddingOk).toBe(true);
+    expect(merged.embeddingDims).toBe(384);
+    expect(merged.voiceTranscript).toBe("Alpha Local Voice Check.");
+    expect(merged.zeroCloudCredentials).toBe(true);
+    expect(merged.streamChunks).toBe(6);
+    expect(merged.replyPreview).toBe("alpha ready");
+    expect(merged.totalLatencyMs).toBe(26265);
+    expect(inspectLocalSelfTestLog('{"stage":"llm","ok":true}').completed).toBe(false);
+    expect(inspectLocalSelfTestLog("no json yet").completed).toBe(false);
 
     const dryRun = createRecorder();
     expect(await runCli({

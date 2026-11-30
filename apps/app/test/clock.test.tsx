@@ -184,12 +184,31 @@ describe("Clock journeys", () => {
     await fill("Alarm label", "Backup alarm");
     await pressOnTop("Save");
     await waitFor(Alarms.Machine, (s) => s.items.length === 2);
+    await drawn(() => runtime.runPromise(syncClockNow()));
 
     const deleteButtons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => (b.getAttribute("aria-label") ?? "").startsWith("Delete alarm"));
     if (deleteButtons.length < 2) throw new Error("missing delete alarm buttons");
     await drawn(() => deleteButtons[0]?.click());
     await waitFor(Alarms.Machine, (s) => s.items.length === 1 && s.hasHidden);
     await waitFor(Toasts.Machine, (s) => s.showing && s.current.undo);
+
+    // spec/app/clock/alarms.md, "Syncing from the resident agent admits only valid, unique, bounded alarm lists"
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    remote.snapshot = {
+      ...remote.snapshot,
+      version: remote.snapshot.version + 1,
+      world: [{ id: "tokyo", city: "Tokyo", region: "Japan", timeZone: "Asia/Tokyo", order: 0 }],
+    };
+    await drawn(() => runtime.runPromise(syncClockNow()));
+    const held = await runtime.runPromise(Alarms.Machine.use((m) => m.get()));
+    const world = await runtime.runPromise(World.Machine.use((m) => m.get()));
+    expect({
+      held: held.hasHidden,
+      visibleAlarms: held.items.length,
+      syncedAlarms: remote.snapshot.alarms.length,
+      tombstones: remote.snapshot.deletedAlarmIds,
+      syncedCities: world.cities.length,
+    }).toEqual({ held: true, visibleAlarms: 1, syncedAlarms: 2, tombstones: [], syncedCities: 1 });
 
     await press("Undo");
     await waitFor(Alarms.Machine, (s) => s.items.length === 2 && !s.hasHidden);

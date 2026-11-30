@@ -9,6 +9,8 @@ PRODUCT_PRODUCT_PROPERTIES += ro.boot.vendor.overlay.theme=com.android.internal.
 # LatinIME private style attributes are compiled inside the keyboard APK.
 PRODUCT_PACKAGE_OVERLAYS += $(alpha_branding_dir)/keyboard-overlay
 PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS += $(alpha_branding_dir)/keyboard-overlay
+ifneq ($(wildcard $(alpha_branding_dir)/generated/bootanimation.zip),)
 PRODUCT_COPY_FILES += \
     $(alpha_branding_dir)/generated/bootanimation.zip:$(TARGET_COPY_OUT_PRODUCT)/media/bootanimation.zip \
     $(alpha_branding_dir)/generated/bootanimation.zip:$(TARGET_COPY_OUT_PRODUCT)/media/bootanimation-dark.zip
+endif

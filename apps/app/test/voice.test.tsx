@@ -595,6 +595,44 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(await turn("And Friday", "Let me check your calendar.", 2)).toEqual(["Let me check your calendar.", "You're clear tomorrow.", "Nothing is booked."]);
   });
 
+  // spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"; spec/app/assistant/reply.md, "The settled reply is the whole final answer, shown and spoken, never the acknowledgment"
+  it("holds back unclosed control tags while streaming and speaks rewritten shorter or longer settled replies in full", async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    const runtime = await startListening(world);
+
+    world.ask.nextReplyChunks = ['Sure. [CALENDAR_APPROVAL title="Dr. Smith."', "] Want me to save it?"];
+    speakUtterance(world, "Add a dentist visit");
+    await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 1 && s.turn === 2);
+    expect(world.voice.played.map((one) => one.text)).toEqual(["Sure.", "Want me to save it?"]);
+
+    const fromShorter = world.voice.played.length;
+    world.ask.nextReplyChunks = ["Let me check the current time for you. "];
+    world.ask.nextReplySettledAs = "It is 3:30 pm.";
+    speakUtterance(world, "What time is it");
+    await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 2 && s.turn === 3);
+    expect(world.voice.played.slice(fromShorter).map((one) => one.text)).toContain("It is three thirty P M.");
+
+    const fromLonger = world.voice.played.length;
+    world.ask.nextReplyChunks = ["Let me check that for you. "];
+    world.ask.nextReplySettledAs = "Opened quarterly-budget-report-2026-final.pdf in Files.";
+    speakUtterance(world, "Open the quarterly budget");
+    await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 3 && s.turn === 4);
+    expect(world.voice.played.slice(fromLonger).map((one) => one.text)).toContain("Opened quarterly-budget-report-2026-final.pdf in Files.");
+  });
+
+  // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
+  it("never lets a dropped acknowledgment fiber clobber the first sentence when the reply arrives immediately", async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    world.ask.acknowledgment = "Let me check your calendar.";
+    world.ask.nextReplyChunks = ["You're clear tomorrow."];
+    const runtime = await startListening(world);
+
+    speakUtterance(world, "What's on tomorrow");
+    await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 1 && s.turn === 2);
+    for (let i = 0; i < 30; i += 1) await runtime.runPromise(Effect.yieldNow);
+    expect(world.voice.played.map((one) => one.text)).toEqual(["You're clear tomorrow."]);
+  });
+
   // spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"; spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan"
   it("keeps listening after other refusals and ends quietly when Cloud refuses a spoken turn for spent funds, leaving its one line until the next turn", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
@@ -1398,6 +1436,33 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (state) => state.phase === "Idle" && state.latched);
     await drawn(() => advance(area, Voice.releaseAgainMs));
     expect([(await getVoice(area)).latched, button("Talk")]).toEqual([true, undefined]);
+  });
+
+  // spec/app/voice/index.md, "A stop that could not be confirmed keeps voice closed until the microphone and speech are confirmed off"
+  it("keeps voice closed and retries stop when reopening Cloud speech fails after the relay started and stopCloudSpeech fails", async () => {
+    const { world, alpha, area } = await openCloudVoiceSheet(false);
+    world.voice.onDevice = false;
+    world.voice.localReady = false;
+    world.voice.liveCaptureAvailable = false;
+    await press("Talk");
+    await drawnUntil(alpha, area, Voice.Machine, (state) => listening(state) && state.network);
+    const sessionId = world.voice.activeMicSession;
+    expect(sessionId).toBeDefined();
+
+    await press("Mute microphone");
+    await drawnUntil(alpha, area, Voice.Machine, (state) => state.muted && state.mic === "Off");
+
+    world.voice.cloudUnmuteGate = () => Promise.reject(rejection("Relay session unauthorized", "unauthorized"));
+    world.voice.cloudStopFails = true;
+    await press("Unmute microphone");
+    await drawnUntil(alpha, area, Voice.Machine, (state) => state.phase === "Idle" && state.latched);
+    expect([world.voice.activeMicSession, button("Talk")]).toEqual([sessionId, undefined]);
+
+    world.voice.cloudUnmuteGate = undefined;
+    world.voice.cloudStopFails = false;
+    await drawn(() => advance(area, Voice.releaseAgainMs));
+    await drawnUntil(alpha, area, Voice.Machine, (state) => !state.latched);
+    expect([world.voice.activeMicSession, button("Talk") !== undefined]).toEqual([undefined, true]);
   });
 
   it("keeps the speaker control hidden when the live bridge refuses gain (spec/app/voice/index.md, \"Speaker mute is offered after the current speech bridge confirms gain control\")", async () => {
