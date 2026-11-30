@@ -797,11 +797,54 @@ interface CloudMicPreview {
   readonly outlet: VoicePreview | undefined
 }
 
-/** Speak `text` on `cloud`'s stream until `abort` stops it. */
-const speakOn = (cloud: CloudVoiceSession, text: string, abort: AbortController, started: () => void) => tryPromise({
-  try: () => cloud.stream.speak(text, abort.signal, started),
-  catch: (cause) => new VoiceBridgeFailed({ method: "speakCloudSpeech", cause }),
-})
+/** Turn-scoped Cloud speech aborts and cue cancellation shared by phone and page voice bridges. */
+function cloudTurnSpeech() {
+  let activeTurn = 0
+  let cueStop: Deferred.Deferred<void> | undefined
+  const aborts = new Set<AbortController>()
+
+  function abortAll(): void {
+    const active = [...aborts]
+    aborts.clear()
+    for (const abort of active) abort.abort()
+  }
+
+  effect function speak(stream: CloudStreamingSpeech, text: string, started: () => void): void!VoiceBridgeFailed {
+    const abort = makeAbort()
+    aborts.add(abort)
+    try ensuring(
+      onInterrupt(
+        tryPromise({
+          try: () => stream.speak(text, abort.signal, started),
+          catch: (cause) => new VoiceBridgeFailed({ method: "speakCloudSpeech", cause }),
+        }),
+        () => sync(() => { abort.abort() }),
+      ),
+      sync(() => { aborts.delete(abort) }),
+    )
+  }
+
+  effect function withCue(run: (stop: Deferred.Deferred<void>) => void!VoiceBridgeFailed): void!VoiceBridgeFailed {
+    const stop = try Deferred.make<void>()
+    cueStop = stop
+    try ensuring(run(stop), sync(() => { if (cueStop === stop) cueStop = undefined }))
+  }
+
+  effect function hush(turn: number): boolean!! {
+    if (turn !== 0 && activeTurn !== 0 && activeTurn !== turn) return false
+    abortAll()
+    if (cueStop !== undefined) try Deferred.succeed(cueStop, undefined)
+    return true
+  }
+
+  return {
+    track: (turn: number) => { activeTurn = turn },
+    reset: () => { activeTurn = 0 },
+    speak,
+    withCue,
+    hush,
+  }
+}
 
 interface CloudMicConfig {
   readonly currentSession: () => number
@@ -866,6 +909,10 @@ function cloudMicController(config: CloudMicConfig) {
       }, countedRelay(relay, () => owner)),
     }
     if (config.currentSession() !== session) throw new VoiceBridgeFailed({ method: "startCloudSpeech", cause: "session-changed" })
+    if (existing !== undefined && existing.session !== session && existing.relayStarts > 0) {
+      abortCloudSession(existing)
+      try ignore(tryPromise(() => existing.stream.stop()))
+    }
     config.setSpeech(owner)
     clearPreview(session)
     const previewOwner: CloudMicPreview = { session, outlet: preview }
@@ -926,7 +973,7 @@ function cloudMicController(config: CloudMicConfig) {
       gap.cancel()
       if (config.getPreview() === previewOwner) clearPreview(session)
       if (config.getSpeech() === owner) {
-        config.setSpeech(undefined)
+        if (owner.relayStarts === 0) config.setSpeech(undefined)
         config.clearKey?.()
       }
       throw failure
@@ -972,30 +1019,14 @@ function phonePlayback(
   reading: () => boolean,
 ) {
   let activePlaybackSession = 0
-  let activePlaybackTurn = 0
   let latestLocalRequest: string | undefined
-  let cueStop: Deferred.Deferred<void> | undefined
-  const cloudSpeechAborts = new Set<AbortController>()
+  const speech = cloudTurnSpeech()
   const localPlaybackRequests = new Set<string>()
-
-  function abortCloudSpeech(): void {
-    const aborts = [...cloudSpeechAborts]
-    cloudSpeechAborts.clear()
-    for (const abort of aborts) abort.abort()
-  }
 
   effect function speakCloud(session: number, text: string, started: () => void): boolean!VoiceBridgeFailed {
     const stream = readCloudStream(session)
     if (stream === undefined) return false
-    const abort = makeAbort()
-    cloudSpeechAborts.add(abort)
-    try ensuring(
-      tryPromise({
-        try: () => stream.speak(text, abort.signal, started),
-        catch: (cause) => new VoiceBridgeFailed({ method: "speakCloudSpeech", cause }),
-      }),
-      sync(() => { cloudSpeechAborts.delete(abort) }),
-    )
+    try speech.speak(stream, text, started)
     return true
   }
 
@@ -1010,7 +1041,7 @@ function phonePlayback(
   effect function playSentence(session: number, turn: number, text: string, append: boolean): void!VoiceBridgeFailed {
     if (readActiveSession() !== session) return
     activePlaybackSession = session
-    activePlaybackTurn = turn
+    speech.track(turn)
     if (try speakCloud(session, text, () => undefined)) return
     const requestId = try localRequest()
     try ensuring(effect {
@@ -1032,23 +1063,19 @@ function phonePlayback(
   effect function playCue(session: number, turn: number, text: string, started: () => void): void!VoiceBridgeFailed {
     if (readActiveSession() !== session) return
     activePlaybackSession = session
-    activePlaybackTurn = turn
-    const stop = try Deferred.make<void>()
-    cueStop = stop
-    try ensuring(effect {
+    speech.track(turn)
+    try speech.withCue((stop) => effect {
       if (try speakCloud(session, text, started)) return
       const requestId = try localRequest()
       try ensuring(
         playLocalCue(text, requestId, () => readActiveSession() === session && latestLocalRequest === requestId, started, stop),
         sync(() => { localPlaybackRequests.delete(requestId) }),
       )
-    }, sync(() => { if (cueStop === stop) cueStop = undefined }))
+    })
   }
 
   effect function hush(turn: number): void!! {
-    if (turn !== 0 && activePlaybackTurn !== 0 && activePlaybackTurn !== turn) return
-    abortCloudSpeech()
-    if (cueStop !== undefined) try Deferred.succeed(cueStop, undefined)
+    if (!(try speech.hush(turn))) return
     latestLocalRequest = undefined
     try stopLocalPlayback(localPlaybackRequests)
   }
@@ -1069,10 +1096,9 @@ function phonePlayback(
         }
         if (ownsPlayback) {
           activePlaybackSession = 0
-          activePlaybackTurn = 0
+          speech.reset()
         }
-        abortCloudSpeech()
-        if (cueStop !== undefined) try Deferred.succeed(cueStop, undefined)
+        try speech.hush(0)
         latestLocalRequest = undefined
         left = claimedPlayback(localPlaybackRequests)
       } else if (left.includes(undefined) && reading()) {
@@ -1448,8 +1474,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
   let activeSession = 0
   let cloudSpeech: CloudVoiceSession | undefined
   let cloudPreview: CloudMicPreview | undefined
-  let cloudSpeechAbort: AbortController | undefined
-  let cueStop: Deferred.Deferred<void> | undefined
+  const speech = cloudTurnSpeech()
   const unconfirmed = try unconfirmedStops()
   const eventSubscribers = new Set<(event: VoiceEvent) => void>()
   const publish = (event: VoiceEvent) => {
@@ -1484,12 +1509,11 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     try tryPromise({ try: () => capture.close(), catch: (cause) => new VoiceBridgeFailed({ method: "closeCloudSpeech", cause }) })
   }
 
-  effect function speak(session: number, text: string, started: () => void): void!VoiceBridgeFailed {
+  effect function speak(session: number, turn: number, text: string, started: () => void): void!VoiceBridgeFailed {
     const cloud = cloudSpeech
     if (activeSession !== session || cloud?.session !== session) return
-    const abort = makeAbort()
-    cloudSpeechAbort = abort
-    try speakOn(cloud, text, abort, started)
+    speech.track(turn)
+    try speech.speak(cloud.stream, text, started)
   }
 
   effect function setSpeakerMuted(session: number, muted: boolean): boolean!! {
@@ -1502,16 +1526,15 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     return set
   }
 
-  effect function hush(_turn: number): void!! {
-    cloudSpeechAbort?.abort()
-    cloudSpeechAbort = undefined
-    if (cueStop !== undefined) try Deferred.succeed(cueStop, undefined)
+  effect function hush(turn: number): void!! {
+    try speech.hush(turn)
   }
 
   effect function shut(session: number): boolean!! {
     clearCloudPreview(session)
     if (activeSession === session) {
       activeSession = 0
+      speech.reset()
       try hush(0)
     }
     const owner = cloudSpeech
@@ -1535,12 +1558,8 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     openMic,
     closeMic,
     awaitSpeechOutputWarmup: () => Effect.void,
-    playSentence: (session, _turn, text) => speak(session, text, () => undefined),
-    playCue: (session, _turn, text, started) => effect {
-      const stop = try Deferred.make<void>()
-      cueStop = stop
-      try ensuring(Effect.raceFirst(speak(session, text, started), Deferred.await(stop)), sync(() => { if (cueStop === stop) cueStop = undefined }))
-    },
+    playSentence: (session, turn, text) => speak(session, turn, text, () => undefined),
+    playCue: (session, turn, text, started) => speech.withCue((stop) => Effect.raceFirst(speak(session, turn, text, started), Deferred.await(stop))),
     setSpeakerMuted,
     hush,
     canRead: () => succeed(false),
