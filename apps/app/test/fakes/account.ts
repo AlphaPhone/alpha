@@ -49,6 +49,12 @@ export interface AccountScene {
   redeemOutcome: "ok" | "invalid" | "unavailable";
   applyReferralStatus: number;
   googleAccounts: FakeGoogleEntry[];
+  googleConnectAuthUrl: string;
+  googleConnectReauthRequired: boolean;
+  googleConnectStatus: number;
+  googleReauthOutcome: "confirmed" | "cancelled" | "failed";
+  googleReauthCalls: Array<{ readonly method: string; readonly email?: string }>;
+  openExternalFails: boolean;
   disconnectedGrantIds: string[];
   agentConsentCalls: Array<{ readonly gmailChanges: boolean; readonly calendarEdits: boolean }>;
   agentConsentRefused: boolean;
@@ -174,6 +180,12 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
         linkedAt: "2026-01-01T00:00:00Z",
       },
     ],
+    googleConnectAuthUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test",
+    googleConnectReauthRequired: false,
+    googleConnectStatus: 200,
+    googleReauthOutcome: "confirmed",
+    googleReauthCalls: [],
+    openExternalFails: false,
     disconnectedGrantIds: [],
     agentConsentCalls: [],
     agentConsentRefused: false,
@@ -292,7 +304,11 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
       return Response.json({ success: true });
     },
     (req, url) => (req.method === "GET" && url.pathname === "/api/v1/eliza/google/accounts" ? Response.json(scene.googleAccounts) : undefined),
-    (req, url) => (req.method === "POST" && url.pathname === "/api/v1/eliza/google/connect/initiate" ? Response.json({ authUrl: "https://accounts.google.test/oauth/consent" }) : undefined),
+    (req, url) => {
+      if (req.method !== "POST" || url.pathname !== "/api/v1/eliza/google/connect/initiate") return undefined;
+      if (scene.googleConnectStatus !== 200) return Response.json({ error: { code: "unavailable" } }, { status: scene.googleConnectStatus });
+      return Response.json({ authUrl: scene.googleConnectAuthUrl });
+    },
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/eliza/google/disconnect") return undefined;
       return req.json().catch(() => ({})).then((raw) => {
@@ -310,17 +326,17 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   const cloudAnswer = answering(accountCloudRoutes(scene));
   let attemptCounter = 0;
   let requestCounter = 0;
-  const activeAttempts = new Map<number, { secondFactorPending: boolean }>();
+  const activeAttempts = new Map<number, { secondFactorPending: boolean; reauth: boolean }>();
 
   const elizaSignInFake = plugin<ElizaSignInPlugin, { signInSettled: unknown }>((emit) => {
     scene.emitSignInSettled = (receipt) => emit("signInSettled", receipt);
     const currentAccount = () => scene.signedIn
       ? { signedIn: true, userId: scene.userId, organizationId: scene.organizationId, credentialId: scene.credentialId, keyExpiresAt: scene.keyExpiresAt }
       : { signedIn: false };
-    const startCode = () => {
+    const startCode = (reauth = false) => {
       requestCounter += 1;
       attemptCounter += 1;
-      activeAttempts.set(attemptCounter, { secondFactorPending: false });
+      activeAttempts.set(attemptCounter, { secondFactorPending: false, reauth });
       return Promise.resolve({
         request: requestCounter,
         attempt: attemptCounter,
@@ -346,18 +362,41 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       startGoogle: () => startCode(),
       upgradeMailLease: () => Promise.resolve({ request: ++requestCounter, attempt: ++attemptCounter, verdict: "account-confirmed" }),
       cancelMailLeaseUpgrade: () => Promise.resolve({ cancelled: true }),
-      reauthenticate: () => startCode(),
+      reauthenticate: (options) => {
+        const email = "email" in options ? options.email : undefined;
+        scene.googleReauthCalls.push({ method: options.method, ...(email === undefined ? {} : { email }) });
+        if (options.method === "google") {
+          requestCounter += 1;
+          attemptCounter += 1;
+          if (scene.googleReauthOutcome === "confirmed") {
+            scene.googleConnectReauthRequired = false;
+            return Promise.resolve({ request: requestCounter, attempt: attemptCounter, verdict: "account-confirmed" });
+          }
+          if (scene.googleReauthOutcome === "cancelled") {
+            return Promise.resolve({ request: requestCounter, attempt: attemptCounter, verdict: "ended", problem: "cancelled" });
+          }
+          return Promise.resolve({ request: requestCounter, attempt: attemptCounter, verdict: "try-again", retry: "unavailable" });
+        }
+        return startCode(true);
+      },
       resend: ({ attempt }) => Promise.resolve({ request: ++requestCounter, attempt, verdict: "code-on-its-way", expiresAt: scene.now + 600_000, resendAt: scene.now + 60_000 }),
       verify: ({ attempt, code, method }) => {
         requestCounter += 1;
         const entry = activeAttempts.get(Number(attempt));
         if (!entry) return Promise.resolve({ request: requestCounter, attempt, verdict: "try-again", retry: "expired" });
+        const settleConfirmed = () => {
+          if (entry.reauth) {
+            scene.googleConnectReauthRequired = false;
+            return Promise.resolve({ request: requestCounter, attempt, verdict: "account-confirmed" as const });
+          }
+          scene.signedIn = true;
+          return Promise.resolve({ request: requestCounter, attempt, verdict: "signed-in-as" as const, credentialId: scene.credentialId, google: "not-requested" as const });
+        };
         if (method !== undefined || entry.secondFactorPending) {
           if (String(code) !== scene.expectedSecondCode) {
             return Promise.resolve({ request: requestCounter, attempt, verdict: "try-again", retry: "wrong-code" });
           }
-          scene.signedIn = true;
-          return Promise.resolve({ request: requestCounter, attempt, verdict: "signed-in-as", credentialId: scene.credentialId, google: "not-requested" });
+          return settleConfirmed();
         }
         if (String(code) !== scene.expectedCode) {
           return Promise.resolve({ request: requestCounter, attempt, verdict: "try-again", retry: "wrong-code" });
@@ -366,8 +405,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
           entry.secondFactorPending = true;
           return Promise.resolve({ request: requestCounter, attempt, verdict: "factor-asked", factors: [scene.nextCodeRequiresSecondFactor], expiresAt: scene.now + 600_000 });
         }
-        scene.signedIn = true;
-        return Promise.resolve({ request: requestCounter, attempt, verdict: "signed-in-as", credentialId: scene.credentialId, google: "not-requested" });
+        return settleConfirmed();
       },
       sendFactorCode: ({ attempt }) => Promise.resolve({ attempt }),
       cancel: ({ attempt }) => {
@@ -396,6 +434,9 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   const elizaCloudFake = plugin<ElizaCloudPlugin>(() => ({
     async request({ method, target, headers, body }: NativeCloudRequest) {
       if (!scene.signedIn) throw rejection("sign-in-required");
+      if (method === "POST" && target === "/api/v1/eliza/google/connect/initiate" && scene.googleConnectReauthRequired) {
+        throw rejection("reauth-required");
+      }
       const response = await cloudAnswer(new Request(new URL(target, "http://cloud.phone"), {
         method,
         headers: { ...headers, ...(body === undefined ? {} : { "content-type": "application/json" }) },
@@ -415,6 +456,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
     readGrant: () => Promise.reject(rejection("grant-unknown")),
     cancel: () => Promise.resolve({ cancelled: false }),
     openExternal: ({ url }) => {
+      if (scene.openExternalFails) return Promise.reject(rejection("no-browser"));
       scene.openedExternalUrls.push(url);
       return Promise.resolve({ opened: true });
     },

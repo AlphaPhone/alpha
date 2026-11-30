@@ -1,10 +1,21 @@
 // spec/app/account/google.md, "Story: See my Google accounts"; spec/app/account/google.md, "Story: Connect a Google account"; spec/app/account/google.md, "Story: Disconnect a Google account"; spec/app/account/access.md, "Story: Decide what the agent may change in Google"
-import type { GoogleStatus } from "@elizaos/cloud"
+import type { SecondFactor } from "@elizaos/os-bridges"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Access from "../../gen/app__account__access.effect.vibe"
 import * as Google from "../../gen/app__account__google.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
-import { Cloud, Device, ask } from "../platform/index.vibe"
+import { afterMailSignIn, leaseRefusalReason } from "../../gen/app__platform.effect.vibe"
+import {
+  Cloud,
+  Device,
+  type OwnerReauthState,
+  Refused,
+  ask,
+  createOwnerReauth,
+  mailSignIn,
+  parseGoogleAuthUrl,
+  tryGoogleReauth,
+} from "../platform/index.vibe"
 import { type Job, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { AccountShelf, type ConnectedGoogleAccount } from "./bridge.vibe"
 import { accountIdNumber } from "./clock.vibe"
@@ -46,43 +57,201 @@ function mappedAccounts(entries: ReadonlyArray<{ readonly connected: boolean; re
   return { links, display }
 }
 
-effect function readGoogleAccounts(check: number): Google.Event!!(Cloud | AccountShelf) {
-  const cloud = try Cloud
-  const shelf = try AccountShelf
-  return effect {
-    const listed = ask(Cloud, HttpClientRequest.get("/api/v1/eliza/google/accounts"), GoogleAccountsList) catch () => undefined
-    if (listed !== undefined) {
-      const mapped = mappedAccounts(listed)
-      try shelf.update((now) => ({ ...now, googleAccounts: mapped.display }))
-      return { type: "listed", ticket: check, ok: true, links: mapped.links } satisfies Google.Event
-    }
-    const single: GoogleStatus = try timeout(tryPromise(() => cloud.client.googleStatus()), "10 seconds")
-    const mapped = mappedAccounts([single])
-    try shelf.update((now) => ({ ...now, googleAccounts: mapped.display }))
-    return { type: "listed", ticket: check, ok: true, links: mapped.links } satisfies Google.Event
-  } catch () => ({ type: "listed", ticket: check, ok: false, links: [] } satisfies Google.Event)
-}
-
 type GoogleCapability = "google.basic_identity" | "google.calendar.read" | "google.calendar.write" | "google.gmail.drafts" | "google.gmail.mailbox" | "google.gmail.manage" | "google.gmail.send" | "google.gmail.triage"
 
 schema GoogleConnectReply { authUrl: string }
 
-effect function openGoogleConsent(read: boolean, modify: boolean, send: boolean): void!!(Cloud | AccountShelf) {
+interface PendingGoogleConnect {
+  readonly tab: number
+  readonly capabilities: ReadonlyArray<GoogleCapability>
+  readonly email: string
+}
+
+type ConnectInitiate =
+  | { readonly kind: "Opened"; readonly authUrl: string }
+  | { readonly kind: "ReauthRequired" }
+  | { readonly kind: "Failed" }
+
+effect function initiateGoogleConnect(capabilities: ReadonlyArray<GoogleCapability>): ConnectInitiate!!Cloud {
+  return effect {
+    const reply = try ask(Cloud, HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/v1/eliza/google/connect/initiate"), { capabilities }), GoogleConnectReply)
+    const validated = parseGoogleAuthUrl(reply.authUrl)
+    return validated !== undefined ? { kind: "Opened" as const, authUrl: validated.href } : { kind: "Failed" as const }
+  } catch (cause) => (
+    cause instanceof Refused && cause.status === 401 && cause.reason === "reauth_required"
+      ? { kind: "ReauthRequired" as const }
+      : { kind: "Failed" as const }
+  )
+}
+
+effect function finishGoogleTab(tab: number, result: Google.Result): void!!Google.Machine {
+  const google = try Google.Machine
+  if (Google.canReturned(try google.get(), tab)) {
+    try contained(google.send({ type: "returned", tab, result }), "google consent returned")
+  }
+}
+
+/** Coordinates session reauthentication and browser-tab readiness for Account's Google connect flow. */
+export service GoogleConnectReauth {
+  snapshot(): OwnerReauthState
+  subscribe(listener: () => void): () => void
+  leaseNeeded(): boolean
+  setLeaseNeeded(needed: boolean): void!!
+  isConsentOpened(tab: number): boolean!!
+  openConsentUrl(tab: number, authUrl: string): boolean!!(AccountShelf | Google.Machine)
+  retryConnect(tab: number, capabilities: ReadonlyArray<GoogleCapability>): void!!(Cloud | AccountShelf | Google.Machine)
+  syncTab(openTab: number): void!!
+  beginEmail(tab: number, capabilities: ReadonlyArray<GoogleCapability>, email: string): ("Confirmed" | "Waiting" | "Stale" | "Unavailable")!!(Cloud | AccountShelf | Google.Machine)
+  verify(typed: string, factor?: SecondFactor): void!!(Cloud | AccountShelf | Google.Machine)
+  sendSms(): void!!(Cloud | AccountShelf | Google.Machine)
+  resend(): void!!(Cloud | AccountShelf | Google.Machine)
+  cancel(): void!!Google.Machine
+}
+
+const googleConnectReauthLive = Layer.effect(GoogleConnectReauth, effect {
+  const gate = try Semaphore.make(1)
+  let openedConsentTab = 0
+  let leaseRequired = false
+
+  effect function openConsentUrl(tab: number, authUrl: string): boolean!!(AccountShelf | Google.Machine) {
+    const google = try Google.Machine
+    const shelf = try AccountShelf
+    if (!Google.canReturned(try google.get(), tab)) return false
+    if (try shelf.openExternal(authUrl)) {
+      openedConsentTab = tab
+      return true
+    }
+    try finishGoogleTab(tab, "Broken")
+    return false
+  }
+
+  effect function retryConnect(tab: number, capabilities: ReadonlyArray<GoogleCapability>): void!!(Cloud | AccountShelf | Google.Machine) {
+    const retried = try initiateGoogleConnect(capabilities)
+    if (retried.kind === "Opened") try openConsentUrl(tab, retried.authUrl)
+    else try finishGoogleTab(tab, "Broken")
+  }
+
+  const controller = createOwnerReauth<PendingGoogleConnect, Cloud | AccountShelf | Google.Machine>({
+    isActive: (meta) => effect { return Google.canReturned(try (try Google.Machine).get(), meta.tab) },
+    onConfirmed: (meta) => retryConnect(meta.tab, meta.capabilities),
+    onFailed: (meta) => finishGoogleTab(meta.tab, "Broken"),
+  })
+
+  effect function cancelReauth(): void!!Google.Machine {
+    const activeTab = controller.activeMeta()?.tab ?? 0
+    try controller.clear()
+    if (activeTab > 0) try finishGoogleTab(activeTab, "Declined")
+  }
+
+  try addFinalizer(() => controller.clear())
+
+  return {
+    snapshot: controller.snapshot,
+    subscribe: controller.subscribe,
+    leaseNeeded: () => leaseRequired,
+    setLeaseNeeded: (needed: boolean) => sync(() => { leaseRequired = needed }),
+    isConsentOpened: (tab: number) => sync(() => tab > 0 && openedConsentTab === tab),
+    openConsentUrl,
+    retryConnect,
+    syncTab: (openTab: number) => effect {
+      if (openedConsentTab !== 0 && openTab !== openedConsentTab) openedConsentTab = 0
+      const activeTab = controller.activeMeta()?.tab ?? 0
+      if (activeTab > 0 && openTab !== activeTab) try controller.clear()
+    },
+    beginEmail: (tab, capabilities, email) => controller.beginEmail({ tab, capabilities, email }),
+    verify: (typed, factor) => gate.withPermits(1)(controller.verify(typed, factor)),
+    sendSms: () => gate.withPermits(1)(controller.sendSms()),
+    resend: () => gate.withPermits(1)(controller.resend()),
+    cancel: cancelReauth,
+  }
+})
+
+/** Refresh Google accounts on an owner tap, upgrading the phone's mail lease first when Android held reads back for it. */
+export effect function refreshGoogleAccounts(signIn: number): void!!(Google.Machine | GoogleConnectReauth) {
+  const google = try Google.Machine
+  const reauth = try GoogleConnectReauth
+  if (!Google.canRefresh(try google.get(), signIn)) return
+  if (reauth.leaseNeeded()) {
+    const next = afterMailSignIn(try mailSignIn())
+    if (next === "StayAsItWas") return
+  }
+  if (Google.canRefresh(try google.get(), signIn)) {
+    try contained(google.send({ type: "refresh", signIn }), "refresh google accounts")
+  }
+}
+
+effect function readGoogleAccounts(check: number): Google.Event!!(Cloud | AccountShelf | GoogleConnectReauth) {
+  const cloud = try Cloud
   const shelf = try AccountShelf
+  const reauth = try GoogleConnectReauth
+  let heldForLease = false
+  const listed = ask(Cloud, HttpClientRequest.get("/api/v1/eliza/google/accounts"), GoogleAccountsList) catch (cause) => {
+    if (cause instanceof Refused && cause.reason === leaseRefusalReason) heldForLease = true
+    return undefined
+  }
+  if (listed !== undefined) {
+    try reauth.setLeaseNeeded(false)
+    const mapped = mappedAccounts(listed)
+    try shelf.update((now) => ({ ...now, googleAccounts: mapped.display }))
+    return { type: "listed", ticket: check, ok: true, links: mapped.links } satisfies Google.Event
+  }
+  const single = timeout(tryPromise(() => cloud.client.googleStatus()), "10 seconds") catch () => undefined
+  if (single !== undefined) {
+    try reauth.setLeaseNeeded(false)
+    const mapped = mappedAccounts([single])
+    try shelf.update((now) => ({ ...now, googleAccounts: mapped.display }))
+    return { type: "listed", ticket: check, ok: true, links: mapped.links } satisfies Google.Event
+  }
+  try reauth.setLeaseNeeded(heldForLease)
+  return { type: "listed", ticket: check, ok: false, links: [] } satisfies Google.Event
+}
+
+effect function openGoogleConsent(tab: number, read: boolean, modify: boolean, send: boolean): void!!(Cloud | AccountShelf | Google.Machine | GoogleConnectReauth) {
+  const cloud = try Cloud
+  const shelf = try AccountShelf
+  const google = try Google.Machine
+  const reauth = try GoogleConnectReauth
   const capabilities: GoogleCapability[] = ["google.basic_identity", "google.calendar.read", "google.calendar.write"]
-  if (read || modify) {
-    capabilities.push("google.gmail.triage", "google.gmail.mailbox")
+  if (read || modify) capabilities.push("google.gmail.triage", "google.gmail.mailbox")
+  if (modify) capabilities.push("google.gmail.manage", "google.gmail.drafts")
+  if (send) capabilities.push("google.gmail.send")
+
+  const first = try initiateGoogleConnect(capabilities)
+  if (first.kind === "Opened") {
+    try reauth.openConsentUrl(tab, first.authUrl)
+    return
   }
-  if (modify) {
-    capabilities.push("google.gmail.manage", "google.gmail.drafts")
+  if (first.kind !== "ReauthRequired") {
+    try finishGoogleTab(tab, "Broken")
+    return
   }
-  if (send) {
-    capabilities.push("google.gmail.send")
+  const reauthStep = try tryGoogleReauth()
+  if (!Google.canReturned(try google.get(), tab)) return
+  if (reauthStep === "Confirmed") {
+    try reauth.retryConnect(tab, capabilities)
+    return
   }
-  const startedConnect = ask(Cloud, HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/v1/eliza/google/connect/initiate"), { capabilities }), GoogleConnectReply) catch () => undefined
-  if (startedConnect !== undefined) {
-    try shelf.openExternal(startedConnect.authUrl)
+  if (reauthStep === "Cancelled") {
+    try finishGoogleTab(tab, "Declined")
+    return
   }
+  if (reauthStep !== "UseEmail") {
+    try finishGoogleTab(tab, "Broken")
+    return
+  }
+  const profile = timeout(tryPromise(() => cloud.client.account()), "5 seconds") catch () => undefined
+  const email = shelf.snapshot().identity?.email?.trim() || profile?.email?.trim() || ""
+  if (email === "" || !Google.canReturned(try google.get(), tab)) {
+    try finishGoogleTab(tab, "Broken")
+    return
+  }
+  const begun = try reauth.beginEmail(tab, capabilities, email)
+  if (begun === "Waiting" || begun === "Stale") return
+  if (begun === "Confirmed") {
+    try reauth.retryConnect(tab, capabilities)
+    return
+  }
+  try finishGoogleTab(tab, "Broken")
 }
 
 effect function disconnectGoogleAccount(ticket: number, account: number): Google.Event!!(Cloud | AccountShelf) {
@@ -94,10 +263,12 @@ effect function disconnectGoogleAccount(ticket: number, account: number): Google
   return { type: "disconnectAnswered", ticket }
 }
 
-function carryGoogle(fx: Google.Effect): Job<Google.Event, Cloud | AccountShelf, []> {
+type GooglePorts = Cloud | AccountShelf | Google.Machine | GoogleConnectReauth
+
+function carryGoogle(fx: Google.Effect): Job<Google.Event, GooglePorts, []> {
   return match (fx) {
     when { tag: "ReadAccounts", let check }: answer("read google accounts", readGoogleAccounts(check), { type: "listed", ticket: check, ok: false, links: [] });
-    when { tag: "OpenConsent", let read, let modify, let send }: run("open google consent", openGoogleConsent(read, modify, send));
+    when { tag: "OpenConsent", let tab, let read, let modify, let send }: run("open google consent", openGoogleConsent(tab, read, modify, send));
     when { tag: "Disconnect", let ticket, let account }: answer("disconnect google", disconnectGoogleAccount(ticket, account), { type: "disconnectAnswered", ticket });
     when { tag: "PauseSync", let account }: run(`pause sync ${account}`, effect {
       try (try AccountShelf).update((now) => ({
@@ -129,18 +300,29 @@ function googleTimers(state: Google.Google) {
 const resumeGoogleConsent = started(effect {
   const device = try Device
   const google = try Google.Machine
+  const reauth = try GoogleConnectReauth
   try Stream.runForEach(Stream.filter(device.visible, (shown) => shown), effect () => {
     const current = try google.get()
-    if (Google.canResumed(current)) {
+    if (Google.canResumed(current) && (try reauth.isConsentOpened(current.tab.number))) {
       try contained(google.send({ type: "resumed" }), "google consent resumed")
     }
   })
 }, "google consent resume watcher")
 
+const watchGoogleTabClosed = started(effect {
+  const google = try Google.Machine
+  const reauth = try GoogleConnectReauth
+  try Stream.runForEach(google.changes, effect (state) => {
+    try reauth.syncTab(state.tab.open ? state.tab.number : 0)
+  })
+}, "google connect reauth watcher")
+
 /** Connected Google accounts, OAuth consent browser visit, and disconnect readback machine. */
 export const googleMachine = together(
+  googleConnectReauthLive,
   reacting(Google, { keep: 1, open: [{ type: "restart", signIn: 0 }], carry: carryGoogle, timers: googleTimers }),
   resumeGoogleConsent,
+  watchGoogleTabClosed,
 )
 
 schema StoredAccessSchema {

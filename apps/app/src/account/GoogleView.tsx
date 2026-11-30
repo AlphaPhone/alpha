@@ -1,12 +1,17 @@
 // spec/app/account/google.md, "Story: See my Google accounts"; spec/app/account/google.md, "Story: Connect a Google account"; spec/app/account/google.md, "Story: Disconnect a Google account"; spec/app/account/access.md, "Story: Decide what the agent may change in Google"
 import { Banner, Button, Card, CardTitle, ConfirmDialog, ListGroup, ListRow, Switch } from "@repo/ui";
+import { Effect, Exit } from "effect";
+import { useCallback, useSyncExternalStore } from "react";
 import { shown } from "../../gen/app__account__access.ts";
 import { useMachine as useAccess } from "../../gen/app__account__access.react.ts";
 import type { Note } from "../../gen/app__account__google.ts";
 import { useMachine as useGoogle } from "../../gen/app__account__google.react.ts";
 import { currentSignIn } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
+import { type OwnerReauthState, idleOwnerReauthState } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
+import { GoogleConnectReauth, refreshGoogleAccounts } from "./google.vibe";
+import { OwnerReauthDialog } from "./OwnerReauthDialog.tsx";
 import { type AccountRuntime, useAccountShelf, useAccountTimed } from "./useAccount.ts";
 
 const googleNotes: Partial<Record<Note, string>> = {
@@ -19,12 +24,24 @@ const googleNotes: Partial<Record<Note, string>> = {
   CutByRestart: "Alpha restarted during Google sign-in. Checking connected accounts…",
 };
 
+const noopSubscribe = () => () => undefined;
+const idleSnapshot = (): OwnerReauthState => idleOwnerReauthState;
+
+function useGoogleReauth(runtime: AccountRuntime): OwnerReauthState {
+  const exit = runtime.runSyncExit(Effect.map(GoogleConnectReauth, (service) => service));
+  const service = Exit.isSuccess(exit) ? exit.value : undefined;
+  const subscribe = useCallback((listener: () => void) => (service ? service.subscribe(listener) : noopSubscribe()), [service]);
+  const snapshot = useCallback(() => (service ? service.snapshot() : idleSnapshot()), [service]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
 /** Connected Google accounts, OAuth connect/disconnect, and per-sign-in agent write toggles. */
 export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
   const session = useAccountTimed(runtime, useSession);
   const google = useAccountTimed(runtime, useGoogle);
   const access = useAccountTimed(runtime, useAccess);
   const shelf = useAccountShelf(runtime);
+  const reauth = useGoogleReauth(runtime);
 
   const sesState = session.state;
   const gooState = google.state;
@@ -48,7 +65,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
         <Banner variant="destructive">Couldn’t save agent access settings. Showing enforced values.</Banner>
       ) : null}
 
-      {gooState.tab.open ? (
+      {gooState.tab.open && reauth.kind === "Idle" ? (
         <Banner
           variant="info"
           action={<Button size="sm" variant="secondary" onClick={() => { void google.send({ type: "stopWaiting" }); }}>Check accounts</Button>}
@@ -72,7 +89,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
             variant="secondary"
             loading={gooState.list.status === "Loading"}
             disabled={!google.can(refreshEvent)}
-            onClick={() => { void google.send(refreshEvent); }}
+            onClick={() => { void runtime.runPromise(refreshGoogleAccounts(signIn)); }}
           >
             Refresh Google
           </Button>
@@ -157,6 +174,15 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
           ? `Disconnect ${leavingDisplay.email}? Calendar sync will pause and cached mail will be forgotten once confirmed.`
           : "Calendar sync will pause and cached mail will be forgotten once Cloud confirms the disconnect."}
       </ConfirmDialog>
+
+      <OwnerReauthDialog
+        reauth={reauth}
+        target="Google"
+        onVerify={(entered, factor) => { void runtime.runPromise(Effect.flatMap(GoogleConnectReauth, (service) => service.verify(entered, factor))); }}
+        onSendSms={() => { void runtime.runPromise(Effect.flatMap(GoogleConnectReauth, (service) => service.sendSms())); }}
+        onResend={() => { void runtime.runPromise(Effect.flatMap(GoogleConnectReauth, (service) => service.resend())); }}
+        onCancel={() => { void runtime.runPromise(Effect.flatMap(GoogleConnectReauth, (service) => service.cancel())); }}
+      />
     </div>
   );
 }
