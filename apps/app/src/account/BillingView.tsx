@@ -167,11 +167,12 @@ function OffersAndInvoices({
           {offers.map((offer) => {
             const tier = offer.key === "pro_monthly" ? "Pro" : "Plus";
             const reviewEvent = { type: "reviewPlan", tier, ticket: offersTicket } as const;
+            const allowance = formatUsdAmount(offer.allowance.amountUsd);
             return (
               <ListRow
                 key={offer.key}
                 title={`${offer.name} - ${formatUsdCents(offer.amountCents)}/${offer.interval}`}
-                detail={`Monthly allowance: ${formatUsdAmount(offer.allowance.amountUsd)}`}
+                detail={allowance !== undefined ? `Monthly allowance: ${allowance}` : undefined}
                 trailing={
                   <Button
                     size="sm"

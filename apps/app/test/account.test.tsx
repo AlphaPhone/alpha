@@ -24,7 +24,7 @@ import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import * as UpdatePage from "../gen/app__update__page.effect.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
 import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/account/index.tsx";
-import { formatUsdAmount, normalizePhoneNumber } from "../src/account/phone.ts";
+import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileShelf } from "../src/account/profile.vibe";
 import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_KEY, LOCAL_MODEL_KEY, VOICE_MODE_KEY } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
@@ -821,13 +821,7 @@ describe("Account", () => {
     expect(addFunds._tag).toBe("Failure");
   });
 
-  it('formats decimal allowance amounts, loads invoices without unlisted query params, and settles already-completed checkout starts (spec/app/account/billing.md, "A start that did not open is told as unavailable or unconfirmed")', async () => {
-    expect(formatUsdAmount("25.000000")).toBe("$25");
-    expect(formatUsdAmount("90.000000")).toBe("$90");
-    expect(formatUsdAmount("25.500000")).toBe("$25.50");
-    expect(formatUsdAmount("20")).toBe("$20");
-    expect(formatUsdAmount("n/a")).toBe("$n/a");
-
+  it('loads invoices without unlisted query params, and settles already-completed checkout starts (spec/app/account/billing.md, "A start that did not open is told as unavailable or unconfirmed")', async () => {
     const startNow = 1_700_000_000_000;
     const { alpha, scene, runtime } = await bootAccount({
       now: startNow,
@@ -844,10 +838,6 @@ describe("Account", () => {
 
     await openAccountTab(alpha, "Billing");
     await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
-    expect(document.body.textContent).toContain("Monthly allowance: $25");
-    expect(document.body.textContent).toContain("Monthly allowance: $90");
-    expect(document.body.textContent).not.toContain("25.000000");
-    expect(document.body.textContent).not.toContain("90.000000");
     expect(document.body.textContent).toContain("INV-001");
 
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));

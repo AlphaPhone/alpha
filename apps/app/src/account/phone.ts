@@ -49,13 +49,10 @@ export function formatUsdMicros(micros: number): string {
   return formatUsdCents(Math.round(micros / 10_000));
 }
 
-/** Formats a decimal USD string (such as `"25.000000"`) into readable currency text. */
-export function formatUsdAmount(raw: string): string {
-  const trimmed = raw.trim();
-  if (!decimalUsd.test(trimmed)) return `$${trimmed}`;
-  const value = Number(trimmed);
-  if (!Number.isFinite(value)) return `$${trimmed}`;
-  const cents = Math.round(value * 100);
+/** Formats a Cloud decimal USD string (such as `"25.000000"`) as whole dollars when exact, else dollars and cents; undefined when it is not a decimal. */
+export function formatUsdAmount(raw: string): string | undefined {
+  if (!decimalUsd.test(raw)) return undefined;
+  const cents = Math.round(Number(raw) * 100);
   return cents % 100 === 0 ? `$${cents / 100}` : formatUsdCents(cents);
 }
 
