@@ -8,7 +8,7 @@ import type { Claim, Journal, Result } from "../../gen/app__approvals__proposal.
 import { decided } from "../../gen/app__approvals__proposal.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { Agent, type Device, registered, ask } from "../platform/index.vibe"
-import { type Job, answer, contained, due, reacting, run, started, stop, together, Time } from "../runtime/index.vibe"
+import { Job, answer, contained, due, reacting, run, started, stop, together, Time } from "../runtime/index.vibe"
 import type { ProposalDetail } from "./operation.ts"
 
 /** The approvals overlay sheet's layer id in the shell's stack. */
@@ -114,10 +114,16 @@ const desk = Layer.sync(ApprovalDesk, () => {
   }
 })
 
+const ClaimStatus = Schema.Literals(["granted", "not_run", "refused", "missing", "not_found"])
+
 const ClaimReply = Schema.Struct({
-  claim: Schema.optionalKey(Schema.String),
-  state: Schema.optionalKey(Schema.String),
+  claim: Schema.optionalKey(ClaimStatus),
+  state: Schema.optionalKey(ClaimStatus),
 })
+
+const claimOf: Readonly<Record<typeof ClaimStatus.Type, Claim>> = {
+  granted: "Granted", not_run: "NotRun", refused: "NotRun", missing: "Missing", not_found: "Missing",
+}
 
 const WaitingReply = Schema.Struct({
   proposals: Schema.optionalKey(Schema.Array(Schema.Struct({ id: Schema.String }))),
@@ -155,20 +161,18 @@ effect function reserveRow(id: number): Event!!ApprovalDesk {
   return { type: "reserved", id, journal: "Written" }
 }
 
-effect function requestClaim(id: number): Event!!(ApprovalDesk | Agent) {
+effect function requestClaim(id: number): (Event | undefined)!!(ApprovalDesk | Agent) {
   const holder = try ApprovalDesk
   const item = holder.detail(id)
+  if (item === undefined) return undefined
   const custom = holder.hooks().claim
-  if (custom !== undefined && item !== undefined) {
-    const claim = tryPromise(() => custom(item)) catch (): Claim => "NotRun"
-    return { type: "grant", id, claim }
+  if (custom !== undefined) {
+    const claim = tryPromise(() => custom(item)) catch () => undefined
+    return claim === undefined ? undefined : { type: "grant", id, claim }
   }
-  if (item === undefined) return { type: "grant", id, claim: "Missing" }
   const reply = ask(Agent, HttpClientRequest.post(`/api/approvals/${encodeURIComponent(item.proposalId)}/claim`), ClaimReply) catch () => undefined
-  if (reply === undefined) return { type: "grant", id, claim: "Granted" }
-  const status = reply.claim ?? reply.state ?? "granted"
-  const claim: Claim = status === "missing" || status === "not_found" ? "Missing" : status === "not_run" || status === "refused" ? "NotRun" : "Granted"
-  return { type: "grant", id, claim }
+  const status = reply?.claim ?? reply?.state
+  return status === undefined ? undefined : { type: "grant", id, claim: claimOf[status] }
 }
 
 effect function runProposal(id: number): Event!!ApprovalDesk {
@@ -185,22 +189,24 @@ effect function readBackProposal(id: number): Event!!ApprovalDesk {
   return { type: "performed", id, result }
 }
 
-effect function tellAgent(id: number): Event!!(ApprovalDesk | Approvals.Machine | Agent) {
+effect function tellAgent(id: number): (Event | undefined)!!(ApprovalDesk | Approvals.Machine | Agent) {
   const holder = try ApprovalDesk
   const machine = try Approvals.Machine
   const state = try machine.get()
   const item = holder.detail(id)
+  if (item === undefined) return undefined
   const custom = holder.hooks().tell
-  if (custom !== undefined && item !== undefined) {
+  if (custom !== undefined) {
     const ok = tryPromise(() => custom(item, state)) catch () => false
     if (ok) return { type: "acknowledge", id }
   }
-  if (item !== undefined) {
-    const p = Approvals.entry(state, id)
-    const body = { proposalId: item.proposalId, stage: p.stage, outcome: p.attempt.outcome, verdict: p.verdict }
-    try ignore(ask(Agent, HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(`/api/approvals/${encodeURIComponent(item.proposalId)}/resolve`), body), Schema.Unknown))
-  }
-  return { type: "acknowledge", id }
+  const p = Approvals.entry(state, id)
+  const body = { proposalId: item.proposalId, stage: p.stage, outcome: p.attempt.outcome, verdict: p.verdict }
+  const told = effect {
+    try ask(Agent, HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(`/api/approvals/${encodeURIComponent(item.proposalId)}/resolve`), body), Schema.Unknown)
+    return true
+  } catch () => false
+  return told ? { type: "acknowledge", id } : undefined
 }
 
 effect function fetchWaiting(ticket: number): Event!!(ApprovalDesk | Approvals.Machine | Agent) {
@@ -259,13 +265,19 @@ effect function askReadAnswer(id: number): Event!!(ApprovalDesk | Agent) {
 
 type Needs = ApprovalDesk | Approvals.Machine | Agent | Layers.Machine | Device | Time
 
+/** The agent's answer to what `asking` asked, where Alpha heard one; nothing where it did not, so the proposal waits to be asked again. */
+function heard(key: string, asking: (Event | undefined)!!Needs): Job<Event, Needs, [Actor]> {
+  const answers = Stream.fromEffect(asking) |> Stream.filter(%, (event): event is Event => event !== undefined)
+  return Job.Run({ key, answers, lost: Option.none(), by: ["Agent" as Actor], allowEmpty: true })
+}
+
 function carry(fx: Out): Job<Event, Needs, [Actor]> {
   return match (fx) {
     when { tag: "About", let id, does: "Reserve" }: answer(`reserve-${id}`, reserveRow(id), { type: "reserved", id, journal: "Unwritable" }, "Phone" as Actor);
-    when { tag: "About", let id, does: "AskClaim" }: answer(`claim-${id}`, requestClaim(id), { type: "grant", id, claim: "NotRun" }, "Agent" as Actor);
+    when { tag: "About", let id, does: "AskClaim" }: heard(`claim-${id}`, requestClaim(id));
     when { tag: "About", let id, does: "DoIt" }: answer(`do-${id}`, runProposal(id), { type: "performed", id, result: "Lost" }, "Phone" as Actor);
     when { tag: "About", let id, does: "ReadBack" }: answer(`readback-${id}`, readBackProposal(id), { type: "performed", id, result: "Lost" }, "Phone" as Actor);
-    when { tag: "About", let id, does: "Tell" }: answer(`tell-${id}`, tellAgent(id), { type: "acknowledge", id }, "Agent" as Actor);
+    when { tag: "About", let id, does: "Tell" }: heard(`tell-${id}`, tellAgent(id));
     when { tag: "ListWaiting", let ticket }: run(`waiting-${ticket}`, fetchWaiting(ticket), "Phone" as Actor);
     when { tag: "Leasing", read: let id, asks: "AskAnswer" }: answer(`lease-${id}`, askReadAnswer(id), { type: "completed", id, ok: false }, "Agent" as Actor);
     when { tag: "Leasing", read: let id, asks: "StopContinuing" }: stop(`lease-${id}`);
@@ -415,7 +427,7 @@ export effect function recoverPending(): void!!(Approvals.Machine | ApprovalDesk
   for (const id of state.interrupted) {
     const current = try machine.get()
     const p = Approvals.entry(current, id)
-    if (p.stage === "Reconciling" && holder.detail(id) === undefined) continue
+    if ((p.stage === "Reconciling" || p.stage === "Approved" || decided(p)) && holder.detail(id) === undefined) continue
     if (Approvals.canRecover(current, id, "Phone")) {
       try contained(machine.send({ type: "recover", id }, "Phone"), "recovering interrupted proposal")
     }

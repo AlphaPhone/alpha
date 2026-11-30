@@ -148,7 +148,7 @@ describe("approvals", () => {
     await until(alpha, alpha.runtime, Approvals, (s) => entry(s, 31).stage === "Lapsed" && leaseOf(s, 31).status === "Dropped");
   });
 
-  it('reads back an in-flight change after a restart before reporting completion (spec/app/approvals/index.md, "Story: Pick up the cards after a restart"; spec/app/approvals/proposal.md, "Story: Pick up after a restart")', async () => {
+  it('reads back an in-flight change after a restart before reporting completion, and asks again for what the agent never answered (spec/app/approvals/index.md, "Story: Pick up the cards after a restart"; spec/app/approvals/proposal.md, "Story: Pick up after a restart"; spec/app/approvals/proposal.md, "Story: Have it done once")', async () => {
     const world = scene();
     const first = await openApprovals(world);
 
@@ -159,6 +159,22 @@ describe("approvals", () => {
     await until(first.alpha, first.alpha.runtime, Approvals, (s) => entry(s, 40).review.showing);
     await pressOnTop("Approve");
     await until(first.alpha, first.alpha.runtime, Approvals, (s) => s.running === 40 && entry(s, 40).stage === "Sent");
+
+    first.harness.setReachable(false);
+    let unheardRuns = 0;
+    const unheard = { id: 41, proposalId: "change-41", title: "Rename album", detail: "Call it Summer", operation: "Change", available: true } as const;
+    const ignored = { id: 42, proposalId: "change-42", title: "Delete draft", detail: "Remove the old draft", operation: "Change", available: true } as const;
+    const runUnheard = () => { unheardRuns += 1; return Promise.resolve("Done" as const); };
+    await first.alpha.runtime.runPromise(submitProposal({ ...unheard, execute: runUnheard }, world.now + 60_000, { presentNow: true }));
+    await until(first.alpha, first.alpha.runtime, Approvals, (s) => entry(s, 41).review.showing);
+    await pressOnTop("Approve");
+    await until(first.alpha, first.alpha.runtime, Approvals, (s) => entry(s, 41).stage === "Approved");
+    await first.alpha.runtime.runPromise(submitProposal(ignored, world.now + 60_000, { presentNow: true }));
+    await until(first.alpha, first.alpha.runtime, Approvals, (s) => entry(s, 42).review.showing);
+    await pressOnTop("Decline");
+    await until(first.alpha, first.alpha.runtime, Approvals, (s) => entry(s, 42).stage === "Declined");
+    const unanswered = await first.alpha.runtime.runPromise(Effect.flatMap(Approvals, (m) => m.get()));
+    expect([entry(unanswered, 41).stage, entry(unanswered, 42).told, unheardRuns, first.harness.claimCalls]).toEqual(["Approved", false, 0, ["change-40", "change-41"]]);
 
     await first.close();
 
@@ -177,10 +193,14 @@ describe("approvals", () => {
         available: true,
         readBack: () => { readBackCount += 1; return Promise.resolve("Done"); },
       });
+      d.register({ ...unheard, execute: runUnheard });
+      d.register(ignored);
     })));
     await second.alpha.runtime.runPromise(recoverPending());
     await second.alpha.runtime.runPromise(fetchPendingApprovals(false));
     await until(second.alpha, second.alpha.runtime, Approvals, (s) => entry(s, 40).stage === "Reconciling" && entry(s, 40).attempt.outcome === "Confirmed" && entry(s, 40).told);
     expect(readBackCount).toBe(1);
+    await until(second.alpha, second.alpha.runtime, Approvals, (s) => entry(s, 41).attempt.outcome === "Confirmed" && entry(s, 41).told && entry(s, 42).told);
+    expect([unheardRuns, harness2.claimCalls, harness2.toldCalls.filter((told) => told === "change-42")]).toEqual([1, ["change-41"], ["change-42"]]);
   });
 });
