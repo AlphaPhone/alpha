@@ -7,7 +7,7 @@ import { ArrowUp, ChevronDown, ChevronLeft, ChevronUp, CircleAlert, Image as Pic
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
 import { clear, liveCall } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
-import { content, noMatches, noThreads, smsNeeded, threadsFailed } from "../../gen/app__messages.ts";
+import { content, noChoices, noMatches, noThreads, smsNeeded, threadsFailed } from "../../gen/app__messages.ts";
 import { useMachine as useMessages } from "../../gen/app__messages.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
@@ -785,6 +785,7 @@ function Picker({ runtime, messages: { state, can, send }, handoff, discardHando
         {state.picker.status === "Failed" && can({ type: "findChoices" }) && <Banner variant="destructive" className="mx-4 my-2" action={<Button size="sm" variant="outline" onClick={() => void send({ type: "findChoices" })}>Retry</Button>}>Couldn’t load contacts</Banner>}
         {can(allow) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(allow)}>Allow Contacts access</button>}
         {can(settings) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(settings)}>Open Settings for Contacts access</button>}
+        {noChoices(state) && showChoices && <EmptyState title={held.typed === "" ? "No contacts with a number" : "No matching contacts"} />}
         {state.choices > 0 && showChoices && (
           <ul aria-label="Contacts" data-alpha-messages-contact-picker={selecting || undefined}>
             {held.choices.flatMap((contact) => contact.phones.filter((phone) => !fresh || !before.some((number) => number === phone)).map((phone) => (
