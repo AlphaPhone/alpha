@@ -115,7 +115,7 @@ describe("Messaging E2E", () => {
   it("Home tiles and Privacy switches", async () => {
     await controlJson(telegramOrigin, "/__control/reset", {});
     await controlJson(slackOrigin, "/__control/reset", {});
-    const opened = await openMessagingAlpha({ cleanDefaults: true });
+    await openMessagingAlpha({ cleanDefaults: true });
 
     await expectFrontTiles();
 
@@ -144,7 +144,7 @@ describe("Messaging E2E", () => {
     await page.getByText("Telegram screen").click();
     await expect.element(telegramSwitch).toHaveAttribute("aria-checked", "true");
 
-    await opened.close();
+    await closeAll();
     const upgraded = await openMessagingAlpha({
       savedRaw: JSON.stringify({
         version: 2,
