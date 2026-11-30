@@ -48,8 +48,8 @@ on:
         type: string
 
 concurrency:
-  group: ${{ github.event_name == 'push' && format('release-candidate-{0}', github.ref) || 'release' }}
-  cancel-in-progress: false
+  group: release
+  queue: max
 
 permissions:
   contents: read
