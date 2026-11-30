@@ -776,8 +776,8 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     const { board } = try Talk
     const reply = try Reply.Machine
     let shown: Promise<unknown> | undefined
-    const show = (event: Reply.Event) => {
-      const next = () => runPromise(ignore(reply.send(event)))
+    const show = (event: Reply.Event, accepted?: () => void) => {
+      const next = () => runPromise(reply.send(event) |> Effect.as(%, true) |> Effect.orElseSucceed(%, () => false)).then((sent) => { if (sent) accepted?.() })
       shown = shown === undefined ? next() : shown.then(next)
     }
     const history = try Chats.Machine
@@ -867,22 +867,21 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     }
     // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": once the acknowledgment is taken it stays the label until text or the reply arrives.
     let acknowledged = false
-    let toolRan = false
     const labelled = () => !acknowledged && board.snapshot().reply === ""
     const hooks = {
       onPreview: preview,
       onAcknowledgment: (said: string) => {
         if (board.draftSeat !== seat) return
-        show({ type: "acknowledge", turn: ticket, units: said.length })
-        if (acknowledged || toolRan || said.length === 0 || said.length > Reply.ackLimit) return
-        acknowledged = true
-        board.change({ reply: "", label: said })
+        show({ type: "acknowledge", turn: ticket, units: said.length }, () => {
+          if (board.draftSeat !== seat) return
+          acknowledged = true
+          if (board.snapshot().reply === "") board.change({ label: said })
+        })
       },
       onStatus: (activity: string) => { if (board.draftSeat === seat && labelled()) board.change({ label: activity }) },
       onTool: (name: string, label: string | undefined) => {
         if (board.draftSeat !== seat) return
         show({ type: "toolStarts", turn: ticket })
-        toolRan = true
         if (labelled()) board.change({ label: label ?? `Using ${name}` })
       },
       // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": the reply the agent stored is settled text, shown at once, so Stop keeps it.
