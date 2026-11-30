@@ -49,6 +49,8 @@ export interface TelephonyScene {
   voicemailRetirementRefused: boolean;
   sms: "granted" | "denied";
   texts: Text[];
+  /** How many conversations Android lists on one page, when fewer than Alpha asks for. */
+  threadPageLimit?: number;
   /** Leaves the staged SMS deletion open so the owner can Undo. */
   holdMessageDeletion: boolean;
   /** What reaches Alpha when it asks Android to stage a deletion. */
@@ -315,10 +317,15 @@ function telephony(world: TelephonyScene): Faked {
         if (world.smsDraft?.token === token) world.smsDraft = undefined;
       },
       composeSms: () => Promise.reject(rejection("Send from Messages", "unavailable")),
-      listThreads: ({ limit }) => {
+      listThreads: ({ limit, cursor }) => {
         smsGranted();
-        const numbers = [...new Set(world.texts.map((one) => one.thread))];
-        return Promise.resolve({ threads: numbers.map(thread).sort((x, y) => y.date - x.date).slice(0, limit), next: null });
+        const [date, , number] = (cursor ?? "").split(":").map(Number);
+        const listed = [...new Set(world.texts.map((one) => one.thread))].map((n) => ({ n, row: thread(n) }))
+          .sort((x, y) => y.row.date - x.row.date || y.n - x.n)
+          .filter(({ n, row }) => cursor === undefined || row.date < date || (row.date === date && n < number));
+        const page = listed.slice(0, Math.min(limit, world.threadPageLimit ?? limit));
+        const last = page.at(-1);
+        return Promise.resolve({ threads: page.map(({ row }) => row), next: last !== undefined && listed.length > page.length ? `${last.row.date}:thread:${last.n}` : null });
       },
       listMessages: ({ threadId, limit }) => {
         smsGranted();
