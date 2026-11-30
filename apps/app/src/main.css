@@ -2,6 +2,18 @@
 @import "@repo/design-system/theme.css";
 @import "@repo/ui/styles.css";
 
+html:has([data-alpha-surface="overlay"]),
+body:has([data-alpha-surface="overlay"]) {
+  background: transparent !important;
+}
+
+h1[tabindex="-1"]:focus,
+h1[tabindex="-1"]:focus-visible,
+[data-alpha-shell-page][tabindex="-1"]:focus,
+[data-alpha-shell-page][tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
 body:has([data-alpha-desktop-preview]) {
   min-height: 100dvh;
   overflow: hidden;

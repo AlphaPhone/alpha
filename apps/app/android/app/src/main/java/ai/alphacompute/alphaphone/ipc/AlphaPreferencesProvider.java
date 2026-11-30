@@ -177,7 +177,9 @@ public final class AlphaPreferencesProvider extends ContentProvider {
     }
 
     private static void notifyAgentIfAiPreference(Context context, String key) {
-        if (AlphaIpcContract.KEY_AI_MODE.equals(key) || AlphaIpcContract.KEY_LOCAL_MODEL.equals(key)) {
+        if (AlphaIpcContract.KEY_LLM_MODE.equals(key)
+            || AlphaIpcContract.KEY_AI_MODE.equals(key)
+            || AlphaIpcContract.KEY_LOCAL_MODEL.equals(key)) {
             AlphaAgentService.onAiPreferenceChanged(context);
         }
     }

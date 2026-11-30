@@ -9,7 +9,6 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -18,15 +17,7 @@ import org.json.JSONObject;
 /** Core-proxied {@code AlphaVoiceCloud} plugin forwarding local speech bridge methods and relaying speech events from AlphaCore. */
 @CapacitorPlugin(name = "AlphaVoiceCloud")
 public final class RemoteVoiceCloudPlugin extends CorePluginProxy {
-    private static final Set<String> DIRECT_SPEECH_EVENTS = Set.of(
-        "playbackEnded",
-        "playbackFailed",
-        "playbackStopped",
-        "liveCapture",
-        "liveCaptureEnded",
-        "liveCaptureTranscript",
-        "speechStatus"
-    );
+    private static final String WRAPPED_SPEECH_EVENT = "speechEvent";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean observerRegistered = new AtomicBoolean(false);
@@ -34,13 +25,8 @@ public final class RemoteVoiceCloudPlugin extends CorePluginProxy {
 
     private final IAlphaEventCallback.Stub speechObserver = new IAlphaEventCallback.Stub() {
         @Override public void onEvent(String subId, long index, String eventJson) {
-            if (destroyed || subId == null || subId.isBlank()) return;
-            if ("speechEvent".equals(subId)) {
-                relayWrappedSpeechEvent(eventJson);
-                return;
-            }
-            if (!DIRECT_SPEECH_EVENTS.contains(subId)) return;
-            postSpeechEvent(subId, parseJsonObject(eventJson));
+            if (destroyed || !WRAPPED_SPEECH_EVENT.equals(subId)) return;
+            relayWrappedSpeechEvent(eventJson);
         }
 
         @Override public void onEnd(String subId, String kind, String failCode) {
@@ -123,9 +109,12 @@ public final class RemoteVoiceCloudPlugin extends CorePluginProxy {
                 return;
             }
             ensureObserverRegistered(broker);
+            boolean liveObserverActive = observerRegistered.get();
             try {
                 String raw = broker.corePluginCall(corePluginName(), method, argsJson);
-                relayInlineSpeechEvents(raw);
+                if (!liveObserverActive) {
+                    relayInlineSpeechEvents(raw);
+                }
                 resolveCoreReply(call, raw);
             } catch (RemoteException | SecurityException refused) {
                 String code = refused instanceof SecurityException ? "Rejected" : "AlphaCoreUnavailable";
@@ -170,15 +159,6 @@ public final class RemoteVoiceCloudPlugin extends CorePluginProxy {
                 postSpeechEvent("playbackStopped", new JSObject());
             }
         } catch (JSONException ignored) {
-        }
-    }
-
-    private static JSObject parseJsonObject(String raw) {
-        if (raw == null || raw.isBlank()) return new JSObject();
-        try {
-            return new JSObject(raw);
-        } catch (JSONException malformed) {
-            return new JSObject();
         }
     }
 

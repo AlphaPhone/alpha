@@ -57,6 +57,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private ContentObserver preferencesObserver;
     private InsetsState insets;
     private JSONObject bufferedIntent;
+    private JSONObject bufferedViewIntent;
     private volatile boolean pageLoaded;
     private volatile boolean volumeShutterEnabled;
     private volatile boolean resumed;
@@ -133,6 +134,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         followWindowInsets();
         registerBackDispatcher();
         captureAgentIntent(getIntent());
+        captureViewIntent(getIntent());
         logLaunchDiagnostics(getIntent());
     }
 
@@ -161,6 +163,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         captureAgentIntent(intent);
+        captureViewIntent(intent);
         logLaunchDiagnostics(intent);
     }
 
@@ -266,6 +269,11 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 if (pending != null) {
                     bufferedIntent = null;
                     dispatchIntentToPage(page, pending);
+                }
+                JSONObject pendingView = bufferedViewIntent;
+                if (pendingView != null) {
+                    bufferedViewIntent = null;
+                    dispatchViewIntentToPage(page, pendingView);
                 }
             }
         });
@@ -458,6 +466,53 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         );
     }
 
+    private void captureViewIntent(Intent intent) {
+        if (intent == null || !"browser".equals(alphaAppId())) return;
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+        String action = intent.getAction();
+        JSONObject detail = new JSONObject();
+        try {
+            if (Intent.ACTION_VIEW.equals(action)) {
+                Uri data = intent.getData();
+                if (data == null) return;
+                String scheme = data.getScheme();
+                String host = data.getHost();
+                String rawUrl = data.toString();
+                if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) return;
+                if (host == null || host.isBlank() || data.getUserInfo() != null || rawUrl.length() > 8192) return;
+                detail.put("action", action);
+                detail.put("url", rawUrl);
+            } else if (Intent.ACTION_WEB_SEARCH.equals(action)) {
+                String query = intent.getStringExtra("query");
+                if (query == null || query.isBlank() || query.length() > 2048) return;
+                detail.put("action", action);
+                detail.put("query", query.trim());
+            } else {
+                return;
+            }
+        } catch (JSONException impossible) {
+            return;
+        }
+        Log.i(TAG, "event=browser_view_intent app=" + alphaAppId() + " action=" + action);
+        var bridge = getBridge();
+        WebView page = bridge == null ? null : bridge.getWebView();
+        if (page != null && pageLoaded) {
+            dispatchViewIntentToPage(page, detail);
+        } else {
+            bufferedViewIntent = detail;
+        }
+    }
+
+    private void dispatchViewIntentToPage(WebView page, JSONObject detail) {
+        String encoded = JSONObject.quote(detail.toString());
+        page.evaluateJavascript(
+            "(() => { const detail = JSON.parse(" + encoded + ");"
+                + " window.__alphaPendingBrowserIntent = detail;"
+                + " window.dispatchEvent(new CustomEvent('alpha-browser-view-intent', { detail })); })()",
+            null
+        );
+    }
+
     private void clearForegroundContext() {
         var bridge = getBridge();
         if (bridge == null) return;
@@ -475,6 +530,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             boolean coreSignature = AlphaIpcContract.hasSameSignatureAsCore(this);
             boolean prefsConnected = false;
             int prefsKeys = 0;
+            String aiMode = "unset";
             if (coreSignature) {
                 try {
                     Bundle snapshot = getContentResolver().call(
@@ -486,7 +542,10 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                     if (snapshot != null) {
                         prefsConnected = true;
                         Bundle values = snapshot.getBundle(AlphaIpcContract.PREF_RESULT_SNAPSHOT);
-                        prefsKeys = (values == null ? snapshot : values).keySet().size();
+                        Bundle resolved = values == null ? snapshot : values;
+                        prefsKeys = resolved.keySet().size();
+                        String modeValue = resolved.getString(AlphaIpcContract.KEY_AI_MODE);
+                        if (modeValue != null && !modeValue.isBlank()) aiMode = modeValue;
                     }
                 } catch (RuntimeException ignored) {
                 }
@@ -510,6 +569,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
                 + " coreSignatureMatch=" + coreSignature
                 + " prefsConnected=" + prefsConnected
                 + " prefsKeys=" + prefsKeys
+                + " aiMode=" + aiMode
                 + " agentBrokerBound=" + brokerBound
                 + " agentState=" + agentState);
         });

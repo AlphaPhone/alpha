@@ -1227,4 +1227,27 @@ describe("The Browser on a phone", () => {
       [false, "http://plain.example/today", 1],
     ]);
   });
+
+  it('Opens external Android ACTION_VIEW URLs on both cold start and warm onNewIntent (spec/app/browser/index.md, "A new tab, normal or private, opens on top while fewer than eight are open")', async () => {
+    const holder = window as unknown as { __alphaPendingBrowserIntent?: unknown };
+    holder.__alphaPendingBrowserIntent = { action: "android.intent.action.VIEW", url: "https://example.com" };
+    try {
+      const { alpha, runtime } = await onHydratedBrowser();
+      const firstTab = selectedTab(runtime);
+      const firstPage = selectedPage(runtime, firstTab);
+      await until(alpha, firstPage, Page, (p) => p.phase === "Shown");
+      expect(runtime.runSync(Effect.map(TabHost, (host) => host.session.info(`tab${firstTab}`)?.url))).toBe("https://example.com/");
+
+      window.dispatchEvent(new CustomEvent("alpha-browser-view-intent", {
+        detail: { action: "android.intent.action.VIEW", url: "https://example.org/docs" },
+      }));
+      await until(alpha, runtime, Tabs, (s) => s.selected !== firstTab);
+      const secondTab = selectedTab(runtime);
+      const secondPage = selectedPage(runtime, secondTab);
+      await until(alpha, secondPage, Page, (p) => p.phase === "Shown");
+      expect(runtime.runSync(Effect.map(TabHost, (host) => host.session.info(`tab${secondTab}`)?.url))).toBe("https://example.org/docs");
+    } finally {
+      delete holder.__alphaPendingBrowserIntent;
+    }
+  });
 });
