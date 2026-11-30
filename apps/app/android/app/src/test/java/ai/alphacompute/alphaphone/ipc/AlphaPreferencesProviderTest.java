@@ -9,6 +9,7 @@ import static org.robolectric.Shadows.shadowOf;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import android.app.Application;
 import android.content.Context;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.Test;
@@ -50,7 +51,7 @@ public final class AlphaPreferencesProviderTest {
         }
 
         assertTrue(AlphaPreferencesProvider.writeForCore(app, key, "120"));
-        assertTrue(Files.readString(file).contains(">120</string>"));
+        assertTrue(new String(Files.readAllBytes(file), StandardCharsets.UTF_8).contains(">120</string>"));
         assertEquals(120, appearance.getInt("text-scale-percent", 0));
         assertTrue(AlphaPreferencesProvider.writeForCore(app, key, "120"));
         assertEquals(initialNotifications + 1, resolver.getNotifiedUris().size());

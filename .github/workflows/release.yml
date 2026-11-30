@@ -102,6 +102,7 @@ jobs:
           printf 'code=%s\n' "$version_code" >> "$GITHUB_OUTPUT"
       - run: pnpm --filter @repo/app android build --release
         env:
+          SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
           TELEGRAM_API_ID: ${{ vars.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
           ELIZAOS_VERSION_CODE: ${{ steps.version.outputs.code }}
