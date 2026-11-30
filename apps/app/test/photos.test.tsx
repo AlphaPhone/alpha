@@ -104,8 +104,46 @@ it('Make an album beside the phone\'s own albums (spec/app/photos/albums.md, "St
   await until(alpha, runtime, Library, (state) => state.tab === "Albums" && state.library.status === "Loaded" && state.made.length === 23 && state.albums.length > 23);
   // spec/app/photos/albums.md, "Each change comes from its own dialog, or from the agent's album the owner confirmed: a new album or a new name has 1 to 80 characters, a new album is made only while fewer than 24 are kept, Delete and Rename change the album named, and Add and Remove carry photos"
   await photoAction("New album", "Photos tools");
+  await fill("Album name", "Trip 1");
+  await press("Save");
+  // spec/app/photos/albums.md, "An album change ends as the phone answers it; a refused one leaves its dialog open as it was, and any other closes it": the phone refuses a name it has, and the dialog says nothing changed
+  await until(alpha, runtime, Library, (state) => state.shelf.write.outcome === "Refused" && state.shelf.dialog === "NewAlbum");
+  await drawn(() => expect(document.body.textContent).toContain("Couldn’t change the album. Nothing was changed."));
   await fill("Album name", "Summer");
-  await drawn(() => expect(button("Save")?.disabled).toBe(false));
+  await press("Save");
+  await until(alpha, runtime, Library, (state) => state.shelf.write.outcome === "Confirmed" && state.shelf.dialog === "NoDialog" && state.library.status === "Loaded" && state.made.length === 24);
+  expect(document.body.textContent).not.toContain("Couldn’t change the album");
+  await photoAction("New album", "Photos tools");
+  await fill("Album name", "Autumn");
+  await drawn(() => expect(button("Save")?.disabled).toBe(true));
+});
+
+it('Favourite photos at once and hear of the one that changed since (spec/app/photos/changes.md, "Story: Change many photos at once")', async () => {
+  const world = { ...scene(), phone: true };
+  world.photos.access = { scope: "full", images: "full", videos: "denied" };
+  const [changedSince] = world.photos.rows;
+  world.photos.changeMany = ({ operation, items }) => Promise.resolve({
+    status: "partial",
+    outcomes: items.map(({ id }) => {
+      const item = world.photos.rows.find((row) => row.id === id);
+      if (item === undefined || id === changedSince?.id) return { id, status: "stale" };
+      item.favorite = operation === "favorite";
+      item.mutationRevision = `${operation}-${id}`;
+      return { id, status: "favorited", item };
+    }),
+  });
+  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
+  await press("Photos");
+  const runtime = photosArea.runtime(alpha);
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.rows.length > 0);
+  await press("Show more");
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.rows.length === 3);
+  await photoAction("Select", "Photos tools");
+  await press("Select all");
+  await press("Favorite");
+  // spec/app/photos/changes.md, "A request ends as the phone answers it, item by item": the owner is told of the item left as it was
+  await until(alpha, runtime, Library, (state) => !state.selecting && state.job.done.length === 2 && state.job.stale.length === 1);
+  await drawn(() => expect(document.body.textContent).toContain("1 not changed: it changed since you chose it."));
 });
 
 it('Use a photo in Messages from its still-open viewer (spec/app/photos/viewer.md, "Use in Messages offers the exact readable original of a permitted photo"; spec/app/messages/index.md, "A picture from Files is offered in a new recipient picker and can join only its chosen empty draft")', async () => {

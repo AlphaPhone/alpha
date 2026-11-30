@@ -1,7 +1,7 @@
 // spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/viewer.md, "Story: Look at a photo or video"
 import type { LibraryAccess, PermittedPhotosPlugin, PhotosPlugin, Reviewed } from "@elizaos/os-bridges";
 import { boardingPass } from "./img/boarding-pass.ts";
-import { plugin, type Faked } from "./phone.ts";
+import { plugin, rejection, type Faked } from "./phone.ts";
 
 const photo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+T5XQAAAAASUVORK5CYII=";
 
@@ -75,7 +75,7 @@ export function elizaPhotosPermissions(scene: PhotosScene): Faked {
 /** The native Photos plugin fixture talks to the real Eliza media bridge. */
 export function alphaPhotos(scene: PhotosScene): Faked {
   type Used = "libraryAccess" | "requestLibraryAccess" | "watchLibrary" | "list" | "listPermitted" | "read" | "readPermitted"
-    | "thumbnails" | "beginEdit" | "previewEdit" | "saveEdit" | "editResult" | "cancelEdit" | "albums" | "openLibrarySettings" | "changeMany";
+    | "thumbnails" | "beginEdit" | "previewEdit" | "saveEdit" | "editResult" | "cancelEdit" | "albums" | "openLibrarySettings" | "changeMany" | "changeAlbum";
   type Originals = { readMessagePicture(input: Reviewed): Promise<FixturePicture>; readEmailPicture(input: Reviewed): Promise<FixturePicture> };
   return plugin<Pick<PhotosPlugin, Used> & Originals, { libraryChanged: undefined }>((emit) => {
     scene.changed = () => { if (scene.watching) emit("libraryChanged", undefined); };
@@ -167,6 +167,13 @@ export function alphaPhotos(scene: PhotosScene): Faked {
         return Promise.resolve();
       },
       albums: () => Promise.resolve({ items: scene.albums }),
+      changeAlbum: (change) => {
+        if (change.operation !== "create") return Promise.reject(rejection("No matching album change", "INVALID_ARGUMENT"));
+        if (scene.albums.some((album) => album.name === change.name)) return Promise.reject(rejection("An album has this name", "ALBUM_EXISTS"));
+        const made = { id: `album-${scene.albums.length + 1}`, name: change.name, revision: "1", count: 0, memberIds: [] };
+        scene.albums.push(made);
+        return Promise.resolve({ status: "saved", id: made.id, revision: made.revision });
+      },
     };
   });
 }
