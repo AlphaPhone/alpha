@@ -93,8 +93,9 @@ Fill in the values:
 |---|---|
 | `DATABASE_URL` | Cloud Postgres connection string (direct, TLS). |
 | `STEWARD_DATABASE_URL` | Sign-in Postgres connection string. **Must be a different database** from `DATABASE_URL`. |
-| `KV_REST_API_URL`, `KV_REST_API_TOKEN` | Upstash REST URL (https) and token. |
-| `CEREBRAS_API_KEY` | Cerebras key. |
+| `INFERENCE_CACHE_URL`, `INFERENCE_CACHE_TOKEN` | HTTPS Redis REST endpoint and token for cached account validity, speech sessions and usage receipts. |
+| `CEREBRAS_API_KEY` | Cerebras key for hosted chat with `qwen-3.8-27b`. |
+| `CARTESIA_API_KEY` | Cartesia key for transcription and synthesis. |
 | `RESEND_API_KEY` | Resend key, after `alphacompute.cc` is verified. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The Web OAuth client. |
 | `STRIPE_SECRET_KEY` | `sk_test_…` for staging, `sk_live_…` for production (the tool refuses a mismatch). |
@@ -102,7 +103,7 @@ Fill in the values:
 | `STRIPE_PLUS_PRODUCT_ID`, `STRIPE_PLUS_MONTHLY_PRICE_ID` | `prod_…` and `price_…` of Plus ($30/month). |
 | `STRIPE_PRO_PRODUCT_ID`, `STRIPE_PRO_MONTHLY_PRICE_ID` | `prod_…` and `price_…` of Pro ($100/month). |
 | `CLOUD_PUBLIC_SERVICE_TERMS_JSON`, `CLOUD_PUBLIC_SERVICE_PRIVACY_JSON` | Each is **one line** of JSON, at most 5120 bytes: `{"title":"Terms of Service","revision":"2026-11-22","sections":[{"title":"…","paragraphs":["…","…"]}]}`. Every section needs a title and at least one plain-text paragraph. |
-| Optional | `CARTESIA_API_KEY` and `CARTESIA_STT_USD_PER_CREDIT` (better voice; without them voice uses Cloudflare Workers AI), `OPENROUTER_API_KEY` (other models), `GOOGLE_MAPS_API_KEY` (Maps), `STRIPE_PUBLISHABLE_KEY`, `STEWARD_GOOGLE_NATIVE_CLIENT_IDS` (native Google sign-in only; the app uses browser sign-in). |
+| Optional | `GOOGLE_MAPS_API_KEY` (Maps), `STRIPE_PUBLISHABLE_KEY`, `STEWARD_GOOGLE_NATIVE_CLIENT_IDS` (native Google sign-in only; the app uses browser sign-in). |
 
 Leave `DATABASE_IDENTITY_EXPECTED_*` empty for now. Then run:
 
@@ -153,6 +154,13 @@ the owner. If it reports a conflict (a resource with that name owned or configur
 stop and resolve it in the Cloudflare dashboard. Do not rename resources to get past it.
 
 ## 6. Check, migrate, register, deploy
+
+For the first switch to cached inference, provision durable Redis with eviction disabled.
+Stop new inference and speech admissions on the old revision and drain in-flight admissions
+before directing traffic to the new revision. Use a separate cache namespace per environment.
+Keep the cache across upgrades so pending receipts, replay markers and outstanding speech
+tickets survive. A rollback during this transition must continue using the same cache until
+the pending receipts have reached the ledger and the live tickets have expired.
 
 Run these in order. Each one stops with a clear message if something is wrong.
 

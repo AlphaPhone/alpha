@@ -14,8 +14,8 @@ specific to Alpha Cloud is behind the cutover flag (section 8), which is off by 
 | Need | Upstream piece | Required |
 |---|---|---|
 | Sign-in: email code, Google | Steward (login Worker + container), `app-auth/mobile/*` | Yes |
-| LLM inference | `/api/v1/chat/completions`, `/responses`, `/models` → Cerebras (default `qwen-3.8-27b`, the model the app requests) | Yes |
-| Voice | `/api/v1/voice/{stt,tts,session}`. Cartesia when keyed, else Workers AI | Yes (Cartesia optional) |
+| LLM inference | `/api/v1/chat/completions`, `/responses`, `/models` → Cerebras `qwen-3.8-27b`. Clef decisions use Workers AI. | Yes |
+| Voice | `/api/v1/voice/{stt,tts,session}`. Cartesia | Yes |
 | Subscriptions and billing | Stripe checkout, plan change, cancel/undo, webhooks, entitlements, grant codes, referrals, credits | Yes |
 | Maps | `/api/v1/maps/*` | The app calls it; optional key |
 | Gmail and Calendar | `/api/v1/eliza/google/*` | The app calls it; needs Google verification |
@@ -71,9 +71,9 @@ keys for staging and live keys for production.
 | `DATABASE_URL` | Postgres for Cloud (Neon, Supabase or Railway) | Its own database. Hyperdrive is created from it. |
 | `DATABASE_IDENTITY_EXPECTED_CLUSTER_SHA256`, `DATABASE_IDENTITY_EXPECTED_AUTHORITY_SHA256` | Reviewed output of `database-identity` for that environment | Migration and registration both verify these receipts against the connection they use. |
 | `STEWARD_DATABASE_URL` | A second Postgres database for Steward | Must differ from `DATABASE_URL`. Steward migrates it at start. |
-| `KV_REST_API_URL`, `KV_REST_API_TOKEN` | Upstash Redis → REST API | Rate limits, auth denylist, speech sessions. |
-| `CEREBRAS_API_KEY` | cloud.cerebras.ai → API keys | Serves `qwen-3.8-27b`. `OPENROUTER_API_KEY` (optional) adds other models. |
-| `CARTESIA_API_KEY`, `CARTESIA_STT_USD_PER_CREDIT` (optional) | play.cartesia.ai → API keys; price per credit from your plan | Without them STT and TTS use Workers AI. |
+| `INFERENCE_CACHE_URL`, `INFERENCE_CACHE_TOKEN` | Redis REST endpoint and token for this environment | Account validity, request limits, speech sessions and pending usage receipts. |
+| `CEREBRAS_API_KEY` | cloud.cerebras.ai → API keys | Serves all hosted chat requests with `qwen-3.8-27b`. |
+| `CARTESIA_API_KEY` | play.cartesia.ai → API keys | Serves transcription and synthesis. |
 | `RESEND_API_KEY` | resend.com, with `alphacompute.cc` verified as a sending domain | Sends sign-in codes from `noreply@alphacompute.cc`. |
 | `CLOUD_PUBLIC_SERVICE_TERMS_JSON`, `CLOUD_PUBLIC_SERVICE_PRIVACY_JSON` | Alpha Compute's approved Terms and Privacy text | Each value is one line of JSON with `title`, `revision`, and a nonempty `sections` array. Each section has a `title` and a nonempty `paragraphs` array of plain-text strings. Limit each value to 5120 UTF-8 bytes. The API publishes the documents for the in-app sign-in screen. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud Console → APIs & Services → Credentials → OAuth client (Web application) in an AlphaCompute project | Authorized redirect URIs: `https://login.alphacompute.cc/auth/oauth/google/callback` and `https://api.alphacompute.cc/api/v1/oauth/google/callback` (staging: the `-staging` hosts). Used for sign-in (Steward) and the Gmail/Calendar connector (API). |

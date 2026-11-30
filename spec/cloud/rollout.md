@@ -35,6 +35,9 @@ pure def freeze(r: Rollout): Rollout = { ...r, frozen: true }
 
 ### Reading the secrets generates each missing internal secret once, except in a frozen rollout, and they are complete only when every one is there and fits its environment
 
+Each environment supplies its inference cache's HTTPS Redis REST URL and token
+as API Worker secrets. The Worker uses this cache for chat and speech admission.
+
 ```quint
 pure def canReadSecrets(r: Rollout): bool = r.vault == Unread
 
@@ -231,6 +234,8 @@ notices have not been configured.
 
 The profile is larger than a Worker variable may be, so the Worker's static
 assets carry it beside eliza's return pages, and a variable pins its digest.
+The Worker checks each verified profile against Alpha's Cerebras chat rule
+before serving it, including profiles supplied directly as assets.
 
 ```quint
 type WorkerAnswer = Served | Unavailable

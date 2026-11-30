@@ -325,6 +325,17 @@ describe(`Alpha Cloud at its hosted origins (spec/cloud/index.md, "Story: Operat
     } } }
     try holds(() => assert.deepStrictEqual(hostedProfileProblems(strayed, hosts).map((problem) => problem.split(":")[0]), ["production", "production", "production"]))
     const staging = profile.environments.staging
+    const inference = staging.inference!
+    const [chat] = inference.models
+    const wrongProviders: typeof inference.providers[number][] = [
+      { id: chat.provider, kind: "workers-ai", binding: "AI" },
+      { id: chat.provider, baseUrl: "https://provider.example/v1", apiKeyEnv: "CEREBRAS_API_KEY" },
+    ]
+    for (const provider of wrongProviders) {
+      try holds(() => assert.deepStrictEqual(hostedProfileProblems({
+        ...profile, environments: { ...profile.environments, staging: { ...staging, inference: { ...inference, providers: [provider] } } },
+      }, hosts), ["staging: chat must use Alpha's model directly on Cerebras at its full reply limit"]))
+    }
     try holds(() => assert.deepStrictEqual(hostedProfileProblems({
       ...profile, environments: { ...profile.environments, staging: {
         ...staging, speech: { ...staging.speech!, realtimeUrl: "wss://api.cartesia.ai/stt/websocket" },
@@ -405,7 +416,8 @@ describe(`Alpha's own cloud is rendered only when provisioned (spec/cloud/rollou
 
 describe(`The API Worker serves one reviewed profile (spec/cloud/rollout.md, "Story: Serve one reviewed profile from the API Worker")`, () => {
   it.effect(`serves only the profile its assets hold under the pinned digest, and asks the caller to retry otherwise (spec/cloud/rollout.md, "The API Worker serves only while the profile in its assets is the text its pinned digest names, and otherwise asks the caller to retry")`, () => effect {
-    const profile = JSON.stringify({ version: 1, name: "Alpha Cloud" })
+    const candidate = try profileNamed("candidate")
+    const profile = JSON.stringify(candidate)
     const holding = (text: string | undefined) => ({ fetch: (request: Request) => Promise.resolve(new URL(request.url).pathname === `/${PROFILE_ASSET}` && text !== undefined ? new EdgeResponse(text) : new EdgeResponse("Not Found", { status: 404 })) })
     const read = (text: string | undefined, pinned: string) => tryPromise(() => readProfileAsset(holding(text), pinned))
     const reads = [try read(profile, sha256Hex(profile)), try read(`${profile} `, sha256Hex(profile)), try read(undefined, sha256Hex(profile)), try read(profile, "")]
@@ -413,6 +425,14 @@ describe(`The API Worker serves one reviewed profile (spec/cloud/rollout.md, "St
     const env = { CLOUD_PROFILE_SHA256: sha256Hex(profile), ASSETS: holding(undefined) } as unknown as Parameters<typeof alphaCloudWorker.fetch>[1]
     const answer = try tryPromise(() => alphaCloudWorker.fetch(new EdgeRequest("https://api.alphaphone.dev/api/health"), env))
     try holds(() => assert.deepStrictEqual([answer.status, answer.headers.get("retry-after")], [503, "30"]))
+    const staged = candidate.environments.staging
+    const altered = JSON.stringify({ ...candidate, environments: { ...candidate.environments, staging: { ...staged, inference: {
+      ...staged.inference, providers: [{ id: "cerebras", kind: "workers-ai", binding: "AI" }],
+    } } } })
+    const bypass = try tryPromise(() => alphaCloudWorker.fetch(new EdgeRequest("https://api-staging.alphaphone.dev/api/v1/chat/completions", { method: "POST" }), {
+      ...env, CLOUD_PROFILE_SHA256: sha256Hex(altered), ASSETS: holding(altered),
+    }))
+    try holds(() => assert.deepStrictEqual([bypass.status, bypass.headers.get("retry-after")], [503, "30"]))
     const registration = new EdgeRequest("https://api.alphaphone.dev/.well-known/alpha-slack")
     const origin = "https://cloud.alphaphone.dev"
     const apiOrigin = "https://api.alphaphone.dev"
@@ -433,6 +453,11 @@ describe(`The API Worker serves one reviewed profile (spec/cloud/rollout.md, "St
     const registeredTelegram = try tryPromise(() => alphaCloudWorker.fetch(telegram, { ...ready, TELEGRAM_API_ID: "2147483647" }))
     const telegramInfo = try tryPromise(() => registeredTelegram.json())
     try holds(() => assert.deepStrictEqual([absentTelegram.status, registeredTelegram.status, telegramInfo], [503, 200, { apiId: 2147483647 }]))
+    const rotated = { ...ready, TELEGRAM_API_ID: "7" }
+    const beforeRotation = try tryPromise(() => alphaCloudWorker.fetch(telegram, rotated))
+    rotated.CLOUD_PROFILE_SHA256 = sha256Hex(`${profile} `)
+    const afterRotation = try tryPromise(() => alphaCloudWorker.fetch(telegram, rotated))
+    try holds(() => assert.deepStrictEqual([beforeRotation.status, afterRotation.status, afterRotation.headers.get("retry-after")], [200, 503, "30"]))
     const missing = try tryPromise(() => alphaCloudWorker.fetch(registration, ready))
     const published = try tryPromise(() => alphaCloudWorker.fetch(registration, { ...ready, SLACK_CLIENT_ID: "123.456" }))
     const body = try tryPromise(() => published.json())
@@ -554,7 +579,7 @@ describe(`The web host returns the owner to the app (spec/cloud/rollout.md, "Sto
   })
 })
 
-const provided = { DATABASE_URL: "postgres://alpha:secret@db.example:5432/alpha", GOOGLE_CLIENT_SECRET: "g", GOOGLE_CONNECT_CLIENT_SECRET: "g", STRIPE_SECRET_KEY: "sk_test_x", STRIPE_WEBHOOK_SECRET: "whsec_x", CEREBRAS_API_KEY: "c", CARTESIA_API_KEY: "k", GOOGLE_MAPS_API_KEY: "m" }
+const provided = { INFERENCE_CACHE_URL: "https://cache.example", INFERENCE_CACHE_TOKEN: "cache-token", DATABASE_URL: "postgres://alpha:secret@db.example:5432/alpha", GOOGLE_CLIENT_SECRET: "g", GOOGLE_CONNECT_CLIENT_SECRET: "g", STRIPE_SECRET_KEY: "sk_test_x", STRIPE_WEBHOOK_SECRET: "whsec_x", CEREBRAS_API_KEY: "c", CARTESIA_API_KEY: "k", GOOGLE_MAPS_API_KEY: "m" }
 
 /** The secrets of `file` as one rollout reads them, frozen as CI's are or not. */
 effect function settledIn(file: string, frozen: boolean) {
@@ -583,7 +608,7 @@ describe(`Secrets stay private and fit their environment (spec/cloud/rollout.md,
     try holds(() => assert.ok(typeof frozen === "string" && frozen.includes("CLOUD_SEALING_KEY is missing")))
     try holds(() => assert.deepStrictEqual(second.values, first.values))
     try holds(() => assert.deepStrictEqual(first.entitlementPublicKey, publicKey))
-    try holds(() => assert.deepStrictEqual(Object.keys(workerSecrets(first.values)).sort(), ["CARTESIA_API_KEY", "CEREBRAS_API_KEY", "CLOUD_DIGEST_KEY", "CLOUD_ENTITLEMENT_KEY", "CLOUD_SEALING_KEY", "EMAIL_CODE_SECRET", "GOOGLE_CLIENT_SECRET", "GOOGLE_CONNECT_CLIENT_SECRET", "GOOGLE_CONNECT_TOKEN_KEY", "GOOGLE_MAPS_API_KEY", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"]))
+    try holds(() => assert.deepStrictEqual(Object.keys(workerSecrets(first.values)).sort(), ["CARTESIA_API_KEY", "CEREBRAS_API_KEY", "CLOUD_DIGEST_KEY", "CLOUD_ENTITLEMENT_KEY", "CLOUD_SEALING_KEY", "EMAIL_CODE_SECRET", "GOOGLE_CLIENT_SECRET", "GOOGLE_CONNECT_CLIENT_SECRET", "GOOGLE_CONNECT_TOKEN_KEY", "GOOGLE_MAPS_API_KEY", "INFERENCE_CACHE_TOKEN", "INFERENCE_CACHE_URL", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"]))
     try holds(() => assert.deepStrictEqual(secretProblems(first.values, "production"), ["STRIPE_SECRET_KEY must be a live key in production"]))
     try holds(() => assert.deepStrictEqual(secretProblems({ ...generated(provided), CARTESIA_API_KEY: "https://api.eliza.app" }, "staging"), ["CARTESIA_API_KEY names a deployed Eliza Cloud host"]))
     try holds(() => assert.strictEqual(hexBytes(first.values.GOOGLE_CONNECT_TOKEN_KEY ?? ""), 32))

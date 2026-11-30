@@ -1,10 +1,11 @@
 // spec/cloud/rollout.md, "Story: Serve one reviewed profile from the API Worker"; spec/cloud/rollout.md, "The API Worker serves only while the profile in its assets is the text its pinned digest names, and otherwise asks the caller to retry"
 import { isTelegramApplicationId } from "@repo/deployment"
 import { parseProfile } from "@elizaos/cloud"
-import { cloudWorker, observeIdentity, storeLayer, type CloudBindings, type WorkerExecution, type Store } from "@elizaos/cloud-worker"
+import { cachedCloudWorker, observeIdentity, storeLayer, type CloudBindings, type WorkerExecution, type Store } from "@elizaos/cloud-worker"
 import { dispatchSlackEvents, slackNotifications, slackRelay, type SlackBindings } from "./slack-events.vibe"
 import { pruneSlackMailbox } from "./slack-mailbox.vibe"
 import { EdgeHeaders, EdgeRequest, EdgeResponse, isSlackBrowserReturn } from "./edge-platform.ts"
+import { hostedChatFits } from "./hosted.vibe"
 import { profileUnavailable, readProfileAsset, type AssetFetcher } from "./profile-asset.ts"
 
 /** The API Worker's bindings: eliza's, with the profile read from the static assets and pinned by its digest, since the profile is larger than a Worker variable may be. */
@@ -14,19 +15,32 @@ export type AlphaCloudBindings = Omit<CloudBindings, "CLOUD_PROFILE" | "ASSETS">
   readonly ASSETS: AssetFetcher
 }
 
-const upstream = cloudWorker<CloudBindings>()
+const upstream = cachedCloudWorker<CloudBindings>()
 const verifiedProfiles = new WeakMap<AssetFetcher, Map<string, string>>()
+const profiledBindings = new WeakMap<AlphaCloudBindings, AlphaCloudBindings & { readonly CLOUD_PROFILE: string }>()
+
+effect function acceptsChatProfile(text: string) {
+  const raw = try Effect.try(() => JSON.parse(text) as unknown)
+  const { environments } = try parseProfile(raw)
+  return hostedChatFits(environments.production.inference) && hostedChatFits(environments.staging.inference)
+}
 
 async function bindingsOf(env: AlphaCloudBindings): Promise<CloudBindings | undefined> {
-  const byDigest = verifiedProfiles.get(env.ASSETS)
-  const cached = byDigest?.get(env.CLOUD_PROFILE_SHA256)
-  if (cached !== undefined) return { ...env, CLOUD_PROFILE: cached }
-  const profile = await readProfileAsset(env.ASSETS, env.CLOUD_PROFILE_SHA256)
-  if (profile === undefined) return undefined
-  const entries = byDigest ?? new Map<string, string>()
-  entries.set(env.CLOUD_PROFILE_SHA256, profile)
-  if (byDigest === undefined) verifiedProfiles.set(env.ASSETS, entries)
-  return { ...env, CLOUD_PROFILE: profile }
+  const { ASSETS: assets, CLOUD_PROFILE_SHA256: digest } = env
+  let profile = verifiedProfiles.get(assets)?.get(digest)
+  if (profile === undefined) {
+    profile = await readProfileAsset(assets, digest)
+    if (profile === undefined || !(await Effect.runPromise(Effect.orElseSucceed(acceptsChatProfile(profile), () => false)))) return undefined
+    if (env.ASSETS !== assets || env.CLOUD_PROFILE_SHA256 !== digest) return undefined
+    const entries = verifiedProfiles.get(assets) ?? new Map<string, string>()
+    entries.set(digest, profile)
+    verifiedProfiles.set(assets, entries)
+  }
+  const bound = profiledBindings.get(env)
+  if (bound && bound.ASSETS === assets && bound.CLOUD_PROFILE_SHA256 === digest) return bound
+  const bindings = { ...env, CLOUD_PROFILE: profile }
+  profiledBindings.set(env, bindings)
+  return bindings
 }
 
 module slackNetwork {
