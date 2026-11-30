@@ -444,25 +444,23 @@ or conversation text.
 The app is `ai.alphacompute.alphaphone`, always. Merging source publishes no
 update. [`spec/release/`](spec/release/index.md) is how a release reaches
 phones: an unsigned candidate numbered by its run, above the retired
-channel's version 75 and every version published; mirrored privately,
-signed under a reviewed plan, qualified for voice, and published on
+channel's version 75 and every version published. It is retained as a
+workflow artifact, signed under a reviewed plan, qualified for voice, and published on
 `app-stable-alphacompute`, the APK first and its anonymous download verified
-before the manifest moves. The Release workflow builds a candidate on
-`main`. The owner dispatches signing and publication with the candidate run
-ID, the reviewed signing plan digest and the voice qualification evidence
-([release procedure](CONTRIBUTING.md#releasing)). For voice qualification,
-record the content-free Cartesia voice qualification of the exact signed
-APK (consent, session, acoustic input, blue bar, transcript, audible reply,
-mute, unmute, stop released). After publication, read the APK and manifest
-back anonymously. A phone reads
-`https://github.com/eliza-research/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json`;
-fetching it without credentials is the manual check (develop's
-`update-channel-status.ts` is not ported). Channel evidence is not device
-acceptance: an update is accepted when a phone on Android 14 or later takes
-it hands-free, sideloaded and with the launcher in the image (whose first
-capture also names the image's release record and its vbmeta digest), offline
-until its baseline is recorded, then online, unlocked and idle on Home for
-one full 15-minute check interval plus the download, with the wireless
-drill's before and after captures and their matrix kept. Before handing a
-phone over, check **Settings → General**: where **Allow automatic updates**
-shows, let the owner allow Alpha as an install source.
+before the manifest moves. Use the [release procedure](CONTRIBUTING.md#releasing)
+to deliver the signed APK privately, qualify its exact bytes on a phone, and
+publish it.
+Record the content-free Cartesia checks for consent, session, acoustic
+input, the listening indicator, transcript, audible reply, mute, unmute
+and stop. Verify the public download and the
+[stable manifest](https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json).
+
+Phones without the background updater take one normal install through
+**Settings → General**. To qualify automatic updates, record the next
+advancing offer before and after the phone takes it without interaction.
+Test both the stock sideload and image-preinstalled baselines on Android 14
+or later. Keep the handset offline through the before capture, then restore
+unmetered networking with the screen off after unlock and Android's
+silent-install eligibility in place. Keep the image's release record and vbmeta digest with its
+receipt. Where **Allow automatic updates** appears, the owner can approve
+Alpha as an install source. See [wireless acceptance](https://github.com/AlphaPhone/alpha/issues/889).
