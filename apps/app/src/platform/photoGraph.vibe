@@ -9,6 +9,10 @@ export interface PhotoGraphRecord {
   readonly kind: string
   readonly title: string
   readonly summary: string
+  readonly rawText: string | null
+  readonly localAssetId: string | null
+  readonly thumbnailUrl: string | null
+  readonly fullImageUrl: string | null
   readonly url: string | null
   readonly placeName: string | null
   readonly merchant: string | null
@@ -22,9 +26,49 @@ export interface PhotoGraphRecord {
 /** Incremental Vision OCR screenshot scan summary returned by `ElizaPhotoGraph`. */
 export interface PhotoGraphScanResult {
   readonly totalAssets: number
+  readonly totalInLibrary: number
+  readonly batchTotal: number
   readonly scannedAssets: number
   readonly newlyIndexed: number
+  readonly remainingUnindexed: number
   readonly statusText: string
+}
+
+/** Live per-screenshot progress streamed by `ElizaPhotoGraph` during an active scan. */
+export interface PhotoGraphScanProgress {
+  readonly totalInLibrary: number
+  readonly batchTotal: number
+  readonly scannedInBatch: number
+  readonly newlyIndexed: number
+  readonly remainingUnindexed: number
+  readonly isScanning: boolean
+  readonly statusText: string
+}
+
+/** Live memory update emitted by `ElizaPhotoGraph` when a screenshot or Safari item changes. */
+export interface PhotoGraphMemoryChanged {
+  readonly record?: PhotoGraphRecord
+  readonly deletedId?: string
+  readonly totalCount?: number
+  readonly remainingUnindexed?: number
+}
+
+/** Live Photo Graph status and library pagination counts returned by `ElizaPhotoGraph`. */
+export interface PhotoGraphStatus {
+  readonly totalCount: number
+  readonly screenshotCount: number
+  readonly safariCount: number
+  readonly totalInLibrary: number
+  readonly remainingUnindexed: number
+  readonly isScanning: boolean
+  readonly engine: string
+}
+
+/** Search result page and library totals returned by `ElizaPhotoGraph.searchMemory`. */
+export interface PhotoGraphSearchPage {
+  readonly records: readonly PhotoGraphRecord[]
+  readonly totalCount: number
+  readonly remainingUnindexed: number
 }
 
 /** On-device memory question answer returned by `ElizaPhotoGraph`. */
@@ -38,16 +82,35 @@ export error PhotoGraphUnread { cause: unknown }
 
 module held {
   import { plugin as capacitorPlugin } from "./capacitor.ts"
-  import type { PhotoGraphAnswer, PhotoGraphRecord, PhotoGraphScanResult } from "./photoGraph.vibe"
+  import type {
+    PhotoGraphAnswer,
+    PhotoGraphMemoryChanged,
+    PhotoGraphRecord,
+    PhotoGraphScanProgress,
+    PhotoGraphScanResult,
+    PhotoGraphSearchPage,
+    PhotoGraphStatus,
+  } from "./photoGraph.vibe"
+
+  interface RawSearchReply {
+    readonly records: readonly PhotoGraphRecord[]
+    readonly totalCount?: number
+    readonly remainingUnindexed?: number
+  }
 
   interface PhotoGraphPlugin {
-    scanScreenshots(options?: { readonly screenshotsOnly?: boolean; readonly limit?: number }): Promise<PhotoGraphScanResult>
+    getStatus(): Promise<PhotoGraphStatus>
+    scanScreenshots(options?: { readonly screenshotsOnly?: boolean; readonly batchSize?: number; readonly limit?: number }): Promise<PhotoGraphScanResult>
+    cancelScan(): Promise<{ readonly ok: boolean; readonly cancelled?: boolean }>
     runDemoOCR(): Promise<{ readonly indexed: number }>
-    searchMemory(options?: { readonly query?: string; readonly limit?: number }): Promise<{ readonly records: readonly PhotoGraphRecord[] }>
+    searchMemory(options?: { readonly query?: string; readonly limit?: number }): Promise<RawSearchReply>
     getSavedPlaces(): Promise<{ readonly places: readonly PhotoGraphRecord[] }>
     getUpcomingDeadlines(options?: { readonly withinDays?: number }): Promise<{ readonly deadlines: readonly PhotoGraphRecord[] }>
     armGeofences(): Promise<{ readonly ok: boolean; readonly armedCount?: number }>
     askMemory(options: { readonly question: string }): Promise<PhotoGraphAnswer>
+    deleteRecord(options: { readonly id: string }): Promise<{ readonly ok: boolean }>
+    openUrl(options: { readonly url: string }): Promise<{ readonly opened: boolean }>
+    addListener(eventName: "scanProgress" | "memoryChanged", listener: (payload: unknown) => void): Promise<{ remove(): Promise<void> }>
   }
 
   let made: PhotoGraphPlugin | undefined
@@ -55,19 +118,145 @@ module held {
   export function client(): PhotoGraphPlugin {
     return (made ??= capacitorPlugin<PhotoGraphPlugin>("ElizaPhotoGraph"))
   }
+
+  function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
+    return typeof value === "object" && value !== null
+  }
+
+  function optionalString(value: unknown): string | null {
+    return typeof value === "string" && value !== "" ? value : null
+  }
+
+  function optionalNumber(value: unknown): number | null {
+    return typeof value === "number" && Number.isFinite(value) ? value : null
+  }
+
+  function nonNegativeInt(value: unknown, fallback = 0): number {
+    return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : fallback
+  }
+
+  /** Validate one untrusted Photo Graph record coming across the native Capacitor boundary. @throws {never} */
+  export function decodeRecord(raw: unknown): PhotoGraphRecord | undefined {
+    if (!isObject(raw)) return undefined
+    if (typeof raw.id !== "string" || typeof raw.title !== "string" || typeof raw.summary !== "string") return undefined
+    return {
+      id: raw.id,
+      source: typeof raw.source === "string" ? raw.source : "screenshot",
+      kind: typeof raw.kind === "string" ? raw.kind : "note",
+      title: raw.title,
+      summary: raw.summary,
+      rawText: optionalString(raw.rawText),
+      localAssetId: optionalString(raw.localAssetId),
+      thumbnailUrl: optionalString(raw.thumbnailUrl),
+      fullImageUrl: optionalString(raw.fullImageUrl),
+      url: optionalString(raw.url),
+      placeName: optionalString(raw.placeName),
+      merchant: optionalString(raw.merchant),
+      amountText: optionalString(raw.amountText),
+      latitude: optionalNumber(raw.latitude),
+      longitude: optionalNumber(raw.longitude),
+      deadlineAt: optionalString(raw.deadlineAt),
+      capturedAt: typeof raw.capturedAt === "string" ? raw.capturedAt : "",
+    }
+  }
+
+  /** Validate one untrusted `scanProgress` event payload from `ElizaPhotoGraph`. @throws {never} */
+  export function decodeScanProgress(raw: unknown): PhotoGraphScanProgress | undefined {
+    if (!isObject(raw)) return undefined
+    return {
+      totalInLibrary: nonNegativeInt(raw.totalInLibrary),
+      batchTotal: nonNegativeInt(raw.batchTotal),
+      scannedInBatch: nonNegativeInt(raw.scannedInBatch),
+      newlyIndexed: nonNegativeInt(raw.newlyIndexed),
+      remainingUnindexed: nonNegativeInt(raw.remainingUnindexed),
+      isScanning: raw.isScanning === true,
+      statusText: typeof raw.statusText === "string" ? raw.statusText : "",
+    }
+  }
+
+  /** Validate one untrusted `memoryChanged` event payload from `ElizaPhotoGraph`. @throws {never} */
+  export function decodeMemoryChanged(raw: unknown): PhotoGraphMemoryChanged {
+    if (!isObject(raw)) return {}
+    const record = decodeRecord(raw.record)
+    const deletedId = typeof raw.deletedId === "string" && raw.deletedId !== "" ? raw.deletedId : undefined
+    const totalCount = typeof raw.totalCount === "number" && Number.isFinite(raw.totalCount) ? Math.max(0, Math.trunc(raw.totalCount)) : undefined
+    const remainingUnindexed = typeof raw.remainingUnindexed === "number" && Number.isFinite(raw.remainingUnindexed) ? Math.max(0, Math.trunc(raw.remainingUnindexed)) : undefined
+    return { record, deletedId, totalCount, remainingUnindexed }
+  }
+
+  /** Normalize a raw `searchMemory` response so older hosts lacking totals still decode cleanly. @throws {never} */
+  export function normalizeSearchPage(reply: RawSearchReply): PhotoGraphSearchPage {
+    const records = Array.isArray(reply.records)
+      ? reply.records.flatMap((item) => {
+        const parsed = decodeRecord(item)
+        return parsed === undefined ? [] : [parsed]
+      })
+      : []
+    return {
+      records,
+      totalCount: nonNegativeInt(reply.totalCount, records.length),
+      remainingUnindexed: nonNegativeInt(reply.remainingUnindexed, 0),
+    }
+  }
+
+  /** Normalize a list of Photo Graph records across the native bridge. @throws {never} */
+  export function normalizeRecords(items: readonly PhotoGraphRecord[]): readonly PhotoGraphRecord[] {
+    return Array.isArray(items)
+      ? items.flatMap((item) => {
+        const parsed = decodeRecord(item)
+        return parsed === undefined ? [] : [parsed]
+      })
+      : []
+  }
+
+  /** Normalize a `scanScreenshots` result across the native bridge. @throws {never} */
+  export function normalizeScanResult(raw: PhotoGraphScanResult): PhotoGraphScanResult {
+    const totalInLibrary = nonNegativeInt(raw.totalInLibrary, nonNegativeInt(raw.totalAssets))
+    const scannedAssets = nonNegativeInt(raw.scannedAssets)
+    const batchTotal = nonNegativeInt(raw.batchTotal, scannedAssets)
+    return {
+      totalAssets: nonNegativeInt(raw.totalAssets, totalInLibrary),
+      totalInLibrary,
+      batchTotal,
+      scannedAssets,
+      newlyIndexed: nonNegativeInt(raw.newlyIndexed),
+      remainingUnindexed: nonNegativeInt(raw.remainingUnindexed),
+      statusText: typeof raw.statusText === "string" ? raw.statusText : "",
+    }
+  }
 }
-import { client } from held
+import {
+  client,
+  decodeMemoryChanged,
+  decodeScanProgress,
+  normalizeRecords,
+  normalizeScanResult,
+  normalizeSearchPage,
+} from held
+
+function pluginStream<A>(subscribe: (emit: (payload: A) => void) => Promise<{ remove(): Promise<void> }>): Stream.Stream<A> {
+  return Stream.callback<A>((queue) => Effect.asVoid(acquireRelease(
+    Effect.option(tryPromise(() => subscribe((payload) => { Queue.offerUnsafe(queue, payload) }))),
+    (handle) => Option.isSome(handle) ? ignore(tryPromise(() => handle.value.remove())) : Effect.void,
+  )))
+}
 
 /** The phone's on-device Photo Graph service, gated to hosts that register `ElizaPhotoGraph`. */
 export service PhotoGraph {
   readonly present: boolean
-  scanScreenshots(limit?: number): PhotoGraphScanResult!PhotoGraphUnread
+  readonly scanProgress: Stream.Stream<PhotoGraphScanProgress>
+  readonly memoryChanged: Stream.Stream<PhotoGraphMemoryChanged>
+  status(): PhotoGraphStatus!PhotoGraphUnread
+  scanScreenshots(batchSize?: number): PhotoGraphScanResult!PhotoGraphUnread
+  cancelScan(): boolean!PhotoGraphUnread
   runDemoOCR(): number!PhotoGraphUnread
-  searchMemory(query?: string, limit?: number): ReadonlyArray<PhotoGraphRecord>!PhotoGraphUnread
+  searchMemory(query?: string, limit?: number): PhotoGraphSearchPage!PhotoGraphUnread
   savedPlaces(): ReadonlyArray<PhotoGraphRecord>!PhotoGraphUnread
   upcomingDeadlines(withinDays?: number): ReadonlyArray<PhotoGraphRecord>!PhotoGraphUnread
   armGeofences(): { readonly ok: boolean; readonly armedCount: number }!PhotoGraphUnread
   askMemory(question: string): PhotoGraphAnswer!PhotoGraphUnread
+  deleteRecord(id: string): boolean!PhotoGraphUnread
+  openUrl(url: string): boolean!PhotoGraphUnread
 }
 
 const pluginName = "ElizaPhotoGraph"
@@ -80,26 +269,58 @@ export const phonePhotoGraph = Layer.sync(PhotoGraph, () => {
   const called = <A>(run: () => Promise<A>) => present
     ? tryPromise({ try: run, catch: (cause) => new PhotoGraphUnread({ cause }) })
     : fail(absent())
+  const scanProgress = present
+    ? pluginStream<PhotoGraphScanProgress>((emit) => client().addListener("scanProgress", (raw) => {
+      const parsed = decodeScanProgress(raw)
+      if (parsed !== undefined) emit(parsed)
+    }))
+    : Stream.empty
+  const memoryChanged = present
+    ? pluginStream<PhotoGraphMemoryChanged>((emit) => client().addListener("memoryChanged", (raw) => {
+      emit(decodeMemoryChanged(raw))
+    }))
+    : Stream.empty
   return {
     present,
-    scanScreenshots: (limit = 250) => called(() => client().scanScreenshots({ screenshotsOnly: true, limit })),
+    scanProgress,
+    memoryChanged,
+    status: () => called(() => client().getStatus()),
+    scanScreenshots: (batchSize = 40) => Effect.map(
+      called(() => client().scanScreenshots({ screenshotsOnly: true, batchSize, limit: batchSize })),
+      normalizeScanResult,
+    ),
+    cancelScan: () => Effect.map(called(() => client().cancelScan()), (reply) => reply.ok),
     runDemoOCR: () => Effect.map(called(() => client().runDemoOCR()), (reply) => reply.indexed),
-    searchMemory: (query = "", limit = 40) => Effect.map(called(() => client().searchMemory({ query, limit })), (reply) => reply.records),
-    savedPlaces: () => Effect.map(called(() => client().getSavedPlaces()), (reply) => reply.places),
-    upcomingDeadlines: (withinDays = 30) => Effect.map(called(() => client().getUpcomingDeadlines({ withinDays })), (reply) => reply.deadlines),
+    searchMemory: (query = "", limit = 200) => Effect.map(
+      called(() => client().searchMemory({ query, limit })),
+      normalizeSearchPage,
+    ),
+    savedPlaces: () => Effect.map(called(() => client().getSavedPlaces()), (reply) => normalizeRecords(reply.places)),
+    upcomingDeadlines: (withinDays = 30) => Effect.map(
+      called(() => client().getUpcomingDeadlines({ withinDays })),
+      (reply) => normalizeRecords(reply.deadlines),
+    ),
     armGeofences: () => Effect.map(called(() => client().armGeofences()), (reply) => ({ ok: reply.ok, armedCount: reply.armedCount ?? 0 })),
     askMemory: (question: string) => called(() => client().askMemory({ question })),
+    deleteRecord: (id: string) => Effect.map(called(() => client().deleteRecord({ id })), (reply) => reply.ok),
+    openUrl: (url: string) => Effect.map(called(() => client().openUrl({ url })), (reply) => reply.opened),
   }
 })
 
 /** In a browser: no native Photo Graph plugin. */
 export const browserPhotoGraph = Layer.succeed(PhotoGraph, {
   present: false,
+  scanProgress: Stream.empty,
+  memoryChanged: Stream.empty,
+  status: () => fail(absent()),
   scanScreenshots: () => fail(absent()),
+  cancelScan: () => fail(absent()),
   runDemoOCR: () => fail(absent()),
   searchMemory: () => fail(absent()),
   savedPlaces: () => fail(absent()),
   upcomingDeadlines: () => fail(absent()),
   armGeofences: () => fail(absent()),
   askMemory: () => fail(absent()),
+  deleteRecord: () => fail(absent()),
+  openUrl: () => fail(absent()),
 })

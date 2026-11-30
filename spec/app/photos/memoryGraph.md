@@ -17,6 +17,7 @@ the surface stays absent.
 type MemoryFilter = AllMemories | Places | Deadlines | Receipts | Safari
 type Effect =
   | RunScan({ ticket: int })
+  | CancelScan({ ticket: int })
   | SyncGeofences({ count: int })
   | AskPhotoMemory({ ticket: int })
 type PhotoGraph = {
@@ -61,6 +62,7 @@ pure val requestedValues = Set(0, 3, 25)
 pure val weight_bind = 10
 pure val weight_startScan = 15
 pure val weight_finishScan = 15
+pure val weight_cancelScan = 10
 pure val weight_armGeofences = 10
 pure val weight_askMemory = 15
 pure val weight_answerMemory = 15
@@ -94,6 +96,15 @@ pure def canFinishScan(s: PhotoGraph, ticket: int, added: int, places: int, dead
 
 pure def finishScan(s: PhotoGraph, ticket: int, added: int, places: int, deadlines: int): PhotoGraph =
   { ...s, scanning: false, indexed: s.indexed + added, places: places, deadlines: deadlines }
+```
+
+### An active screenshot scan can always be cancelled, clearing scanning state and ignoring stale completions
+
+```quint
+pure def canCancelScan(s: PhotoGraph): bool = s.available and s.scanning
+
+pure def cancelScan(s: PhotoGraph): Step =
+  { state: { ...s, scanning: false }, out: List(CancelScan({ ticket: s.scanTicket })) }
 ```
 
 ### The owner filters indexed memories by category
@@ -145,6 +156,7 @@ pure def alwaysBusyOnlyWhenAvailable(s: PhotoGraph): bool =
 pure def stepScanOnlyWhenAvailable(before: PhotoGraph, via: str, after: PhotoGraph, out: List[Effect]): bool =
   out.every(e => match e {
     | RunScan(r) => via == "startScan" and before.available and not(before.scanning) and r.ticket == after.scanTicket
+    | CancelScan(c) => via == "cancelScan" and before.available and before.scanning and not(after.scanning) and c.ticket == before.scanTicket
     | SyncGeofences(g) => via == "armGeofences" and before.available and g.count >= 0 and g.count <= maxGeofences
     | AskPhotoMemory(q) => via == "askMemory" and before.available and not(before.asking) and q.ticket == after.askTicket
   })

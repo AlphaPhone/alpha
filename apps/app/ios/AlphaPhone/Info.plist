@@ -23,7 +23,7 @@
   <key>CFBundleVersion</key>
   <string>1</string>
   <key>ElizaAppGroupIdentifier</key>
-  <string>group.ai.alphacompute.alphaphone</string>
+  <string>$(ELIZA_APP_GROUP_ID)</string>
   <key>BGTaskSchedulerPermittedIdentifiers</key>
   <array>
     <string>ai.elizaos.photograph.overnight-scan</string>

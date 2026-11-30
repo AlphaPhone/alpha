@@ -12,16 +12,21 @@ import { ApprovalDesk, approvals, resetApprovalJournal } from "../src/approvals/
 import {
   SafariCopilotShelf,
   analyzeSafariActiveTab,
+  openSafariUrl,
   proposeSafariAction,
   safariCopilot,
   updateSafariPolicy,
 } from "../src/browser/safariCopilot.vibe"
 import {
   PhotoGraphShelf,
+  appleMapsUrlForRecord,
   armPhotoGraphGeofences,
   askPhotoGraphMemory,
+  cancelPhotoGraphScan,
+  deletePhotoGraphRecord,
   filterPhotoGraphRecords,
   memoryGraph,
+  openPhotoGraphUrl,
   scanPhotoGraph,
   selectPhotoGraphFilter,
 } from "../src/photos/memoryGraph.vibe"
@@ -32,7 +37,9 @@ import {
   agentAt,
   browserDevice,
   isSensitiveSafariUrl,
+  type PhotoGraphMemoryChanged,
   type PhotoGraphRecord,
+  type PhotoGraphScanProgress,
   type SafariActionPayload,
   type SafariExtensionStatus,
   type SafariPageSummary,
@@ -46,6 +53,10 @@ const sampleRecords: readonly PhotoGraphRecord[] = [
     kind: "place",
     title: "Ramen Nagi Palo Alto",
     summary: "541 Bryant St, Palo Alto · saved from Instagram screenshot",
+    rawText: "Ramen Nagi\n541 Bryant St, Palo Alto, CA\nOpen daily 11am - 9pm",
+    localAssetId: "demo-asset-ramen",
+    thumbnailUrl: "capacitor://localhost/__eliza_asset?id=demo-asset-ramen&size=320",
+    fullImageUrl: "capacitor://localhost/__eliza_asset?id=demo-asset-ramen&size=1400",
     url: null,
     placeName: "Ramen Nagi",
     merchant: null,
@@ -61,6 +72,10 @@ const sampleRecords: readonly PhotoGraphRecord[] = [
     kind: "receipt",
     title: "Zara Order Receipt",
     summary: "$189.00 · 30-day return window ends soon",
+    rawText: "ZARA Order #99123\nTotal: $189.00\nReturn by Dec 2, 2026",
+    localAssetId: "demo-asset-zara",
+    thumbnailUrl: "capacitor://localhost/__eliza_asset?id=demo-asset-zara&size=320",
+    fullImageUrl: "capacitor://localhost/__eliza_asset?id=demo-asset-zara&size=1400",
     url: null,
     placeName: null,
     merchant: "Zara",
@@ -76,6 +91,10 @@ const sampleRecords: readonly PhotoGraphRecord[] = [
     kind: "place",
     title: "Kyoto Machiya Listing",
     summary: "Airbnb stay in Gion · cleaning fee $180",
+    rawText: null,
+    localAssetId: null,
+    thumbnailUrl: null,
+    fullImageUrl: null,
     url: "https://www.airbnb.com/rooms/12345",
     placeName: "Kyoto Machiya",
     merchant: "Airbnb",
@@ -100,20 +119,67 @@ const sampleSafariPages: readonly SafariPageSummary[] = [
   },
 ]
 
-function makePhotoGraphLayer(placesCount: number, calls: { scans: number; geofences: number; asks: string[] }) {
+interface PhotoGraphCalls {
+  scans: number
+  cancels: number
+  geofences: number
+  asks: string[]
+  deleted: string[]
+  opened: string[]
+  emitProgress?: (event: PhotoGraphScanProgress) => void
+  emitChange?: (event: PhotoGraphMemoryChanged) => void
+  holdScan?: Deferred.Deferred<void>
+}
+
+function makePhotoGraphLayer(placesCount: number, calls: PhotoGraphCalls) {
+  let rows: PhotoGraphRecord[] = [...sampleRecords]
   const manyPlaces: PhotoGraphRecord[] = Array.from({ length: placesCount }, (_, index) => ({
     ...sampleRecords[0],
     id: `place-${index + 1}`,
     title: `Saved Spot ${index + 1}`,
   }))
+  const scanProgress = Stream.callback<PhotoGraphScanProgress>((queue) => sync(() => {
+    calls.emitProgress = (event) => { Queue.offerUnsafe(queue, event) }
+  }))
+  const memoryChanged = Stream.callback<PhotoGraphMemoryChanged>((queue) => sync(() => {
+    calls.emitChange = (event) => { Queue.offerUnsafe(queue, event) }
+  }))
   return Layer.succeed(PhotoGraph, {
     present: true,
-    scanScreenshots: () => sync(() => {
+    scanProgress,
+    memoryChanged,
+    status: () => sync(() => ({
+      totalCount: rows.length,
+      screenshotCount: rows.filter((item) => item.source === "screenshot").length,
+      safariCount: rows.filter((item) => item.source !== "screenshot").length,
+      totalInLibrary: 65,
+      remainingUnindexed: 40,
+      isScanning: false,
+      engine: "Apple FoundationModels (On-Device)",
+    })),
+    scanScreenshots: (batchSize = 40) => effect {
       calls.scans += 1
-      return { totalAssets: 5, scannedAssets: 5, newlyIndexed: 2, statusText: "Indexed 2 new screenshots" }
+      if (calls.holdScan !== undefined) try Deferred.await(calls.holdScan)
+      return {
+        totalAssets: 65,
+        totalInLibrary: 65,
+        batchTotal: batchSize,
+        scannedAssets: batchSize,
+        newlyIndexed: 2,
+        remainingUnindexed: 25,
+        statusText: "Indexed 2 new screenshots (25 left)",
+      }
+    },
+    cancelScan: () => sync(() => {
+      calls.cancels += 1
+      return true
     }),
     runDemoOCR: () => succeed(5),
-    searchMemory: () => succeed(sampleRecords),
+    searchMemory: () => sync(() => ({
+      records: rows,
+      totalCount: rows.length,
+      remainingUnindexed: 40,
+    })),
     savedPlaces: () => succeed(manyPlaces),
     upcomingDeadlines: () => succeed([sampleRecords[1]]),
     armGeofences: () => sync(() => {
@@ -124,15 +190,25 @@ function makePhotoGraphLayer(placesCount: number, calls: { scans: number; geofen
       calls.asks.push(question)
       return { answer: "Ramen Nagi is at 541 Bryant St, Palo Alto.", engine: "Apple FoundationModels (On-Device)" }
     }),
+    deleteRecord: (id: string) => sync(() => {
+      calls.deleted.push(id)
+      rows = rows.filter((item) => item.id !== id)
+      return true
+    }),
+    openUrl: (url: string) => sync(() => {
+      calls.opened.push(url)
+      return true
+    }),
   })
 }
 
 function makeSafariLayer(
   status: SafariExtensionStatus,
-  calls: { policies: Array<{ passive?: boolean; overlay?: boolean }>; enqueued: SafariActionPayload[]; analyzed: number },
+  calls: { policies: Array<{ passive?: boolean; overlay?: boolean }>; enqueued: SafariActionPayload[]; analyzed: number; opened: string[] },
 ) {
   return Layer.succeed(SafariExtension, {
     present: true,
+    memoryChanged: Stream.empty,
     status: () => succeed(status),
     capturedPages: () => succeed(sampleSafariPages),
     updatePolicy: (patch) => sync(() => {
@@ -146,6 +222,10 @@ function makeSafariLayer(
     analyzeActiveTab: () => sync(() => {
       calls.analyzed += 1
       return { ok: true, answer: "Watch out: $650/mo HOA fee plus $180 cleaning fee.", engine: "Apple FoundationModels (On-Device)" }
+    }),
+    openUrl: (url: string) => sync(() => {
+      calls.opened.push(url)
+      return true
     }),
   })
 }
@@ -179,8 +259,9 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
   })
 
   // spec/app/photos/memoryGraph.md, "Story: Index screenshots on device for Photo Graph"
-  it.effect("scans screenshots, caps geofences at 20, filters categories, and answers on-device questions", effect () => {
-    const calls = { scans: 0, geofences: 0, asks: [] as string[] }
+  it.effect("scans screenshots with live progress, supports cancel, caps geofences at 20, searches/deletes records, and answers questions", effect () => {
+    const holdScan = try Deferred.make<void>()
+    const calls: PhotoGraphCalls = { scans: 0, cancels: 0, geofences: 0, asks: [], deleted: [], opened: [], holdScan }
     const base = Layer.mergeAll(
       KeyValueStore.layerMemory,
       makePhotoGraphLayer(25, calls),
@@ -190,25 +271,73 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
       Layer.provideMerge(Layer.merge(install, Layer.unwrap(effect { return timeOver((try Device).visible) })), Layer.merge(base, Layer.provide(browserDevice, KeyValueStore.layerMemory))),
     )
     provide runtimeLayer {
-      try Effect.yieldNow
-      try Effect.yieldNow
+      for (let step = 0; step < 4; step += 1) try Effect.yieldNow
       const machine = try Graph.Machine
       const shelf = try PhotoGraphShelf
       expect((try machine.get()).available).toBe(true)
+      expect(calls.scans).toBe(0)
+      expect(shelf.snapshot().remainingUnindexed).toBe(40)
+
       expect(try scanPhotoGraph).toBe(true)
       try Effect.yieldNow
-      try Effect.yieldNow
-      expect(calls.scans).toBeGreaterThanOrEqual(1)
-      expect((try machine.get()).indexed).toBeGreaterThanOrEqual(2)
+      expect((try machine.get()).scanning).toBe(true)
+
+      calls.emitProgress?.({
+        totalInLibrary: 65,
+        batchTotal: 40,
+        scannedInBatch: 12,
+        newlyIndexed: 7,
+        remainingUnindexed: 28,
+        isScanning: true,
+        statusText: "Scanning 12/40…",
+      })
+      calls.emitChange?.({
+        record: {
+          ...sampleRecords[0],
+          id: "rec-live-1",
+          title: "Tartine Bakery",
+          placeName: "Tartine Bakery",
+          summary: "600 Guerrero St, San Francisco",
+        },
+        totalCount: 4,
+        remainingUnindexed: 28,
+      })
+      for (let step = 0; step < 4; step += 1) try Effect.yieldNow
+      expect(shelf.snapshot().scanProgress?.scannedInBatch).toBe(12)
+      expect(shelf.snapshot().records.some((item) => item.id === "rec-live-1")).toBe(true)
+
+      expect(try cancelPhotoGraphScan).toBe(true)
+      for (let step = 0; step < 4; step += 1) try Effect.yieldNow
+      expect((try machine.get()).scanning).toBe(false)
+      expect(calls.cancels).toBe(1)
+
+      calls.holdScan = undefined
+      expect(try scanPhotoGraph).toBe(true)
+      for (let step = 0; step < 4; step += 1) try Effect.yieldNow
+      expect((try machine.get()).scanning).toBe(false)
+      expect((try machine.get()).indexed).toBe(2)
+      expect(shelf.snapshot().remainingUnindexed).toBe(25)
+
       expect(try armPhotoGraphGeofences).toBe(true)
       try Effect.yieldNow
       expect((try machine.get()).geofences).toBe(20)
       expect(calls.geofences).toBe(1)
+
       expect(try selectPhotoGraphFilter("Deadlines")).toBe(true)
       expect(filterPhotoGraphRecords(shelf.snapshot().records, (try machine.get()).filter)).toHaveLength(1)
+      expect(filterPhotoGraphRecords(shelf.snapshot().records, "AllMemories", "bryant")).toHaveLength(1)
+
+      const mapsLink = appleMapsUrlForRecord(sampleRecords[0])
+      expect(mapsLink).toContain("maps.apple.com")
+      if (mapsLink !== null) expect(try openPhotoGraphUrl(mapsLink)).toBe(true)
+      expect(calls.opened).toHaveLength(1)
+
+      expect(try deletePhotoGraphRecord("rec-receipt-1")).toBe(true)
+      expect(calls.deleted).toEqual(["rec-receipt-1"])
+      expect(shelf.snapshot().records.some((item) => item.id === "rec-receipt-1")).toBe(false)
+
       expect(try askPhotoGraphMemory("Where was that ramen spot?")).toBe(true)
-      try Effect.yieldNow
-      try Effect.yieldNow
+      for (let step = 0; step < 4; step += 1) try Effect.yieldNow
       expect((try machine.get()).answered).toBe(true)
       expect(shelf.snapshot().answer?.answer).toContain("Ramen Nagi")
     }
@@ -218,7 +347,7 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
   // spec/app/approvals/proposal.md, "Story: Be asked before Alpha acts"
   it.effect("analyzes active non-sensitive Safari tabs and requires explicit owner approval via Approvals before executing Safari actions", effect () => {
     resetApprovalJournal()
-    const calls = { policies: [] as Array<{ passive?: boolean; overlay?: boolean }>, enqueued: [] as SafariActionPayload[], analyzed: 0 }
+    const calls = { policies: [] as Array<{ passive?: boolean; overlay?: boolean }>, enqueued: [] as SafariActionPayload[], analyzed: 0, opened: [] as string[] }
     const safariStatus: SafariExtensionStatus = {
       ok: true,
       engine: "Apple FoundationModels (On-Device)",
@@ -262,6 +391,9 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
       try Effect.yieldNow
       expect(calls.analyzed).toBe(1)
       expect(shelf.snapshot().analysis?.answer).toContain("$650/mo HOA")
+
+      expect(try openSafariUrl("https://www.zillow.com/homedetails/123-main-st")).toBe(true)
+      expect(calls.opened).toEqual(["https://www.zillow.com/homedetails/123-main-st"])
 
       expect(try updateSafariPolicy(false, true)).toBe(true)
       try Effect.yieldNow

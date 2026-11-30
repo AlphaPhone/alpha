@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import Photos
 import SafariServices
 import UIKit
 import WebKit
@@ -10,9 +11,11 @@ import ElizaOSBridges
 
 private let webViewLogger = Logger(subsystem: "ai.alphacompute.alphaphone", category: "WebView")
 
+@MainActor
 final class AlphaDistSchemeHandler: NSObject, WKURLSchemeHandler {
     private let distRoot: URL
     private var stoppedTasks = Set<ObjectIdentifier>()
+    private var activeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     init(distRoot: URL) {
         self.distRoot = distRoot.standardizedFileURL
@@ -26,6 +29,11 @@ final class AlphaDistSchemeHandler: NSObject, WKURLSchemeHandler {
             if !stoppedTasks.contains(taskKey) {
                 urlSchemeTask.didFailWithError(URLError(.badURL))
             }
+            return
+        }
+
+        if url.path == "/__eliza_asset" {
+            serveElizaAsset(url: url, urlSchemeTask: urlSchemeTask, taskKey: taskKey)
             return
         }
 
@@ -46,19 +54,7 @@ final class AlphaDistSchemeHandler: NSObject, WKURLSchemeHandler {
             resolved = distRoot.appendingPathComponent("index.html")
         } else {
             if !stoppedTasks.contains(taskKey) {
-                let notFound = HTTPURLResponse(
-                    url: url,
-                    statusCode: 404,
-                    httpVersion: "HTTP/1.1",
-                    headerFields: [
-                        "Content-Type": "text/plain; charset=utf-8",
-                        "Content-Length": "9",
-                        "Access-Control-Allow-Origin": "*",
-                    ]
-                )!
-                urlSchemeTask.didReceive(notFound)
-                urlSchemeTask.didReceive(Data("Not Found".utf8))
-                urlSchemeTask.didFinish()
+                respondNotFound(url: url, urlSchemeTask: urlSchemeTask)
             }
             return
         }
@@ -89,7 +85,70 @@ final class AlphaDistSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
-        stoppedTasks.insert(ObjectIdentifier(urlSchemeTask))
+        let taskKey = ObjectIdentifier(urlSchemeTask)
+        stoppedTasks.insert(taskKey)
+        activeTasks.removeValue(forKey: taskKey)?.cancel()
+    }
+
+    private func serveElizaAsset(url: URL, urlSchemeTask: WKURLSchemeTask, taskKey: ObjectIdentifier) {
+        let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let assetId = queryItems.first(where: { $0.name == "id" })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !assetId.isEmpty else {
+            if !stoppedTasks.contains(taskKey) {
+                respondNotFound(url: url, urlSchemeTask: urlSchemeTask)
+            }
+            return
+        }
+        let requestedSize = Int(queryItems.first(where: { $0.name == "size" })?.value ?? "") ?? 320
+        let maxDimension = CGFloat(min(max(requestedSize, 64), 2048))
+
+        let task = Task { [weak self] in
+            let jpegData = await AssetImageCache.shared.jpegData(forAssetId: assetId, maxDimension: maxDimension)
+            await MainActor.run {
+                guard let self else { return }
+                self.activeTasks.removeValue(forKey: taskKey)
+                guard !self.stoppedTasks.contains(taskKey) else {
+                    self.stoppedTasks.remove(taskKey)
+                    return
+                }
+                guard let data = jpegData, !data.isEmpty else {
+                    self.respondNotFound(url: url, urlSchemeTask: urlSchemeTask)
+                    return
+                }
+                let response = HTTPURLResponse(
+                    url: url,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Type": "image/jpeg",
+                        "Content-Length": "\(data.count)",
+                        "Access-Control-Allow-Origin": "*",
+                        "Cache-Control": "private, max-age=3600",
+                    ]
+                )!
+                urlSchemeTask.didReceive(response)
+                urlSchemeTask.didReceive(data)
+                urlSchemeTask.didFinish()
+            }
+        }
+        activeTasks[taskKey] = task
+    }
+
+    private func respondNotFound(url: URL, urlSchemeTask: WKURLSchemeTask) {
+        let notFound = HTTPURLResponse(
+            url: url,
+            statusCode: 404,
+            httpVersion: "HTTP/1.1",
+            headerFields: [
+                "Content-Type": "text/plain; charset=utf-8",
+                "Content-Length": "9",
+                "Access-Control-Allow-Origin": "*",
+                "Cache-Control": "no-store",
+            ]
+        )!
+        urlSchemeTask.didReceive(notFound)
+        urlSchemeTask.didReceive(Data("Not Found".utf8))
+        urlSchemeTask.didFinish()
     }
 
     private static func mimeType(for ext: String) -> String {
@@ -144,6 +203,20 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             name: UIResponder.keyboardWillHideNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleMemoryGraphDidChange),
+            name: .elizaMemoryGraphDidChange,
+            object: nil
+        )
+    }
+
+    @objc nonisolated private func handleMemoryGraphDidChange() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
+            self.emitEvent(plugin: "ElizaSafariExtension", event: "memoryChanged", payload: [String: Any]())
+        }
     }
 
     @objc private func handleKeyboardWillShow() {
@@ -295,19 +368,24 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 "updatePolicy",
                 "enqueueAction",
                 "analyzeActiveTab",
+                "openUrl",
             ],
             supportsListeners: true
         ),
         PluginDescriptor(
             name: "ElizaPhotoGraph",
             promiseMethods: [
+                "getStatus",
                 "scanScreenshots",
+                "cancelScan",
                 "runDemoOCR",
                 "searchMemory",
                 "getSavedPlaces",
                 "getUpcomingDeadlines",
                 "armGeofences",
                 "askMemory",
+                "deleteRecord",
+                "openUrl",
             ],
             supportsListeners: true
         ),
@@ -509,13 +587,35 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         }
     }
 
+    private static let assetQueryAllowed: CharacterSet = {
+        var set = CharacterSet.alphanumerics
+        set.insert(charactersIn: "-._~")
+        return set
+    }()
+
+    private func assetImageURL(assetId: String, size: Int) -> String? {
+        guard !assetId.isEmpty,
+              let encoded = assetId.addingPercentEncoding(withAllowedCharacters: Self.assetQueryAllowed) else {
+            return nil
+        }
+        return "capacitor://localhost/__eliza_asset?id=\(encoded)&size=\(size)"
+    }
+
     private func serializeMemoryRecord(_ record: MemoryRecord) -> [String: Any] {
-        [
+        let assetId = record.localAssetId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validAssetId = (assetId?.isEmpty == false) ? assetId : nil
+        let thumbUrl = validAssetId.flatMap { assetImageURL(assetId: $0, size: 320) }
+        let fullUrl = validAssetId.flatMap { assetImageURL(assetId: $0, size: 1400) }
+        return [
             "id": record.id,
             "source": record.source.rawValue,
             "kind": record.kind.rawValue,
             "title": record.title,
             "summary": record.summary,
+            "rawText": record.rawText.isEmpty ? NSNull() : record.rawText,
+            "localAssetId": validAssetId ?? NSNull(),
+            "thumbnailUrl": thumbUrl ?? NSNull(),
+            "fullImageUrl": fullUrl ?? NSNull(),
             "url": record.url ?? NSNull(),
             "placeName": record.placeName ?? NSNull(),
             "merchant": record.merchant ?? NSNull(),
@@ -525,6 +625,33 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             "deadlineAt": record.deadlineAt.map { isoFormatter.string(from: $0) } ?? NSNull(),
             "capturedAt": isoFormatter.string(from: record.capturedAt),
         ]
+    }
+
+    private func serializeScanProgress(_ progress: ScreenshotScanProgress) -> [String: Any] {
+        [
+            "totalAssets": progress.totalInLibrary,
+            "totalInLibrary": progress.totalInLibrary,
+            "batchTotal": progress.batchTotal,
+            "scannedAssets": progress.scannedInBatch,
+            "scannedInBatch": progress.scannedInBatch,
+            "newlyIndexed": progress.newlyIndexed,
+            "skippedInBatch": progress.skippedInBatch,
+            "remainingUnindexed": progress.remainingUnindexed,
+            "isScanning": progress.isScanning,
+            "wasCancelled": progress.wasCancelled,
+            "statusText": progress.statusText,
+        ]
+    }
+
+    private func openSafeExternalURL(_ raw: String?) async -> Bool {
+        guard let urlStr = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !urlStr.isEmpty,
+              let url = URL(string: urlStr),
+              let scheme = url.scheme?.lowercased(),
+              ["http", "https", "maps"].contains(scheme) else {
+            return false
+        }
+        return await UIApplication.shared.open(url)
     }
 
     private func serializeSafariPage(_ record: MemoryRecord) -> [String: Any] {
@@ -992,7 +1119,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             ]
         case ("ElizaSafariExtension", "getCapturedPages"):
             let query = (options["query"] as? String) ?? ""
-            let limit = (options["limit"] as? Int) ?? 50
+            let limit = (options["limit"] as? Int) ?? 200
             let records = (try? await MemoryGraphDatabase.shared.search(query: query, sources: [.safariPage], limit: limit)) ?? []
             return ["pages": records.map(serializeSafariPage)]
         case ("ElizaSafariExtension", "updatePolicy"):
@@ -1046,40 +1173,121 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             )
             return ["ok": true, "answer": ans.answer, "engine": ans.engineUsed]
 
+        case ("ElizaSafariExtension", "openUrl"):
+            let opened = await openSafeExternalURL(options["url"] as? String)
+            return ["opened": opened]
+
+        case ("ElizaPhotoGraph", "getStatus"):
+            let stats = (try? await MemoryGraphDatabase.shared.stats()) ?? MemoryGraphStats()
+            let overview = await ScreenshotScanner.shared.libraryOverview(screenshotsOnly: true)
+            return [
+                "totalCount": stats.totalCount,
+                "screenshotCount": stats.screenshotCount,
+                "safariCount": stats.safariCount,
+                "totalInLibrary": overview.totalInLibrary,
+                "remainingUnindexed": overview.remainingUnindexed,
+                "isScanning": ScreenshotScanner.shared.isScanningActive,
+                "engine": OnDeviceIntelligence.activeEngineLabel,
+            ]
         case ("ElizaPhotoGraph", "scanScreenshots"):
             let screenshotsOnly = (options["screenshotsOnly"] as? Bool) ?? true
-            let limit = (options["limit"] as? Int) ?? 250
-            if let res = try? await ScreenshotScanner.shared.scanLibrary(screenshotsOnly: screenshotsOnly, limit: limit),
-               res.totalAssets > 0 {
-                return [
-                    "totalAssets": res.totalAssets,
-                    "scannedAssets": res.scannedAssets,
-                    "newlyIndexed": res.newlyIndexed,
-                    "statusText": res.statusText,
-                ]
-            }
+            let requestedBatch = (options["batchSize"] as? Int) ?? (options["limit"] as? Int) ?? 40
+            let batchSize = max(1, min(requestedBatch, 200))
             let beforeStats = (try? await MemoryGraphDatabase.shared.stats()) ?? MemoryGraphStats()
-            var newlyIndexed = 0
-            if beforeStats.screenshotCount == 0 {
-                newlyIndexed = (try? await ScreenshotScanner.shared.runLiveVisionOCRSamplePack()) ?? 0
+
+            if let res = try? await ScreenshotScanner.shared.scanLibrary(
+                screenshotsOnly: screenshotsOnly,
+                batchSize: batchSize,
+                database: .shared,
+                onProgress: { [weak self] progress in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.emitEvent(
+                            plugin: "ElizaPhotoGraph",
+                            event: "scanProgress",
+                            payload: self.serializeScanProgress(progress)
+                        )
+                    }
+                },
+                onRecordIndexed: { [weak self] record in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.emitEvent(
+                            plugin: "ElizaPhotoGraph",
+                            event: "memoryChanged",
+                            payload: ["record": self.serializeMemoryRecord(record)]
+                        )
+                    }
+                }
+            ) {
+                let authStatus = await ScreenshotScanner.shared.authorizationStatus()
+                let isEmptyAuthorizedLibrary = res.totalInLibrary == 0
+                    && !res.wasCancelled
+                    && (authStatus == .authorized || authStatus == .limited)
+                    && beforeStats.screenshotCount == 0
+                if !isEmptyAuthorizedLibrary {
+                    emitEvent(
+                        plugin: "ElizaPhotoGraph",
+                        event: "scanProgress",
+                        payload: serializeScanProgress(res)
+                    )
+                    emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
+                    return serializeScanProgress(res)
+                }
             }
+
+            let newlyIndexed = (try? await ScreenshotScanner.shared.runLiveVisionOCRSamplePack()) ?? 0
             let afterStats = (try? await MemoryGraphDatabase.shared.stats()) ?? MemoryGraphStats()
-            return [
+            let fallbackPayload: [String: Any] = [
                 "totalAssets": afterStats.screenshotCount,
+                "totalInLibrary": afterStats.screenshotCount,
+                "batchTotal": afterStats.screenshotCount,
                 "scannedAssets": afterStats.screenshotCount,
+                "scannedInBatch": afterStats.screenshotCount,
                 "newlyIndexed": newlyIndexed,
+                "skippedInBatch": 0,
+                "remainingUnindexed": 0,
+                "isScanning": false,
+                "wasCancelled": false,
                 "statusText": newlyIndexed > 0
                     ? "Indexed \(newlyIndexed) screenshots via Apple Vision OCR"
                     : "\(afterStats.totalCount) on-device memories up to date",
             ]
+            emitEvent(plugin: "ElizaPhotoGraph", event: "scanProgress", payload: fallbackPayload)
+            emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
+            return fallbackPayload
+        case ("ElizaPhotoGraph", "cancelScan"):
+            ScreenshotScanner.shared.cancelScan()
+            let overview = await ScreenshotScanner.shared.libraryOverview(screenshotsOnly: true)
+            emitEvent(plugin: "ElizaPhotoGraph", event: "scanProgress", payload: [
+                "totalAssets": overview.totalInLibrary,
+                "totalInLibrary": overview.totalInLibrary,
+                "batchTotal": 0,
+                "scannedAssets": 0,
+                "scannedInBatch": 0,
+                "newlyIndexed": 0,
+                "skippedInBatch": 0,
+                "remainingUnindexed": overview.remainingUnindexed,
+                "isScanning": false,
+                "wasCancelled": true,
+                "statusText": "Scan stopped",
+            ])
+            return ["ok": true, "cancelled": true]
         case ("ElizaPhotoGraph", "runDemoOCR"):
             let count = try await ScreenshotScanner.shared.runLiveVisionOCRSamplePack()
+            emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
             return ["indexed": count]
         case ("ElizaPhotoGraph", "searchMemory"):
             let query = (options["query"] as? String) ?? ""
-            let limit = (options["limit"] as? Int) ?? 50
+            let limit = (options["limit"] as? Int) ?? 200
             let records = (try? await MemoryGraphDatabase.shared.search(query: query, limit: limit)) ?? []
-            return ["records": records.map(serializeMemoryRecord)]
+            let stats = (try? await MemoryGraphDatabase.shared.stats()) ?? MemoryGraphStats()
+            let overview = await ScreenshotScanner.shared.libraryOverview(screenshotsOnly: true)
+            return [
+                "records": records.map(serializeMemoryRecord),
+                "totalCount": stats.totalCount,
+                "remainingUnindexed": overview.remainingUnindexed,
+            ]
         case ("ElizaPhotoGraph", "getSavedPlaces"):
             let places = (try? await MemoryGraphDatabase.shared.geoTaggedRecords()) ?? []
             return ["places": places.map(serializeMemoryRecord)]
@@ -1096,6 +1304,25 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             let matches = (try? await MemoryGraphDatabase.shared.search(query: q, limit: 8)) ?? []
             let ans = await OnDeviceIntelligence.askMemory(question: q, records: matches)
             return ["answer": ans.answer, "engine": ans.engineUsed]
+        case ("ElizaPhotoGraph", "deleteRecord"):
+            let id = (options["id"] as? String) ?? ""
+            guard !id.isEmpty else { return ["ok": false] }
+            let existing = try? await MemoryGraphDatabase.shared.get(id: id)
+            try await MemoryGraphDatabase.shared.delete(id: id)
+            if let assetId = existing?.localAssetId, !assetId.isEmpty {
+                AssetImageCache.shared.removeCachedImages(forAssetId: assetId)
+            }
+            let stats = (try? await MemoryGraphDatabase.shared.stats()) ?? MemoryGraphStats()
+            let overview = await ScreenshotScanner.shared.libraryOverview(screenshotsOnly: true)
+            emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [
+                "deletedId": id,
+                "totalCount": stats.totalCount,
+                "remainingUnindexed": overview.remainingUnindexed,
+            ])
+            return ["ok": true]
+        case ("ElizaPhotoGraph", "openUrl"):
+            let opened = await openSafeExternalURL(options["url"] as? String)
+            return ["opened": opened]
 
         case ("ElizaCloud", "request"):
             let path = (options["target"] as? String) ?? (options["path"] as? String) ?? "/api/health"

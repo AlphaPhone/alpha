@@ -14,7 +14,7 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "E2E6A742B5DA530E1FFBCA58"
+               BlueprintIdentifier = "4AE9DBA2B072469C2584153C"
                BuildableName = "AlphaPhone.app"
                BlueprintName = "AlphaPhone"
                ReferencedContainer = "container:AlphaPhone.xcodeproj">
@@ -30,7 +30,7 @@
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "E2E6A742B5DA530E1FFBCA58"
+            BlueprintIdentifier = "4AE9DBA2B072469C2584153C"
             BuildableName = "AlphaPhone.app"
             BlueprintName = "AlphaPhone"
             ReferencedContainer = "container:AlphaPhone.xcodeproj">
@@ -53,7 +53,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "E2E6A742B5DA530E1FFBCA58"
+            BlueprintIdentifier = "4AE9DBA2B072469C2584153C"
             BuildableName = "AlphaPhone.app"
             BlueprintName = "AlphaPhone"
             ReferencedContainer = "container:AlphaPhone.xcodeproj">
@@ -70,7 +70,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "E2E6A742B5DA530E1FFBCA58"
+            BlueprintIdentifier = "4AE9DBA2B072469C2584153C"
             BuildableName = "AlphaPhone.app"
             BlueprintName = "AlphaPhone"
             ReferencedContainer = "container:AlphaPhone.xcodeproj">

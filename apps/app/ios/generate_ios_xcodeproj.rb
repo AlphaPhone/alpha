@@ -10,6 +10,13 @@ DIST_DIR = File.expand_path('../dist', ROOT)
 ELIZA_IOS_PKG = File.expand_path('../../../../eliza/packages/os/ios', ROOT)
 EXT_DIR = File.expand_path('../../../../eliza/packages/plugin-native-safari-extension/extension', ROOT)
 
+TEAM_ID = ENV.fetch('ELIZA_IOS_TEAM_ID', '').strip
+APP_BUNDLE_ID = ENV.fetch('ALPHA_IOS_BUNDLE_ID', 'ai.alphacompute.alphaphone').strip
+USE_APP_GROUPS = ENV['ELIZA_IOS_APP_GROUP_ENTITLEMENT'] == '1' && !TEAM_ID.empty?
+raw_app_group = ENV.fetch('ELIZA_IOS_SHARED_APP_GROUP', '').strip
+APP_GROUP_ID = raw_app_group.empty? ? "group.#{APP_BUNDLE_ID}" : raw_app_group
+SIGN_IDENTITY = TEAM_ID.empty? ? '-' : 'Apple Development'
+
 FileUtils.rm_rf(PROJECT_PATH)
 FileUtils.rm_rf(PUBLIC_DIR)
 raise "Missing built web bundle at #{DIST_DIR}. Run pnpm --filter @repo/app build first." unless Dir.exist?(DIST_DIR)
@@ -33,20 +40,39 @@ def add_package_product(project, target, local_pkg_ref, product_name)
   target.frameworks_build_phase.files << build_file
 end
 
-def configure_settings(target, bundle_id:, info_plist:, is_extension: false)
+def write_entitlements(rel_path, app_group_id)
+  abs = File.join(ROOT, rel_path)
+  FileUtils.mkdir_p(File.dirname(abs))
+  File.write(abs, <<~XML)
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+      <key>com.apple.security.application-groups</key>
+      <array>
+        <string>#{app_group_id}</string>
+      </array>
+    </dict>
+    </plist>
+  XML
+end
+
+def configure_settings(target, bundle_id:, app_group_id:, info_plist:, entitlements: nil, is_extension: false)
   target.build_configurations.each do |config|
     s = config.build_settings
     s['PRODUCT_BUNDLE_IDENTIFIER'] = bundle_id
+    s['ELIZA_APP_GROUP_ID'] = app_group_id
     s['INFOPLIST_FILE'] = info_plist
     s['SWIFT_VERSION'] = '5.10'
     s['IPHONEOS_DEPLOYMENT_TARGET'] = '17.0'
     s['TARGETED_DEVICE_FAMILY'] = '1,2'
     s['GENERATE_INFOPLIST_FILE'] = 'NO'
     s['CODE_SIGN_STYLE'] = 'Automatic'
-    s['CODE_SIGN_IDENTITY'] = '-'
-    s['DEVELOPMENT_TEAM'] = ''
+    s['CODE_SIGN_IDENTITY'] = SIGN_IDENTITY
+    s['DEVELOPMENT_TEAM'] = TEAM_ID
     s['CURRENT_PROJECT_VERSION'] = '1'
     s['MARKETING_VERSION'] = '0.1.0'
+    s['CODE_SIGN_ENTITLEMENTS'] = entitlements if entitlements
     if is_extension
       s['SKIP_INSTALL'] = 'YES'
       s['APPLICATION_EXTENSION_API_ONLY'] = 'YES'
@@ -69,14 +95,23 @@ app_group.new_file('AlphaPhone/Info.plist')
 assets_ref = app_group.new_file('AlphaPhone/Assets.xcassets')
 app_target.add_resources([assets_ref])
 
+app_ent = nil
+if USE_APP_GROUPS
+  app_ent = 'AlphaPhone/AlphaPhone.entitlements'
+  write_entitlements(app_ent, APP_GROUP_ID)
+  app_group.new_file(app_ent)
+end
+
 public_ref = project.main_group.new_file('public')
 public_ref.last_known_file_type = 'folder'
 app_target.add_resources([public_ref])
 
 configure_settings(
   app_target,
-  bundle_id: 'ai.alphacompute.alphaphone',
+  bundle_id: APP_BUNDLE_ID,
+  app_group_id: APP_GROUP_ID,
   info_plist: 'AlphaPhone/Info.plist',
+  entitlements: app_ent,
   is_extension: false
 )
 ['ElizaMemoryGraphCore', 'ElizaPhotoGraphCore', 'ElizaSafariExtensionCore', 'ElizaOSBridges'].each do |prod|
@@ -89,6 +124,13 @@ ext_swift = ext_group.new_file('AlphaSafariExtension/SafariWebExtensionHandler.s
 ext_target.add_file_references([ext_swift])
 ext_group.new_file('AlphaSafariExtension/Info.plist')
 
+ext_ent = nil
+if USE_APP_GROUPS
+  ext_ent = 'AlphaSafariExtension/AlphaSafariExtension.entitlements'
+  write_entitlements(ext_ent, APP_GROUP_ID)
+  ext_group.new_file(ext_ent)
+end
+
 ext_res_group = project.main_group.new_group('SharedSafariExtensionResources')
 ext_res_files = Dir.glob(File.join(EXT_DIR, '*')).sort.map do |abs_path|
   rel = Pathname.new(abs_path).relative_path_from(Pathname.new(ROOT)).to_s
@@ -98,8 +140,10 @@ ext_target.add_resources(ext_res_files)
 
 configure_settings(
   ext_target,
-  bundle_id: 'ai.alphacompute.alphaphone.Extension',
+  bundle_id: "#{APP_BUNDLE_ID}.Extension",
+  app_group_id: APP_GROUP_ID,
   info_plist: 'AlphaSafariExtension/Info.plist',
+  entitlements: ext_ent,
   is_extension: true
 )
 ['ElizaMemoryGraphCore', 'ElizaSafariExtensionCore'].each do |prod|
@@ -118,4 +162,4 @@ scheme.set_launch_target(app_target)
 scheme.save_as(PROJECT_PATH, 'AlphaPhone', true)
 
 project.save
-puts "Generated #{PROJECT_PATH} with AlphaPhone + AlphaSafariExtension + bundled public/ web app."
+puts "Generated #{PROJECT_PATH} (team=#{TEAM_ID.empty? ? 'ad-hoc' : TEAM_ID}, bundle=#{APP_BUNDLE_ID}, appGroup=#{APP_GROUP_ID}, entitlements=#{USE_APP_GROUPS})"

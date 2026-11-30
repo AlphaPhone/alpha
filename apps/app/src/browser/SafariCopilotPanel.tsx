@@ -1,18 +1,35 @@
 // spec/app/browser/safariCopilot.md, "Story: Co-pilot Safari with privacy controls and owner-approved actions"
-import { Banner, Button, Card, CardTitle, EmptyState, ListGroup, ListRow, Spinner, StatusDot, Switch, cn, dockClearance } from "@repo/ui";
-import type { ManagedRuntime } from "effect";
-import { Compass, Globe, RefreshCw, ShieldCheck, Sparkles, Wand2 } from "lucide-react";
-import { useSyncExternalStore } from "react";
+import {
+  Banner,
+  Button,
+  Card,
+  CardTitle,
+  EmptyState,
+  ListGroup,
+  ListRow,
+  SearchField,
+  Sheet,
+  SheetContent,
+  Spinner,
+  StatusDot,
+  Switch,
+  cn,
+  dockClearance,
+} from "@repo/ui";
+import { Effect, type ManagedRuntime } from "effect";
+import { Check, ChevronRight, Compass, Copy, ExternalLink, Globe, RefreshCw, ShieldCheck, Sparkles, Wand2 } from "lucide-react";
+import { useState, useSyncExternalStore } from "react";
 import type { Machine as ApprovalsMachine } from "../../gen/app__approvals.effect.vibe";
 import type { Machine as CopilotMachine } from "../../gen/app__browser__safariCopilot.effect.vibe";
 import { useMachine as useSafariCopilot } from "../../gen/app__browser__safariCopilot.react.ts";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import type { ApprovalDesk } from "../approvals/approvals.vibe";
-import type { SafariExtension } from "../platform/index.vibe";
+import { Device, type SafariExtension, type SafariPageSummary, type SafariTabAnalysis } from "../platform/index.vibe";
 import type { Time } from "../runtime/index.vibe";
 import {
   SafariCopilotShelf,
   analyzeSafariActiveTab,
+  openSafariUrl,
   proposeSafariAction,
   refreshSafariCopilot,
   updateSafariPolicy,
@@ -20,7 +37,10 @@ import {
 
 export interface SafariCopilotPanelProps {
   /** Browser runtime providing the Safari Co-Pilot machine, shelf, and approvals desk. */
-  readonly runtime: ManagedRuntime.ManagedRuntime<CopilotMachine | SafariCopilotShelf | SafariExtension | ApprovalsMachine | ApprovalDesk | LayersMachine | Time, unknown>;
+  readonly runtime: ManagedRuntime.ManagedRuntime<
+    CopilotMachine | SafariCopilotShelf | SafariExtension | ApprovalsMachine | ApprovalDesk | LayersMachine | Time | Device,
+    unknown
+  >;
 }
 
 function hostOf(rawUrl: string | null | undefined): string {
@@ -28,11 +48,116 @@ function hostOf(rawUrl: string | null | undefined): string {
   return URL.parse(rawUrl)?.hostname ?? rawUrl;
 }
 
+interface SafariPageDetailSheetProps {
+  readonly page: SafariPageSummary | undefined;
+  readonly activeTabUrl: string | null | undefined;
+  readonly analysis: SafariTabAnalysis | undefined;
+  readonly canCheckFees: boolean;
+  readonly analyzing: boolean;
+  readonly runtime: SafariCopilotPanelProps["runtime"];
+  readonly onClose: () => void;
+}
+
+function SafariPageDetailSheet({
+  page,
+  activeTabUrl,
+  analysis,
+  canCheckFees,
+  analyzing,
+  runtime,
+  onClose,
+}: SafariPageDetailSheetProps) {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const isActivePage = page !== undefined && activeTabUrl !== null && activeTabUrl !== undefined && page.url === activeTabUrl;
+  const copied = page !== undefined && copiedId === page.id;
+
+  function handleCopyUrl() {
+    if (page === undefined || page.url === "") return;
+    void runtime.runPromiseExit(Effect.flatMap(Device, (device) => device.copyText(page.url))).then((exit) => {
+      if (exit._tag === "Success" && exit.value) setCopiedId(page.id);
+    });
+  }
+
+  return (
+    <Sheet open={page !== undefined} onOpenChange={(open) => { if (!open) onClose(); }}>
+      {page !== undefined && (
+        <SheetContent title={page.title} description={page.domain || hostOf(page.url)} closeLabel="Close page details">
+          <div className="flex flex-col gap-3.5 pb-2">
+            <p className="text-sm leading-details text-foreground">{page.summary}</p>
+
+            <dl className="grid grid-cols-1 gap-2 rounded-md border border-border bg-secondary p-3 text-sm">
+              <div className="flex items-baseline justify-between gap-3">
+                <dt className="shrink-0 text-caption font-medium text-muted-foreground">URL</dt>
+                <dd className="min-w-0 truncate text-right text-foreground">{page.url}</dd>
+              </div>
+              {page.amountText !== null && (
+                <div className="flex items-baseline justify-between gap-3">
+                  <dt className="shrink-0 text-caption font-medium text-muted-foreground">Price / Fee</dt>
+                  <dd className="min-w-0 truncate text-right text-foreground">{page.amountText}</dd>
+                </div>
+              )}
+              <div className="flex items-baseline justify-between gap-3">
+                <dt className="shrink-0 text-caption font-medium text-muted-foreground">Category</dt>
+                <dd className="min-w-0 truncate text-right text-foreground">{page.kind}</dd>
+              </div>
+              {page.capturedAt !== "" && (
+                <div className="flex items-baseline justify-between gap-3">
+                  <dt className="shrink-0 text-caption font-medium text-muted-foreground">Captured</dt>
+                  <dd className="min-w-0 truncate text-right text-foreground">{page.capturedAt.slice(0, 10)}</dd>
+                </div>
+              )}
+            </dl>
+
+            <div className="flex flex-wrap gap-2">
+              {page.url !== "" && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => { void runtime.runPromiseExit(openSafariUrl(page.url)); }}
+                >
+                  <ExternalLink aria-hidden className="size-4" />
+                  Open in Safari
+                </Button>
+              )}
+              {page.url !== "" && (
+                <Button variant="secondary" size="sm" onClick={handleCopyUrl}>
+                  {copied ? <Check aria-hidden className="size-4 text-ok" /> : <Copy aria-hidden className="size-4" />}
+                  {copied ? "Copied URL" : "Copy URL"}
+                </Button>
+              )}
+              {isActivePage && canCheckFees && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => { void runtime.runPromiseExit(analyzeSafariActiveTab); }}
+                >
+                  {analyzing ? <Spinner size="sm" label="Analyzing tab" /> : <Sparkles aria-hidden className="size-4" />}
+                  BS &amp; Fee Check
+                </Button>
+              )}
+            </div>
+
+            {isActivePage && analysis !== undefined && (
+              <div className="rounded-md border border-border bg-secondary p-3 text-sm leading-details text-foreground">
+                <p className="mb-1 text-caption font-semibold text-muted-foreground">BS &amp; Fee Check</p>
+                <p>{analysis.answer}</p>
+                <p className="mt-1 text-caption text-muted-foreground">{analysis.engine}</p>
+              </div>
+            )}
+          </div>
+        </SheetContent>
+      )}
+    </Sheet>
+  );
+}
+
 /** Native Safari Web Extension Co-Pilot section inside Alpha's Browser area. */
 export function SafariCopilotPanel({ runtime }: SafariCopilotPanelProps) {
   const copilot = useSafariCopilot(runtime);
   const shelf = runtime.runSync(SafariCopilotShelf);
   const snap = useSyncExternalStore(shelf.subscribe, shelf.snapshot, shelf.snapshot);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const state = copilot.state;
   if (!state || !state.available) return null;
 
@@ -40,9 +165,14 @@ export function SafariCopilotPanel({ runtime }: SafariCopilotPanelProps) {
   const activeDomain = hostOf(status?.activeTabUrl);
   const canCheckFees = copilot.can({ type: "analyzeTab" }, "Owner");
   const canPropose = copilot.can({ type: "proposeAction", actionId: 1 }, "Owner");
+  const needle = searchQuery.trim().toLowerCase();
+  const visiblePages = needle === ""
+    ? snap.pages
+    : snap.pages.filter((page) => [page.title, page.summary, page.domain, page.url, page.amountText ?? ""].join(" ").toLowerCase().includes(needle));
+  const selectedPage = selectedId === null ? undefined : snap.pages.find((page) => page.id === selectedId);
 
   return (
-    <section aria-label="Safari Co-Pilot" className={cn("mx-auto flex w-full max-w-md flex-col gap-3 px-4 pt-2", dockClearance)} data-alpha-safari-copilot="">
+    <section aria-label="Safari Co-Pilot" className={cn("mx-auto flex w-full max-w-md flex-col gap-3.5 px-4 pt-2", dockClearance)} data-alpha-safari-copilot="">
       <Card>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -59,7 +189,7 @@ export function SafariCopilotPanel({ runtime }: SafariCopilotPanelProps) {
             <RefreshCw className="size-4" />
           </Button>
         </div>
-        <p className="text-caption text-muted-foreground">
+        <p className="text-caption text-muted-foreground tabular-nums">
           {status?.engine ?? "On-Device"} · {snap.pages.length} captured · privacy blocklist active
         </p>
         <div className="flex items-center justify-between gap-3 pt-1">
@@ -116,7 +246,7 @@ export function SafariCopilotPanel({ runtime }: SafariCopilotPanelProps) {
             </div>
           )}
           {snap.analysis !== undefined && (
-            <div className="rounded-md bg-secondary p-3 text-sm text-foreground">
+            <div className="rounded-md bg-secondary p-3 text-sm leading-details text-foreground">
               <p>{snap.analysis.answer}</p>
               <p className="mt-1 text-caption text-muted-foreground">{snap.analysis.engine}</p>
             </div>
@@ -127,26 +257,60 @@ export function SafariCopilotPanel({ runtime }: SafariCopilotPanelProps) {
         </Card>
       )}
 
-      {snap.pages.length === 0 ? (
+      {snap.pages.length > 0 && (
+        <SearchField
+          aria-label="Search captured Safari pages"
+          placeholder="Filter captured pages…"
+          value={searchQuery}
+          onValueChange={setSearchQuery}
+          clearLabel="Clear Safari search"
+        />
+      )}
+
+      {visiblePages.length === 0 ? (
         <EmptyState
           icon={<Globe className="size-6" />}
-          title="No Safari pages captured yet"
+          title={searchQuery.trim() !== "" ? "No matching Safari pages" : "No Safari pages captured yet"}
         >
-          <p>Enable Alpha Safari Extension in Safari Settings to index non-sensitive pages on device.</p>
+          <p>
+            {searchQuery.trim() !== ""
+              ? "Try another keyword or clear the filter."
+              : "Enable Alpha Safari Extension in Safari Settings to index non-sensitive pages on device."}
+          </p>
         </EmptyState>
       ) : (
         <ListGroup>
-          {snap.pages.map((page) => (
+          {visiblePages.map((page) => (
             <ListRow
               key={page.id}
               title={page.title}
               detail={page.summary}
-              leading={<Globe className="text-muted-foreground" />}
-              trailing={page.amountText ?? page.domain}
+              leading={(
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-frame border border-border bg-secondary">
+                  <Globe className="size-4.5 text-alpha" />
+                </span>
+              )}
+              trailing={(
+                <>
+                  <span className="max-w-28 truncate text-caption text-muted-foreground">{page.amountText ?? page.domain}</span>
+                  <ChevronRight aria-hidden className="size-4 text-muted-foreground" />
+                </>
+              )}
+              onClick={() => setSelectedId(page.id)}
             />
           ))}
         </ListGroup>
       )}
+
+      <SafariPageDetailSheet
+        page={selectedPage}
+        activeTabUrl={status?.activeTabUrl}
+        analysis={snap.analysis}
+        canCheckFees={canCheckFees}
+        analyzing={state.analyzing}
+        runtime={runtime}
+        onClose={() => setSelectedId(null)}
+      />
       <div aria-hidden className="h-12 shrink-0" />
     </section>
   );

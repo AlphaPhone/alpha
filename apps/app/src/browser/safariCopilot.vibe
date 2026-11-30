@@ -132,8 +132,20 @@ function carry(fx: Out): Job<Event, CopilotWorld, [Actor]> {
 
 const bindOnStart = started(syncFromExtension(), "binding Safari Co-Pilot extension")
 
+const watchMemoryChanged = started(effect {
+  const service = try SafariExtension
+  if (!service.present) return
+  try Stream.runForEach(service.memoryChanged, () => syncFromExtension())
+}, "watching Safari Co-Pilot memory changes")
+
 /** Reload live Safari Web Extension status and captured pages from the host. */
 export const refreshSafariCopilot = syncFromExtension()
+
+/** Open a captured Safari page URL natively in Safari. */
+export const openSafariUrl = (url: string) => effect {
+  const service = try SafariExtension
+  return service.openUrl(url) catch () => false
+}
 
 /** Toggle passive capture or floating overlay pill policy as the owner. */
 export const updateSafariPolicy = (passiveCapture: boolean, overlayPill: boolean) => effect {
@@ -201,4 +213,5 @@ export const safariCopilot = together(
   shelfLayer,
   reacting(Copilot, { carry }),
   bindOnStart,
+  watchMemoryChanged,
 )
