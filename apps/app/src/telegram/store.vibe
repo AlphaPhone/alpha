@@ -183,7 +183,7 @@ export service TelegramStore {
   snapshot(): TelegramSnapshot
   subscribe(listener: () => void): () => void
   update(fn: (current: TelegramSnapshot) => TelegramSnapshot): TelegramSnapshot!!
-  recordSend(send: TelegramPendingSend): boolean!!
+  recordSend(send: Omit<TelegramPendingSend, "text">): boolean!!
   chatIdOf(peerKey: string): number!!
   peerKeyOf(chatId: number): (string | undefined)!!
   nextCursorId(opaque: string): number!!
@@ -233,10 +233,12 @@ export const telegramStore = Layer.effect(TelegramStore, effect {
       if (updated.pendingSend !== current.pendingSend) try ignore(keep(updated.pendingSend))
       return publish(updated)
     }),
-    recordSend: (send: TelegramPendingSend) => Semaphore.withPermit(writes, effect {
-      if (idToPeer.get(send.chat) !== send.peerKey) return false
-      const saved = keep(send) catch () => false
-      if (saved) publish({ ...current, pendingSend: send })
+    recordSend: (send: Omit<TelegramPendingSend, "text">) => Semaphore.withPermit(writes, effect {
+      const text = (current.drafts.get(send.chat) ?? "").trim()
+      if (text === "" || idToPeer.get(send.chat) !== send.peerKey) return false
+      const pending = { ...send, text }
+      const saved = keep(pending) catch () => false
+      if (saved) publish({ ...current, pendingSend: pending })
       return saved
     }),
     chatIdOf: (peerKey: string) => Semaphore.withPermit(writes, effect {
