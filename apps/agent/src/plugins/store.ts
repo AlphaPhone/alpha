@@ -362,13 +362,42 @@ function writeAtomic(file: string, data: unknown): void {
   fs.renameSync(temp, file);
 }
 
-function readJsonFile<T>(file: string): T | undefined {
+function parseJson(contents: string): unknown {
   try {
-    if (!fs.existsSync(file)) return undefined;
-    return JSON.parse(fs.readFileSync(file, "utf8")) as T;
-  } catch {
+    return JSON.parse(contents);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
     return undefined;
   }
+}
+
+/** The snapshot kept in `file`, or undefined when absent or moved aside after decoding fails. Other read errors propagate. */
+function loadSnapshot<T>(file: string | undefined, decode: (raw: unknown) => T | undefined): T | undefined {
+  if (file === undefined) return undefined;
+  let contents: string;
+  try {
+    contents = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+  const snapshot = decode(parseJson(contents));
+  if (snapshot === undefined) fs.renameSync(file, `${file}.unreadable-${randomUUID()}`);
+  return snapshot;
+}
+
+function decodeClock(raw: unknown): ClockSnapshot | undefined {
+  return isPlainRecord(raw) && Array.isArray(raw.alarms) ? raw as unknown as ClockSnapshot : undefined;
+}
+
+function decodeReminders(raw: unknown, nowMs: number): RemindersSnapshot | undefined {
+  if (!isPlainRecord(raw) || !Array.isArray(raw.items)) return undefined;
+  const loaded = raw as unknown as RemindersSnapshot;
+  return {
+    ...loaded,
+    lists: ensureDefaultList(Array.isArray(loaded.lists) ? loaded.lists : [], nowMs),
+    deletedAgentTaskIds: Array.isArray(loaded.deletedAgentTaskIds) ? loaded.deletedAgentTaskIds : [],
+  };
 }
 
 function defaultList(nowMs: number): ReminderListRecord {
@@ -471,16 +500,8 @@ export class AlphaAppsStore {
     const dir = options.stateDirectory?.trim() ? path.join(options.stateDirectory, "alpha-apps") : undefined;
     this.clockFile = dir === undefined ? undefined : path.join(dir, "clock.json");
     this.remindersFile = dir === undefined ? undefined : path.join(dir, "reminders.json");
-    const loadedClock = this.clockFile === undefined ? undefined : readJsonFile<ClockSnapshot>(this.clockFile);
-    this.clock = loadedClock !== undefined && Array.isArray(loadedClock.alarms) ? loadedClock : emptyClock(nowMs);
-    const loadedReminders = this.remindersFile === undefined ? undefined : readJsonFile<RemindersSnapshot>(this.remindersFile);
-    this.reminders = loadedReminders !== undefined && Array.isArray(loadedReminders.items)
-      ? {
-        ...loadedReminders,
-        lists: ensureDefaultList(loadedReminders.lists ?? [], nowMs),
-        deletedAgentTaskIds: Array.isArray(loadedReminders.deletedAgentTaskIds) ? loadedReminders.deletedAgentTaskIds : [],
-      }
-      : emptyReminders(nowMs);
+    this.clock = loadSnapshot(this.clockFile, decodeClock) ?? emptyClock(nowMs);
+    this.reminders = loadSnapshot(this.remindersFile, (raw) => decodeReminders(raw, nowMs)) ?? emptyReminders(nowMs);
   }
 
   now(): number {
