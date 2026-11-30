@@ -7,7 +7,7 @@ function carry(fx: Instance.Effect): Job<Instance.Event, never, []> {
   return match (fx) {
     when { tag: "DeliverHere" }: run("instance-deliver", Effect.void);
     when { tag: "BuildAndDeliver" }: run("instance-build", Effect.void);
-    when { tag: "HandOff", let ticket }: answer(`instance-handoff-${ticket}`, succeed({ type: "forwarded", ticket, brought: true } as const), { type: "forwarded", ticket, brought: false } as const);
+    when { tag: "HandOff", let ticket }: answer(`instance-handoff-${ticket}`, succeed<Instance.Event>({ type: "forwarded", ticket, brought: true }), { type: "forwarded", ticket, brought: false } as const);
   }
 }
 

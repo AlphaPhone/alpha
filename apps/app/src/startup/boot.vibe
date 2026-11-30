@@ -3,7 +3,6 @@ import * as Startup from "../../gen/app__startup.effect.vibe"
 import type * as Access from "../../gen/app__startup__access.effect.vibe"
 import type * as Call from "../../gen/app__startup__call.ts"
 import type * as Recovery from "../../gen/app__startup__recovery.effect.vibe"
-import * as Home from "../../gen/app__home.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import { ClockRecords } from "../clock/shelf.vibe"
 import { detectHour24 } from "../clock/time.ts"
@@ -132,29 +131,20 @@ effect function readStartupFacts(ticket: number): Startup.Event!!(StartupDesk | 
   return { type: "learn", ticket, ...facts }
 }
 
-// spec/app/home/index.md, "Startup says once per run how Alpha is presented, and Home then reads its saved tiles"
-effect function present(presentation: Startup.Presentation): void!!(Startup.Machine | Home.Machine | Device) {
-  const phone = (try (try Startup.Machine).get()).phone
-  const host: Home.Host = !phone ? "InBrowser" : presentation === "AssistantOnly" ? "AssistantOnly" : presentation === "Launcher" ? "AsLauncher" : "AsApp"
-  const home = try Home.Machine
-  if (Home.canPresented(try home.get())) try ignore(contained(home.send({ type: "presented", host }, "Owner"), "presenting Home"))
-  try (try Device).mark("presentation", presentation)
-}
-
 // spec/app/startup/index.md, "Every answer about the phone is passed on: what it admits to the shell, and how it writes times to the areas that show them"
 effect function format(hours: Startup.TimeStyle): void!! {
   const clock = try Effect.serviceOption(ClockRecords)
   if (Option.isSome(clock)) clock.value.store.setHour24(hours === "ByLocale" ? detectHour24() : hours === "TwentyFourHour")
 }
 
-function carry(fx: Startup.Effect): Job<Startup.Event, StartupDesk | Device | Launcher | SystemSettings | Startup.Machine | Home.Machine | Shell.Machine | Access.Machine | Recovery.Machine, []> {
+function carry(fx: Startup.Effect): Job<Startup.Event, StartupDesk | Device | Launcher | SystemSettings | Shell.Machine | Access.Machine | Recovery.Machine, []> {
   return match (fx) {
     when { tag: "ReadFacts", let ticket }: answer(`startup-facts-${ticket}`, readStartupFacts(ticket), { type: "miss", ticket } as const);
     when { tag: "Admit", let image, let contacts }: run("startup-admit", effect {
       try ignore((try Shell.Machine).send({ type: "admit", image, contacts }))
     });
     when { tag: "Format", let hours }: run("startup-format", format(hours));
-    when { tag: "Present", let presentation }: run("startup-present", present(presentation));
+    when { tag: "Present", let presentation }: run("startup-present", effect { try (try Device).mark("presentation", presentation) });
     when { tag: "Walk", let phone, let pregrants }: run("startup-walk", beginWalkthrough(phone, pregrants));
     when { tag: "Raise" }: run("startup-raise", effect {
       try ignore((try Shell.Machine).send({ type: "raise", detent: "Full" }))

@@ -32,6 +32,8 @@ export interface SettingsScene {
   roles: AndroidRoleStatus[];
   launcher: boolean;
   version: string;
+  /** Whether Android's clock is set to 24 hours. */
+  hour24: boolean;
   hostFacts: { androidRelease: string; startupPermissionDefaults?: boolean; systemUpdaterAvailable?: boolean; permissions: { Camera?: boolean; Microphone?: boolean; Calendar?: boolean } };
   /** Reads of the phone's facts wait for this before they answer. */
   gate: Promise<unknown>;
@@ -92,7 +94,7 @@ export function settingsScene(): SettingsScene {
     mirrorChoices: [{ packageName: "example.reader", label: "News reader" }], mirrorHistory: [],
     autofill: { supported: true, selected: "none" }, autofillDestination: "autofill-picker",
     permissionRequests: [], permissionStates: {}, permissionReplies: {},
-    gate: Promise.resolve(), grantsHome: true, opened: [], copied: [], refusesCopy: false, shared: [], haptics: [], systemBars: [], timeoutScalePercent: 100,
+    gate: Promise.resolve(), hour24: false, grantsHome: true, opened: [], copied: [], refusesCopy: false, shared: [], haptics: [], systemBars: [], timeoutScalePercent: 100,
     crashes: [], reset: { status: "cancelled", message: "Nothing was reset." }, reviews: [],
     networks: [{ ssid: "home", bssid: "00:11:22:33:44:55", rssi: -50, frequency: 2412, capabilities: "[WPA2-PSK-CCMP]", secured: true, security: "wpa2" }],
     joinAnswer: "connected", joins: [], connectivity: { online: true, validated: true, captivePortal: false, ssid: "home" }, consents: [], told: 0, refusesConsent: false, consentGate: Promise.resolve(),
@@ -157,7 +159,7 @@ export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
       },
       getBuildInfo: () => Promise.resolve({ launcher: home.launcher && scene.launcher, version: scene.version }),
       getLaunchInfo: () => Promise.resolve({ assistant: home.assistant }),
-      getLocaleInfo: () => Promise.resolve({ locale: "en-US", hour24: false }),
+      getLocaleInfo: () => Promise.resolve({ locale: "en-US", hour24: scene.hour24 }),
       openAppInfo(target) {
         home.infos.push(target.packageName);
         scene.opened.push(`app-info ${target.packageName}`);

@@ -2,11 +2,12 @@
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Home from "../../gen/app__home.effect.vibe"
 import * as Drawer from "../../gen/app__home__drawer.effect.vibe"
-import type { AndroidVisit, Effect as Out, Event } from "../../gen/app__home.effect.vibe"
+import type { AndroidVisit, Effect as Out, Event, Host } from "../../gen/app__home.effect.vibe"
 import type { Actor } from "../../gen/kit__actor.ts"
 import { type Ask, waiting } from "../../gen/app__home__android.effect.vibe"
 import type { Tile } from "../../gen/app__home__tiles.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
+import * as Startup from "../../gen/app__startup.effect.vibe"
 import type { View } from "../../gen/app__shell.effect.vibe"
 import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
@@ -306,6 +307,14 @@ function carry(fx: Out): Job<Event, KeyValueStore.KeyValueStore | Launcher | Dev
   }
 }
 
+// spec/app/home/index.md, "Startup says once per run how Alpha is presented, and Home then reads its saved tiles"
+function hostOf(boot: Startup.Boot): Host | undefined {
+  if (!boot.known) return undefined
+  if (!boot.phone) return "InBrowser"
+  const presented = Startup.presentation(boot)
+  return presented === "AssistantOnly" ? "AssistantOnly" : presented === "Launcher" ? "AsLauncher" : "AsApp"
+}
+
 // spec/app/home/index.md, "Alpha is told when it becomes, or stops being, the phone's launcher"
 const launcherRole = started(effect {
   const home = try Home.Machine
@@ -352,6 +361,7 @@ export const home = together(
     timers: (h) => (waiting(h.handoff) ? [due("android", h.handoff.until, { type: "stopWaiting", now: untimed }, owner)] : []),
   }),
   launcherRole,
+  following(Startup.Machine, hostOf, Home.Machine, (host) => (host === undefined ? undefined : { type: "presented", host } as const), owner),
   shelfReset,
   shelfLifecycle,
   reacting(Drawer, {}),
