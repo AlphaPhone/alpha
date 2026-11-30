@@ -113,7 +113,7 @@ effect function openCheckout(visit: number, tier: Tier) {
   const inFront = try accountIsInFront
   if (!Billing.canReturned(try billing.get(), visit, signIn, started.sessionId, 0)) return
   if (!inFront || !(try openCloudCheckout(started.checkoutUrl))) {
-    try contained(billing.send({ type: "returned", visit, signIn, session: started.sessionId, now: untimed }), "leaving unopened checkout")
+    try contained(billing.send({ type: "unopened", visit, signIn, session: started.sessionId, now: untimed }), "leaving unopened checkout")
   }
 }
 
@@ -196,7 +196,7 @@ effect function openBillingPortal(visit: number): void!!(Cloud | Billing.Machine
     } catch () => false
   }
   if (!opened) {
-    try contained(billing.send({ type: "returned", visit, signIn: 0, session: "", now: untimed }), "leaving unopened billing portal")
+    try contained(billing.send({ type: "unopened", visit, signIn: 0, session: "", now: untimed }), "leaving unopened billing portal")
   }
 }
 

@@ -129,7 +129,6 @@ export interface AccountDetailsSnapshot {
   readonly billingAuthorized: boolean
   readonly verifyOwnerRequested: boolean
   readonly lastExternalUrl: string | undefined
-  readonly portalNotice: string | undefined
   readonly online: boolean
   readonly signInClock: number
   readonly aiMode: AiMode
@@ -156,7 +155,6 @@ export const emptyAccountDetailsSnapshot: AccountDetailsSnapshot = {
   billingAuthorized: true,
   verifyOwnerRequested: false,
   lastExternalUrl: undefined,
-  portalNotice: undefined,
   online: true,
   signInClock: 0,
   aiMode: "cloud",

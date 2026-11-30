@@ -795,9 +795,10 @@ describe("Account", () => {
     expect(document.body.textContent).not.toContain("\u2013");
 
     // spec/app/account/billing.md, "Adding from five to a thousand dollars of funds opens Stripe's page"
+    // spec/app/account/billing.md, "A page the phone could not open in the browser is said so, and ends its visit as coming back does"
     scene.portalStatus = 503;
     await press("Add funds");
-    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.goal === "Fund");
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.goal === "Fund" && b.notice === "BrowserUnopened");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open Stripe billing. Try again."));
     await press("Dismiss");
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("Could not open Stripe billing. Try again."));

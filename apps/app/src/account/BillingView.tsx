@@ -16,7 +16,8 @@ import { untimed } from "../runtime/index.vibe";
 import type { PlanOffer } from "@elizaos/cloud";
 import type { InvoiceEntry } from "./bridge.vibe";
 import { formatDate, formatUsdCents, formatUsdMicros } from "./phone.ts";
-import { type AccountRuntime, dismissAccountPortalNotice, openAccountExternal, useAccountShelf, useAccountTimed } from "./useAccount.ts";
+import { openInvoiceLink } from "./machines.vibe";
+import { type AccountRuntime, useAccountShelf, useAccountTimed } from "./useAccount.ts";
 
 const standingLabels: Record<Standing, string> = {
   Checking: "Checking…",
@@ -36,6 +37,7 @@ const billingNotices: Partial<Record<BillingNotice, string>> = {
   CheckoutExpired: "Checkout expired",
   ConfirmUnknown: "Rechecking plan…",
   CheckoutUnavailable: "Checkout unavailable",
+  BrowserUnopened: "Could not open Stripe billing. Try again.",
 };
 
 const changeNotices: Partial<Record<ChangeNotice, string>> = {
@@ -204,7 +206,7 @@ function OffersAndInvoices({
                       aria-label={`Open invoice ${inv.number ?? inv.id}`}
                       onClick={() => {
                         const url = inv.hostedInvoiceUrl;
-                        if (url) void openAccountExternal(runtime, url);
+                        if (url) runtime.runFork(openInvoiceLink(url));
                       }}
                     >
                       <ExternalLink aria-hidden className="size-3.5" />
@@ -351,15 +353,6 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           action={<Button size="sm" variant="ghost" onClick={() => { void billing.send({ type: "dismissNotice" }); }}>Dismiss</Button>}
         >
           {billingNotices[billState.notice]}
-        </Banner>
-      ) : null}
-
-      {shelf.portalNotice ? (
-        <Banner
-          variant="warn"
-          action={<Button size="sm" variant="ghost" onClick={() => { void dismissAccountPortalNotice(runtime); }}>Dismiss</Button>}
-        >
-          {shelf.portalNotice}
         </Banner>
       ) : null}
 

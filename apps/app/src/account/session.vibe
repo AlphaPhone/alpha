@@ -114,7 +114,7 @@ effect function removeStoredSignIn(ticket: number): Session.Event!!(Cloud | Acco
   }
   if (removed) {
     try shelf.setPendingSignIn(undefined)
-    try shelf.update((now) => ({ ...now, identity: undefined, snapshot: undefined, subscription: undefined, quote: undefined, referral: undefined, googleAccounts: [], portalNotice: undefined }))
+    try shelf.update((now) => ({ ...now, identity: undefined, snapshot: undefined, subscription: undefined, quote: undefined, referral: undefined, googleAccounts: [] }))
   }
   return { type: "signedOut", ticket, removed }
 }

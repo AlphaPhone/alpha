@@ -142,6 +142,7 @@ const notices: Record<Billing.Notice, string> = {
   CheckoutExpired: "Checkout expired",
   ConfirmUnknown: "Payment status unconfirmed",
   CheckoutUnavailable: "Checkout unavailable",
+  BrowserUnopened: "Could not open Stripe billing. Try again.",
 };
 
 function PurchaseStatus({ runtime }: { runtime: Shown<Resident | CheckoutRuntime>["runtime"] }) {
