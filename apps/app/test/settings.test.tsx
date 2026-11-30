@@ -872,7 +872,7 @@ describe("Settings", () => {
       records: [row(4, "start", 0), row(4, "capture-open", 41), row(4, "consent-retry", 300), row(4, "stt-connected", 812), row(4, "first-frame-sent", 815), row(5, "start", 0), row(5, "stt-connected", 390)],
     };
     // spec/app/startup/journal.md, "Each exit Android reports is recorded once, at the time it happened": the next start reads the same log and records none of it again.
-    const first = await settingsOpen(world);
+    const first = await open(world);
     await until(first.alpha, first.alpha.runtime, Journal.Machine, (s) => s.seen === world.now - 1000);
     await first.close();
     const { alpha, machines } = await settingsOpen(world);

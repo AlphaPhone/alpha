@@ -307,13 +307,20 @@ function carry(fx: Out): Job<Event, KeyValueStore.KeyValueStore | Launcher | Dev
   }
 }
 
-// spec/app/home/index.md, "Startup says once per run how Alpha is presented, and Home then reads its saved tiles"
-function hostOf(boot: Startup.Boot): Host | undefined {
-  if (!boot.known) return undefined
+function hostOf(boot: Startup.Boot): Host {
   if (!boot.phone) return "InBrowser"
   const presented = Startup.presentation(boot)
   return presented === "AssistantOnly" ? "AssistantOnly" : presented === "Launcher" ? "AsLauncher" : "AsApp"
 }
+
+// spec/app/home/index.md, "Startup says once per run how Alpha is presented, and Home then reads its saved tiles"
+const presented = started(effect {
+  const home = try Home.Machine
+  const known = try Stream.runHead(Stream.filter((try Startup.Machine).changes, (boot) => boot.known))
+  if (Option.isSome(known) && Home.canPresented(try home.get())) {
+    try contained(home.send({ type: "presented", host: hostOf(known.value) }, owner), "presenting Home")
+  }
+}, "presenting Home")
 
 // spec/app/home/index.md, "Alpha is told when it becomes, or stops being, the phone's launcher"
 const launcherRole = started(effect {
@@ -361,7 +368,7 @@ export const home = together(
     timers: (h) => (waiting(h.handoff) ? [due("android", h.handoff.until, { type: "stopWaiting", now: untimed }, owner)] : []),
   }),
   launcherRole,
-  following(Startup.Machine, hostOf, Home.Machine, (host) => (host === undefined ? undefined : { type: "presented", host } as const), owner),
+  presented,
   shelfReset,
   shelfLifecycle,
   reacting(Drawer, {}),
