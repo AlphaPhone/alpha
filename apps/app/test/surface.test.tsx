@@ -11,6 +11,7 @@ import { TestClock } from "effect/testing";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { mounts } from "../src/areas.ts";
+import { Machine, type Overlay } from "../gen/app__control__overlay.effect.vibe";
 import { ControlBanner } from "../src/control/ControlBanner.tsx";
 import { externalControl } from "../src/control/control.vibe";
 import { agentAt } from "../src/platform/agent.vibe";
@@ -437,33 +438,38 @@ describe('Overlay external control banner (spec/app/control/overlay.md, "Story: 
     const runtime = ManagedRuntime.make(Layer.provideMerge(whole(externalControl), base));
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
-    const pass = (ms: number) => drawn(async () => {
-      for (let waited = 0; waited < ms; waited += 50) await runtime.runPromise(TestClock.adjust(50));
-    });
+    const settled = (done: (state: Overlay) => boolean) => drawn(() => runtime.runPromise(
+      Effect.flatMap(Machine, (machine) => Stream.runHead(Stream.filter(machine.changes, (state) => state.control.status !== "Loading" && done(state)))),
+    ));
+    const polled = async (done: (state: Overlay) => boolean) => {
+      await settled(() => true);
+      await drawn(() => runtime.runPromise(TestClock.adjust(1_600)));
+      await settled(done);
+    };
     const button = (label: string) => Array.from(host.querySelectorAll("button")).find((each) => each.textContent === label);
 
     try {
       await drawn(() => root.render(<ControlBanner runtime={runtime} />));
-      await pass(1_600);
+      await polled((state) => state.control.status === "Loaded");
       expect(host.querySelector("[data-alpha-control-banner], [data-alpha-control-lease-request]")).toBeNull();
 
       leaseRequest = { packageName: "org.mozilla.firefox", requestedOp: "ui_click", requestedAt: 1_000 };
-      await pass(1_600);
+      await polled((state) => state.shown.asked !== "");
       expect(host.querySelector("[data-alpha-control-lease-request]")?.textContent).toContain("Allow Alpha in org.mozilla.firefox");
 
       await drawn(() => button("Approve")?.click());
-      await pass(200);
+      await settled((state) => state.grant.outcome === "Confirmed");
       expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("Alpha control active in org.mozilla.firefox");
       expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("0/6");
 
       lease = { ...lease, usedOps: 1 };
       pending = { opId: 1 };
-      await pass(1_600);
+      await polled((state) => state.shown.acting);
       expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("Alpha acting in org.mozilla.firefox");
       expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("1/6");
 
       await drawn(() => button("Stop")?.click());
-      await pass(200);
+      await settled((state) => state.stopping.outcome === "Confirmed");
       expect(host.querySelector("[data-alpha-control-banner]")).toBeNull();
       expect(stopReasons).toEqual(["kill_switch"]);
     } finally {
