@@ -96,10 +96,17 @@ describe("Contacts on an Alpha image", () => {
     await pressEnabled("Message +14155550100");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Contacts,Messages" && state.assistant === "Sheet");
     await until(alpha, alpha.runtime, Messages, (state) => state.front && state.pane === "Threads");
-    await enabled("Retry");
+    const retryDraft = await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      const warning = [...document.querySelectorAll('[aria-label="Messages"] [role="note"]')]
+        .find((notice) => notice.textContent?.includes("Couldn’t open draft"));
+      const retry = [...(warning?.querySelectorAll("button") ?? [])].find((action) => action.textContent?.trim() === "Retry");
+      if (!retry || retry.disabled) throw new Error("The draft warning has no enabled Retry button");
+      return retry;
+    }, { timeout: 12_000, interval: 50 });
     expect(world.secrets.get(slot)).toBe("unreadable draft");
     world.secrets.delete(slot);
-    await press("Retry");
+    await drawn(() => retryDraft.click());
     await until(alpha, alpha.runtime, Messages, (state) => state.pane === "New" && state.newDraft.recipient > 0);
     expect(to()).toBe("+14155550100");
     // spec/app/messages/index.md, "Story: Start a new message"
