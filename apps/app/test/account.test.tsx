@@ -135,6 +135,15 @@ async function bootAccount(overrides: Partial<AccountScene> = {}) {
   return { alpha, scene, runtime, root, advance };
 }
 
+/** A signed-out account whose owner opened sign-in and sees the ways `offered` describes. */
+async function choosingSignIn(overrides: Partial<AccountScene>, offered: (s: SignIn.SignIn) => boolean) {
+  const booted = await bootAccount(overrides);
+  await waitFor(booted.runtime, Session.Machine, (s) => s.known && s.account === 0);
+  await booted.runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
+  await waitFor(booted.runtime, SignIn.Machine, (s) => s.step === "Choose" && offered(s));
+  return booted;
+}
+
 describe("Account", () => {
   it("normalizes typed phone numbers to E.164 without guessing other countries (spec/app/account/signIn.md, \"The phone writes a typed number in international form, and leaves a number already in that form as it is\")", () => {
     expect(normalizePhoneNumber(" (415) 555-0100 ")).toBe("+14155550100");
@@ -763,23 +772,15 @@ describe("Account", () => {
   });
 
   it('settles Google sign-in back to Choose when the native sign-in bridge fails to open (spec/app/account/signIn.md, "Story: Sign in with Google")', async () => {
-    const { runtime } = await bootAccount({ signedIn: false, googleStartFails: true });
-    await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0);
-
     // spec/app/account/signIn.md, "Only the return of the visit that is open is used, and using it closes the visit"
-    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
-    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.google);
+    const { runtime } = await choosingSignIn({ signedIn: false, googleStartFails: true }, (s) => s.google);
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "chooseGoogle", now: untimed, online: true })));
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && !s.tab.open && s.trouble === "NotSignedIn");
   });
 
   it('sends no code and signs no one in from a page without the phone\'s sign-in (spec/app/account/signIn.md, "Story: Sign in with a code")', async () => {
-    const { scene, runtime } = await bootAccount({ signedIn: false, phoneSignIn: false });
-    await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0);
-
     // spec/app/account/signIn.md, "A send can fail and return to the choice with the address filled in"
-    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
-    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.readiness.status !== "Loading" && !s.google && !s.sms);
+    const { scene, runtime } = await choosingSignIn({ signedIn: false, phoneSignIn: false }, (s) => s.readiness.status !== "Loading" && !s.google && !s.sms);
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "sendCode", method: "Email", address: "owner@alpha.test", now: untimed, online: true })));
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.trouble === "NotSent" && s.work === "Resting");
     expect([scene.sentEmails, (await runtime.runPromise(Session.Machine.use((m) => m.get()))).account]).toEqual([[], 0]);
