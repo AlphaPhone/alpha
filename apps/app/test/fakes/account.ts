@@ -56,6 +56,8 @@ export interface AccountScene {
   googleConnectReauthRequired: boolean;
   googleConnectStatus: number;
   googleStartFails: boolean;
+  /** Whether the phone's own sign-in plugin is there: a plain browser page has none. */
+  phoneSignIn: boolean;
   googleReauthOutcome: "confirmed" | "cancelled" | "failed";
   googleReauthCalls: Array<{ readonly method: string; readonly email?: string }>;
   openExternalFails: boolean;
@@ -190,6 +192,7 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     googleConnectReauthRequired: false,
     googleConnectStatus: 200,
     googleStartFails: false,
+    phoneSignIn: true,
     googleReauthOutcome: "confirmed",
     googleReauthCalls: [],
     openExternalFails: false,
@@ -557,7 +560,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   });
 
   return {
-    ElizaSignIn: elizaSignInFake,
+    ...(scene.phoneSignIn ? { ElizaSignIn: elizaSignInFake } : {}),
     ElizaCloud: elizaCloudFake,
     ElizaAgent: elizaAgentFake,
     AlphaDevice: alphaDeviceFake,

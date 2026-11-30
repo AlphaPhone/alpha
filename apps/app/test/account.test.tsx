@@ -773,6 +773,18 @@ describe("Account", () => {
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && !s.tab.open && s.trouble === "NotSignedIn");
   });
 
+  it('sends no code and signs no one in from a page without the phone\'s sign-in (spec/app/account/signIn.md, "Story: Sign in with a code")', async () => {
+    const { scene, runtime } = await bootAccount({ signedIn: false, phoneSignIn: false });
+    await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0);
+
+    // spec/app/account/signIn.md, "A send can fail and return to the choice with the address filled in"
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.readiness.status !== "Loading" && !s.google && !s.sms);
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "sendCode", method: "Email", address: "owner@alpha.test", now: untimed, online: true })));
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.trouble === "NotSent" && s.work === "Resting");
+    expect([scene.sentEmails, (await runtime.runPromise(Session.Machine.use((m) => m.get()))).account]).toEqual([[], 0]);
+  });
+
   it('closes billing visits and surfaces a dismissible notice when Stripe portal, checkout, or external browser fails (spec/app/account/billing.md, "Story: Pay in the browser")', async () => {
     const { alpha, scene, runtime } = await bootFreeAccount();
     await openAccountTab(alpha, "Billing");
