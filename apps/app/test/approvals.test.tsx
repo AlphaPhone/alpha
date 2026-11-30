@@ -148,9 +148,20 @@ describe("approvals", () => {
     await until(alpha, alpha.runtime, Approvals, (s) => entry(s, 31).stage === "Lapsed" && leaseOf(s, 31).status === "Dropped");
   });
 
-  it('reads back an in-flight change after a restart before reporting completion, and asks again for what the agent never answered (spec/app/approvals/index.md, "Story: Pick up the cards after a restart"; spec/app/approvals/proposal.md, "Story: Pick up after a restart"; spec/app/approvals/proposal.md, "Story: Have it done once")', async () => {
+  it('reads back an in-flight change after a restart before reporting completion, and asks again for what the agent never answered (spec/app/approvals/index.md, "Story: Pick up the cards after a restart"; spec/app/approvals/proposal.md, "Story: Pick up after a restart"; spec/app/approvals/proposal.md, "Story: Have it done once"; spec/app/approvals/lease.md, "A restart leaves an answer that was being completed unconfirmed")', async () => {
     const world = scene();
     const first = await openApprovals(world);
+
+    const heldAnswer = Promise.withResolvers<{ readonly ok: boolean }>();
+    await first.alpha.runtime.runPromise(Effect.flatMap(ApprovalDesk, (d) => Effect.sync(() => {
+      d.setHooks({ ...first.harness.hooks, continueAnswer: () => heldAnswer.promise });
+    })));
+    await first.alpha.runtime.runPromise(submitProposal({
+      id: 43, proposalId: "read-43", title: "Read meeting notes", detail: "Check the notes", operation: "Look", available: true,
+    }, world.now + 60_000, { holdLease: true, presentNow: true }));
+    await until(first.alpha, first.alpha.runtime, Approvals, (s) => entry(s, 43).review.showing);
+    await pressOnTop("Allow read");
+    await until(first.alpha, first.alpha.runtime, Approvals, (s) => entry(s, 43).told && leaseOf(s, 43).status === "Completing");
 
     const stuckExec = deferredExecution();
     await first.alpha.runtime.runPromise(submitProposal({
@@ -174,11 +185,13 @@ describe("approvals", () => {
     await pressOnTop("Decline");
     await until(first.alpha, first.alpha.runtime, Approvals, (s) => entry(s, 42).stage === "Declined");
     const unanswered = await first.alpha.runtime.runPromise(Effect.flatMap(Approvals, (m) => m.get()));
-    expect([entry(unanswered, 41).stage, entry(unanswered, 42).told, unheardRuns, first.harness.claimCalls]).toEqual(["Approved", false, 0, ["change-40", "change-41"]]);
+    expect([entry(unanswered, 41).stage, entry(unanswered, 42).told, unheardRuns, first.harness.claimCalls]).toEqual(["Approved", false, 0, ["read-43", "change-40", "change-41"]]);
 
     await first.close();
+    heldAnswer.resolve({ ok: false });
 
     const second = await open(world, approvalMounts());
+    await until(second.alpha, second.alpha.runtime, Approvals, (s) => leaseOf(s, 43).status === "Unconfirmed");
     const harness2 = approvalsHarness();
     harness2.setWaiting([]);
     let readBackCount = 0;

@@ -5,7 +5,7 @@ import type { Effect as Out, Event } from "../../gen/app__approvals.effect.vibe"
 import type { Actor, Preference } from "../../gen/app__approvals__operation.ts"
 import { emergency } from "../../gen/app__approvals__operation.effect.vibe"
 import type { Claim, Journal, Result } from "../../gen/app__approvals__proposal.ts"
-import { decided } from "../../gen/app__approvals__proposal.effect.vibe"
+import { askedAgain, decided, outstanding } from "../../gen/app__approvals__proposal.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { Agent, type Device, registered, ask } from "../platform/index.vibe"
 import { Job, answer, contained, due, reacting, run, started, stop, together, Time } from "../runtime/index.vibe"
@@ -427,7 +427,7 @@ export effect function recoverPending(): void!!(Approvals.Machine | ApprovalDesk
   for (const id of state.interrupted) {
     const current = try machine.get()
     const p = Approvals.entry(current, id)
-    if ((p.stage === "Reconciling" || p.stage === "Approved" || decided(p)) && holder.detail(id) === undefined) continue
+    if (outstanding(p) && askedAgain(p) !== "Reserve" && holder.detail(id) === undefined) continue
     if (Approvals.canRecover(current, id, "Phone")) {
       try contained(machine.send({ type: "recover", id }, "Phone"), "recovering interrupted proposal")
     }
