@@ -668,7 +668,7 @@ export class AlphaControlCoordinator {
 
   /** Apply an owner-approved bounded lease for one non-blocked target package. */
   grantLease(
-    input: { readonly leaseId?: number; readonly packageName: string; readonly maxOps: number; readonly durationMs: number },
+    input: { readonly leaseId?: number; readonly packageName: string; readonly requestedAt?: number; readonly maxOps: number; readonly durationMs: number },
     nowMs: number,
   ): { readonly ok: true; readonly lease: ActiveControlLease } | { readonly ok: false; readonly code: string; readonly status: number } {
     if (this.tier === "TierNone") return { ok: false, code: "CONTROL_TIER_UNAVAILABLE", status: 409 };
@@ -683,6 +683,9 @@ export class AlphaControlCoordinator {
     }
     if (!Number.isSafeInteger(input.durationMs) || input.durationMs < MIN_LEASE_DURATION_MS || input.durationMs > MAX_LEASE_DURATION_MS) {
       return { ok: false, code: "INVALID_DURATION", status: 400 };
+    }
+    if (input.requestedAt !== undefined && (this.leaseRequest?.packageName !== input.packageName || this.leaseRequest.requestedAt !== input.requestedAt)) {
+      return { ok: false, code: "LEASE_REQUEST_CHANGED", status: 409 };
     }
     if (input.leaseId !== undefined && (!Number.isSafeInteger(input.leaseId) || input.leaseId <= this.lease.leaseId)) {
       return { ok: false, code: "INVALID_LEASE_ID", status: 409 };
@@ -1153,7 +1156,11 @@ export function controlRoutes(
         const packageName = readString(rec, "packageName") ?? "";
         const maxOps = readNumber(rec, "maxOps") ?? 0;
         const durationMs = readNumber(rec, "durationMs") ?? 0;
-        const result = coordinator.grantLease({ packageName, maxOps, durationMs }, now());
+        const requestedAt = rec.requestedAt;
+        if (requestedAt !== undefined && (typeof requestedAt !== "number" || !Number.isSafeInteger(requestedAt))) {
+          return Promise.resolve({ status: 400, body: { error: "INVALID_REQUEST_TIME" } });
+        }
+        const result = coordinator.grantLease({ packageName, maxOps, durationMs, ...(requestedAt === undefined ? {} : { requestedAt }) }, now());
         if (!result.ok) return Promise.resolve({ status: result.status, body: { error: result.code } });
         return Promise.resolve({ status: 200, body: { lease: result.lease } });
       },

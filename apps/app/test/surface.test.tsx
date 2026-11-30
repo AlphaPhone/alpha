@@ -414,6 +414,9 @@ describe('Overlay external control banner (spec/app/control/overlay.md, "Story: 
       if (pathname === "/api/health") return reply({ ready: true });
       if (pathname === "/api/alpha/control/state") return reply(statePayload());
       if (pathname === "/api/alpha/control/lease") {
+        if (leaseRequest === null || body.packageName !== leaseRequest.packageName || body.requestedAt !== leaseRequest.requestedAt) {
+          return reply({ error: "LEASE_REQUEST_CHANGED" }, 409);
+        }
         lease = { leaseId: 1, packageName: String(body.packageName), maxOps: Number(body.maxOps), usedOps: 0, expiresAtMs: 61_000, status: "LeaseActive" };
         leaseRequest = null;
         return reply({ lease });
@@ -453,8 +456,12 @@ describe('Overlay external control banner (spec/app/control/overlay.md, "Story: 
       await polled((state) => state.control.status === "Loaded");
       expect(host.querySelector("[data-alpha-control-banner], [data-alpha-control-lease-request]")).toBeNull();
 
-      leaseRequest = { packageName: "org.mozilla.firefox", requestedOp: "ui_click", requestedAt: 1_000 };
-      await polled((state) => state.shown.asked !== "");
+      leaseRequest = { packageName: "com.android.chrome", requestedOp: "ui_click", requestedAt: 1_000 };
+      await polled((state) => state.shown.asked === "com.android.chrome");
+      leaseRequest = { packageName: "org.mozilla.firefox", requestedOp: "ui_click", requestedAt: 2_000 };
+      await drawn(() => button("Approve")?.click());
+      await settled((state) => state.grant.outcome === "Refused" && state.shown.asked === "org.mozilla.firefox");
+      expect(host.querySelector("[data-alpha-control-lease-request]")?.textContent).toContain("Alpha could not start in com.android.chrome");
       expect(host.querySelector("[data-alpha-control-lease-request]")?.textContent).toContain("Allow Alpha in org.mozilla.firefox");
 
       await drawn(() => button("Approve")?.click());

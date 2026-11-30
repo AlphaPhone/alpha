@@ -44,8 +44,10 @@ export function ControlBanner({ runtime }: ControlBannerProps) {
       </Banner>
     );
   }
-  if (!asking(state) && !told(state)) return null;
+  const requested = asking(state);
   const refused = told(state);
+  if (!requested && !refused) return null;
+  const approve = { type: "approve", app: shown.asked, askedAt: shown.askedAt } as const;
   return (
     <Banner
       data-alpha-control-lease-request=""
@@ -54,15 +56,16 @@ export function ControlBanner({ runtime }: ControlBannerProps) {
       action={
         <div className="flex items-center gap-1.5">
           {can({ type: "dismiss" }) && <Button variant="ghost" size="sm" onClick={() => void send({ type: "dismiss" })}>Dismiss</Button>}
-          {can({ type: "approve" }) && <Button variant="primary" size="sm" onClick={() => void send({ type: "approve" })}>Approve</Button>}
+          {can(approve) && <Button variant="primary" size="sm" onClick={() => void send(approve)}>Approve</Button>}
         </div>
       }
     >
       <div className="flex items-center gap-2">
         <StatusDot status="busy" label="Approval requested" />
-        <span className="truncate text-sm font-medium text-foreground">
-          {refused ? `Alpha could not start in ${state.granting}` : `Allow Alpha in ${shown.asked}`}
-        </span>
+        <div className="min-w-0 text-sm text-foreground">
+          {requested && <p className="break-all font-medium">Allow Alpha in {shown.asked}</p>}
+          {refused && <p className="break-all">Alpha could not start in {state.granting}</p>}
+        </div>
       </div>
     </Banner>
   );

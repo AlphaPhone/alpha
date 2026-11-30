@@ -162,9 +162,9 @@ describe('External app control from the overlay (spec/app/control/overlay.md, "S
     provide agent.layer {
       agent.asks("org.mozilla.firefox", 1_000)
       const asked = try polled()
-      expect({ asked: asked.shown.asked, leased: asked.shown.leased, approve: Overlay.canApprove(asked) }).toEqual({ asked: "org.mozilla.firefox", leased: false, approve: true })
+      expect({ asked: asked.shown.asked, leased: asked.shown.leased, approve: Overlay.canApprove(asked, asked.shown.asked, asked.shown.askedAt) }).toEqual({ asked: "org.mozilla.firefox", leased: false, approve: true })
 
-      const approved = try sent({ type: "approve" })
+      const approved = try sent({ type: "approve", app: "org.mozilla.firefox", askedAt: 1_000 })
       expect(agent.leases).toEqual([{ packageName: "org.mozilla.firefox", maxOps: 6, durationMs: 60_000 }])
       expect({ grant: approved.grant.outcome, shown: approved.shown }).toEqual({
         grant: "Confirmed",
@@ -182,8 +182,8 @@ describe('External app control from the overlay (spec/app/control/overlay.md, "S
       agent.restarts()
       agent.asks("org.mozilla.firefox", 2_000)
       const afterRestart = try polled()
-      expect({ leased: afterRestart.shown.leased, approve: Overlay.canApprove(afterRestart) }).toEqual({ leased: false, approve: true })
-      const regranted = try sent({ type: "approve" })
+      expect({ leased: afterRestart.shown.leased, approve: Overlay.canApprove(afterRestart, afterRestart.shown.asked, afterRestart.shown.askedAt) }).toEqual({ leased: false, approve: true })
+      const regranted = try sent({ type: "approve", app: "org.mozilla.firefox", askedAt: 2_000 })
       expect({ leased: regranted.shown.leased, app: regranted.shown.app, stop: Overlay.canHalt(regranted) }).toEqual({ leased: true, app: "org.mozilla.firefox", stop: true })
 
       const stopped = try sent({ type: "halt" })
@@ -192,7 +192,7 @@ describe('External app control from the overlay (spec/app/control/overlay.md, "S
 
       agent.asks("org.mozilla.firefox", 3_000)
       const askedAgain = try polled()
-      expect({ asked: askedAgain.shown.asked, approve: Overlay.canApprove(askedAgain) }).toEqual({ asked: "org.mozilla.firefox", approve: true })
+      expect({ asked: askedAgain.shown.asked, approve: Overlay.canApprove(askedAgain, askedAgain.shown.asked, askedAgain.shown.askedAt) }).toEqual({ asked: "org.mozilla.firefox", approve: true })
     }
   })
 
@@ -210,8 +210,8 @@ describe('External app control from the overlay (spec/app/control/overlay.md, "S
       agent.asks("org.mozilla.firefox", 2_000)
       try polled()
       agent.shows("SecureFlag")
-      const refused = try sent({ type: "approve" })
-      expect({ grant: refused.grant.outcome, granting: refused.granting, leases: agent.leases, told: Overlay.told(refused), approve: Overlay.canApprove(refused) })
+      const refused = try sent({ type: "approve", app: "org.mozilla.firefox", askedAt: 2_000 })
+      expect({ grant: refused.grant.outcome, granting: refused.granting, leases: agent.leases, told: Overlay.told(refused), approve: Overlay.canApprove(refused, refused.shown.asked, refused.shown.askedAt) })
         .toEqual({ grant: "Refused", granting: "org.mozilla.firefox", leases: [], told: true, approve: false })
       const cleared = try sent({ type: "dismiss" })
       expect({ told: Overlay.told(cleared), dismiss: Overlay.canDismiss(cleared) }).toEqual({ told: false, dismiss: false })

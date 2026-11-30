@@ -56,8 +56,8 @@ effect function concluded<Type extends "granted" | "halted">(type: Type, id: num
 
 function carry(fx: Out): Job<Event, Agent, []> {
   return match (fx) {
-    when { tag: "Grant", let id, let app, let maxOps, let durationMs }:
-      answer(`grant ${id}`, concluded("granted", id, "/api/alpha/control/lease", { packageName: app, maxOps, durationMs }), { type: "granted", id, confirmed: false, known: false });
+    when { tag: "Grant", let id, let app, let askedAt, let maxOps, let durationMs }:
+      answer(`grant ${id}`, concluded("granted", id, "/api/alpha/control/lease", { packageName: app, requestedAt: askedAt, maxOps, durationMs }), { type: "granted", id, confirmed: false, known: false });
     when { tag: "Halt", let id }:
       answer(`halt ${id}`, concluded("halted", id, "/api/alpha/control/stop", { reason: "kill_switch" }), { type: "halted", id, confirmed: false, known: false });
     when { tag: "Fetch", let ticket }: answer("fetch", fetched(ticket), { type: "failed", ticket });

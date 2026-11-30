@@ -28,7 +28,7 @@ import attempt as A from "../../kit/attempt"
 
 type Effect =
   | Fetch({ ticket: int })
-  | Grant({ id: int, app: str, maxOps: int, durationMs: int })
+  | Grant({ id: int, app: str, askedAt: int, maxOps: int, durationMs: int })
   | Halt({ id: int })
 type Shown = { leased: bool, acting: bool, app: str, usedOps: int, maxOps: int, asked: str, askedAt: int }
 type Overlay = {
@@ -53,6 +53,8 @@ pure val shownValues = Set(nothingShown, shownAsked, shownAskedAgain, shownLease
 pure val nowValues = Set(0, 1500, 3000)
 pure val ticketValues = Set(1, 2, 3)
 pure val idValues = Set(1, 2)
+pure val appValues = Set("", "f")
+pure val askedAtValues = Set(0, 1, 2)
 ```
 
 ### The overlay asks the agent again 1.5 seconds after it last asked, once that asking was answered
@@ -83,7 +85,8 @@ pure def failed(o: Overlay, ticket: int): Overlay = { ...o, control: R::answer(o
 
 An asking the agent makes later, after a dismissal or a Stop, is offered
 again. A refused or unknown approval is said with the app it was for, even
-once the agent has withdrawn its asking.
+once the agent has withdrawn its asking. When another app asks, the owner sees
+both the earlier outcome and the name of the app they can now approve.
 
 ```quint
 pure def asking(o: Overlay): bool = o.shown.asked != "" and o.shown.askedAt > o.dismissed and not(o.shown.leased)
@@ -99,25 +102,28 @@ pure def dismiss(o: Overlay): Overlay =
 
 ### Approving asks the agent, once at a time, for a lease of six steps over one minute on the app it asked for
 
-What was said of an earlier stop is cleared, unless that stop is still
-under way.
+Approval names the app and the time of the request the owner saw. A changed
+request cannot use that approval, including one changed before it reaches
+the agent. What was said of an earlier stop is cleared, unless that stop is
+still under way.
 
 ```quint
 pure val approvedOps = 6
 pure val approvedMs = 60000
 
-pure def canApprove(o: Overlay): bool = asking(o) and not(A::inFlight(o.grant))
+pure def canApprove(o: Overlay, app: str, askedAt: int): bool =
+  asking(o) and not(A::inFlight(o.grant)) and app == o.shown.asked and askedAt == o.shown.askedAt
 
-pure def approve(o: Overlay): Moved =
+pure def approve(o: Overlay, app: str, askedAt: int): Moved =
   val id = o.grant.id + 1
   {
     state: {
       ...o,
       grant: A::dispatch(A::record(A::plan(id))),
-      granting: o.shown.asked,
+      granting: app,
       stopping: if (A::inFlight(o.stopping)) o.stopping else A::plan(o.stopping.id),
     },
-    out: List(Grant({ id: id, app: o.shown.asked, maxOps: approvedOps, durationMs: approvedMs })),
+    out: List(Grant({ id: id, app: app, askedAt: askedAt, maxOps: approvedOps, durationMs: approvedMs })),
   }
 ```
 
@@ -169,7 +175,7 @@ agent from the overlay: the agent settles those itself.
 pure def stepOnlyTheOwnerStartsOrStops(before: Overlay, via: str, after: Overlay, out: List[Effect]): bool =
   out.every(e => match e {
     | Halt(h) => via == "halt" and (before.shown.leased or before.shown.acting)
-    | Grant(g) => via == "approve" and asking(before) and g.app == before.shown.asked
+    | Grant(g) => via == "approve" and asking(before) and g.app == before.shown.asked and g.askedAt == before.shown.askedAt
     | Fetch(f) => true
   })
 ```

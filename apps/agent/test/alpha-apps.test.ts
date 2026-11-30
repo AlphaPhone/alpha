@@ -1050,9 +1050,13 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     const expiredCheck = coordinator.snapshot(clock + 1_000);
     expect(expiredCheck.killed).toBe(true);
 
-    const approvedAgain = await callRoute(routes, "POST", "/api/alpha/control/lease", {
-      body: { packageName: "org.mozilla.firefox", maxOps: 2, durationMs: 60_000 },
-    });
+    const requestAt = expiredCheck.leaseRequest!.requestedAt;
+    const request = { packageName: "org.mozilla.firefox", requestedAt: requestAt, maxOps: 2, durationMs: 60_000 };
+    const staleApproval = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, requestedAt: requestAt - 1 } });
+    expect(staleApproval).toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
+    const changedApp = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, packageName: "com.android.chrome" } });
+    expect(changedApp).toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
+    const approvedAgain = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: request });
     expect(approvedAgain.status).toBe(200);
     const scrollAgain = await action.handler(runtime, emptyMessage("Scroll after approving again"), emptyState, {
       parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", direction: "down" } },
