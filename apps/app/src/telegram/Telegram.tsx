@@ -37,9 +37,9 @@ import { useMachine as useChatList } from "../../gen/app__telegram.react.ts";
 import type { Machine as AuthMachine } from "../../gen/app__telegram__auth.effect.vibe";
 import { type Auth, type Trouble, sensitive } from "../../gen/app__telegram__auth.ts";
 import { useMachine as useAuth } from "../../gen/app__telegram__auth.react.ts";
-import type { Machine as ComposerMachine } from "../../gen/app__telegram__composer.effect.vibe";
+import { Machine as ComposerMachine } from "../../gen/app__telegram__composer.effect.vibe";
 import { useMachine as useComposer } from "../../gen/app__telegram__composer.react.ts";
-import type { Machine as ConversationMachine } from "../../gen/app__telegram__conversation.effect.vibe";
+import { Machine as ConversationMachine } from "../../gen/app__telegram__conversation.effect.vibe";
 import { composable } from "../../gen/app__telegram__conversation.ts";
 import { useMachine as useConversation } from "../../gen/app__telegram__conversation.react.ts";
 import { useMachine as useNotices } from "../../gen/app__telegram__notices.react.ts";
@@ -53,6 +53,7 @@ import { untimed } from "../runtime/index.vibe";
 import { Time } from "../runtime/index.vibe";
 import {
   TelegramStore,
+  type TelegramSnapshot,
   chatKindOf,
   dialogTitle,
   isDialogMuted,
@@ -83,8 +84,23 @@ const TROUBLE_MESSAGES: Readonly<Partial<Record<Trouble, string>>> = {
 
 const QUICK_REACTION = "👍";
 
-function withStore<A>(runtime: Runtime, fn: (store: TelegramStore["Service"]) => Effect.Effect<A>): A {
-  return runtime.runSync(Effect.flatMap(TelegramStore, fn));
+function runStore<A>(
+  runtime: Runtime,
+  fn: (store: TelegramStore["Service"]) => Effect.Effect<A>,
+  after: (value: A, store: TelegramStore["Service"]) => Effect.Effect<unknown, unknown, ConversationMachine | ComposerMachine>,
+): void {
+  void runtime.runPromiseExit(Effect.flatMap(TelegramStore, (store) => Effect.flatMap(fn(store), (value) => after(value, store))));
+}
+
+function updateChatDraft(
+  current: TelegramSnapshot,
+  chat: number,
+  text: string,
+): TelegramSnapshot {
+  const drafts = new Map(current.drafts);
+  if (text === "") drafts.delete(chat);
+  else drafts.set(chat, text);
+  return { ...current, drafts };
 }
 
 function formatUnixTime(seconds: number): string {
@@ -330,19 +346,15 @@ function ChatListView({
   if (!list.state) return null;
   const { state, can, send } = list;
 
-  const openDialog = (dialog: TelegramDialogSummary) => {
-    const chatId = withStore(runtime, (store) => store.chatIdOf(dialog.peer_key));
-    const kind = chatKindOf(dialog, snap.chats);
-    const event = { type: "openChat", chat: chatId, kind, canPost: dialog.can_post, front: true } as const;
-    if (conv.can(event)) void conv.send(event);
-  };
-
   const openPeerKey = (peerKey: string) => {
-    const found = snap.dialogs.find((item) => item.peer_key === peerKey);
-    if (found) { openDialog(found); return; }
-    const chatId = withStore(runtime, (store) => store.chatIdOf(peerKey));
-    const event = { type: "openChat", chat: chatId, kind: "DirectMessage" as const, canPost: true, front: true } as const;
-    if (conv.can(event)) void conv.send(event);
+    const dialog = snap.dialogs.find((item) => item.peer_key === peerKey);
+    const kind = dialog === undefined ? "DirectMessage" : chatKindOf(dialog, snap.chats);
+    runStore(runtime, (store) => store.chatIdOf(peerKey), (chat, store) => {
+      const event = { type: "openChat", chat, kind, canPost: dialog?.can_post ?? true, front: true } as const;
+      return chat > 0 && conv.can(event)
+        ? Effect.flatMap(ConversationMachine, (machine) => machine.send(event, (current) => current.chat === 0 && store.snapshot().auth.grant === snap.auth.grant))
+        : Effect.void;
+    });
   };
 
   const selectTab = (value: string) => {
@@ -477,7 +489,7 @@ function ChatListView({
                   pinned={dialog.pinned}
                   unreadCount={dialog.unread_count}
                   mentionCount={dialog.unread_mentions_count}
-                  onSelect={() => { openDialog(dialog); }}
+                  onSelect={() => { openPeerKey(dialog.peer_key); }}
                 />
               </li>
             );
@@ -513,7 +525,7 @@ function ConversationView({
   if (!conv.state || !composer.state || conv.state.chat === 0) return null;
 
   const { state, can, send } = conv;
-  const peerKey = withStore(runtime, (store) => store.peerKeyOf(state.chat));
+  const peerKey = runtime.runSync(Effect.flatMap(TelegramStore, (store) => store.peerKeyOf(state.chat)));
   const dialog = peerKey === undefined ? undefined : snap.dialogs.find((item) => item.peer_key === peerKey);
   const title = dialog === undefined ? (peerKey ?? "Chat") : dialogTitle(dialog, snap.users, snap.chats);
   const messages = peerKey === undefined ? [] : (snap.historyByPeer.get(peerKey) ?? []);
@@ -522,6 +534,13 @@ function ConversationView({
   const canPostHere = composable(state);
 
   const compState = composer.state;
+  const missingSendRecord = snap.pendingSend === undefined;
+  const reportPreviousSend = (wasSent: boolean) => {
+    const ownerReadBack = { id: compState.sendOp.id, chat: compState.sendChat, wasSent };
+    runStore(runtime, (store) => store.update((current) => current.auth.grant === snap.auth.grant ? { ...current, ownerReadBack } : current), (_, store) =>
+      Effect.flatMap(ComposerMachine, (machine) => machine.send({ type: "readBack" }, "Owner", (current) =>
+        current.sendOp.id === ownerReadBack.id && current.sendChat === ownerReadBack.chat && store.snapshot().auth.grant === snap.auth.grant)));
+  };
   const isAlphaBar = compState.barTarget === "AlphaTarget";
   const alphaDraftText = compState.alphaRequests.find((item) => item.chat === state.chat)?.text ?? "";
   const chatDraftText = snap.drafts.get(state.chat) ?? "";
@@ -540,10 +559,7 @@ function ConversationView({
       : undefined;
 
   const writeDraft = (next: string) => {
-    if (isEditing) {
-      setEditText(next);
-      return;
-    }
+    if (isEditing) { setEditText(next); return; }
     if (isAlphaBar) {
       const event = { type: "typeAlphaRequest", chat: state.chat, text: next } as const;
       if (composer.can(event, "Owner")) void composer.send(event, "Owner");
@@ -551,35 +567,27 @@ function ConversationView({
     }
     const event = { type: "typeDraft", empty: next.trim() === "" } as const;
     if (!composer.can(event, "Owner")) return;
-    withStore(runtime, (store) => store.update((current) => {
-      const nextDrafts = new Map(current.drafts);
-      if (next === "") nextDrafts.delete(state.chat);
-      else nextDrafts.set(state.chat, next);
-      return { ...current, drafts: nextDrafts };
-    }));
-    void composer.send(event, "Owner");
+    const chat = state.chat;
+    void runtime.runPromiseExit(Effect.all([
+      Effect.flatMap(TelegramStore, (store) => store.update((current) => current.auth.grant === snap.auth.grant ? updateChatDraft(current, chat, next) : current)),
+      Effect.flatMap(ComposerMachine, (machine) => machine.send(event, "Owner", (current) => current.chat === chat && current.barTarget === "ChatTarget")),
+    ], { concurrency: "unbounded", discard: true }));
   };
 
   const sendMessage = () => {
     if (isEditing && editMessageId !== undefined) {
       const editEvent = { type: "startEdit", msg: editMessageId } as const;
-      if (!can(editEvent) || editText.trim() === "") return;
-      withStore(runtime, (store) => store.update((current) => ({
-        ...current,
-        editDraft: { chat: state.chat, messageId: editMessageId, text: editText.trim() },
-      })));
+      const trimmed = editText.trim();
+      if (!can(editEvent) || trimmed === "") return;
+      const editDraft = { chat: state.chat, messageId: editMessageId, text: trimmed };
       setEditMessageId(undefined);
       setEditText("");
-      void send(editEvent);
+      runStore(runtime, (store) => store.update((current) => current.auth.grant === snap.auth.grant ? { ...current, editDraft } : current), (_, store) =>
+        Effect.flatMap(ConversationMachine, (machine) => machine.send(editEvent, (current) => current.chat === editDraft.chat && store.snapshot().auth.grant === snap.auth.grant)));
       return;
     }
-    if (isAlphaBar) {
-      const alphaSend = { type: "sendAlphaRequest", chat: state.chat } as const;
-      if (composer.can(alphaSend, "Owner")) void composer.send(alphaSend, "Owner");
-      return;
-    }
-    const ownerSend = { type: "send" } as const;
-    if (composer.can(ownerSend, "Owner")) void composer.send(ownerSend, "Owner");
+    const event = isAlphaBar ? ({ type: "sendAlphaRequest", chat: state.chat } as const) : ({ type: "send" } as const);
+    if (composer.can(event, "Owner")) void composer.send(event, "Owner");
   };
 
   const stagedAlpha = compState.chat === state.chat && compState.slot.author === "AlphaWrote" && chatDraftText !== ""
@@ -594,11 +602,6 @@ function ConversationView({
         : undefined,
       onUndo: composer.can({ type: "undoAlphaDraft", now: untimed }, "Owner")
         ? () => {
-          withStore(runtime, (store) => store.update((current) => {
-            const nextDrafts = new Map(current.drafts);
-            nextDrafts.delete(state.chat);
-            return { ...current, drafts: nextDrafts, agentStagedDraft: undefined };
-          }));
           void composer.send({ type: "undoAlphaDraft", now: untimed }, "Owner");
         }
         : undefined,
@@ -653,16 +656,21 @@ function ConversationView({
           ) : null}
           {state.read.status === "Failed" ? <Banner variant="destructive">Couldn’t load messages</Banner> : null}
           {!canPostHere ? <Banner variant="warn">Read-only channel</Banner> : null}
-          {compState.sendOp.outcome === "Unknown" && compState.sendChat === state.chat ? (
+          {compState.sendOp.outcome === "Unknown" && (compState.sendChat === state.chat || missingSendRecord) ? (
             <Banner
               variant="warn"
-              action={composer.can({ type: "readBack" }, "Owner") ? (
+              action={composer.can({ type: "readBack" }, "Owner") ? missingSendRecord ? (
+                <div className="flex gap-2">
+                  <Button size="sm" variant="outline" onClick={() => reportPreviousSend(true)}>It arrived</Button>
+                  <Button size="sm" variant="outline" onClick={() => reportPreviousSend(false)}>It didn’t arrive</Button>
+                </div>
+              ) : (
                 <Button size="sm" variant="outline" onClick={() => { void composer.send({ type: "readBack" }, "Owner"); }}>
                   Check status
                 </Button>
               ) : undefined}
             >
-              Send status unconfirmed
+              {missingSendRecord ? "Check the original Telegram chat. Did your earlier message arrive?" : "Send status unconfirmed"}
             </Banner>
           ) : null}
           <div role="log" aria-label="Telegram messages" className="flex flex-col gap-1.5">

@@ -42,11 +42,26 @@ import org.json.JSONObject;
 public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final String TAG = "AlphaOverlayChat";
     private static final String KEY_VOICE_MODE = "alpha.voiceMode";
+    private static final String VOICE_CAPTURE_PLUGIN = "AlphaVoiceCloud";
+    private static final String VOICE_TRANSCRIBE_METHOD = "transcribeLocalRecording";
+    private static final int MAX_LOCAL_TTS_CHARS = 500;
     private static final long CONTROL_TIMEOUT_MS = 10_000L;
     private static final long CHAT_TIMEOUT_MS = 180_000L;
     private static final int MAX_CONTEXT_NODES = 24;
     private static final int MAX_CONTROL_OPS = 12;
     private static final long DEFAULT_LEASE_MS = 180_000L;
+
+    @FunctionalInterface
+    interface SpeechDispatch {
+        boolean dispatch(
+            String pluginName,
+            String methodName,
+            String callId,
+            JSONObject options,
+            java.util.function.Consumer<JSONObject> resolve,
+            java.util.function.BiConsumer<String, String> reject
+        );
+    }
 
     /** Callback receiving streamed assistant replies, voice transcripts, and control state updates. */
     public interface Listener {
@@ -105,15 +120,20 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Object speechLock = new Object();
 
+    private final SpeechDispatch speechDispatchOverride;
     private AlphaCoreSpeechHost speechHost;
     private volatile String conversationId = "";
     private volatile String activeRecordingId = "";
-    private volatile String activeVoicePlugin = "AlphaVoiceCloud";
 
     public AlphaOverlayChatClient(Context context, Listener listener) {
+        this(context, listener, null);
+    }
+
+    AlphaOverlayChatClient(Context context, Listener listener, SpeechDispatch speechDispatchOverride) {
         this.appContext = context.getApplicationContext();
         this.listener = listener;
         this.bridgeClient = new AlphaControlBridgeClient(this.appContext);
+        this.speechDispatchOverride = speechDispatchOverride;
     }
 
     /** Captures a policy-gated snapshot of the underlying application before sheet expansion. */
@@ -275,7 +295,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     /** Notifies the underlying speech host when the overlay sheet collapses. */
     public void onSheetCollapsed() {
         if (listening.get()) {
-            stopVoiceCapture();
+            cancelVoiceCapture();
         }
         synchronized (speechLock) {
             if (speechHost != null) speechHost.onOverlayHide();
@@ -284,6 +304,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     @Override public void close() {
         if (!closed.compareAndSet(false, true)) return;
+        listening.set(false);
+        activeRecordingId = "";
         cancelActiveTurn();
         synchronized (speechLock) {
             if (speechHost != null) {
@@ -402,6 +424,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         String path = "/api/conversations/" + convId + "/messages/stream";
         Object lock = new Object();
         java.util.concurrent.CompletableFuture<Void> done = new java.util.concurrent.CompletableFuture<>();
+        AtomicReference<AgentChannel.Call> thisCall = new AtomicReference<>();
         AgentChannel.Call call = AgentService.channel().requestStream(
             CallerKind.RENDERER,
             "POST",
@@ -447,7 +470,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                             if (!fallback.isEmpty()) replyBuilder.append(fallback);
                         }
                     }
-                    activeCall.compareAndSet(activeCall.get(), null);
+                    AgentChannel.Call ownCall = thisCall.get();
+                    if (ownCall != null) {
+                        activeCall.compareAndSet(ownCall, null);
+                    }
                     String finalText;
                     synchronized (lock) {
                         finalText = replyBuilder.toString().trim();
@@ -470,7 +496,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
             }
         );
-        activeCall.set(call);
+        thisCall.set(call);
+        if (!done.isDone()) {
+            activeCall.set(call);
+        }
         try {
             done.get(CHAT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } finally {
@@ -568,25 +597,47 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
+    static String resolveRecordingId(JSONObject stopResult, String fallbackRecordingId) {
+        String fromResult = stopResult == null ? "" : stopResult.optString("recordingId", "").trim();
+        if (!fromResult.isEmpty()) return fromResult;
+        return fallbackRecordingId == null ? "" : fallbackRecordingId.trim();
+    }
+
+    private SpeechDispatch speechDispatch() {
+        if (speechDispatchOverride != null) return speechDispatchOverride;
+        return ensureSpeechHost()::dispatch;
+    }
+
+    private SpeechDispatch existingSpeechDispatch() {
+        if (speechDispatchOverride != null) return speechDispatchOverride;
+        synchronized (speechLock) {
+            return speechHost == null ? null : speechHost::dispatch;
+        }
+    }
+
     private void startVoiceCapture() {
-        String plugin = isLocalVoiceMode() ? "AlphaVoiceCloud" : "ElizaCloudSpeech";
-        activeVoicePlugin = plugin;
-        AlphaCoreSpeechHost host = ensureSpeechHost();
+        String plugin = VOICE_CAPTURE_PLUGIN;
+        SpeechDispatch dispatcher = speechDispatch();
         listening.set(true);
         listener.onVoiceState(true, "Listening...");
         String callId = "overlay-rec-" + UUID.randomUUID();
-        host.dispatch(
+        dispatcher.dispatch(
             plugin,
             "startRecording",
             callId,
             new JSONObject(),
             result -> {
                 String recId = result == null ? "" : result.optString("recordingId", "");
+                if (!listening.get() || closed.get()) {
+                    return;
+                }
                 activeRecordingId = recId;
-                listener.onVoiceState(true, "Listening (" + ("AlphaVoiceCloud".equals(plugin) ? "On-device" : "Cloud") + ")...");
+                listener.onVoiceState(true, "Listening...");
             },
             (code, message) -> {
-                listening.set(false);
+                if (!listening.compareAndSet(true, false)) {
+                    return;
+                }
                 activeRecordingId = "";
                 listener.onVoiceState(false, message == null ? "Voice unavailable" : message);
             }
@@ -595,22 +646,38 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private void stopVoiceCapture() {
         listening.set(false);
-        String recordingId = activeRecordingId;
+        String fallbackRecordingId = activeRecordingId;
         activeRecordingId = "";
-        String plugin = activeVoicePlugin;
+        String plugin = VOICE_CAPTURE_PLUGIN;
         listener.onVoiceState(false, "Transcribing...");
-        AlphaCoreSpeechHost host = ensureSpeechHost();
-        host.dispatch(
+        SpeechDispatch dispatcher = speechDispatch();
+        dispatcher.dispatch(
             plugin,
             "stopRecording",
             "overlay-stop-" + UUID.randomUUID(),
             new JSONObject(),
-            ignored -> transcribeRecording(host, plugin, recordingId),
+            result -> transcribeRecording(dispatcher, plugin, resolveRecordingId(result, fallbackRecordingId)),
             (code, message) -> listener.onVoiceState(false, "")
         );
     }
 
-    private void transcribeRecording(AlphaCoreSpeechHost host, String plugin, String recordingId) {
+    private void cancelVoiceCapture() {
+        listening.set(false);
+        activeRecordingId = "";
+        listener.onVoiceState(false, "");
+        SpeechDispatch dispatcher = existingSpeechDispatch();
+        if (dispatcher == null) return;
+        dispatcher.dispatch(
+            VOICE_CAPTURE_PLUGIN,
+            "cancelRecording",
+            "overlay-cancel-" + UUID.randomUUID(),
+            new JSONObject(),
+            ignored -> {},
+            (code, message) -> {}
+        );
+    }
+
+    private void transcribeRecording(SpeechDispatch dispatcher, String plugin, String recordingId) {
         if (recordingId == null || recordingId.isEmpty()) {
             listener.onVoiceState(false, "");
             return;
@@ -622,10 +689,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             opts.put("automatic", false);
         } catch (JSONException ignored) {
         }
-        String method = "AlphaVoiceCloud".equals(plugin) ? "transcribeLocalRecording" : "transcribeRecording";
-        host.dispatch(
+        dispatcher.dispatch(
             plugin,
-            method,
+            VOICE_TRANSCRIBE_METHOD,
             "overlay-tx-" + UUID.randomUUID(),
             opts,
             result -> {
@@ -639,19 +705,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         );
     }
 
-    private void speakText(String text) {
+    void speakText(String text) {
         if (!isLocalVoiceMode()) return;
-        AlphaCoreSpeechHost host = ensureSpeechHost();
+        SpeechDispatch dispatcher = speechDispatch();
         String requestId = "overlay-tts-" + UUID.randomUUID();
         JSONObject opts = new JSONObject();
         try {
             opts.put("requestId", requestId);
-            opts.put("text", truncate(text, 600));
+            opts.put("text", truncate(text, MAX_LOCAL_TTS_CHARS));
             opts.put("replace", true);
         } catch (JSONException ignored) {
         }
-        host.dispatch(
-            "AlphaVoiceCloud",
+        dispatcher.dispatch(
+            VOICE_CAPTURE_PLUGIN,
             "synthesizeLocal",
             requestId,
             opts,
@@ -664,7 +730,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     playOpts.put("replace", true);
                 } catch (JSONException ignored) {
                 }
-                host.dispatch("AlphaVoiceCloud", "play", "overlay-play-" + requestId, playOpts, r -> {}, (c, m) -> {});
+                dispatcher.dispatch(VOICE_CAPTURE_PLUGIN, "play", "overlay-play-" + requestId, playOpts, r -> {}, (c, m) -> {});
             },
             (code, message) -> {}
         );

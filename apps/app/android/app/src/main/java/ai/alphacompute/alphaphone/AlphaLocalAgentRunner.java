@@ -95,6 +95,7 @@ public final class AlphaLocalAgentRunner {
   private final AgentSocketClient socketClient = AgentSocketClient.android();
   private final ScheduledThreadPoolExecutor serial = createSerialExecutor();
   private final AtomicLong nextEpoch = new AtomicLong(1_000L);
+  private final Object lifecycleLock = new Object();
 
   private volatile Phase phase = Phase.STOPPED;
   private volatile long activeEpoch;
@@ -146,8 +147,7 @@ public final class AlphaLocalAgentRunner {
 
   /** True while this runner owns a starting, running, or locally failed agent lifecycle. */
   public boolean isActive() {
-    Phase current = phase;
-    return current == Phase.STARTING || current == Phase.RUNNING || (desiredRunning && current == Phase.FAILED);
+    return desiredRunning;
   }
 
   /** True when the local Node 26 agent is healthy and serving on {@link AgentService#channel()}. */
@@ -158,6 +158,9 @@ public final class AlphaLocalAgentRunner {
   /** Returns the {@code ElizaAgent.getStatus()} JSON snapshot for the local runner. */
   public JSONObject statusJson() {
     Phase current = phase;
+    if (current == Phase.STOPPED && desiredRunning) {
+      current = Phase.STARTING;
+    }
     String state = switch (current) {
       case STOPPED -> "stopped";
       case STARTING -> "starting";
@@ -184,43 +187,51 @@ public final class AlphaLocalAgentRunner {
   /** Starts the local Node 26 agent if not already starting or running. */
   public void start(Map<String, String> environment, AgentConfig.GoogleConsent consent) {
     Map<String, String> envCopy = environment == null ? Map.of() : Map.copyOf(environment);
-    serial.execute(() -> {
-      lastEnvironment = envCopy;
-      lastConsent = consent;
+    synchronized (lifecycleLock) {
       desiredRunning = true;
-      restartAttempt = 0;
-      cancelRestartLocked();
-      if (phase == Phase.STARTING || phase == Phase.RUNNING) return;
-      launchLocked(envCopy, consent);
-    });
+      serial.execute(() -> {
+        if (!desiredRunning) return;
+        lastEnvironment = envCopy;
+        lastConsent = consent;
+        restartAttempt = 0;
+        cancelRestartLocked();
+        if (phase == Phase.STARTING || phase == Phase.RUNNING) return;
+        launchLocked(envCopy, consent);
+      });
+    }
   }
 
   /** Restarts the local Node 26 agent with updated environment and consent. */
   public void restart(Map<String, String> environment, AgentConfig.GoogleConsent consent) {
     Map<String, String> envCopy = environment == null ? Map.of() : Map.copyOf(environment);
-    serial.execute(() -> {
-      lastEnvironment = envCopy;
-      lastConsent = consent;
+    synchronized (lifecycleLock) {
       desiredRunning = true;
-      restartAttempt = 0;
-      cancelRestartLocked();
-      teardownChildLocked();
-      launchLocked(envCopy, consent);
-    });
+      serial.execute(() -> {
+        if (!desiredRunning) return;
+        lastEnvironment = envCopy;
+        lastConsent = consent;
+        restartAttempt = 0;
+        cancelRestartLocked();
+        teardownChildLocked();
+        launchLocked(envCopy, consent);
+      });
+    }
   }
 
   /** Stops the local Node 26 agent and retires its channel epoch. */
   public void stop() {
-    serial.execute(() -> {
+    synchronized (lifecycleLock) {
       desiredRunning = false;
-      restartAttempt = 0;
-      cancelRestartLocked();
-      teardownChildLocked();
-      phase = Phase.STOPPED;
-      failureReason = null;
-      errorDetail = null;
-      notifyObservers();
-    });
+      serial.execute(() -> {
+        restartAttempt = 0;
+        cancelRestartLocked();
+        teardownChildLocked();
+        phase = Phase.STOPPED;
+        failureReason = null;
+        errorDetail = null;
+        notifyObservers();
+      });
+    }
   }
 
   /** Blocks until the local runner reaches {@code RUNNING} or {@code timeoutMs} elapses. */

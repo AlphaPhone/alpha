@@ -170,11 +170,12 @@ public final class AlphaAgentService extends AgentService {
     if (context == null) return;
     Context appContext = context.getApplicationContext();
     if (shouldUseLocalRunner(appContext)) {
-      AgentService.stop(appContext);
       launchLocalRunner(appContext, false);
+      AgentService.stop(appContext);
       return;
     }
     AlphaLocalAgentRunner.shared(appContext).stop();
+    AlphaControlRuntimeBridge.attach(appContext);
     AgentService.start(appContext);
   }
 
@@ -182,7 +183,7 @@ public final class AlphaAgentService extends AgentService {
   public static void stopAgent(Context context) {
     if (context == null) return;
     Context appContext = context.getApplicationContext();
-    AlphaLocalAgentRunner.shared(appContext).stop();
+    teardownLocalRuntime(appContext);
     AgentService.stop(appContext);
   }
 
@@ -191,11 +192,12 @@ public final class AlphaAgentService extends AgentService {
     if (context == null) return;
     Context appContext = context.getApplicationContext();
     if (shouldUseLocalRunner(appContext)) {
-      AgentService.stop(appContext);
       launchLocalRunner(appContext, true);
+      AgentService.stop(appContext);
       return;
     }
     AlphaLocalAgentRunner.shared(appContext).stop();
+    AlphaControlRuntimeBridge.attach(appContext);
     String state = AgentService.status(appContext).optString("state", "");
     if ("running".equals(state) || "starting".equals(state)) {
       AgentService.restart(appContext);
@@ -208,8 +210,8 @@ public final class AlphaAgentService extends AgentService {
   static void startLocalForSelfTest(Context context) {
     if (context == null) return;
     Context appContext = context.getApplicationContext();
-    AgentService.stop(appContext);
     launchLocalRunner(appContext, false);
+    AgentService.stop(appContext);
   }
 
   @Override public void onCreate() {
@@ -233,9 +235,8 @@ public final class AlphaAgentService extends AgentService {
       return super.onStartCommand(intent, flags, startId);
     }
     if (shouldUseLocalRunner(this)) {
-      AgentService.stop(this);
       launchLocalRunner(this, ACTION_RESTART.equals(action));
-      return START_STICKY;
+      return super.onStartCommand(new Intent(this, AlphaAgentService.class).setAction(ACTION_STOP), flags, startId);
     }
     AlphaLocalAgentRunner.shared(this).stop();
     return super.onStartCommand(intent, flags, startId);
@@ -358,12 +359,12 @@ public final class AlphaAgentService extends AgentService {
       AlphaLocalAgentRunner localRunner = AlphaLocalAgentRunner.shared(appContext);
       if (shouldUseLocalRunner(appContext)) {
         cancelPendingStartModeSyncLocked();
-        AgentService.stop(appContext);
         if (localRunner.isRunning()) {
           notifyRunningAgentModeAsync(resolvedMode, resolvedModel);
         } else {
           launchLocalRunner(appContext, false);
         }
+        AgentService.stop(appContext);
         return;
       }
       if (localRunner.isActive()) {
@@ -459,24 +460,31 @@ public final class AlphaAgentService extends AgentService {
     }
   }
 
-  @Override public void onDestroy() {
-    synchronized (AI_MODE_LOCK) {
-      cancelPendingStartModeSyncLocked();
-    }
+  private static void teardownLocalRuntime(Context context) {
+    Context appContext = context.getApplicationContext();
     AlphaControlRuntimeBridge.detach();
-    AlphaLocalAgentRunner.shared(this).stop();
+    AlphaLocalAgentRunner.shared(appContext).stop();
     SpeechHost stopped;
     synchronized (SHARED_SPEECH_LOCK) {
       stopped = sharedSpeech;
       sharedSpeech = null;
     }
-    AlphaLocalInferenceHost.shared(this).stop();
-    super.onDestroy();
+    AlphaLocalInferenceHost.shared(appContext).stop();
     if (stopped != null) {
       Thread worker = new Thread(stopped.host()::stop, "AlphaResidentSpeechStop");
       worker.setDaemon(true);
       worker.start();
     }
+  }
+
+  @Override public void onDestroy() {
+    synchronized (AI_MODE_LOCK) {
+      cancelPendingStartModeSyncLocked();
+    }
+    if (!AlphaLocalAgentRunner.shared(this).isActive()) {
+      teardownLocalRuntime(this);
+    }
+    super.onDestroy();
   }
 
   /** The consent the owner's Settings last gave, in place of the host file's; none until Settings first read the owner's choice. */
@@ -486,7 +494,7 @@ public final class AlphaAgentService extends AgentService {
    * Keeps {@code consent} for every launch from now on, restarting an agent that runs or is starting with another. Whether it is kept:
    * where it cannot be saved, or a running agent cannot be restarted with it, what was kept before stays, so the agent and Settings agree.
    */
-  static boolean keep(Context context, AgentConfig.GoogleConsent consent) {
+  public static boolean keep(Context context, AgentConfig.GoogleConsent consent) {
     synchronized (CONSENT_LOCK) {
       AgentConfig.GoogleConsent before = kept(context);
       if (Objects.equals(consent, before)) return true;

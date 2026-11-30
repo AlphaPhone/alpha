@@ -2,6 +2,9 @@
 @import "@repo/design-system/theme.css";
 @import "@repo/ui/styles.css";
 
+@custom-variant landscape (&:where([data-alpha-landscape], [data-alpha-landscape] *));
+@custom-variant portrait (&:where(:not([data-alpha-landscape]):not([data-alpha-landscape] *)));
+
 html:has([data-alpha-surface="overlay"]),
 body:has([data-alpha-surface="overlay"]) {
   background: transparent !important;

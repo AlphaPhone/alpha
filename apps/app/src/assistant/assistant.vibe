@@ -775,11 +775,6 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     const { controller } = try Turns
     const { board } = try Talk
     const reply = try Reply.Machine
-    let shown: Promise<unknown> | undefined
-    const show = (event: Reply.Event) => {
-      const next = () => runPromise(ignore(reply.send(event)))
-      shown = shown === undefined ? next() : shown.then(next)
-    }
     const history = try Chats.Machine
     const conversation = try Conversation.Machine
     const seat = board.draftSeat
@@ -855,6 +850,14 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     if (previousStop !== null) controller.releaseStopped(previousStop.clientMessageId)
     const post: PostedMessage = { turn: ticket, seat, record: known.record }
     board.lastPost = post
+    let shown: Promise<void> | undefined
+    const afterShown = (draw: () => void | Promise<void>) => {
+      shown = shown === undefined ? Promise.resolve(draw()) : shown.then(draw)
+    }
+    const show = (event: Reply.Event, draw: (sent: boolean) => void) => {
+      afterShown(() => runPromise(reply.send(event) |> Effect.as(%, true) |> Effect.orElseSucceed(%, () => false))
+        .then((sent) => { if (board.draftSeat === seat) draw(sent) }))
+    }
     let heard = false
     board.change({ reply: "", replyUntold: [], label: "", failure: undefined })
     const preview = (written: string, provisional: boolean) => {
@@ -862,28 +865,29 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
       if (!heard) Queue.offerUnsafe(queue, { type: "hear", ticket })
       heard = true
       // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": text that may still be taken back keeps the working label.
-      if (!provisional) board.change(written === "" ? { reply: "" } : { reply: written, label: "" })
-      show({ type: "token", turn: ticket, units: written.length, provisional })
+      show({ type: "token", turn: ticket, units: written.length, provisional }, (sent) => {
+        if (!provisional && (sent || written === "")) board.change(written === "" ? { reply: "" } : { reply: written, label: "" })
+      })
     }
     // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": once the acknowledgment is taken it stays the label until text or the reply arrives.
     let acknowledged = false
-    let toolRan = false
-    const labelled = () => !acknowledged && board.snapshot().reply === ""
+    const showStatus = (label: string) => {
+      if (board.draftSeat === seat && !acknowledged && board.snapshot().reply === "") board.change({ label })
+    }
     const hooks = {
       onPreview: preview,
       onAcknowledgment: (said: string) => {
         if (board.draftSeat !== seat) return
-        show({ type: "acknowledge", turn: ticket, units: said.length })
-        if (acknowledged || toolRan || said.length === 0 || said.length > Reply.ackLimit) return
-        acknowledged = true
-        board.change({ reply: "", label: said })
+        show({ type: "acknowledge", turn: ticket, units: said.length }, (sent) => {
+          if (!sent) return
+          acknowledged = true
+          board.change({ reply: "", label: said })
+        })
       },
-      onStatus: (activity: string) => { if (board.draftSeat === seat && labelled()) board.change({ label: activity }) },
+      onStatus: (activity: string) => afterShown(() => showStatus(activity)),
       onTool: (name: string, label: string | undefined) => {
         if (board.draftSeat !== seat) return
-        show({ type: "toolStarts", turn: ticket })
-        toolRan = true
-        if (labelled()) board.change({ label: label ?? `Using ${name}` })
+        show({ type: "toolStarts", turn: ticket }, (sent) => { if (sent) showStatus(label ?? `Using ${name}`) })
       },
       // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": the reply the agent stored is settled text, shown at once, so Stop keeps it.
       // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined": the stored reply's announcement names its untold steps, drawn at once with its text.
@@ -940,13 +944,12 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     }
     const ending = replied(ticket, result, untold)
     const keepStreamed = ending.type === "stop" || (ending.type === "failed" && !Reply.refusedBeforeOutput(ending.kind))
-    board.change({
+    show(ending, () => board.change({
       ...(keepStreamed ? {} : { reply: "", replyUntold: [] }), label: "",
       ...(ending.type === "failed" ? { failure: {
         kind: ending.kind, fix: fixOf(result), waitMs: waitOf(result), cutOff: cutOffOf(result), ...(messageId === undefined ? {} : { messageId }),
       } } : {}),
-    })
-    show(ending)
+    }))
     const pendingShow = shown
     if (pendingShow !== undefined) try promise(() => pendingShow)
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"
