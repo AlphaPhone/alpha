@@ -529,6 +529,38 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect(document.body.textContent?.includes("Let me look")).toBe(false);
   });
 
+  // spec/app/assistant/reply.md, "One brief acknowledgment at most, only from the agent's acknowledgment frame, before any tool runs"
+  it("replaces pre-acknowledgment streamed text with the acknowledgment label and refuses over-limit acknowledgments", async () => {
+    const world = { ...scene(), phone };
+    const { alpha, runtime } = await openAssistantWithPreferences(world);
+    world.ask.streamedBeforeAcknowledgment = "Checking your schedule";
+    world.ask.acknowledgment = "Let me look";
+    world.ask.holdAfterTools = true;
+    write("What is on today?");
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
+    await press("Send");
+    await vi.waitFor(() => expect(world.ask.turns.size).toBe(1));
+    await until(alpha, runtime, Reply, (s) => s.status === "Working" && s.acks === 1 && s.shown === 0);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Let me look"));
+    expect(writingReply()).toBeUndefined();
+    await drawn(() => { for (const release of [...world.ask.turns.values()]) release(); });
+    await until(alpha, runtime, Reply, (s) => s.status === "Settled" && s.final === "You said: What is on today?".length);
+    expect(lines()).toEqual(["What is on today?", "You said: What is on today?"]);
+
+    const overLimit = "a".repeat(121);
+    world.ask.streamedBeforeAcknowledgment = undefined;
+    world.ask.acknowledgment = overLimit;
+    world.ask.holdAfterTools = true;
+    write("And tomorrow?");
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
+    await press("Send");
+    await vi.waitFor(() => expect(world.ask.turns.size).toBe(1));
+    await until(alpha, runtime, Reply, (s) => s.status === "Working" && s.acks === 0);
+    expect(document.body.textContent?.includes(overLimit)).toBe(false);
+    await drawn(() => { for (const release of [...world.ask.turns.values()]) release(); });
+    await until(alpha, runtime, Reply, (s) => s.status === "Settled" && s.final === "You said: And tomorrow?".length);
+  });
+
   // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken"
   it("Hear a brief acknowledgment and still get the whole answer: text that may still be taken back is never shown, the dots say Alpha is replying, and the settled reply is shown (spec/app/assistant/reply.md, \"Story: Hear a brief acknowledgment and still get the whole answer\")", async () => {
     const world = { ...scene(), phone };

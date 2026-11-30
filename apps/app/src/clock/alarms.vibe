@@ -8,7 +8,7 @@ import { type Said, offer, withdraw } from "../notices/index.vibe"
 import { clockRecordId } from "../platform/index.vibe"
 import { contained, due, reacting, started, together, untimed } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
-import { activeClockRecords, metaStoreKey } from "./shelf.vibe"
+import { activeClockRecords, activeSyncCoordinator, metaStoreKey } from "./shelf.vibe"
 import { nextAlarmFireAt } from "./time.ts"
 
 const undoArea = "clock-alarms"
@@ -142,34 +142,31 @@ export effect function toggleAlarm(id: number, enabled: boolean): boolean!!(Alar
 export effect function deleteAlarmWithUndo(id: number): boolean!!(Alarms.Machine | Time | KeyValueStore.KeyValueStore | Said | Toasts.Machine) {
   const machine = try Alarms.Machine
   const records = try activeClockRecords()
-  const now = try (try Time).now()
-  const before = try machine.get()
-  records.markAlarmDeleted(id)
-  const sent = try contained(machine.send({ type: "requestDelete", id, now: untimed }), "deleting an alarm")
-  if (!sent) {
-    records.unmarkAlarmDeleted(id)
-    return false
-  }
-  if (before.hasHidden) try withdraw(undoArea, before.hidden.id)
-  records.markDirty()
-  try persistClockMeta()
+  const { alarmStateLock } = try activeSyncCoordinator()
+  const deleted = try Semaphore.withPermit(alarmStateLock, Effect.uninterruptible(effect {
+    const now = try (try Time).now()
+    const before = try machine.get()
+    const sent = try contained(machine.send({ type: "requestDelete", id, now: untimed }), "deleting an alarm")
+    if (!sent) return undefined
+    records.markAlarmDeleted(id)
+    records.markDirty()
+    try persistClockMeta()
+    return { now, previousId: before.hasHidden ? before.hidden.id : 0, label: records.alarm(id).label }
+  }))
+  if (deleted === undefined) return false
+  if (deleted.previousId > 0) try withdraw(undoArea, deleted.previousId)
   const store = try KeyValueStore.KeyValueStore
-  const undo = effect {
-    const hadPrior = records.snapshot().alarms.has(id)
-    const prior = records.alarm(id)
-    records.unmarkAlarmDeleted(id)
-    records.setAlarm(id, { updatedAtMs: now + 1 })
+  const undo = Semaphore.withPermit(alarmStateLock, Effect.uninterruptible(effect {
+    const state = try machine.get()
+    if (!state.hasHidden || state.hidden.id !== id) return
     const undone = try contained(machine.send({ type: "undoDelete", now: untimed }), "undoing an alarm deletion")
-    if (undone) {
-      records.markDirty()
-      try ignore(store.set(metaStoreKey, records.serialize()))
-    } else {
-      if (hadPrior) records.setAlarm(id, prior)
-      else records.deleteAlarm(id)
-      records.markAlarmDeleted(id)
-    }
-  }
-  const label = records.alarm(id).label
+    if (!undone) return
+    records.unmarkAlarmDeleted(id)
+    records.setAlarm(id, { updatedAtMs: deleted.now + 1 })
+    records.markDirty()
+    try ignore(store.set(metaStoreKey, records.serialize()))
+  }))
+  const label = deleted.label
   const message = label !== "" ? `Deleted “${label}”` : "Alarm deleted"
   try offer(message, undoArea, id, undo)
   return true

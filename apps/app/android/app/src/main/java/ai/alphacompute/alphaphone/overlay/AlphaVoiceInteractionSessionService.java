@@ -35,6 +35,9 @@ import org.json.JSONObject;
 public final class AlphaVoiceInteractionSessionService extends VoiceInteractionSessionService {
     private static final String ASSET_DOMAIN = WebViewAssetLoader.DEFAULT_DOMAIN;
     private static final String OVERLAY_URL = "https://" + ASSET_DOMAIN + "/?surface=overlay";
+    private static final String TRANSPARENT_BACKGROUND_SCRIPT =
+        "(() => { document.documentElement.style.setProperty('background', 'transparent', 'important');"
+            + " if (document.body) document.body.style.setProperty('background', 'transparent', 'important'); })()";
     private static final int MAX_PENDING_SCRIPTS = 128;
 
     /** Reusable warm WebView pool shared across {@link AlphaVoiceInteractionSession} activations. */
@@ -60,6 +63,7 @@ public final class AlphaVoiceInteractionSessionService extends VoiceInteractionS
 
         WebView acquire() {
             WebView view = ensureCreated();
+            view.setBackgroundColor(Color.TRANSPARENT);
             if (view.getParent() instanceof ViewGroup parent) {
                 parent.removeView(view);
             }
@@ -238,12 +242,14 @@ public final class AlphaVoiceInteractionSessionService extends VoiceInteractionS
                 @Override public void onPageStarted(WebView view, String url, Bitmap favicon) {
                     pageReady = false;
                     if (url != null && isOverlayOrigin(Uri.parse(url))) {
+                        view.evaluateJavascript(TRANSPARENT_BACKGROUND_SCRIPT, null);
                         view.evaluateJavascript(AlphaOverlayCapacitorBridge.bootstrapScript(), null);
                     }
                 }
 
                 @Override public void onPageFinished(WebView view, String url) {
                     if (url != null && isOverlayOrigin(Uri.parse(url))) {
+                        view.evaluateJavascript(TRANSPARENT_BACKGROUND_SCRIPT, null);
                         view.evaluateJavascript(AlphaOverlayCapacitorBridge.bootstrapScript(), null);
                         pageReady = true;
                         flushPendingScripts(view);
@@ -305,7 +311,9 @@ public final class AlphaVoiceInteractionSessionService extends VoiceInteractionS
     @Override public void onCreate() {
         super.onCreate();
         webViewPool = new WarmOverlayWebViewPool(this);
-        webViewPool.warmUp();
+        if (!BuildConfig.ALPHA_CORE_HEADLESS) {
+            webViewPool.warmUp();
+        }
     }
 
     @Override public VoiceInteractionSession onNewSession(Bundle args) {

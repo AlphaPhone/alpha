@@ -862,7 +862,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
       if (!heard) Queue.offerUnsafe(queue, { type: "hear", ticket })
       heard = true
       // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": text that may still be taken back keeps the working label.
-      if (!provisional) board.change({ reply: written, label: "" })
+      if (!provisional) board.change(written === "" ? { reply: "" } : { reply: written, label: "" })
       show({ type: "token", turn: ticket, units: written.length, provisional })
     }
     // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": once the acknowledgment is taken it stays the label until text or the reply arrives.
@@ -874,9 +874,9 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
       onAcknowledgment: (said: string) => {
         if (board.draftSeat !== seat) return
         show({ type: "acknowledge", turn: ticket, units: said.length })
-        if (acknowledged || toolRan || board.snapshot().reply !== "") return
+        if (acknowledged || toolRan || said.length === 0 || said.length > Reply.ackLimit) return
         acknowledged = true
-        board.change({ label: said })
+        board.change({ reply: "", label: said })
       },
       onStatus: (activity: string) => { if (board.draftSeat === seat && labelled()) board.change({ label: activity }) },
       onTool: (name: string, label: string | undefined) => {

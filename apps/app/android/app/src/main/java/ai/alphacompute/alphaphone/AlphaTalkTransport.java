@@ -23,7 +23,9 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
  private static final String SCOPE = "/api/alpha-speech/scope";
  private static final String LIVE_ASR = "/api/asr/local-inference/live";
  private static final long REPLY_LIMIT_MS = 8_000L;
+ private static final Account LOCAL_DEVICE_ACCOUNT = new Account("local", "device");
 
+ private final Context appContext;
  private final AlphaAgentCredentials credentials;
  private final AgentChannel channel;
  private final Account account;
@@ -32,7 +34,8 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
  private AgentChannel.Call active;
  private boolean discarded;
 
- private AlphaTalkTransport(AlphaAgentCredentials credentials, AgentChannel channel, Account account, long epoch) {
+ private AlphaTalkTransport(Context appContext, AlphaAgentCredentials credentials, AgentChannel channel, Account account, long epoch) {
+  this.appContext = appContext;
   this.credentials = credentials;
   this.channel = channel;
   this.account = account;
@@ -44,11 +47,12 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
  }
 
  static AlphaTalkTransport open(Context context) throws Exception {
-  var credentials = new AlphaAgentCredentials(context.getApplicationContext());
+  Context appContext = context.getApplicationContext();
+  var credentials = new AlphaAgentCredentials(appContext);
   var channel = AgentService.channel();
   long epoch = channel.policy().servingEpoch();
   if (epoch <= 0) throw new IOException("Resident recognizer unavailable");
-  var lease = new AlphaTalkTransport(credentials, channel, accountOf(credentials), epoch);
+  var lease = new AlphaTalkTransport(appContext, credentials, channel, accountOf(appContext, credentials), epoch);
   AgentChannel.Response answer = lease.request("GET", SCOPE, null, false);
   if (answer.status() != 200) throw new IOException("Resident recognizer unavailable");
   JSONObject scope = new JSONObject(new String(answer.body(), StandardCharsets.UTF_8));
@@ -65,14 +69,24 @@ final class AlphaTalkTransport implements LiveSegmentPipe.Transport {
   return active == null || active.expiresAt() <= System.currentTimeMillis() ? null : active.account();
  }
 
- private static Account accountOf(AlphaAgentCredentials credentials) throws IOException {
-  Account account = signedInAccount(credentials);
+ static Account effectiveAccount(Context context, AlphaAgentCredentials credentials) {
+  Account signedIn = signedInAccount(credentials);
+  if (signedIn != null) return signedIn;
+  if (context == null) return null;
+  boolean localCapable = AlphaLocalAgentRunner.shared(context).isActive()
+    || AlphaAgentService.isLocalLlmMode(context)
+    || AlphaAgentService.isLocalVoiceMode(context);
+  return localCapable ? LOCAL_DEVICE_ACCOUNT : null;
+ }
+
+ private static Account accountOf(Context context, AlphaAgentCredentials credentials) throws IOException {
+  Account account = effectiveAccount(context, credentials);
   if (account == null) throw new IOException("Voice owner unavailable");
   return account;
  }
 
  @Override public void check() throws IOException {
-  if (!available() || channel.policy().servingEpoch() != epoch || !account.equals(accountOf(credentials))) {
+  if (!available() || channel.policy().servingEpoch() != epoch || !account.equals(accountOf(appContext, credentials))) {
    throw new SecurityException("Resident speech authority changed");
   }
  }
