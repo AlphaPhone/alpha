@@ -6,9 +6,10 @@ selected photos to one, and the one album change the phone is carrying out.
 Removing selected photos from the album showing needs no dialog, and an
 album Alpha's agent proposed is made once the owner confirms it, with no
 dialog. A new or renamed album has a name of 1 to 80 characters, and the
-owner keeps at most 24 albums. A refused change leaves its dialog open with
-what the owner typed; the outcome of the last change is shown until the
-next. Photos holds the albums and says which album is showing, which are
+owner keeps at most 24 albums of their own; the phone's Favorites, Videos,
+Camera and Screenshots are not among them. A refused change leaves its
+dialog open with what the owner typed; the outcome of the last change is
+shown until the next. Photos holds the albums and says which album is showing, which are
 listed and what is selected.
 
 ## Domain
