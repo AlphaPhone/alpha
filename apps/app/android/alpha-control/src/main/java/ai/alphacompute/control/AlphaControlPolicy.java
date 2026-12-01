@@ -68,9 +68,10 @@ public final class AlphaControlPolicy {
         blocked.add("com.google.android.apps.authenticator2");
         blocked.add("com.authy.authy");
         blocked.add("ai.alphacompute.alphaphone");
-        blocked.add("ai.alphacompute.settings");
+        blocked.add("ai.alphacompute.calendar");
+        blocked.add("ai.alphacompute.workflows");
         blocked.add("ai.alphacompute.wallet");
-        blocked.add("ai.alphacompute.passwords");
+        blocked.add("ai.alphacompute.settings");
         BLOCKED_PACKAGES = Collections.unmodifiableSet(blocked);
 
         Map<String, List<String>> activities = new HashMap<>();

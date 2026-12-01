@@ -7,7 +7,7 @@ import { ArrowUp, ChevronDown, ChevronLeft, ChevronUp, CircleAlert, Image as Pic
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
 import { clear, liveCall } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
-import { content, noMatches, noThreads, smsNeeded, threadsFailed } from "../../gen/app__messages.ts";
+import { content, noChoices, noMatches, noThreads, smsNeeded, threadsFailed } from "../../gen/app__messages.ts";
 import { useMachine as useMessages } from "../../gen/app__messages.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
@@ -446,7 +446,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   } : undefined;
   return (
     <>
-      <header className={`${header} pb-2`} data-alpha-navigation-header data-alpha-stage-header>
+      <header className={cn(header, "pb-2", messagesTop)} data-alpha-navigation-header data-alpha-stage-header>
         {(can({ type: "back" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label="Back" onClick={() => { clearChoice(runtime); void send({ type: "back" }); }}><ChevronLeft /></Button>}
         <Avatar name={avatarName(title)} aria-hidden size="sm" data-alpha-stage-avatar className="text-caption font-bold group-data-[sheet=closed]/messages:size-9" />
         <h1 data-alpha-messages-title className="min-w-0 flex-1 truncate pl-1.5 text-lg font-bold">{title}</h1>
@@ -760,7 +760,7 @@ function Picker({ runtime, messages: { state, can, send }, handoff, discardHando
   const settings = { type: "goToSettings", need: "ContactsAccess" } as const;
   return (
     <>
-      <header data-alpha-navigation-header className={`${header} pr-4 pb-2`}>
+      <header data-alpha-navigation-header className={cn(header, "pr-4 pb-2", messagesTop)}>
         {can({ type: "back" }) && <Button variant="ghost" size="icon" aria-label="Back" disabled={textSave?.status === "Saving"} onClick={() => void send({ type: "back" })}><ChevronLeft /></Button>}
         <form className="min-w-0 flex-1" onSubmit={(event) => {
           event.preventDefault();
@@ -785,6 +785,7 @@ function Picker({ runtime, messages: { state, can, send }, handoff, discardHando
         {state.picker.status === "Failed" && can({ type: "findChoices" }) && <Banner variant="destructive" className="mx-4 my-2" action={<Button size="sm" variant="outline" onClick={() => void send({ type: "findChoices" })}>Retry</Button>}>Couldn’t load contacts</Banner>}
         {can(allow) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(allow)}>Allow Contacts access</button>}
         {can(settings) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(settings)}>Open Settings for Contacts access</button>}
+        {noChoices(state) && showChoices && <EmptyState title={held.typed === "" ? "No contacts with a number" : "No matching contacts"} />}
         {state.choices > 0 && showChoices && (
           <ul aria-label="Contacts" data-alpha-messages-contact-picker={selecting || undefined}>
             {held.choices.flatMap((contact) => contact.phones.filter((phone) => !fresh || !before.some((number) => number === phone)).map((phone) => (

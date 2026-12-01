@@ -13,8 +13,11 @@ import { Machine as Voice } from "../gen/app__voice.effect.vibe";
 import { Machine as Tabs } from "../gen/app__browser.effect.vibe";
 import { Machine as Page } from "../gen/app__browser__address.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
+import { Machine as FilesBrowser } from "../gen/app__files.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
+import { MediaReview } from "../src/assistant/media-review.vibe";
+import files from "../src/files/index.tsx";
 import { readAgentSms } from "../src/messages/agent-send.vibe";
 import { answerReading } from "../src/contacts/reads.vibe";
 import { Drafts } from "../src/messages/composer.vibe";
@@ -381,17 +384,34 @@ describe("Messages on an Alpha image", () => {
     expect(title()).toBe(displayNumber("+14155550100"));
   });
 
-  it("Start a new message to a number I type (spec/app/messages/index.md, \"Story: Start a new message\")", async () => {
+  it("Start a new message to a contact I pick or a number I type (spec/app/messages/index.md, \"Story: Start a new message\")", async () => {
     const world = image();
+    world.telephony.contacts = false;
     const { alpha, close } = await openImage(world);
     await openMessages(alpha);
     await ready(alpha.runtime, Messages, "Messages state", (s) => s.list.status === "Loaded");
 
-    // spec/app/messages/index.md, "New message reads the contacts that have a number and brings back the owner's unsent New draft"
+    // spec/app/messages/index.md, "New message reads the contacts that have a number and brings back the owner's unsent New draft": with no saved New draft, the installed drafts port answers and New opens
     await press("New message");
-    await ready(alpha.runtime, Messages, "New draft", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.choices === 2);
+    await ready(alpha.runtime, Messages, "New draft without Contacts access", (s) => s.pane === "New" && s.book.grant === "Unasked" && s.picker.status !== "Loading");
+    expect(document.body.textContent).not.toContain("Couldn’t open draft");
+
+    // spec/app/messages/index.md, "Alpha asks for SMS access, or in the picker for address-book access, only from the Allow control, and only once each"; spec/app/messages/index.md, "Access that arrives reads the pane again, and access that goes forgets what it showed"
+    await press("Allow Contacts access");
+    await ready(alpha.runtime, Messages, "New draft", (s) => s.pane === "New" && s.book.grant === "Granted" && s.picker.status === "Loaded" && s.choices === 2);
+
+    // spec/app/messages/index.md, "A search starts the choices afresh, and more are read only when the phone said there are more"; spec/app/messages/index.md, "A read of the choices that found no one is told apart from a failed read and missing access": a search that matches no one says so
+    await fill("To", "Zed");
+    await ready(alpha.runtime, Messages, "No contact matches", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.choices === 0);
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect(document.querySelector("[data-alpha-messages-picks]")?.textContent).toBe("No matching contacts");
+    }, { timeout: 12_000 });
+    await fill("To", "");
+    await ready(alpha.runtime, Messages, "Every contact again", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.choices === 2);
     const body = "Meet at five";
     const message = () => document.querySelector<HTMLTextAreaElement>("[data-alpha-messages-composer] textarea");
+    const to = () => document.querySelector<HTMLInputElement>("[data-alpha-messages-recipients]")?.value;
     await vi.waitFor(() => expect(message()?.getAttribute("aria-label")).toBe("Message"));
     await fill("Message", body);
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(true));
@@ -402,6 +422,7 @@ describe("Messages on an Alpha image", () => {
     await ready(alpha.runtime, Messages, "Ben addressed in New", (s) => s.pane === "New" && s.newDraft.recipient > 0);
     expect(message()?.value).toBe(body);
     await vi.waitFor(() => expect(message()?.getAttribute("aria-label")).toBe("Text Ben"), { timeout: 12_000 });
+    expect(to()).toBe("+14155550122");
     await press("Choose contacts");
     await ready(alpha.runtime, Messages, "Recipient picker open", (s) => s.newDraft.picking);
     await press("Dictate a text to Ben");
@@ -446,7 +467,6 @@ describe("Messages on an Alpha image", () => {
     const sent = [...world.telephony.sent];
     const first = { token: "first-android-text", recipients: ["+14155550122"], body: "Draft from Android" };
     const second = { token: "second-android-text", recipients: ["+14155550100"], body: "A different Android draft" };
-    const to = () => document.querySelector<HTMLInputElement>("[data-alpha-messages-recipients]")?.value;
     const bridge = (globalThis as { Capacitor?: { nativePromise(name: string, method: string, input: unknown): Promise<unknown> } }).Capacitor;
     if (!bridge) throw new Error("The phone fixture has no native bridge");
     const nativePromise = bridge.nativePromise.bind(bridge);
@@ -1093,6 +1113,74 @@ describe("Messages on an Alpha image", () => {
     const page = document.body.textContent ?? "";
     expect([chip, offers(), page.lastIndexOf(prompt) < page.indexOf(chip), page.indexOf(chip) < page.indexOf("The reviewed read answered the original request.")])
       .toEqual([selected ? "Shared the open thread." : scope === "whole number" ? "+14155550122" : "Latest incoming SMS sender ends in 0122.", offered - 1, true, true]);
+  });
+
+  it(`Omits messages.read.v1 from turns without an open conversation and shows a declinable notice if messages_read_selected is proposed anyway (spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it")`, async () => {
+    const world = image();
+    const review = textReview(world.notes.owner, "read-without-thread", { type: "messages_read_selected" });
+    review.extraCapabilities.push("sms.latest-sender.v2");
+    world.telephony.textReview = review;
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
+    const runtime = assistant.runtime(alpha);
+    await ready(alpha.runtime, Shell, "Alpha image admitted", (state) => state.image);
+    await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" }))));
+    await ready(files.runtime(alpha), FilesBrowser, "Files loaded", (state) => state.storage.status === "Loaded");
+    await ready(runtime, Conversation, "Ask Alpha sees Files", (state) => state.context.showing.tag === "App" && state.context.showing.view === "Files");
+    await press("Open conversation");
+    await ready(alpha.runtime, Shell, "Ask Alpha open over Files", (state) => state.assistant === "Sheet");
+
+    const declared: string[][] = [];
+    world.ask.nextReplyChunks = ["Review this request on your phone before it can run."];
+    world.ask.nextActions = (_, capabilities) => {
+      declared.push([...capabilities]);
+      const chat = [...world.ask.kept].at(-1);
+      const owner = chat?.[1].messages.at(-1);
+      if (!chat || owner?.role !== "user" || !("clientMessageId" in owner) || typeof owner.clientMessageId !== "string") throw new Error("The fake resident did not retain the owner turn");
+      review.readOrigin = { version: 1, requestId: owner.clientMessageId, conversationId: chat[0], inReplyTo: owner.id };
+      return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
+    };
+    await fill("Message Alpha", "Read my latest 3 text messages");
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await ready(runtime, Conversation, "The fallback notice returned", (state) => review.pendingReads >= 1 && state.turn.reply === "Complete");
+
+    expect(declared[0]).toContain("sms.latest-sender.v2");
+    expect(declared[0]).not.toContain("messages.read.v1");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Open a conversation in Messages to share it."));
+    expect(button("Approve")).toBeUndefined();
+    expect(button("Decline")).toBeDefined();
+
+    await drawn(() => runtime.runPromise(MediaReview.use((media) => media.reviewInFiles())));
+    await press("Decline");
+    await vi.waitFor(() => expect(review.rejections).toEqual(["read-without-thread"]));
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Open a conversation in Messages to share it."));
+    expect([review.decisions, review.claims, review.receipts, review.completions, world.telephony.sent]).toEqual([[], [], [], [], []]);
+  });
+
+  it(`Declares messages.read.v1 on turns sent while a Messages conversation is open and loaded (spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it")`, async () => {
+    const world = image();
+    const review = textReview(world.notes.owner, "read-open-thread-cap", { type: "messages_read_selected" });
+    review.extraCapabilities.push("sms.latest-sender.v2");
+    const { alpha, runtime } = await openTextReview(world, review);
+    await openMaya(alpha);
+    await ready(runtime, Conversation, "Ask Alpha sees Messages", (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Messages");
+    await press("Open Alpha");
+    await ready(alpha.runtime, Shell, "Ask Alpha open", (state) => state.assistant === "Sheet");
+
+    let sentCapabilities: string[] | undefined;
+    world.ask.nextReplyChunks = ["Open thread ready."];
+    world.ask.nextActions = (_, capabilities) => {
+      sentCapabilities = [...capabilities];
+      return [];
+    };
+    await vi.waitFor(() => expect(document.querySelector('textarea[aria-label="Ask Alpha"]')).not.toBeNull());
+    await fill("Ask Alpha", "Read my open messages");
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await ready(runtime, Conversation, "Open-thread turn finished", (state) => sentCapabilities !== undefined && state.turn.reply === "Complete");
+
+    expect(sentCapabilities).toContain("messages.read.v1");
+    expect(sentCapabilities).toContain("sms.latest-sender.v2");
   });
 
   it(`Opens the exact notified conversation and follows an owner's safe link tap (spec/app/messages/index.md, "A message notification opens its exact conversation once access is available"; spec/app/messages/index.md, "Story: Read a conversation")`, async () => {

@@ -44,7 +44,7 @@ import { type AlphaSurface, currentSurface } from "./surface.ts";
 import { canLeaveSignInStep, SignIn, useFirstRun } from "./startup/SignIn.tsx";
 import { AccessWalkthrough } from "./startup/SettingsAccess.tsx";
 import { firstFrame } from "./startup/cover.vibe";
-import { launcherBeforeMount, openHomeSettings, reloadBeforeMount } from "./startup/recovery.vibe";
+import { launcherBeforeMount, openHomeSettings, reloadPage } from "./startup/recovery.vibe";
 
 export interface AppProps {
   /** Alpha as boot.tsx opened it: the root runtime, and every screen at its place. */
@@ -545,7 +545,7 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
           version={versions().app}
           asHome={asHome}
           switchFailed={switchFailed}
-          onReload={reloadBeforeMount}
+          onReload={reloadPage}
           onSwitchHome={asHome ? () => {
             void alpha.runtime.runPromise(openHomeSettings()).then((ok) => { if (!ok) setSwitchFailed(true); }, () => setSwitchFailed(true));
           } : undefined}

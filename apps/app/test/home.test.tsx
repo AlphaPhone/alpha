@@ -40,8 +40,8 @@ const pulled = (startY = 68, dx = 0) => drawn(() => {
   zone?.dispatchEvent(pointer("pointerdown", 100, startY));
   zone?.dispatchEvent(pointer("pointerup", 100 + dx, startY + 80));
 });
-const alphaApps = ["view:Inbox", "view:Telegram", "view:Slack", "view:Calendar", "view:Clock", "view:Reminders", "view:Browser", "view:Camera", "view:Photos", "view:Maps", "view:Notes", "view:Files", "view:Workflows", "view:Wallet", "view:Settings"];
-const homeOrder = ["view:Phone", "view:Messages", "view:Inbox", "view:Telegram", "view:Slack", "view:Calendar", "view:Clock", "view:Reminders", "view:Browser", "view:Camera", "view:Photos", "view:Maps", "view:Notes", "view:Contacts", "view:Files", "view:Workflows", "view:Wallet", "view:Settings"];
+const alphaApps = ["view:Inbox", "view:Telegram", "view:Slack", "view:Calendar", "view:Clock", "view:Reminders", "view:Browser", "view:Camera", "view:Photos", "view:Maps", "view:Notes", "view:Files", "view:Workflows", "view:Settings"];
+const imageDefaults = ["view:Phone", "view:Messages", ...alphaApps];
 const holdingHome = (world: Scene) => {
   world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
   return world;
@@ -79,7 +79,7 @@ describe("Home on a phone", () => {
       waiting.tell("Inbox", "3 unread");
       waiting.tell("Notes", "1 shared");
     });
-    expect([button("Inbox3 unread") !== undefined, button("Telegram") !== undefined, button("Slack") !== undefined, button("Wallet") !== undefined, button("Notes") !== undefined]).toEqual([true, true, true, true, true]);
+    expect([button("Inbox3 unread") !== undefined, button("Telegram") !== undefined, button("Slack") !== undefined, button("Wallet") !== undefined, button("Notes") !== undefined]).toEqual([true, true, true, false, true]);
 
     // spec/app/home/index.md, "A long press on bare Home or beside the quiet landscape Ask sheet starts editing, only on the phone and once the tiles are read"
     await drawn(() => button("Notes")?.dispatchEvent(pointer("pointerdown", 80, 330)));
@@ -113,9 +113,12 @@ describe("Home on a phone", () => {
     await press("Clock");
     await until(alpha, homes, Home.Machine, (h) => h.adding && h.tiles.save.outcome === "Confirmed" && h.tiles.save.id === 5);
     await press("Reminders");
+    await until(alpha, homes, Home.Machine, (h) => h.adding && h.tiles.save.outcome === "Confirmed" && h.tiles.save.id === 6);
+    // spec/app/home/index.md, "Add to Home adds one of Alpha's own apps it lists": Wallet, which Home starts without, is added from Add to Home.
+    await press("Wallet");
     // spec/app/home/index.md, "Add to Home closes once there is nothing left to add"
-    await until(alpha, homes, Home.Machine, (h) => !h.adding && h.tiles.save.outcome === "Confirmed" && h.tiles.save.id === 6);
-    const added = ["view:Notes", "view:Clock", "view:Reminders"];
+    await until(alpha, homes, Home.Machine, (h) => !h.adding && h.tiles.save.outcome === "Confirmed" && h.tiles.save.id === 7);
+    const added = ["view:Notes", "view:Clock", "view:Reminders", "view:Wallet"];
     expect(tiles().slice(-added.length)).toEqual(added);
 
     // spec/app/home/index.md, "Back closes one layer of Home's own: Add to Home, then editing; Done ends editing"
@@ -134,11 +137,11 @@ describe("Home on a phone", () => {
     await until(second.alpha, home.runtime(second.alpha), Home.Machine, (h) => h.tiles.load.status === "Loaded" && h.tiles.load.ticket === 2);
     expect(tiles().slice(-added.length)).toEqual(added);
 
-    // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it": the same saved tiles on an Alpha image that grants contacts show Phone, Messages and Contacts in Home order too.
+    // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it": the same saved tiles on an Alpha image that grants contacts show Phone and Messages in Home order too, and no Contacts tile.
     await second.close();
     const third = await open({ ...world, image: true }, only("home"));
     await until(third.alpha, home.runtime(third.alpha), Home.Machine, (h) => h.tiles.load.status === "Loaded" && h.tiles.load.ticket === 3);
-    expect(tiles()).toEqual([...homeOrder.filter((tile) => !added.includes(tile)), ...added]);
+    expect(tiles()).toEqual([...imageDefaults.filter((tile) => !added.includes(tile)), ...added]);
 
     // spec/app/home/tiles.md, "What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults"
     await third.close();
@@ -188,6 +191,14 @@ describe("Home on a phone", () => {
     const customized = await openLauncher();
     expect(tiles()).toEqual(["view:Wallet", "view:Inbox", "view:Settings"]);
     await customized.close();
+
+    // spec/app/home/tiles.md, "A saved record that fits is shown as saved but for Contacts; any other comes back as the defaults, and only an unreadable one counts as a failed read": on an image that admits Contacts, a saved Contacts tile is left out and a saved Wallet kept.
+    localStorage.setItem(savedKey, written([{ tag: "Own", view: "Contacts" }, { tag: "Own", view: "Wallet" }, { tag: "Own", view: "Inbox" }]));
+    const onImage = await open(holdingHome({ ...scene(), phone: true, image: true }), only("home"));
+    await until(onImage.alpha, onImage.alpha.runtime, Shell, (s) => s.image && s.contacts);
+    await until(onImage.alpha, home.runtime(onImage.alpha), Home.Machine, (state) => state.tiles.load.status === "Loaded");
+    expect(tiles()).toEqual(["view:Wallet", "view:Inbox"]);
+    await onImage.close();
 
     localStorage.removeItem(savedKey);
     saveEarlierDefaultHome();
@@ -393,28 +404,23 @@ describe("Home on a phone", () => {
   });
 
   // spec/app/home/tiles.md, "Home's defaults use the product's Home order, and Home holds at most 4096 tiles"; spec/app/home/index.md, "The Apps tile and Apps drawer are suppressed on Home"
-  it('Shows Telegram, Slack and Wallet on Home by default without an Apps tile and opens them directly (spec/app/home/tiles.md, "Home\'s defaults use the product\'s Home order, and Home holds at most 4096 tiles"; spec/app/home/index.md, "The Apps tile and Apps drawer are suppressed on Home")', async () => {
+  it('Shows Telegram and Slack on Home by default without Wallet or an Apps tile and opens them directly (spec/app/home/tiles.md, "Home\'s defaults use the product\'s Home order, and Home holds at most 4096 tiles"; spec/app/home/index.md, "The Apps tile and Apps drawer are suppressed on Home")', async () => {
     const world = { ...scene(), phone: true };
     world.telegram.enabled = true;
-    const { alpha } = await open(world, only("home", "assistant", "view:Telegram", "view:Slack", "view:Wallet"));
+    const { alpha } = await open(world, only("home", "assistant", "view:Telegram", "view:Slack"));
     const homes = home.runtime(alpha);
     await until(alpha, homes, Home.Machine, (h) => h.tiles.load.status === "Loaded");
     expect(tiles()).toContain("view:Telegram");
     expect(tiles()).toContain("view:Slack");
-    expect(tiles()).toContain("view:Wallet");
+    expect(tiles()).not.toContain("view:Wallet");
     expect(Boolean(button("Telegram"))).toBe(true);
     expect(Boolean(button("Slack"))).toBe(true);
-    expect(Boolean(button("Wallet"))).toBe(true);
+    expect(Boolean(button("Wallet"))).toBe(false);
     expect(Boolean(button("Apps"))).toBe(false);
 
     await press("Telegram");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Telegram");
     await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-auth]")?.textContent).toContain("Sign in to Telegram"));
-    await press("Back");
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
-    await press("Wallet");
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Wallet");
-    await vi.waitFor(() => expect(document.querySelector("section[aria-label='Wallet']")).not.toBeNull());
     await press("Back");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
     await press("Slack");
@@ -496,7 +502,8 @@ describe("Home on a phone", () => {
     expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Standup,/);
     await drawn(() => fromAreas.reminders([{ due: day + 7 * hour, overdue: true, done: false, title: "Call the bank" }, { due: day, overdue: true, done: true, title: "Paid rent" }]));
     // spec/app/home/cards.md, "Under an overdue reminder the card also names the next item that is not overdue, so the reminder never hides it"
-    expect(agenda()?.textContent).toMatch(/^Overdue reminderCall the bank.*Standup/);
+    expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open overdue reminder: Call the bank,/);
+    expect(agenda()?.textContent).toMatch(/^Call the bank.*Standup/);
 
     // spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
     const bridge = alpha.runtime.runSync(MessagingBridge);
@@ -556,7 +563,7 @@ describe("Home on a phone", () => {
         await drawn(() => undefined);
         const utcMidnight = Math.floor(at / 86_400_000) * 86_400_000;
         const utcDays = [dated(utcMidnight), new Date(utcMidnight).toLocaleDateString([], { weekday: "long", day: "numeric" })];
-        seenThere.push({ card: agenda()?.textContent ?? undefined, utcDay: dated(utcMidnight) !== dated(at) && utcDays.some((shown) => (document.body.textContent ?? "").includes(shown)) });
+        seenThere.push({ card: agenda()?.getAttribute("aria-label") ?? undefined, utcDay: dated(utcMidnight) !== dated(at) && utcDays.some((shown) => (document.body.textContent ?? "").includes(shown)) });
         wanted.push(["Standup", dated(at + 2 * hour), new Date(at + 2 * hour).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: where })]);
         await opened.close();
       }
@@ -676,31 +683,31 @@ describe("Home on a phone", () => {
       fromAreas.phone([]);
       fromAreas.mail(mail);
     });
-    expect([card("Messages") !== undefined, card("Phone") !== undefined, card("4 unread")?.textContent]).toEqual([true, false, expect.stringMatching(/Not up to date/)]);
+    expect([card("Messages") !== undefined, card("Phone") !== undefined, card("Inbox")?.textContent]).toEqual([true, false, expect.stringMatching(/Not up to date/)]);
 
     // spec/app/home/cards.md, "The Workflows card shows the first two enabled rows and how many more, marked when they are not current, stale or partly unavailable, and is not drawn without a row"; spec/app/home/cards.md, "The brief card shows the brief kept for Home, or that its run failed, and is not drawn without one"
     await drawn(() => {
       fromAreas.flows({ rows: [{ title: "Morning brief", detail: "Daily" }, { title: "Inbox sweep", detail: "Hourly" }, { title: "Rent", detail: "Monthly" }], freshness: "SomeUnavailable" });
       fromAreas.brief({ outcome: "RunFailed", at: 7 * 3_600_000 });
     });
-    expect(card("Morning brief")?.textContent).toBe("Morning briefInbox sweepSome unavailable");
+    expect(card("Morning brief")?.textContent).toBe("Morning briefSome unavailableInbox sweep");
 
     // spec/app/home/cards.md, "The row holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack and brief cards in that order, each only when drawn, and is not drawn when none is"
-    expect([...document.querySelectorAll("section[aria-label='Your day'] > button")].map((found) => ["Messages", "Morning brief", "4 unread", "Latest brief"].find((title) => found.textContent?.startsWith(title) || found.getAttribute("aria-label")?.startsWith(`Open ${title}`)))).toEqual(["Messages", "Morning brief", "4 unread", "Latest brief"]);
+    expect([...document.querySelectorAll("section[aria-label='Your day'] > button")].map((found) => ["Messages", "Morning brief", "Inbox", "Latest brief"].find((title) => found.textContent?.startsWith(title) || found.getAttribute("aria-label")?.startsWith(`Open ${title}`)))).toEqual(["Messages", "Morning brief", "Inbox", "Latest brief"]);
 
     await drawn(() => { fromAreas.messages([]); fromAreas.mail({ connected: false, unread: 0, rows: [], current: false }); fromAreas.flows({ rows: [], freshness: "UpToDate" }); fromAreas.brief(undefined); });
     expect(document.querySelector("section[aria-label='Your day']")).toBeNull();
 
     // spec/app/home/cards.md, "A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed"
     await drawn(() => fromAreas.mail(mail));
-    await pressCard("4 unread");
+    await pressCard("Inbox");
     await showing("Inbox");
 
     // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
     await keepDigests(alpha, digestScope({ agentId: world.notes.owner, identityId: world.notes.ownerIdentity }), [digestResult(1, "failed", "The morning brief could not run.")]);
     await hardware("home");
     await showing();
-    await vi.waitFor(() => expect(card("Latest brief")?.textContent).toMatch(/The morning brief could not run\..*Failed/), { timeout: 5_000 });
+    await vi.waitFor(() => expect(card("Latest brief")?.textContent).toMatch(/Failed.*The morning brief could not run\./), { timeout: 5_000 });
     await pressCard("Latest brief");
     await showing("Workflows");
   });

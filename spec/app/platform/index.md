@@ -560,17 +560,3 @@ pure def lawAFixtureNeverActsForReal(fixture: bool): bool = fixture implies acti
 
 pure def lawSimulationNeedsTestMocks(testMocks: bool): bool = (actingOf(fixturesAllowed(testMocks)) == Simulated) implies testMocks
 ```
-
-### Mock mode opens on the phone only after both live collectors are paused
-
-The phone's notification collection and the agent's hosted background
-work keep running until each has paused; a failure of either keeps mock
-mode closed.
-
-```quint
-pure def mockAdmitted(onPhone: bool, notificationsPaused: bool, hostedPaused: bool): bool =
-  not(onPhone) or (notificationsPaused and hostedPaused)
-
-pure def lawMockModeNeverMixesWithLiveCollection(notificationsPaused: bool, hostedPaused: bool): bool =
-  mockAdmitted(true, notificationsPaused, hostedPaused) implies (notificationsPaused and hostedPaused)
-```

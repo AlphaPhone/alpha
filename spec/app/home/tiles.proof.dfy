@@ -250,6 +250,27 @@ lemma savedRead_ensures(t: Tiles, ticket: int, found: Found, tiles: seq<Tile>)
   ensures (inv(t) ==> canSavedRead(t, ticket) ==> stepARestartKeepsOnlyItsNumbers(t, "savedRead", savedRead(t, ticket, found, tiles)))
 {
   DefaultsDistinct();
+  KeptView(t, ticket, found, tiles);
+  if found.Saved? && fits(tiles) {
+    KeptFits(tiles);
+  }
+}
+
+lemma KeptView(t: Tiles, ticket: int, found: Found, tiles: seq<Tile>)
+  ensures (found.Saved? && fits(tiles)) ==> savedRead(t, ticket, found, tiles).favourites == ProofLib.Filter((u: Tile) => homeTile(u), tiles)
+  ensures (found.Saved? && fits(tiles)) ==> savedRead(t, ticket, found, tiles).saved == ProofLib.Filter((u: Tile) => homeTile(u), tiles)
+{
+}
+
+lemma KeptFits(tiles: seq<Tile>)
+  requires fits(tiles)
+  ensures fits(ProofLib.Filter((u: Tile) => homeTile(u), tiles))
+{
+  NoTwiceDistinct(tiles);
+  DistinctFilter((u: Tile) => homeTile(u), tiles);
+  DistinctNoTwice(ProofLib.Filter((u: Tile) => homeTile(u), tiles));
+  ProofLib.FilterImpLength((u: Tile) => homeTile(u), (u: Tile) => true, tiles);
+  FilterAll(tiles);
 }
 
 lemma addTile_ensures(t: Tiles, tile: Tile)

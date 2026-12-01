@@ -71,9 +71,8 @@ export effect function settleDraftRecord(held: HeldDraft, sent: SentDraft): { re
 }
 
 module legacy {
-  import { allowsTestOrigin, replyTo } from "../platform/index.vibe"
+  import { allowsTestOrigin, type InjectedPort, type PortMessage, replyTo } from "../platform/index.vibe"
 
-  interface DraftPort extends EventTarget { postMessage(data: string): void }
   type Request = { kind: "read"; threadId: string | null }
     | { kind: "retire"; threadId: string | null; expected: string }
 
@@ -81,7 +80,7 @@ module legacy {
     if (typeof window === "undefined" || (!allowsTestOrigin() && (window.top !== window || window.location.origin !== "https://localhost"))) {
       throw new Error("Installed Messages drafts are unavailable.")
     }
-    const candidate = (window as Window & { alphaLegacySmsDrafts?: DraftPort }).alphaLegacySmsDrafts
+    const candidate = (window as Window & { alphaLegacySmsDrafts?: InjectedPort }).alphaLegacySmsDrafts
     if (!candidate || typeof candidate.postMessage !== "function") throw new Error("Installed Messages drafts are unavailable.")
     const port = candidate
     const requestId = crypto.randomUUID()
@@ -96,8 +95,8 @@ module legacy {
         cleanup()
         reject(new Error("The installed Messages draft could not be confirmed."))
       }
-      function received(event: Event) {
-        const reply = replyTo(event, requestId, 16 * 1024 * 1024)
+      function received(message: PortMessage) {
+        const reply = replyTo(message, requestId, 16 * 1024 * 1024)
         if (reply === undefined) return
         cleanup()
         if (Object.keys(reply).length === 2 && "result" in reply) resolve(reply.result)

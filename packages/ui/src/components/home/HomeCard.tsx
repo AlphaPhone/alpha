@@ -5,26 +5,49 @@ import { Card } from "../Card.tsx";
 /** One line a card shows: who or what, and a few words about it. */
 export type HomeCardLine = { title: string; detail: string };
 
-export type HomeCardProps = Omit<ComponentProps<"button">, "title"> & {
-  /** What the card is about, in a word or two, over what it shows; left out, the head holds the icon alone. */
-  title?: string;
-  /** Where the item was read, beside the title. */
-  origin?: string;
-  /** The icon of the app the card opens; decorative. */
+/** How the words beside a card's first title read: quiet, a mention, a warning, or set in bold. */
+export type HomeCardTone = "quiet" | "mention" | "warn" | "strong";
+
+/** The short words beside a card's first title: when, how many more, or why it is not up to date. */
+export type HomeCardMeta = { text: string; tone: HomeCardTone };
+
+export type HomeCardProps = Omit<ComponentProps<"button">, "title" | "aria-label"> & {
+  /** What a press opens and what waits there, in words: the count is a badge no one hears, so the card's text alone does not name it. */
+  "aria-label": string;
+  /** The icon of the app the card opens, or the agenda's date; decorative. */
   icon: ReactNode;
-  /** The quiet line at the foot of a row card: where and when it was read, how many more, or why it is not up to date. */
-  status?: string;
-  /** The agenda casts its light heading and icon against Alpha's blue. */
+  /** How many wait, drawn as a badge on the icon; left out or 0, no badge. */
+  count?: number;
+  /** The count covers a partial page and can be higher. */
+  countMore?: boolean;
+  /** The agenda casts its light text and icon against Alpha's blue. */
   variant?: "agenda" | "row";
 };
 
 export type HomeCardLinesProps = {
-  /** The lines, in the order given. */
+  /** The lines, in the order given; the first sits beside the icon. */
   lines: readonly HomeCardLine[];
+  /** Beside the first line's title. */
+  meta?: HomeCardMeta;
 };
 
-/** A card in Home's row: one press opens the app it comes from. Its head, what it shows, and a row card's foot spread over its height. */
-export function HomeCard({ title, origin, icon, status, variant = "row", className, children, ...props }: HomeCardProps) {
+export type HomeCardTextProps = ComponentProps<"span">;
+
+/** What a badge says of `count`: the number, with "+" when it may be higher, and "99+" past 99. */
+export const badgeOf = (count: number, more: boolean): string => (count > 99 ? "99+" : `${count}${more ? "+" : ""}`);
+
+const tones: Record<HomeCardTone, string> = {
+  quiet: "text-muted-foreground in-data-[home-card=agenda]:text-alpha-foreground/85",
+  mention: "font-bold text-primary",
+  warn: "font-semibold text-warn",
+  strong: "font-semibold text-foreground",
+};
+
+/**
+ * A card in Home's row: one press opens the app it comes from. The icon, with its count as a badge, sits beside the
+ * first of the card's lines; every later line lines up under the first.
+ */
+export function HomeCard({ icon, count = 0, countMore = false, variant = "row", className, children, ...props }: HomeCardProps) {
   const agenda = variant === "agenda";
   return (
     <Card
@@ -33,36 +56,53 @@ export function HomeCard({ title, origin, icon, status, variant = "row", classNa
         "focus-visible:outline-none",
         launcherRing,
         "in-data-[alpha-keyboard]:focus-visible:-outline-offset-focus",
-        "min-h-49 shrink-0 snap-start justify-between rounded-home-card border-0 p-5.5 text-left transition-colors duration-fast ease-standard motion-reduce:transition-none",
+        "grid shrink-0 snap-start grid-cols-[--spacing(9)_minmax(0,1fr)] content-start items-center gap-x-3 gap-y-2.5 rounded-home-card border-0 px-4 py-3.5 text-left transition-colors duration-fast ease-standard motion-reduce:transition-none",
         agenda
-          ? "w-[min(100%,calc(280px_*_clamp(1,var(--alpha-text-scale,1),1.3)))] bg-alpha text-alpha-foreground active:bg-alpha/90"
-          : "w-max max-w-[calc(100%-3rem)] min-w-43 bg-secondary text-foreground active:bg-accent",
+          ? "w-[min(100%,calc(280px_*_clamp(1,var(--alpha-text-scale,1),1.3)))] gap-y-2 bg-alpha text-alpha-foreground active:bg-alpha/90"
+          : "w-max max-w-[calc(100%-3rem)] min-w-50 bg-secondary text-foreground active:bg-accent",
         className,
       )}
     >
       <button type="button" {...props} data-home-card={variant}>
-        <span className="flex w-full min-w-0 items-center justify-between">
-          {title ? <span className={cn("min-w-0 font-semibold", agenda ? "shrink text-sm leading-snug text-alpha-foreground/85" : "text-sm")}>{title}</span> : null}
-          {origin ? <span className="mx-2 min-w-0 flex-1 truncate text-right text-xs leading-snug font-medium text-alpha-foreground/85">{origin}</span> : null}
-          <span aria-hidden className={cn("ml-auto shrink-0 [&_svg:not([class*='size-'])]:size-6", agenda ? "text-alpha-foreground" : "text-primary")}>{icon}</span>
+        <span
+          aria-hidden
+          className={cn(
+            "relative row-start-1 flex size-9 items-center justify-center rounded-full [&_svg:not([class*='size-'])]:size-4.5",
+            agenda ? "bg-alpha-foreground/16 text-alpha-foreground" : "bg-primary/12 text-primary",
+          )}
+        >
+          {icon}
+          {count > 0 ? (
+            <span className={cn("absolute -top-1.25 -right-2 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-destructive px-1.25 text-badge leading-none font-bold text-destructive-foreground tabular-nums ring-2", agenda ? "ring-alpha" : "ring-secondary")}>
+              {badgeOf(count, countMore)}
+            </span>
+          ) : null}
         </span>
         {children}
-        {status !== undefined ? <span className="min-h-4.25 truncate text-xs leading-normal text-muted-foreground">{status}</span> : null}
       </button>
     </Card>
   );
 }
 
-/** The lines of a card, a name over a few quieter words each. */
-export function HomeCardLines({ lines }: HomeCardLinesProps) {
-  return (
-    <span className="flex max-w-65 min-w-0 flex-col gap-2.5">
-      {lines.map((line) => (
-        <span key={`${line.title}\n${line.detail}`} className="flex min-w-0 flex-col">
-          <span className="truncate text-date font-semibold">{line.title}</span>
-          <span className="truncate text-xs leading-normal text-muted-foreground in-data-[home-card=agenda]:text-alpha-foreground/85">{line.detail}</span>
-        </span>
-      ))}
-    </span>
-  );
+/** A row of a card under its first, in the text column. */
+export function HomeCardText({ className, ...props }: HomeCardTextProps) {
+  return <span className={cn("col-start-2 flex min-w-0 flex-col", className)} {...props} />;
+}
+
+/** The lines of a card, a name over a few quieter words each; the first beside the icon, with its meta. */
+export function HomeCardLines({ lines, meta }: HomeCardLinesProps) {
+  return lines.map((line, index) => (
+    <HomeCardText key={`${line.title}\n${line.detail}`} className="max-w-62 gap-px">
+      <span className="flex min-w-0 items-baseline gap-2">
+        <span className="min-w-0 flex-auto truncate text-base font-semibold">{line.title}</span>
+        {index === 0 && meta ? <span className={cn("shrink-0 text-xs tabular-nums", tones[meta.tone])}>{meta.text}</span> : null}
+      </span>
+      {line.detail ? <span className="truncate text-caption text-muted-foreground in-data-[home-card=agenda]:text-alpha-foreground/85">{line.detail}</span> : null}
+    </HomeCardText>
+  ));
+}
+
+/** A line under a card's rows that says what went wrong, shown only then. */
+export function HomeCardFoot({ children }: { children: ReactNode }) {
+  return <HomeCardText><span className="truncate text-xs font-semibold text-warn">{children}</span></HomeCardText>;
 }

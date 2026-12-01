@@ -1,10 +1,10 @@
 {
   "key": "alpha/app/account/billing@1",
   "spec": "spec/app/account/billing.md",
-  "shape": "7a8fb06a71d851db",
+  "shape": "473fe4d5a1a48fd7",
   "sealed": {
-    "shape": "7a8fb06a71d851db",
-    "state": "5346531ab6d15a54"
+    "shape": "473fe4d5a1a48fd7",
+    "state": "48d6410c26e493ba"
   },
   "state": {
     "review": {
@@ -37,6 +37,81 @@
       "outcome": "Planned"
     },
     "unsettled": false,
-    "notice": "Quiet"
-  }
+    "notice": "BrowserUnopened"
+  },
+  "earlier": [
+    {
+      "from": "207a9eea6",
+      "until": "628fbb426 (#1995)",
+      "state": {
+        "review": {
+          "tag": "NoPurchaseReview"
+        },
+        "reviewNumber": 0,
+        "offers": {
+          "status": "Idle",
+          "ticket": 0
+        },
+        "visit": {
+          "open": false,
+          "number": 0,
+          "orphan": false,
+          "at": 0
+        },
+        "goal": "Subscribe",
+        "chosen": "Plus",
+        "amount": 0,
+        "resumedFor": 0,
+        "pending": false,
+        "pendingEnds": 0,
+        "checkout": {
+          "signIn": 0,
+          "command": "",
+          "session": ""
+        },
+        "confirm": {
+          "id": 0,
+          "outcome": "Planned"
+        },
+        "unsettled": false,
+        "notice": "Quiet"
+      },
+      "reads": {
+        "review": {
+          "tag": "NoPurchaseReview"
+        },
+        "reviewNumber": 0,
+        "offers": {
+          "status": "Idle",
+          "ticket": 0
+        },
+        "visit": {
+          "open": false,
+          "number": 0,
+          "orphan": false,
+          "at": 0
+        },
+        "goal": "Subscribe",
+        "chosen": "Plus",
+        "amount": 0,
+        "resumedFor": 0,
+        "pending": false,
+        "pendingEnds": 0,
+        "checkout": {
+          "signIn": 0,
+          "command": "",
+          "session": ""
+        },
+        "confirm": {
+          "id": 0,
+          "outcome": "Planned"
+        },
+        "unsettled": false,
+        "notice": "Quiet"
+      }
+    }
+  ],
+  "kept": [
+    "notice"
+  ]
 }

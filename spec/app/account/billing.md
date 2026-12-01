@@ -29,7 +29,7 @@ import plan as P from "./plan"
 type Goal = Subscribe | Fund | Pay
 type ReviewChoice = NoPurchaseReview | PurchaseReview({ ticket: int, tier: P::Tier, number: int })
 type Paid = Settled | NotPaid | NotKnown | Expired
-type Notice = Quiet | PlanActive | NotYetPaid | CheckoutExpired | ConfirmUnknown | CheckoutUnavailable
+type Notice = Quiet | PlanActive | NotYetPaid | CheckoutExpired | ConfirmUnknown | CheckoutUnavailable | BrowserUnopened
 type Effect =
   ReadOffers({ check: int }) | OpenCheckout({ visit: int, tier: P::Tier }) | OpenFunds({ visit: int, amount: int })
   | OpenInvoice({ visit: int }) | ConfirmCheckout({ attempt: int }) | CheckPlan
@@ -283,11 +283,27 @@ pure def canCheckPayment(b: Billing, now: int): bool =
 pure def checkPayment(b: Billing, now: int): Moved = confirming(now, b)
 ```
 
+### A page the phone could not open in the browser is said so, and ends its visit as coming back does
+
+A checkout, funds or invoice page that did not open still confirms its
+checkout and checks the plan, as a return does. A past invoice's page
+that did not open is said so too, with no visit to end.
+
+```quint
+pure def canUnopened(b: Billing, visit: int, signIn: int, session: str, now: int): bool = canReturned(b, visit, signIn, session, now)
+
+pure def unopened(b: Billing, visit: int, signIn: int, session: str, now: int): Moved =
+  val back = returned(b, visit, signIn, session, now)
+  { state: { ...back.state, notice: BrowserUnopened }, out: back.out }
+
+pure def linkUnopened(b: Billing): Billing = { ...b, notice: BrowserUnopened }
+```
+
 ### A visit is only ever acted on by confirming its checkout and checking the plan
 
 ```quint
 pure def acting(via: str): bool =
-  via == "returned" or via == "stopWaiting" or via == "visitTimedOut" or via == "resumed" or via == "returnedCold" or via == "checkPayment"
+  via == "returned" or via == "unopened" or via == "stopWaiting" or via == "visitTimedOut" or via == "resumed" or via == "returnedCold" or via == "checkPayment"
 
 pure def stepAReturnIsCheckedNotTrusted(before: Billing, via: str, after: Billing, out: List[Effect]): bool =
   acting(via) implies (out.some(e => match e { | CheckPlan => true | _ => false }) and out.every(e => match e { | CheckPlan => true | ConfirmCheckout(c) => true | _ => false }))
@@ -392,6 +408,12 @@ pure def sometimesNotYetPaid(b: Billing): bool = b.notice == NotYetPaid and b.pe
 
 ```quint
 pure def sometimesACheckoutExpired(b: Billing): bool = b.notice == CheckoutExpired and not(b.pending)
+```
+
+### A page can fail to open in the browser
+
+```quint
+pure def sometimesAPageDidNotOpen(b: Billing): bool = b.notice == BrowserUnopened and not(b.visit.open)
 ```
 
 ### A confirmation's outcome can be unknown until the plan is checked

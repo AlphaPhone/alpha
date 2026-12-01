@@ -811,6 +811,17 @@ pure def choicesRead(s: Messages, ticket: int, ok: bool, grant: P::Grant, count:
   { ...s, book: book, picker: R::answer(s.picker, good), choices: if (good) count else 0, moreChoices: good and further and count > 0 }
 ```
 
+### A read of the choices that found no one is told apart from a failed read and missing access
+
+The picker or New message says there are no choices only when the
+phone allows the address book and its newest read of the choices
+answered with none.
+
+```quint
+pure def noChoices(s: Messages): bool =
+  holdsChoices(s) and P::allows(s.book) and s.picker.status == R::Loaded and s.choices == 0
+```
+
 ### Choosing a contact's number, or typing one, opens that conversation
 
 `thread` is the phone's conversation for the number; a number is typed

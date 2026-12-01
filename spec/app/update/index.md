@@ -502,8 +502,10 @@ pure def stepAnAutomaticInstallWaitsForIdle(before: Updates, after: Updates, out
 Android puts an install off while it is still starting, while its
 permission is missing, where it cannot install Alpha's updates itself, or
 for a reason of its own; the first three say what Android's permission is
-now. A changed offer waits for a new check before an automatic update; a
-withdrawn one is removed, and a check falls due at once.
+now. A changed offer waits for a new check before an automatic update, and
+so does one Android took from an automatic update, so that Alpha never
+hands Android the same release twice from one check; a withdrawn one is
+removed, and a check falls due at once.
 
 ```quint
 type Ending = Finished | Deferred | OfferChanged | OfferWithdrawn | WhileStarting | WithoutPermission | WithoutSupport
@@ -520,7 +522,8 @@ pure def permissionAfter(p: Permission, ending: Ending): Permission =
 pure def canEndInstall(s: Updates): bool = s.installing
 
 pure def endInstall(s: Updates, ending: Ending, now: int): Updates =
-  val offer = if (ending == OfferWithdrawn) noOffer else if (ending == OfferChanged) { ...s.offer, manifest: 0 } else s.offer
+  val offer = if (ending == OfferWithdrawn) noOffer
+    else if (ending == OfferChanged or (s.automatic and ending == Finished)) { ...s.offer, manifest: 0 } else s.offer
   val deferred = s.automatic and putOff(ending)
   val deferrals = if (not(deferred)) 0 else if (s.deferrals >= maxDeferrals) maxDeferrals else s.deferrals + 1
   {
@@ -733,7 +736,9 @@ pure def checkLabel(s: Updates): str = if (checking(s)) "Checking for updates" e
 
 ### After a check from Settings, the status row says what it found
 
-After Install update, it says what came of it.
+After Install update, it says what came of it. A check that failed, a
+missing permission and an install that could not start are marked as
+trouble.
 
 ```quint
 pure def noteText(s: Updates): str =

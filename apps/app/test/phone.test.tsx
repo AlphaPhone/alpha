@@ -276,11 +276,9 @@ describe("Phone on an Alpha image", () => {
 
     await hardware("home");
     await until(alpha, home.runtime(alpha), Home, (state) => state.tiles.load.status === "Loaded");
-    await drawn(() => {
-      const tile = document.querySelector<HTMLButtonElement>("[data-home-tile='view:Contacts']");
-      if (!tile) throw new Error("no Contacts tile on Home");
-      tile.click();
-    });
+    // spec/app/home/tiles.md, "Home's defaults use the product's Home order, and Home holds at most 4096 tiles": Contacts has no tile on Home and opens from Phone's Contacts tab.
+    expect([document.querySelector("[data-home-tile='view:Phone']") !== null, document.querySelector("[data-home-tile='view:Contacts']")]).toEqual([true, null]);
+    await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Contacts" }))));
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Contacts");
     expect(document.querySelector('[role="tablist"][aria-label="Phone"]')).toBeNull();
     await press("Back to apps");

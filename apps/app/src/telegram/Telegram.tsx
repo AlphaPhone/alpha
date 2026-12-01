@@ -37,7 +37,8 @@ import { useMachine as useChatList } from "../../gen/app__telegram.react.ts";
 import type { Machine as AuthMachine } from "../../gen/app__telegram__auth.effect.vibe";
 import { type Auth, type Trouble, sensitive } from "../../gen/app__telegram__auth.ts";
 import { useMachine as useAuth } from "../../gen/app__telegram__auth.react.ts";
-import { Machine as ComposerMachine } from "../../gen/app__telegram__composer.effect.vibe";
+import { type Event as ComposerEvent, Machine as ComposerMachine } from "../../gen/app__telegram__composer.effect.vibe";
+import { sendingUnknown } from "../../gen/app__telegram__composer.ts";
 import { useMachine as useComposer } from "../../gen/app__telegram__composer.react.ts";
 import { Machine as ConversationMachine } from "../../gen/app__telegram__conversation.effect.vibe";
 import { composable } from "../../gen/app__telegram__conversation.ts";
@@ -534,12 +535,10 @@ function ConversationView({
   const canPostHere = composable(state);
 
   const compState = composer.state;
-  const missingSendRecord = snap.pendingSend === undefined;
-  const reportPreviousSend = (wasSent: boolean) => {
-    const ownerReadBack = { id: compState.sendOp.id, chat: compState.sendChat, wasSent };
-    runStore(runtime, (store) => store.update((current) => current.auth.grant === snap.auth.grant ? { ...current, ownerReadBack } : current), (_, store) =>
-      Effect.flatMap(ComposerMachine, (machine) => machine.send({ type: "readBack" }, "Owner", (current) =>
-        current.sendOp.id === ownerReadBack.id && current.sendChat === ownerReadBack.chat && store.snapshot().auth.grant === snap.auth.grant)));
+  const missingSendRecord = snap.pendingSend?.id !== compState.sendOp.id || snap.pendingSend.chat !== compState.sendChat;
+  const resolveSend = (event: Extract<ComposerEvent, { type: "ownerAnswered" | "readBack" }>) => {
+    void runtime.runPromiseExit(ComposerMachine.use((machine) => machine.send(event, "Owner", (current) =>
+      current.sendOp.id === compState.sendOp.id && current.sendChat === compState.sendChat)));
   };
   const isAlphaBar = compState.barTarget === "AlphaTarget";
   const alphaDraftText = compState.alphaRequests.find((item) => item.chat === state.chat)?.text ?? "";
@@ -656,21 +655,21 @@ function ConversationView({
           ) : null}
           {state.read.status === "Failed" ? <Banner variant="destructive">Couldn’t load messages</Banner> : null}
           {!canPostHere ? <Banner variant="warn">Read-only channel</Banner> : null}
-          {compState.sendOp.outcome === "Unknown" && (compState.sendChat === state.chat || missingSendRecord) ? (
+          {sendingUnknown(compState) && (compState.sendChat === state.chat || missingSendRecord) ? (
             <Banner
               variant="warn"
-              action={composer.can({ type: "readBack" }, "Owner") ? missingSendRecord ? (
+              action={composer.can({ type: "ownerAnswered", arrived: true }, "Owner") ? (
                 <div className="flex gap-2">
-                  <Button size="sm" variant="outline" onClick={() => reportPreviousSend(true)}>It arrived</Button>
-                  <Button size="sm" variant="outline" onClick={() => reportPreviousSend(false)}>It didn’t arrive</Button>
+                  <Button size="sm" variant="outline" onClick={() => resolveSend({ type: "ownerAnswered", arrived: true })}>It arrived</Button>
+                  <Button size="sm" variant="outline" onClick={() => resolveSend({ type: "ownerAnswered", arrived: false })}>It didn’t arrive</Button>
                 </div>
-              ) : (
-                <Button size="sm" variant="outline" onClick={() => { void composer.send({ type: "readBack" }, "Owner"); }}>
+              ) : composer.can({ type: "readBack" }, "Owner") ? (
+                <Button size="sm" variant="outline" onClick={() => resolveSend({ type: "readBack" })}>
                   Check status
                 </Button>
               ) : undefined}
             >
-              {missingSendRecord ? "Check the original Telegram chat. Did your earlier message arrive?" : "Send status unconfirmed"}
+              {compState.askOwner ? "Check the original Telegram chat. Did your earlier message arrive?" : "Send status unconfirmed"}
             </Banner>
           ) : null}
           <div role="log" aria-label="Telegram messages" className="flex flex-col gap-1.5">
