@@ -3,11 +3,11 @@ import {
   ChatListMachine, ConversationMachine, TelegramAccountRefused, TelegramAccountUnreachable, chatListScreen, conversationScreen, telegramAccountClient,
   type ChatListScreen, type ChatListView, type ConversationScreen, type ConversationView, type Person, type Proposal, type SearchPage, type Status, type TelegramAccountClient, type Told,
 } from "@elizaos/plugin-telegram-client"
-import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { retiredTelegramSignIn, telegramChatBehind, telegramOffered, telegramShowsChats } from "../../gen/app__telegram.effect.vibe"
+import { Machine as Shell, canOpenView, showing } from "../../gen/app__shell.effect.vibe"
+import { retiredTelegramSignIn, telegramChatBehind, telegramNoticeOpens, telegramOffered, telegramShowsChats } from "../../gen/app__telegram.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot } from "../messaging/bridge.vibe"
-import { Agent, Device, type MessagingSlot, type Reached, Vault, agentRoute } from "../platform/index.vibe"
+import { Agent, AgentNoticeTaps, Device, type MessagingSlot, type NoticeLink, type Reached, Vault, agentRoute } from "../platform/index.vibe"
 import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 
 /** A sign-in step the owner takes on the phone, as the agent's sign-in routes take it. */
@@ -233,6 +233,33 @@ const telling = started(effect {
   }))
 }, "telling what Telegram shows")
 
+// spec/app/telegram/index.md, "A Telegram notice opens its chat while the account is signed in and the list holds the chat; any other opens the chats, above which the agent's proposal waits"
+/** Show what the Telegram notice the owner tapped is about, as the owner would open it. */
+effect function openNotice(desk: TelegramDesk.Shape, link: Extract<NoticeLink, { readonly app: "Telegram" }>): void!! {
+  try desk.look()
+  const { status, list, conversation } = desk.shown.get()
+  const row = link.kind === "chat" ? list.chats.find((one) => one.chat === link.chat) : undefined
+  const opens = telegramNoticeOpens(status !== undefined && telegramShowsChats(status.auth.stage), link.kind === "chat", row !== undefined)
+  const closing = { type: "closeChat" } as const
+  if (conversation.state.chat !== "" && conversation.state.chat !== row?.chat && desk.chatCan(closing)) try desk.chat(closing)
+  const opening = row === undefined ? undefined : { type: "openChat", chat: row.chat, kind: row.kind, canPost: row.canPost, front: true } as const
+  if (opens === "TelegramOpensChat" && opening !== undefined && desk.chatCan(opening)) try desk.chat(opening)
+}
+
+/** A tap on the agent's Telegram notice opens Telegram on what it is about, once. */
+const opening = started(effect {
+  const taps = try AgentNoticeTaps
+  const desk = try TelegramDesk
+  const shell = try Shell
+  try Stream.runForEach(Stream.concat(Stream.succeed(undefined), taps.changed), effect () => {
+    const tap = try taps.pending()
+    if (tap === undefined || tap.link.app !== "Telegram") return
+    if (canOpenView(try shell.get(), "Telegram")) shell.send({ type: "openView", view: "Telegram" }) catch () => undefined
+    try openNotice(desk, tap.link)
+    try taps.consume(tap.token)
+  })
+}, "opening Telegram notices")
+
 /** Telegram's own step back: an open chat closes first, then a search. */
 export const telegramBack = effect {
   const desk = try TelegramDesk
@@ -249,4 +276,4 @@ export const telegramBack = effect {
 }
 
 /** The Telegram desk, kept from launch: Home's card and badge read its counts, and the Telegram screen shows it. */
-export const telegramResident = together(desk, reading, watching, telling)
+export const telegramResident = together(desk, reading, watching, telling, opening)

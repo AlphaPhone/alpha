@@ -1,4 +1,4 @@
-// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone"
 import type {
   SlackAccountView, SlackActivityView, SlackConversationView, SlackDraftView, SlackMessageView, SlackSendRequest, SlackUserView,
 } from "@elizaos/plugin-slack-client";
@@ -38,7 +38,7 @@ export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/ca
     consent: "approves",
     resumeConsent: undefined,
     accountReads: 0,
-    joins: { accountId: "T1:U1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
+    joins: { accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
     accounts: [], conversations: new Map(), messages: new Map(), users: new Map(), drafts: [], events: [], sequence: 0,
     started: new Set(), marked: [], posted: [], revoked: [],
   };
@@ -66,6 +66,36 @@ export function slackConsent(scene: SlackScene, answer: (state: string) => { sta
       return Promise.resolve(returned());
     },
   }));
+}
+
+/** The newest tap on one of the agent's notices that no app has taken yet, as `AlphaAgentNotices` holds it once eliza verified the tap. */
+export interface NoticeTapsScene {
+  pending: { token: string; link: string } | undefined;
+  taps: number;
+  told: () => void;
+}
+
+export const noticeTapsScene = (): NoticeTapsScene => ({ pending: undefined, taps: 0, told: () => undefined });
+
+/** `AlphaAgentNotices`: the tap waiting, which the app that opens it takes by its token. */
+export function agentNotices(scene: NoticeTapsScene): Faked {
+  return (emit) => {
+    scene.told = () => emit("noticeOpen", {});
+    return {
+      pendingTap: () => Promise.resolve(scene.pending ?? {}),
+      consumeTap: ({ token }: { token: string }) => {
+        if (scene.pending?.token === token) scene.pending = undefined;
+        return Promise.resolve();
+      },
+    };
+  };
+}
+
+/** The owner taps the agent's notice that opens `link`, as Android hands it to Alpha after eliza checked the tap. */
+export function tapNotice(scene: NoticeTapsScene, link: string) {
+  scene.taps += 1;
+  scene.pending = { token: `tap-${scene.taps}`, link };
+  scene.told();
 }
 
 /** Slack's change `kind` in `account`, numbered as the agent numbers it. */

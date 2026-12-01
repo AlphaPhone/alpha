@@ -1,4 +1,4 @@
-// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/platform/adoption.md, "Background work the earlier Alpha queued under a worker this Alpha does not ship never runs: at every start the phone cancels that work, and only that"
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone"; spec/app/platform/adoption.md, "Background work the earlier Alpha queued under a worker this Alpha does not ship never runs: at every start the phone cancels that work, and only that"
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.localllm.AlphaLocalInferenceHost;
@@ -34,6 +34,7 @@ public final class AlphaApplication extends Application {
   if (inbox != null) inbox.resume();
   listening = reader.listen(notice -> {
    if (main) AlphaNotificationOwner.observe(this, reader, notice);
+   if (main) AlphaAgentNoticesPlugin.observe(this, reader, notice);
    if (digests != null) digests.custodyChanged(notice);
    if (inbox != null && (notice instanceof Notice.Announce || notice instanceof Notice.SignedOutNotice || notice instanceof Notice.ExpiredNotice)) inbox.resume();
    if (AlphaAgentService.shouldUseLocalRunner(this)) {
@@ -44,6 +45,7 @@ public final class AlphaApplication extends Application {
    }
   });
   if (main) AlphaNotificationOwner.observe(this, reader, null);
+  if (main) AlphaAgentNoticesPlugin.observe(this, reader, null);
   AlphaNotificationChannels.describe(this);
  }
 

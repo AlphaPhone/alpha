@@ -7,6 +7,7 @@ import { type WiFi, browserWiFi, phoneWiFi } from "./wifi.vibe"
 import { type PhoneCalendar, browserCalendar, phoneCalendar } from "./calendar.vibe"
 import { type PhoneReminders, browserReminders, phoneReminders } from "./reminders.vibe"
 import { type PhoneClockAlerts, browserClockAlerts, phoneClockAlerts } from "./clock-alerts.vibe"
+import { type AgentNoticeTaps, browserAgentNoticeTaps, phoneAgentNoticeTaps } from "./agentNotices.vibe"
 import { type CameraPort, browserCamera, phoneCamera } from "./camera.vibe"
 import { type PhotosPort, browserPhotos, phonePhotos } from "./photos.vibe"
 import { type Files, phoneFiles } from "./files.vibe"
@@ -31,6 +32,7 @@ export type Plugins =
   | PhoneCalendar
   | PhoneReminders
   | PhoneClockAlerts
+  | AgentNoticeTaps
   | CameraPort
   | PhotosPort
   | Files
@@ -54,6 +56,7 @@ export const phonePlugins = Layer.mergeAll(
   phoneCalendar,
   phoneReminders,
   phoneClockAlerts,
+  phoneAgentNoticeTaps,
   phoneFiles,
   phoneCamera,
   phonePhotos,
@@ -78,6 +81,7 @@ export const browserPlugins = Layer.mergeAll(
   browserCalendar,
   browserReminders,
   browserClockAlerts,
+  browserAgentNoticeTaps,
   browserLibrary,
   browserCamera,
   browserPhotos,
