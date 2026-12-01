@@ -24,13 +24,14 @@ import * as NotesLink from "../../gen/app__notes__linkNote.effect.vibe"
 import * as NotesTrash from "../../gen/app__notes__trash.effect.vibe"
 import * as NotesVoice from "../../gen/app__notes__voice.effect.vibe"
 import * as Reminders from "../../gen/app__reminders.effect.vibe"
+import * as WorkflowsList from "../../gen/app__workflows__list.effect.vibe"
 import * as Comms from "../../gen/app__phone__comms.effect.vibe"
 import * as Voice from "../../gen/app__voice.effect.vibe"
 import { Machine as Speaker } from "../../gen/app__voice__output.effect.vibe"
 import { Machine as Shell, type Shell as Placed, type View, askAlphaDrawn, barApp, canAgentGoHome, canAgentShowInside, canAgentShowView, canReturnCommsView, showing } from "../../gen/app__shell.effect.vibe"
 import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
 import { Machine as Layers } from "../../gen/app__shell__layers.effect.vibe"
-import { asked as calendarAsks, type Ran } from "../calendar/asked.ts"
+import { asked as calendarAsks, directCalendarChanged, type Ran } from "../calendar/asked.ts"
 import { CalendarReviews } from "../calendar/reviews.vibe"
 import { syncClockNow } from "../clock/sync.vibe"
 import { type CalendarObject, calendarSubjects, dateOfDay, subjectNow } from "../calendar/selection.ts"
@@ -42,6 +43,8 @@ import { captureSmsSelection, type MessageSmsRequest, type SmsSelection, type Sm
 import { Conversations } from "../messages/messages.vibe"
 import type { Telephony } from "../platform/index.vibe"
 import { syncRemindersNow } from "../reminders/reminders.vibe"
+import { WorkflowsApi } from "../workflows/api.vibe"
+import { Rows as WorkflowRows, syncWorkflowsNow } from "../workflows/list.vibe"
 import { Agent, type ActiveForegroundContext, attachOverlayEvents, dismissOverlayHost, getActiveForegroundContext, isCloudFundsRefusal, openAppViaOverlay, parseActiveForegroundContext } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
 import { Location } from "../platform/index.vibe"
@@ -597,17 +600,40 @@ effect function settleSpoken(board: Board, seat: DraftSeat, selected: number, re
     && now.chosen === selected && now.around === 0 && now.page.ticket === page)
 }
 
-// spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
-/** Bring the apps a reply's actions changed up to date: the clock, reminders, notes, and Calendar's card for a request it filed in `reply`. */
+const readOnlyWorkflowOps = new Set(["list", "search", "get", "executions", "revisions", "eval_samples"])
+
+function mutatedWorkflows(actionResults: ReadonlyArray<Ran>): boolean {
+  return actionResults.some(({ action, data }) => {
+    if (action !== "WORKFLOW" && action !== "OWNER_ROUTINES" && action !== "OWNER_REMINDERS") return false
+    if (typeof data !== "object" || data === null) return false
+    const record = data as Record<string, unknown>
+    if (record.code !== undefined || record.outcome !== undefined || record.failedResult !== undefined || record.untold === true) return false
+    if (typeof record.op === "string" && readOnlyWorkflowOps.has(record.op)) return false
+    if (action === "WORKFLOW") {
+      if (Array.isArray(record.workflows) || Array.isArray(record.executions) || Array.isArray(record.revisions) || record.suite !== undefined) return false
+      return record.workflow !== undefined || record.receipt !== undefined || record.execution !== undefined
+    }
+    if (action === "OWNER_ROUTINES") {
+      return !Array.isArray(record.routines) && typeof record.routineId === "string" && record.routineId !== ""
+    }
+    return !Array.isArray(record.reminders)
+  })
+}
+
+// spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"; spec/app/calendar/index.md, "A committed Calendar change in a reply reads the day again once, in front or not"; spec/app/workflows/list.md, "Story: Find a workflow"
+/** Bring the apps a reply's actions changed up to date: clock, reminders, notes, workflows, and Calendar. */
 effect function syncAlphaApps(actionResults: ReadonlyArray<Ran>, reply: { readonly conversation: number; readonly message: string }): void!!(Agent | KeyValueStore.KeyValueStore | Time) {
   const ranClock = actionResults.some((result) => result.action.startsWith("CLOCK_") || /clock|alarm|timer|world/i.test(result.action))
   const ranReminders = actionResults.some((result) => result.action === "REMINDERS_MANAGE" || result.action === "OWNER_REMINDERS" || /reminder/i.test(result.action))
   const ranNotes = actionResults.some((result) => result.action.startsWith("NOTES_") && result.action !== "NOTES_LIST" && result.action !== "NOTES_GET")
+  const ranWorkflows = mutatedWorkflows(actionResults)
   const filed = calendarAsks.file(reply.conversation, reply.message, actionResults)
-  if (!ranClock && !ranReminders && !ranNotes && !filed) return
+  const ranCalendar = directCalendarChanged(actionResults)
+  if (!ranClock && !ranReminders && !ranNotes && !ranWorkflows && !filed && !ranCalendar) return
   const ctx = try Effect.context<never>()
   const reviews = Context.getOption(ctx, CalendarReviews)
   if (filed && Option.isSome(reviews)) try reviews.value.relist()
+  if (ranCalendar && Option.isSome(reviews)) try reviews.value.syncNow()
   if (ranClock) {
     const alarms = Context.getOption(ctx, Alarms.Machine)
     const timers = Context.getOption(ctx, Timers.Machine)
@@ -639,6 +665,18 @@ effect function syncAlphaApps(actionResults: ReadonlyArray<Ran>, reply: { readon
         Layer.succeed(NotesTrash.Machine, trash.value),
         Layer.succeed(NotesLink.Machine, link.value),
         Layer.succeed(NotesVoice.Machine, voice.value),
+      )))
+    }
+  }
+  if (ranWorkflows) {
+    const workflows = Context.getOption(ctx, WorkflowsList.Machine)
+    const api = Context.getOption(ctx, WorkflowsApi)
+    const rows = Context.getOption(ctx, WorkflowRows)
+    if (Option.isSome(workflows) && Option.isSome(api) && Option.isSome(rows)) {
+      try ignore(Effect.provide(syncWorkflowsNow(), Layer.mergeAll(
+        Layer.succeed(WorkflowsList.Machine, workflows.value),
+        Layer.succeed(WorkflowsApi, api.value),
+        Layer.succeed(WorkflowRows, rows.value),
       )))
     }
   }

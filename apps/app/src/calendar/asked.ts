@@ -31,6 +31,21 @@ export function filedRequests(ran: ReadonlyArray<Ran>): string[] {
   });
 }
 
+const calendarWriteSubactions = new Set(["create_event", "update_event", "delete_event", "respond_invitation"]);
+
+/** Whether `ran` includes a direct committed Calendar write rather than a read, refusal, or queued approval request. @throws {never} */
+export function directCalendarChanged(ran: ReadonlyArray<Ran>): boolean {
+  return ran.some(({ action, data }) => {
+    if (action !== "CALENDAR" || typeof data !== "object" || data === null) return false;
+    const record = data as Record<string, unknown>;
+    if (typeof record.subaction !== "string" || !calendarWriteSubactions.has(record.subaction)) return false;
+    if (typeof record.approvalRequestId === "string" && record.approvalRequestId !== "") return false;
+    if (record.outcome !== undefined || record.code !== undefined || record.refusal !== undefined
+      || record.requiresInput === true || record.declined === true || record.needsConfirmation !== undefined || record.untold === true) return false;
+    return record.deleted === true || (typeof record.event === "object" && record.event !== null);
+  });
+}
+
 /** The request the Calendar card of `conversation` is bound to: the one the calendar holds, while a reply there filed it. @throws {never} */
 export function boundIn(now: Asked, conversation: number): string | undefined {
   return now.holds !== "" && now.filed.some((one) => one.conversation === conversation && one.request === now.holds) ? now.holds : undefined;
