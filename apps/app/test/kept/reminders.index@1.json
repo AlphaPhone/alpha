@@ -1,14 +1,13 @@
 {
   "key": "alpha/app/reminders/index@1",
   "spec": "spec/app/reminders/index.md",
-  "shape": "32f48785fe09cb72",
+  "shape": "d439745f616560db",
   "sealed": {
-    "shape": "32f48785fe09cb72",
-    "state": "7fdd66c3bae33f69"
+    "shape": "d439745f616560db",
+    "state": "6907f495dbd3f847"
   },
   "state": {
     "owner": 1,
-    "today": 10,
     "sync": {
       "status": "Idle",
       "ticket": 0
@@ -63,11 +62,86 @@
       "itemId": 0,
       "prevCompleted": false,
       "prevDueDay": 0,
-      "prevHasDue": false,
       "prevSnoozedUntil": 0,
-      "prevRevision": 0
+      "attemptId": 0
     },
     "front": false,
     "again": false
-  }
+  },
+  "earlier": [
+    {
+      "from": "8b9d90840",
+      "until": "7ae89f4e0 (#2035)",
+      "state": {
+        "owner": 1,
+        "today": 10,
+        "sync": {
+          "status": "Idle",
+          "ticket": 0
+        },
+        "write": {
+          "id": 0,
+          "outcome": "Planned"
+        },
+        "lists": [
+          {
+            "id": 1,
+            "isDefault": true,
+            "revision": 1
+          }
+        ],
+        "nextListId": 2,
+        "items": [
+          {
+            "id": 1,
+            "listId": 1,
+            "hasDue": true,
+            "dueDay": 11,
+            "hasDueTime": false,
+            "dueMinute": 0,
+            "repeat": "NoRepeat",
+            "priority": "MediumPriority",
+            "flagged": true,
+            "completed": false,
+            "snoozedUntil": 0,
+            "revision": 1
+          }
+        ],
+        "nextItemId": 2,
+        "hiddenId": 0,
+        "view": {
+          "tag": "Overview"
+        },
+        "sort": "SortDue",
+        "filter": {
+          "showCompleted": false,
+          "flaggedOnly": false,
+          "priority": "NoPriority"
+        },
+        "searchOpen": false,
+        "selectedId": 0,
+        "undo": {
+          "holding": "Free",
+          "until": 0
+        },
+        "undoData": {
+          "kind": "NoUndo",
+          "itemId": 0,
+          "prevCompleted": false,
+          "prevDueDay": 0,
+          "prevHasDue": false,
+          "prevSnoozedUntil": 0,
+          "prevRevision": 0
+        },
+        "front": false,
+        "again": false
+      }
+    }
+  ],
+  "kept": [
+    "owner",
+    "nextItemId",
+    "sort",
+    "filter"
+  ]
 }

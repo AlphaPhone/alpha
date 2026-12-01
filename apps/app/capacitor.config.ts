@@ -7,7 +7,7 @@ interface Hosted { readonly kind: "hosted"; readonly cloud: string; readonly app
 const deployments: Record<"production" | "staging", Hosted> = hostedDeployments;
 
 export const identity = { appId: "ai.alphacompute.alphaphone", appName: "Alpha Phone" } as const;
-export const androidPaths = { project: "android", web: "dist" } as const;
+export const androidPaths = { project: "android", web: ".cache/android-web" } as const;
 export const signInCallbackPath = "/alphaphone/auth/callback";
 export const production = deployments.production;
 export const updateManifestUrl = "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json";
@@ -25,7 +25,7 @@ const config: CapacitorConfig = {
   webDir: androidPaths.web,
   loggingBehavior: "none",
   plugins: {
-    AlphaSlackOAuth: { cloudOrigin: production.cloud, callbackPath: "/oauth/callback" },
+    AlphaSlackOAuth: { callbackPath: "/oauth/callback" },
     ElizaSecureStore: {
       nativeOnly: ["device", "device-execution", "action-journal", "assistant-draft"],
       slots: [

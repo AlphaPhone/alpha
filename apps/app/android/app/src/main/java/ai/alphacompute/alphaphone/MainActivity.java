@@ -178,7 +178,6 @@ public class MainActivity extends BridgeActivity {
  @Override public void onCreate(Bundle state) {
   SplashScreen.installSplashScreen(this);
   Intent incoming = getIntent();
-  ai.alphacompute.alphaphone.messaging.MessagingNotices.opened(this, incoming);
   BillingReturn.capture(incoming);
   if (incoming == null || !TEXT_ASK.equals(incoming.getAction())) HostedDigestDelivery.get().capture(incoming);
   InboxNoticeDelivery.get(this).capture(incoming);
@@ -196,13 +195,12 @@ public class MainActivity extends BridgeActivity {
   homeTask = state == null ? isHomeTaskStart(getIntent()) : state.getBoolean(HOME_TASK, isHomeTaskStart(getIntent()));
   if (isHome(getIntent())) SmsNoticeOpenRequest.clear();
   captureNavigationOpen(getIntent());
-  registerPlugin(ai.eliza.os.agent.AgentPlugin.class);
+  registerPlugin(AlphaAgentPlugin.class);
   registerPlugin(ai.eliza.plugins.signin.ElizaSignInPlugin.class);
   registerPlugin(ai.eliza.plugins.signin.ElizaCloudPlugin.class);
   registerPlugin(ai.eliza.plugins.securestore.SecureStorePlugin.class);
   registerPlugin(AlphaSystemPlugin.class);
   registerPlugin(ai.alphacompute.alphaphone.clock.AlphaClockAlertsPlugin.class);
-  registerPlugin(ai.alphacompute.alphaphone.messaging.AlphaMessagingNoticesPlugin.class);
   registerPlugin(ai.alphacompute.alphaphone.slack.AlphaSlackOAuthPlugin.class);
   registerPlugin(AlphaFilesPlugin.class);
   registerPlugin(AlphaSelectedDocumentsPlugin.class);
@@ -234,6 +232,7 @@ public class MainActivity extends BridgeActivity {
   registerPlugin(AlphaCallStatePlugin.class);
   registerPlugin(AlphaLocalSpeechPlugin.class);
   registerPlugin(AlphaCloudSpeechPlugin.class);
+  registerPlugin(ai.alphacompute.alphaphone.ipc.AlphaCorePreferencesPlugin.class);
   registerPlugin(ai.alphacompute.localllm.AlphaLocalLlmPlugin.class);
   registerPlugin(ai.alphacompute.alphaphone.overlay.AlphaOverlayHostPlugin.class);
   boolean image = AlphaImageCapability.verified(this);
@@ -399,7 +398,6 @@ public class MainActivity extends BridgeActivity {
  }
 
  @Override protected void onNewIntent(Intent intent) {
-  ai.alphacompute.alphaphone.messaging.MessagingNotices.opened(this, intent);
   if (receiveTextAsk(intent) || receiveSmsDraft(intent)) return;
   if (BillingReturn.capture(intent) && getBridge() != null) {
    WebView billingView = getBridge().getWebView();

@@ -20,7 +20,8 @@ nothing of Home.
 - [Actor](./actor.md): what only the owner may do
 - [Recovery](./recovery.md): what happens when a page fails or is lost
 - [Journal](./journal.md): the bounded record of failures
-- [Instance](./instance.md): one Home page, however often Alpha is started
+- [Instance](./instance.md): one Home page, however often Alpha is started,
+  which Alpha's Android activity keeps
 
 ## Story: Come up knowing where Alpha runs
 

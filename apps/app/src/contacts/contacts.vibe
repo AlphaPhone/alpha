@@ -4,9 +4,10 @@ import * as Contacts from "../../gen/app__contacts.effect.vibe"
 import type { Change, Effect as Out, Event, Sheet } from "../../gen/app__contacts.effect.vibe"
 import type { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
+import * as Comms from "../../gen/app__phone__comms.effect.vibe"
 import { SystemSettings } from "../platform/index.vibe"
 import { type Telephony, type TelephonyAbsent, TelephonyRefused, readAddressBook, telephony } from "../platform/index.vibe"
-import { type Job, answer, applying, hearing, reacting, run, together } from "../runtime/index.vibe"
+import { type Job, answer, applying, contained, hearing, reacting, run, together } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { type Dialer, dialing, grantOf } from "../comms/index.vibe"
 import { Callers } from "../comms/index.vibe"
@@ -272,7 +273,25 @@ effect function editor(fresh: boolean): void!!(Telephony | Rows | Contacts.Machi
   if (row !== undefined) try ignore(telephony("edit", (c) => c.contacts.edit(row)))
 }
 
-function carry(fx: Out): Job<Event, Telephony | Rows | Contacts.Machine | SystemSettings | Dialer | PhoneMachine | Shell | Callers | Time, []> {
+// spec/app/contacts/index.md, "A contact named by Messages opens on its card, and closing what Messages brought hands back to it"
+effect function handBack(): void!!(Shell | Callers | Comms.Machine) {
+  const shell = try Shell
+  const start = try shell.get()
+  if (!showing(start, "Contacts") || start.trail.at(-2) !== "Messages") return
+  if (start.assistant === "Typing" && !(try contained(shell.send({ type: "goBack" }, (where) => where.route === start.route && where.assistant === "Typing"), "leaving typing for Messages"))) return
+  const before = try shell.get()
+  if (!showing(before, "Contacts") || before.assistant === "Typing") return
+  const staged = before.assistant === "Sheet" || before.assistant === "Full"
+  if (staged) {
+    const comms = try Comms.Machine
+    const onMessages = (state: Comms.Comms) => state.stage.at(-1)?.app === "MessagesApp"
+    if (onMessages(try comms.get())) try contained(comms.send({ type: "stageReturned" }, "Owner", onMessages), "returning the stage to Messages")
+  }
+  const back = staged ? { type: "returnCommsView", previous: "Messages" } as const : { type: "goBack" } as const
+  if (try contained(shell.send(back, (where) => where.route === before.route), "handing back to Messages")) try (try Callers).returned(before.route + 1)
+}
+
+function carry(fx: Out): Job<Event, Telephony | Rows | Contacts.Machine | SystemSettings | Dialer | PhoneMachine | Shell | Callers | Time | Comms.Machine, []> {
   return match (fx) {
     when { tag: "Fetch", let source, let ticket, let further }: source === "Listing"
       ? answer("list", listed(ticket, further), { type: "listed", ticket, ok: false, grant: "Unasked", count: 0, further: false, editable: false })
@@ -286,6 +305,7 @@ function carry(fx: Out): Job<Event, Telephony | Rows | Contacts.Machine | System
     when { tag: "Settings" }: run("settings", effect { try (try SystemSettings).open("AppPermissions", "") });
     when { tag: "Open", let app }: run("reach", reached(app));
     when { tag: "Editor", let fresh }: run("editor", editor(fresh));
+    when { tag: "Return" }: run("return", handBack());
     when { tag: "Write", let id, let change, let contact }: answer(`write ${id}`, written(id, change, contact), { type: "writeLost" });
   }
 }

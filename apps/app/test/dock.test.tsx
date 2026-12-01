@@ -9,7 +9,6 @@ import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe
 import { Machine as Dock } from "../gen/app__assistant__dock.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
-import { AssistantMessage } from "@repo/ui";
 import { openDockSheet, restTyping } from "../src/assistant/assistant.vibe";
 import { AttachmentSources } from "../src/assistant/AttachmentSources.tsx";
 import type { Tab } from "../gen/app__assistant__attachments.ts";
@@ -855,7 +854,7 @@ describe("Ask Alpha dock and shell navigation", () => {
   });
 
   // spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"
-  it.each(["Home", "Notes"] as const)("WebKit touch tap on Send from %s Typing detent blurs textarea with relatedTarget=null without collapsing before click, sends, and opens Sheet", async (view) => {
+  it.each(["Home", "Notes"] as const)("touch tap on Send from %s Typing detent blurs textarea with relatedTarget=null without collapsing before click, sends, and opens Sheet", async (view) => {
     const world = scene();
     world.ask.nextReplyChunks = ["Got it."];
     const { runtime } = await mountDock({ view, over: world, flush: underAct });
@@ -879,10 +878,7 @@ describe("Ask Alpha dock and shell navigation", () => {
       });
     }
 
-    await fill("Message Alpha", "hello from small chat");
-    await act(async () => {
-      await runtime.runPromise(Effect.flatMap(Composer, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.editor.text))));
-    });
+    await typeDraftInComposer(runtime, "hello from small chat");
 
     const sendBtn = named<HTMLButtonElement>("Send");
     expect(sendBtn).not.toBeNull();
@@ -908,15 +904,28 @@ describe("Ask Alpha dock and shell navigation", () => {
     await expect.poll(() => world.ask.said).toContain("hello from small chat");
   });
 
+  // spec/app/assistant/dock.md, "A keyboard closed while typing puts Ask Alpha back on the bar"
+  it("pressing Send and dragging off without clicking disarms the control-press guard so the next outside blur rests Ask Alpha", async () => {
+    const { runtime, field, shellState } = await typingOnHome();
+    await typeDraftInComposer(runtime, "draft text");
+
+    const sendBtn = named<HTMLButtonElement>("Send");
+    expect(sendBtn).not.toBeNull();
+    await underAct(() => {
+      sendBtn?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 72, pointerType: "touch", isPrimary: true }));
+      document.body.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, pointerId: 72, pointerType: "touch", isPrimary: true }));
+    });
+
+    await act(async () => {
+      field?.blur();
+      await resting(runtime, "Bar");
+    });
+    expect((await shellState()).assistant).toBe("Bar");
+  });
+
   // spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"
   it("openDockSheet serialized with concurrent restTyping settles on Sheet and never lowers Sheet back to Bar", async () => {
-    const { runtime } = await mountDock({ view: "Home", flush: underAct });
-    const shellState = () => runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()));
-    const field = document.querySelector<HTMLTextAreaElement>("textarea[data-alpha-composer]");
-    await act(async () => {
-      field?.focus();
-      await resting(runtime, "Typing");
-    });
+    const { runtime, shellState } = await typingOnHome();
 
     await act(async () => {
       await Promise.all([
@@ -931,29 +940,22 @@ describe("Ask Alpha dock and shell navigation", () => {
     });
     expect((await shellState()).assistant).toBe("Sheet");
   });
-
-  it("AssistantMessage action menu stays open across WebKit blur(relatedTarget=null) so tapping Copy runs", async () => {
-    const onCopy = vi.fn();
-    const host = document.body.appendChild(document.createElement("div"));
-    const root = createRoot(host);
-    try {
-      await underAct(() => {
-        root.render(<AssistantMessage author="alpha" text="Hello from Alpha" onCopy={onCopy} />);
-      });
-      const text = host.querySelector<HTMLElement>("[data-alpha-message-text]");
-      expect(text).not.toBeNull();
-      await underAct(() => { text?.click(); });
-      const copyBtn = host.querySelector<HTMLButtonElement>("[role='menuitem']");
-      expect(copyBtn).not.toBeNull();
-      await underAct(() => {
-        copyBtn?.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
-      });
-      expect(host.querySelector("[role='menu']")).not.toBeNull();
-      await underAct(() => { copyBtn?.click(); });
-      expect(onCopy).toHaveBeenCalledTimes(1);
-    } finally {
-      await underAct(() => { root.unmount(); });
-      host.remove();
-    }
-  });
 });
+
+async function typeDraftInComposer(runtime: DockRuntime, text: string) {
+  await fill("Message Alpha", text);
+  await act(async () => {
+    await runtime.runPromise(Effect.flatMap(Composer, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.editor.text))));
+  });
+}
+
+async function typingOnHome() {
+  const { runtime } = await mountDock({ view: "Home", flush: underAct });
+  const shellState = () => runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()));
+  const field = document.querySelector<HTMLTextAreaElement>("textarea[data-alpha-composer]");
+  await act(async () => {
+    field?.focus();
+    await resting(runtime, "Typing");
+  });
+  return { runtime, field, shellState };
+}

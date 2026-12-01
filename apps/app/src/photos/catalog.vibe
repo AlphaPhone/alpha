@@ -14,6 +14,9 @@ export interface ListedAlbum {
   readonly cover?: string
 }
 
+/** An item as the owner decided a change of it: its number and the revision shown. */
+export interface Decided { readonly number: number; readonly item: Reviewed }
+
 export interface CatalogView {
   readonly rows: ReadonlyMap<number, Row>
   readonly albums: ReadonlyMap<number, ListedAlbum>
@@ -33,6 +36,10 @@ export service Catalog {
   next(bin: boolean, cursor: MediaCursor | null): void!!
   revision(): number!!
   changed(): void!!
+  /** Keep the items of a run as they were when it was decided, in place of any run kept before. */
+  pin(decided: readonly Decided[]): void!!
+  /** Those of `items` the run kept, as they were when it was decided. */
+  pinned(items: readonly number[]): Decided[]!!
   clearRows(): void!!
   clear(): void!!
 }
@@ -63,6 +70,7 @@ export const catalog = Layer.sync(Catalog, () => {
   let trash: MediaCursor | null = null
   let revision = 1
   let trashCount = 0
+  let decisions = new Map<number, Reviewed>()
   const empty = (): CatalogView => ({ rows: new Map(), albums: new Map(), trashCount: 0 })
   const shelf = createShelf<CatalogView>(empty(), { reset: empty })
   function notify() {
@@ -127,6 +135,11 @@ export const catalog = Layer.sync(Catalog, () => {
     next: (bin: boolean, cursor: MediaCursor | null) => sync(() => { if (bin) trash = cursor; else listing = cursor }),
     revision: () => sync(() => revision),
     changed: () => sync(() => { revision += 1 }),
+    pin: (decided: readonly Decided[]) => sync(() => { decisions = new Map(decided.map(({ number, item }) => [number, item] as const)) }),
+    pinned: (items: readonly number[]) => sync(() => items.flatMap((number) => {
+      const item = decisions.get(number)
+      return item === undefined ? [] : [{ number, item }]
+    })),
     clearRows: () => sync(() => {
       rows.clear()
       listing = null

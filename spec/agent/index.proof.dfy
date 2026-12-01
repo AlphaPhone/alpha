@@ -157,6 +157,66 @@ lemma TasksWalletNotNative(route: Route)
   if i < 10 { TasksWalletNotNativeA(i); } else if i < 20 { TasksWalletNotNativeB(i); } else if i < 30 { TasksWalletNotNativeC(i); } else { TasksWalletNotNativeD(i); }
 }
 
+lemma MessagingNotNativeA(i: int)
+  requires 0 <= i < 12
+  ensures pageRoutesMessaging[i] !in nativeSpeechRoutes
+  ensures pageRoutesMessaging[i] !in nativeControlRoutes
+{
+  if i == 0 { NotNativeSpeechOrControl(pageRoutesMessaging[0]); } else if i == 1 { NotNativeSpeechOrControl(pageRoutesMessaging[1]); } else if i == 2 { NotNativeSpeechOrControl(pageRoutesMessaging[2]); } else if i == 3 { NotNativeSpeechOrControl(pageRoutesMessaging[3]); } else if i == 4 { NotNativeSpeechOrControl(pageRoutesMessaging[4]); }
+  else if i == 5 { NotNativeSpeechOrControl(pageRoutesMessaging[5]); } else if i == 6 { NotNativeSpeechOrControl(pageRoutesMessaging[6]); } else if i == 7 { NotNativeSpeechOrControl(pageRoutesMessaging[7]); } else if i == 8 { NotNativeSpeechOrControl(pageRoutesMessaging[8]); } else if i == 9 { NotNativeSpeechOrControl(pageRoutesMessaging[9]); }
+  else if i == 10 { NotNativeSpeechOrControl(pageRoutesMessaging[10]); } else { NotNativeSpeechOrControl(pageRoutesMessaging[11]); }
+}
+
+lemma MessagingNotNativeB(i: int)
+  requires 12 <= i < 23
+  ensures pageRoutesMessaging[i] !in nativeSpeechRoutes
+  ensures pageRoutesMessaging[i] !in nativeControlRoutes
+{
+  if i == 12 { NotNativeSpeechOrControl(pageRoutesMessaging[12]); } else if i == 13 { NotNativeSpeechOrControl(pageRoutesMessaging[13]); } else if i == 14 { NotNativeSpeechOrControl(pageRoutesMessaging[14]); } else if i == 15 { NotNativeSpeechOrControl(pageRoutesMessaging[15]); } else if i == 16 { NotNativeSpeechOrControl(pageRoutesMessaging[16]); }
+  else if i == 17 { NotNativeSpeechOrControl(pageRoutesMessaging[17]); } else if i == 18 { NotNativeSpeechOrControl(pageRoutesMessaging[18]); } else if i == 19 { NotNativeSpeechOrControl(pageRoutesMessaging[19]); } else if i == 20 { NotNativeSpeechOrControl(pageRoutesMessaging[20]); } else if i == 21 { NotNativeSpeechOrControl(pageRoutesMessaging[21]); }
+  else { NotNativeSpeechOrControl(pageRoutesMessaging[22]); }
+}
+
+lemma MessagingNotNative(route: Route)
+  requires route in pageRoutesMessaging
+  ensures route !in nativeSpeechRoutes
+  ensures route !in nativeControlRoutes
+{
+  assert |pageRoutesMessaging| == 23;
+  var i :| 0 <= i < 23 && pageRoutesMessaging[i] == route;
+  if i < 12 { MessagingNotNativeA(i); } else { MessagingNotNativeB(i); }
+}
+
+lemma TelegramNotNativeA(i: int)
+  requires 0 <= i < 12
+  ensures pageRoutesTelegram[i] !in nativeSpeechRoutes
+  ensures pageRoutesTelegram[i] !in nativeControlRoutes
+{
+  if i == 0 { NotNativeSpeechOrControl(pageRoutesTelegram[0]); } else if i == 1 { NotNativeSpeechOrControl(pageRoutesTelegram[1]); } else if i == 2 { NotNativeSpeechOrControl(pageRoutesTelegram[2]); } else if i == 3 { NotNativeSpeechOrControl(pageRoutesTelegram[3]); } else if i == 4 { NotNativeSpeechOrControl(pageRoutesTelegram[4]); }
+  else if i == 5 { NotNativeSpeechOrControl(pageRoutesTelegram[5]); } else if i == 6 { NotNativeSpeechOrControl(pageRoutesTelegram[6]); } else if i == 7 { NotNativeSpeechOrControl(pageRoutesTelegram[7]); } else if i == 8 { NotNativeSpeechOrControl(pageRoutesTelegram[8]); } else if i == 9 { NotNativeSpeechOrControl(pageRoutesTelegram[9]); }
+  else if i == 10 { NotNativeSpeechOrControl(pageRoutesTelegram[10]); } else { NotNativeSpeechOrControl(pageRoutesTelegram[11]); }
+}
+
+lemma TelegramNotNativeB(i: int)
+  requires 12 <= i < 22
+  ensures pageRoutesTelegram[i] !in nativeSpeechRoutes
+  ensures pageRoutesTelegram[i] !in nativeControlRoutes
+{
+  if i == 12 { NotNativeSpeechOrControl(pageRoutesTelegram[12]); } else if i == 13 { NotNativeSpeechOrControl(pageRoutesTelegram[13]); } else if i == 14 { NotNativeSpeechOrControl(pageRoutesTelegram[14]); } else if i == 15 { NotNativeSpeechOrControl(pageRoutesTelegram[15]); } else if i == 16 { NotNativeSpeechOrControl(pageRoutesTelegram[16]); }
+  else if i == 17 { NotNativeSpeechOrControl(pageRoutesTelegram[17]); } else if i == 18 { NotNativeSpeechOrControl(pageRoutesTelegram[18]); } else if i == 19 { NotNativeSpeechOrControl(pageRoutesTelegram[19]); } else if i == 20 { NotNativeSpeechOrControl(pageRoutesTelegram[20]); }
+  else { NotNativeSpeechOrControl(pageRoutesTelegram[21]); }
+}
+
+lemma TelegramNotNative(route: Route)
+  requires route in pageRoutesTelegram
+  ensures route !in nativeSpeechRoutes
+  ensures route !in nativeControlRoutes
+{
+  assert |pageRoutesTelegram| == 22;
+  var i :| 0 <= i < 22 && pageRoutesTelegram[i] == route;
+  if i < 12 { TelegramNotNativeA(i); } else { TelegramNotNativeB(i); }
+}
+
 lemma PageRouteNotNative(route: Route)
   requires route in pageRoutes
   ensures route !in nativeSpeechRoutes
@@ -165,7 +225,9 @@ lemma PageRouteNotNative(route: Route)
   if route in pageRoutesCore { CoreNotNative(route); }
   else if route in pageRoutesApps { AppsNotNative(route); }
   else if route in pageRoutesWorkflows { WorkflowsNotNative(route); }
-  else { TasksWalletNotNative(route); }
+  else if route in pageRoutesTasksWallet { TasksWalletNotNative(route); }
+  else if route in pageRoutesMessaging { MessagingNotNative(route); }
+  else { TelegramNotNative(route); }
 }
 
 lemma lawSpeechRoutesAreAbsentFromThePage_ensures(route: Route)
@@ -204,5 +266,7 @@ lemma lawBrowserNotesCleanupIsOnThePage_ensures(method_: Method)
     NotOtherCleanup(pageRoutesApps, method_);
     NotOtherCleanup(pageRoutesWorkflows, method_);
     NotOtherCleanup(pageRoutesTasksWallet, method_);
+    NotOtherCleanup(pageRoutesMessaging, method_);
+    NotOtherCleanup(pageRoutesTelegram, method_);
   }
 }

@@ -3,6 +3,9 @@ import { cn, focusRing } from "./cn.ts";
 /** Leave the last scrolling content clear of Ask Alpha and the bottom system inset. */
 export const dockClearance = "pb-[calc(--spacing(4)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(4)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]";
 
+/** Leave the last scrolling content of a page that covers Ask Alpha clear of the bottom system inset alone. */
+export const safeBottomClearance = "pb-[calc(--spacing(6)+var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] scroll-pb-[calc(--spacing(6)+var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))]";
+
 /** The look of a field a person types or chooses in: filled, as develop's are; a single-line one is 48px, as tall as a `Button`. */
 export const field = cn(
   "w-full rounded-lg border border-transparent bg-secondary px-3.5 text-md text-foreground placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive",

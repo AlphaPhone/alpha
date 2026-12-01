@@ -1,4 +1,5 @@
 // spec/app/calendar/index.md, "Story: See my days"; spec/app/calendar/index.md, "Story: Move through the days"; spec/app/calendar/index.md, "Story: Look at an event"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see"; spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/agent.md, "Story: Approve what the agent changes"; spec/app/calendar/deletions.md, "Story: Undo a deletion before it is sent"
+import { displayWallTime } from "@elizaos/plugin-calendar-client";
 import {
   type CalendarBlock, Button, CalendarAgendaRow, CalendarAnswer, CalendarAnswers, CalendarChip, CalendarDayChips, CalendarEventAction, CalendarEventBlock, CalendarEventMenu, CalendarEventPage,
   CalendarEventRow, CalendarEventRows, CalendarFieldRow, CalendarFormCard, CalendarFormDate, CalendarFormPage, CalendarFormRow, CalendarFormTitle, CalendarHeader, CalendarSwitch,
@@ -38,14 +39,14 @@ import {
 } from "../../gen/app__calendar__writing.ts";
 import { type Deletions, type Reach, rowHidden, shortReview } from "../../gen/app__calendar__deletions.ts";
 import { type RequestStatus, requestStatus } from "../../gen/app__calendar__agent.ts";
-import type { Request, RequestsStore } from "./requests.ts";
+import { type Request, type RequestFields, type RequestsStore, reviewedTimes } from "./requests.ts";
 import { type Calendared, openColumn } from "./calendar.vibe";
 import { confirmDelete } from "./deletions.vibe";
 import { type Fields, confirmCalendarReschedule, kept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
 import { type Row, type ShownStore, matchesSearch, onDay, searchWords } from "./shown.ts";
 import { Requests, Shown } from "./stores.vibe";
 import { type CalendarRow, type DatedReminder, calendarRowKey, datedReminders } from "./reminders.ts";
-import { remindersStore } from "../reminders/store.ts";
+import { RemindersShelf } from "../reminders/shelf.vibe";
 import { ReminderPage } from "./ReminderPage.tsx";
 import { SourceNote } from "./SourceNote.tsx";
 import { eventKey } from "./noteOrigin.vibe";
@@ -298,7 +299,8 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   }, []);
   const [query, setQuery] = useState("");
   const [searchRound, setSearchRound] = useState(0);
-  const local = useSyncExternalStore(remindersStore.subscribe, remindersStore.snapshot, remindersStore.snapshot);
+  const reminderRecords = useMemo(() => runtime.runSync(Effect.map(RemindersShelf, (found) => found.store)), [runtime]);
+  const local = useSyncExternalStore(reminderRecords.subscribe, reminderRecords.snapshot, reminderRecords.snapshot);
   const s = view.state;
   const reminders = datedReminders(local);
   const openedReminder = reminders.find((row) => row.id === s?.reminder);
@@ -1021,11 +1023,11 @@ function FormTimingCard({
     <CalendarFormCard className="py-1 pr-2 pl-4">
       {fields.allDay && !reminder ? null : (
         <>
-          <CalendarTimeRow caption={hourMinute.format(fields.begin)} label={reminder ? "Reminder time" : "Start time"} value={timeValue(fields.begin)}
+          <CalendarTimeRow caption={reminder ? "Time" : "Start"} label={reminder ? "Reminder time" : "Start time"} value={timeValue(fields.begin)}
             onChange={(value) => setWall(startDay, value, (begin) => retime(begin, begin + length))}
             earlierLabel="Start earlier" laterLabel="Start later" onEarlier={startAt(earlierStart(minutesOf(fields.begin)))} onLater={startAt(laterStart(minutesOf(fields.begin)))} />
           {reminder ? null : (
-            <CalendarTimeRow icon={null} caption={`${hourMinute.format(fields.end)} · ${duration(length)}`} label="End time" value={timeValue(fields.end)}
+            <CalendarTimeRow icon={null} caption={`End · ${duration(length)}`} label="End time" value={timeValue(fields.end)}
               onChange={(value) => setWall(endDay, value, (end) => retime(fields.begin, end))}
               earlierLabel="End earlier" laterLabel="End later" onEarlier={lasting(shorterEnd(lengthMinutes))} onLater={lasting(longerEnd(lengthMinutes))} />
           )}
@@ -1285,6 +1287,26 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   );
 }
 
+/** The requested interval as the owner sees it before approving. */
+function proposalTime(fields: RequestFields): string {
+  const times = reviewedTimes(fields);
+  if (times === undefined) return "No valid time";
+  const { start, end } = times;
+  const zoneLabel = fields.timeZone === "" ? "" : ` (${fields.timeZone})`;
+  if (times.kind === "all-day") {
+    const last = new Date(end).setUTCHours(0, 0, 0, 0) === end ? end - 1 : end;
+    return `${shortUtcDate.formatRange(start, Math.max(start, last))} · All day${zoneLabel}`;
+  }
+  const { timeZone } = times;
+  const dateTime = new Intl.DateTimeFormat(undefined, { ...shortDateParts, hour: "numeric", minute: "2-digit", timeZone });
+  const startOffset = displayWallTime(fields.startAt, timeZone)?.offsetMinutes;
+  const endOffset = displayWallTime(fields.endAt, timeZone)?.offsetMinutes;
+  const range = startOffset !== undefined && endOffset !== undefined && showsOffsets(startOffset, endOffset)
+    ? `${dateTime.format(start)} (${utc(startOffset)}) – ${dateTime.format(end)} (${utc(endOffset)})`
+    : dateTime.formatRange(start, end);
+  return `${range}${zoneLabel}`;
+}
+
 // spec/app/calendar/agent.md, "Only the owner approves, and approving sends the change once, under a new number"; spec/app/calendar/agent.md, "A card that leaves out a field its change would set can be declined, never approved"
 /** The agent's change waiting for the owner, under way, or how it ended: over the days, and in Ask Alpha (sheet.tsx) with `className` placing it there and `bound` naming the one request it may show and decide. */
 export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: CalendarProps & { className?: string; request?: string }) {
@@ -1296,18 +1318,28 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
   const request = reqStore.find(a.filing);
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
   if (bound !== undefined && request?.id !== bound) return null;
-  if (a.stage === "Idle") return a.result in results ? <CalendarNotice>{results[a.result]}</CalendarNotice> : null;
+  if (a.stage === "Idle") {
+    const label = results[a.result];
+    if (label === undefined) return null;
+    // spec/app/calendar/agent.md, "How a change ended shows until the owner dismisses it or the agent proposes the next; a restart keeps it"
+    const dismiss = { type: "dismissResult" } as const;
+    return (
+      <CalendarNotice
+        className={className}
+        actions={agent.can(dismiss, "Owner") ? (
+          <CalendarNoticeAction aria-label="Dismiss calendar notice" onClick={() => void agent.send(dismiss, "Owner")}>
+            <X aria-hidden />
+          </CalendarNoticeAction>
+        ) : undefined}
+      >
+        {label}
+      </CalendarNotice>
+    );
+  }
   const row = shown.find(a.id);
   const expired = reqStore.isExpired(a.filing);
   const reqState: Changes.RequestState = expired ? "RequestExpired" : (request?.state ?? "RequestFailed");
   const f = request?.fields;
-  const start = f ? Date.parse(f.startAt) : NaN;
-  const end = f ? Date.parse(f.endAt) : NaN;
-  const hasTimes = Number.isFinite(start) && Number.isFinite(end) && start < end;
-  const allDayEnd = hasTimes && f?.isAllDay ? (new Date(end).setUTCHours(0, 0, 0, 0) === end ? end - 1 : end) : end;
-  const when = !hasTimes ? "No valid time" : f?.isAllDay
-    ? `${shortUtcDate.formatRange(start, Math.max(start, allDayEnd))} · All day`
-    : `${shortDate.format(start)} · ${hourMinute.formatRange(start, end)}`;
   // spec/app/calendar/agent.md, "Only the owner approves, and approving sends the change once, under a new number": the decision names the request this card shows
   const [approve, decline] = [{ type: "approve", filing: a.filing } as const, { type: "decline", filing: a.filing } as const];
   return (
@@ -1318,7 +1350,7 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
       {f ? (
         <dl>
           <dt className="sr-only">Title</dt><dd>{f.title || "Untitled event"}</dd>
-          <dt className="sr-only">When</dt><dd>{when}{hasTimes && f.timeZone ? ` (${f.timeZone})` : ""}</dd>
+          <dt className="sr-only">When</dt><dd>{proposalTime(f)}</dd>
           {f.location ? <><dt className="sr-only">Place</dt><dd>{f.location}</dd></> : null}
           <div><dt className="inline">Guests: </dt><dd className="inline">{f.attendees.length > 0 ? f.attendees.join(", ") : "No guests"}</dd></div>
           {f.description.trim() ? <><dt className="sr-only">Notes</dt><dd className="whitespace-pre-line">{f.description.trim()}</dd></> : null}

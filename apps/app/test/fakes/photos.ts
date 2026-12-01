@@ -1,7 +1,7 @@
 // spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/viewer.md, "Story: Look at a photo or video"
-import type { LibraryAccess, PermittedPhotosPlugin, PhotosPlugin, Reviewed } from "@elizaos/os-bridges";
+import type { DeviceLibraryPlugin, LibraryAccess, PermittedPhotosPlugin, PhotosPlugin, Reviewed } from "@elizaos/os-bridges";
 import { boardingPass } from "./img/boarding-pass.ts";
-import { plugin, type Faked } from "./phone.ts";
+import { plugin, rejection, type Faked } from "./phone.ts";
 
 const photo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+T5XQAAAAASUVORK5CYII=";
 
@@ -38,13 +38,17 @@ export interface PhotosScene {
   readonly editLookups: string[];
   selectedPicture?: (picture: Reviewed) => Promise<FixturePicture>;
   changeMany?: PhotosPlugin["changeMany"];
+  /** The albums the owner made on this phone. */
+  readonly albums: { id: string; name: string; revision: string; count: number; memberIds: string[] }[];
+  /** The deletions from the trash the phone prepared and has not yet carried out or cancelled, by confirmation. */
+  readonly preparedTrash: Map<string, string[]>;
 }
 
 export function photosScene(): PhotosScene {
   return {
     access: { scope: "denied", images: "denied", videos: "denied" },
     rows: [row(3, "Park.jpg", false), row(2, "Camera.jpg", true, `data:image/jpeg;base64,${boardingPass}`), row(1, "Original.jpg", false)],
-    watching: false, changed: () => {}, promptCount: 0, settingsOpens: 0, readCount: 0, saves: [], editLookups: [],
+    watching: false, changed: () => {}, promptCount: 0, settingsOpens: 0, readCount: 0, saves: [], editLookups: [], albums: [], preparedTrash: new Map(),
   };
 }
 
@@ -73,7 +77,8 @@ export function elizaPhotosPermissions(scene: PhotosScene): Faked {
 /** The native Photos plugin fixture talks to the real Eliza media bridge. */
 export function alphaPhotos(scene: PhotosScene): Faked {
   type Used = "libraryAccess" | "requestLibraryAccess" | "watchLibrary" | "list" | "listPermitted" | "read" | "readPermitted"
-    | "thumbnails" | "beginEdit" | "previewEdit" | "saveEdit" | "editResult" | "cancelEdit" | "albums" | "openLibrarySettings" | "changeMany";
+    | "thumbnails" | "beginEdit" | "previewEdit" | "saveEdit" | "editResult" | "cancelEdit" | "albums" | "openLibrarySettings" | "changeMany" | "changeAlbum"
+    | "prepareDeleteTrash" | "cancelDeleteTrash" | "deletePreparedTrash";
   type Originals = { readMessagePicture(input: Reviewed): Promise<FixturePicture>; readEmailPicture(input: Reviewed): Promise<FixturePicture> };
   return plugin<Pick<PhotosPlugin, Used> & Originals, { libraryChanged: undefined }>((emit) => {
     scene.changed = () => { if (scene.watching) emit("libraryChanged", undefined); };
@@ -91,6 +96,7 @@ export function alphaPhotos(scene: PhotosScene): Faked {
     const preview = { sessionId: session, operationId: session, image: photo, width: 1, height: 1, reduced: false, maxEdge: 1024, filter: "none", canReplace: true };
     let nextRowId = Math.max(0, ...scene.rows.map((item) => Number(ownedKey(item).replace(/^v:/, "")) || 0));
     let activeSession: string | undefined;
+    let confirmations = 0;
     let beganEdit = false;
     const savedEdits = new Map<string, { id: string; revision: string; replaced: boolean }>();
     return {
@@ -164,7 +170,59 @@ export function alphaPhotos(scene: PhotosScene): Faked {
         savedEdits.delete(session);
         return Promise.resolve();
       },
-      albums: () => Promise.resolve({ items: [] }),
+      prepareDeleteTrash: (selection) => {
+        const binned = scene.rows.filter((item) => item.trashed === true);
+        const asked = "items" in selection ? selection.items : binned.map((item) => ({ id: item.id, revision: item.mutationRevision ?? item.revision }));
+        const found = asked.flatMap(({ id, revision }) => binned.filter((item) => item.id === id && (item.mutationRevision ?? item.revision) === revision));
+        if (found.length !== asked.length) return Promise.reject(rejection("The trash changed", "LIBRARY_STALE"));
+        const confirmation = `trash-${++confirmations}`;
+        scene.preparedTrash.set(confirmation, found.map((item) => item.id));
+        return Promise.resolve({ confirmation, count: found.length });
+      },
+      cancelDeleteTrash: ({ confirmation }) => {
+        scene.preparedTrash.delete(confirmation);
+        return Promise.resolve();
+      },
+      deletePreparedTrash: ({ confirmation }) => {
+        const ids = scene.preparedTrash.get(confirmation);
+        if (ids === undefined) return Promise.reject(rejection("No deletion is prepared", "INVALID_ARGUMENT"));
+        scene.preparedTrash.delete(confirmation);
+        scene.rows.splice(0, scene.rows.length, ...scene.rows.filter((item) => !ids.includes(item.id)));
+        return Promise.resolve({ status: "deleted", deletedIds: ids, skippedIds: [], failedIds: [] });
+      },
+      albums: () => Promise.resolve({ items: scene.albums }),
+      changeAlbum: (change) => {
+        if (change.operation !== "create") return Promise.reject(rejection("No matching album change", "INVALID_ARGUMENT"));
+        if (scene.albums.some((album) => album.name === change.name)) return Promise.reject(rejection("An album has this name", "ALBUM_EXISTS"));
+        const made = { id: `album-${scene.albums.length + 1}`, name: change.name, revision: "1", count: 0, memberIds: [] };
+        scene.albums.push(made);
+        return Promise.resolve({ status: "saved", id: made.id, revision: made.revision });
+      },
+    };
+  });
+}
+
+/** Android's reviewed photo library, which Alpha's agent reads: the permitted items outside the trash, newest first, narrowed by kind, favourite and date as asked, and one item by id. */
+export function alphaPhotoLibrary(scene: PhotosScene): Faked {
+  return plugin<Pick<DeviceLibraryPlugin, "page" | "inspect">>(() => {
+    const permitted = () => scene.access.scope === "denied" ? [] : scene.rows.filter((item) => item.trashed !== true);
+    const shown = ({ owned: _owned, image: _image, ...item }: FixtureRow) => item;
+    return {
+      page: ({ kind, favorites, from, to, limit = 20 }) => {
+        const items = permitted().filter((item) => (kind === undefined || kind === "all" || item.kind === kind)
+          && (favorites === undefined || (item.favorite === true) === favorites) && (from === undefined || item.date >= from) && (to === undefined || item.date <= to))
+          .sort((a, b) => b.date - a.date);
+        const { scope, images, videos } = scene.access;
+        return Promise.resolve({
+          scope, imageAccess: images, videoAccess: videos, images: images !== "denied", videos: videos !== "denied",
+          canSelectMore: scope !== "full", canEditOthers: scope === "full", locked: false, version: "1",
+          items: items.slice(0, limit).map(shown), next: items.length > limit ? "older" : "",
+        });
+      },
+      inspect: ({ id }) => {
+        const item = permitted().find((row) => row.id === id);
+        return item === undefined ? Promise.reject(rejection("This item is unavailable", "NOT_FOUND")) : Promise.resolve(shown(item));
+      },
     };
   });
 }

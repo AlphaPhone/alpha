@@ -29,7 +29,7 @@ schema ResourcesFileSchema {
 export error OperatorFailed { problem: string, message?: string }
 
 /** The secrets each environment's operator supplies. */
-const providedSecrets = ["DATABASE_URL", "GOOGLE_CLIENT_SECRET", "GOOGLE_CONNECT_CLIENT_SECRET", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "CEREBRAS_API_KEY", "CARTESIA_API_KEY", "GOOGLE_MAPS_API_KEY"]
+const providedSecrets = ["DATABASE_URL", "INFERENCE_CACHE_URL", "INFERENCE_CACHE_TOKEN", "GOOGLE_CLIENT_SECRET", "GOOGLE_CONNECT_CLIENT_SECRET", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "CEREBRAS_API_KEY", "CARTESIA_API_KEY", "GOOGLE_MAPS_API_KEY"]
 /** The secrets the operator command generates once and keeps in the secrets file; it never rotates one. */
 const internalSecrets = ["CLOUD_DIGEST_KEY", "CLOUD_SEALING_KEY", "CLOUD_ENTITLEMENT_KEY", "EMAIL_CODE_SECRET", "GOOGLE_CONNECT_TOKEN_KEY"]
 /** The API Worker's secrets, each by the secrets file entry it is read from. */
@@ -38,6 +38,7 @@ const workerSecretSource: Readonly<Record<string, string>> = {
   EMAIL_CODE_SECRET: "EMAIL_CODE_SECRET", GOOGLE_CLIENT_SECRET: "GOOGLE_CLIENT_SECRET",
   GOOGLE_CONNECT_CLIENT_SECRET: "GOOGLE_CONNECT_CLIENT_SECRET", GOOGLE_CONNECT_TOKEN_KEY: "GOOGLE_CONNECT_TOKEN_KEY",
   STRIPE_SECRET_KEY: "STRIPE_SECRET_KEY", STRIPE_WEBHOOK_SECRET: "STRIPE_WEBHOOK_SECRET",
+  INFERENCE_CACHE_URL: "INFERENCE_CACHE_URL", INFERENCE_CACHE_TOKEN: "INFERENCE_CACHE_TOKEN",
   CEREBRAS_API_KEY: "CEREBRAS_API_KEY", CARTESIA_API_KEY: "CARTESIA_API_KEY",
   GOOGLE_MAPS_API_KEY: "GOOGLE_MAPS_API_KEY", SLACK_CLIENT_ID: "SLACK_CLIENT_ID", SLACK_APP_ID: "SLACK_APP_ID",
   SLACK_APP_TOKEN: "SLACK_APP_TOKEN", SLACK_SIGNING_SECRET: "SLACK_SIGNING_SECRET", TELEGRAM_API_ID: "TELEGRAM_API_ID",
@@ -127,6 +128,7 @@ export function generated(values: Readonly<Record<string, string>>): Record<stri
 /** Why the secrets cannot serve `environment`: a missing value, a key of the wrong Stripe mode, a malformed one, or a deployed Eliza Cloud host. */
 export function secretProblems(values: Readonly<Record<string, string>>, environment: CloudEnvironment): ReadonlyArray<string> {
   const problems = [...providedSecrets, ...internalSecrets].filter((name) => !values[name]).map((name) => `${name} is missing`)
+  if (values.INFERENCE_CACHE_URL && URL.parse(values.INFERENCE_CACHE_URL)?.protocol !== "https:") problems.push("INFERENCE_CACHE_URL must be an HTTPS Redis REST endpoint")
   const stripe = values.STRIPE_SECRET_KEY
   if (stripe && (!/^(sk|rk)_(live|test)_/.test(stripe) || !paymentKeyFits(environment === "production", /^(sk|rk)_live_/.test(stripe))))
     problems.push(environment === "production" ? "STRIPE_SECRET_KEY must be a live key in production" : "STRIPE_SECRET_KEY must be a test key in staging")

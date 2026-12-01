@@ -425,10 +425,21 @@ module pure {
   import { clockWords, meridiemOf, twelveHour } from "../../gen/app__voice.ts"
   import { withoutTurnTags } from "../assistant/words.ts"
 
+  const controlTags = ["APPROVAL", "PROPOSAL", "REVIEW", "DRAFT", "CALENDAR_APPROVAL", "EMAIL_DRAFT"] as const
+  const controlTagPattern = new RegExp(`\\[(${controlTags.join("|")})[^\\]]*\\]`, "gi")
+
+  function holdControlTag(text: string): string {
+    const open = text.lastIndexOf("[")
+    if (open < 0 || text.indexOf("]", open) >= 0) return text
+    const tail = text.slice(open + 1).toUpperCase()
+    return controlTags.some((tag) => tag.startsWith(tail) || tail.startsWith(tag)) ? text.slice(0, open) : text
+  }
+
   /** The reply's speakable text, without the agent's turn tag: each run of spaces is one space and each line break is kept as one, so no spoken form joins two lines. @throws {never} */
-  export function speakableText(text: string): string {
-    return withoutTurnTags(text)
-      .replace(/\[(APPROVAL|PROPOSAL|REVIEW|DRAFT|CALENDAR_APPROVAL|EMAIL_DRAFT)[^\]]*\]/gi, "")
+  export function speakableText(text: string, streaming = false): string {
+    const stripped = withoutTurnTags(text, streaming)
+      .replace(controlTagPattern, "")
+    return (streaming ? holdControlTag(stripped) : stripped)
       .replace(/:[ \t]*(?=\r?\n)/g, ".")
       .replace(/\s*\n\s*/g, "\n")
       .replace(/[^\S\n]+/g, " ")
@@ -591,15 +602,32 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput) {
     said += split.consumed
     for (const sentence of split.ready) say(sentence)
   }
+  const advance = (next: string, final: boolean): boolean => {
+    const already = shown.slice(0, said)
+    if (next.startsWith(already)) {
+      if (!final && shown.startsWith(next)) return false
+      shown = next
+    } else {
+      const trimmed = already.trimEnd()
+      if (trimmed !== "" && next.startsWith(trimmed) && (next.length === trimmed.length || /\s/.test(next.charAt(trimmed.length)))) {
+        shown = next
+        said = trimmed.length
+        if (!final && next === trimmed) return false
+      } else {
+        shown = next
+        said = 0
+      }
+    }
+    sayFrom(shown, final)
+    return true
+  }
   let awaitingFiles = false
   let proposing = false
   let usedDirect = false
   const feed = (written: string, provisional: boolean) => {
     if (provisional || proposing || turn <= memory.clearedThrough) return
-    const clean = speakableText(replyBlocks(written, true).words)
-    if (clean.length <= shown.length) return
-    shown = clean
-    sayFrom(clean, false)
+    const clean = speakableText(replyBlocks(written, true).words, true)
+    if (!advance(clean, false)) return
     // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": v119 45f6bed30 agent-adapter.ts:2253-2254 set the spoken text and the chat text in the same frame.
     memory.showSpoken(session, turn, written)
   }
@@ -626,9 +654,7 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput) {
   const ready = (fullText: string, actionResults: readonly { readonly action: string }[]) => {
     for (const { action } of actionResults) ran(action)
     if (proposing || turn <= memory.clearedThrough) return
-    const full = speakableText(replyBlocks(fullText).words)
-    if (full.length > shown.length) shown = full
-    sayFrom(full.length >= shown.length ? full : shown, true)
+    advance(speakableText(replyBlocks(fullText).words), true)
     memory.showSpoken(session, turn, fullText)
   }
   const hooks = { onPreview: feed, onAcknowledgment: cue, onReady: ready, onTool: ran }
@@ -638,12 +664,16 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput) {
       usedDirect = direct
       proposing = false
       awaitingFiles = false
+      shown = ""
+      said = 0
+      cued = false
+      toolRan = false
     },
     get usedDirect() { return usedDirect },
     get awaitingFiles() { return awaitingFiles },
     finishSpeech(finalText: string) {
-      const full = speakableText(replyBlocks(finalText).words)
-      sayFrom(full.length >= shown.length ? full : shown, true)
+      if (turn <= memory.clearedThrough) return
+      advance(speakableText(replyBlocks(finalText).words), true)
       memory.showSpoken(session, turn, finalText)
     },
   }
@@ -1086,8 +1116,10 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
         // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s": the cue plays on its own fiber so the reply's first sentence can drop or bound it.
         if (piece.cue && cue?.turn === turn) {
           heard = cue
-          try Effect.forkDetach(Effect.ensuring(ignore(bridge.playCue(session, turn, piece.text, () => memory.cueAudible(turn))),
-            sync(() => memory.endCue(turn, "Ended"))))
+          try Effect.forkDetach(Effect.ensuring(effect {
+            if (cue.phase !== "Preparing" || !(try current)) return
+            try ignore(bridge.playCue(session, turn, piece.text, () => memory.cueAudible(turn)))
+          }, sync(() => memory.endCue(turn, "Ended"))))
           return
         }
         let append = piece.append

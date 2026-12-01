@@ -45,8 +45,6 @@ export type AssistantComposerProps = Omit<ComponentProps<"div">, "children" | "o
   quote?: string;
   /** The message being written is an earlier one edited to send again. */
   editing?: boolean;
-  /** Raises the composer above the keyboard and the navigation bar by this many pixels while typing. */
-  lift?: number;
   /** Sends what is written; offered only when the message can be asked of the conversation. */
   onSend?: () => void;
   /** Stops the reply in flight, or takes back a message nothing was heard of. */
@@ -108,9 +106,9 @@ function keepComposerFocus(event: PointerEvent<HTMLButtonElement> | MouseEvent<H
  * @model spec/app/assistant/composer.md
  */
 export function AssistantComposer({
-  variant = "sheet", still = false, value, onValueChange, closed = false, notice, unavailable, attachments = [], limit = 4, quote, editing = false, lift,
+  variant = "sheet", still = false, value, onValueChange, closed = false, notice, unavailable, attachments = [], limit = 4, quote, editing = false,
   onSend, onStop, stopping = false, onAttach, onSearch, onTalk, onDictate, showUnavailableTalk = false, voice, onOpen, onType, leading, opener, placeholder, onFocusField, fieldRef, fieldPull, onRemoveAttachment, onPreviewAttachment, onUnquote, onStopEditing,
-  onBlur, onPointerDownCapture, onMouseDownCapture, onTouchStartCapture, onPointerCancelCapture, onClickCapture, onFocusCapture, className, style, ...props
+  onBlur, onPointerDownCapture, onMouseDownCapture, onTouchStartCapture, onPointerCancelCapture, onClickCapture, onFocusCapture, className, ...props
 }: AssistantComposerProps) {
   const written = value.trim() !== "" || attachments.length > 0;
   // spec/app/assistant/dock.md, "A press does one thing: a tap is never also a drag, and a late click never taps"
@@ -127,10 +125,49 @@ export function AssistantComposer({
   const pickedFiles = attachments.every(({ kind }) => kind === "image" || kind === "file");
   const frame = bar ? "mx-4 [--alpha-composer-rest:1.75rem]" : "mx-3 [--alpha-composer-rest:1.875rem]";
   const pull = useAssistantPull<HTMLTextAreaElement>(fieldPull, true);
-  /** Guards against iOS/WebKit touch taps on composer controls firing textarea blur with relatedTarget=null before click. */
+  /** Guards against touch taps on composer controls firing textarea blur with relatedTarget=null before click. */
   const pressingControlRef = useRef(false);
-  const markControlPress = (target: EventTarget | null) => {
-    if (target instanceof Element && target.closest(composerControl) !== null) pressingControlRef.current = true;
+  const pressListenersRef = useRef<AbortController | undefined>(undefined);
+  const disarmControlPress = useCallback(() => {
+    pressingControlRef.current = false;
+    pressListenersRef.current?.abort();
+    pressListenersRef.current = undefined;
+  }, []);
+  const markControlPress = (target: EventTarget | null, container: HTMLDivElement) => {
+    if (!(target instanceof Element) || target.closest(composerControl) === null) return;
+    disarmControlPress();
+    pressingControlRef.current = true;
+    const win = container.ownerDocument.defaultView;
+    if (!win) return;
+    const listeners = new AbortController();
+    pressListenersRef.current = listeners;
+    const onControl = (node: EventTarget | null) =>
+      node instanceof Element && container.contains(node) && node.closest(composerControl) !== null;
+    const onPointerUp = (event: Event) => {
+      if (!onControl(event.target)) disarmControlPress();
+    };
+    const onTouchEnd = (event: TouchEvent) => {
+      const touch = event.changedTouches[0];
+      if (!touch) {
+        disarmControlPress();
+        return;
+      }
+      const landed = container.ownerDocument.elementFromPoint?.(touch.clientX, touch.clientY) ?? null;
+      if (!onControl(landed)) disarmControlPress();
+    };
+    const onOutsideDown = (event: Event) => {
+      const targetNode = event.target;
+      if (!(targetNode instanceof Node && container.contains(targetNode))) disarmControlPress();
+    };
+    const { signal } = listeners;
+    win.addEventListener("pointerup", onPointerUp, { capture: true, passive: true, signal });
+    win.addEventListener("touchend", onTouchEnd, { capture: true, passive: true, signal });
+    win.addEventListener("pointercancel", disarmControlPress, { capture: true, passive: true, signal });
+    win.addEventListener("touchcancel", disarmControlPress, { capture: true, passive: true, signal });
+    win.addEventListener("pointerdown", onOutsideDown, { capture: true, passive: true, signal });
+    win.addEventListener("touchstart", onOutsideDown, { capture: true, passive: true, signal });
+    win.addEventListener("mousedown", onOutsideDown, { capture: true, passive: true, signal });
+    win.addEventListener("keydown", disarmControlPress, { capture: true, passive: true, signal });
   };
   const [seen, setSeen] = useState({ bar, compact, enter: 0 });
   if (seen.bar !== bar || seen.compact !== compact) {
@@ -140,49 +177,55 @@ export function AssistantComposer({
   const enter = seen.enter;
   const playedRef = useRef(0);
   const dockRef = useCallback((node: HTMLDivElement | null) => {
-    if (!node || enter === 0 || playedRef.current === enter || typeof node.animate !== "function") return;
-    playedRef.current = enter;
-    if (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    const motion = node.animate(rise.keyframes, rise.options);
-    motion.finished.catch(() => undefined);
-    return () => { motion.cancel(); };
-  }, [enter]);
+    if (!node) return;
+    let motion: Animation | undefined;
+    if (enter !== 0 && playedRef.current !== enter && typeof node.animate === "function") {
+      playedRef.current = enter;
+      if (typeof window === "undefined" || !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+        motion = node.animate(rise.keyframes, rise.options);
+        motion.finished.catch(() => undefined);
+      }
+    }
+    return () => {
+      motion?.cancel();
+      disarmControlPress();
+    };
+  }, [disarmControlPress, enter]);
   return (
     <div
       role={compact ? "group" : undefined}
       aria-label={compact ? "Assistant controls" : undefined}
       data-alpha-compact-dock={compact ? "" : undefined}
       data-host-chrome={bar ? "" : undefined}
-      className={cn("flex shrink-0 flex-col gap-2", frame, !compact && !targeting && !voice && "not-in-data-[alpha-native]:[--alpha-composer-fit:clamp(0px,calc((412px_-_100vw)_/_11),2px)]", "mb-[max(calc(var(--alpha-composer-rest)_-_var(--alpha-composer-fit,0px)),calc(var(--alpha-safe-bottom)_+_0.75rem))]", className)}
-      style={lift ? { marginBottom: lift, ...style } : style}
+      className={cn("flex shrink-0 flex-col gap-2", frame, !compact && !targeting && !voice && "not-in-data-[alpha-native]:[--alpha-composer-fit:clamp(0px,calc((412px_-_100vw)_/_11),2px)]", "mb-[max(calc(var(--alpha-composer-rest)_-_var(--alpha-composer-fit,0px)),calc(var(--alpha-safe-bottom)_+_0.75rem))] in-data-[alpha-covered]:mb-2", className)}
       onPointerDownCapture={(event) => {
-        if (event.button === 0) markControlPress(event.target);
+        if (event.button === 0) markControlPress(event.target, event.currentTarget);
         onPointerDownCapture?.(event);
       }}
       onTouchStartCapture={(event) => {
-        markControlPress(event.target);
+        markControlPress(event.target, event.currentTarget);
         onTouchStartCapture?.(event);
       }}
       onMouseDownCapture={(event) => {
-        if (event.button === 0) markControlPress(event.target);
+        if (event.button === 0) markControlPress(event.target, event.currentTarget);
         onMouseDownCapture?.(event);
       }}
       onPointerCancelCapture={(event) => {
-        pressingControlRef.current = false;
+        disarmControlPress();
         onPointerCancelCapture?.(event);
       }}
       onClickCapture={(event) => {
-        pressingControlRef.current = false;
+        disarmControlPress();
         onClickCapture?.(event);
       }}
       onFocusCapture={(event) => {
-        pressingControlRef.current = false;
+        disarmControlPress();
         onFocusCapture?.(event);
       }}
       onBlur={(event) => {
         const next = event.relatedTarget;
         if (pressingControlRef.current) {
-          pressingControlRef.current = false;
+          disarmControlPress();
           if (next === null || (next instanceof Element && event.currentTarget.contains(next))) return;
         }
         onBlur?.(event);

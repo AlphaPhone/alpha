@@ -1,9 +1,9 @@
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"; spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/composer.md, "Story: Send what I wrote"; spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"; spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"; spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"; spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"
 import {
-  Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, Button, AssistantConversation, AssistantGrabber, AssistantMessageDraftCard, AssistantNoticeCard, AssistantPhotoPreview, ConfirmDialog, Sheet, SheetContent, SmsReviewCard, Textarea,
-  type AssistantAttachment, type AssistantComposerProps, type AssistantPull, type AssistantDraftNoticeProps, type AssistantMessageProps, type AssistantTranscriptProps, type AssistantTurnNoteProps,
+  Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, Button, AssistantConversation, AssistantGrabber, AssistantNoticeCard, AssistantPhotoPreview, ConfirmDialog, Sheet, SheetContent, SmsReviewCard, Textarea,
+  type AssistantAttachment, type AssistantComposerProps, type AssistantPull, type AssistantDraftNoticeProps, type AssistantTranscriptProps, type AssistantTurnNoteProps,
 } from "@repo/ui";
-import { Effect, Option, type ManagedRuntime } from "effect";
+import { Effect, type ManagedRuntime } from "effect";
 import type * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { FileText, FileWarning } from "lucide-react";
 import { type FormEvent, type ReactNode, type RefObject, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -13,7 +13,7 @@ import { useMachine as useConversation } from "../../gen/app__assistant.react.ts
 import { Machine as AttachmentMachine, canOpenPicker } from "../../gen/app__assistant__attachments.effect.vibe";
 import { useMachine as useAttachments } from "../../gen/app__assistant__attachments.react.ts";
 import type { Machine as ChatsMachine } from "../../gen/app__assistant__chats.effect.vibe";
-import { loading as pageLoading } from "../../gen/app__assistant__chats.ts";
+import { loading as pageLoading, sendResumesFollowing } from "../../gen/app__assistant__chats.ts";
 import { useMachine as useCards } from "../../gen/app__assistant__cards.react.ts";
 import { offerShown } from "../../gen/app__assistant__cards.ts";
 import { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
@@ -21,7 +21,7 @@ import { type Composer as Writing, type Event as ComposerEvent, Machine as Compo
 import { enabled as composerAllows, maxFiles, textLimit } from "../../gen/app__assistant__composer.ts";
 import { useMachine as useComposer } from "../../gen/app__assistant__composer.react.ts";
 import type { Machine as DockMachine } from "../../gen/app__assistant__dock.effect.vibe";
-import { browserFieldPull, composerLift, isOpen as dockOpen, pill as dockPill, touched as dockTouched } from "../../gen/app__assistant__dock.ts";
+import { browserFieldPull, isOpen as dockOpen, pill as dockPill, touched as dockTouched } from "../../gen/app__assistant__dock.ts";
 import { useMachine as useDock } from "../../gen/app__assistant__dock.react.ts";
 import type { Machine as ReplyMachine } from "../../gen/app__assistant__reply.effect.vibe";
 import { live as replyLive, liveAddsToHistory } from "../../gen/app__assistant__reply.ts";
@@ -33,17 +33,24 @@ import { useMachine as useComms } from "../../gen/app__phone__comms.react.ts";
 import type { Machine as ContactMachine } from "../../gen/app__contacts.effect.vibe";
 import { useMachine as useContact } from "../../gen/app__contacts.react.ts";
 import { Machine as ShellMachine, showing } from "../../gen/app__shell.effect.vibe";
-import { Machine as CanvasMachine } from "../../gen/app__shell__keyboard.effect.vibe";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
+import type { Machine as CanvasMachine } from "../../gen/app__shell__keyboard.effect.vibe";
+import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { untimed } from "../runtime/index.vibe";
+import type { Machine as InboxMachine } from "../../gen/app__inbox.effect.vibe";
+import type { Machine as DraftsMachine } from "../../gen/app__inbox__drafts.effect.vibe";
 import { acceptMailReview, MailQuestions, type MailQuestion } from "../inbox/mail-context.vibe";
-import { MessagingBridge, type MessagingBridgeApi, type MessagingDraftProposal } from "../messaging/bridge.vibe";
+import type { Letters } from "../inbox/composer.vibe";
+import type { Mail } from "../inbox/gmail.vibe";
+import type { EmailDraftOffer } from "../inbox/handoff.vibe";
+import { EmailDraftReview } from "./EmailDraftReview.tsx";
+import type { MessagingBridge } from "../messaging/bridge.vibe";
 import { type Backs, home } from "../shell/index.vibe";
 import { isCommsView } from "../shell/views.tsx";
 import { type MediaCard, type MediaNote, MediaReview, namedReviewQuery } from "./media-review.vibe";
 import type { Agent } from "../platform/index.vibe";
-import { isIOS, native, type Device } from "../platform/index.vibe";
+import { native, type Device } from "../platform/index.vibe";
 import type { NoteStore } from "../platform/index.vibe";
 import type { Machine as NotesMachine } from "../../gen/app__notes.effect.vibe";
 import type { Documents } from "../platform/index.vibe";
@@ -71,7 +78,7 @@ import type { MapsCard } from "@elizaos/plugin-maps-client";
 import { type DictationKeyboard, useTalkKeyboard } from "../voice/useTalkKeyboard.ts";
 
 export interface AssistantProps {
-  runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail, unknown>;
   messageActions?: MessageActions;
   speech?: Pick<AssistantComposerProps, "onTalk" | "onDictate" | "showUnavailableTalk"> & {
     voicePanel?: (onKeyboard: DictationKeyboard) => ReactNode;
@@ -387,16 +394,6 @@ function DockHandle({ dock, variant, gesture, done }: DockHandleProps) {
   );
 }
 
-function readCanvasMetrics(runtime: AssistantProps["runtime"]): { bar: number; lift: number } {
-  const held = runtime.runSyncExit(Effect.gen(function* () {
-    const found = yield* Effect.serviceOption(CanvasMachine);
-    if (Option.isNone(found)) return { bar: 0, lift: 0 };
-    const state = yield* found.value.get();
-    return { bar: state.bar, lift: !isIOS() && state.covered ? Math.max(0, state.base.h - state.visible) : 0 };
-  }));
-  return held._tag === "Success" ? held.value : { bar: 0, lift: 0 };
-}
-
 function openLiveAttachments(
   runtime: AssistantProps["runtime"],
   attachments: ReturnType<typeof useAttachments>,
@@ -422,53 +419,6 @@ function openLiveAttachments(
     if (room <= 0 || !canOpenPicker(live.value.picker, room)) return;
     void runtime.runPromise(openAttachmentPicker({ binding: live.value.comp.binding, slot: live.value.comp.read.ticket, revision: live.value.conv.context.revision, authority }, room));
   });
-}
-
-function draftMessageCards(
-  drafts: ReadonlyArray<MessagingDraftProposal>,
-  bridge: MessagingBridgeApi,
-  runSend: (id: string) => void,
-  runOpen: (draft: MessagingDraftProposal) => void,
-): (AssistantMessageProps & { id: string })[] {
-  return drafts.map((draft) => ({
-    id: `messaging-draft-${draft.id}`,
-    author: "alpha",
-    text: "",
-    children: (
-      <AssistantMessageDraftCard
-        platform={draft.platform}
-        target={draft.target}
-        replyContext={draft.replyContext}
-        body={draft.body}
-        onBodyChange={(body) => bridge.editDraft(draft.id, body)}
-        status={draft.status}
-        error={draft.error}
-        settled={draft.settled}
-        onSend={() => runSend(draft.id)}
-        onOpenInApp={() => runOpen(draft)}
-        onDecline={() => bridge.declineDraft(draft.id)}
-      />
-    ),
-  }));
-}
-
-function useMessagingDrafts(
-  runtime: AssistantProps["runtime"],
-  shell: ReturnType<typeof useShell>,
-): (AssistantMessageProps & { id: string })[] {
-  const bridge = useMemo(() => runtime.runSync(MessagingBridge), [runtime]);
-  const store = useMemo(() => ({ subscribe: (listener: () => void) => bridge.subscribe(listener), snapshot: () => bridge.snapshot() }), [bridge]);
-  const snap = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
-  return draftMessageCards(
-    snap.drafts,
-    bridge,
-    (id) => { void runtime.runPromise(bridge.sendDraft(id)); },
-    (draft) => {
-      void runtime.runPromise(bridge.openDraftInApp(draft.id));
-      const openView = { type: "openView", view: draft.platform } as const;
-      if (shell.can(openView)) void shell.send(openView);
-    },
-  );
 }
 
 function useExternal<T>(store: { readonly subscribe: (listener: () => void) => () => void; readonly snapshot: () => T }): T {
@@ -592,7 +542,6 @@ function useAssistantTranscript({ runtime, board, seen, conversation, chats, wri
   messageActions, onPreview, open, interim, retry, calendarReview, writingNow }: TranscriptOptions): AssistantTranscriptProps | undefined {
   const [talking, shown] = [conversation.state, chats.state];
   const calendar = useSyncExternalStore(asked.subscribe, asked.snapshot);
-  const draftCards = useMessagingDrafts(runtime, shell);
   const holdMessage = useCallback((held: () => void) => {
     const fiber = runtime.runFork(holdMessagePress(held));
     return () => fiber.interruptUnsafe();
@@ -673,13 +622,25 @@ function useAssistantTranscript({ runtime, board, seen, conversation, chats, wri
   const endedUnder = filer !== undefined && drawn.some((row) => row.id === filer) ? filer : undefined;
   // spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it"
   const notes = talking.context.sensitive ? [] : seen.mediaNotes.filter((note) => note.conversation === shown.chosen);
+  const currentConversationId = board.known(shown.chosen)?.record.id;
+  const emailOffers = talking.context.sensitive ? [] : seen.emailDrafts.filter((item) =>
+    currentConversationId !== undefined ? item.conversationId === currentConversationId : shown.chosen > 0 && item.conversation === shown.chosen);
+  const emailRow = (item: EmailDraftOffer) => ({
+    id: `email draft ${item.id}`,
+    author: "alpha" as const,
+    text: "",
+    children: <EmailDraftReview runtime={runtime} board={board} offer={item} />,
+  });
+  const emailDrawn = (item: EmailDraftOffer) => drawn.some((row) => row.id === item.message);
   const offerDrawn = (note: MediaNote) => note.offer !== undefined && drawn.some((row) => row.id === note.offer?.reply);
   const receipt = (note: MediaNote) => ({ id: `media result ${note.offer?.card ?? "latest"}`, author: "alpha" as const, text: "", children: <AssistantDeviceReceipt text={note.text} /> });
   const under = (placed: typeof rows.messages) => placed.flatMap((row) => {
     const chips = notes.filter((note) => offerDrawn(note) && note.offer?.reply === row.id);
+    const emailCards = emailOffers.filter((item) => emailDrawn(item) && item.message === row.id).map(emailRow);
     const offer = chips.every((note) => note.offer === undefined || offerShown(note.offer.only, seen.media.some((card) => card.id === note.offer?.card), true));
-    return [...(offer ? [row] : []), ...chips.map(receipt), ...(row.id === endedUnder ? calendarCard : [])];
+    return [...(offer ? [row] : []), ...chips.map(receipt), ...emailCards, ...(row.id === endedUnder ? calendarCard : [])];
   });
+  const unplacedEmailDrafts = emailOffers.filter((item) => !emailDrawn(item)).map(emailRow);
   const offer = seen.recordingSummary;
   const recordingSummary = offer !== undefined && !talking.context.sensitive && offer.conversation === shown.chosen
     && lines.some((line) => !line.mine && line.id === offer.message)
@@ -692,10 +653,11 @@ function useAssistantTranscript({ runtime, board, seen, conversation, chats, wri
   const failed = failure === undefined || (readAgain && !liveAddsToHistory(failure.kind, liveFix, failure.waitMs)) ? [] : [{ id: "failure", author: "alpha", text: "", children: <ReplyFailure kind={failure.kind} fix={liveFix} waitMs={failure.waitMs} cutOff={failure.cutOff} live onRetry={retry} onSettings={settingsAction ? onSettings : undefined} /> } as const];
   return {
     ...rows,
+    send: { id: talking.turn.send.id, resumesAfter: (previous) => sendResumesFollowing(later === undefined, previous, talking.turn.send.id) },
     messages: under(rows.messages),
     messagesAfterLater: rows.messagesAfterLater && under(rows.messagesAfterLater),
     holdMessage: open ? holdMessage : undefined,
-    liveMessages: [...writingReply, ...draftCards, ...failed, ...mediaCards, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary],
+    liveMessages: [...writingReply, ...failed, ...mediaCards, ...unplacedEmailDrafts, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary],
     interim: open && shown.around === 0 && !talking.context.sensitive ? interim : undefined,
     position: { page: `${shown.chosen}/${shown.page.ticket}`, around: board.messageId(shown.around), earlier, later },
     visible: open,
@@ -708,6 +670,15 @@ function useAssistantTranscript({ runtime, board, seen, conversation, chats, wri
     onReturnToOriginal: chats.can({ type: "returnToOriginal", ...free }) ? () => void chats.send({ type: "returnToOriginal", ...free }) : undefined,
   };
 }
+
+function revealComposerField(field: HTMLTextAreaElement | null, visible: boolean) {
+  if (!field) return;
+  field.hidden = !visible;
+  field.classList.toggle("hidden", !visible);
+  if (visible) field.focus();
+  else field.blur();
+}
+
 /** @model spec/app/assistant/index.md */
 export function Assistant({ runtime, messageActions, speech, canReadAloud = false, onBack, calendarReview }: AssistantProps) {
   const conversation = useConversation(runtime);
@@ -718,6 +689,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const search = useSearch(runtime);
   const shell = useShell(runtime);
   const dock = useDock(runtime);
+  const canvas = useCanvas(runtime).state;
   const comms = useComms(runtime);
   const contact = useContact(runtime).state;
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
@@ -742,7 +714,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
     takeFocus(element);
   }, [assistantDetent, compact, takeFocus]);
   const { drawn: live, underlay, leaving, style: sheetStyle, ref: sheetRef, gesture, done } = useSheetFollow({
-    dock, detent: assistantDetent, pill: compact, comms: onComms, voice: dock.state?.voice ?? false,
+    dock, canvas, detent: assistantDetent, pill: compact, comms: onComms, voice: dock.state?.voice ?? false,
     canLand: (detent) => detent === assistantDetent || shell.can({ type: "raise", detent }) || shell.can({ type: "goBack" }),
   });
   const [talking, shown, writing, finding] = [conversation.state, chats.state, composer.state, search.state];
@@ -819,8 +791,6 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const view = talking.context.showing.tag === "App" ? talking.context.showing.view : "Home";
   const full = assistantDetent === "Full";
   const textAsk = shell.state?.textAsk.tag === "TextAskVisit";
-  const canvasMetrics = readCanvasMetrics(runtime);
-  const lift = assistantDetent === "Typing" ? composerLift(true, canvasMetrics.lift, 0) : 0;
   const raiseAll = (asks: ReturnType<typeof dockTouched>) => {
     for (const ask of asks) if (ask.tag === "Raise" && shell.can({ type: "raise", detent: ask.detent })) void shell.send({ type: "raise", detent: ask.detent });
   };
@@ -835,13 +805,14 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
     if (!shell.can(typing)) return;
     if (dock.state?.tucked) void dock.send({ type: "putAway", now: untimed });
     focusOnRevealRef.current = true;
-    void shell.send(typing).then((sent) => { if (sent._tag === "Failure") focusOnRevealRef.current = false; });
     const field = composerRef.current;
-    if (field) {
-      field.hidden = false;
-      field.classList.remove("hidden");
-      field.focus();
-    }
+    void shell.send(typing).then((sent) => {
+      if (sent._tag === "Failure") {
+        focusOnRevealRef.current = false;
+        revealComposerField(field, false);
+      }
+    });
+    revealComposerField(field, true);
   };
   const draftEditable = composer.can({ type: "edit", blank: false, long: false });
   const pullFromField = shell.state && browserFieldPull(shell.state, seen.typed === "", draftEditable);
@@ -898,7 +869,6 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
         composer={{
           ...speechProps,
           className: compact ? "[&>div]:pointer-events-auto [&>section]:pointer-events-auto" : undefined,
-          lift: lift > 0 ? lift : undefined,
           ...(live && !open ? { variant: "bar" as const } : {}),
           voice: voicePanel ?? renderVoice?.({ compactDock: compact, atBar: assistantDetent === "Bar" }),
           onDictate: onComms || inFlight(talking.turn) || !speech?.onDictate ? undefined : () => {

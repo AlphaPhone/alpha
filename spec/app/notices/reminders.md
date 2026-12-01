@@ -5,9 +5,10 @@ The owner's reminders on the phone, as Alpha last read them: each is a
 read of the whole list, which shows only its newest answer, marks the list
 stale when it may be out of date and says once that it could not be read;
 it lets the agent leave only a few creations unconfirmed at a time; and it
-picks every reminder up once after a restart. Reminders have no view of
-their own: Calendar and Home show this list. The cloud agent's feed of
-owner reminders is the cloud area's.
+picks every reminder up once after a restart. No screen shows this desk:
+the owner sees and changes their reminders in [Reminders](../reminders/index.md),
+which Calendar and Home read. The cloud agent's feed of owner reminders is
+the cloud area's.
 
 ## Story: See my reminders as they are
 

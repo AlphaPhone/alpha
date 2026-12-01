@@ -8,22 +8,18 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { at, mounts } from "../src/areas.ts";
+import { accountRuntime } from "../src/account/index.tsx";
 import { adopt, earlierSlot, keptAt, vaulted } from "../src/platform/adoption.vibe";
 import { Agent, type Reached, viewDiagnostic } from "../src/platform/agent.vibe";
 import { plugin as capacitorPlugin } from "../src/platform/capacitor.ts";
 import { CameraPort, browserCamera, ownedCaptureId } from "../src/platform/camera.vibe";
 import { Cloud, cloudAsked, cloudJsonBody } from "../src/platform/cloud.vibe";
 import { Device, testMocks } from "../src/platform/device.vibe";
-import { boundWaitSeconds, createPkcePair, mapHttpFailure, parseRetryAfter } from "../src/platform/messaging.vibe";
 import { NetworkLocation } from "../src/platform/networkLocation.vibe";
 import { pageSpeechBase } from "../src/platform/pageSpeech.ts";
-import { Garbled, Refused, isDeclinedStatus, outcomeOf, resetOf } from "../src/platform/remote.vibe";
-import { assertSlackUserToken } from "../src/platform/slack.vibe";
-import { Telegram, telegramAt } from "../src/platform/telegram.vibe";
+import { Garbled, type Refused, isDeclinedStatus, outcomeOf, resetOf } from "../src/platform/remote.vibe";
 import { VoiceBridge } from "../src/platform/voice.vibe";
 import { type Slot, Vault } from "../src/platform/vault.vibe";
-import * as HttpClient from "effect/http/HttpClient";
-import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { listenerCount } from "./fakes/phone.ts";
 import type { Platform } from "../src/platform/platform.vibe";
 import { type Alpha, area } from "../src/runtime/area.tsx";
@@ -51,7 +47,8 @@ it("Move between Home and the apps on an Alpha image, where a screen that throws
   // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it": the phone admits them by the plugins its host registered, and the broken layer over Home took nothing away.
   await until(alpha, alpha.runtime, Shell, (s) => s.image && s.contacts);
   // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram and Slack carry a badge, only when something waits there, and no tile does while Home is being edited": a tile's name is its app's, with what waits there said after it.
-  expect(["Phone", "Messages", "Contacts"].map((name) => Boolean(button(new RegExp(`^${name}(?![A-Za-z])`))))).toEqual([true, true, true]);
+  // spec/app/home/tiles.md, "Home's defaults use the product's Home order, and Home holds at most 4096 tiles": Contacts, though admitted, has no tile.
+  expect(["Phone", "Messages", "Contacts"].map((name) => Boolean(button(new RegExp(`^${name}(?![A-Za-z])`))))).toEqual([true, true, false]);
 
   // spec/app/shell/index.md, "Opening an app shows it on top and lowers Ask Alpha to its bar"
   for (const view of ["Files", "Maps"]) {
@@ -64,18 +61,6 @@ it("Move between Home and the apps on an Alpha image, where a screen that throws
     expect(Boolean(button("Notes"))).toBe(true);
   }
   reported.mockRestore();
-});
-
-it('keeps an unconfigured messaging route on the phone (spec/app/platform/index.md, "Story: Ship only what this build allows")', async () => {
-  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected request"));
-  try {
-    const { alpha } = await open({ ...scene(), phone: true }, only("home"));
-    const account = await alpha.runtime.runPromiseExit(Effect.flatMap(Telegram, (telegram) => telegram.getMe("session-test")));
-    const updates = await alpha.runtime.runPromiseExit(Effect.flatMap(Telegram, (telegram) => Stream.runDrain(telegram.updatesStream("session-test"))));
-    expect([failed(account)?._tag, failed(updates)?._tag, fetch.mock.calls]).toEqual(["Unsent", "Unsent", []]);
-  } finally {
-    fetch.mockRestore();
-  }
 });
 
 // spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
@@ -150,6 +135,10 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     // spec/app/platform/index.md, "The agent hears the device headers a request names, on the phone as in a browser"
     expect(await call(HttpClientRequest.setHeader(heard, "x-eliza-device-id", "phone-1"))).toEqual(Exit.succeed({ "x-eliza-device-id": "phone-1" }));
     expect(failed(await call(HttpClientRequest.setHeader(heard, "authorization", "Bearer not-the-page's")))?._tag).toBe("Unsent");
+    // spec/app/platform/index.md, "A route the phone's gate does not carry reads as the agent's own 404"
+    world.platform.unlisted.add("/api/platform/heard");
+    if (phone) expect(failed(await call(heard))).toMatchObject({ _tag: "Refused", status: 404 });
+    world.platform.unlisted.clear();
     // spec/app/platform/index.md, "A request or stream Alpha stops waiting for is withdrawn from the phone, and may still have reached the agent"
     const first = alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => Stream.runCollect(Stream.take(agent.events(HttpClientRequest.post("/api/platform/drip")), 1))));
     expect(await first).toEqual(["first"]);
@@ -499,11 +488,13 @@ async function keptOver(stored: ReadonlyMap<string, unknown>) {
   await drawn(() => Promise.all(runtimes.map((runtime) => runtime.runPromise(Effect.void))));
   const machines = await Promise.all(keptRecords.map(async ({ key }) => [key, (await machineOf(key)).Machine] as const));
   const states = async () => new Map(await Promise.all(machines.map(async ([key, Machine]) => {
-    for (const runtime of runtimes) {
+    const owners: readonly Running[] = key === "alpha/app/account/signIn@1" ? [accountRuntime(alpha)] : runtimes;
+    for (const runtime of owners) {
       const found = await runtime.runPromise(Effect.serviceOption(Machine));
       if (Option.isSome(found)) return [key, await runtime.runPromise(found.value.get())] as const;
     }
-    return [key, undefined] as const;
+    const persisted = localStorage.getItem(key);
+    return [key, persisted === null ? undefined : (await machineOf(key)).parseState(JSON.parse(persisted))] as const;
   })));
   let settled = await states();
   for (let turn = 0, steady = 0; turn < 50 && steady < 3; turn++) {
@@ -574,20 +565,10 @@ it("Ship only what this build allows: test mocks are admitted only when ELIZA_DE
 });
 
 // spec/kit/attempt.md, "A sent attempt ends as its own answer says, or as unknown when no answer can be trusted"; spec/app/platform/index.md, "A refusal carries a wait only when the other side answered 429 with a whole number of seconds, at most a day"
-it("Platform boundary invariants: singleton Capacitor proxies, honest Garbled/408/429 outcomes, bounded waits, Slack user tokens, PKCE fallback, and external_primary capture ids", async () => {
+it("Platform boundary invariants: singleton Capacitor proxies, honest Garbled/408/429 outcomes, and external_primary capture ids", () => {
   expect(capacitorPlugin("AlphaTestSingleton")).toBe(capacitorPlugin("AlphaTestSingleton"));
   expect(outcomeOf(new Garbled({ cause: "bad json" }))).toEqual({ confirmed: false, known: false });
   expect([isDeclinedStatus(400), isDeclinedStatus(408), isDeclinedStatus(429)]).toEqual([true, false, false]);
-  expect([parseRetryAfter(undefined), parseRetryAfter("30"), parseRetryAfter("86401"), boundWaitSeconds(86400), boundWaitSeconds(999999)]).toEqual([undefined, 30, undefined, 86400, undefined]);
-  const ungivenRateLimit = mapHttpFailure("slack", new Refused({ status: 429 }));
-  expect(ungivenRateLimit._tag === "RateLimited" ? ungivenRateLimit.retryAfter : "other").toBeUndefined();
-  expect(await Effect.runPromise(assertSlackUserToken("xoxp-user"))).toBe("xoxp-user");
-  expect(await Effect.runPromise(assertSlackUserToken("xoxe.xoxp-rotated"))).toBe("xoxe.xoxp-rotated");
-  for (const rejected of ["xoxb-bot", "xoxe.xoxb-rotated-bot", "xapp-app"]) {
-    expect(failed(await Effect.runPromiseExit(assertSlackUserToken(rejected)))?._tag).toBe("BotTokenRejected");
-  }
-  const pkce = await Effect.runPromise(createPkcePair());
-  expect([pkce.method, pkce.verifier.length > 0, pkce.challenge.length > 0]).toEqual(["S256", true, true]);
   expect([
     ownedCaptureId("content://media/external/images/media/42", false),
     ownedCaptureId("content://media/external_primary/video/media/99", true),
@@ -710,16 +691,6 @@ it('Browser camera releases audio track on recorder error and clears film on int
     if (originalCaptureStream) Object.defineProperty(HTMLCanvasElement.prototype, "captureStream", originalCaptureStream);
     else Reflect.deleteProperty(HTMLCanvasElement.prototype, "captureStream");
   }
-});
-
-it('Telegram signIn handles 200 SESSION_PASSWORD_NEEDED responses (spec/app/platform/index.md, "Story: Talk to the resident agent")', async () => {
-  const client = Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) =>
-    Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({
-      ok: false, error_code: 401, error_message: "SESSION_PASSWORD_NEEDED", hint: "pet", pending_auth_id: "pa-1",
-    }, { status: 200 })))));
-  const result = await Effect.runPromise(Effect.flatMap(Telegram, (telegram) => telegram.signIn("+15551234567", "hash-1", "12345"))
-    .pipe(Effect.provide(Layer.provide(telegramAt("http://telegram.test"), client))));
-  expect(result).toEqual({ kind: "PasswordRequired", hint: "pet", pendingAuthId: "pa-1" });
 });
 
 it('Cloud fetch preserves Request metadata and parses empty or non-JSON bodies without throwing (spec/kit/read.md, "Story: Read from outside")', () => {

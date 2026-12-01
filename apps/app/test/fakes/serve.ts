@@ -57,17 +57,15 @@ export function fakePhone(): Plugin {
 }
 
 /**
- * The fake agent, cloud, Slack, and Telegram at the dev server's /agent, /cloud, /slack, and /telegram, from the routes the journeys use, so that `pnpm dev`
+ * The fake agent and cloud at the dev server's /agent and /cloud, from the routes the journeys use, so that `pnpm dev`
  * and the explore stage run with no agent; `apply: "serve"` keeps it out of every build. With `real` the agent is the one at that address.
  * With `phone` the page reaches them through the fake phone's plugins, as on an Alpha image.
  */
 export function fakes(real?: string, phone = false): Plugin {
-  const { agent, cloud, slack, telegram } = services(developed(scene()));
+  const { agent, cloud } = services(developed(scene()));
   function attach(server: Pick<ViteDevServer, "middlewares">) {
     if (real === undefined) server.middlewares.use("/agent", (incoming, outgoing) => void relay(agent, incoming, outgoing));
     server.middlewares.use("/cloud", (incoming, outgoing) => void relay(cloud, incoming, outgoing));
-    server.middlewares.use("/slack", (incoming, outgoing) => void relay(slack, incoming, outgoing));
-    server.middlewares.use("/telegram", (incoming, outgoing) => void relay(telegram, incoming, outgoing));
   }
   return {
     name: "alpha-fakes",

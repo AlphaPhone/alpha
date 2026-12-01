@@ -3,8 +3,6 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import type { TestProject } from "vitest/node";
-import { startSlackProvider } from "./providers/slack-provider.ts";
-import { startTelegramProvider } from "./providers/telegram-provider.ts";
 import { type Agent, type Cloud, type DeviceKey, characterOf, scratch, startAgent, startCloud } from "./services.ts";
 
 /** What a journey is told of its owner: where their agent, the cloud and the scripted model answer, and their account and device key. */
@@ -20,10 +18,6 @@ declare module "vitest" {
   export interface ProvidedContext {
     /** Where this run's eliza services are asked for. */
     eliza: string;
-    /** Loopback origin of the stateful Slack user-account HTTP+SSE provider. */
-    slackOrigin: string;
-    /** Loopback origin of the stateful Telegram user-account HTTP+SSE provider. */
-    telegramOrigin: string;
   }
 }
 
@@ -66,26 +60,10 @@ export default async function setup(project: TestProject) {
     }
     asked.then((found) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(found)), (cause: unknown) => response.writeHead(500).end(String(cause)));
   });
-  let slack: Awaited<ReturnType<typeof startSlackProvider>> | undefined;
-  let telegram: Awaited<ReturnType<typeof startTelegramProvider>> | undefined;
-  try {
-    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-    slack = await startSlackProvider();
-    telegram = await startTelegramProvider();
-  } catch (cause) {
-    server.close();
-    await slack?.stop().catch(() => undefined);
-    await telegram?.stop().catch(() => undefined);
-    fs.rmSync(state, { recursive: true, force: true });
-    throw cause;
-  }
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   project.provide("eliza", `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
-  project.provide("slackOrigin", slack.origin);
-  project.provide("telegramOrigin", telegram.origin);
   return async () => {
     server.close();
-    await slack.stop();
-    await telegram.stop();
     await Promise.allSettled([...owners.values()]);
     for (const agent of agents) await agent.stop();
     await (await cloud?.catch(() => undefined))?.stop();

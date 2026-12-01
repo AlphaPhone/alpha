@@ -1,385 +1,328 @@
-// spec/kit/read.md, "Story: Read from outside"; spec/kit/attempt.md, "Story: Do something outside, once"
-import { type Route, feed, readJsonBody } from "./routes.ts";
+// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+import type {
+  SlackAccountView, SlackActivityView, SlackConversationView, SlackDraftView, SlackMessageView, SlackSendRequest, SlackUserView,
+} from "@elizaos/plugin-slack-client";
+import type { Person, Proposal, Status, TelegramChat, TelegramMessage } from "@elizaos/plugin-telegram-client";
+import { type Faked, plugin } from "./phone.ts";
+import { type Route, readJsonBody } from "./routes.ts";
 
-import type { HttpOptions } from "@capacitor/core";
-import deployments from "@repo/deployment/deployments.json" with { type: "json" };
-import type { Faked } from "./phone.ts";
-import type { MessagingNoticeFilter, MessagingNoticeTarget } from "../../src/platform/messaging-notices.vibe";
-import type { ProviderName } from "../../src/platform/messaging.vibe";
-
-/** Android's private posted-notification tray, permission settings and single-use activity returns. */
-export function messagingNoticePhone() {
-  type Entry = { readonly token: string; readonly target: MessagingNoticeTarget; readonly title: string; readonly body: string };
-  const enabled = new Set<ProviderName>();
-  const entries = new Map<string, Entry>();
-  const visible = new Map<ProviderName, MessagingNoticeTarget>();
-  let pending: Entry | undefined;
-  let signal = () => {};
-  const matches = (target: MessagingNoticeTarget, filter: MessagingNoticeFilter) =>
-    Object.entries(filter).every(([key, value]) => Reflect.get(target, key) === value);
-  const withdraw = (filter: MessagingNoticeFilter) => {
-    for (const [token, item] of entries) if (matches(item.target, filter)) entries.delete(token);
-    if (pending !== undefined && matches(pending.target, filter)) pending = undefined;
-  };
-  const setAllowed = (provider: ProviderName, allowed: boolean) => {
-    if (allowed) enabled.add(provider);
-    else {
-      enabled.delete(provider);
-      withdraw({ provider });
-    }
-    signal();
-  };
-  const plugins: Readonly<Record<string, Faked>> = {
-    AlphaMessagingNotices: (emit, onUnplug) => {
-      signal = () => emit("messagingNoticesChanged", {});
-      onUnplug?.(() => { signal = () => {}; visible.clear(); });
-      return {
-        status: ({ provider }: { provider: ProviderName }) => ({ allowed: enabled.has(provider) }),
-        configure: ({ provider }: { provider: ProviderName }) => setAllowed(provider, true),
-        front({ provider, target }: { provider: ProviderName; target?: MessagingNoticeTarget }) {
-          if (target === undefined) visible.delete(provider);
-          else if (provider === target.provider) visible.set(provider, target);
-        },
-        post({ target, title, body }: Omit<Entry, "token">) {
-          const current = visible.get(target.provider);
-          if (!enabled.has(target.provider) || current !== undefined && matches(current, target)) return { posted: false };
-          for (const [token, item] of entries) if (matches(item.target, target)) entries.delete(token);
-          const token = crypto.randomUUID();
-          entries.set(token, { target, title, body, token });
-          return { posted: true };
-        },
-        withdraw,
-        pendingTap: ({ provider }: { provider: ProviderName }) => pending?.target.provider === provider ? { token: pending.token, target: pending.target } : {},
-        consumeTap({ token }: { token: string }) {
-          if (pending?.token === token) pending = undefined;
-        },
-      };
-    },
-  };
-  return {
-    plugins, setAllowed, posted: () => [...entries.values()], pending: () => pending?.token,
-    tap(token: string) {
-      const selected = entries.get(token);
-      if (selected === undefined) return false;
-      entries.delete(token);
-      pending = selected;
-      signal();
-      return true;
-    },
-  };
-}
-
-/** Android's browser and HTTP transport talking to the local Slack provider, with the phone's registered return address. */
-export function slackPhone(origin: string, options: { readonly beforeReturn?: () => void; readonly initialExpirySeconds?: number; readonly beforeReply?: (path: string, body: string) => Promise<void> } = {}): Readonly<Record<string, Faked>> {
-  return {
-    AlphaSlackOAuth: () => ({
-      async authorize({ url }: { url: string }) {
-        const authorize = new URL(url);
-        if (authorize.origin !== "https://slack.com" || authorize.pathname !== "/oauth/v2/authorize") throw new Error("Unexpected consent address");
-        const consent = new URL(authorize.pathname + authorize.search, origin);
-        consent.searchParams.set("auto_approve", "1");
-        const answer = await fetch(consent, { redirect: "manual" });
-        const returned = new URL(answer.headers.get("location") ?? "");
-        if (returned.protocol !== "alphaphone:" || returned.host !== "slack" || returned.pathname !== "/oauth/callback") throw new Error("Unexpected phone callback");
-        options.beforeReturn?.();
-        return { state: returned.searchParams.get("state"), code: returned.searchParams.get("code"), error: "" };
-      },
-      async request(request: Omit<HttpOptions, "data"> & { data?: string }) {
-        const url = new URL(request.url);
-        if (url.pathname === "/.well-known/alpha-slack") {
-          if (url.origin !== deployments.production.cloud || request.headers?.authorization) throw new Error("Unexpected registration request");
-        } else if (url.pathname === "/api/slack/oauth" || url.pathname === "/api/slack/events/read") {
-          if (url.origin !== deployments.production.cloud || request.method !== "POST") throw new Error("Unexpected cloud mailbox request");
-        } else if (url.origin !== "https://slack.com") throw new Error("Unexpected Slack host");
-        if (["/api/oauth.v2.access", "/api/slack/oauth"].includes(url.pathname) && !request.headers?.["content-type"]?.startsWith("application/x-www-form-urlencoded"))
-          throw new Error("Slack only accepts form fields at its OAuth endpoint");
-        const answer = await fetch(new URL(url.pathname + url.search, origin), {
-          method: request.method, headers: request.headers, body: request.data,
-        });
-        let data = await answer.text();
-        await options.beforeReply?.(url.pathname, data);
-        if (options.initialExpirySeconds !== undefined && ["/api/oauth.v2.access", "/api/slack/oauth"].includes(url.pathname) && new URLSearchParams(request.data).has("code")) {
-          const grant: unknown = JSON.parse(data);
-          if (grant && typeof grant === "object" && "authed_user" in grant && grant.authed_user && typeof grant.authed_user === "object")
-            data = JSON.stringify({ ...grant, authed_user: { ...grant.authed_user, expires_in: options.initialExpirySeconds } });
-        }
-        return { status: answer.status, headers: Object.fromEntries(answer.headers), data };
-      },
-    }),
-  };
-}
-
+/** The owner's Slack as the agent's routes hold it: its accounts, conversations, messages, drafts and the changes it numbered. */
 export interface SlackScene {
-  teamId: string;
-  teamName: string;
-  userId: string;
-  userName: string;
-  token: string;
-  revoked: boolean;
-  readonly channels: Array<{ id: string; name: string; is_private?: boolean; is_im?: boolean; is_muted?: boolean; messages: Array<{ ts: string; user: string; text: string; thread_ts?: string }> }>;
-  readonly posted: Array<{ channel: string; text: string; ts: string; thread_ts?: string }>;
-  readonly listeners: Set<(event: unknown) => void>;
+  readonly callbackPath: "/oauth/callback" | "/oauth/standalone";
+  signIn: "available" | "unconfigured";
+  /** Whether the owner approves Slack's consent, or leaves the browser without answering, which Android never reports. */
+  consent: "approves" | "leaves";
+  /** Approve the open browser request after the owner returns to it. */
+  resumeConsent: (() => void) | undefined;
+  accountReads: number;
+  /** The workspace the next sign-in connects. */
+  joins: SlackAccountView;
+  accounts: SlackAccountView[];
+  readonly conversations: Map<string, SlackConversationView[]>;
+  /** Each conversation's messages, newest first, as Slack answers them, under `<account>/<channel>`. */
+  readonly messages: Map<string, SlackMessageView[]>;
+  readonly users: Map<string, SlackUserView[]>;
+  drafts: SlackDraftView[];
+  events: SlackActivityView[];
+  sequence: number;
+  readonly started: Set<string>;
+  readonly marked: string[];
+  readonly posted: SlackSendRequest[];
+  revoked: string[];
 }
 
-export function slackScene(): SlackScene {
+export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/callback"): SlackScene {
   return {
-    teamId: "T-ALPHA",
-    teamName: "Alpha Workspace",
-    userId: "U-OWNER",
-    userName: "owner",
-    token: "xoxp-fake-user-token",
-    revoked: false,
-    channels: [{ id: "C-GENERAL", name: "general", messages: [] }],
-    posted: [],
-    listeners: new Set(),
+    callbackPath,
+    signIn: "available",
+    consent: "approves",
+    resumeConsent: undefined,
+    accountReads: 0,
+    joins: { accountId: "T1:U1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
+    accounts: [], conversations: new Map(), messages: new Map(), users: new Map(), drafts: [], events: [], sequence: 0,
+    started: new Set(), marked: [], posted: [], revoked: [],
   };
 }
 
-/** Fake Slack Web API at the network boundary so tests never contact https://slack.com. */
-export function slackRoutes(scene: SlackScene, now: () => number): Route[] {
-  let seq = 0;
-  const nextTs = () => `${Math.floor(now() / 1000)}.${String(++seq).padStart(6, "0")}`;
-  const authed = (request: Request) => {
-    const header = request.headers.get("authorization") ?? "";
-    if (scene.revoked || !header.startsWith("Bearer ")) return Response.json({ ok: false, error: "invalid_auth" }, { status: 200 });
-    return undefined;
-  };
-  const channelShape = (ch: SlackScene["channels"][number]) => ({
-    id: ch.id, name: ch.name, is_channel: !ch.is_im, is_group: false, is_im: ch.is_im === true, is_mpim: false,
-    is_private: ch.is_private === true, is_archived: false, is_muted: ch.is_muted === true,
-  });
-  return [
-    (request, url) => request.method === "GET" && url.pathname === "/.well-known/alpha-slack" ? Response.json({ clientId: "123.456" }) : undefined,
-    (request, url) => {
-      if (request.method !== "POST" || url.pathname !== "/api/oauth.v2.access") return;
-      return Response.json({
-        ok: true,
-        app_id: "A-ALPHA",
-        team: { id: scene.teamId, name: scene.teamName },
-        authed_user: { id: scene.userId, scope: "channels:read,chat:write", access_token: scene.token, token_type: "user" },
+/** `AlphaSlackOAuth`: Slack's consent in the phone's browser, which the owner approves, returning the state the agent named and a code. */
+export function slackConsent(scene: SlackScene, answer: (state: string) => { state: string; code: string; error: string } = (state) => ({ state, code: "consented", error: "" })): Faked {
+  let waiting: ((superseded: Error) => void) | undefined;
+  return plugin<{ authorize(options: { url: string }): Promise<unknown> }>(() => ({
+    authorize: ({ url }) => {
+      const query = new URL(url).searchParams;
+      if (query.get("redirect_uri") !== `alphaphone://slack${scene.callbackPath}`) return Promise.reject(new Error("The Slack callback belongs to another app"));
+      waiting?.(new Error("Slack authorization superseded"));
+      waiting = undefined;
+      scene.resumeConsent = undefined;
+      const returned = () => answer(query.get("state") ?? "");
+      if (scene.consent === "leaves") return new Promise((resolve, reject) => {
+        waiting = reject;
+        scene.resumeConsent = () => {
+          waiting = undefined;
+          scene.resumeConsent = undefined;
+          resolve(returned());
+        };
       });
+      return Promise.resolve(returned());
     },
+  }));
+}
+
+/** Slack's change `kind` in `account`, numbered as the agent numbers it. */
+export function slackChanged(scene: SlackScene, change: Omit<SlackActivityView, "sequence">) {
+  scene.sequence += 1;
+  scene.events.push({ ...change, sequence: scene.sequence });
+}
+
+const done = { ok: true };
+const refused = (status: number, code: string) => Response.json({ error: { code, message: code } }, { status });
+
+/** The agent's Slack routes over `scene` (eliza's `plugin-slack`, `routes.vibe`). */
+export function slackRoutes(scene: SlackScene): Route[] {
+  const account = (id: string) => scene.accounts.find((one) => one.accountId === id);
+  const key = (accountId: string, channel: string) => `${accountId}/${channel}`;
+  return [
     (request, url) => {
-      if (!url.pathname.startsWith("/api/") && url.pathname !== "/alpha/slack/events") return;
-      const denied = authed(request);
-      if (denied !== undefined) return denied;
-      if (request.method === "GET" && url.pathname === "/alpha/slack/events") {
-        return feed((send) => {
-          scene.listeners.add(send);
-          return () => { scene.listeners.delete(send); };
-        });
-      }
-      if (request.method === "POST" && url.pathname === "/api/auth.test") {
-        return Response.json({ ok: true, url: "https://alpha.slack.test/", team: scene.teamName, user: scene.userName, team_id: scene.teamId, user_id: scene.userId });
-      }
-      if (request.method === "POST" && url.pathname === "/api/auth.revoke") {
-        scene.revoked = true;
-        return Response.json({ ok: true, revoked: true });
-      }
-      if (request.method === "GET" && url.pathname === "/api/users.conversations") {
-        return Response.json({
-          ok: true,
-          channels: scene.channels.map((ch) => ({ ...channelShape(ch), unread_count: 0 })),
-          response_metadata: { next_cursor: "" },
-        });
-      }
-      if (request.method === "GET" && (url.pathname === "/api/conversations.info" || url.pathname === "/api/conversations.history" || url.pathname === "/api/conversations.replies")) {
-        const ch = scene.channels.find((one) => one.id === url.searchParams.get("channel"));
-        if (!ch) return Response.json({ ok: false, error: "channel_not_found" });
-        if (url.pathname === "/api/conversations.info") {
-          return Response.json({ ok: true, channel: channelShape(ch) });
+      if (!url.pathname.startsWith("/api/slack/")) return undefined;
+      const path = url.pathname.slice("/api/slack/".length).split("/").map(decodeURIComponent);
+      const get = request.method === "GET";
+      return (async () => {
+        const body = get ? {} : await readJsonBody(request);
+        if (get && path[0] === "accounts" && path.length === 1) {
+          scene.accountReads += 1;
+          return Response.json({ accounts: scene.accounts, signIn: scene.signIn });
         }
-        return Response.json({
-          ok: true,
-          messages: ch.messages.map((m) => ({ type: "message", ...m })),
-          has_more: false,
-          response_metadata: { next_cursor: "" },
-        });
-      }
-      if (request.method === "GET" && url.pathname === "/api/search.messages") {
-        const query = url.searchParams.get("query") ?? "";
-        const needle = query.toLowerCase();
-        const matches = scene.channels.flatMap((ch) => ch.messages.filter((m) => m.text.toLowerCase().includes(needle)).map((m) => ({
-          type: "message", ts: m.ts, user: m.user, username: scene.userName, text: m.text,
-          channel: { id: ch.id, name: ch.name }, permalink: `https://alpha.slack.test/archives/${ch.id}/p${m.ts.replace(".", "")}`,
-        })));
-        return Response.json({ ok: true, query, messages: { total: matches.length, pagination: { total_count: matches.length, page: 1, per_page: 20, page_count: 1 }, matches } });
-      }
-      if (request.method === "GET" && url.pathname === "/api/users.list") {
-        return Response.json({ ok: true, members: [{ id: scene.userId, team_id: scene.teamId, name: scene.userName, real_name: "Owner", display_name: "Owner", is_owner: true, is_bot: false, deleted: false, presence: "active" }], response_metadata: { next_cursor: "" } });
-      }
-      if (request.method === "GET" && url.pathname === "/api/users.info") {
-        return Response.json({ ok: true, user: { id: url.searchParams.get("user") ?? scene.userId, team_id: scene.teamId, name: scene.userName, real_name: "Owner", display_name: "Owner", is_owner: true, is_bot: false, deleted: false, presence: "active" } });
-      }
-      if (request.method !== "POST") return;
-      return readJsonBody(request).then((body) => {
-        if (url.pathname === "/api/chat.postMessage") {
-          const channel = typeof body.channel === "string" ? body.channel : "C-GENERAL";
-          const text = typeof body.text === "string" ? body.text : "";
-          const ts = nextTs();
-          const threadTs = typeof body.thread_ts === "string" ? body.thread_ts : undefined;
-          const message = { type: "message" as const, ts, user: scene.userId, text, ...(threadTs === undefined ? {} : { thread_ts: threadTs }) };
-          const ch = scene.channels.find((one) => one.id === channel);
-          if (ch) ch.messages.push({ ts, user: scene.userId, text, ...(threadTs === undefined ? {} : { thread_ts: threadTs }) });
-          scene.posted.push({ channel, text, ts, ...(threadTs === undefined ? {} : { thread_ts: threadTs }) });
-          return Response.json({ ok: true, channel, ts, message });
+        if (!get && path.join("/") === "oauth/start") {
+          if (body.redirect !== undefined && body.redirect !== "standalone") return refused(409, "SLACK_REDIRECT_UNCONFIGURED");
+          const state = `state-${scene.started.size + 1}`;
+          const redirect = body.redirect === "standalone" ? "alphaphone://slack/oauth/standalone" : "alphaphone://slack/oauth/callback";
+          const query = new URLSearchParams({ client_id: "1.2", user_scope: "chat:write", redirect_uri: redirect, code_challenge: "c", code_challenge_method: "S256", state });
+          scene.started.add(state);
+          return Response.json({ authorizeUrl: `https://slack.com/oauth/v2/authorize?${query}`, state, expiresAt: 600 });
         }
-        if (url.pathname === "/api/chat.update") {
-          const channel = typeof body.channel === "string" ? body.channel : "";
-          const ts = typeof body.ts === "string" ? body.ts : "";
-          const text = typeof body.text === "string" ? body.text : "";
-          const ch = scene.channels.find((one) => one.id === channel);
-          const msg = ch?.messages.find((m) => m.ts === ts);
-          if (msg) msg.text = text;
-          return Response.json({ ok: true, channel, ts, text });
+        if (!get && path.join("/") === "oauth/complete") {
+          if (!scene.started.delete(String(body.state)) || body.code === "") return refused(409, "SLACK_SIGN_IN_FAILED");
+          scene.accounts = [...scene.accounts.filter((one) => one.accountId !== scene.joins.accountId), scene.joins];
+          return Response.json(scene.joins);
         }
-        if (url.pathname === "/api/chat.delete") {
-          const channel = typeof body.channel === "string" ? body.channel : "";
-          const ts = typeof body.ts === "string" ? body.ts : "";
-          const ch = scene.channels.find((one) => one.id === channel);
-          if (ch) {
-            const idx = ch.messages.findIndex((m) => m.ts === ts);
-            if (idx >= 0) ch.messages.splice(idx, 1);
+        if (get && path[0] === "drafts") return Response.json({ drafts: scene.drafts });
+        if (!get && path[0] === "drafts") {
+          const draft = scene.drafts.find((one) => one.id === path[1]);
+          if (draft === undefined) return refused(404, "SlackDraftRefused");
+          const next: SlackDraftView = path[2] === "revise" ? { ...draft, text: String(body.text), revision: draft.revision + 1 }
+            : path[2] === "approve" ? (body.revision === draft.revision ? { ...draft, phase: "sent", ts: "1700000999.000100" } : draft)
+            : { ...draft, phase: "declined" };
+          if (path[2] === "approve" && next.phase === "sent") scene.posted.push({ channel: draft.channel, text: draft.text });
+          scene.drafts = scene.drafts.map((one) => one.id === draft.id ? next : one);
+          return path[2] === "approve" && next === draft ? refused(409, "SlackDraftRefused") : Response.json(next);
+        }
+        if (path[0] === "front") return Response.json(done);
+        if (path[0] === "activity") {
+          const after = Number(url.searchParams.get("after") ?? "0");
+          return Response.json({ events: scene.events.filter((event) => event.sequence > after), sequence: scene.sequence });
+        }
+        const owner = account(path[1] ?? "");
+        if (path[0] !== "accounts" || owner === undefined) return refused(404, "SlackNoAccount");
+        const rest = path.slice(2).join("/");
+        const conversations = scene.conversations.get(owner.accountId) ?? [];
+        if (!get && rest === "sign-out") {
+          scene.accounts = scene.accounts.filter((one) => one.accountId !== owner.accountId);
+          scene.revoked.push(owner.accountId);
+          return Response.json({ ok: true, revoked: true });
+        }
+        if (get && rest === "conversations") {
+          const section = url.searchParams.get("section") ?? "all";
+          const query = (url.searchParams.get("query") ?? "").toLowerCase();
+          const listed = conversations.filter((one) => (section === "unread" ? one.unread > 0 : section === "mentions" ? one.mentions > 0 || one.threadReplies > 0
+            : section === "channels" ? one.kind === "channel" || one.kind === "private" : section === "direct" ? one.kind === "direct" || one.kind === "group" : true)
+            && one.title.toLowerCase().includes(query));
+          return Response.json({ conversations: listed });
+        }
+        if (path[2] === "conversations") {
+          const channel = path[3] ?? "";
+          const found = conversations.find((one) => one.id === channel);
+          const messages = scene.messages.get(key(owner.accountId, channel)) ?? [];
+          if (found === undefined) return refused(404, "SlackRefused");
+          if (path[4] === "history") return Response.json({ messages: messages.filter((one) => one.threadTs === undefined || one.threadTs === one.ts) });
+          if (path[4] === "info") return Response.json(found);
+          if (path[4] === "replies") return Response.json({ messages: messages.filter((one) => one.threadTs === url.searchParams.get("thread")).reverse() });
+          if (path[4] === "mark") {
+            scene.marked.push(`${channel}@${String(body.ts)}`);
+            scene.conversations.set(owner.accountId, conversations.map((one) => one.id === channel ? { ...one, unread: 0, mentions: 0, lastRead: String(body.ts) } : one));
+            return Response.json(done);
           }
-          return Response.json({ ok: true, channel, ts });
+          if (path[4] === "mute") {
+            scene.conversations.set(owner.accountId, conversations.map((one) => one.id === channel ? { ...one, muted: body.muted === true } : one));
+            return Response.json(done);
+          }
         }
-        if (url.pathname === "/api/conversations.open") {
-          const ch = scene.channels[0] ?? { id: "D-DM", name: "dm", is_im: true, messages: [] };
-          return Response.json({ ok: true, already_open: true, channel: { id: ch.id, name: ch.name, is_channel: false, is_group: false, is_im: true, is_mpim: false, is_private: true, is_archived: false } });
+        if (get && rest === "users") {
+          const query = (url.searchParams.get("query") ?? "").toLowerCase();
+          return Response.json({ users: (scene.users.get(owner.accountId) ?? []).filter((one) => `${one.name} ${one.realName}`.toLowerCase().includes(query)) });
         }
-        if (url.pathname === "/api/conversations.mark" || url.pathname === "/api/reactions.add" || url.pathname === "/api/reactions.remove") {
-          return Response.json({ ok: true });
+        if (!get && rest === "direct") {
+          const person = (scene.users.get(owner.accountId) ?? []).find((one) => one.id === body.user);
+          if (person === undefined) return refused(404, "SlackRefused");
+          const channel = `D-${person.id}`;
+          if (!conversations.some((one) => one.id === channel)) {
+            scene.conversations.set(owner.accountId, [...conversations, { id: channel, kind: "direct", name: person.name, title: person.realName, latestTs: "", lastRead: "", counted: true, unread: 0, unreadAtLeast: false, mentions: 0, threadReplies: 0, muted: false }]);
+          }
+          return Response.json({ channel });
         }
-        return Response.json({ ok: false, error: "unknown_method" }, { status: 404 });
-      });
+        if (!get && rest === "messages") {
+          const sent = body as unknown as SlackSendRequest;
+          const ts = `1700001${String(scene.posted.length).padStart(3, "0")}.000100`;
+          scene.posted.push(sent);
+          const message: SlackMessageView = { ts, user: owner.userId, userName: owner.userName, text: sent.text, replyCount: 0, reactions: [], edited: false, own: true, ...(sent.threadTs === undefined ? {} : { threadTs: sent.threadTs }) };
+          const shown = scene.messages.get(key(owner.accountId, sent.channel)) ?? [];
+          scene.messages.set(key(owner.accountId, sent.channel), [message, ...shown.map((one) => one.ts === sent.threadTs ? { ...one, replyCount: one.replyCount + 1, latestReply: ts } : one)]);
+          return Response.json({ kind: "sent", ts });
+        }
+        if (!get && (rest === "messages/edit" || rest === "messages/delete" || rest === "reactions")) {
+          const channel = String(body.channel);
+          const shown = scene.messages.get(key(owner.accountId, channel)) ?? [];
+          scene.messages.set(key(owner.accountId, channel), rest === "messages/delete" ? shown.filter((one) => one.ts !== body.ts) : shown.map((one) => one.ts !== body.ts ? one
+            : rest === "messages/edit" ? { ...one, text: String(body.text), edited: true }
+            : { ...one, reactions: body.add === true ? [...one.reactions.filter((r) => r.name !== body.name), { name: String(body.name), count: 1, mine: true }] : one.reactions.filter((r) => r.name !== body.name) }));
+          return Response.json(done);
+        }
+        if (get && rest === "search") {
+          const query = (url.searchParams.get("query") ?? "").toLowerCase();
+          const matches = conversations.flatMap((conversation) => (scene.messages.get(key(owner.accountId, conversation.id)) ?? [])
+            .filter((one) => one.text.toLowerCase().includes(query))
+            .map((one) => ({ channel: conversation.id, channelName: conversation.name, ts: one.ts, user: one.user, userName: one.userName, text: one.text, permalink: "" })));
+          return Response.json({ matches, total: matches.length });
+        }
+        return refused(404, "no such Slack route");
+      })();
     },
   ];
 }
 
+/** The owner's Telegram as the agent's routes hold it: the sign-in, the chats, their messages and the agent's proposal. */
 export interface TelegramScene {
-  beforeMeReply?: () => Promise<void>;
-  enabled: boolean;
-  sessionToken: string;
-  revoked: boolean;
-  pts: number;
-  nextMessageId: number;
-  readonly user: { id: number; first_name: string; username: string };
-  readonly messages: Array<{ id: number; peerKey: string; text: string; date: number; out: boolean }>;
-  readonly listeners: Set<(update: unknown) => void>;
+  /** Whether the agent carries eliza's Telegram module and so answers its routes. */
+  served: boolean;
+  configured: boolean;
+  status: Status;
+  /** The code Telegram sends, and the two-step password where the account has one. */
+  readonly code: string;
+  password: string | undefined;
+  me: Person;
+  chats: TelegramChat[];
+  /** Each chat's messages, newest first. */
+  readonly messages: Map<string, TelegramMessage[]>;
+  readonly people: Person[];
+  proposal: Proposal | undefined;
+  readonly sent: Array<{ readonly chat: string; readonly text: string; readonly key: string }>;
+  readonly read: string[];
 }
+
+const auth = (stage: Status["auth"]["stage"], credentialRev = 0): Status["auth"] => ({
+  stage, work: "Idle", ticket: 0, account: stage === "Authenticated" ? 1 : 0, credentialRev, floodUntil: 0, resendAt: 0, qrExpiresAt: 0, clock: 0, trouble: "Fine",
+});
 
 export function telegramScene(): TelegramScene {
   return {
-    enabled: false,
-    sessionToken: "tg-fake-session-token",
-    revoked: false,
-    pts: 1,
-    nextMessageId: 1,
-    user: { id: 1001, first_name: "Owner", username: "owner" },
-    messages: [],
-    listeners: new Set(),
+    served: true, configured: true, status: { configured: true, auth: auth("SignedOut"), now: 1 }, code: "12345", password: undefined,
+    me: { id: 7, firstName: "Owner" }, chats: [], messages: new Map(), people: [], proposal: undefined, sent: [], read: [],
   };
 }
 
-/** Fake Telegram RPC server at the network boundary for dev server and tests. */
+/** The agent's Telegram account routes over `scene` (eliza's `plugin-telegram`, `account/routes.vibe`), at the clock `now`. */
 export function telegramRoutes(scene: TelegramScene, now: () => number): Route[] {
-  const authed = (request: Request) => {
-    const header = request.headers.get("authorization") ?? "";
-    if (scene.revoked || header !== `Bearer ${scene.sessionToken}`) return Response.json({ ok: false, error: "AUTH_KEY_UNREGISTERED" }, { status: 401 });
-    return undefined;
+  const at = (stage: Status["auth"]["stage"], patch: Partial<Status> = {}): Status => {
+    const signedIn = stage === "Authenticated";
+    scene.status = {
+      configured: scene.configured, now: now(),
+      auth: { ...auth(stage, signedIn ? Math.max(1, scene.status.auth.credentialRev) : scene.status.auth.credentialRev) },
+      ...(signedIn ? { user: scene.me } : {}), ...patch,
+    };
+    return scene.status;
   };
-  const selfUser = () => ({ _type: "user" as const, id: scene.user.id, first_name: scene.user.first_name, username: scene.user.username, self: true, online: true });
-  const rpcMessage = (id: number, peerKey: string, date: number, text: string, edited?: number) => ({
-    _type: "message" as const,
-    id,
-    peer_id: { _type: "peerUser" as const, user_id: scene.user.id },
-    peer_key: peerKey,
-    from_id: scene.user.id,
-    date,
-    ...(edited === undefined ? {} : { edit_date: edited }),
-    message: text,
-    out: true,
-    reactions: [],
-    mentioned: false,
+  const page = (chats: readonly TelegramChat[]) => ({
+    chats, folders: [], cursor: "", found: chats.length, unread: scene.chats.reduce((sum, one) => sum + one.unread, 0), mentions: scene.chats.reduce((sum, one) => sum + one.mentions, 0), now: now(),
   });
+  const changed = (message: TelegramMessage | undefined) => message === undefined ? Response.json({ outcome: "not-delivered", reason: "TELEGRAM_NOT_FOUND" }) : Response.json({ outcome: "delivered", message });
   return [
     (request, url) => {
-      if (request.method === "GET" && url.pathname === "/rpc/updates.stream") {
-        const denied = authed(request);
-        if (denied !== undefined) return denied;
-        return feed((send) => {
-          scene.listeners.add(send);
-          return () => { scene.listeners.delete(send); };
-        });
-      }
-      if (request.method !== "POST" || !url.pathname.startsWith("/rpc/")) return;
-      if (url.pathname === "/rpc/auth.sendCode") {
-        return Response.json({ ok: true, _type: "auth.sentCode", phone_code_hash: "fake-code-hash", type: { _type: "auth.sentCodeTypeSms", length: 5 }, timeout: 60 });
-      }
-      if (url.pathname === "/rpc/auth.signIn" || url.pathname === "/rpc/auth.checkPassword") {
-        scene.revoked = false;
-        return Response.json({ ok: true, _type: "auth.authorization", session_token: scene.sessionToken, user: selfUser() });
-      }
-      if (url.pathname === "/rpc/auth.exportLoginToken") {
-        return Response.json({ ok: true, _type: "auth.loginToken", token: "fake-qr-token", expires: Math.floor(now() / 1000) + 60, login_url: "tg://login?token=fake-qr-token" });
-      }
-      const denied = authed(request);
-      if (url.pathname === "/rpc/users.getMe") {
-        const reply = denied ?? Response.json({ ok: true, user: selfUser() });
-        return scene.beforeMeReply ? scene.beforeMeReply().then(() => reply) : reply;
-      }
-      if (denied !== undefined) return denied;
-      return readJsonBody(request).then((body) => {
-        switch (url.pathname) {
-          case "/rpc/auth.logOut":
-            scene.revoked = true;
-            return Response.json({ ok: true, _type: "auth.loggedOut" });
-          case "/rpc/account.getPassword":
-            return Response.json({ ok: true, _type: "account.password", has_password: false, hint: "", srp_id: "0", current_algo: { _type: "passwordKdfAlgoUnknown" } });
-          case "/rpc/auth.acceptLoginToken":
-            return Response.json({ ok: true, _type: "authorization", session_token: scene.sessionToken, user: selfUser() });
-          case "/rpc/messages.getDialogs":
-            return Response.json({ ok: true, dialogs: [], chats: [], users: [selfUser()], messages: [], folders: [], next_cursor: "", has_more: false, pts: scene.pts });
-          case "/rpc/messages.getHistory":
-            return Response.json({ ok: true, messages: [], count: 0, next_cursor: "", has_more: false, pts: scene.pts });
-          case "/rpc/messages.sendMessage": {
-            const id = scene.nextMessageId++;
-            const date = Math.floor(now() / 1000);
-            const peerKey = typeof body.peer === "string" ? body.peer : `user:${scene.user.id}`;
-            const text = typeof body.message === "string" ? body.message : "";
-            scene.pts += 1;
-            scene.messages.push({ id, peerKey, text, date, out: true });
-            return Response.json({ ok: true, pts: scene.pts, message: rpcMessage(id, peerKey, date, text) });
-          }
-          case "/rpc/messages.editMessage": {
-            const id = typeof body.id === "number" ? body.id : 1;
-            const text = typeof body.message === "string" ? body.message : "";
-            const date = Math.floor(now() / 1000);
-            scene.pts += 1;
-            return Response.json({ ok: true, pts: scene.pts, message: rpcMessage(id, `user:${scene.user.id}`, date, text, date) });
-          }
-          case "/rpc/messages.deleteMessages": {
-            const ids = Array.isArray(body.id) ? body.id.filter((one): one is number => typeof one === "number") : [];
-            scene.pts += 1;
-            return Response.json({ ok: true, pts: scene.pts, pts_count: ids.length, deleted_ids: ids });
-          }
-          case "/rpc/messages.sendReaction": {
-            const id = typeof body.msg_id === "number" ? body.msg_id : 1;
-            scene.pts += 1;
-            return Response.json({ ok: true, pts: scene.pts, message: rpcMessage(id, `user:${scene.user.id}`, Math.floor(now() / 1000), "") });
-          }
-          case "/rpc/messages.readHistory":
-            return Response.json({ ok: true, pts: scene.pts, max_id: typeof body.max_id === "number" ? body.max_id : 0 });
-          case "/rpc/messages.searchGlobal":
-            return Response.json({ ok: true, messages: [], count: 0, next_cursor: "", has_more: false });
-          case "/rpc/account.updateNotifySettings":
-            return Response.json({ ok: true, mute_until: typeof body.mute_until === "number" ? body.mute_until : 0 });
-          case "/rpc/updates.getDifference":
-            return Response.json({ ok: true, _type: "updates.difference", new_messages: [], other_updates: [], state: { pts: scene.pts, date: Math.floor(now() / 1000) } });
-          default:
-            return Response.json({ ok: false, error: "METHOD_INVALID" }, { status: 404 });
+      if (!url.pathname.startsWith("/api/telegram/account/")) return undefined;
+      if (!scene.served) return Promise.resolve(Response.json({ error: { code: "NOT_FOUND", message: "No such route" } }, { status: 404 }));
+      const path = url.pathname.slice("/api/telegram/account/".length);
+      return (async () => {
+        const body = request.method === "GET" ? {} : await readJsonBody(request);
+        const signedIn = scene.status.auth.stage === "Authenticated";
+        switch (path) {
+          case "status": return Response.json({ ...scene.status, configured: scene.configured, now: now() });
+          case "sign-in/phone": return Response.json(at("CodePending", { code: { delivery: "app", length: scene.code.length, phone: String(body.phone) } }));
+          case "sign-in/resend": return Response.json(at("CodePending"));
+          case "sign-in/code": return Response.json(body.code !== scene.code ? { ...at("CodePending"), auth: { ...scene.status.auth, trouble: "WrongCode" } }
+            : scene.password === undefined ? at("Authenticated") : at("TwoFactorRequired", { passwordHint: "pet" }));
+          case "sign-in/password": return Response.json(body.password === scene.password ? at("Authenticated") : { ...at("TwoFactorRequired"), auth: { ...scene.status.auth, trouble: "WrongPassword" } });
+          case "sign-in/qr": return Response.json(at("QrPending", { qrUrl: "tg://login?token=fake" }));
+          case "sign-in/back": return Response.json(at("PhoneEntry"));
+          case "sign-out": return Response.json(at("SignedOut"));
         }
-      });
+        if (!signedIn) return Response.json({ error: { code: "TELEGRAM_SIGNED_OUT", message: "Signed out" } }, { status: 401 });
+        const chat = typeof body.chat === "string" ? body.chat : url.searchParams.get("chat") ?? "";
+        const shown = scene.messages.get(chat) ?? [];
+        switch (path) {
+          case "chats": {
+            const filter = url.searchParams.get("filter") ?? "all";
+            const query = (url.searchParams.get("query") ?? "").toLowerCase();
+            return Response.json(page(scene.chats.filter((one) => (filter === "unread" ? one.unread > 0 : filter === "archived" ? one.archived : !one.archived) && one.title.toLowerCase().includes(query))));
+          }
+          case "history": return Response.json({ messages: shown, cursor: "", unread: scene.chats.find((one) => one.chat === chat)?.unread ?? 0, readUpTo: 0 });
+          case "search": {
+            const query = (url.searchParams.get("query") ?? "").toLowerCase();
+            return Response.json({ messages: [...scene.messages.values()].flat().filter((one) => one.text.toLowerCase().includes(query)), chats: scene.chats, cursor: "" });
+          }
+          case "resolve": {
+            const name = (url.searchParams.get("name") ?? "").replace(/^@/, "");
+            const person = scene.people.find((one) => one.username === name);
+            return person === undefined ? Response.json({ error: { code: "TELEGRAM_NOT_FOUND", message: "No one" } }, { status: 404 }) : Response.json(person);
+          }
+          case "send": {
+            const message: TelegramMessage = { id: 1000 + scene.sent.length, chat, date: Math.trunc(now() / 1000), text: String(body.text), out: true, mentioned: false, reactions: [], ...(body.replyTo === undefined ? {} : { replyTo: Number(body.replyTo) }) };
+            scene.sent.push({ chat, text: message.text, key: String(body.key) });
+            scene.messages.set(chat, [message, ...shown]);
+            return changed(message);
+          }
+          case "edit": case "react": {
+            const found = shown.find((one) => one.id === body.message);
+            const next = found === undefined ? undefined : path === "edit" ? { ...found, text: String(body.text), editDate: 1 } : { ...found, reactions: [{ emoji: String(body.emoji), count: 1, chosen: true }] };
+            if (next !== undefined) scene.messages.set(chat, shown.map((one) => one.id === next.id ? next : one));
+            return changed(next);
+          }
+          case "delete": {
+            const ids = (body.messages as number[] | undefined) ?? [];
+            scene.messages.set(chat, shown.filter((one) => !ids.includes(one.id)));
+            return Response.json({ outcome: "delivered" });
+          }
+          case "read":
+            scene.read.push(`${chat}@${String(body.upTo)}`);
+            scene.chats = scene.chats.map((one) => one.chat === chat ? { ...one, unread: 0, mentions: 0 } : one);
+            return Response.json({ chat, unread: 0, readUpTo: Number(body.upTo) });
+          case "mute": {
+            const muteUntil = body.muted === true ? 2_147_483_647 : 0;
+            scene.chats = scene.chats.map((one) => one.chat === chat ? { ...one, muteUntil } : one);
+            return Response.json({ outcome: "delivered", chat, muteUntil });
+          }
+          case "front": return Response.json({ chat });
+          case "proposals": return Response.json(scene.proposal === undefined ? {} : { pending: scene.proposal });
+          case "proposals/approve": case "proposals/decline": {
+            const proposal = scene.proposal;
+            if (proposal === undefined || proposal.id !== body.id) return Response.json({ error: { code: "TELEGRAM_STALE", message: "Stale" } }, { status: 409 });
+            scene.proposal = undefined;
+            if (path === "proposals/decline") return Response.json({ id: proposal.id, told: "Untold" });
+            const message: TelegramMessage = { id: 2000 + scene.sent.length, chat: proposal.chat, date: Math.trunc(now() / 1000), text: proposal.text, out: true, mentioned: false, reactions: [] };
+            scene.sent.push({ chat: proposal.chat, text: proposal.text, key: `proposal:${proposal.id}:${proposal.revision}` });
+            scene.messages.set(proposal.chat, [message, ...(scene.messages.get(proposal.chat) ?? [])]);
+            return Response.json({ id: proposal.id, told: "Delivered" });
+          }
+        }
+        return Response.json({ error: { code: "TELEGRAM_NO_ROUTE", message: path } }, { status: 404 });
+      })();
     },
   ];
 }

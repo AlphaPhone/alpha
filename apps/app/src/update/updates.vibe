@@ -1,4 +1,5 @@
 // spec/app/update/index.md, "Story: Read the update channel"; spec/app/update/index.md, "Story: Check for updates"; spec/app/update/index.md, "Story: Install an update"; spec/app/update/index.md, "Story: Start again where Alpha left off"
+import { LauncherClock, LauncherUpdate, UpdateNames, followLauncher, scheduleLauncherUpdates, updateNames } from "@elizaos/os-bridges"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { Machine as Bar } from "../../gen/app__phone__call.effect.vibe"
 import * as Pages from "../../gen/app__settings.effect.vibe"
@@ -9,7 +10,6 @@ import type { Activity, Effect as Out, Event, Feed, Release } from "../../gen/ap
 import { Device, LauncherUpdates, SystemSettings } from "../platform/index.vibe"
 import { type Job, type Shelf, Time, answer, contained, createShelf, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { type Engagement, Engagements, engagements, notesReported } from "./activity.vibe"
-import { Names, names } from "./names.vibe"
 
 const hex64 = /^[0-9a-f]{64}$/
 const isPlainName = (text: string) => ![...text].some((character) => {
@@ -20,8 +20,6 @@ const isPlainName = (text: string) => ![...text].some((character) => {
 const kept = "alpha/update/manifest@1"
 /** How long a check may take before the shell answers it as unreadable. */
 const patience = 60000
-/** How long after observing Starting to re-read Android's install permission, past Android's 30-second boot window. */
-const startingWake = 31_000
 /** What an update holds the phone under, which is no activity of the owner's. */
 export const holder = "update"
 
@@ -62,8 +60,8 @@ function rowsOf(text: string): Option.Option<{ readonly index: boolean; readonly
 const whole = (value: number) => (Number.isSafeInteger(value) && value > 0 ? value : 0)
 
 // spec/app/update/index.md, "A release names its variant, signer, version, download address, digest, size, version name and notes"
-effect function releaseOf(row: Row): Release!!Names {
-  const named = try Names
+effect function releaseOf(row: Row): Release!!UpdateNames {
+  const named = try UpdateNames
   const { https, credentials } = address(row.apkUrl)
   return {
     variant: row.variant === "launcher" ? "Launcher" : "OtherVariant",
@@ -80,7 +78,7 @@ effect function releaseOf(row: Row): Release!!Names {
 }
 
 // spec/app/update/index.md, "Only the answer to the newest check is taken: a complete manifest replaces the offer, a withdrawn one removes it, and anything else keeps it"
-effect function checked(ticket: number): Event!!(LauncherUpdates | KeyValueStore.KeyValueStore | Time | Names | Updates.Machine) {
+effect function checked(ticket: number): Event!!(LauncherUpdates | KeyValueStore.KeyValueStore | Time | UpdateNames | Updates.Machine) {
   const store = try KeyValueStore.KeyValueStore
   const updates = try Updates.Machine
   const reply = try race(
@@ -99,16 +97,16 @@ effect function checked(ticket: number): Event!!(LauncherUpdates | KeyValueStore
   if (Option.isNone(found)) return unreadable
   const releases: Release[] = []
   for (const row of found.value.rows) releases.push(try releaseOf(row))
-  const signed = Option.isSome(digest) && hex64.test(digest.value) ? try (try Names).number(digest.value) : 0
+  const signed = Option.isSome(digest) && hex64.test(digest.value) ? try (try UpdateNames).number(digest.value) : 0
   const feed: Feed = { index: found.value.index, releases, manifest: signed }
   if (Updates.complete(feed) && Updates.canAnswer(try updates.get(), ticket)) try ignore(store.set(kept, manifest.value))
   return { type: "answer", ticket, reply: { tag: "Answered", ...feed }, now: untimed }
 }
 
 // spec/app/update/index.md, "An install is only ever of the offer that applies, never while a check or another install is under way"; spec/app/update/index.md, "Every check and every install ends, so Settings never waits on one for ever"
-effect function installing(fx: { readonly version: number; readonly digest: number; readonly signer: number; readonly manifest: number; readonly automatic: boolean }): Event!!(LauncherUpdates | KeyValueStore.KeyValueStore | Names) {
+effect function installing(fx: { readonly version: number; readonly digest: number; readonly signer: number; readonly manifest: number; readonly automatic: boolean }): Event!!(LauncherUpdates | KeyValueStore.KeyValueStore | UpdateNames) {
   const store = try KeyValueStore.KeyValueStore
-  const named = try Names
+  const named = try UpdateNames
   const [signer, digest, manifest] = [Option.getOrUndefined(try named.name(fx.signer)), Option.getOrUndefined(try named.name(fx.digest)), Option.getOrUndefined(try named.name(fx.manifest))]
   const text = (store.get(kept) catch () => undefined) ?? ""
   const row = Option.getOrUndefined(Option.flatMap(rowsOf(text), ({ rows }) => Option.fromNullishOr(rows.find((one) =>
@@ -120,7 +118,7 @@ effect function installing(fx: { readonly version: number; readonly digest: numb
   return { type: "endInstall", ending, now: untimed }
 }
 
-function carry(fx: Out): Job<Event, LauncherUpdates | KeyValueStore.KeyValueStore | Time | Names | Updates.Machine, []> {
+function carry(fx: Out): Job<Event, LauncherUpdates | KeyValueStore.KeyValueStore | Time | UpdateNames | Updates.Machine, []> {
   return match (fx) {
     when { tag: "CheckFeed", let ticket }: answer("check", checked(ticket), { type: "answer", ticket, reply: { tag: "Unreadable" }, now: untimed });
     when { tag: "StartInstall", let version, let digest, let signer, let manifest, let automatic }:
@@ -138,31 +136,17 @@ function storedUpdates(key: string, start = Updates.initial) {
 
 const machine = reacting({ ...Updates, stored: storedUpdates }, { keep: 1, open: [{ type: "restart" }], carry })
 
-// spec/app/update/index.md, "The installed version never goes down, the signing root never changes, and a phone past its first 30 seconds is never starting again"
-effect function observed(): void!!(LauncherUpdates | Names | Updates.Machine) {
-  const mine = Option.getOrUndefined(try Effect.option((try LauncherUpdates).installed()))
-  if (mine === undefined || !hex64.test(mine.signer)) return
-  const signer = try (try Names).number(mine.signer)
-  try contained((try Updates.Machine).send({ type: "observePhone", installed: whole(mine.version), signer, permission: mine.permission }), "observing phone for updates")
-}
+/** Prefix the SDK's durable signing roots and release names with Alpha's existing storage key. */
+const names = Layer.provide(updateNames, Layer.effect(KeyValueStore.KeyValueStore, effect {
+  return KeyValueStore.prefix(try KeyValueStore.KeyValueStore, "alpha/update/")
+}))
 
-/** What the phone reports, read at launch, once past Android's 30-second boot window while Starting, and each time Alpha comes back to the front. */
+// spec/app/update/index.md, "The installed version never goes down, the signing root never changes, and a phone past its first 30 seconds is never starting again"
 const phone = started(effect {
   const updates = try Updates.Machine
   const time = try Time
   const front = Stream.filter((try Device).visible, (shown) => shown)
-  let wokeStarting = false
-  for (;;) {
-    try observed()
-    const state = try updates.get()
-    const next = Effect.asVoid(Stream.runHead(front))
-    if (state.permission === "Starting" && !wokeStarting) {
-      const woke = try race(Effect.as(next, false), Effect.as(time.until((try time.now()) + startingWake), true))
-      if (woke) wokeStarting = true
-    } else {
-      try next
-    }
-  }
+  provide LauncherUpdate.Machine = updates, LauncherClock = time { try followLauncher(front) }
 }, "reading what the phone reports for updates")
 
 /** Runtime-scoped reactive shelf recording whether Android exposes a system updater screen on this phone. */
@@ -240,49 +224,12 @@ const activity = started(effect {
     (fact) => contained(updates.send({ type: "observeActivity", activity: fact }), "observing activity for updates"))
 }, "following the owner's activity for updates")
 
-/** The earliest future time a check falls due or a put-off automatic update may be tried again, while Alpha is on screen and free. */
-function nextWake(state: Updates.Updates, now: number): Option.Option<number> {
-  if (!state.visible || !Updates.free(state)) return Option.none()
-  const check = state.checked === "Never" ? 0 : state.checkedAt + (state.checked === "Missed" ? Updates.backoff(state.misses) : Updates.interval)
-  const candidates = [check, ...(state.deferrals > 0 ? [state.retryAt] : [])].filter((at) => at > now)
-  return candidates.length > 0 ? Option.some(Math.min(...candidates)) : Option.none()
-}
-
 // spec/app/update/index.md, "Alpha checks on its own only while on screen, when a check is due, and never during another check or an install"; spec/app/update/index.md, "An automatic update starts only on screen, with the owner idle, the phone quiet, Android's permission, and an offer from a check that succeeded"
-const schedule = started(effect {
+export const scheduleAutomaticUpdates = effect {
   const updates = try Updates.Machine
   const time = try Time
-  let handed: { readonly version: number; readonly manifest: number; readonly ticket: number } | undefined
-  for (;;) {
-    const state = try updates.get()
-    const now = try time.now()
-    if (
-      (!state.installing && state.deferrals > 0)
-      || state.offer.release.version !== handed?.version
-      || state.offer.manifest !== handed?.manifest
-      || state.check.ticket !== handed?.ticket
-    ) {
-      handed = undefined
-    }
-    const alreadyHanded = handed !== undefined
-      && state.offer.release.version === handed.version
-      && state.offer.manifest === handed.manifest
-      && state.check.ticket === handed.ticket
-    const due: Event | undefined = !alreadyHanded && Updates.canStartAutomatically(state, now) ? { type: "startAutomatically", now: untimed }
-      : Updates.canPoll(state, now) ? { type: "poll", now: untimed } : undefined
-    const taken = due !== undefined && (try contained(updates.send(due), "the update schedule"))
-    if (taken) {
-      if (due?.type === "startAutomatically") {
-        handed = { version: state.offer.release.version, manifest: state.offer.manifest, ticket: state.check.ticket }
-      }
-      continue
-    }
-    const next = nextWake(state, now)
-    const changed = Stream.runHead(Stream.drop(updates.changes, 1))
-    if (Option.isSome(next)) try race(Effect.asVoid(changed), time.until(next.value))
-    else try changed
-  }
-}, "the update schedule")
+  provide LauncherUpdate.Machine = updates, LauncherClock = time { try scheduleLauncherUpdates() }
+}
 
 /** Alpha's launcher updates, from launch: checks and automatic updates run whether or not Settings was ever opened. */
-export const updating = together(names, engagements, systemUpdater, machine, phone, shown, activity, schedule, notesReported, readSystemUpdater)
+export const updating = together(names, engagements, systemUpdater, machine, phone, shown, activity, started(scheduleAutomaticUpdates, "the update schedule"), notesReported, readSystemUpdater)

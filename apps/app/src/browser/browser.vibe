@@ -137,8 +137,43 @@ module page {
     const address = URL.parse(value)
     return address && address.hostname && (address.protocol === "http:" || address.protocol === "https:") && !address.username && !address.password ? address.href : undefined
   }
+  /** Payload delivered by Android `ACTION_VIEW` or `ACTION_WEB_SEARCH` intents to the Browser app. */
+  export interface ViewIntentDetail {
+    readonly url?: string
+    readonly query?: string
+  }
+  /** Extracts validated `url` or `query` fields from a browser view intent payload. @throws {never} */
+  export function parseViewIntentDetail(raw: unknown): ViewIntentDetail | undefined {
+    if (typeof raw !== "object" || raw === null) return undefined
+    const record = raw as { readonly url?: unknown; readonly query?: unknown }
+    const url = typeof record.url === "string" && record.url.trim() !== "" ? record.url.trim() : undefined
+    const query = typeof record.query === "string" && record.query.trim() !== "" ? record.query.trim() : undefined
+    return url === undefined && query === undefined ? undefined : { ...(url === undefined ? {} : { url }), ...(query === undefined ? {} : { query }) }
+  }
+  /** The DOM window target receiving browser view intents, or undefined outside a DOM environment. @throws {never} */
+  export function viewIntentTarget(): EventTarget | undefined {
+    return typeof window === "undefined" ? undefined : window
+  }
+  /** Reads and clears any pending Android browser view intent buffered before mount. @throws {never} */
+  export function takePendingViewIntent(): ViewIntentDetail | undefined {
+    if (typeof window === "undefined") return undefined
+    const holder = window as unknown as { __alphaPendingBrowserIntent?: unknown }
+    const raw = holder.__alphaPendingBrowserIntent
+    if (raw === undefined) return undefined
+    delete holder.__alphaPendingBrowserIntent
+    return parseViewIntentDetail(raw)
+  }
+  /** Extracts the detail from an `alpha-browser-view-intent` DOM event and clears any buffered copy. @throws {never} */
+  export function consumeViewIntentEvent(event: unknown): ViewIntentDetail | undefined {
+    if (typeof window !== "undefined") {
+      delete (window as unknown as { __alphaPendingBrowserIntent?: unknown }).__alphaPendingBrowserIntent
+    }
+    return typeof event === "object" && event !== null && "detail" in event
+      ? parseViewIntentDetail((event as { readonly detail?: unknown }).detail)
+      : undefined
+  }
 }
-import { addressOf, findBarDrawn, inputOf, messageHref, overPage, overPageChrome, placeOfPage, presented, presenting, secure } from page
+import { addressOf, consumeViewIntentEvent, findBarDrawn, inputOf, messageHref, overPage, overPageChrome, placeOfPage, presented, presenting, secure, takePendingViewIntent, viewIntentTarget, type ViewIntentDetail } from page
 export { addressOf, inputOf, overPageChrome }
 
 /** The native tab of a tab number: numbers are never used twice, so neither is an id. */
@@ -804,8 +839,46 @@ const androidLinks = started(effect {
   })
 }, "opening Android links in Browser")
 
+/** Opens an Android `ACTION_VIEW` URL or `ACTION_WEB_SEARCH` query in the current blank tab or a new normal tab. */
+export effect function openExternalUrl(detail: ViewIntentDetail): boolean!!(Tabs.Machine | Pages | Shell | TabHost) {
+  const address = detail.url !== undefined ? messageHref(detail.url) : detail.query !== undefined ? addressOf(detail.query, true) : undefined
+  const host = try TabHost
+  if (address === undefined || (Option.isNone(host.plugin) && host.web === undefined)) return false
+  const input = inputOf(address)
+  if (Address.verdict(input) !== "Open") return false
+  const shell = try Shell
+  if (!showing(try shell.get(), "Browser") && !(try contained(shell.send({ type: "openView", view: "Browser" }), "opening Browser for an external intent"))) return false
+  const tabs = try Tabs.Machine
+  const steady = try race(Stream.runHead(Stream.filter(tabs.changes, Tabs.steady)), Effect.as(sleep(5000), Option.none()))
+  if (Option.isNone(steady) || !showing(try shell.get(), "Browser")) return false
+  const before = try tabs.get()
+  const currentPage = try pageOf(before.selected)
+  let targetTab = before.selected
+  if (currentPage.phase !== "Blank" || !Address.canSubmit(currentPage, input)) {
+    if (!Tabs.canOpenTab(before, "Normal") || !(try tellTabs({ type: "openTab", kind: "Normal" }))) return false
+    targetTab = before.issued + 1
+    if ((try tabs.get()).selected !== targetTab) return false
+    const nextPage = try pageOf(targetTab)
+    if (!Address.canSubmit(nextPage, input)) return false
+  }
+  try (try Pages).aim(targetTab, address)
+  if (!(try tellPage(targetTab, { type: "submit", i: input }))) return false
+  return try tellTabs({ type: "uncover" })
+}
+
+const externalIntents = started(effect {
+  const pending = takePendingViewIntent()
+  if (pending !== undefined) try openExternalUrl(pending)
+  const target = viewIntentTarget()
+  if (target === undefined) return
+  try Stream.runForEach(Stream.fromEventListener(target, "alpha-browser-view-intent"), effect (event) => {
+    const detail = consumeViewIntentEvent(event)
+    if (detail !== undefined) try openExternalUrl(detail)
+  })
+}, "browser external view intents")
+
 /** The Browser's tabs, kept across restarts, and each tab's page, carried out through the phone's tab host. */
-export const browser = Layer.provideMerge(together(tabs, told, shown, androidLinks), pages)
+export const browser = Layer.provideMerge(together(tabs, told, shown, androidLinks, externalIntents), pages)
 
 // spec/app/messages/index.md, "Only the newest read of the open conversation is shown, and it marks the shown messages read only where Alpha is the phone's SMS app"; spec/app/inbox/message.md, "Only an https link without credentials in it can be reviewed and opened; any other link stays text"; spec/app/browser/index.md, "Story: Open, pick and close tabs"
 /** A link the owner chose from a message or Ask Alpha opens in one selected normal tab. */

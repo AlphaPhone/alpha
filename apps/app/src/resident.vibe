@@ -1,4 +1,5 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"
+import { accountResident, panelCommerce, sheetCommerce } from "./account/account.vibe"
 import { accountProfile } from "./account/profile.vibe"
 import { scanEntry } from "./files/scanEntry.vibe"
 import { together, whole } from "./runtime/reactor.vibe"
@@ -30,9 +31,8 @@ import { messages } from "./messages/messages.vibe"
 import { contacts } from "./contacts/contacts.vibe"
 import { requests } from "./contacts/requests.vibe"
 import { defaultMessagingBridge } from "./messaging/bridge.vibe"
-import { messagingWire } from "./messaging/wire.vibe"
-import { telegramResident } from "./telegram/resident.vibe"
-import { slackResident } from "./slack/resident.vibe"
+import { telegramResident } from "./telegram/desk.vibe"
+import { slackResident } from "./slack/desk.vibe"
 import { notes } from "./notes/notes.vibe"
 import { startupReview } from "./startup/settingsAccess.vibe"
 import { startupRecovery } from "./startup/recovery.vibe"
@@ -89,7 +89,6 @@ const machines = together(
   defaultMessagingBridge,
   telegramResident,
   slackResident,
-  messagingWire,
   notes,
   startupReview,
   startupRecovery,
@@ -109,7 +108,11 @@ const machines = together(
   nativeDigestDelivery,
   nativeApprovalOwner,
   inboxEarlier,
+  accountResident,
 )
 
 /** The resident machines, closed: each machine one of them follows or tells is among them. */
-export const resident = whole(machines)
+const panel = whole(together(machines, panelCommerce))
+const sheet = whole(together(machines, sheetCommerce))
+
+export const resident = (compactAccount: boolean): typeof panel => compactAccount ? sheet : panel

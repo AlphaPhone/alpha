@@ -35,6 +35,9 @@ pure def freeze(r: Rollout): Rollout = { ...r, frozen: true }
 
 ### Reading the secrets generates each missing internal secret once, except in a frozen rollout, and they are complete only when every one is there and fits its environment
 
+Each environment supplies its inference cache's HTTPS Redis REST URL and token
+as API Worker secrets. The Worker uses this cache for chat and speech admission.
+
 ```quint
 pure def canReadSecrets(r: Rollout): bool = r.vault == Unread
 
@@ -189,26 +192,24 @@ pure def renderAccepted(problems: List[RenderProblem], namesElizaCloud: bool): b
 > operator reviewed, and to ask a phone to try again rather than serve
 > another.
 
-A phone built with Alpha’s own Telegram application registration verifies its numeric
-API ID (1 through 2,147,483,647) at `GET /.well-known/alpha-telegram` before starting an MTProto sign-in.
-The Android build takes `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from its release
-configuration. The Cloud deployment takes only `TELEGRAM_API_ID` and returns 503
-until it is configured. The phone sends login codes and two-factor proofs directly to Telegram.
-The signed-in Alpha owner’s exported MTProto session stays in the phone’s secure store.
+The agent pack carries Telegram's module (`spec/agent/index.md`): the
+owner's Telegram account is held by the agent on the phone, which speaks to
+Telegram as Alpha’s own Telegram application: the agent pack's build takes
+`TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from its release configuration, and
+the agent sends login codes and two-factor proofs directly to Telegram. The
+Cloud publishes the numeric API ID at
+`GET /.well-known/alpha-telegram` (1 through 2,147,483,647); the Cloud
+deployment takes only `TELEGRAM_API_ID` and returns 503 until it is configured.
 
 With a verified profile, `GET /.well-known/alpha-slack` publishes the deployment's
-registered public Slack client ID. Its operator supplies `SLACK_CLIENT_ID`
-from the Alpha Slack app with PKCE enabled. Register
-`alphaphone://slack/oauth/callback` for the launcher and
-`alphaphone://slack/oauth/standalone` for the standalone Slack app. For browser
-access, also register `/alpha-slack-return` on the deployment’s `WEB_ORIGIN`,
-for example `https://cloud.alphaphone.dev/alpha-slack-return` in production.
-The owner opens `/slack` on that same web origin. The opener keeps the verifier
-and Slack user grant in memory for its tab. A separate return document removes
-the code from browser history and sends it to the waiting tab on its own
-origin. The API Worker serves these two documents and their bundled assets
-from the reviewed deployment. Native callbacks continue to use the registered
-launcher and standalone app addresses.
+registered public Slack client ID, which the agent on the phone reads to sign the
+owner in. Its operator supplies `SLACK_CLIENT_ID` from the Alpha Slack app with
+PKCE enabled. Register `alphaphone://slack/oauth/callback` for the launcher, whose
+browser returns the code to the agent, and `alphaphone://slack/oauth/standalone`
+for the standalone Slack app. The `/slack` page and the `/alpha-slack-return`
+document on the deployment’s `WEB_ORIGIN` now only say that Slack is on the
+owner's phone; the API Worker still serves them and their bundled assets from
+the reviewed deployment.
 An absent or malformed ID yields a retryable 503. For live workspace
 notices, the operator enables token rotation and the Slack Events API, subscribes
 on behalf of users to `message.channels`, `message.groups`, `message.im` and
@@ -223,23 +224,29 @@ once its message reference is saved. Background dispatch continues across
 pagination, rate limits and Worker restarts to resolve the individual
 installations entitled to the event. It
 queues up to 128 message references per recipient for an hour. A connected phone
-uses its own enrolled grant. The Worker rereads each message at Slack with that
-grant before returning it. A phone can connect directly to Slack when live
-notices have not been configured.
+uses its own enrolled grant: the agent asks the mailbox with the workspace's
+grant. The Worker rereads each message at Slack with that grant before returning
+it. The agent exchanges each code and refresh through this Worker, which
+answers the exchange with a retryable 503 until these live-notice bindings are
+present, so a workspace connects only once they are.
 
-### The API Worker serves only while the profile in its assets is the text its pinned digest names, and otherwise asks the caller to retry
+### The API Worker serves only while its bundled profile matches the pinned digest, and otherwise asks the caller to retry
 
-The profile is larger than a Worker variable may be, so the Worker's static
-assets carry it beside eliza's return pages, and a variable pins its digest.
+The API Worker bundles the exact UTF-8 profile text from the release. A runtime
+variable pins its SHA-256 digest. Before serving a request the Worker checks the
+digest and verifies locally that staging and production both satisfy Alpha’s
+Cerebras chat rule. A new profile requires a matching bundle and digest.
+Only browser page requests need the static asset service.
 
 ```quint
 type WorkerAnswer = Served | Unavailable
+type ProfileEvidence = { pinMatches: bool, chatRoutesFit: bool }
 
-pure def workerAnswer(pinned: bool, found: bool, matches: bool): WorkerAnswer =
-  if (pinned and found and matches) Served else Unavailable
+pure def workerAnswer(profile: ProfileEvidence): WorkerAnswer =
+  if (profile.pinMatches and profile.chatRoutesFit) Served else Unavailable
 
-pure def lawServesOnlyThePinnedProfile(pinned: bool, found: bool, matches: bool): bool =
-  workerAnswer(pinned, found, matches) == Served implies (pinned and found and matches)
+pure def lawServesOnlyThePinnedProfile(pinMatches: bool, chatRoutesFit: bool): bool =
+  (workerAnswer({ pinMatches: pinMatches, chatRoutesFit: chatRoutesFit }) == Served) == (pinMatches and chatRoutesFit)
 ```
 
 ### The API Worker's bindings repeat its profile's origins and database, and its registry is Alpha's registration of that environment

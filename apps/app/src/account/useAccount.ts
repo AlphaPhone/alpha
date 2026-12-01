@@ -5,11 +5,13 @@ import {
   AI_MODE_KEY,
   type AiMode,
   DEFAULT_LOCAL_MODEL_ID,
+  LLM_MODE_KEY,
   LOCAL_MODEL_KEY,
   type LocalLlmCatalogSnapshot,
   type LocalLlmDownloadProgress,
   type LocalLlmDownloadResult,
   PINNED_LOCAL_MODELS,
+  type VoiceMode,
   activateLocalModel,
   cancelLocalModelDownload,
   deleteLocalModel,
@@ -127,14 +129,14 @@ export function useAccountShelf(runtime: AccountRuntime): AccountDetailsSnapshot
   return useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
 }
 
-/** Switches the persisted AI execution mode (`local`, `cloud`, or `own-key`) via AccountShelf. */
+/** Switches the persisted LLM execution mode (`local`, `cloud`, or `own-key`) via AccountShelf. */
 export function setAccountAiMode(runtime: AccountRuntime, mode: AiMode, localModel?: string): Promise<boolean> {
   return runtime.runPromise(AccountShelf.use((service) => service.setAiMode(mode, localModel))).catch(() => false);
 }
 
-/** Opens an external Cloud billing or invoice URL via AccountShelf. */
-export function openAccountExternal(runtime: AccountRuntime, url: string): Promise<boolean> {
-  return runtime.runPromise(AccountShelf.use((service) => service.openExternal(url))).catch(() => false);
+/** Switches the persisted independent Voice provider (`local` Paradee or `cloud` Eliza Cloud) via AccountShelf. */
+export function setAccountVoiceMode(runtime: AccountRuntime, mode: VoiceMode): Promise<boolean> {
+  return runtime.runPromise(AccountShelf.use((service) => service.setVoiceMode(mode))).catch(() => false);
 }
 
 interface LocalLlmActions {
@@ -144,7 +146,9 @@ interface LocalLlmActions {
   readonly cancelDownload: (modelId: string) => Promise<boolean>;
   readonly activate: (modelId: string) => Promise<boolean>;
   readonly unload: () => Promise<boolean>;
-  readonly remove: (modelId: string) => Promise<boolean>;
+  readonly askDelete: (modelId: string) => void;
+  readonly cancelDelete: () => void;
+  readonly confirmDelete: () => Promise<boolean>;
 }
 
 interface LocalLlmStoreState {
@@ -153,6 +157,7 @@ interface LocalLlmStoreState {
   readonly busyModelId: string | undefined;
   readonly notice: string | undefined;
   readonly meteredPromptModelId: string | undefined;
+  readonly deletePromptModelId: string | undefined;
 }
 
 /** Reactive view and command handle for on-device GGUF model management. */
@@ -229,6 +234,7 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
     busyModelId: undefined,
     notice: undefined,
     meteredPromptModelId: undefined,
+    deletePromptModelId: undefined,
   };
   let hydrated = false;
   let stopProgress: (() => void) | undefined;
@@ -266,11 +272,19 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
     }
     if (stopPrefs === undefined) {
       stopPrefs = subscribeSharedPreferences((change) => {
-        if (change.key === AI_MODE_KEY || change.key === LOCAL_MODEL_KEY) {
+        if (change.key === LLM_MODE_KEY || change.key === AI_MODE_KEY || change.key === LOCAL_MODEL_KEY) {
           refresh();
         }
       });
     }
+  };
+
+  const remove = async (modelId: string) => {
+    setState({ ...state, busyModelId: modelId, notice: undefined });
+    const ok = await runtime.runPromise(deleteLocalModel(modelId)).catch(() => false);
+    setState({ ...state, busyModelId: undefined });
+    refresh();
+    return ok;
   };
 
   const stopListeners = () => {
@@ -349,12 +363,13 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
       refresh();
       return ok;
     },
-    remove: async (modelId) => {
-      setState({ ...state, busyModelId: modelId, notice: undefined });
-      const ok = await runtime.runPromise(deleteLocalModel(modelId)).catch(() => false);
-      setState({ ...state, busyModelId: undefined });
-      refresh();
-      return ok;
+    askDelete: (modelId) => setState({ ...state, deletePromptModelId: modelId }),
+    cancelDelete: () => setState({ ...state, deletePromptModelId: undefined }),
+    confirmDelete: async () => {
+      const modelId = state.deletePromptModelId;
+      if (modelId === undefined) return false;
+      setState({ ...state, deletePromptModelId: undefined });
+      return remove(modelId);
     },
   };
   localLlmStores.set(runtime, held);
@@ -371,12 +386,15 @@ export function useLocalLlmCatalog(runtime: AccountRuntime): LocalLlmController 
     busyModelId: state.busyModelId,
     notice: state.notice,
     meteredPromptModelId: state.meteredPromptModelId,
+    deletePromptModelId: state.deletePromptModelId,
     dismissNotice: store.dismissNotice,
     refresh: store.refresh,
     download: store.download,
     cancelDownload: store.cancelDownload,
     activate: store.activate,
     unload: store.unload,
-    remove: store.remove,
+    askDelete: store.askDelete,
+    cancelDelete: store.cancelDelete,
+    confirmDelete: store.confirmDelete,
   };
 }

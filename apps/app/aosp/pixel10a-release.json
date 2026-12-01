@@ -12,11 +12,13 @@
     "production": "alpha_stallion_phone-cp2a-user"
   },
   "sourceLock": {
+    "catalogSha256": "0828ab59edc6cc65aeec37d14c2360797d82151e47670a1d017d5fb70e0a0f0f",
     "file": "@elizaos/os/aosp/sources/pixel10a-stallion.json",
     "sha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3"
   },
   "signer": {
     "apkDescriptor": "aosp/signing/release-signer.json",
+    "applicationCertificateSha256": "edbfcacb1da689008bf4e7d675176c302decf83161a877eb8b1de4ffae0445ed",
     "platformCertificateSha256": "e76e132cb233d302b93e4fb9b561f114215ea884235dfba8ed675878047e3998",
     "releaseCertificates": {
       "shared": "a4b031a35fe1a9d79a2ca24efbf43145a06ff0715ddfe4b622239193def30482",

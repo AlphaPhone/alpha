@@ -1,0 +1,214 @@
+// spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
+import * as Inbox from "../../gen/app__inbox.effect.vibe"
+import * as Drafts from "../../gen/app__inbox__drafts.effect.vibe"
+import * as Shell from "../../gen/app__shell.effect.vibe"
+import { untimed } from "../runtime/index.vibe"
+import { Letters, acceptable, begin, keepOpenDraft } from "./composer.vibe"
+import { Mail } from "./gmail.vibe"
+
+const inboxComposeActionName = "INBOX_COMPOSE_EMAIL"
+
+const maxRecipients = 20
+const maxAddressLength = 254
+const maxSubjectLength = 998
+const maxBodyLength = 64_000
+const headerBreak = /[\r\n]/
+
+/** One email draft handed from `INBOX_COMPOSE_EMAIL` for the owner to review and open in Inbox. */
+export interface EmailDraftHandoff {
+  readonly version: 1
+  readonly requestMessageId: string
+  readonly to: readonly string[]
+  readonly subject: string
+  readonly body: string
+}
+
+/** An email draft card offered beneath the Ask Alpha reply that created it, persisted with its conversation. */
+export interface EmailDraftOffer {
+  readonly id: string
+  readonly conversation: number
+  readonly conversationId: string
+  readonly message: string
+  readonly from?: string
+  readonly draft: EmailDraftHandoff
+  readonly status: "pending" | "opened" | "dismissed"
+}
+
+/** Honest state of Inbox when offering to open a drafted email. */
+export type EmailDraftAvailability = "ready" | "draft-open" | "signed-out" | "not-connected" | "choose-account" | "checking" | "unreachable"
+
+const DraftPayload = Schema.Struct({
+  version: Schema.Literal(1),
+  requestMessageId: Schema.String,
+  to: Schema.Array(Schema.String),
+  subject: Schema.optionalKey(Schema.String),
+  body: Schema.String,
+})
+
+const ComposeValues = Schema.Struct({
+  mode: Schema.Literal("local-compose"),
+  targetId: Schema.optionalKey(Schema.Literal("inbox")),
+  emailDraft: DraftPayload,
+})
+
+const WrappedComposeData = Schema.Struct({
+  values: ComposeValues,
+})
+
+const StoredOfferSchema = Schema.Struct({
+  id: Schema.String,
+  conversation: Schema.Number,
+  conversationId: Schema.String,
+  message: Schema.String,
+  from: Schema.optionalKey(Schema.String),
+  draft: Schema.Struct({
+    version: Schema.Literal(1),
+    requestMessageId: Schema.String,
+    to: Schema.Array(Schema.String),
+    subject: Schema.String,
+    body: Schema.String,
+  }),
+  status: Schema.Literals(["pending", "opened", "dismissed"]),
+})
+
+const decodeWrapped = Schema.decodeUnknownOption(WrappedComposeData)
+const decodeDirect = Schema.decodeUnknownOption(ComposeValues)
+const decodeStoredOffers = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(StoredOfferSchema)))
+
+function normalizeRecipients(addresses: readonly string[]): string[] | undefined {
+  if (addresses.length === 0 || addresses.length > maxRecipients) return undefined
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of addresses) {
+    if (headerBreak.test(raw) || raw.length > maxAddressLength) return undefined
+    const trimmed = raw.trim()
+    const key = trimmed.toLowerCase()
+    if (!acceptable(trimmed)) return undefined
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
+  }
+  return result.length > 0 ? result : undefined
+}
+
+/**
+ * Extract the single valid `INBOX_COMPOSE_EMAIL` local-compose draft bound to `requestMessageId`.
+ * Rejects malformed headers (CR/LF), oversized payloads, mismatched turn IDs, and ambiguous multi-draft turns.
+ * Accepts both `{ values: { mode: "local-compose", emailDraft } }` and direct `{ mode: "local-compose", emailDraft }` shapes.
+ */
+export function emailDraftIn(
+  actionResults: ReadonlyArray<{ readonly action: string; readonly data: unknown }>,
+  requestMessageId: string | undefined,
+): EmailDraftHandoff | undefined {
+  const expected = requestMessageId?.trim().toLowerCase() ?? ""
+  if (expected === "") return undefined
+  const matches: EmailDraftHandoff[] = []
+  for (const entry of actionResults) {
+    if (entry.action !== inboxComposeActionName) continue
+    const wrapped = decodeWrapped(entry.data)
+    const values = Option.isSome(wrapped) ? wrapped.value.values : Option.getOrUndefined(decodeDirect(entry.data))
+    if (values === undefined) continue
+    const { emailDraft } = values
+    if (emailDraft.requestMessageId.trim().toLowerCase() !== expected) return undefined
+    const subject = emailDraft.subject ?? ""
+    if (subject.length > maxSubjectLength || headerBreak.test(subject)) return undefined
+    if (emailDraft.body.trim() === "" || emailDraft.body.length > maxBodyLength) return undefined
+    const to = normalizeRecipients(emailDraft.to)
+    if (to === undefined) return undefined
+    matches.push({
+      version: 1,
+      requestMessageId: expected,
+      to,
+      subject,
+      body: emailDraft.body,
+    })
+  }
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+/** Decode persisted conversation email drafts from local storage, ignoring malformed records. */
+export function decodeEmailDraftOffers(raw: string | undefined): ReadonlyArray<EmailDraftOffer> {
+  if (raw === undefined) return []
+  const parsed = decodeStoredOffers(raw)
+  if (Option.isNone(parsed)) return []
+  return parsed.value.flatMap((item) => {
+    const to = normalizeRecipients(item.draft.to)
+    if (item.id.trim() === "" || item.conversationId.trim() === "" || to === undefined
+      || item.draft.subject.length > maxSubjectLength || headerBreak.test(item.draft.subject)
+      || item.draft.body.trim() === "" || item.draft.body.length > maxBodyLength) return []
+    return [{ ...item, draft: { ...item.draft, to } }]
+  })
+}
+
+/** Whether Inbox can open a new prefilled draft right now, or why the owner needs to visit Inbox first. */
+export function emailDraftAvailability(
+  mailbox: Inbox.Mailbox | undefined,
+  composer: Drafts.Composer | undefined,
+  ownerConfirmed: boolean,
+): EmailDraftAvailability {
+  if (mailbox === undefined || !mailbox.signedIn) return "signed-out"
+  if (mailbox.accounts.status === "Idle" || mailbox.accounts.status === "Loading") return "checking"
+  if (!ownerConfirmed || mailbox.accounts.status === "Failed" || mailbox.failure === "Revoked" || mailbox.failure === "LeaseNeeded") return "unreachable"
+  if (mailbox.connected.length === 0) return "not-connected"
+  const account = mailbox.selected.account
+  if (account <= 0 || !Inbox.readable(mailbox)) return "choose-account"
+  if (composer === undefined || composer.open || !Drafts.canStartedWith(composer, "Fresh", account)) return "draft-open"
+  return "ready"
+}
+
+function canShowInbox(state: Shell.Shell): boolean {
+  return Shell.canOpenView(state, "Inbox") || (Shell.showing(state, "Inbox") && (state.assistant === "Bar" || Shell.canGoBack(state)))
+}
+
+/** Bring Inbox to the front, lowering Ask Alpha when Inbox is already the active view. */
+export effect function showInbox(): boolean!!Shell.Machine {
+  const shell = try Shell.Machine
+  let state = try shell.get()
+  if (Shell.canOpenView(state, "Inbox")) {
+    return Exit.isSuccess(try exit(shell.send({ type: "openView", view: "Inbox" })))
+  }
+  if (!Shell.showing(state, "Inbox")) return false
+  while (state.assistant !== "Bar" && Shell.canGoBack(state)) {
+    const lowered = try exit(shell.send({ type: "goBack" }, (current) => Shell.showing(current, "Inbox") && current.assistant !== "Bar"))
+    if (!Exit.isSuccess(lowered)) return false
+    state = lowered.value
+  }
+  return Shell.showing(state, "Inbox") && state.assistant === "Bar"
+}
+
+// spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
+/** Open the reviewed draft in Inbox and return its sender once the phone has kept it. */
+export effect function openEmailDraft(draft: EmailDraftHandoff, account: number): (string | undefined)!!(Inbox.Machine | Drafts.Machine | Letters | Mail | Shell.Machine) {
+  const inbox = try Inbox.Machine
+  const mail = try Mail
+  const composer = try Drafts.Machine
+  const mailbox = try inbox.get()
+  if (mailbox.selected.account !== account || emailDraftAvailability(mailbox, try composer.get(), mail.ownerConfirmed()) !== "ready") return undefined
+  const from = mail.email(account)
+  if (!canShowInbox(try (try Shell.Machine).get()) || !(try begin({ kind: "Fresh", account }))) return undefined
+  const opened = try composer.get()
+  const id = opened.letter.id
+  if (!opened.open || opened.letter.account !== account || id <= 0) return undefined
+  const sameDraft = (state: Drafts.Composer) => state.open && state.session === opened.session && state.letter.id === id && state.letter.account === account
+  const letters = try Letters
+  for (const address of draft.to) {
+    const before = letters.words(id)
+    const edited = { ...before, to: [...before.to, address] }
+    letters.set(id, edited)
+    const added = try exit(composer.send({ type: "addRecipient", now: untimed, draft: id, valid: acceptable(address) }, "Owner", sameDraft))
+    if (Exit.isFailure(added)) {
+      if (letters.words(id) === edited) letters.set(id, before)
+      return undefined
+    }
+  }
+  const before = letters.words(id)
+  const edited = { ...before, subject: draft.subject, text: draft.body }
+  letters.set(id, edited)
+  const saved = try exit(composer.send({ type: "write", now: untimed }, "Owner", sameDraft))
+  if (Exit.isFailure(saved)) {
+    if (letters.words(id) === edited) letters.set(id, before)
+    return undefined
+  }
+  if ((try keepOpenDraft(saved.value.state)) === undefined) return undefined
+  return (try showInbox()) ? from : undefined
+}

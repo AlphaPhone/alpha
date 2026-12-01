@@ -281,12 +281,11 @@ public final class Driver {
  private record FakeBridge(String bridgeId) implements LauncherUpdatePolicy.BridgeHandle {}
  public static void main(String[] args) throws Exception {
   var emptyBarrier = new LauncherUpdatePolicy.UpdateBarrier<FakeBridge>();
-  long start = System.nanoTime();
   var headless = emptyBarrier.begin(null, true);
-  boolean immediate = headless.preparation().ready.get(200, TimeUnit.MILLISECONDS);
-  long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+  boolean completeAtBegin = headless.preparation().ready.isDone();
+  boolean readyAtBegin = headless.preparation().ready.getNow(false);
   emptyBarrier.seal(headless.preparation());
-  System.out.println("empty " + headless.participants().size() + " " + immediate + " " + (elapsedMs < 200) + " " + headless.preparation().sealed);
+  System.out.println("empty " + headless.participants().size() + " " + completeAtBegin + " " + readyAtBegin + " " + headless.preparation().sealed);
 
   var raceBarrier = new LauncherUpdatePolicy.UpdateBarrier<FakeBridge>();
   var race = raceBarrier.begin(null, true);

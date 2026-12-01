@@ -294,6 +294,10 @@ pure def sometimesTwoChecksFailedInARow(s: Updates): bool = s.misses >= 2
 
 ### Alpha checks on its own only while on screen, when a check is due, and never during another check or an install
 
+A due check is allowed as soon as Alpha is back on screen; eliza's scheduler
+(`scheduleLauncherUpdates`) starts it on that return to Home, even when it was
+reading the clock as Alpha came back.
+
 ```quint
 type Effect =
   | CheckFeed({ ticket: int })
@@ -502,8 +506,10 @@ pure def stepAnAutomaticInstallWaitsForIdle(before: Updates, after: Updates, out
 Android puts an install off while it is still starting, while its
 permission is missing, where it cannot install Alpha's updates itself, or
 for a reason of its own; the first three say what Android's permission is
-now. A changed offer waits for a new check before an automatic update; a
-withdrawn one is removed, and a check falls due at once.
+now. A changed offer waits for a new check before an automatic update, and
+so does one Android took from an automatic update, so that Alpha never
+hands Android the same release twice from one check; a withdrawn one is
+removed, and a check falls due at once.
 
 ```quint
 type Ending = Finished | Deferred | OfferChanged | OfferWithdrawn | WhileStarting | WithoutPermission | WithoutSupport
@@ -520,7 +526,8 @@ pure def permissionAfter(p: Permission, ending: Ending): Permission =
 pure def canEndInstall(s: Updates): bool = s.installing
 
 pure def endInstall(s: Updates, ending: Ending, now: int): Updates =
-  val offer = if (ending == OfferWithdrawn) noOffer else if (ending == OfferChanged) { ...s.offer, manifest: 0 } else s.offer
+  val offer = if (ending == OfferWithdrawn) noOffer
+    else if (ending == OfferChanged or (s.automatic and ending == Finished)) { ...s.offer, manifest: 0 } else s.offer
   val deferred = s.automatic and putOff(ending)
   val deferrals = if (not(deferred)) 0 else if (s.deferrals >= maxDeferrals) maxDeferrals else s.deferrals + 1
   {
@@ -586,10 +593,12 @@ pure val eval_witness_sometimesWaitingToRetry = (
 ### A background update commits only on Android 12 or newer after startup, while the phone is unlocked, asleep, quiet and silently updatable
 
 When Alpha is not on screen, Android's background updater checks and stages a
-release only on an unmetered network with healthy battery, and commits it only
-when every admission condition holds — including silent self-update authority.
-Without silent authority, or if the screen wakes, the staged package stays
-cached without touching the running agent or opening an install prompt.
+release only on an unmetered network when the battery is not low. Once Alpha
+is ready, Android checks every commit condition, including silent self-update
+authority, before acquiring the agent pause, before stopping the agent, and
+before committing. If a check refuses the update, the package stays cached
+and Android opens no install prompt. If Alpha has already acquired the pause,
+it releases it when it abandons the install.
 
 ```quint
 type BackgroundEnv = {
@@ -677,7 +686,10 @@ grants the install of its own updates without asking: a phone handed to
 someone new updates on its own, while a launcher installed by hand asks
 once. The permission comes from the phone in `observePhone`. While the phone
 reports starting, Alpha reads it again once the 30-second window has passed
-so automatic updates do not wait for a visibility change.
+so automatic updates do not wait for a visibility change. Reading the phone is
+eliza's (`followLauncher`): if the phone cannot report its installed version or
+the signing root cannot be kept, it tries again after one, two, four and eight
+minutes, then every fifteen minutes until it succeeds.
 
 ```quint
 pure def automaticStatus(s: Updates): str =
@@ -731,7 +743,9 @@ pure def checkLabel(s: Updates): str = if (checking(s)) "Checking for updates" e
 
 ### After a check from Settings, the status row says what it found
 
-After Install update, it says what came of it.
+After Install update, it says what came of it. A check that failed, a
+missing permission and an install that could not start are marked as
+trouble.
 
 ```quint
 pure def noteText(s: Updates): str =

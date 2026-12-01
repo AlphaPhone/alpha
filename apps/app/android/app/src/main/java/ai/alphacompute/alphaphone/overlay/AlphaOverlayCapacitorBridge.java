@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
@@ -101,8 +102,8 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         CloudRequestPolicy cloudPolicy = new CloudRequestPolicy(loadCloudRoutesJson(appContext));
         this.cloudRequests = cloudPolicy.loaded() ? new CloudRequests(cloudPolicy, grants) : null;
         this.speechHost = new AlphaCoreSpeechHost(appContext, this::emitPluginEvent);
-        this.statusObserver = AgentService.observe(() ->
-            emitPluginEvent("ElizaAgent", "status", AgentService.status(appContext))
+        this.statusObserver = AlphaAgentService.observe(() ->
+            emitPluginEvent("ElizaAgent", "status", AlphaAgentService.status(appContext))
         );
         this.signInObserver = AlphaCorePluginDispatch.observeSignIn(appContext, receipt ->
             emitPluginEvent("ElizaSignIn", "signInSettled", receipt)
@@ -498,10 +499,10 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
 
     private void handleAgent(String callId, String method, JSONObject options) {
         switch (method) {
-            case "getStatus" -> resolveCall(callId, AgentService.status(appContext));
-            case "start" -> runAgentLifecycle(callId, () -> AgentService.start(appContext));
-            case "stop" -> runAgentLifecycle(callId, () -> AgentService.stop(appContext));
-            case "restart" -> runAgentLifecycle(callId, () -> AgentService.restart(appContext));
+            case "getStatus" -> resolveCall(callId, AlphaAgentService.status(appContext));
+            case "start" -> runAgentLifecycle(callId, () -> AlphaAgentService.startAgent(appContext));
+            case "stop" -> runAgentLifecycle(callId, () -> AlphaAgentService.stopAgent(appContext));
+            case "restart" -> runAgentLifecycle(callId, () -> AlphaAgentService.restartAgent(appContext));
             case "request" -> handleAgentRequest(callId, options);
             case "requestStream" -> handleAgentStream(callId, options);
             case "abort", "unsubscribeEvents" -> {
@@ -539,7 +540,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private void runAgentLifecycle(String callId, Runnable action) {
         try {
             action.run();
-            resolveCall(callId, AgentService.status(appContext));
+            resolveCall(callId, AlphaAgentService.status(appContext));
         } catch (IllegalStateException refused) {
             rejectCall(callId, "Broken", refused.getMessage());
         }
@@ -785,6 +786,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 String value = AlphaPreferencesProvider.readForCore(appContext, key);
                 JSONObject out = new JSONObject();
                 try {
+                    out.put("found", value != null);
                     out.put("value", value == null ? JSONObject.NULL : value);
                 } catch (JSONException ignored) {
                 }
@@ -798,7 +800,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                     return;
                 }
                 if (AlphaPreferencesProvider.writeForCore(appContext, key, value)) {
-                    resolveCall(callId, new JSONObject());
+                    resolveCall(callId, jsonObject("ok", true));
                 } else {
                     rejectCall(callId, "FAILED", "Could not persist preference");
                 }
@@ -810,7 +812,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                     return;
                 }
                 if (AlphaPreferencesProvider.removeForCore(appContext, key)) {
-                    resolveCall(callId, new JSONObject());
+                    resolveCall(callId, jsonObject("ok", true));
                 } else {
                     rejectCall(callId, "FAILED", "Could not remove preference");
                 }

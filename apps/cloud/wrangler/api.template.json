@@ -14,5 +14,6 @@
   "ai": { "binding": "AI" },
   "triggers": { "crons": ["* * * * *"] },
   "observability": { "enabled": true },
+  "define": { "ALPHA_DEPLOYMENT_PROFILE": "{{profileLiteral}}" },
   "vars": "{{vars}}"
 }

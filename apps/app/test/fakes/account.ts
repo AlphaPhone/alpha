@@ -5,7 +5,7 @@ import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import type { InvoicePage } from "../../src/account/bridge.vibe";
 import { type Platform, phonePlatform } from "../../src/platform/platform.vibe";
-import { type Faked, plugIn, plugin, rejection } from "./phone.ts";
+import { type Faked, plugIn, plugin, rejection, unavailableWalletKeys } from "./phone.ts";
 import { type Route, answering } from "./routes.ts";
 
 /** Mutable Google account entry served by the fake Cloud Google endpoints. */
@@ -42,7 +42,12 @@ export interface AccountScene {
   snapshotStatus: number;
   offers: PlanOffer[];
   invoices: InvoicePage["invoices"];
-  checkoutStatus: "open" | "completed" | "expired";
+  checkoutStatus: "open" | "embedded" | "completed" | "expired";
+  checkoutStatusCode: number;
+  portalStatus: number;
+  holdPortal?: Promise<void>;
+  holdConfirmation?: Promise<void>;
+  holdSnapshot?: Promise<void>;
   confirmCheckoutStatus: "open" | "completed" | "expired";
   planChangeOutcome: "succeeded" | "awaiting_payment" | "rejected";
   referral: Referral;
@@ -51,7 +56,11 @@ export interface AccountScene {
   googleAccounts: FakeGoogleEntry[];
   googleConnectAuthUrl: string;
   googleConnectReauthRequired: boolean;
+  googleDisconnectReauthRequired: boolean;
   googleConnectStatus: number;
+  googleStartFails: boolean;
+  /** Whether the phone's own sign-in plugin is there: a plain browser page has none. */
+  phoneSignIn: boolean;
   googleReauthOutcome: "confirmed" | "cancelled" | "failed";
   googleReauthCalls: Array<{ readonly method: string; readonly email?: string }>;
   openExternalFails: boolean;
@@ -66,6 +75,8 @@ export interface AccountScene {
   archivedRecords: number;
   emitSignInSettled?: (receipt: unknown) => void;
   emitAgentStatus?: (status: AgentStatus) => void;
+  localLlm?: Faked;
+  preferences?: Faked;
 }
 
 /** Builds a default BillingSnapshot for a given plan key, balance, and clock time. */
@@ -166,6 +177,8 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
       { id: "inv-1", number: "INV-001", date: now - 86_400_000, status: "paid", amountDueCents: 2000, amountPaidCents: 2000, currency: "usd", hostedInvoiceUrl: "https://stripe.test/inv/1" },
     ],
     checkoutStatus: "open",
+    checkoutStatusCode: 200,
+    portalStatus: 200,
     confirmCheckoutStatus: "completed",
     planChangeOutcome: "succeeded",
     referral: { code: "ALPHA-REF", total_referrals: 2, is_active: true },
@@ -182,7 +195,10 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     ],
     googleConnectAuthUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test",
     googleConnectReauthRequired: false,
+    googleDisconnectReauthRequired: false,
     googleConnectStatus: 200,
+    googleStartFails: false,
+    phoneSignIn: true,
     googleReauthOutcome: "confirmed",
     googleReauthCalls: [],
     openExternalFails: false,
@@ -202,6 +218,10 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
 const toBase64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (one) => String.fromCharCode(one)).join(""));
 
 function accountCloudRoutes(scene: AccountScene): Route[] {
+  let visit = 0;
+  const stripePage = () => ({
+    commandId: `cmd-chk-${visit}`, sessionId: `cs_${visit}`, expiresAt: scene.now + 3_600_000,
+  });
   return [
     (req, url) => (req.method === "GET" && url.pathname === "/api/v1/user"
       ? Response.json({
@@ -220,26 +240,53 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     (req, url) => {
       if (req.method !== "GET" || url.pathname !== "/api/v1/billing/limits") return undefined;
       if (scene.snapshotStatus !== 200) return Response.json({ error: { code: "credential_invalid", reason: "token_revoked" } }, { status: scene.snapshotStatus });
-      return Response.json({ data: scene.snapshot });
+      const response = Response.json({ data: scene.snapshot });
+      const held = scene.holdSnapshot;
+      scene.holdSnapshot = undefined;
+      return held === undefined ? response : held.then(() => response);
     },
     (req, url) => (req.method === "GET" && url.pathname === "/api/v1/subscriptions/plans" ? Response.json({ plans: scene.offers }) : undefined),
     (req, url) => (req.method === "GET" && url.pathname === "/api/v1/billing/invoices" ? Response.json({ invoices: scene.invoices, nextCursor: null }) : undefined),
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/checkout") return undefined;
+      if (scene.checkoutStatusCode !== 200) return Response.json({ error: { code: "checkout_unavailable" } }, { status: scene.checkoutStatusCode });
+      visit += 1;
+      const page = stripePage();
       if (scene.checkoutStatus === "open") {
-        return Response.json({ status: "open", commandId: "cmd-chk-1", checkoutUrl: "https://checkout.stripe.test/session/cs_1", sessionId: "cs_1", expiresAt: scene.now + 3_600_000 });
+        return Response.json({ status: "open", ...page, checkoutUrl: `https://checkout.stripe.test/session/${page.sessionId}` });
       }
-      return Response.json({ status: scene.checkoutStatus, commandId: "cmd-chk-1" });
+      if (scene.checkoutStatus === "embedded") {
+        return Response.json({
+          status: "open", ...page, uiMode: "embedded",
+          clientSecret: "fixture-client-secret", publishableKey: "fixture-publishable-key",
+          amountDueCents: 6000, currency: "usd", interval: "month",
+        });
+      }
+      if (scene.checkoutStatus === "completed") {
+        scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly", source: "subscription" });
+      }
+      return Response.json({ status: scene.checkoutStatus, commandId: page.commandId });
     },
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/checkout/confirm") return undefined;
+      const page = stripePage();
       if (scene.confirmCheckoutStatus === "completed") {
         scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly", source: "subscription" });
-        return Response.json({ status: "completed", commandId: "cmd-chk-1" });
+        const response = Response.json({ status: "completed", commandId: page.commandId });
+        const held = scene.holdConfirmation;
+        scene.holdConfirmation = undefined;
+        return held === undefined ? response : held.then(() => response);
       }
-      return Response.json({ status: scene.confirmCheckoutStatus, commandId: "cmd-chk-1", checkoutUrl: "https://checkout.stripe.test/session/cs_1", sessionId: "cs_1", expiresAt: scene.now + 3_600_000 });
+      return Response.json({ status: scene.confirmCheckoutStatus, ...page, checkoutUrl: `https://checkout.stripe.test/session/${page.sessionId}` });
     },
-    (req, url) => (req.method === "POST" && url.pathname === "/api/v1/subscriptions/portal" ? Response.json({ url: "https://billing.stripe.test/portal" }) : undefined),
+    (req, url) => {
+      if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/portal") return undefined;
+      const response = scene.portalStatus === 200 ? Response.json({ url: "https://billing.stripe.test/portal" })
+        : Response.json({ error: { code: "portal_unavailable" } }, { status: scene.portalStatus });
+      const held = scene.holdPortal;
+      scene.holdPortal = undefined;
+      return held === undefined ? response : held.then(() => response);
+    },
     (req, url) => {
       if (req.method !== "POST" || (url.pathname !== "/api/v1/subscriptions/upgrade/review" && url.pathname !== "/api/v1/subscriptions/downgrade/review")) return undefined;
       const upgrade = url.pathname.includes("upgrade");
@@ -329,7 +376,11 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   const activeAttempts = new Map<number, { secondFactorPending: boolean; reauth: boolean }>();
 
   const elizaSignInFake = plugin<ElizaSignInPlugin, { signInSettled: unknown }>((emit) => {
-    scene.emitSignInSettled = (receipt) => emit("signInSettled", receipt);
+    const googleStarts: ((receipt: unknown) => void)[] = [];
+    scene.emitSignInSettled = (receipt) => {
+      emit("signInSettled", receipt);
+      for (const answer of googleStarts.splice(0)) answer(receipt);
+    };
     const currentAccount = () => scene.signedIn
       ? { signedIn: true, userId: scene.userId, organizationId: scene.organizationId, credentialId: scene.credentialId, keyExpiresAt: scene.keyExpiresAt }
       : { signedIn: false };
@@ -359,7 +410,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         }
         return startCode();
       },
-      startGoogle: () => startCode(),
+      startGoogle: () => (scene.googleStartFails ? Promise.reject(rejection("browser-unavailable")) : new Promise((answer) => googleStarts.push(answer))),
       upgradeMailLease: () => Promise.resolve({ request: ++requestCounter, attempt: ++attemptCounter, verdict: "account-confirmed" }),
       cancelMailLeaseUpgrade: () => Promise.resolve({ cancelled: true }),
       reauthenticate: (options) => {
@@ -370,6 +421,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
           attemptCounter += 1;
           if (scene.googleReauthOutcome === "confirmed") {
             scene.googleConnectReauthRequired = false;
+            scene.googleDisconnectReauthRequired = false;
             return Promise.resolve({ request: requestCounter, attempt: attemptCounter, verdict: "account-confirmed" });
           }
           if (scene.googleReauthOutcome === "cancelled") {
@@ -387,6 +439,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         const settleConfirmed = () => {
           if (entry.reauth) {
             scene.googleConnectReauthRequired = false;
+            scene.googleDisconnectReauthRequired = false;
             return Promise.resolve({ request: requestCounter, attempt, verdict: "account-confirmed" as const });
           }
           scene.signedIn = true;
@@ -433,8 +486,15 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
 
   const elizaCloudFake = plugin<ElizaCloudPlugin>(() => ({
     async request({ method, target, headers, body }: NativeCloudRequest) {
+      if (target.startsWith("/api/v1/api-keys/")) throw rejection("not-listed");
       if (!scene.signedIn) throw rejection("sign-in-required");
+      if (method === "GET" && target.startsWith("/api/v1/billing/invoices?")) {
+        throw rejection("not-listed");
+      }
       if (method === "POST" && target === "/api/v1/eliza/google/connect/initiate" && scene.googleConnectReauthRequired) {
+        throw rejection("reauth-required");
+      }
+      if (method === "POST" && target === "/api/v1/eliza/google/disconnect" && scene.googleDisconnectReauthRequired) {
         throw rejection("reauth-required");
       }
       const response = await cloudAnswer(new Request(new URL(target, "http://cloud.phone"), {
@@ -503,6 +563,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       abort: () => Promise.resolve({ aborted: false }),
       subscribeEvents: ({ id }) => Promise.resolve({ id }),
       unsubscribeEvents: () => Promise.resolve({ aborted: false }),
+      ...unavailableWalletKeys,
       reviewRecovery: () => Promise.resolve(scene.agentState === "failed" && scene.agentFailure === "storage" && scene.retainedRecords > 0
         ? { kind: "reviewable", reviewToken: "rec-tok-1", retainedCount: scene.retainedRecords }
         : { kind: "unavailable" }),
@@ -537,7 +598,9 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   });
 
   return {
-    ElizaSignIn: elizaSignInFake,
+    ...(scene.phoneSignIn ? { ElizaSignIn: elizaSignInFake } : {}),
+    ...(scene.preferences ? { AlphaPreferences: scene.preferences } : {}),
+    ...(scene.localLlm ? { AlphaLocalLlm: scene.localLlm } : {}),
     ElizaCloud: elizaCloudFake,
     ElizaAgent: elizaAgentFake,
     AlphaDevice: alphaDeviceFake,

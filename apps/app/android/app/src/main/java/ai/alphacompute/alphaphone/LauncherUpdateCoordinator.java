@@ -550,7 +550,7 @@ final class LauncherUpdateCoordinator {
     call.resolve(new JSObject().put("status", "permission-required"));
     return;
    }
-   bridge.openInstallSourceSettings(call, null);
+   bridge.openInstallSourceSettings(call, new JSObject().put("status", "permission-required"));
    return;
   }
   final String manifestSha256 = call.getString("manifestSha256");
@@ -787,8 +787,12 @@ final class LauncherUpdateCoordinator {
     }
     BARRIER.seal(preparation);
 
+    BackgroundOutcome beforePause = gateBackgroundCommit();
+    if (beforePause != null) throw new BackgroundDeferred(beforePause);
     UpdatePause.acquire(preparation.id, sessionId, offer.versionCode(), offer.sha256(), updateBoot());
     pauseOwned = true;
+    BackgroundOutcome beforeStop = gateBackgroundCommit();
+    if (beforeStop != null) throw new BackgroundDeferred(beforeStop);
     UpdatePause.stop(offer.versionCode(), offer.sha256());
 
     requireCurrentUpdateOffer(manifestSha256, offer.apkUrl(), offer.sha256(), offer.sizeBytes(), offer.versionCode(), signer);

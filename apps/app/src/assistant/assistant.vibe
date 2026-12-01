@@ -46,6 +46,7 @@ import { Attempts, createShelf, fresh } from "../runtime/index.vibe"
 import { currentSurface, parseView } from "../surface.ts"
 import { CommsPrompts, commsViewOf } from "../comms/index.vibe"
 import { MailQuestions, reviewedMail, type MailQuestion } from "../inbox/mail-context.vibe"
+import { emailDraftIn, type EmailDraftHandoff } from "../inbox/handoff.vibe"
 import { MessagingBridge, type MessagingBridgeApi, type MessagingPlatform, boundedMessagingContext } from "../messaging/bridge.vibe"
 import { type Job, answer, applying, asides, contained, filledStore, following, reacting, run, started, stream, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
@@ -594,6 +595,17 @@ effect function keepUpTo(board: Board, fallback: number, guard?: (now: Chats.Cha
   }
 }
 
+const maxEmailDraftOffers = 20
+
+function recordEmailDraft(board: Board, seat: DraftSeat, conversation: number, conversationId: string, message: string, draft: EmailDraftHandoff | undefined): void {
+  if (draft === undefined || board.draftSeat !== seat) return
+  const existing = board.snapshot().emailDrafts
+  const id = draft.requestMessageId
+  if (existing.some((one) => one.id === id)) return
+  const next = [...existing, { id, conversation, conversationId, message, draft, status: "pending" as const }].slice(-maxEmailDraftOffers)
+  board.change({ emailDrafts: next })
+}
+
 effect function settleSpoken(board: Board, seat: DraftSeat, selected: number, record: ConversationRecord, result: Extract<TurnResult, { kind: "Replied" }>, spoken: string, resent: boolean, current: boolean!!): void!!(Agent | Chats.Machine) {
   const untold = try untoldReplied(record.id, result.reply, resent)
   if (!(try ownsSeat(board, seat)) || !(try current)) return
@@ -604,6 +616,9 @@ effect function settleSpoken(board: Board, seat: DraftSeat, selected: number, re
     || bound?.id !== record.id || bound?.roomId !== record.roomId) return
   const page = live.page.ticket
   const { userMessageId, messageId, text, failureKind, cloudCode } = result.reply
+  if (failureKind === undefined) {
+    recordEmailDraft(board, seat, selected, record.id, messageId, emailDraftIn(result.reply.actionResults, userMessageId))
+  }
   const lines: Line[] = []
   if (userMessageId !== undefined && userMessageId !== "") lines.push({ id: userMessageId, mine: true, text: spoken })
   if (messageId !== "" && messageId !== userMessageId) {
@@ -701,6 +716,9 @@ effect function settleReplied(input: {
     ? undefined : try offerRecordingSummary({ source: transcript.offered, seat, conversation: chosen,
       conversationId, message: result.reply.messageId }, result.reply.text)
   if (board.draftSeat === seat) board.change({ recordingSummary })
+  if (result.reply.failureKind === undefined) {
+    recordEmailDraft(board, seat, chosen, conversationId, result.reply.messageId, emailDraftIn(result.reply.actionResults, result.reply.userMessageId))
+  }
   fork.detached syncAlphaApps(result.reply.actionResults, { conversation: chosen, message: result.reply.messageId })
   if (enrolled !== undefined && result.reply.userMessageId !== undefined) {
     const replied = streamed(result.clientMessageId)
@@ -818,11 +836,6 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     const { controller } = try Turns
     const { board } = try Talk
     const reply = try Reply.Machine
-    let shown: Promise<unknown> | undefined
-    const show = (event: Reply.Event) => {
-      const next = () => runPromise(ignore(reply.send(event)))
-      shown = shown === undefined ? next() : shown.then(next)
-    }
     const history = try Chats.Machine
     const conversation = try Conversation.Machine
     const seat = board.draftSeat
@@ -898,6 +911,14 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     if (previousStop !== null) controller.releaseStopped(previousStop.clientMessageId)
     const post: PostedMessage = { turn: ticket, seat, record: known.record }
     board.lastPost = post
+    let shown: Promise<void> | undefined
+    const afterShown = (draw: () => void | Promise<void>) => {
+      shown = shown === undefined ? Promise.resolve(draw()) : shown.then(draw)
+    }
+    const show = (event: Reply.Event, draw: (sent: boolean) => void) => {
+      afterShown(() => runPromise(reply.send(event) |> Effect.as(%, true) |> Effect.orElseSucceed(%, () => false))
+        .then((sent) => { if (board.draftSeat === seat) draw(sent) }))
+    }
     let heard = false
     board.change({ reply: "", replyUntold: [], label: "", failure: undefined })
     const preview = (written: string, provisional: boolean) => {
@@ -905,28 +926,29 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
       if (!heard) Queue.offerUnsafe(queue, { type: "hear", ticket })
       heard = true
       // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": text that may still be taken back keeps the working label.
-      if (!provisional) board.change({ reply: written, label: "" })
-      show({ type: "token", turn: ticket, units: written.length, provisional })
+      show({ type: "token", turn: ticket, units: written.length, provisional }, (sent) => {
+        if (!provisional && (sent || written === "")) board.change(written === "" ? { reply: "" } : { reply: written, label: "" })
+      })
     }
     // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": once the acknowledgment is taken it stays the label until text or the reply arrives.
     let acknowledged = false
-    let toolRan = false
-    const labelled = () => !acknowledged && board.snapshot().reply === ""
+    const showStatus = (label: string) => {
+      if (board.draftSeat === seat && !acknowledged && board.snapshot().reply === "") board.change({ label })
+    }
     const hooks = {
       onPreview: preview,
       onAcknowledgment: (said: string) => {
         if (board.draftSeat !== seat) return
-        show({ type: "acknowledge", turn: ticket, units: said.length })
-        if (acknowledged || toolRan || board.snapshot().reply !== "") return
-        acknowledged = true
-        board.change({ label: said })
+        show({ type: "acknowledge", turn: ticket, units: said.length }, (sent) => {
+          if (!sent) return
+          acknowledged = true
+          board.change({ reply: "", label: said })
+        })
       },
-      onStatus: (activity: string) => { if (board.draftSeat === seat && labelled()) board.change({ label: activity }) },
+      onStatus: (activity: string) => afterShown(() => showStatus(activity)),
       onTool: (name: string, label: string | undefined) => {
         if (board.draftSeat !== seat) return
-        show({ type: "toolStarts", turn: ticket })
-        toolRan = true
-        if (labelled()) board.change({ label: label ?? `Using ${name}` })
+        show({ type: "toolStarts", turn: ticket }, (sent) => { if (sent) showStatus(label ?? `Using ${name}`) })
       },
       // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": the reply the agent stored is settled text, shown at once, so Stop keeps it.
       // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined": the stored reply's announcement names its untold steps, drawn at once with its text.
@@ -983,13 +1005,12 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     }
     const ending = replied(ticket, result, untold)
     const keepStreamed = ending.type === "stop" || (ending.type === "failed" && !Reply.refusedBeforeOutput(ending.kind))
-    board.change({
+    show(ending, () => board.change({
       ...(keepStreamed ? {} : { reply: "", replyUntold: [] }), label: "",
       ...(ending.type === "failed" ? { failure: {
         kind: ending.kind, fix: fixOf(result), waitMs: waitOf(result), cutOff: cutOffOf(result), ...(messageId === undefined ? {} : { messageId }),
       } } : {}),
-    })
-    show(ending)
+    }))
     const pendingShow = shown
     if (pendingShow !== undefined) try promise(() => pendingShow)
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"

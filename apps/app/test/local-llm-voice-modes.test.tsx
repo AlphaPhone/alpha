@@ -1,0 +1,143 @@
+// @vitest-environment happy-dom
+// spec/app/voice/route.md, "Story: Choose where speech is processed"; spec/app/account/provider.md, "Story: See where my requests go"
+import { Effect, Layer, ManagedRuntime } from "effect";
+import * as KeyValueStore from "effect/persistence/KeyValueStore";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  AI_MODE_KEY,
+  LLM_MODE_KEY,
+  VOICE_MODE_KEY,
+  VoiceBridge,
+  phoneVoiceBridge,
+  readStoredLlmMode,
+  readStoredVoiceMode,
+  setVoiceMode,
+  sharedStore,
+  subscribeSharedPreferences,
+  writeStoredLlmMode,
+} from "../src/platform/index.vibe";
+import { plugIn } from "./fakes/phone.ts";
+
+const cleanups: Array<() => void> = [];
+
+function installPhonePlugins(options: {
+  readonly signedIn: boolean;
+  readonly withNativePrefs: boolean;
+  readonly initialPrefs?: ReadonlyArray<readonly [string, string]>;
+}): { readonly prefs: Map<string, string> } {
+  const prefs = new Map<string, string>(options.initialPrefs ?? []);
+  const defs: Parameters<typeof plugIn>[0] = {
+    ElizaSignIn: () => ({
+      status: ({ environment }: { readonly environment: string }) => Promise.resolve({
+        environment,
+        methodsKnown: true,
+        email: true,
+        sms: true,
+        google: true,
+        googleMode: "browser",
+        account: options.signedIn
+          ? { signedIn: true, userId: "u-1", organizationId: "o-1", credentialId: "cred-cloud-1", keyExpiresAt: 4_102_444_800_000 }
+          : { signedIn: false },
+      }),
+    }),
+    AlphaVoiceCloud: () => ({
+      localSpeechStatus: () => Promise.resolve({ ready: true, ttsReady: true }),
+      liveCaptureStatus: () => Promise.resolve({ available: true, nativeTransport: true }),
+      warmSpeechOutput: () => Promise.resolve({}),
+    }),
+    ElizaCloudSpeech: () => ({
+      prewarmCloudSpeech: () => Promise.resolve({}),
+      cloudStreamTiming: () => Promise.resolve({}),
+    }),
+    ...(options.withNativePrefs ? {
+      AlphaPreferences: (emit) => ({
+        get: (args: { readonly key: string }) => Promise.resolve({ found: prefs.has(args.key), value: prefs.get(args.key) ?? null }),
+        set: (args: { readonly key: string; readonly value: string }) => {
+          prefs.set(args.key, args.value);
+          emit("changed", { key: args.key, value: args.value });
+          return Promise.resolve({ ok: true });
+        },
+        remove: (args: { readonly key: string }) => {
+          prefs.delete(args.key);
+          emit("changed", { key: args.key, value: null });
+          return Promise.resolve({ ok: true });
+        },
+        snapshot: () => Promise.resolve({ values: Object.fromEntries(prefs.entries()) }),
+      }),
+    } : {}),
+  };
+  const unplug = plugIn(defs);
+  cleanups.push(unplug);
+  return { prefs };
+}
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  localStorage.clear();
+});
+
+const readVoiceAccount = Effect.flatMap(VoiceBridge, (v) => v.account());
+
+describe('Independent LLM and Voice local/cloud mode matrix across monolith and multi-app modes (spec/app/voice/route.md, "Story: Choose where speech is processed"; spec/app/account/provider.md, "Story: See where my requests go")', () => {
+  // spec/app/voice/route.md, "Story: Choose where speech is processed"
+  // spec/app/account/provider.md, "Story: See where my requests go"
+  it.each([
+    { surface: "monolith", withNativePrefs: false },
+    { surface: "multi-app", withNativePrefs: true },
+  ])("evaluates all 4 (llmMode, voiceMode) combinations independently in $surface mode", async ({ withNativePrefs }) => {
+    installPhonePlugins({ signedIn: true, withNativePrefs });
+    const runtime = ManagedRuntime.make(Layer.mergeAll(sharedStore(KeyValueStore.layerMemory), phoneVoiceBridge));
+    const observed: { key: string | null; value: string | null }[] = [];
+    const unsub = subscribeSharedPreferences((change) => { observed.push(change); });
+
+    try {
+      const matrix = [
+        { llm: "local" as const, voice: "local" as const, expectedVoiceAccount: "signedOut" as const },
+        { llm: "local" as const, voice: "cloud" as const, expectedVoiceAccount: "signedIn" as const },
+        { llm: "cloud" as const, voice: "local" as const, expectedVoiceAccount: "signedOut" as const },
+        { llm: "cloud" as const, voice: "cloud" as const, expectedVoiceAccount: "signedIn" as const },
+      ];
+
+      for (const combo of matrix) {
+        await runtime.runPromise(writeStoredLlmMode(combo.llm));
+        await runtime.runPromise(setVoiceMode(combo.voice));
+
+        const readLlm = await runtime.runPromise(readStoredLlmMode());
+        const readVoice = await runtime.runPromise(readStoredVoiceMode());
+        const voiceAccount = await runtime.runPromise(readVoiceAccount);
+
+        expect(readLlm).toBe(combo.llm);
+        expect(readVoice).toBe(combo.voice);
+        expect(voiceAccount.kind).toBe(combo.expectedVoiceAccount);
+      }
+
+      expect(observed.some((entry) => entry.key === LLM_MODE_KEY)).toBe(true);
+      expect(observed.some((entry) => entry.key === VOICE_MODE_KEY)).toBe(true);
+    } finally {
+      unsub();
+      await runtime.dispose();
+    }
+  });
+
+  // spec/app/voice/route.md, "The owner's own key with a voice is used first, then Cloud when signed in and not limited, otherwise this phone"
+  it("falls back to on-device Paradee voice when voiceMode=cloud while signed out, and honors earlier alpha.aiMode migration", async () => {
+    installPhonePlugins({
+      signedIn: false,
+      withNativePrefs: true,
+      initialPrefs: [[AI_MODE_KEY, "local"]],
+    });
+    const runtime = ManagedRuntime.make(Layer.mergeAll(sharedStore(KeyValueStore.layerMemory), phoneVoiceBridge));
+    try {
+      expect(await runtime.runPromise(readStoredLlmMode())).toBe("local");
+      expect(await runtime.runPromise(readStoredVoiceMode())).toBe("local");
+      expect((await runtime.runPromise(readVoiceAccount)).kind).toBe("signedOut");
+
+      await runtime.runPromise(setVoiceMode("cloud"));
+      expect(await runtime.runPromise(readStoredLlmMode())).toBe("local");
+      expect(await runtime.runPromise(readStoredVoiceMode())).toBe("cloud");
+      expect((await runtime.runPromise(readVoiceAccount)).kind).toBe("signedOut");
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});

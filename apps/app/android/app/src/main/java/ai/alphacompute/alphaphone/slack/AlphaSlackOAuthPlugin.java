@@ -1,4 +1,4 @@
-// spec/app/slack/auth.md, "Adding a workspace presents scope consent first, then opens PKCE OAuth with a fresh state nonce"
+// spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
 package ai.alphacompute.alphaphone.slack;
 
 import android.content.Intent;
@@ -18,7 +18,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Native Slack OAuth browser launcher, callback receiver, and CORS-free Slack API HTTP relay. */
+/** Native Slack OAuth browser launcher and callback receiver: the agent starts each sign-in, and the code goes back to it. */
 @CapacitorPlugin(name = "AlphaSlackOAuth")
 public final class AlphaSlackOAuthPlugin extends Plugin {
  private static final String ACTION_CUSTOM_TABS_CONNECTION = "android.support.customtabs.action.CustomTabsService";
@@ -55,7 +55,7 @@ public final class AlphaSlackOAuthPlugin extends Plugin {
   if (!("alphaphone://slack" + callbackPath).equals(uri.getQueryParameter("redirect_uri"))) return false;
   if (!"S256".equals(uri.getQueryParameter("code_challenge_method")) || uri.getQueryParameter("scope") != null) return false;
   String state = uri.getQueryParameter("state");
-  return state != null && state.matches("[A-Za-z0-9_-]{32}");
+  return state != null && state.matches("[A-Za-z0-9_-]{32,128}");
  }
 
  static Intent buildAuthBrowserIntent(PackageManager packages, Uri uri) {
@@ -98,26 +98,6 @@ public final class AlphaSlackOAuthPlugin extends Plugin {
       && activity instanceof androidx.lifecycle.LifecycleOwner owner
       && owner.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
       && lock != null && !lock.isDeviceLocked() && users != null && users.isUserUnlocked();
- }
-
- @PluginMethod public void request(PluginCall call) {
-  String address = call.getString("url", "");
-  Uri url = Uri.parse(address);
-  String cloud = getConfig().getString("cloudOrigin");
-  boolean registration = (cloud + "/.well-known/alpha-slack").equals(address)
-      && "GET".equals(call.getString("method")) && !call.getData().has("data");
-  boolean mailbox = "POST".equals(call.getString("method"))
-      && ((cloud + "/api/slack/oauth").equals(address)
-          || (cloud + "/api/slack/events/read").equals(address));
-  boolean api = url.isHierarchical() && "https".equals(url.getScheme()) && "slack.com".equals(url.getEncodedAuthority())
-      && url.getEncodedPath() != null && url.getEncodedPath().matches("/api/[A-Za-z][A-Za-z0-9.]*");
-  var transport = getBridge().getPlugin("CapacitorHttp");
-  if ((!api && !registration && !mailbox) || !Boolean.TRUE.equals(call.getBoolean("disableRedirects"))
-      || transport == null || !(transport.getInstance() instanceof com.getcapacitor.plugin.CapacitorHttp http)) {
-   call.reject("Slack transport unavailable"); return;
-  }
-  if (registration) call.getData().put("headers", new JSObject());
-  http.request(call);
  }
 
  @PluginMethod public void authorize(PluginCall call) {

@@ -35,6 +35,12 @@ public final class AlphaSuitePolicyTest {
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.wallet", "/api/wallet/holdings"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.wallet", "/api/client-devices/alpha"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.wallet", "/api/wallet-other"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.slack", "/api/slack/accounts"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.slack", "/api/slack/oauth/start"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.slack", "/api/telegram/account/status"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.telegram", "/api/telegram/account/status"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.telegram", "/api/slack/accounts"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.telegram", "/api/telegram/accounting/status"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.calendar", "/api/lifeops/calendar"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.calendar", "/api/lifeops/calendar/events"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.calendar", "/api/auth/me"));
@@ -146,13 +152,19 @@ public final class AlphaSuitePolicyTest {
 
         assertTrue(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.settings", AlphaIpcContract.KEY_APPEARANCE));
         assertTrue(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.settings", AlphaIpcContract.KEY_AI_MODE));
+        assertTrue(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.settings", AlphaIpcContract.KEY_LLM_MODE));
+        assertTrue(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.settings", AlphaIpcContract.KEY_VOICE_MODE));
         assertTrue(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.settings", AlphaIpcContract.KEY_LOCAL_MODEL));
         assertTrue(AlphaIpcContract.isReadablePreferenceKey(AlphaIpcContract.KEY_AI_MODE));
+        assertTrue(AlphaIpcContract.isReadablePreferenceKey(AlphaIpcContract.KEY_LLM_MODE));
+        assertTrue(AlphaIpcContract.isReadablePreferenceKey(AlphaIpcContract.KEY_VOICE_MODE));
         assertTrue(AlphaIpcContract.isReadablePreferenceKey(AlphaIpcContract.KEY_LOCAL_MODEL));
         assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.settings", AlphaIpcContract.KEY_INSTALL));
         assertTrue(policy.isSharedPreferenceWriteAllowed(AlphaIpcContract.CORE_PACKAGE, AlphaIpcContract.KEY_INSTALL));
         assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.notes", AlphaIpcContract.KEY_APPEARANCE));
         assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.notes", AlphaIpcContract.KEY_AI_MODE));
+        assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.notes", AlphaIpcContract.KEY_LLM_MODE));
+        assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.notes", AlphaIpcContract.KEY_VOICE_MODE));
     }
 
     @Test public void parsesSuiteRegistryJsonMatchingDefaults() throws Exception {

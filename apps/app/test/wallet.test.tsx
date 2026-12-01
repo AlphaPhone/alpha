@@ -25,7 +25,7 @@ function holding(phone: boolean, custody: Scene["wallet"]["custody"] = "ready"):
   return world;
 }
 
-/** Alpha over `world` with Wallet on top, as its Home tile opens it; an Alpha that stopped there opens there again. */
+/** Alpha over `world` with Wallet on top, as its Home tile opens it once the owner adds Wallet from Add to Home; an Alpha that stopped there opens there again. */
 async function opened(world: Scene) {
   const running = await open(world, only("view:Wallet"));
   const runtime = wallet.runtime(running.alpha);
@@ -57,17 +57,20 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     const world = holding(phone, "none");
     world.wallet.storageKey = false;
     const { alpha, runtime, ledger } = await opened(world);
-    // spec/app/wallet/index.md, "With no wallet, on a phone that can hold one, one action asks the agent to make it, once": a phone that gave the agent nothing to seal a wallet under is offered nothing.
+    // spec/app/wallet/index.md, "The owner can ask to make a wallet when the agent confirms there is none and can hold one": an agent that cannot seal keys receives no request to make them.
     await until(alpha, runtime, Ledger, (s) => s.standing.status === "Loaded");
-    expect([(await ledger()).custody, (await ledger()).canHold, Boolean(button("Make wallet"))]).toEqual(["NoWallet", false, false]);
+    expect([(await ledger()).custody, (await ledger()).canHold, world.wallet.made, button("Make wallet")]).toEqual(["NoWallet", false, [], undefined]);
 
+    // spec/app/wallet/index.md, "Only the newest asking's answer is taken; a failure keeps what was last read": the owner gets a fresh wallet as soon as the visible app learns custody is available.
     world.wallet.storageKey = true;
     await returned(alpha, runtime);
-    await press("Make wallet");
     // spec/app/wallet/index.md, "A change the agent confirms is taken as the wallet's new standing; any other answer reads the wallet again"
     await until(alpha, runtime, Ledger, (s) => s.custody === "Ready" && s.holdings.status === "Loaded");
     const made = await ledger();
-    expect([world.wallet.made.length, made.changing.outcome, made.accounts.map((account) => account.address)[0], Boolean(button("Make wallet"))]).toEqual([1, "Confirmed", ethereum, false]);
+    expect([world.wallet.made.length, made.changing.outcome, made.accounts[0]?.address, button("Make wallet")]).toEqual([1, "Confirmed", ethereum, undefined]);
+
+    await returned(alpha, runtime);
+    expect([world.wallet.made.length, (await ledger()).accounts]).toEqual([1, made.accounts]);
   });
 
   it("See what I hold (spec/app/wallet/index.md, \"Story: See what I hold\"; spec/app/wallet/index.md, \"Story: See what happened\")", async () => {
@@ -240,6 +243,46 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await pressOnTop("Approve");
     await until(alpha, runtime, Sending, (s) => s.said === "Submitted");
     expect([world.wallet.decisions.slice(3), (await sending()).spent]).toEqual([[{ id: 3, decision: "approve" }, { id: 3, decision: "approve" }], [1, 2, 3]]);
+    await press("OK");
+
+    // spec/app/wallet/transfer.md, "The owner asks for a transfer of an amount written exactly in the asset's own units, to a recipient, once": the holding chosen stays chosen when a refresh lists the holdings in another order.
+    await press("Send");
+    await press("Send from 4 SOL on Solana");
+    world.wallet.holdings.reverse();
+    await later(alpha, 20_000);
+    await until(alpha, runtime, Ledger, (s) => s.holdings.status === "Loaded" && s.held[0]?.family === "Solana");
+    await fill("Recipient", payee);
+    await fill("Amount", "0.5");
+    await pressOnTop("Review");
+    await until(alpha, runtime, Sending, (s) => s.stage === "Reviewing");
+    expect(world.wallet.askings.at(-1)).toEqual({ family: "solana", recipient: payee, amount: "0.5" });
+  });
+
+  // spec/app/wallet/transfer.md, "The owner asks for a transfer of an amount written exactly in the asset's own units, to a recipient, once"
+  it("Send pins the first loaded holding even when Send opened before holdings arrived", async () => {
+    const world = holding(phone);
+    world.wallet.holdingsUnreachable = true;
+    const { alpha, runtime, sending } = await opened(world);
+    await until(alpha, runtime, Ledger, (s) => s.standing.status === "Loaded" && s.holdings.status === "Failed");
+
+    await press("Send");
+    await until(alpha, runtime, Sending, (s) => s.stage === "Writing");
+    expect(button("Review")?.disabled).toBe(true);
+
+    world.wallet.holdingsUnreachable = false;
+    await returned(alpha, runtime);
+    await until(alpha, runtime, Ledger, (s) => s.holdings.status === "Loaded" && s.held[0]?.family === "Evm");
+
+    world.wallet.holdings.reverse();
+    await later(alpha, 20_000);
+    await until(alpha, runtime, Ledger, (s) => s.holdings.status === "Loaded" && s.held[0]?.family === "Solana");
+
+    await fill("Recipient", friend);
+    await fill("Amount", "0.5");
+    await pressOnTop("Review");
+    await until(alpha, runtime, Sending, (s) => s.stage === "Reviewing");
+    expect((await sending()).terms.network).toBe("Ethereum");
+    expect(world.wallet.askings.at(-1)).toEqual({ family: "evm", recipient: friend, amount: "0.5" });
   });
 
   it("Decide what my agent asked (spec/app/wallet/index.md, \"Story: Decide what my agent asked\"; spec/app/wallet/transfer.md, \"Story: Decide what my agent asked\")", async () => {

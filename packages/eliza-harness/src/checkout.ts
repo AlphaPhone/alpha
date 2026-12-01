@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -44,6 +45,8 @@ const preparedPackages = [
   { name: "@elizaos/plugin-maps-client", entry: "packages/plugin-maps-client/dist/src/index.js" },
   { name: "@elizaos/plugin-notes-client", entry: "packages/plugin-notes-client/dist/src/index.js" },
   { name: "@elizaos/plugin-notes", entry: "packages/plugin-notes/dist/src/agent.js" },
+  { name: "@elizaos/plugin-slack-client", entry: "packages/plugin-slack-client/dist/src/index.js" },
+  { name: "@elizaos/plugin-telegram-client", entry: "packages/plugin-telegram-client/dist/src/index.js" },
   { name: "@elizaos/plugin-wallet-client", entry: "packages/plugin-wallet-client/dist/src/index.js" },
   { name: "@elizaos/plugin-workflow-client", entry: "packages/plugin-workflow-client/dist/src/index.js" },
 ];
@@ -134,10 +137,12 @@ export function prepared(): Checkout {
   return at;
 }
 
-export function run(cwd: string, command: string, ...args: string[]) {
+export async function run(cwd: string, command: string, ...args: string[]) {
   const started = Date.now();
   process.stdout.write(`$ ${command} ${args.join(" ")}\n`);
-  execFileSync(command, args, { cwd, stdio: "inherit", env: { ...process.env, CI: "1" } });
+  const child = spawn(command, args, { cwd, stdio: "inherit", env: { ...process.env, CI: "1" } });
+  await once(child, "close");
+  if (child.exitCode !== 0) throw new Error(`${command} ${args.join(" ")} failed (${child.signalCode ?? child.exitCode})`);
   process.stdout.write(`  ${Math.round((Date.now() - started) / 1000)} s\n`);
 }
 
@@ -167,10 +172,10 @@ export async function alone<A>(at: Pick<Checkout, "commit" | "root">, work: () =
     }
     const stat = fs.statSync(lock, { throwIfNoEntry: false });
     let stale = stat !== undefined && Date.now() - stat.mtimeMs > 3_600_000;
-    if (!stale && stat !== undefined && Date.now() - stat.mtimeMs > 5_000 && fs.existsSync(ownerFile)) {
+    if (stat !== undefined && Date.now() - stat.mtimeMs > 5_000 && fs.existsSync(ownerFile)) {
       try {
         const holder = JSON.parse(fs.readFileSync(ownerFile, "utf8")) as { readonly pid?: number };
-        if (typeof holder.pid === "number" && !pidAlive(holder.pid)) stale = true;
+        if (typeof holder.pid === "number") stale = !pidAlive(holder.pid);
       } catch {
         void 0;
       }
@@ -212,7 +217,7 @@ async function build(at: Checkout) {
   const packages = missingPackages(at, before);
   if (before.commit !== at.commit) await buildBase(at);
   else if (packages.length === 0) return;
-  for (const { name } of packages) run(at.root, "pnpm", "--filter", name, "build");
+  for (const { name } of packages) await run(at.root, "pnpm", "--filter", name, "build");
   fs.writeFileSync(stamp(at), JSON.stringify({ commit: at.commit, clients: preparedPackages.map(({ name }) => name) }));
 }
 
@@ -220,18 +225,18 @@ async function buildBase(at: Checkout) {
   const source = process.env.ALPHA_ELIZA_SOURCE ?? lock.remote;
   if (!fs.existsSync(path.join(at.root, ".git"))) {
     fs.mkdirSync(path.dirname(at.root), { recursive: true });
-    run(path.dirname(at.root), "git", "clone", "-q", ...(fs.existsSync(source) ? ["--local"] : ["--branch", lock.branch]), source, at.root);
+    await run(path.dirname(at.root), "git", "clone", "-q", ...(fs.existsSync(source) ? ["--local"] : ["--branch", lock.branch]), source, at.root);
   }
   if (!hasCommit(at.root, at.commit)) {
     try {
-      run(at.root, "git", "fetch", "-q", "--no-tags", source, at.commit);
+      await run(at.root, "git", "fetch", "-q", "--no-tags", source, at.commit);
     } catch {
-      run(at.root, "git", "fetch", "-q", "--no-tags", source, lock.branch);
+      await run(at.root, "git", "fetch", "-q", "--no-tags", source, lock.branch);
     }
   }
-  run(at.root, "git", "checkout", "-q", "--detach", at.commit);
-  run(at.root, "pnpm", "install", "--frozen-lockfile", "--prefer-offline");
-  for (const name of ["core", "core-node", "cloud", "agent", "os-bridges", "os", "agent-host", "cloud-worker"]) run(at.root, "pnpm", "--filter", `@elizaos/${name}`, "build");
+  await run(at.root, "git", "checkout", "-q", "--detach", at.commit);
+  await run(at.root, "pnpm", "install", "--frozen-lockfile", "--prefer-offline");
+  for (const name of ["core", "core-node", "cloud", "agent", "os-bridges", "os", "agent-host", "cloud-worker"]) await run(at.root, "pnpm", "--filter", `@elizaos/${name}`, "build");
   fs.rmSync(at.bundle, { recursive: true, force: true });
   const started = Date.now();
   const { buildAgentBundle } = await import(pathToFileURL(path.join(at.root, "packages/agent-host/dist/src/bundle/build.js")).href) as {

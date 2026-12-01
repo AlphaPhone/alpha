@@ -209,7 +209,6 @@ function carryDeveloper(fx: Developer.Effect): Job<Developer.Event, SystemSettin
     when { tag: "ReadLog", let reading }: answer("log", logRead(reading), { type: "logRead", reading, ok: false, problems: 0, needs: [] });
     when { tag: "ClearLog", let clearing }: answer("clear", logCleared(clearing), { type: "logCleared", clearing, ok: false, at: untimed });
     when { tag: "ExportDiagnostics", let exporting }: answer("export", exported(exporting), { type: "exported", exporting, ok: false });
-    when { tag: "TryMockMode" }: stop("mocks");
     when { tag: "RecoverStore", let store }: store === "DevicePreferences" ? run("recover", recoverPreferences) : stop("recover");
   }
 }

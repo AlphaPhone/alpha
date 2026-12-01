@@ -175,8 +175,9 @@ As in Alpha before VibeStack (v119, old-line Alpha 45f6bed30, model.js:5561,
 size it had when it was last seen: within 80 points of that end it follows,
 so a reply arriving, the sheet growing or shrinking, or the conversation's
 own move to its end never stops it. Only the owner scrolling up from the
-end stops it, until they scroll back to it. A page of history or a search
-hit opens where it was read, not at the end.
+end stops it, until they scroll back to it or send while the newest
+messages show. A page of history or a search hit opens where it was read,
+not at the end.
 
 Each change to what the conversation shows is followed as it is drawn, as
 v119 did after every update (model.js:5561-5576), not only when its size is
@@ -188,6 +189,12 @@ following nor moves the owner from where they were reading.
 pure val followReach = 80
 
 pure def followsEnd(seenHeight: int, seenView: int, top: int): bool = seenHeight - top - seenView < followReach
+
+pure def sendResumesFollowing(newest: bool, priorSend: int, nextSend: int): bool = newest and nextSend > priorSend
+
+pure def lawOnlyANewSendOnTheNewestPageResumesFollowing(priorSend: int, nextSend: int): bool =
+  not(sendResumesFollowing(false, priorSend, nextSend)) and not(sendResumesFollowing(true, nextSend, nextSend))
+    and (nextSend > priorSend implies sendResumesFollowing(true, priorSend, nextSend))
 
 pure def lawArrivingTextNeverStopsFollowing(seenHeight: int, seenView: int, arrived: int): bool =
   val end = seenHeight - seenView

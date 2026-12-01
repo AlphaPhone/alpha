@@ -97,6 +97,8 @@ function syntheticSecretsText(stripeKey: string): string {
     GOOGLE_CONNECT_CLIENT_SECRET: "urlcompat-google-connect",
     STRIPE_SECRET_KEY: stripeKey,
     STRIPE_WEBHOOK_SECRET: "whsec_urlcompat_webhook",
+    INFERENCE_CACHE_URL: "https://cache.example",
+    INFERENCE_CACHE_TOKEN: "cache-token",
     CEREBRAS_API_KEY: "urlcompat-cerebras",
     CARTESIA_API_KEY: "urlcompat-cartesia",
     GOOGLE_MAPS_API_KEY: "urlcompat-maps",
@@ -293,7 +295,7 @@ describe(`Staging Cartesia template URL compatibility (spec/cloud/index.md, "Sto
     const renderedProfile = try Effect.try(() => JSON.parse(renderedProfileText) as CloudProfile)
     const renderedWranglerText = try files.readFileString(path.join(stagingOut, "wrangler.staging.json"))
     const renderedWrangler = try Effect.try(() =>
-      JSON.parse(renderedWranglerText) as { readonly vars?: Readonly<Record<string, string>> },
+      JSON.parse(renderedWranglerText) as { readonly vars?: Readonly<Record<string, string>>; readonly define: Readonly<Record<string, string>> },
     )
     const priorTextAfter = try files.readFileString(priorFile)
 
@@ -302,6 +304,7 @@ describe(`Staging Cartesia template URL compatibility (spec/cloud/index.md, "Sto
       assert.strictEqual(renderedProfile.environments.staging.speech?.realtimeUrl, canonicalOrigin)
       assert.strictEqual(renderedProfile.environments.production.speech?.realtimeUrl, canonicalOrigin)
       assert.strictEqual(renderedWrangler.vars?.CLOUD_PROFILE_SHA256, sha256Hex(renderedProfileText))
+      assert.strictEqual(renderedWrangler.define.ALPHA_DEPLOYMENT_PROFILE, JSON.stringify(renderedProfileText))
       assert.strictEqual(priorTextAfter, priorText)
     })
 

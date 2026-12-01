@@ -8,7 +8,7 @@ import { type Account, Cloud } from "../platform/index.vibe"
 import { attemptedUsing } from "../platform/index.vibe"
 import { type Job, answer, contained, reacting, run } from "../runtime/index.vibe"
 import { type Attempts } from "../runtime/index.vibe"
-import { accountIsInFront, AccountWrites, type Buyer, buyerOf, readAccount, sameBuyer } from "./profile.vibe"
+import { accountIsInFront, AccountWrites, type Buyer, buyerOf, readAccount, sameBuyer, signInOf } from "./profile.vibe"
 import { purchaseVisibility } from "./billing.vibe"
 
 module receipts {
@@ -90,9 +90,10 @@ export effect function submitCode(raw: string, kind: "redeem" | "applyReferral" 
     if (current.authority !== buyer.credentialId || !(try accountIsInFront)) return false
     const billing = try (try Billing.Machine).get()
     const elsewhere = billing.pending || billing.unsettled || billing.visit.open || billing.visit.orphan || billing.confirm.outcome === "Sent"
-    const event: Model.Event = { type: kind, code: receipt, signIn: 1, origin: "ByOwner", elsewhere }
-    const allowed = kind === "redeem" ? Model.canRedeem(current, receipt, 1, "ByOwner", elsewhere)
-      : Model.canApplyReferral(current, receipt, 1, "ByOwner", elsewhere)
+    const signIn = signInOf(buyer)
+    const event: Model.Event = { type: kind, code: receipt, signIn, origin: "ByOwner", elsewhere }
+    const allowed = kind === "redeem" ? Model.canRedeem(current, receipt, signIn, "ByOwner", elsewhere)
+      : Model.canApplyReferral(current, receipt, signIn, "ByOwner", elsewhere)
     if (!allowed) return false
     const slot = try SubmissionSlot
     if (!(try slot.select({ buyer, receipt, code }))) return false

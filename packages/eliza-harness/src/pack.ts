@@ -64,12 +64,12 @@ function workspace(root: string): Map<string, string> {
   return found;
 }
 
-function install(root: string) {
+async function install(root: string) {
   const args = ["install", "--frozen-lockfile", "--package-import-method=copy"];
   try {
-    run(root, "pnpm", ...args, "--offline");
+    await run(root, "pnpm", ...args, "--offline");
   } catch {
-    run(root, "pnpm", ...args, "--prefer-offline");
+    await run(root, "pnpm", ...args, "--prefer-offline");
   }
 }
 
@@ -85,7 +85,7 @@ function seedSpecCache(shared: string, root: string) {
   }
 }
 
-function prepare(root: string, commit: string, plugins: readonly string[]) {
+async function prepare(root: string, commit: string, plugins: readonly string[]) {
   if (packReady(plugins, commit)) return;
   const shared = checkout().root;
   const source = process.env.ALPHA_ELIZA_SOURCE ?? (fs.existsSync(path.join(shared, ".git")) ? shared : undefined);
@@ -93,27 +93,27 @@ function prepare(root: string, commit: string, plugins: readonly string[]) {
   if (!fs.existsSync(path.join(root, ".git"))) {
     fs.rmSync(root, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(root), { recursive: true });
-    run(path.dirname(root), "git", "clone", "-q", "--no-checkout", ...(source === undefined ? ["--branch", lock.branch, lock.remote] : ["--shared", source]), root);
+    await run(path.dirname(root), "git", "clone", "-q", "--no-checkout", ...(source === undefined ? ["--branch", lock.branch, lock.remote] : ["--shared", source]), root);
   }
   if (!hasCommit(root, commit)) {
     const fetchSource = source ?? lock.remote;
     try {
-      run(root, "git", "fetch", "-q", "--no-tags", fetchSource, commit);
+      await run(root, "git", "fetch", "-q", "--no-tags", fetchSource, commit);
     } catch {
-      run(root, "git", "fetch", "-q", "--no-tags", fetchSource, lock.branch);
+      await run(root, "git", "fetch", "-q", "--no-tags", fetchSource, lock.branch);
     }
   }
-  run(root, "git", "checkout", "-q", "--detach", commit);
+  await run(root, "git", "checkout", "-q", "--detach", commit);
   const before = stamped(root);
   if (before.commit !== commit) {
     seedSpecCache(shared, root);
-    install(root);
+    await install(root);
   }
   const names = workspace(root);
   const unknown = plugins.filter((name) => !names.has(name));
   if (unknown.length > 0) throw new Error(`eliza ${commit.slice(0, 12)} has no package ${unknown.join(", ")}`);
   const built = [...always, ...plugins];
-  run(root, "pnpm", "-r", "--workspace-concurrency=2", ...built.flatMap((name) => ["--filter", `${name}...`]), "run", "build");
+  await run(root, "pnpm", "-r", "--workspace-concurrency=2", ...built.flatMap((name) => ["--filter", `${name}...`]), "run", "build");
   fs.mkdirSync(path.dirname(stampOf(root)), { recursive: true });
   fs.writeFileSync(stampOf(root), JSON.stringify({ commit, plugins: [...new Set([...(before.commit === commit ? before.plugins ?? [] : []), ...plugins])].sort() }));
 }

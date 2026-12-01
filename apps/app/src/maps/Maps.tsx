@@ -38,6 +38,8 @@ const kindsOfPlace: ReadonlyArray<{ label: string; query: string; icon: LucideIc
 /** How tall the sheet stands at each of its heights: raised, it stops under the search field. */
 const sheetHeights: Record<Sheet, number | string> = { Peek: 250, Half: 520, Full: "calc(100% - var(--alpha-safe-top) - 5.5rem)" };
 const sheetOrder: readonly Sheet[] = ["Peek", "Half", "Full"];
+/** The highest the floating Recenter and map credits rise: clear of the search bar and the chips beneath it. */
+const floatCeiling = "calc(100% - 176px)";
 
 /** The open map drawn where no provider is working, and outside the provider's coverage. */
 const worldStyle = "https://tiles.openfreemap.org/styles/bright";
@@ -159,11 +161,11 @@ function cameraOf(state: State, seen: Seen, store: AtlasStore, following: boolea
   const results = state.place === 0 && state.search.status === "Loaded" ? seen.results.slice(0, state.results) : [];
   const aim = cameraAim(following, way !== undefined, true, spot !== undefined, true, true, results.length);
   if (aim === "FollowPhone" && seen.here !== undefined) return { kind: "follow", key: `here:${seen.here.at.lat}:${seen.here.at.lng}:${recentered}`, at: degreesOf(seen.here.at) };
-  if (aim === "FitRoute" && way !== undefined) return { kind: "fit", key: `route:${state.trip.route}:${state.chosen}`, points: way.line.map(degreesOf), maxZoom: routeMaxZoom };
+  if (aim === "FitRoute" && way !== undefined) return { kind: "fit", key: `route:${state.trip.route}:${state.chosen}`, points: way.line.map(degreesOf), maxZoom: routeMaxZoom, bottom };
   if (aim === "CenterOnPlace" && spot !== undefined) return { kind: "centre", key: `place:${state.place}`, at: degreesOf(spot.at), zoom: placeZoom, lift: liftOver(bottom, launcher) };
   if (aim === "FitResults") {
     const points = results.flatMap((place) => store.spot(place)?.at ?? []).map(degreesOf);
-    return { kind: "fit", key: `results:${state.search.ticket}`, points, maxZoom: resultsMaxZoom };
+    return { kind: "fit", key: `results:${state.search.ticket}`, points, maxZoom: resultsMaxZoom, bottom };
   }
   if (aim === "KeepCamera" && way === undefined && spot === undefined && seen.here !== undefined && seen.showings > 0) {
     return { kind: "centre", key: `me:${seen.showings}`, at: degreesOf(seen.here.at), zoom: placeZoom };
@@ -323,6 +325,8 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const locate = () => myLocation?.();
   const disclosing = can({ type: "continueDisclosure" }) && now !== "Navigating";
   const hideFloatingForFullSheet = (now === "Search" || now === "Place" || now === "Directions") && state.sheet === "Full";
+  const backToEvent = (now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" });
+  const showSaved = now === "Browse" && saved.length > 0;
   const creditsNotice = "Add Alpha Cloud credits";
   const needsCredits = seen.insufficientCredits && (state.link.unoffered || holding(state.link));
   const retryConnect = (state.link.coverage.status === "Failed" || (state.link.unoffered && seen.insufficientCredits)) && !holding(state.link) && can({ type: "connect" });
@@ -410,18 +414,22 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
         <div data-host-chrome="" className={cn("absolute top-[var(--alpha-safe-top)] left-3 z-10 in-data-[alpha-launcher]:hidden [&_button]:size-11", now === "Navigating" && "[&_button]:rounded-full [&_button]:bg-background")}><AppBack alpha={alpha} /></div>
       )}
 
-      {now === "Browse" && saved.length > 0 && (
-        <nav aria-label="Saved places" className="absolute inset-x-0 top-[calc(var(--alpha-safe-top)+--spacing(18))] z-10 flex touch-pan-x gap-2 overflow-x-auto px-3 pb-2.5 [scrollbar-width:none] in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(18))]">
-          {saved.map((entry) => (
-            <MapsChip key={entry.place} label={shown(entry.name)} icon={<MapPin />} disabled={!can({ type: "pickSaved", place: entry.place })} onClick={offer(screen, { type: "pickSaved", place: entry.place })} />
-          ))}
-        </nav>
-      )}
-      {(now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" }) && (
-        <button type="button" aria-label="Back to event" onClick={() => void send({ type: "returnToEvent" })}
-          className={cn(focusRing, "absolute top-[calc(var(--alpha-safe-top)+--spacing(17.5))] left-3 z-10 flex h-10 items-center gap-1 rounded-full bg-background pr-3.5 pl-2 text-sm font-semibold shadow-float ring-1 ring-border active:bg-accent dark:shadow-float-dark in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(17.5))] [&_svg]:size-4.5")}>
-          <ChevronLeft aria-hidden />Event
-        </button>
+      {(backToEvent || showSaved) && (
+        <div className="pointer-events-none absolute inset-x-0 top-[calc(var(--alpha-safe-top)+--spacing(17.5))] z-10 flex items-start gap-2 px-3 in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(17.5))]">
+          {backToEvent && (
+            <button type="button" aria-label="Back to event" onClick={() => void send({ type: "returnToEvent" })}
+              className={cn(focusRing, "pointer-events-auto flex h-10 shrink-0 items-center gap-1 rounded-full bg-background pr-3.5 pl-2 text-sm font-semibold shadow-float ring-1 ring-border active:bg-accent dark:shadow-float-dark [&_svg]:size-4.5")}>
+              <ChevronLeft aria-hidden />Event
+            </button>
+          )}
+          {showSaved && (
+            <nav aria-label="Saved places" className="pointer-events-auto flex min-w-0 flex-1 touch-pan-x gap-2 overflow-x-auto pb-2.5 [scrollbar-width:none]">
+              {saved.map((entry) => (
+                <MapsChip key={entry.place} label={shown(entry.name)} icon={<MapPin />} disabled={!can({ type: "pickSaved", place: entry.place })} onClick={offer(screen, { type: "pickSaved", place: entry.place })} />
+              ))}
+            </nav>
+          )}
+        </div>
       )}
 
       {now === "Directions" && spot !== undefined && <DirectionsCard key={`${state.link.account}:${state.place}:${state.startPlace}`} screen={screen} state={state} seen={seen} store={store} spot={spot} kept={kept} saved={saved} coverage={coverage} back={back} locate={myLocation} />}
@@ -440,13 +448,16 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       )}
 
       {now !== "Navigating" && now !== "Directions" && !hideFloatingForFullSheet && (
-        <MapsRoundButton tone="float" size="md" aria-label="Recenter" className="absolute right-4 z-10 transition-[bottom] duration-slow ease-standard motion-reduce:transition-none" style={{ bottom: `min(${floatBottom}px, calc(100% - 176px))` }} onClick={locate}><LocateFixed /></MapsRoundButton>
+        <MapsRoundButton tone="float" size="md" aria-label="Recenter" className="absolute right-4 z-10 transition-[bottom] duration-slow ease-standard motion-reduce:transition-none" style={{ bottom: `min(${floatBottom}px, ${floatCeiling})` }} onClick={locate}><LocateFixed /></MapsRoundButton>
       )}
       {now === "Navigating" && can({ type: "recenter" }) && (
         <MapsRoundButton tone="night" size="xl" aria-label="Recenter" className="absolute right-4 bottom-34 z-10" onClick={() => { setRecentered((n) => n + 1); void send({ type: "recenter" }); }}><LocateFixed /></MapsRoundButton>
       )}
       {now !== "Navigating" && !hideFloatingForFullSheet && (
-        <div className="absolute right-19 left-4 z-10 flex items-center gap-2 text-xs leading-normal text-foreground transition-[bottom] duration-slow ease-standard motion-reduce:transition-none" style={{ bottom: floatBottom }}>
+        <div
+          className="absolute right-19 left-4 z-10 flex items-center gap-2 text-xs leading-normal text-foreground transition-[bottom] duration-slow ease-standard motion-reduce:transition-none"
+          style={{ bottom: `min(${floatBottom}px, ${floatCeiling})` }}
+        >
           {badgeOnly(state.link)
             ? credits.can({ type: "openInfo" }) && <button type="button" aria-label="Google Maps" className={cn(focusRing, "inline-flex min-h-11 items-center rounded-full bg-background/90 px-3 shadow-sm")} onClick={() => void credits.send({ type: "openInfo" })}><img src={googleMaps} alt="Google Maps" width={98} height={18} className="dark:invert" /></button>
             : (
@@ -682,7 +693,7 @@ function DirectionsSheet({ screen, state, store, way, alternatives, height }: { 
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>
         <div role={way === undefined ? "status" : undefined} className="flex items-baseline gap-3">
           <span className="font-display text-figure font-light">{way !== undefined ? minutes(way.seconds) : state.trip.plan.status === "Loading" ? "Planning…" : "No route"}</span>
-          {way !== undefined && <span className="text-base text-muted-foreground">{`${distance(way.meters)}${way.live === true ? "" : " · no live traffic"}`}</span>}
+          {way !== undefined && <span className="text-base text-muted-foreground">{`${distance(way.meters)}${way.traffic === "live" ? "" : " · no live traffic"}`}</span>}
         </div>
         <div className="mt-2 text-sm text-muted-foreground">{way === undefined ? "Choose a starting point" : `${from === undefined ? "" : `From ${shown(from.name)} · `}${way.turns[0]?.instruction ?? ""}`}</div>
         {alternatives.length > 0 && (
@@ -771,7 +782,7 @@ function GuidanceFooter({ screen, state, way, clockNow }: { screen: Screen; stat
           <div className="font-display text-figure-sm font-light">{arrived ? "Arrived" : remaining === undefined ? "" : minutes(remaining.secondsLeft)}</div>
           {arrived
             ? <div className="mt-0.75 text-meta leading-tight text-muted-foreground">Destination reached</div>
-            : remaining !== undefined && way !== undefined && <div role="status" aria-label="Remaining distance and time" className="mt-0.5 text-meta leading-tight text-foreground/70">{`${distance(remaining.metersLeft)} · arrive ${new Date(clockNow + remaining.secondsLeft * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}${way.live === true ? "" : " · no live traffic"}`}</div>}
+            : remaining !== undefined && way !== undefined && <div role="status" aria-label="Remaining distance and time" className="mt-0.5 text-meta leading-tight text-foreground/70">{`${distance(remaining.metersLeft)} · arrive ${new Date(clockNow + remaining.secondsLeft * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}${way.traffic === "live" ? "" : " · no live traffic"}`}</div>}
         </div>
         {can({ type: "handOn", kind: "EtaShare" }) && <MapsRoundButton tone="nightFill" size="2xl" aria-label="Share arrival" onClick={() => void send({ type: "handOn", kind: "EtaShare" })}><Share2 /></MapsRoundButton>}
       </div>

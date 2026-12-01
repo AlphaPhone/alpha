@@ -6,7 +6,7 @@ import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts
 import type { Method } from "../../gen/app__account__session.ts";
 import { untimed } from "../runtime/index.vibe";
 import { normalizePhoneNumber } from "./phone.ts";
-import { type AccountRuntime, currentMillis, useAccountShelf, useAccountTimed } from "./useAccount.ts";
+import { type AccountRuntime, useAccountShelf, useAccountTimed } from "./useAccount.ts";
 
 const troubleMessages: Partial<Record<Trouble, string>> = {
   WrongCode: "Wrong code",
@@ -32,18 +32,17 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
   if (!state || state.step === "Closed") return null;
 
   const online = shelf.online;
-  const nowMs = currentMillis(runtime);
   const displayedAddress = address === "" && state.prefill ? state.address : address;
   const normalizedPhone = method === "Phone" ? normalizePhoneNumber(displayedAddress) : displayedAddress;
   const troubleText = troubleMessages[state.trouble];
   const smsOffered = offered(state, "Phone");
   const googleOffered = offered(state, "Google");
-  const waitSeconds = Math.ceil(Math.max(0, state.resendAt - nowMs) / 1000);
+  const waitSeconds = Math.ceil(Math.max(0, state.resendAt - shelf.signInClock) / 1000);
   const sendEvent = { type: "sendCode", method, address: displayedAddress, now: untimed, online } as const;
   const googleEvent = { type: "chooseGoogle", now: untimed, online } as const;
   const resendEvent = { type: "resend", now: untimed, online } as const;
   const checkEvent = { type: "checkCode", code, now: untimed, online } as const;
-  const passkeyEvent = { type: "usePasskey", now: untimed, online } as const;
+  const canCheck = code.trim() !== "" && signIn.can(checkEvent);
   const cancelEvent = { type: "cancel" } as const;
 
   return (
@@ -86,30 +85,39 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
             ) : null}
           </div>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="account-signin-address">
-              {method === "Phone" ? "Phone number" : "Email address"}
-            </Label>
-            <Input
-              id="account-signin-address"
-              type={method === "Phone" ? "tel" : "email"}
-              placeholder={method === "Phone" ? "+1 415 555 0100" : "you@example.com"}
-              value={displayedAddress}
-              onChange={(event) => setAddress(event.target.value)}
-            />
-            {method === "Phone" && normalizedPhone !== "" && normalizedPhone !== displayedAddress ? (
-              <p className="text-caption text-muted-foreground">Will send to {normalizedPhone}</p>
-            ) : null}
-          </div>
-
-          <Button
-            className="w-full"
-            loading={state.work === "Sending"}
-            disabled={!signIn.can(sendEvent)}
-            onClick={() => { void signIn.send(sendEvent); }}
+          <form
+            noValidate
+            className="space-y-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (signIn.can(sendEvent)) void signIn.send(sendEvent);
+            }}
           >
-            Send code
-          </Button>
+            <div className="space-y-1.5">
+              <Label htmlFor="account-signin-address">
+                {method === "Phone" ? "Phone number" : "Email address"}
+              </Label>
+              <Input
+                id="account-signin-address"
+                type={method === "Phone" ? "tel" : "email"}
+                placeholder={method === "Phone" ? "+1 415 555 0100" : "you@example.com"}
+                value={displayedAddress}
+                onChange={(event) => setAddress(event.target.value)}
+              />
+              {method === "Phone" && normalizedPhone !== "" && normalizedPhone !== displayedAddress ? (
+                <p className="text-caption text-muted-foreground">Will send to {normalizedPhone}</p>
+              ) : null}
+            </div>
+
+            <Button
+              type="submit"
+              className="w-full"
+              loading={state.work === "Sending"}
+              disabled={!signIn.can(sendEvent)}
+            >
+              Send code
+            </Button>
+          </form>
 
           {googleOffered ? (
             <Button
@@ -142,7 +150,14 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
       ) : null}
 
       {state.step === "Code" ? (
-        <div className="space-y-3">
+        <form
+          noValidate
+          className="space-y-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!state.spent && canCheck) void signIn.send(checkEvent);
+          }}
+        >
           <p className="text-sm text-muted-foreground">
             Code sent to {state.address}
           </p>
@@ -161,9 +176,9 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
           <div className="flex flex-wrap gap-2">
             {!state.spent ? (
               <Button
+                type="submit"
                 loading={state.work === "Verifying"}
-                disabled={code.trim() === "" || !signIn.can(checkEvent)}
-                onClick={() => { void signIn.send(checkEvent); }}
+                disabled={!canCheck}
               >
                 Verify code
               </Button>
@@ -177,48 +192,39 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
               {waitSeconds > 0 ? `Resend in ${waitSeconds}s` : "Resend code"}
             </Button>
           </div>
-        </div>
+        </form>
       ) : null}
 
       {state.step === "Second" ? (
-        <div className="space-y-3">
+        <form
+          noValidate
+          className="space-y-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (canCheck) void signIn.send(checkEvent);
+          }}
+        >
           <p className="text-sm text-muted-foreground">
-            {state.factor === "Passkey"
-              ? "Confirm passkey"
-              : state.factor === "Sms"
-                ? "SMS code"
-                : "Authenticator code"}
+            {state.factor === "Sms" ? "SMS code" : "Authenticator code"}
           </p>
-          {state.factor === "Passkey" ? (
-            <Button
-              loading={state.work === "Verifying"}
-              disabled={!signIn.can(passkeyEvent)}
-              onClick={() => { void signIn.send(passkeyEvent); }}
-            >
-              Use passkey
-            </Button>
-          ) : (
-            <>
-              <div className="space-y-1.5">
-                <Label htmlFor="account-signin-second-code">Second-factor code</Label>
-                <Input
-                  id="account-signin-second-code"
-                  inputMode="numeric"
-                  placeholder="123456"
-                  value={code}
-                  onChange={(event) => setCode(event.target.value)}
-                />
-              </div>
-              <Button
-                loading={state.work === "Verifying"}
-                disabled={code.trim() === "" || !signIn.can(checkEvent)}
-                onClick={() => { void signIn.send(checkEvent); }}
-              >
-                Confirm second factor
-              </Button>
-            </>
-          )}
-        </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="account-signin-second-code">Second-factor code</Label>
+            <Input
+              id="account-signin-second-code"
+              inputMode="numeric"
+              placeholder="123456"
+              value={code}
+              onChange={(event) => setCode(event.target.value)}
+            />
+          </div>
+          <Button
+            type="submit"
+            loading={state.work === "Verifying"}
+            disabled={!canCheck}
+          >
+            Confirm second factor
+          </Button>
+        </form>
       ) : null}
     </Card>
   );

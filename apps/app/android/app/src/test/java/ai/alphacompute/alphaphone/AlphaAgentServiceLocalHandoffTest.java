@@ -1,0 +1,137 @@
+// spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/index.md, "A start takes the next number and launches the agent, or joins the one the phone already runs"; spec/app/account/index.md, "The agent is down once the phone confirms that it stopped, and a stop it did not confirm is shown and can be tried again"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"
+package ai.alphacompute.alphaphone;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertTrue;
+
+import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
+import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.eliza.os.agent.AgentConfig;
+import ai.eliza.os.agent.AgentService;
+import android.app.Application;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import java.util.Map;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.android.controller.ServiceController;
+import org.robolectric.annotation.Config;
+
+/**
+ * Verifies zero-cloud local runner handoff in {@link AlphaAgentService} and {@link AlphaLocalAgentRunner}:
+ * handing off from {@link AgentService} returns {@code START_NOT_STICKY} without leaking the foreground
+ * service, preserves the newly launched local runtime across {@code AlphaAgentService.onDestroy()}, and
+ * still performs full teardown on explicit stop.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 35)
+public final class AlphaAgentServiceLocalHandoffTest {
+    private Application app;
+
+    @Before
+    public void setUp() {
+        app = RuntimeEnvironment.getApplication();
+        AlphaAgentService.stopAgent(app);
+        AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
+        AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
+        app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().clear().commit();
+    }
+
+    @After
+    public void tearDown() {
+        AlphaAgentService.stopAgent(app);
+        AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
+        AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
+        app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE).edit().clear().commit();
+    }
+
+    @Test
+    public void localHandoffStartCommandReturnsNotStickyAndPreservesLocalRuntimeOnDestroy() {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        assertTrue(AlphaAgentService.shouldUseLocalRunner(app));
+
+        ServiceController<AlphaAgentService> controller = Robolectric.buildService(AlphaAgentService.class).create();
+        Intent startIntent = new Intent(app, AlphaAgentService.class).setAction(AgentService.ACTION_START);
+        int startMode = controller.get().onStartCommand(startIntent, 0, 7);
+
+        assertEquals(Service.START_NOT_STICKY, startMode);
+        AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue("Local runner must be immediately active after handoff", runner.isActive());
+        assertNotEquals("stopped", AlphaAgentService.status(app).optString("state"));
+
+        controller.destroy();
+
+        assertTrue(
+            "AlphaAgentService.onDestroy() during local handoff must not tear down the active local runner",
+            runner.isActive()
+        );
+
+        AlphaAgentService.stopAgent(app);
+        assertFalse(runner.isActive());
+    }
+
+    @Test
+    public void explicitActionStopInLocalModeStopsLocalRunner() {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        AlphaAgentService.startAgent(app);
+        AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.isActive());
+
+        ServiceController<AlphaAgentService> controller = Robolectric.buildService(AlphaAgentService.class).create();
+        Intent stopIntent = new Intent(app, AlphaAgentService.class).setAction(AgentService.ACTION_STOP);
+        int startMode = controller.get().onStartCommand(stopIntent, 0, 11);
+
+        assertEquals(Service.START_NOT_STICKY, startMode);
+        assertFalse("Explicit ACTION_STOP must deactivate the local runner", runner.isActive());
+
+        controller.destroy();
+        assertFalse(runner.isActive());
+    }
+
+    @Test
+    public void localRunnerLifecycleTransitionsAreSynchronousAndRaceFree() {
+        AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        assertFalse(runner.isActive());
+
+        runner.start(Map.of("ALPHA_LLM_MODE", "local"), null);
+        assertTrue(runner.isActive());
+        assertNotEquals("stopped", runner.statusJson().optString("state"));
+
+        runner.stop();
+        assertFalse(runner.isActive());
+
+        runner.start(Map.of("ALPHA_LLM_MODE", "local"), null);
+        assertTrue("start() immediately after stop() must remain active", runner.isActive());
+
+        runner.stop();
+        assertFalse(runner.isActive());
+    }
+
+    @Test
+    public void keepGoogleConsentPersistsAndPreservesActiveLocalRunner() {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        AlphaAgentService.startAgent(app);
+        AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(runner.isActive());
+
+        assertTrue(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(true, false)));
+        SharedPreferences prefs = app.getSharedPreferences("alpha-agent", Context.MODE_PRIVATE);
+        assertTrue(prefs.getBoolean("google-gmail-changes", false));
+        assertFalse(prefs.getBoolean("google-calendar-edits", true));
+        assertTrue("Updating Google consent in local mode must keep local runner active", runner.isActive());
+
+        assertTrue(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(false, true)));
+        assertFalse(prefs.getBoolean("google-gmail-changes", true));
+        assertTrue(prefs.getBoolean("google-calendar-edits", false));
+        assertTrue(runner.isActive());
+    }
+}

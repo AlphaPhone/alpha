@@ -17,6 +17,7 @@ dist-suite/
 /android/app/eliza-host-manifest.xml
 /android/app/src/main/AndroidManifest.xml
 /android/app/src/launcher/AndroidManifest.xml
+/android/app/src/core/AndroidManifest.xml
 /android/app/src/main/assets/
 /android/app/src/main/res/xml/config.xml
 /android/runtime/

@@ -3,7 +3,7 @@ import { Button, cn, focusRing } from "@repo/ui";
 import { Camera as CameraIcon, ChevronLeft, MicOff, SwitchCamera, Video, Zap, ZapOff } from "lucide-react";
 import { useCallback, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
 import type { Camera as Visit, Event, Mode, Said } from "../../gen/app__camera.ts";
-import { chosenLens, ready, recording } from "../../gen/app__camera.ts";
+import { chosenLens, maxZoom, minZoom, oneTime, ready, recording } from "../../gen/app__camera.ts";
 import { useMachine } from "../../gen/app__camera.react.ts";
 import type { Clock as Reading, Film } from "../../gen/app__camera__recording.ts";
 import { nearLimit, remaining, timer as elapsedClock } from "../../gen/app__camera__recording.ts";
@@ -207,7 +207,7 @@ function ZoomStops({ state, lens, top, zoom, can, hidden }: { state: Visit; lens
   if (hidden || !ready(state) || enabled.length < 2) return null;
   const nearest = enabled.reduce((a, b) => Math.abs(a[0] - state.zoom) < Math.abs(b[0] - state.zoom) ? a : b);
   return (
-    <div role="group" aria-label="Zoom" data-alpha-camera="zoom" className={cn("pointer-events-none absolute inset-x-0 z-10 flex h-11 items-center justify-center landscape:top-auto landscape:bottom-15", top, railed)}>
+    <div role="group" aria-label="Zoom" data-alpha-camera="zoom" className={cn("pointer-events-none absolute inset-x-0 z-10 flex h-11 items-center justify-center landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(15))]", top, railed)}>
       {enabled.map(([level, label]) => (
         <button
           key={level}
@@ -275,8 +275,8 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const sheet = shell.state?.assistant === "Sheet";
   const band = bands(sheet);
   const currentZoom = (level: number) => {
-    const low = Math.max(5, lens?.minimum ?? 10);
-    const high = Math.min(100, lens?.maximum ?? 10);
+    const low = Math.max(minZoom, lens?.minimum ?? oneTime);
+    const high = Math.min(maxZoom, lens?.maximum ?? oneTime);
     const next = Math.min(high, Math.max(low, level));
     if (next !== state.zoom) fire({ type: "zoomTo", level: next });
   };
@@ -343,7 +343,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       <ZoomStops state={state} lens={lens} top={band.zoom} zoom={currentZoom} can={can} hidden={overlayShown} />
       <Access state={state} present={port.present} native={port.nativePreview} can={can} fire={fire} takeSilent={() => fire({ type: "startRecording", sound: false })} />
       {active && state.agent.stage === "Asked" && (
-        <section aria-label="Camera request" className={cn("absolute inset-x-4 z-20 mx-auto flex max-w-md -translate-y-full flex-col gap-3 rounded-tile bg-secondary p-4 text-secondary-foreground landscape:top-auto landscape:right-37 landscape:bottom-28 landscape:translate-y-0", band.zoom)}>
+        <section aria-label="Camera request" className={cn("absolute inset-x-4 z-20 mx-auto flex max-w-md -translate-y-full flex-col gap-3 rounded-tile bg-secondary p-4 text-secondary-foreground landscape:top-auto landscape:right-37 landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(28))] landscape:translate-y-0", band.zoom)}>
           <strong>Take a photo for Alpha?</strong>
           {state.requestedLens !== "AsShown" && <span className="text-sm text-muted-foreground">{chosenLens(state) === "Front" ? "Front camera" : "Back camera"}</span>}
           <div className="flex flex-wrap justify-end gap-2">
@@ -354,7 +354,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       )}
 
       {!inProgress && (
-        <div role="group" aria-label="Camera mode" data-alpha-camera="modes" className={cn("absolute inset-x-0 z-10 flex h-11 items-center justify-center gap-2 landscape:top-auto landscape:bottom-2", band.modes, railed)}>
+        <div role="group" aria-label="Camera mode" data-alpha-camera="modes" className={cn("absolute inset-x-0 z-10 flex h-11 items-center justify-center gap-2 landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(2))]", band.modes, railed)}>
           {(["Video", "Photo"] satisfies Mode[]).map((mode) => (
             <button
               key={mode}
@@ -371,7 +371,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
         </div>
       )}
 
-      <div data-alpha-camera="capture" className={cn("absolute inset-x-0 z-10 flex h-22.5 items-center justify-between px-11 landscape:top-13 landscape:bottom-0 landscape:left-auto landscape:h-auto landscape:w-33 landscape:flex-col-reverse landscape:px-0 landscape:py-2", band.capture)}>
+      <div data-alpha-camera="capture" className={cn("absolute inset-x-0 z-10 flex h-22.5 items-center justify-between px-11 landscape:top-13 landscape:bottom-(--alpha-dock-clearance,0px) landscape:left-auto landscape:h-auto landscape:w-33 landscape:flex-col-reverse landscape:px-0 landscape:py-2", band.capture)}>
         {last && can({ type: "openLast" }) ? (
           <LastCapture id={state.last} media={last} thumbnails={assets.thumbnails} open={() => fire({ type: "openLast" })} />
         ) : <span aria-hidden className="size-13" />}

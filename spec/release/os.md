@@ -135,6 +135,41 @@ pure def alwaysEnabledOnlyAfterEveryGate(s: Os): bool =
   s.enabled implies (s.staged and everyGate(s.gates))
 ```
 
+### A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release
+
+The release owner's reviewed ledger is replayed from the start. Later
+production releases carry the updater enrolled only when the replay ends
+steady, with the updater on, every gate and all four drills passed, the
+known-good release being the baseline the owner reviewed, and the published
+update one that the qualification applied and that is newer than the
+baseline.
+
+```quint
+pure def qualifiedForEnrollment(s: Os, baseline: ImageRecord, published: int): bool =
+  s.enabled and everyGate(s.gates) and allDrillsPassed(s) and s.apply == Steady
+    and s.knownGood > 0 and s.knownGood == baseline.build and baseline.product == pinned.product and baseline.device == pinned.device
+    and baseline.certificate == pinned.certificate and baseline.avb == pinned.avb and not(baseline.wipe)
+    and s.applied.contains(published) and published > baseline.build
+```
+
+### A private Pixel qualification image requires every disabled-device drill and an applied published release
+
+The release owner's reviewed ledger for the designated spare is replayed
+from the start. A private qualification image is built only when the replay
+ends steady, with enrolment staged and the updater still off, all four drills
+passed, the known-good release being the baseline the owner reviewed, of the
+pinned product, device and keys and wiping nothing, and the published update
+one that the spare applied at or after that baseline's build.
+
+```quint
+pure def qualifiedForPrivateQualification(s: Os, baseline: ImageRecord, published: int): bool =
+  s.staged and not(s.enabled) and allDrillsPassed(s) and s.apply == Steady
+    and baseline.build > 0 and s.knownGood == baseline.build
+    and baseline.product == pinned.product and baseline.device == pinned.device
+    and baseline.certificate == pinned.certificate and baseline.avb == pinned.avb and not(baseline.wipe)
+    and published >= baseline.build and s.applied.contains(published)
+```
+
 ### Physical recovery has passed only with all four drills passed
 
 ```quint
@@ -260,7 +295,10 @@ pure def fallback(s: Os, toStock: bool, image: str): Os =
 ### A phone can fall back from an interrupted update
 
 ```quint
-pure def sometimesRecoveredFromAnInterruption(s: Os): bool = s.seen.interruptedRan and not(s.resumed)
+pure def sometimesCanFallBackFromInterruption(s: Os): bool =
+  val recovered = fallback(s, true, stockFactoryImage)
+  s.apply == Interrupted and canFallback(s, true, stockFactoryImage)
+    and recovered.apply == Steady and recovered.installed == stock.build and recovered.seen.interruptedRan
 ```
 
 ## Story: Run the drills
@@ -519,8 +557,16 @@ pure def sometimesOsPublished(s: Os): bool = s.channel.stage == OsPublished and 
 
 pure def sometimesOsAbandoned(s: Os): bool = s.channel.stage == OsAbandoned
 
-pure def sometimesOsRepaired(s: Os): bool =
-  s.channel.stage == OsVerified and s.channel.pointerTimestamp > 0 and s.channel.pointerTimestamp < s.channel.candidateTimestamp
+pure def sometimesOsCanBeRepaired(s: Os): bool =
+  val namedBeforeRetry = s.channel.pointerTimestamp
+  val candidateBuildTime = s.channel.candidateTimestamp
+  val repairState = readBackOs(s, namedBeforeRetry)
+  val retryState = moveOsPointer(repairState, true, true)
+  val confirmedState = readBackOs(retryState, candidateBuildTime)
+  namedBeforeRetry > 0 and namedBeforeRetry < candidateBuildTime and canReadBackOs(s, namedBeforeRetry)
+    and repairState.channel.stage == OsVerified and repairState.channel.pointerTimestamp == namedBeforeRetry
+    and canMoveOsPointer(repairState, true, true) and canReadBackOs(retryState, candidateBuildTime)
+    and confirmedState.channel.pointerRead and confirmedState.channel.pointerTimestamp == candidateBuildTime
 ```
 
 ### What the simulator tries
@@ -556,6 +602,8 @@ pure val manifestValues =
 pure val observedTimestampValues = Set(0, 5, 10, 25)
 pure val namedTimestampValues = Set(0, 5, 10, 20, 25)
 pure val liveTimestampValues = Set(0, 10, 25)
+pure val eval_witness_sometimesCanFallBackFromInterruption = (("check", stock, release(1)), "startApply", "interrupt")
+pure val eval_witness_sometimesOsCanBeRepaired = (("observeOsPointer", 5), ("uploadOs", goodOsManifest, false), ("verifyOsDownload", true), ("moveOsPointer", true, true))
 pure val weight_pass = 12
 pure val weight_recordDrill = 6
 pure val weight_enable = 4

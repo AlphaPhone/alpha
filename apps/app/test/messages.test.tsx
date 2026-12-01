@@ -7,29 +7,35 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as Composer } from "../gen/app__messages__composer.effect.vibe";
+import { Machine as Contacts } from "../gen/app__contacts.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
 import { Machine as Voice } from "../gen/app__voice.effect.vibe";
 import { Machine as Tabs } from "../gen/app__browser.effect.vibe";
 import { Machine as Page } from "../gen/app__browser__address.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
+import { Machine as FilesBrowser } from "../gen/app__files.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
+import { MediaReview } from "../src/assistant/media-review.vibe";
+import files from "../src/files/index.tsx";
 import { readAgentSms } from "../src/messages/agent-send.vibe";
 import { answerReading } from "../src/contacts/reads.vibe";
 import { Drafts } from "../src/messages/composer.vibe";
+import { Rows } from "../src/contacts/contacts.vibe";
 import { idOf, Pages } from "../src/browser/browser.vibe";
 import browser from "../src/browser/index.tsx";
 import home from "../src/home/index.tsx";
 import messages from "../src/messages/index.tsx";
 import { displayNumber } from "../src/phone/words.ts";
-import { button, closeAll, drawn, fill, hardware, input, later, only, open, press, shownWords, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, heard, input, later, only, open, press, shownWords, underAct, until } from "./alpha.tsx";
 import { alphaImage as image } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 
 underAct();
 afterEach(closeAll);
 
+const recipients = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[aria-label='Recipients'] button[value]"), (tag) => tag.value).join(", ");
 const mounts = only("home", "assistant", "notice", "view:Messages", "view:Browser");
 const openImage = (world: ReturnType<typeof image>) => open(world, mounts);
 
@@ -128,7 +134,7 @@ const toastsIssued = async (alpha: Awaited<ReturnType<typeof openImage>>["alpha"
 
 async function openUnreadCard() {
   const card = await vi.waitFor(() => {
-    const found = [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Your day'] > button")].find((button) => button.getAttribute("aria-label")?.startsWith("Open Messages"));
+    const found = [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Your day'] > button")].find((button) => heard(button).startsWith("Messages, "));
     if (!found) throw new Error("Messages unread card was not drawn");
     return found;
   });
@@ -354,13 +360,21 @@ describe("Messages on an Alpha image", () => {
   it("See my conversations from Home's unread card (spec/app/messages/index.md, \"Story: See my conversations\")", async () => {
     const world = image();
     world.telephony.texts.push({ id: 2, thread: 2, address: "+14155550122", box: "inbox", date: 1_700_000_060_000, body: "Lunch?", read: false });
+    for (let n = 0; n < 19; n += 1) {
+      const id = n + 3;
+      world.telephony.texts.push({ id, thread: id, address: `+141555509${id}`, box: "inbox", date: 1_700_000_050_001 + n, body: "Already read", read: true });
+    }
+    world.telephony.threadPageLimit = 1;
     const { alpha } = await openImage(world);
     await ready(alpha.runtime, Shell, "Alpha image admitted", (s) => s.image);
 
     // spec/app/messages/index.md, "The phone reports how many conversations are unread, for the list and Home"; spec/app/messages/index.md, "One tap on Home's unread card opens the conversation when exactly one is unread, and the list filtered to the unread ones when several are"
     await ready(alpha.runtime, Messages, "Messages state", (s) => s.unread === 2);
     await openUnreadCard();
-    await ready(alpha.runtime, Messages, "Messages state", (s) => s.front && s.pane === "Threads" && s.chip === "UnreadThreads" && s.list.status === "Loaded" && s.threads === 2);
+    await ready(alpha.runtime, Messages, "Messages state", (s) => s.front && s.pane === "Threads" && s.chip === "UnreadThreads" && s.list.status === "Loaded" && s.threads === 1 && s.moreThreads);
+    // spec/app/messages/index.md, "\"Older conversations\" reads further only when the phone said there are more"
+    await press("Older conversations");
+    await ready(alpha.runtime, Messages, "Messages state", (s) => s.chip === "UnreadThreads" && s.list.status === "Loaded" && s.threads === 2);
 
     // spec/app/messages/index.md, "Only the newest read of the open conversation is shown, and it marks the shown messages read only where Alpha is the phone's SMS app"
     await press("Ben Ortiz");
@@ -381,17 +395,34 @@ describe("Messages on an Alpha image", () => {
     expect(title()).toBe(displayNumber("+14155550100"));
   });
 
-  it("Start a new message to a number I type (spec/app/messages/index.md, \"Story: Start a new message\")", async () => {
+  it("Start a new message to a contact I pick or a number I type (spec/app/messages/index.md, \"Story: Start a new message\")", async () => {
     const world = image();
+    world.telephony.contacts = false;
     const { alpha, close } = await openImage(world);
     await openMessages(alpha);
     await ready(alpha.runtime, Messages, "Messages state", (s) => s.list.status === "Loaded");
 
-    // spec/app/messages/index.md, "New message reads the contacts that have a number and brings back the owner's unsent New draft"
+    // spec/app/messages/index.md, "New message reads the contacts that have a number and brings back the owner's unsent New draft": with no saved New draft, the installed drafts port answers and New opens
     await press("New message");
-    await ready(alpha.runtime, Messages, "New draft", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.choices === 2);
+    await ready(alpha.runtime, Messages, "New draft without Contacts access", (s) => s.pane === "New" && s.book.grant === "Unasked" && s.picker.status !== "Loading");
+    expect(document.body.textContent).not.toContain("Couldn’t open draft");
+
+    // spec/app/messages/index.md, "Alpha asks for SMS access, or in the picker for address-book access, only from the Allow control, and only once each"; spec/app/messages/index.md, "Access that arrives reads the pane again, and access that goes forgets what it showed"
+    await press("Allow Contacts access");
+    await ready(alpha.runtime, Messages, "New draft", (s) => s.pane === "New" && s.book.grant === "Granted" && s.picker.status === "Loaded" && s.choices === 2);
+
+    // spec/app/messages/index.md, "A search starts the choices afresh, and more are read only when the phone said there are more"; spec/app/messages/index.md, "A read of the choices that found no one is told apart from a failed read and missing access": a search that matches no one says so
+    await fill("To", "Zed");
+    await ready(alpha.runtime, Messages, "No contact matches", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.choices === 0);
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect(document.querySelector("[data-alpha-messages-picks]")?.textContent).toBe("No matching contacts");
+    }, { timeout: 12_000 });
+    await fill("To", "");
+    await ready(alpha.runtime, Messages, "Every contact again", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.choices === 2);
     const body = "Meet at five";
     const message = () => document.querySelector<HTMLTextAreaElement>("[data-alpha-messages-composer] textarea");
+    const to = () => recipients();
     await vi.waitFor(() => expect(message()?.getAttribute("aria-label")).toBe("Message"));
     await fill("Message", body);
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(true));
@@ -402,8 +433,9 @@ describe("Messages on an Alpha image", () => {
     await ready(alpha.runtime, Messages, "Ben addressed in New", (s) => s.pane === "New" && s.newDraft.recipient > 0);
     expect(message()?.value).toBe(body);
     await vi.waitFor(() => expect(message()?.getAttribute("aria-label")).toBe("Text Ben"), { timeout: 12_000 });
-    await press("Choose contacts");
-    await ready(alpha.runtime, Messages, "Recipient picker open", (s) => s.newDraft.picking);
+    expect(to()).toBe("+14155550122");
+    await ready(alpha.runtime, Messages, "The contacts stay open for another", (s) => s.newDraft.picking);
+    expect(button("Ben Ortiz")?.getAttribute("aria-pressed")).toBe("true");
     await press("Dictate a text to Ben");
     await ready(messages.runtime(alpha), Voice, "New message recording", (s) => s.recorder.field === "MessagesBar" && s.recorder.stage === "Recording");
     // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends": the bar's recorder shows no words
@@ -427,18 +459,41 @@ describe("Messages on an Alpha image", () => {
     await ready(alpha.runtime, Messages, "New draft restored", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.newDraft.recipient > 0);
     expect(message()?.value).toBe(dictated);
     await fill("To", "+14155550100, +14155550122");
-    await vi.waitFor(() => expect(message()?.getAttribute("aria-label")).toBe("Text Maya Chen, Ben Ortiz"), { timeout: 12_000 });
+    await vi.waitFor(() => expect([to(), message()?.getAttribute("aria-label")]).toEqual(["+14155550122, +14155550100", "Text Ben & Maya"]), { timeout: 12_000 });
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
     expect(world.telephony.sent).toEqual([]);
     await press("Send");
     await ready(alpha.runtime, Composer, "Composer state", (s) => s.outgoing.op.outcome === "Confirmed");
-    await ready(alpha.runtime, Messages, "New draft sent", (s) => s.pane === "Threads" && s.list.status === "Loaded");
+    // spec/app/messages/index.md, "Once a New message is sent and its draft cleared, Messages opens the conversation it went to"
+    await ready(alpha.runtime, Messages, "New draft sent to its conversation", (s) => s.pane === "Conversation" && s.thread > 0);
     expect(world.telephony.sent.map(({ operationId, recipients, body }) => ({ kind: world.telephony.journal.get(operationId)?.kind, recipients, body }))).toEqual([
-      { kind: "mms-send", recipients: ["+14155550100", "+14155550122"], body: dictated },
+      { kind: "mms-send", recipients: ["+14155550122", "+14155550100"], body: dictated },
     ]);
+    await press("Back");
+    await ready(alpha.runtime, Messages, "Messages list after the group send", (s) => s.pane === "Threads");
     await press("New message");
     await ready(alpha.runtime, Messages, "A fresh New draft", (s) => s.pane === "New" && s.newDraft.recipient === 0);
     expect(message()?.value).toBe("");
+
+    // spec/app/messages/index.md, "Backspace in an empty To field selects the last tag, and a second Backspace removes it"
+    const backspace = () => drawn(() => input("To")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true })));
+    await press("Maya Chen");
+    await vi.waitFor(() => expect(to()).toBe("+14155550100"));
+    await backspace();
+    await vi.waitFor(() => expect(button("Remove Maya Chen")).toBeDefined());
+    await backspace();
+    await vi.waitFor(() => expect(to()).toBe(""));
+    await press("Maya Chen");
+    await ready(alpha.runtime, Messages, "Maya addressed alone", (s) => s.pane === "New" && s.newDraft.recipient > 0);
+    await vi.waitFor(() => expect(button("Back")?.disabled).toBe(false));
+
+    // spec/app/messages/index.md, "New message reads the contacts that have a number and brings back the owner's unsent New draft": recipients alone are not brought back
+    await press("Back");
+    await press("Back");
+    await ready(alpha.runtime, Messages, "The list after addressing Maya alone", (s) => s.pane === "Threads");
+    await press("New message");
+    await ready(alpha.runtime, Messages, "New opens with To empty", (s) => s.pane === "New" && s.newDraft.recipient === 0);
+    expect(to()).toBe("");
 
     // spec/app/messages/index.md, "A current Android text request opens New only when its saved draft is empty"
     await press("Back");
@@ -446,7 +501,6 @@ describe("Messages on an Alpha image", () => {
     const sent = [...world.telephony.sent];
     const first = { token: "first-android-text", recipients: ["+14155550122"], body: "Draft from Android" };
     const second = { token: "second-android-text", recipients: ["+14155550100"], body: "A different Android draft" };
-    const to = () => document.querySelector<HTMLInputElement>("[data-alpha-messages-recipients]")?.value;
     const bridge = (globalThis as { Capacitor?: { nativePromise(name: string, method: string, input: unknown): Promise<unknown> } }).Capacitor;
     if (!bridge) throw new Error("The phone fixture has no native bridge");
     const nativePromise = bridge.nativePromise.bind(bridge);
@@ -518,7 +572,7 @@ describe("Messages on an Alpha image", () => {
     const first = { token: "android-old", recipients: ["+14155550122"], body: "Older Android request" };
     const second = { token: "android-new", recipients: ["+14155550100"], body: "Current Android request" };
     const ownerBody = "Keep the message I am writing";
-    const to = () => document.querySelector<HTMLInputElement>("[data-alpha-messages-recipients]")?.value;
+    const to = () => recipients();
     const message = () => document.querySelector<HTMLTextAreaElement>("[data-alpha-messages-composer] textarea");
     const bridge = (globalThis as { Capacitor?: { nativePromise(name: string, method: string, input: unknown): Promise<unknown> } }).Capacitor;
     if (!bridge) throw new Error("The phone fixture has no native bridge");
@@ -580,9 +634,8 @@ describe("Messages on an Alpha image", () => {
     await press("Maya Chen");
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
-    await ready(alpha.runtime, Messages, "New completed", (s) => s.pane === "Threads" && s.list.status === "Loaded");
+    await ready(alpha.runtime, Messages, "New completed in Maya's conversation", (s) => s.pane === "Conversation" && s.page.status === "Loaded");
     expect(world.telephony.sent).toMatchObject([{ recipients: ["+14155550100"], body: "A separate new message" }]);
-    await press("Maya Chen");
     await ready(alpha.runtime, Composer, "Maya draft reopened", (s) => s.thread > 0 && s.slot.author === "OwnerWrote");
     expect(document.querySelector<HTMLTextAreaElement>("[data-alpha-messages-composer] textarea")?.value).toBe("Keep this reply draft");
   });
@@ -1095,6 +1148,74 @@ describe("Messages on an Alpha image", () => {
       .toEqual([selected ? "Shared the open thread." : scope === "whole number" ? "+14155550122" : "Latest incoming SMS sender ends in 0122.", offered - 1, true, true]);
   });
 
+  it(`Omits messages.read.v1 from turns without an open conversation and shows a declinable notice if messages_read_selected is proposed anyway (spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it")`, async () => {
+    const world = image();
+    const review = textReview(world.notes.owner, "read-without-thread", { type: "messages_read_selected" });
+    review.extraCapabilities.push("sms.latest-sender.v2");
+    world.telephony.textReview = review;
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Files"));
+    const runtime = assistant.runtime(alpha);
+    await ready(alpha.runtime, Shell, "Alpha image admitted", (state) => state.image);
+    await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Files" }))));
+    await ready(files.runtime(alpha), FilesBrowser, "Files loaded", (state) => state.storage.status === "Loaded");
+    await ready(runtime, Conversation, "Ask Alpha sees Files", (state) => state.context.showing.tag === "App" && state.context.showing.view === "Files");
+    await press("Open conversation");
+    await ready(alpha.runtime, Shell, "Ask Alpha open over Files", (state) => state.assistant === "Sheet");
+
+    const declared: string[][] = [];
+    world.ask.nextReplyChunks = ["Review this request on your phone before it can run."];
+    world.ask.nextActions = (_, capabilities) => {
+      declared.push([...capabilities]);
+      const chat = [...world.ask.kept].at(-1);
+      const owner = chat?.[1].messages.at(-1);
+      if (!chat || owner?.role !== "user" || !("clientMessageId" in owner) || typeof owner.clientMessageId !== "string") throw new Error("The fake resident did not retain the owner turn");
+      review.readOrigin = { version: 1, requestId: owner.clientMessageId, conversationId: chat[0], inReplyTo: owner.id };
+      return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
+    };
+    await fill("Message Alpha", "Read my latest 3 text messages");
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await ready(runtime, Conversation, "The fallback notice returned", (state) => review.pendingReads >= 1 && state.turn.reply === "Complete");
+
+    expect(declared[0]).toContain("sms.latest-sender.v2");
+    expect(declared[0]).not.toContain("messages.read.v1");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Open a conversation in Messages to share it."));
+    expect(button("Approve")).toBeUndefined();
+    expect(button("Decline")).toBeDefined();
+
+    await drawn(() => runtime.runPromise(MediaReview.use((media) => media.reviewInFiles())));
+    await press("Decline");
+    await vi.waitFor(() => expect(review.rejections).toEqual(["read-without-thread"]));
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Open a conversation in Messages to share it."));
+    expect([review.decisions, review.claims, review.receipts, review.completions, world.telephony.sent]).toEqual([[], [], [], [], []]);
+  });
+
+  it(`Declares messages.read.v1 on turns sent while a Messages conversation is open and loaded (spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it")`, async () => {
+    const world = image();
+    const review = textReview(world.notes.owner, "read-open-thread-cap", { type: "messages_read_selected" });
+    review.extraCapabilities.push("sms.latest-sender.v2");
+    const { alpha, runtime } = await openTextReview(world, review);
+    await openMaya(alpha);
+    await ready(runtime, Conversation, "Ask Alpha sees Messages", (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Messages");
+    await press("Open Alpha");
+    await ready(alpha.runtime, Shell, "Ask Alpha open", (state) => state.assistant === "Sheet");
+
+    let sentCapabilities: string[] | undefined;
+    world.ask.nextReplyChunks = ["Open thread ready."];
+    world.ask.nextActions = (_, capabilities) => {
+      sentCapabilities = [...capabilities];
+      return [];
+    };
+    await vi.waitFor(() => expect(document.querySelector('textarea[aria-label="Ask Alpha"]')).not.toBeNull());
+    await fill("Ask Alpha", "Read my open messages");
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await ready(runtime, Conversation, "Open-thread turn finished", (state) => sentCapabilities !== undefined && state.turn.reply === "Complete");
+
+    expect(sentCapabilities).toContain("messages.read.v1");
+    expect(sentCapabilities).toContain("sms.latest-sender.v2");
+  });
+
   it(`Opens the exact notified conversation and follows an owner's safe link tap (spec/app/messages/index.md, "A message notification opens its exact conversation once access is available"; spec/app/messages/index.md, "Story: Read a conversation")`, async () => {
     const world = image();
     world.telephony.texts.push({ id: 2, thread: 23, address: "+14155550122", box: "inbox", date: 1_700_000_060_000, body: "Lunch? http://news.example/lunch or https://example-user@private.example/lunch", read: false });
@@ -1277,6 +1398,80 @@ describe("Messages on an Alpha image", () => {
     await press("Ben Ortiz");
     await ready(alpha.runtime, Messages, "Ben conversation", (s) => s.pane === "Conversation" && s.page.status === "Loaded");
     expect(document.body.textContent).not.toContain("Not deleted");
+  });
+});
+
+describe("Messages with the people in them", () => {
+  afterEach(closeAll);
+
+  it(`Names each sender of a group, adds a number to Contacts and opens a contact, coming back to the conversation each time (spec/app/messages/index.md, "Story: Know who I'm writing with"; spec/app/contacts/index.md, "A number handed from Messages starts a new contact holding it"; spec/app/contacts/index.md, "A contact named by Messages opens on its card, and closing what Messages brought hands back to it")`, async () => {
+    const world = image();
+    const jo = "+14155550199";
+    const members = ["+14155550100", "+14155550122", jo];
+    const minute = 60_000;
+    world.telephony.texts.push(...([["+14155550100", "Dinner Friday?", 0], ["+14155550100", "Thinking Nopa around 7", 1], ["+14155550122", "I’m in", 9], [jo, "Count me in, this is Jo", 11], [jo, "Can I bring a friend?", 12]] as const)
+      .map(([address, body, after], at) => ({ id: 100 + at, thread: 9, address, box: "inbox" as const, date: 1_700_000_100_000 + after * minute, body, read: true, members })));
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Messages", "view:Contacts"));
+    await openMessages(alpha);
+    await ready(alpha.runtime, Messages, "The group is listed", (s) => s.list.status === "Loaded" && s.threads === 2);
+    await press("Maya Chen, Ben Ortiz, (415) 555-0199");
+    await ready(alpha.runtime, Messages, "The group is read", (s) => s.pane === "Conversation" && s.page.status === "Loaded" && s.shown.rows === 5);
+
+    // spec/app/messages/index.md, "In a conversation with several people, each run of received messages names its sender"
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      const log = document.querySelector("[role='log']");
+      expect([Array.from(log?.querySelectorAll("[role='img']") ?? [], (mark) => mark.getAttribute("aria-label")), log?.querySelectorAll("[data-alpha-message-meta]").length])
+        .toEqual([["Maya Chen", "Ben Ortiz", "(415) 555-0199"], 3]);
+    });
+
+    // spec/app/messages/index.md, "The title of a conversation with one person opens them in Contacts, and a group's lists its people"
+    await press(/Maya Chen, Ben Ortiz, \(415\) 555-0199$/);
+    await ready(alpha.runtime, Messages, "The group lists its people", (s) => s.people);
+    await press(/\(415\) 555-0199Add contact$/);
+    await ready(alpha.runtime, Contacts, "A new contact holding Jo's number", (s) => s.front && s.form === "Adding" && s.brought);
+    expect(alpha.runtime.runSync(Effect.flatMap(Rows, (rows) => rows.get())).form.phones).toEqual([jo]);
+    await vi.waitFor(() => fill("First name", "Jo"));
+    await fill("Last name", "Rivera");
+    await press("Save");
+
+    // spec/app/messages/index.md, "Coming back from Contacts opens the conversation the person was opened from"
+    await ready(alpha.runtime, Messages, "Back in the group", (s) => s.front && s.pane === "Conversation" && s.page.status === "Loaded" && s.returning === 0);
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect(document.querySelector("[data-alpha-messages-title]")?.textContent).toContain("Maya Chen, Ben Ortiz, Jo Rivera");
+    });
+    expect(world.telephony.people.at(-1)).toMatchObject({ displayName: "Jo Rivera", phoneNumbers: [{ number: jo }] });
+
+    await press(/Maya Chen, Ben Ortiz, Jo Rivera$/);
+    await ready(alpha.runtime, Messages, "The group lists its people again", (s) => s.people);
+    await press(/Maya Chen\(415\) 555-0100$/);
+    await ready(alpha.runtime, Contacts, "Maya's card", (s) => s.front && s.opened && s.brought && s.card.status === "Loaded");
+    await press("Back to messages");
+    await ready(alpha.runtime, Messages, "Back in the group again", (s) => s.front && s.pane === "Conversation" && s.page.status === "Loaded");
+
+    const lookup = Promise.withResolvers<void>();
+    let reading = false;
+    world.telephony.readContacts = async (query) => {
+      if (query === jo) {
+        reading = true;
+        await lookup.promise;
+      }
+    };
+    try {
+      await press(/Maya Chen, Ben Ortiz, Jo Rivera$/);
+      await press(/Jo Rivera\(415\) 555-0199$/);
+      await vi.waitFor(() => expect(reading).toBe(true));
+      await press("Back");
+      await ready(alpha.runtime, Messages, "The owner left the group during contact lookup", (s) => s.front && s.pane === "Threads" && s.list.status === "Loaded");
+      await press("Maya Chen");
+      await ready(alpha.runtime, Messages, "Maya's conversation is open", (s) => s.front && s.pane === "Conversation" && s.page.status === "Loaded");
+      await drawn(() => lookup.resolve());
+      await press("Back");
+      await ready(alpha.runtime, Messages, "Back from Maya’s conversation reaches the list", (s) => s.front && s.pane === "Threads" && s.list.status === "Loaded");
+    } finally {
+      lookup.resolve();
+    }
   });
 });
 

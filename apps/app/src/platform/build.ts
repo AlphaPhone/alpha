@@ -1,20 +1,3 @@
-import { isTelegramApplicationId } from "@repo/deployment";
-
-declare global {
-  interface ImportMetaEnv {
-    readonly VITE_ALPHA_CLOUD_API_ORIGIN: string;
-    readonly VITE_ALPHA_SLACK_BROWSER_APIS: Readonly<Record<string, string>>;
-  }
-}
-
-/** The API origin selected for the packaged phone by its build configuration. */
-export const cloudApiOrigin: string = import.meta.env.VITE_ALPHA_CLOUD_API_ORIGIN;
-
-/** Select the reviewed API paired with the browser's App Link origin. @throws {never} */
-export function browserCloudOrigin(origin: string): string {
-  return import.meta.env.VITE_ALPHA_SLACK_BROWSER_APIS?.[origin] ?? cloudApiOrigin;
-}
-
 /** Whether this build was made with `ELIZA_DEV_ALLOW_TEST_MOCKS=1` (vite.config.ts exposes it to the page). @throws {never} */
 export const allowsTestMocks = (): boolean => import.meta.env.ELIZA_DEV_ALLOW_TEST_MOCKS === "1";
 
@@ -28,17 +11,4 @@ export const toolsAsked = (): boolean => new URLSearchParams(globalThis.location
 export function appVersion(): string {
   const named: unknown = import.meta.env.VITE_ALPHA_VERSION;
   return typeof named === "string" ? named : "";
-}
-
-/** The Slack OAuth client ID built into this public client when Alpha Cloud registration is unavailable. @throws {never} */
-export function slackRegistration(): { clientId: string; notifications?: boolean } | undefined {
-  const clientId: unknown = import.meta.env.VITE_SLACK_CLIENT_ID;
-  return typeof clientId === "string" && /^\d+\.\d+$/.test(clientId) ? { clientId, notifications: false } : undefined;
-}
-
-/** The Telegram application identity built into this public client. */
-export function telegramRegistration(): { id: number; hash: string } | undefined {
-  const id = Number(import.meta.env.VITE_TELEGRAM_API_ID);
-  const hash: unknown = import.meta.env.VITE_TELEGRAM_API_HASH;
-  return isTelegramApplicationId(id) && typeof hash === "string" && /^[0-9a-f]{32}$/i.test(hash) ? { id, hash } : undefined;
 }

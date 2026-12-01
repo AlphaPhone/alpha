@@ -16,19 +16,21 @@ import {
   AI_MODE_KEY,
   type AiMode,
   isIOS,
+  LLM_MODE_KEY,
   parseAiMode,
-  readStoredAiMode,
+  readStoredLlmMode,
   subscribeSharedPreferences,
 } from "../platform/index.vibe";
 import { area, type Alpha, type Area, type Resident, type Shown } from "../runtime/ui.tsx";
 import { AccountPanel } from "./AccountPanel.tsx";
 import { useIosLiveAiSummary } from "./ProviderView.tsx";
-import { accountMachines } from "./account.vibe";
-import { checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
-import { accountAccess, checkCodePlan, codes, readReferral, referralCode, submitCode } from "./codes.vibe";
-import { managePlan } from "./change.vibe";
+import { accountMachines, sheetMachines, usesSheetCommerce } from "./account.vibe";
+import { type checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
+import { checkCodePlan, type codes, readReferral, referralCode, submitCode } from "./codes.vibe";
+import type { managePlan } from "./change.vibe";
 import { ManagePlan } from "./ManagePlan.tsx";
-import { type AccountWrites, accountLayer, accountWrites, closeCatalog, openCatalog, type Catalog, type Profile, type ProfileShelf, profileLive, profileShelf, settingsIsInFront } from "./profile.vibe";
+import { formatUsdAmount } from "./phone.ts";
+import { type AccountWrites, accountLayer, closeCatalog, openCatalog, type Catalog, type Profile, type ProfileShelf, profileLive, profileShelf, settingsIsInFront } from "./profile.vibe";
 
 const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
 const planDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
@@ -50,10 +52,14 @@ function AccountPlan({ plan }: { plan: NonNullable<Extract<Profile, { tag: "Read
       </div>
       <div>
         <dt className="text-muted-foreground">Plan</dt>
-        <dd className="text-base font-semibold">{plan.name}
+        <dd className="text-base font-semibold">{plan.complimentaryCompute && plan.name === "No plan" ? "No subscription" : plan.name}
           {plan.paymentDue ? <span className="block text-sm font-normal text-muted-foreground">Payment due</span> : null}
         </dd>
       </div>
+      {plan.complimentaryCompute ? <div className="col-span-2">
+        <dt className="text-muted-foreground">Cloud chat and speech</dt>
+        <dd>Unlimited · Free for life</dd>
+      </div> : null}
       {plan.allowance ? <div className="col-span-2">
         <dt className="text-muted-foreground">Usage</dt>
         <dd>{credits(plan.allowance.availableMicros)} remaining · Resets {planDate.format(plan.allowance.resetsAt)}</dd>
@@ -106,14 +112,14 @@ function Plans({ runtime, shelf, canSubscribe, subscription }: {
         <ul aria-label="Plans" className="grid gap-3 pb-1">
           {offers.map((offer) => {
             const review = { type: "reviewPlan", tier: tierOf(offer), ticket: catalog?.ticket ?? 0 } as const;
-            const allowance = /^\d+(?:\.\d+)?$/.test(offer.allowance.amountUsd) ? Number(offer.allowance.amountUsd) : Number.NaN;
+            const allowance = formatUsdAmount(offer.allowance.amountUsd);
             return (
               <li key={offer.key} className="grid gap-1 rounded-tile border border-border p-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3">
                   <strong className="text-lg font-semibold">{offer.name}</strong>
                   <span className="text-sm">{price(offer.amountCents)}<span className="text-muted-foreground">/month</span></span>
                 </div>
-                {Number.isFinite(allowance) ? <p className="text-sm text-muted-foreground">{price(Math.round(allowance * 100))}/mo allowance</p> : null}
+                {allowance !== undefined ? <p className="text-sm text-muted-foreground">{allowance}/mo allowance</p> : null}
                 {canSubscribe && catalog?.buyer && !shown && can(review)
                   ? <Button className="mt-2" aria-label={`Review ${offer.name} subscription`} onClick={() => void send(review)}>Subscribe</Button> : null}
               </li>
@@ -143,6 +149,7 @@ const notices: Record<Billing.Notice, string> = {
   CheckoutExpired: "Checkout expired",
   ConfirmUnknown: "Payment status unconfirmed",
   CheckoutUnavailable: "Checkout unavailable",
+  BrowserUnopened: "Could not open Stripe billing. Try again.",
 };
 
 function PurchaseStatus({ runtime }: { runtime: Shown<Resident | CheckoutRuntime>["runtime"] }) {
@@ -268,7 +275,7 @@ function aiModeStoreFor(alpha: Alpha): AiModeStore {
     for (const listener of listeners) listener();
   };
 
-  const syncMode = alpha.runtime.runSyncExit(readStoredAiMode());
+  const syncMode = alpha.runtime.runSyncExit(readStoredLlmMode());
   if (Exit.isSuccess(syncMode)) {
     current = syncMode.value;
     hydrated = true;
@@ -279,7 +286,7 @@ function aiModeStoreFor(alpha: Alpha): AiModeStore {
       listeners.add(listener);
       if (!hydrated) {
         hydrated = true;
-        void alpha.runtime.runPromise(readStoredAiMode()).then((mode) => {
+        void alpha.runtime.runPromise(readStoredLlmMode()).then((mode) => {
           if (mode !== current) {
             current = mode;
             notify();
@@ -288,7 +295,7 @@ function aiModeStoreFor(alpha: Alpha): AiModeStore {
       }
       if (stopPrefs === undefined) {
         stopPrefs = subscribeSharedPreferences((change) => {
-          if (change.key !== AI_MODE_KEY) return;
+          if (change.key !== LLM_MODE_KEY && change.key !== AI_MODE_KEY) return;
           const next = parseAiMode(change.value);
           if (next !== current) {
             current = next;
@@ -464,7 +471,12 @@ export function AccountSheetFrame({ open, onClose, children }: { open: boolean; 
       <SheetContent
         title="Account"
         closeLabel="Close Account"
-        className="max-h-[min(84dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(31)))] max-w-105 gap-2.5 bg-background px-6 pt-7 pb-[max(--spacing(5),var(--alpha-safe-bottom))] text-foreground [&>div:first-child>h2]:flex [&>div:first-child>h2]:min-h-10 [&>div:first-child>h2]:items-center [&>div:first-child>h2]:text-title"
+        className={cn(
+          "max-w-105 gap-2.5 bg-background text-foreground [&>div:first-child>h2]:flex [&>div:first-child>h2]:items-center [&>div:first-child>h2]:text-title",
+          isIOS()
+            ? "max-h-[min(84dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(31)))] px-6 pt-7 pb-[max(--spacing(5),var(--alpha-safe-bottom))] [&>div:first-child>h2]:min-h-10"
+            : "px-6.5 pt-9 pb-[max(--spacing(7),var(--alpha-safe-bottom))] [&>div:first-child>h2]:min-h-12",
+        )}
         actions={<Button variant="secondary" className="mt-2 rounded-lg" onClick={onClose}>Done</Button>}
       >
         {children}
@@ -473,45 +485,50 @@ export function AccountSheetFrame({ open, onClose, children }: { open: boolean; 
   );
 }
 
-/** The account sheet above Settings or Inbox, drawing the details the account read returned. */
+type SheetCommerce = Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>["runtime"];
+
+function AccountSheet({ runtime, alpha, commerce }: Shown<Resident> & { commerce?: SheetCommerce }) {
+  const profile = profileStoreFor(alpha);
+  const { state, can, send } = useMachine(runtime);
+  const { state: settings } = useSettings(runtime);
+  const { state: shell } = useShell(runtime);
+  const shown = useSyncExternalStore(profile.subscribe, profile.snapshot, profile.snapshot);
+  if (!state || !listed(state, accountLayer)) return null;
+  const close = { type: "closeLayer", id: accountLayer } as const;
+  const onClose = () => { if (can(close)) void send(close); };
+  const open = top(state).id === accountLayer;
+  const settingsAccount = shell !== undefined && settings !== undefined && settingsIsInFront(shell, settings);
+  if (settingsAccount && alpha.slot("settings/account") != null) return null;
+  if (settings?.told && !settings.phone && shown.tag !== "Read") {
+    return <BrowserAccount open={open} reading={shown.tag === "Reading"} inbox={shell !== undefined && showing(shell, "Inbox")} retry={profile.refresh} close={onClose} />;
+  }
+  return (
+    <AccountSheetFrame open={open} onClose={onClose}>
+      <AccountDetails profile={shown} />
+      {settingsAccount && commerce && shown.tag === "Read" ? <>
+        {shown.purchase === "Matches" ? <PurchaseStatus runtime={commerce} /> : null}
+        <Plans runtime={commerce} shelf={profile}
+          canSubscribe={shown.plan?.tag === "PlanRead" && shown.plan.name === "No plan"}
+          subscription={shown.plan?.tag === "PlanRead" ? shown.plan.subscription : undefined}
+        />
+        {shown.codesAvailable ? <AccountCodes runtime={commerce} /> : null}
+      </> : null}
+    </AccountSheetFrame>
+  );
+}
+
+const sheetAccount = area(sheetMachines, ({ alpha, runtime }) => <AccountSheet alpha={alpha} runtime={runtime} commerce={runtime} />);
+
+const profileAccount = area(Layer.unwrap(Effect.map(profileShelf, (shelf) => profileLive(shelf))), AccountSheet);
+
+function hasSheetCommerce(alpha: Alpha) {
+  return usesSheetCommerce((place) => alpha.slot(place) != null);
+}
+
+/** Account above Inbox or Settings, sharing the active Settings surface's checkout owner. */
 export default {
   open(alpha, place) {
-    const profile = profileStoreFor(alpha);
-    function AccountSheet({ runtime }: Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>) {
-      const { state, can, send } = useMachine(runtime);
-      const { state: settings } = useSettings(runtime);
-      const { state: shell } = useShell(runtime);
-      const shown = useSyncExternalStore(profile.subscribe, profile.snapshot, profile.snapshot);
-      if (!state || !listed(state, accountLayer)) return null;
-      const close = { type: "closeLayer", id: accountLayer } as const;
-      const onClose = () => { if (can(close)) void send(close); };
-      const open = top(state).id === accountLayer;
-      const settingsAccount = shell !== undefined && settings !== undefined && settingsIsInFront(shell, settings);
-      if (settingsAccount && alpha.slot("settings/account") !== undefined) return null;
-      if (settings?.told && !settings.phone && shown.tag !== "Read") {
-        return <BrowserAccount open={open} reading={shown.tag === "Reading"} inbox={shell !== undefined && showing(shell, "Inbox")} retry={profile.refresh} close={onClose} />;
-      }
-      return (
-        <AccountSheetFrame open={open} onClose={onClose}>
-          <AccountDetails profile={shown} />
-          {settingsAccount && shown.tag === "Read" && shown.purchase === "Matches" ? <PurchaseStatus runtime={runtime} /> : null}
-          {settingsAccount && shown.tag === "Read" ? <Plans runtime={runtime} shelf={profile}
-            canSubscribe={shown.plan?.tag === "PlanRead" && shown.plan.name === "No plan"}
-            subscription={shown.plan?.tag === "PlanRead" ? shown.plan.subscription : undefined}
-          /> : null}
-          {settingsAccount && shown.tag === "Read" && shown.codesAvailable ? <AccountCodes runtime={runtime} /> : null}
-        </AccountSheetFrame>
-      );
-    }
-    const accountLayerLive = Layer.unwrap(Effect.map(profileShelf, (liveProfile) => Layer.provideMerge(
-      profileLive(liveProfile.publish, liveProfile.publishCatalog, liveProfile.refreshed, accountAccess),
-      Layer.mergeAll(
-        accountWrites,
-        managePlan(liveProfile.refresh),
-        Layer.provideMerge(codes(liveProfile.refresh), checkout(liveProfile.refresh, liveProfile.publishCatalog)),
-      ),
-    )));
-    return area(accountLayerLive, AccountSheet).open(alpha, place);
+    return (hasSheetCommerce(alpha) ? sheetAccount : profileAccount).open(alpha, place);
   },
 } satisfies Area;
 
@@ -539,7 +556,7 @@ function accountAreaFor(alpha: Alpha) {
 
 /** Exposes the account area's managed runtime for tests and Settings embedding. */
 export function accountRuntime(alpha: Alpha) {
-  return accountAreaFor(alpha).runtime(alpha);
+  return hasSheetCommerce(alpha) ? sheetAccount.runtime(alpha) : accountAreaFor(alpha).runtime(alpha);
 }
 
 /** Overlay Account area rendering the full Account panel inside a sheet. */

@@ -1,15 +1,16 @@
-// spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
+// spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"; spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
 import type { ClockSound } from "@repo/launcher-records"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Alarms from "../../gen/app__clock__alarms.effect.vibe"
 import type { Alarm, Event } from "../../gen/app__clock__alarms.effect.vibe"
 import type * as Toasts from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, offer, withdraw } from "../notices/index.vibe"
-import { clockRecordId } from "../platform/index.vibe"
+import { Device, clockRecordId } from "../platform/index.vibe"
 import { contained, due, reacting, started, together, untimed } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
-import { activeClockRecords, metaStoreKey } from "./shelf.vibe"
-import { nextAlarmFireAt } from "./time.ts"
+import { activeClockRecords, activeSyncCoordinator, metaStoreKey } from "./shelf.vibe"
+import { localTimeZone } from "./cities.ts"
+import { nextAlarmFireAt, ringsAtItsWallTime } from "./time.ts"
 
 const undoArea = "clock-alarms"
 
@@ -142,34 +143,31 @@ export effect function toggleAlarm(id: number, enabled: boolean): boolean!!(Alar
 export effect function deleteAlarmWithUndo(id: number): boolean!!(Alarms.Machine | Time | KeyValueStore.KeyValueStore | Said | Toasts.Machine) {
   const machine = try Alarms.Machine
   const records = try activeClockRecords()
-  const now = try (try Time).now()
-  const before = try machine.get()
-  records.markAlarmDeleted(id)
-  const sent = try contained(machine.send({ type: "requestDelete", id, now: untimed }), "deleting an alarm")
-  if (!sent) {
-    records.unmarkAlarmDeleted(id)
-    return false
-  }
-  if (before.hasHidden) try withdraw(undoArea, before.hidden.id)
-  records.markDirty()
-  try persistClockMeta()
+  const { alarmStateLock } = try activeSyncCoordinator()
+  const deleted = try Semaphore.withPermit(alarmStateLock, Effect.uninterruptible(effect {
+    const now = try (try Time).now()
+    const before = try machine.get()
+    const sent = try contained(machine.send({ type: "requestDelete", id, now: untimed }), "deleting an alarm")
+    if (!sent) return undefined
+    records.markAlarmDeleted(id)
+    records.markDirty()
+    try persistClockMeta()
+    return { now, previousId: before.hasHidden ? before.hidden.id : 0, label: records.alarm(id).label }
+  }))
+  if (deleted === undefined) return false
+  if (deleted.previousId > 0) try withdraw(undoArea, deleted.previousId)
   const store = try KeyValueStore.KeyValueStore
-  const undo = effect {
-    const hadPrior = records.snapshot().alarms.has(id)
-    const prior = records.alarm(id)
-    records.unmarkAlarmDeleted(id)
-    records.setAlarm(id, { updatedAtMs: now + 1 })
+  const undo = Semaphore.withPermit(alarmStateLock, Effect.uninterruptible(effect {
+    const state = try machine.get()
+    if (!state.hasHidden || state.hidden.id !== id) return
     const undone = try contained(machine.send({ type: "undoDelete", now: untimed }), "undoing an alarm deletion")
-    if (undone) {
-      records.markDirty()
-      try ignore(store.set(metaStoreKey, records.serialize()))
-    } else {
-      if (hadPrior) records.setAlarm(id, prior)
-      else records.deleteAlarm(id)
-      records.markAlarmDeleted(id)
-    }
-  }
-  const label = records.alarm(id).label
+    if (!undone) return
+    records.unmarkAlarmDeleted(id)
+    records.setAlarm(id, { updatedAtMs: deleted.now + 1 })
+    records.markDirty()
+    try ignore(store.set(metaStoreKey, records.serialize()))
+  }))
+  const label = deleted.label
   const message = label !== "" ? `Deleted “${label}”` : "Alarm deleted"
   try offer(message, undoArea, id, undo)
   return true
@@ -283,6 +281,31 @@ const rescheduleUnarmed = started(effect {
   })
 }, "rescheduling repeating alarms after reopen")
 
+const followZone = started(effect {
+  const machine = try Alarms.Machine
+  const time = try Time
+  const device = try Device
+  const store = try KeyValueStore.KeyValueStore
+  const zoneKey = "alpha/app/clock/alarm-zone@1"
+  const phoneZone = Effect.orElseSucceed(Effect.try(localTimeZone), () => undefined)
+  let lastZone = store.get(zoneKey) catch () => undefined
+  const looks = Stream.merge(Stream.as(machine.changes, undefined), Stream.as(Stream.filter(device.visible, (shown) => shown), undefined))
+  try Stream.runForEach(looks, effect () => {
+    const zone = try phoneZone
+    if (zone === undefined || lastZone === zone) return
+    const now = try time.now()
+    if (lastZone !== undefined) for (const item of (try machine.get()).items) {
+      if (!item.enabled || item.phase !== "Idle" || item.fireAt <= now || ringsAtItsWallTime(item.hour, item.minute, item.daysMask, item.fireAt)) continue
+      const fireAt = nextAlarmFireAt(item.hour, item.minute, item.daysMask, now)
+      if (fireAt === item.fireAt) continue
+      const stillWaiting = (state: Alarms.Alarms) => state.items.some((alarm) => alarm.id === item.id && alarm.fireAt === item.fireAt
+        && alarm.hour === item.hour && alarm.minute === item.minute && alarm.daysMask === item.daysMask)
+      if (!(try contained(machine.send({ type: "rezone", id: item.id, fireAt, now: untimed }, stillWaiting), `moving alarm ${item.id} to the phone's time zone`))) return
+    }
+    if (zone === (try phoneZone) && (try contained(store.set(zoneKey, zone), "keeping the alarm time zone"))) lastZone = zone
+  })
+}, "keeping waiting alarms at their wall time in the phone's time zone")
+
 const withdrawCommitted = started(effect {
   const machine = try Alarms.Machine
   let hiddenId = 0
@@ -305,5 +328,5 @@ const keptAlarms = reacting(Alarms, {
   timers: alarmTimers,
 })
 
-/** Resident alarms machine with persistent state, deadline timers, auto-silence, reopen rescheduling, and Undo toast cleanup. */
-export const alarms = together(keptAlarms, autoSilenceWatch, rescheduleUnarmed, withdrawCommitted)
+/** Resident alarms machine with persistent state, deadline timers, auto-silence, reopen rescheduling, time zone changes, and Undo toast cleanup. */
+export const alarms = together(keptAlarms, autoSilenceWatch, rescheduleUnarmed, followZone, withdrawCommitted)

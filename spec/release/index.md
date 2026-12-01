@@ -15,8 +15,8 @@ channel, [OS](./os.md).
 
 ### A release in flight is built, mirrored, planned, signed, delivered, qualified, uploaded, verified, published and recorded, or abandoned
 
-A candidate's version is its build's workflow run number plus the fixed
-launcher version base. Rerunning the build keeps that version. The floor is the last
+A candidate's version is the run number of the main push it is built from
+plus the fixed launcher version base. Rebuilding that push keeps that version. The floor is the last
 recorded release, which starts at the retired channel's version 75 and
 rises with every APK any writer retains on the channel. `pointer` is the
 version the stable manifest was last read back to name, and `pointerRead`
@@ -337,6 +337,27 @@ pure def readBack(s: Channel, named: int): Channel =
   if (named == s.number) { ...s, pointer: named, pointerRead: true }
   else if (named < s.number) { ...s, stage: Verified, pointer: named }
   else { ...s, stage: Abandoned, pointer: named, floor: if (named > s.floor) named else s.floor }
+```
+
+### A previously moved launcher manifest can be confirmed without writing it again once the exact public manifest and retained APK are read back
+
+A protected run whose first read saw an older release keeps its history. If the
+same manifest and APK are now served and no higher release is retained, the
+release owner can finish that run by reading the channel. A run saves its authorized move before writing the pointer, so the same
+read-only confirmation can recover an interrupted write. The recorded move
+or its authorized attempt must belong to this candidate.
+
+```quint
+pure def canBeginPointerMove(s: Channel, present: bool, unchanged: bool): bool =
+  canMovePointer(s, present, unchanged)
+
+pure def beginPointerMove(s: Channel, present: bool, unchanged: bool): Channel = s
+
+pure def canConfirmPublication(s: Channel, priorMove: bool, exact: bool): bool =
+  s.stage == Verified and priorMove and exact and s.apkVerified and s.number > s.floor and s.number > s.pointer
+
+pure def confirmPublication(s: Channel, priorMove: bool, exact: bool): Channel =
+  { ...s, stage: Published, pointer: s.number, pointerRead: true }
 ```
 
 ### The manifest names a version only once its APK was verified

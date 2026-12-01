@@ -183,6 +183,26 @@ pure def lawAnIdNotGeneratedIsNeverWritten(kind: ViewStep, bodySmall: bool): boo
   not(fingerprintWritten(kind, false, bodySmall))
 ```
 
+### A route the phone's gate does not carry reads as the agent's own 404
+
+eliza's route gate on the phone refuses a route the agent's pack does not
+list before it reaches the agent (`RouteRefused`). Alpha reads that
+refusal as the answer the agent itself gives in a browser for a route it
+does not have, `404`, through eliza's agent client as through a plain
+request, so an area tells an agent without that plugin from an unreachable
+one. Such a request never left the phone, so what it asked is known not to
+have been done. Every answer keeps the agent's own status.
+
+```quint
+pure val noRouteStatus = 404
+
+pure def agentStatusOf(gateRefused: bool, status: int): int = if (gateRefused) noRouteStatus else status
+
+pure def lawARefusedRouteReadsAs404(status: int): bool = agentStatusOf(true, status) == 404
+
+pure def lawOtherwiseTheAgentsStatusStands(status: int): bool = agentStatusOf(false, status) == status
+```
+
 ## Story: Be told when to try again
 
 > As the owner, I want a request the agent or the cloud turned away for
@@ -576,18 +596,4 @@ pure def actingOf(fixture: bool): Acting = if (fixture) Simulated else ForReal
 pure def lawAFixtureNeverActsForReal(fixture: bool): bool = fixture implies actingOf(fixture) == Simulated
 
 pure def lawSimulationNeedsTestMocks(testMocks: bool): bool = (actingOf(fixturesAllowed(testMocks)) == Simulated) implies testMocks
-```
-
-### Mock mode opens on the phone only after both live collectors are paused
-
-The phone's notification collection and the agent's hosted background
-work keep running until each has paused; a failure of either keeps mock
-mode closed.
-
-```quint
-pure def mockAdmitted(onPhone: bool, notificationsPaused: bool, hostedPaused: bool): bool =
-  not(onPhone) or (notificationsPaused and hostedPaused)
-
-pure def lawMockModeNeverMixesWithLiveCollection(notificationsPaused: bool, hostedPaused: bool): bool =
-  mockAdmitted(true, notificationsPaused, hostedPaused) implies (notificationsPaused and hostedPaused)
 ```

@@ -2,8 +2,10 @@
 import { Banner, Button, Card, CardTitle, cn, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, StatusDot } from "@repo/ui";
 import { Check, ChevronDown, ChevronRight, Cpu, HardDrive, QrCode, Trash2, Volume2 } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
-import { shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
+import { sends, shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
+import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
+import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
 import {
   getIosDirectLlmBridge,
   getIosDirectVoiceBridge,
@@ -14,6 +16,7 @@ import {
   isIOS,
   loadIosAgentHostConfig,
   loadIosPairedMacName,
+  nativeReadingAvailable,
   parseAlphaPairingUri,
   readIosAgentHostConfig,
   saveIosPairedMacName,
@@ -35,6 +38,7 @@ import {
   type AccountRuntime,
   type LocalLlmController,
   setAccountAiMode,
+  setAccountVoiceMode,
   useAccountShelf,
   useAccountTimed,
   useLocalLlmCatalog,
@@ -67,182 +71,13 @@ function formatGigabytes(bytes: number): string {
 }
 
 function fitBadge(model: LocalLlmModel): { readonly status: "ok" | "warn" | "off"; readonly label: string } {
-  if (model.active) return { status: "ok", label: model.role === "embedding" ? "Active Embedding" : "Active Chat" };
+  if (model.active) return { status: "ok", label: "Active" };
   if (model.installPhase === "downloading") return { status: "warn", label: `${model.downloadProgress ?? 0}%` };
   if (model.installPhase === "verifying") return { status: "warn", label: "Verifying" };
   if (model.downloaded) return { status: "ok", label: "Ready" };
   if (model.fit === "insufficient") return { status: "off", label: "Needs more RAM" };
   if (model.fit === "tight") return { status: "warn", label: "Tight RAM" };
   return { status: "ok", label: "Fits" };
-}
-
-/** Single model row inside the desktop/Android on-device model catalog. */
-function LocalModelRow({
-  model,
-  runtime,
-  localLlm,
-}: {
-  readonly model: LocalLlmModel;
-  readonly runtime: AccountRuntime;
-  readonly localLlm: LocalLlmController;
-}) {
-  const badge = fitBadge(model);
-  const busy = localLlm.busyModelId === model.id;
-  const downloading = model.installPhase === "downloading" || model.installPhase === "verifying";
-  const detailParts = [
-    formatGigabytes(model.sizeBytes),
-    model.role === "embedding" ? "384-d" : undefined,
-    model.license,
-    model.recommended ? "Recommended" : model.role === "embedding" ? "Runs alongside chat" : undefined,
-    model.fitReason,
-  ].filter(Boolean);
-  return (
-    <div className="border-t border-border first:border-t-0">
-      <ListRow
-        title={model.name}
-        detail={detailParts.join(" · ")}
-        trailing={<StatusDot status={badge.status} label={badge.label} showLabel />}
-      />
-      {downloading ? (
-        <div className="px-4 pb-2">
-          <Progress
-            aria-label={`Downloading ${model.name}`}
-            value={model.installPhase === "verifying" ? null : (model.downloadProgress ?? 0)}
-          />
-        </div>
-      ) : null}
-      {model.lastError ? (
-        <p className="px-4 pb-1 text-caption text-status-error">{model.lastError}</p>
-      ) : null}
-      <div className="flex flex-wrap gap-2 px-4 pb-3">
-        {downloading ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            onClick={() => { void localLlm.cancelDownload(model.id); }}
-          >
-            Cancel download
-          </Button>
-        ) : !model.downloaded ? (
-          <Button
-            size="sm"
-            variant={model.recommended ? "primary" : "secondary"}
-            loading={busy}
-            disabled={busy || model.fit === "insufficient"}
-            onClick={() => { void localLlm.download(model.id, false); }}
-          >
-            {model.installPhase === "partial" || model.installPhase === "cancelled" ? "Resume download" : "Download"}
-          </Button>
-        ) : (
-          <>
-            {!model.active && model.role === "chat" ? (
-              <Button
-                size="sm"
-                loading={busy}
-                disabled={busy}
-                onClick={() => {
-                  void localLlm.activate(model.id).then((ok) => {
-                    if (ok) void setAccountAiMode(runtime, "local", model.id);
-                  });
-                }}
-              >
-                Activate
-              </Button>
-            ) : null}
-            {model.active ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                loading={busy}
-                disabled={busy}
-                onClick={() => { void localLlm.unload(); }}
-              >
-                Unload
-              </Button>
-            ) : null}
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => { void localLlm.remove(model.id); }}
-            >
-              Delete
-            </Button>
-          </>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** Curated on-device GGUF model catalog split into Chat Models and Embeddings for desktop and Android. */
-function LocalModelsSection({
-  runtime,
-  localLlm,
-}: {
-  readonly runtime: AccountRuntime;
-  readonly localLlm: LocalLlmController;
-}) {
-  const { status: llmStatus, models } = localLlm.catalog;
-  const chatModels = models.filter((model) => model.role !== "embedding");
-  const embeddingModels = models.filter((model) => model.role === "embedding");
-  return (
-    <div className="space-y-3">
-      {localLlm.notice ? (
-        <Banner
-          variant={localLlm.meteredPromptModelId ? "warn" : "info"}
-          action={(
-            <div className="flex flex-wrap gap-2">
-              {localLlm.meteredPromptModelId ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    const target = localLlm.meteredPromptModelId;
-                    if (target) void localLlm.download(target, true);
-                  }}
-                >
-                  Download on cellular
-                </Button>
-              ) : null}
-              <Button size="sm" variant="ghost" onClick={localLlm.dismissNotice}>
-                Dismiss
-              </Button>
-            </div>
-          )}
-        >
-          {localLlm.notice}
-        </Banner>
-      ) : null}
-
-      <ListGroup heading="On-Device Chat Models">
-        {llmStatus.totalRamMb > 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-caption text-muted-foreground">
-            <span className="flex items-center gap-1.5">
-              <HardDrive aria-hidden className="size-3.5 shrink-0" />
-              {(llmStatus.totalRamMb / 1024).toFixed(1)} GB RAM · {(llmStatus.freeDiskMb / 1024).toFixed(1)} GB free
-            </span>
-            {llmStatus.metered ? <StatusDot status="warn" label="Metered" showLabel /> : null}
-          </div>
-        ) : null}
-        {chatModels.map((model) => (
-          <LocalModelRow key={model.id} model={model} runtime={runtime} localLlm={localLlm} />
-        ))}
-      </ListGroup>
-
-      {embeddingModels.length > 0 ? (
-        <ListGroup heading="On-Device Embeddings">
-          <p className="px-4 py-2 text-caption text-muted-foreground">
-            Runs alongside your active chat model (67 MB, 384-d) for Photo Graph and Memory Graph semantic search.
-          </p>
-          {embeddingModels.map((model) => (
-            <LocalModelRow key={model.id} model={model} runtime={runtime} localLlm={localLlm} />
-          ))}
-        </ListGroup>
-      ) : null}
-    </div>
-  );
 }
 
 interface IosLocalLlmStoreState {
@@ -2238,15 +2073,236 @@ function IOSProviderExperience({
   );
 }
 
-/** AI execution mode switcher (On-Device / Alpha Cloud / Own Key), local catalog, and API key management UI. */
+/** Curated on-device GGUF model catalog and download/activation controls. */
+function LocalModelsSection({
+  runtime,
+  localLlm,
+}: {
+  readonly runtime: AccountRuntime;
+  readonly localLlm: LocalLlmController;
+}) {
+  const { status: llmStatus, models } = localLlm.catalog;
+  const deleteTarget = models.find((model) => model.id === localLlm.deletePromptModelId && model.downloaded);
+  return (
+    <>
+      {localLlm.notice ? (
+        <Banner
+          variant={localLlm.meteredPromptModelId ? "warn" : "info"}
+          action={(
+            <div className="flex flex-wrap gap-2">
+              {localLlm.meteredPromptModelId ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    const target = localLlm.meteredPromptModelId;
+                    if (target) void localLlm.download(target, true);
+                  }}
+                >
+                  Download on cellular
+                </Button>
+              ) : null}
+              <Button size="sm" variant="ghost" onClick={localLlm.dismissNotice}>
+                Dismiss
+              </Button>
+            </div>
+          )}
+        >
+          {localLlm.notice}
+        </Banner>
+      ) : null}
+
+      <ListGroup heading="On-device models">
+        {llmStatus.totalRamMb > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-caption text-muted-foreground">
+            <span className="flex items-center gap-1.5">
+              <HardDrive aria-hidden className="size-3.5 shrink-0" />
+              {(llmStatus.totalRamMb / 1024).toFixed(1)} GB RAM · {(llmStatus.freeDiskMb / 1024).toFixed(1)} GB free
+            </span>
+            {llmStatus.metered ? <StatusDot status="warn" label="Metered" showLabel /> : null}
+          </div>
+        ) : null}
+        {models.map((model) => {
+          const badge = fitBadge(model);
+          const busy = localLlm.busyModelId === model.id;
+          const downloading = model.installPhase === "downloading" || model.installPhase === "verifying";
+          const detailParts = [
+            formatGigabytes(model.sizeBytes),
+            model.license,
+            model.recommended ? "Recommended" : model.role === "embedding" ? "Embeddings" : undefined,
+            model.fitReason,
+          ].filter(Boolean);
+          return (
+            <div key={model.id} className="border-t border-border first:border-t-0">
+              <ListRow
+                title={model.name}
+                detail={detailParts.join(" · ")}
+                trailing={<StatusDot status={badge.status} label={badge.label} showLabel />}
+              />
+              {downloading ? (
+                <div className="px-4 pb-2">
+                  <Progress
+                    aria-label={`Downloading ${model.name}`}
+                    value={model.installPhase === "verifying" ? null : (model.downloadProgress ?? 0)}
+                  />
+                </div>
+              ) : null}
+              {model.lastError ? (
+                <p className="px-4 pb-1 text-caption text-status-error">{model.lastError}</p>
+              ) : null}
+              <div className="flex flex-wrap gap-2 px-4 pb-3">
+                {downloading ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => { void localLlm.cancelDownload(model.id); }}
+                  >
+                    Cancel download
+                  </Button>
+                ) : !model.downloaded ? (
+                  <Button
+                    size="sm"
+                    variant={model.recommended ? "primary" : "secondary"}
+                    loading={busy}
+                    disabled={busy || model.fit === "insufficient"}
+                    onClick={() => { void localLlm.download(model.id, false); }}
+                  >
+                    {model.installPhase === "partial" || model.installPhase === "cancelled" ? "Resume download" : "Download"}
+                  </Button>
+                ) : (
+                  <>
+                    {!model.active && model.role === "chat" ? (
+                      <Button
+                        size="sm"
+                        loading={busy}
+                        disabled={busy}
+                        onClick={() => {
+                          void localLlm.activate(model.id).then((ok) => {
+                            if (ok) void setAccountAiMode(runtime, "local", model.id);
+                          });
+                        }}
+                      >
+                        Activate
+                      </Button>
+                    ) : null}
+                    {model.active ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        loading={busy}
+                        disabled={busy}
+                        onClick={() => { void localLlm.unload(); }}
+                      >
+                        Unload
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => { localLlm.askDelete(model.id); }}
+                    >
+                      Delete
+                    </Button>
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </ListGroup>
+
+      <ConfirmDialog
+        open={deleteTarget !== undefined}
+        title={deleteTarget ? `Delete ${deleteTarget.name}?` : "Delete model?"}
+        confirmLabel="Delete model"
+        cancelLabel="Cancel"
+        destructive
+        onConfirm={() => { void localLlm.confirmDelete(); }}
+        onCancel={localLlm.cancelDelete}
+      >
+        {deleteTarget
+          ? `Removes ${formatGigabytes(deleteTarget.sizeBytes)} from this phone. You can download it again later.`
+          : undefined}
+      </ConfirmDialog>
+    </>
+  );
+}
+
+function VoiceModeCard({
+  runtime,
+  voiceMode,
+  signedIn,
+  canBeginSignIn,
+  onBeginSignIn,
+}: {
+  readonly runtime: AccountRuntime;
+  readonly voiceMode: "local" | "cloud";
+  readonly signedIn: boolean;
+  readonly canBeginSignIn: boolean;
+  readonly onBeginSignIn: () => void;
+}) {
+  const localSpeechReady = nativeReadingAvailable();
+  const voiceCloudFallback = voiceMode === "cloud" && !signedIn;
+  const voiceDotStatus: "ok" | "warn" = voiceCloudFallback ? "warn" : "ok";
+  const voiceDotLabel = voiceMode === "local"
+    ? "On-device"
+    : voiceCloudFallback
+      ? "On-device fallback"
+      : "Eliza Cloud";
+  return (
+    <Card className="space-y-3 p-4" data-alpha-voice-selector="">
+      <div className="flex items-center justify-between gap-2">
+        <CardTitle>Voice</CardTitle>
+        <StatusDot status={voiceDotStatus} label={voiceDotLabel} showLabel />
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          variant={voiceMode === "local" ? "primary" : "secondary"}
+          size="sm"
+          aria-pressed={voiceMode === "local"}
+          onClick={() => { void setAccountVoiceMode(runtime, "local"); }}
+        >
+          On-Device (Paradee)
+        </Button>
+        <Button
+          variant={voiceMode === "cloud" ? "primary" : "secondary"}
+          size="sm"
+          aria-pressed={voiceMode === "cloud"}
+          onClick={() => { void setAccountVoiceMode(runtime, "cloud"); }}
+        >
+          Eliza Cloud
+        </Button>
+      </div>
+      <div className="flex items-center justify-between gap-2 text-caption text-muted-foreground">
+        <StatusDot
+          status={localSpeechReady ? "ok" : "off"}
+          label={localSpeechReady ? "Paradee TTS & STT ready" : "Paradee TTS & STT on phone"}
+          showLabel
+        />
+        {voiceCloudFallback && canBeginSignIn ? (
+          <Button size="sm" variant="secondary" onClick={onBeginSignIn}>
+            Sign in
+          </Button>
+        ) : null}
+      </div>
+    </Card>
+  );
+}
+
+/** Independent Language Model and Voice provider switchers, local GGUF catalog, and API key management UI. */
 export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) {
   const provider = useAccountTimed(runtime, useProvider);
+  const session = useAccountTimed(runtime, useSession);
+  const signIn = useAccountTimed(runtime, useSignIn);
   const shelf = useAccountShelf(runtime);
   const localLlm = useLocalLlmCatalog(runtime);
   const [keyInput, setKeyInput] = useState("");
   const state = provider.state;
   if (!state) return null;
 
+  const activeSends = sends(state.mode);
   const currentError = troubleText[state.trouble];
   const openTextEvent = { type: "openKeyForm", kind: "TextKey" } as const;
   const openVoiceEvent = { type: "openKeyForm", kind: "VoiceKey" } as const;
@@ -2254,6 +2310,9 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const useOwnEvent = { type: "offer", what: "UseText", origin: "ByOwner" } as const;
   const removeTextEvent = { type: "removeKey", kind: "TextKey", busy: false, origin: "ByOwner", now: untimed } as const;
   const removeVoiceEvent = { type: "removeKey", kind: "VoiceKey", busy: false, origin: "ByOwner", now: untimed } as const;
+  const beginSignInEvent = { type: "begin", origin: "ByOwner" } as const;
+  const enterKeyEvent = { type: "enterKey", key: keyInput } as const;
+  const canEnterKey = keyInput.trim() !== "" && provider.can(enterKeyEvent);
 
   if (isIOS()) {
     const signedInContact = shelf.identity?.email || shelf.identity?.phone || shelf.identity?.userId || undefined;
@@ -2274,21 +2333,28 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
     );
   }
 
+  const signedIn = session.state !== undefined && session.state.account > 0 && session.state.known;
   const aiMode = shelf.aiMode;
-  const activeDotLabel = aiMode === "local"
+  const voiceMode = shelf.voiceMode;
+
+  const llmNeedsSignIn = aiMode === "cloud" && !signedIn;
+  const llmDotStatus: "ok" | "warn" = llmNeedsSignIn ? "warn" : "ok";
+  const llmDotLabel = aiMode === "local"
     ? "On-device"
-    : aiMode === "own-key"
+    : aiMode === "own-key" || activeSends.recipient === "Cerebras"
       ? "Own key"
-      : "Alpha Cloud";
+      : llmNeedsSignIn
+        ? "Sign in needed"
+        : "Eliza Cloud";
 
   return (
     <div className="space-y-3">
       {currentError ? <Banner variant="destructive">{currentError}</Banner> : null}
 
-      <Card className="space-y-3 p-4">
+      <Card className="space-y-3 p-4" data-alpha-llm-selector="">
         <div className="flex items-center justify-between gap-2">
-          <CardTitle>AI Mode</CardTitle>
-          <StatusDot status="ok" label={activeDotLabel} showLabel />
+          <CardTitle>Language Model</CardTitle>
+          <StatusDot status={llmDotStatus} label={llmDotLabel} showLabel />
         </div>
         {aiMode === "local" ? (
           <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
@@ -2300,25 +2366,28 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
           <Button
             variant={aiMode === "local" ? "primary" : "secondary"}
             size="sm"
+            aria-pressed={aiMode === "local"}
             onClick={() => {
               void setAccountAiMode(runtime, "local", shelf.localModel).then(() => { localLlm.refresh(); });
             }}
           >
-            On-Device (No Sign-In)
+            On-Device (Gemma 4)
           </Button>
           <Button
             variant={aiMode === "cloud" ? "primary" : "secondary"}
             size="sm"
+            aria-pressed={aiMode === "cloud"}
             onClick={() => {
               void setAccountAiMode(runtime, "cloud").then(() => { localLlm.refresh(); });
               if (provider.can(useCloudEvent)) void provider.send(useCloudEvent);
             }}
           >
-            Alpha Cloud
+            Eliza Cloud
           </Button>
           <Button
             variant={aiMode === "own-key" ? "primary" : "secondary"}
             size="sm"
+            aria-pressed={aiMode === "own-key"}
             onClick={() => {
               if (state.text) {
                 void setAccountAiMode(runtime, "own-key").then(() => { localLlm.refresh(); });
@@ -2332,7 +2401,23 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             Own API Key
           </Button>
         </div>
+        {llmNeedsSignIn && signIn.can(beginSignInEvent) ? (
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="text-caption text-muted-foreground">Sign in for Eliza Cloud</span>
+            <Button size="sm" variant="secondary" onClick={() => { void signIn.send(beginSignInEvent); }}>
+              Sign in
+            </Button>
+          </div>
+        ) : null}
       </Card>
+
+      <VoiceModeCard
+        runtime={runtime}
+        voiceMode={voiceMode}
+        signedIn={signedIn}
+        canBeginSignIn={signIn.can(beginSignInEvent)}
+        onBeginSignIn={() => { void signIn.send(beginSignInEvent); }}
+      />
 
       <LocalModelsSection runtime={runtime} localLlm={localLlm} />
 
@@ -2391,40 +2476,47 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
       {state.form ? (
         <Card className="space-y-3 p-4">
           <CardTitle>{state.kind === "VoiceKey" ? "Enter voice key" : "Enter Cerebras key"}</CardTitle>
-          <div className="space-y-1.5">
-            <Label htmlFor="account-provider-key">
-              {state.kind === "VoiceKey" ? "Voice API key" : "Cerebras API key"}
-            </Label>
-            <Input
-              id="account-provider-key"
-              type="password"
-              placeholder={state.kind === "VoiceKey" ? "vk-..." : "csk-..."}
-              value={keyInput}
-              onChange={(event) => setKeyInput(event.target.value)}
-            />
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              loading={state.work === "CheckingKey"}
-              disabled={keyInput.trim() === "" || !provider.can({ type: "enterKey", key: keyInput })}
-              onClick={() => {
-                const value = keyInput;
-                setKeyInput("");
-                void provider.send({ type: "enterKey", key: value });
-              }}
-            >
-              Check key
-            </Button>
-            {state.work === "CheckingKey" ? (
-              <Button variant="secondary" onClick={() => { void provider.send({ type: "withdrawKey" }); }}>
-                Back
+          <form
+            noValidate
+            className="space-y-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!canEnterKey) return;
+              setKeyInput("");
+              void provider.send(enterKeyEvent);
+            }}
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="account-provider-key">
+                {state.kind === "VoiceKey" ? "Voice API key" : "Cerebras API key"}
+              </Label>
+              <Input
+                id="account-provider-key"
+                type="password"
+                placeholder={state.kind === "VoiceKey" ? "vk-..." : "csk-..."}
+                value={keyInput}
+                onChange={(event) => setKeyInput(event.target.value)}
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="submit"
+                loading={state.work === "CheckingKey"}
+                disabled={!canEnterKey}
+              >
+                Check key
               </Button>
-            ) : (
-              <Button variant="secondary" onClick={() => { setKeyInput(""); void provider.send({ type: "closeKeyForm" }); }}>
-                Cancel
-              </Button>
-            )}
-          </div>
+              {state.work === "CheckingKey" ? (
+                <Button variant="secondary" onClick={() => { void provider.send({ type: "withdrawKey" }); }}>
+                  Back
+                </Button>
+              ) : (
+                <Button variant="secondary" onClick={() => { setKeyInput(""); void provider.send({ type: "closeKeyForm" }); }}>
+                  Cancel
+                </Button>
+              )}
+            </div>
+          </form>
         </Card>
       ) : null}
 

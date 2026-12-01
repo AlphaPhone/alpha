@@ -3,10 +3,11 @@ import { elizaCalendar } from "./calendar.ts";
 import { cameraKeys, elizaCamera } from "./camera.ts";
 import { elizaFiles, selectedDocuments } from "./files.ts";
 import { alphaInboxAttachments, alphaInboxNotices } from "./inbox.ts";
+import { slackConsent } from "./messaging.ts";
 import { alphaMapsTransport, elizaLocation } from "./maps.ts";
 import { alphaNotes } from "./notes.ts";
 import { type Faked, elizaAgent, elizaCloud, elizaSecureStore } from "./phone.ts";
-import { alphaPhotos, elizaPhotosPermissions } from "./photos.ts";
+import { alphaPhotoLibrary, alphaPhotos, elizaPhotosPermissions } from "./photos.ts";
 import { alphaConnection, alphaNetworkLocation } from "./platform.ts";
 import { elizaReminders } from "./reminders.ts";
 import type { Answering } from "./routes.ts";
@@ -38,6 +39,7 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     ElizaCamera: elizaCamera(world.camera),
     ElizaFiles: elizaFiles(world.files),
     AlphaPhotos: alphaPhotos(world.photos),
+    AlphaPhotoLibrary: alphaPhotoLibrary(world.photos),
     ElizaPhotos: elizaPhotosPermissions(world.photos),
     SelectedDocuments: selectedDocuments(world.files),
     ElizaLocation: elizaLocation(world.maps, () => world.now),
@@ -63,7 +65,7 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     ...(world.voice.onDevice ? { AlphaVoiceCloud: alphaVoiceCloud(world.voice) } : {}),
     ...(world.voice.cloudSpeech ? { ElizaCloudSpeech: elizaCloudSpeech(world.voice) } : {}),
     ElizaSignIn: elizaSignIn(world.voice, () => world.signedIn, world.mailLease),
-    ...world.messagingNotices.plugins,
+    AlphaSlackOAuth: slackConsent(world.slack),
     AlphaBrowser: alphaBrowser(world.browser),
     AlphaInboxAttachments: alphaInboxAttachments(world.inbox),
     ...(world.inbox.notices ? { AlphaInboxNotices: alphaInboxNotices(world.inbox.notices) } : {}),

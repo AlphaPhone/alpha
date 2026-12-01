@@ -9,6 +9,11 @@ websites. While a password page is open the agent observes nothing.
 Settings opens and leaves these pages; the [Browser](../browser/)'s
 sign-in fields ask the vault to fill them.
 
+The phone keeps Alpha's installed Autofill component and the native vault
+identity across an app update. The browser may fill only fields whose
+committed origin the native browser can attest. Typed or generated passwords
+stay in native password screens and never cross the page bridge.
+
 ## Story: Unlock my passwords
 
 > As the owner, I want my passwords shown only after I unlock them, and

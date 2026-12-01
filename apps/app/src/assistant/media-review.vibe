@@ -152,7 +152,8 @@ const cameraLibraryIdCapability = "camera.capture-library-id.v1"
 const cameraCapabilities = ["camera.capture-photo.v1", "camera.capture-lens.v1", cameraLibraryIdCapability]
 const photosCapabilities = ["photos.library.v1", "photos.view.v1"]
 const filesCapabilities = ["files.browser.v1", "files.shown-target.v1"]
-const phoneCapabilities = ["phone.keypad.v1", "phone.dial.v1", "phone.call.v1", "views.telephony.v1", "sms.compose.v1", "sms.compose.v2", "sms.send.v1", "messages.read.v1", "sms.latest-sender.v1", "sms.latest-sender.v2", "voicemail.read.v1", "voicemail.delete.v1"]
+const openMessageReadCapability = "messages.read.v1"
+const phoneCapabilities = ["phone.keypad.v1", "phone.dial.v1", "phone.call.v1", "views.telephony.v1", "sms.compose.v1", "sms.compose.v2", "sms.send.v1", openMessageReadCapability, "sms.latest-sender.v1", "sms.latest-sender.v2", "voicemail.read.v1", "voicemail.delete.v1"]
 
 const needsMessage = (operation: DeviceOperation): boolean => operation.type === "sms_reply_selected" || operation.type === "messages_read_selected"
 const sendsText = (operation: DeviceOperation | undefined): boolean =>
@@ -237,10 +238,15 @@ function askedFiles(operation: DeviceOperation, place: FilesPlace): DirectFilesO
  * The session's headers for one turn: its capabilities, or only its Files ones for a turn whose reply handles nothing but Files,
  * declaring that a page the owner's whole message asked for opens at once only while `atOnce`.
  */
-// spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
-function turnHeaders(opened: Session, filesOnly: boolean, atOnce: boolean): RuntimeRequestHeaders {
+// spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it"
+function turnHeaders(opened: Session, filesOnly: boolean, atOnce: boolean, hasOpenMessage: boolean): RuntimeRequestHeaders {
   const declared = filesOnly ? [...filesCapabilities, directOpenCapability].filter((name) => opened.capabilities.has(name)) : [...opened.capabilities]
-  return { ...opened.headers, "x-eliza-device-capabilities": declared.filter((name) => atOnce || name !== directOpenCapability).join(",") }
+  const kept = declared.filter((name) => (atOnce || name !== directOpenCapability) && (hasOpenMessage || name !== openMessageReadCapability))
+  if (kept.length === 0) {
+    const { "x-eliza-device-capabilities": _omitted, ...rest } = opened.headers
+    return rest
+  }
+  return { ...opened.headers, "x-eliza-device-capabilities": kept.join(",") }
 }
 
 function sameTrail(expected: readonly View[], current: readonly View[]): boolean {
@@ -448,6 +454,7 @@ function readSaid(result: NonNullable<ReturnType<typeof latestSenderResult>> | {
 }
 
 const openFilesNotice = "Open Files to review this action."
+const openMessagesNotice = "Open a conversation in Messages to share it."
 
 function sameReviewRequest(card: MediaCard, lastTyped: string): Effect.Effect<boolean> {
   return card.spoken?.current ?? card.spokenSms?.current ?? succeed(card.reviewRequest === undefined || card.reviewRequest === lastTyped)
@@ -529,7 +536,6 @@ function operation(raw: unknown) {
     case "camera_capture_photo":
     case "photos_filter":
     case "photos_open":
-    case "photo_library_search":
     case "photo_library_inspect":
     case "photo_library_select":
     case "photo_library_review":
@@ -538,6 +544,8 @@ function operation(raw: unknown) {
     case "files_open":
     case "files_folder_create":
       return value
+    case "photo_library_search":
+      return value.favorites !== undefined && (value.kind === "image" || value.kind === "video") ? undefined : value
     case "photos_album_create":
     case "photos_share":
       return value.ids !== undefined && value.ids.length > 0 ? value : undefined
@@ -560,6 +568,18 @@ function composeDetails(value: Extract<DeviceOperation, { type: "sms_compose" }>
 function pageWords(url: string): string {
   const parsed = URL.parse(url)
   return parsed === null ? url : `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}${parsed.search}`
+}
+
+const photoFields = "Shares only each item’s identity, revision, kind, date taken and size in pixels."
+
+/** The search the owner approves, in the words of what Photos reads: which items, taken when, how many, and which of their fields. */
+function searchWords(value: Extract<DeviceOperation, { type: "photo_library_search" }>): string {
+  const which = value.favorites === true ? "Favourites" : value.favorites === false ? "Items not marked favourite"
+    : value.kind === "video" ? "Videos" : value.kind === "image" ? "Photos" : "All items"
+  const day = (at: number) => new Date(at).toLocaleDateString()
+  const taken = value.from !== undefined && value.to !== undefined ? ` taken ${day(value.from)} to ${day(value.to)}`
+    : value.from !== undefined ? ` taken since ${day(value.from)}` : value.to !== undefined ? ` taken until ${day(value.to)}` : ""
+  return `${which}${taken}, up to ${value.limit ?? 20}. ${photoFields}`
 }
 
 function words(value: NonNullable<ReturnType<typeof operation>>): { title: string; detail: string } {
@@ -595,8 +615,8 @@ function words(value: NonNullable<ReturnType<typeof operation>>): { title: strin
     case "camera_capture_photo": return { title: "Take a photo", detail: value.lens === undefined ? "Open the viewfinder to review the shot" : `Open the ${value.lens === "front" ? "front" : "rear"} camera to review the shot` }
     case "photos_filter": return { title: "Filter Photos", detail: value.text ?? "Show the requested photos in your library" }
     case "photos_open": return { title: "Open a photo", detail: "Show the requested item in Photos" }
-    case "photo_library_search": return { title: "Read photo metadata", detail: "Find matching items in your permitted library" }
-    case "photo_library_inspect": return { title: "Read photo details", detail: "Read the requested item’s metadata" }
+    case "photo_library_search": return { title: "Read photo metadata", detail: searchWords(value) }
+    case "photo_library_inspect": return { title: "Read photo details", detail: `The requested item. ${photoFields}` }
     case "photo_library_select": return { title: "Select photos", detail: `Select ${value.ids.length} items in Photos` }
     case "photo_library_review": return { title: "Review photo changes", detail: `Review ${value.items.length} items in Photos` }
     case "photos_album_create": return { title: "Review a new album", detail: value.name }
@@ -610,7 +630,9 @@ function words(value: NonNullable<ReturnType<typeof operation>>): { title: strin
     case "browser_navigate": return { title: "Open this page?", detail: pageWords(value.url) }
     case "maps_read_selected": return {
       title: value.target.kind === "map-route" ? "Share this route" : "Share this place",
-      detail: "Share the place or route open in Maps with the agent: its name, position and provider.",
+      detail: value.target.kind === "map-route"
+        ? "Share the route open in Maps with the agent: where it starts and ends, how you travel, its distance and time, and its provider."
+        : "Share the place open in Maps with the agent: its name, position and provider.",
     }
   }
 }
@@ -1076,7 +1098,9 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
       } else if (request !== message || (filesOperation && (!fromThisEnrollment(proposal, opened)
         || (actions.get(proposal.id) !== "Review" && actions.get(proposal.id) !== "Direct")))) return undefined
       const selected = needsMessage(op)
-      if (selected && bound === undefined) return undefined
+      // spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it"
+      const missingOpenMessages = op.type === "messages_read_selected" && bound === undefined && spoken === undefined
+      if (selected && bound === undefined && !missingOpenMessages) return undefined
       const deletion = op.type === "voicemail_delete_selected"
       const voicemail = op.type === "voicemail_read_selected" || deletion ? reply.voicemail : undefined
       if ((op.type === "voicemail_read_selected" || deletion) && !sameVoicemail(voicemail, try voicemailTarget())) return undefined
@@ -1092,7 +1116,7 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
       if (sendsCompose && (line === undefined || !(try enrollmentIsCurrent(opened)) || !isLatest(opened) || !(try reviewContext(revision, view)))) return undefined
       const named = op.type === "files_open" || op.type === "files_share" || op.type === "files_move" || op.type === "files_trash" || op.type === "files_folder_create"
       let files: FileReview | undefined
-      let notice: string | undefined
+      let notice: string | undefined = missingOpenMessages ? openMessagesNotice : undefined
       if (named) {
         const existing = pinnedFiles.get(proposal.id)
         if (existing !== undefined && existing.digest !== proposal.digest) return undefined
@@ -1110,7 +1134,8 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
         if (op.type !== "files_open" && changeCard(filesShown, files !== undefined, true, true) === "ChangeNotice") notice = openFilesNotice
         else if (files === undefined) return undefined
       }
-      const detail = words(op)
+      const rawDetail = words(op)
+      const detail = missingOpenMessages ? { ...rawDetail, detail: rawDetail.detail.replace(/\.$/, "") } : rawDetail
       const labelled = sms === undefined ? (deletion && voicemail !== undefined
         ? { ...detail, detail: `${voicemail.result.caller ?? "Voicemail"} · ${new Date(voicemail.result.date).toLocaleString()}\n${detail.detail}` }
         : detail) : { ...detail, detail: `SIM ${sms.subscription.slot + 1}\n${detail.detail}` }
@@ -1455,7 +1480,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
   return {
     session,
     effect turnHeaders(opened, filesOnly) {
-      return turnHeaders(opened, filesOnly, opensAtOnce(try preferences.get()))
+      return turnHeaders(opened, filesOnly, opensAtOnce(try preferences.get()), (try messageTarget()) !== undefined)
     },
     openAsked: askedOpens({ preferences, lock, scopes, isLatest, enrollmentIsCurrent, proposals }),
     // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
@@ -1514,7 +1539,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
       const chats = try Chats
       try lock.withPermits(1)(effect {
         const chosen = (try chats.get()).chosen
-        const waiting = board.snapshot().media.filter((card) => card.notice !== undefined && card.decision === undefined && card.conversation === chosen)
+        const waiting = board.snapshot().media.filter((card) => card.notice === openFilesNotice && card.decision === undefined && card.conversation === chosen)
         const { context } = try view.get()
         if (waiting.length === 0 || context.sensitive || context.showing.tag !== "App" || context.showing.view !== "Files") return
         const opened = try session()

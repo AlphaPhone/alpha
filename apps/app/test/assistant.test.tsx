@@ -67,14 +67,19 @@ function touchField() {
   });
 }
 
-/** Open the menu of the message that says `text` and choose `item`, as the owner does with the keyboard. */
-function onMessage(text: string, item: string) {
+/** Open the menu of the message that says `text`, as the owner does with the keyboard. */
+function openMenuOf(text: string) {
   act(() => {
     const found = [...document.querySelectorAll("[role=log] article button[aria-haspopup=menu]")].find((one) => one.nextElementSibling?.textContent === text);
     if (!(found instanceof HTMLButtonElement)) throw new Error(`no message ${text}`);
     found.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
-  act(() => {
+}
+
+/** Open the menu of the message that says `text` and choose each of `items` in turn, as the owner does with the keyboard. */
+function onMessage(text: string, ...items: string[]) {
+  openMenuOf(text);
+  for (const item of items) act(() => {
     const chosen = [...document.querySelectorAll("[role=menuitem]")].find((one) => (one.getAttribute("aria-label") ?? one.textContent) === item);
     if (!(chosen instanceof HTMLElement)) throw new Error(`no ${item} for ${text}`);
     chosen.click();
@@ -353,10 +358,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
 
     // spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing"
     // spec/app/assistant/chats.md, "A conversation made new here shows what it holds while its page is read": a fork shows as loading until its page answers.
-    expect(messageActionLabels("Hello")).not.toContain("New chat from here");
-    expect(messageActionLabels("You said: Hello")).not.toContain("New chat from here");
     world.ask.holdPages = true;
-    await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "fork", message: 1, replying: false, holding: false })));
+    onMessage("Hello", "More message actions", "New chat from here");
     await until(alpha, runtime, Chats, (s) => s.origin === 1 && s.page.status === "Loading");
     expect(loadingRows()).not.toBeNull();
     world.ask.holdPages = false;
@@ -546,6 +549,38 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect(document.body.textContent?.includes("Let me look")).toBe(false);
   });
 
+  // spec/app/assistant/reply.md, "One brief acknowledgment at most, only from the agent's acknowledgment frame, before any tool runs"
+  it("replaces pre-acknowledgment streamed text with the acknowledgment label and refuses over-limit acknowledgments", async () => {
+    const world = { ...scene(), phone };
+    const { alpha, runtime } = await openAssistantWithPreferences(world);
+    world.ask.streamedBeforeAcknowledgment = "Checking your schedule";
+    world.ask.acknowledgment = "Let me look";
+    world.ask.holdAfterTools = true;
+    write("What is on today?");
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
+    await press("Send");
+    await vi.waitFor(() => expect(world.ask.turns.size).toBe(1));
+    await until(alpha, runtime, Reply, (s) => s.status === "Working" && s.acks === 1 && s.shown === 0);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Let me look"));
+    expect(writingReply()).toBeUndefined();
+    await drawn(() => { for (const release of [...world.ask.turns.values()]) release(); });
+    await until(alpha, runtime, Reply, (s) => s.status === "Settled" && s.final === "You said: What is on today?".length);
+    expect(lines()).toEqual(["What is on today?", "You said: What is on today?"]);
+
+    const overLimit = "a".repeat(121);
+    world.ask.streamedBeforeAcknowledgment = undefined;
+    world.ask.acknowledgment = overLimit;
+    world.ask.holdAfterTools = true;
+    write("And tomorrow?");
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
+    await press("Send");
+    await vi.waitFor(() => expect(world.ask.turns.size).toBe(1));
+    await until(alpha, runtime, Reply, (s) => s.status === "Working" && s.acks === 0);
+    expect(document.body.textContent?.includes(overLimit)).toBe(false);
+    await drawn(() => { for (const release of [...world.ask.turns.values()]) release(); });
+    await until(alpha, runtime, Reply, (s) => s.status === "Settled" && s.final === "You said: And tomorrow?".length);
+  });
+
   // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken"
   it("Hear a brief acknowledgment and still get the whole answer: text that may still be taken back is never shown, the dots say Alpha is replying, and the settled reply is shown (spec/app/assistant/reply.md, \"Story: Hear a brief acknowledgment and still get the whole answer\")", async () => {
     const world = { ...scene(), phone };
@@ -554,6 +589,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     const done = Promise.withResolvers<void>();
     world.ask.nextReplyChunks = ["I can't open the Camera", " for you."];
     world.ask.nextReplyProvisional = true;
+    world.ask.acknowledgeWithReady = "Let me check";
     world.ask.holdReady = ready.promise;
     world.ask.holdDoneAfterReady = done.promise;
     world.ask.noStatus = true;
@@ -561,12 +597,12 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       write("Open the camera");
       await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
       await press("Send");
-      await until(alpha, runtime, Reply, (s) => s.provisional && s.shown === 0);
+      await until(alpha, runtime, Reply, (s) => s.status === "Streaming" && s.provisional && s.shown === 0);
       expect(document.body.textContent?.includes("I can't open the Camera")).toBe(false);
       await vi.waitFor(() => expect(replying()).toBe(true));
       // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": the reply the agent stored is settled text, shown before its last frame.
       ready.resolve();
-      await until(alpha, runtime, Reply, (s) => s.status === "Streaming" && !s.provisional && s.shown === "I can't open the Camera for you.".length);
+      await until(alpha, runtime, Reply, (s) => s.status === "Working" && s.acks === 1 && !s.provisional && s.shown === "I can't open the Camera for you.".length);
       await vi.waitFor(() => expect(writingReply()).toBe("I can't open the Camera for you."));
       expect(replying()).toBe(false);
     } finally {
@@ -1080,7 +1116,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the Telegram or Slack chat I have open"; spec/app/assistant/context.md, "A turn carries bounded Telegram or Slack context only while that app is in front, authenticated, non-sensitive, allowed by Settings' privacy share, and taken by the peer"
-  it("Carries bounded Telegram or Slack context only when authenticated, non-sensitive and allowed, and stages drafts for explicit Send (spec/app/assistant/context.md, \"Story: Let my agent see the Telegram or Slack chat I have open\")", async () => {
+  it("Carries bounded Telegram or Slack context only when authenticated, non-sensitive and allowed (spec/app/assistant/context.md, \"Story: Let my agent see the Telegram or Slack chat I have open\")", async () => {
     const world = { ...scene(), phone };
     const { alpha } = await open(world, mounts);
     const runtime = assistant.runtime(alpha);
@@ -1140,33 +1176,6 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
     expect(world.ask.metadata?.at(-1)).toMatchObject({ observation: { view: "telegram", sensitive: true } });
     expect((world.ask.metadata?.at(-1) as Record<string, unknown> | undefined)?.messagingContext).toBeUndefined();
-
-    const sentBodies: string[] = [];
-    bridge.registerHandler("Slack", {
-      sendDraft: (draft) => Effect.sync(() => {
-        sentBodies.push(draft.body);
-        return { status: "sent" as const };
-      }),
-      openTarget: () => Effect.void,
-    });
-    await drawn(() => {
-      bridge.stageDraft({
-        id: "d1",
-        platform: "Slack",
-        target: "Acme · #design",
-        targetId: "C1",
-        workspaceId: "T1",
-        body: "Joining in 5",
-        revision: 1,
-        status: "draft",
-      });
-    });
-    expect(sentBodies).toEqual([]);
-    const cardSend = [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Ask Alpha'] [role=log] button")]
-      .find((btn) => btn.textContent === "Send");
-    expect(cardSend).toBeDefined();
-    await drawn(() => { cardSend?.click(); });
-    expect(sentBodies).toEqual(["Joining in 5"]);
   });
 
   // spec/app/assistant/index.md, "A sensitive screen is never sent, and no reply is awaited over one"
@@ -1741,7 +1750,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
   });
 
   // spec/app/assistant/chats.md, "Read aloud hands a message of Alpha's in the conversation showing to the voice area"
-  it("offers Read aloud consistently on first, middle, and latest assistant messages across chats and never renders New chat from here", async () => {
+  it("offers Read aloud consistently on first, middle, and latest assistant messages across chats while keeping fork on non-iOS", async () => {
     const world = { ...scene(), phone: true };
     const { alpha, runtime } = await openAssistant(world);
     const sendTurn = async (prompt: string) => {
@@ -1760,12 +1769,12 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
 
     for (const ownerText of ["First prompt", "Second prompt", "Third prompt"]) {
       const actions = messageActionLabels(ownerText);
-      expect(actions).not.toContain("New chat from here");
+      expect(actions).toContain("More message actions");
       expect(actions).not.toContain("Read aloud");
     }
     for (const replyText of ["You said: First prompt", "You said: Second prompt", "You said: Third prompt"]) {
       await drawn(() => vi.waitFor(() => expect(messageActionLabels(replyText)).toContain("Read aloud")));
-      expect(messageActionLabels(replyText)).not.toContain("New chat from here");
+      expect(messageActionLabels(replyText)).toContain("More message actions");
     }
 
     await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "start", replying: false, holding: false })));
@@ -1775,9 +1784,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
 
     for (const replyText of ["You said: Fresh chat first", "You said: Fresh chat second"]) {
       await drawn(() => vi.waitFor(() => expect(messageActionLabels(replyText)).toContain("Read aloud")));
-      expect(messageActionLabels(replyText)).not.toContain("New chat from here");
     }
-    expect(messageActionLabels("Fresh chat first")).not.toContain("New chat from here");
 
     await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "choose", conversation: 1, replying: false, holding: false })));
     await until(alpha, runtime, Chats, (s) => s.chosen === 1 && s.page.status === "Loaded");
@@ -1791,7 +1798,6 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     ];
     for (const replyText of allReplies) {
       await drawn(() => vi.waitFor(() => expect(messageActionLabels(replyText)).toContain("Read aloud")));
-      expect(messageActionLabels(replyText)).not.toContain("New chat from here");
     }
 
     let expectedTicket = 0;
@@ -1808,5 +1814,36 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       { text: "You said, Second prompt", channel: "local" },
       { text: "You said, Fourth prompt back in chat one", channel: "local" },
     ]);
+  });
+
+  // spec/app/assistant/chats.md, "Read aloud hands a message of Alpha's in the conversation showing to the voice area"
+  it("hides New chat from here on iOS while keeping Read aloud on assistant messages", async () => {
+    const cap = (globalThis as { Capacitor?: { __alphaIOS?: boolean } }).Capacitor;
+    const prevAlphaIos = cap?.__alphaIOS;
+    if (cap) cap.__alphaIOS = true;
+    else (globalThis as { Capacitor?: { __alphaIOS?: boolean } }).Capacitor = { __alphaIOS: true };
+    try {
+      const world = { ...scene(), phone: true };
+      const { alpha, runtime } = await openAssistant(world);
+      write("Hello iPhone");
+      await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text && !s.long);
+      await press("Send");
+      await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
+      await until(alpha, runtime, Composer, (s) => s.away === "Free" && s.draft.sync === "Kept");
+      await drawn(() => vi.waitFor(() => expect(lines()).toContain("You said: Hello iPhone")));
+
+      expect(messageActionLabels("Hello iPhone")).not.toContain("More message actions");
+      expect(messageActionLabels("Hello iPhone")).not.toContain("New chat from here");
+      await drawn(() => vi.waitFor(() => expect(messageActionLabels("You said: Hello iPhone")).toContain("Read aloud")));
+      expect(messageActionLabels("You said: Hello iPhone")).not.toContain("More message actions");
+      expect(messageActionLabels("You said: Hello iPhone")).not.toContain("New chat from here");
+    } finally {
+      if (cap) {
+        if (prevAlphaIos === undefined) delete cap.__alphaIOS;
+        else cap.__alphaIOS = prevAlphaIos;
+      } else {
+        delete (globalThis as { Capacitor?: { __alphaIOS?: boolean } }).Capacitor;
+      }
+    }
   });
 });

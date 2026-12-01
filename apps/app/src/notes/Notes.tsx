@@ -115,8 +115,15 @@ function EditorScreen({ runtime, saved }: { readonly runtime: Runtime; readonly 
   };
   const action = (kind: "close" | "save" | "takeSaved" | "keepMine" | "keepAsNew") =>
     void runtime.runPromise(writer[kind]());
-  const close = owner({ type: "close" }) ? () => action("close") : undefined;
   const checklist = saved.kind === "Checklist";
+  const pendingNext = next.trim().slice(0, 500);
+  const editable = owner({ type: "edit", kept: true });
+  const flushPendingNext = () => {
+    if (!checklist || !editable || pendingNext === "") return;
+    edit((draft) => ({ ...draft, items: [...draft.items, { id: fresh(), t: pendingNext, done: false }] }));
+    setNext("");
+  };
+  const close = owner({ type: "close" }) ? () => { flushPendingNext(); action("close"); } : undefined;
   const ready = bin !== undefined && Trash.ready(bin);
   const deletion: Editor.Event = { type: "deleteNote", ready };
   const deletable = owner(deletion);
@@ -136,7 +143,6 @@ function EditorScreen({ runtime, saved }: { readonly runtime: Runtime; readonly 
     const event = { type: "shareText", destination } as const;
     if (reviewed && actions.can(event, "Owner")) void actions.send(event, "Owner");
   };
-  const editable = owner({ type: "edit", kept: true });
   const status = current.draft.sync === "Saving" ? "Saving…" : current.failed ? "Couldn't save"
     : current.full ? "Storage full" : current.told === "WasUnknown" ? "Delete unconfirmed"
       : current.told === "WasRefused" ? "Couldn't delete" : current.told === "WasFull" ? "Recently deleted is full" : undefined;
@@ -152,15 +158,17 @@ function EditorScreen({ runtime, saved }: { readonly runtime: Runtime; readonly 
   const shareChoice = isFresh ? sharingNew ? run(writer.shareNew()) : undefined
     : menuBound ? actions.can(reviewShare, "Owner") ? staying(() => void actions.send(reviewShare, "Owner")) : undefined
       : shareWhenSaved ? run(writer.shareWhenSaved())
-        : actions.can(sharing, "Owner") ? staying(run(reviewSaved(sharing))) : undefined;
+        : actions.can(sharing, "Owner") ? staying(() => { setUnboundMenu(false); void runtime.runPromise(reviewSaved(sharing)); }) : undefined;
   const pinChoice = isFresh ? pinningNew ? run(writer.pinNew(saved.pinned !== true)) : undefined
     : pinAsked ? undefined : organised.pin ?? (pinWhenSaved ? run(writer.pinWhenSaved(!organised.pinned)) : undefined);
   const deleteChoice = isFresh ? discarding ? run(writer.discard()) : undefined
     : deletable ? () => send(deletion) : deleteWhenSaved ? run(writer.deleteWhenSaved(ready)) : undefined;
   const menu = (isFresh || current.note > 0) &&
-    <Menu open={menuBound && actionsState.open || unboundMenu} onOpenChange={(open) => {
-      if (open && actions.can(sharing, "Owner")) void actions.send(sharing, "Owner");
-      else setUnboundMenu(open);
+    <Menu open={(menuBound && actionsState.open) || (!menuBound && unboundMenu)} onOpenChange={(open) => {
+      if (open && actions.can(sharing, "Owner")) {
+        setUnboundMenu(false);
+        void actions.send(sharing, "Owner");
+      } else setUnboundMenu(open);
       if (!open && actions.can({ type: "closeMenu" }, "Owner")) void actions.send({ type: "closeMenu" }, "Owner");
     }}>
       <MenuTrigger ref={moreRef} aria-label="More" className={cn(focusRing, "flex h-13 w-11 shrink-0 items-center justify-center rounded-full active:bg-accent")}><Ellipsis aria-hidden className="size-5.5" /></MenuTrigger>
@@ -191,16 +199,14 @@ function EditorScreen({ runtime, saved }: { readonly runtime: Runtime; readonly 
       onItem={(index, item) => edit((draft) => ({ ...draft, items: draft.items.map((old, at) => at === index ? { ...old, t: item.text.slice(0, 500), done: item.done } : old) }))}
       onRemoveItem={(index) => edit((draft) => ({ ...draft, items: draft.items.filter((_, at) => at !== index) }))}
       onNext={setNext}
-      onAddItem={() => {
-        const text = next.trim().slice(0, 500);
-        if (text !== "") {
-          edit((draft) => ({ ...draft, items: [...draft.items, { id: fresh(), t: text, done: false }] }));
-          setNext("");
-        }
-      }}
-      onFormat={editable ? () => edit((draft) => draft.kind === "Checklist"
-        ? { ...draft, kind: "Text", body: draft.items.map((row) => row.t).join("\n"), items: [] }
-        : { ...draft, kind: "Checklist", items: draft.body.split("\n").filter((line) => line.trim() !== "").map((t) => ({ id: fresh(), t: t.slice(0, 500), done: false })), body: "" }) : undefined}
+      onAddItem={flushPendingNext}
+      onFormat={editable ? () => {
+        const trailing = pendingNext;
+        if (checklist && trailing !== "") setNext("");
+        edit((draft) => draft.kind === "Checklist"
+          ? { ...draft, kind: "Text", body: [...draft.items.map((row) => row.t), ...(trailing !== "" ? [trailing] : [])].join("\n"), items: [] }
+          : { ...draft, kind: "Checklist", items: draft.body.split("\n").filter((line) => line.trim() !== "").map((t) => ({ id: fresh(), t: t.slice(0, 500), done: false })), body: "" });
+      } : undefined}
       onBack={close}
       onDone={close}
       feedback={<>

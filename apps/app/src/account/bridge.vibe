@@ -29,12 +29,17 @@ import {
   Agent,
   Cloud,
   DEFAULT_LOCAL_MODEL_ID,
+  LLM_MODE_KEY,
   LOCAL_MODEL_KEY,
+  VOICE_MODE_KEY,
+  type VoiceMode,
   WiFi,
   cloudPlugin,
   parseAiMode,
+  parseVoiceMode,
   registered,
   setLocalLlmMode,
+  setVoiceMode,
   signInAccounts,
   subscribeSharedPreferences,
 } from "../platform/index.vibe"
@@ -125,7 +130,9 @@ export interface AccountDetailsSnapshot {
   readonly verifyOwnerRequested: boolean
   readonly lastExternalUrl: string | undefined
   readonly online: boolean
+  readonly signInClock: number
   readonly aiMode: AiMode
+  readonly voiceMode: VoiceMode
   readonly localModel: string
   readonly providerMode: ProviderGen.Mode
   readonly hasTextKey: boolean
@@ -149,7 +156,9 @@ export const emptyAccountDetailsSnapshot: AccountDetailsSnapshot = {
   verifyOwnerRequested: false,
   lastExternalUrl: undefined,
   online: true,
+  signInClock: 0,
   aiMode: "cloud",
+  voiceMode: "cloud",
   localModel: DEFAULT_LOCAL_MODEL_ID,
   providerMode: "Undecided",
   hasTextKey: false,
@@ -181,18 +190,15 @@ export service AccountShelf {
   clearNativeAttempt(attempt: number): void!!
   latestNativeAttempt(): (SignInAttempt | undefined)!!
   setLatestNativeAttempt(nativeId: SignInAttempt | undefined): void!!
-  checkoutSession(): (string | undefined)!!
-  setCheckoutSession(sessionId: string | undefined): void!!
   invoiceUrl(): (string | undefined)!!
   setInvoiceUrl(url: string | undefined): void!!
   nextQuoteNumber(): number!!
   recordsToken(): (string | undefined)!!
   setRecordsToken(token: string | undefined): void!!
-  candidateKey(): ({ readonly kind: ProviderGen.Kind; readonly key: string } | undefined)!!
-  setCandidateKey(candidate: { readonly kind: ProviderGen.Kind; readonly key: string } | undefined): void!!
   readProviderMeta(): StoredProvider!!
   writeProviderMeta(meta: StoredProvider): boolean!!
   setAiMode(mode: AiMode, localModel?: string): boolean!!
+  setVoiceMode(mode: VoiceMode): boolean!!
   signInEvent(): Stream.Stream<SignInReceipt>
   emitSignInSettled(receipt: SignInReceipt): void!!
   online(): boolean!!
@@ -214,21 +220,23 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   const store = try KeyValueStore.KeyValueStore
   const wifi = try WiFi
   const agent = try Agent
-  const initialMode = parseAiMode(store.get(AI_MODE_KEY) catch () => undefined) ?? "cloud"
+  const rawLlmMode = parseAiMode(store.get(LLM_MODE_KEY) catch () => undefined)
+  const rawLegacyMode = parseAiMode(store.get(AI_MODE_KEY) catch () => undefined)
+  const initialMode = rawLlmMode ?? rawLegacyMode ?? "cloud"
+  const rawVoiceMode = parseVoiceMode(store.get(VOICE_MODE_KEY) catch () => undefined)
+  const initialVoiceMode: VoiceMode = rawVoiceMode ?? (rawLegacyMode === "local" ? "local" : "cloud")
   const initialModelRaw = store.get(LOCAL_MODEL_KEY) catch () => undefined
   const initialModel = initialModelRaw !== undefined && initialModelRaw.trim() !== ""
     ? initialModelRaw.trim()
     : DEFAULT_LOCAL_MODEL_ID
-  let current: AccountDetailsSnapshot = { ...emptySnapshot, aiMode: initialMode, localModel: initialModel }
+  let current: AccountDetailsSnapshot = { ...emptySnapshot, aiMode: initialMode, voiceMode: initialVoiceMode, localModel: initialModel }
   const listeners = new Set<() => void>()
   let pending: PendingSignIn | undefined
   const attempts = new Map<number, SignInAttempt>()
   let latestAttempt: SignInAttempt | undefined
-  let checkoutSessionId: string | undefined
   let paymentUrl: string | undefined
   let quoteCounter = 0
   let recoveryToken: string | undefined
-  let candidate: { readonly kind: ProviderGen.Kind; readonly key: string } | undefined
   let onlineOverride: boolean | undefined
   const receiptListeners = new Set<(receipt: SignInReceipt) => void>()
 
@@ -242,9 +250,12 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   }
 
   const stopSharedPrefs = subscribeSharedPreferences((change) => {
-    if (change.key === AI_MODE_KEY) {
+    if (change.key === LLM_MODE_KEY || change.key === AI_MODE_KEY) {
       const nextMode = parseAiMode(change.value)
       if (nextMode !== undefined) mutate((now) => ({ ...now, aiMode: nextMode }))
+    } else if (change.key === VOICE_MODE_KEY) {
+      const nextVoice = parseVoiceMode(change.value)
+      if (nextVoice !== undefined) mutate((now) => ({ ...now, voiceMode: nextVoice }))
     } else if (change.key === LOCAL_MODEL_KEY && change.value !== null && change.value.trim() !== "") {
       const nextModel = change.value.trim()
       mutate((now) => ({ ...now, localModel: nextModel }))
@@ -253,12 +264,17 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   try addFinalizer(() => sync(stopSharedPrefs))
 
   effect function readProviderMeta(): StoredProvider!! {
-    const storedMode = parseAiMode(store.get(AI_MODE_KEY) catch () => undefined)
+    const storedLlm = parseAiMode(store.get(LLM_MODE_KEY) catch () => undefined)
+    const storedLegacy = parseAiMode(store.get(AI_MODE_KEY) catch () => undefined)
+    const storedMode = storedLlm ?? storedLegacy
+    const storedVoice = parseVoiceMode(store.get(VOICE_MODE_KEY) catch () => undefined)
+      ?? (storedLegacy === "local" ? "local" : undefined)
     const storedModel = store.get(LOCAL_MODEL_KEY) catch () => undefined
-    if (storedMode !== undefined || (storedModel !== undefined && storedModel.trim() !== "")) {
+    if (storedMode !== undefined || storedVoice !== undefined || (storedModel !== undefined && storedModel.trim() !== "")) {
       mutate((now) => ({
         ...now,
         ...(storedMode !== undefined ? { aiMode: storedMode } : {}),
+        ...(storedVoice !== undefined ? { voiceMode: storedVoice } : {}),
         ...(storedModel !== undefined && storedModel.trim() !== "" ? { localModel: storedModel.trim() } : {}),
       }))
     }
@@ -267,8 +283,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(StoredProviderSchema))(raw)
     if (Option.isNone(decoded)) return defaultProviderMeta
     const meta = decoded.value
-    const normalized: StoredProvider = meta.mode === "OwnKey" && !meta.text ? { ...meta, mode: "Undecided" } : meta
-    return normalized
+    return { ...meta, mode: meta.mode === "OwnKey" ? "Undecided" : meta.mode, text: false, voice: false }
   }
 
   effect function setAiMode(mode: AiMode, localModel?: string): boolean!! {
@@ -277,6 +292,16 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
       const ok = try setLocalLlmMode(mode, selectedModel)
       if (ok) {
         mutate((now) => ({ ...now, aiMode: mode, localModel: selectedModel }))
+      }
+      return ok
+    }
+  }
+
+  effect function setVoicePreference(mode: VoiceMode): boolean!! {
+    provide KeyValueStore.KeyValueStore = store {
+      const ok = try setVoiceMode(mode)
+      if (ok) {
+        mutate((now) => ({ ...now, voiceMode: mode }))
       }
       return ok
     }
@@ -347,18 +372,15 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     clearNativeAttempt: (attempt: number) => sync(() => { attempts.delete(attempt) }),
     latestNativeAttempt: () => sync(() => latestAttempt),
     setLatestNativeAttempt: (nativeId: SignInAttempt | undefined) => sync(() => { latestAttempt = nativeId }),
-    checkoutSession: () => sync(() => checkoutSessionId),
-    setCheckoutSession: (sessionId: string | undefined) => sync(() => { checkoutSessionId = sessionId }),
     invoiceUrl: () => sync(() => paymentUrl),
     setInvoiceUrl: (url: string | undefined) => sync(() => { paymentUrl = url }),
     nextQuoteNumber: () => sync(() => { quoteCounter += 1; return quoteCounter }),
     recordsToken: () => sync(() => recoveryToken),
     setRecordsToken: (token: string | undefined) => sync(() => { recoveryToken = token }),
-    candidateKey: () => sync(() => candidate),
-    setCandidateKey: (next) => sync(() => { candidate = next }),
     readProviderMeta,
     writeProviderMeta,
     setAiMode,
+    setVoiceMode: setVoicePreference,
     signInEvent: () => signInEvents,
     emitSignInSettled: (receipt: SignInReceipt) => sync(() => {
       for (const listener of receiptListeners) listener(receipt)
@@ -406,12 +428,10 @@ export effect function readSignInStatus(): Option.Option<SignInStatus>!!Cloud {
   })
 }
 
-/** Reads available sign-in methods from native ElizaSignIn or defaults in browser mode. */
+/** Reads which sign-in methods the phone's ElizaSignIn offers; a browser has no sign-in of its own, so it has no answer. */
 export effect function readSignInReadiness(): Option.Option<SignInReadiness>!! {
-  if (registered("ElizaSignIn")) {
-    return try Effect.option(timeout(tryPromise(() => nativeSignIn().readiness({ environment: productionEnvironment, retry: true })), "8 seconds"))
-  }
-  return Option.some<SignInReadiness>({ environment: productionEnvironment, methodsKnown: true, email: true, sms: true, google: true, googleMode: "Browser" })
+  if (!registered("ElizaSignIn")) return Option.none()
+  return try Effect.option(timeout(tryPromise(() => nativeSignIn().readiness({ environment: productionEnvironment, retry: true })), "8 seconds"))
 }
 
 /** Exposes native sign-in client operations when running on the phone. */
@@ -435,43 +455,35 @@ export function identityFromSignInAccount(account: SignInAccount): AccountIdenti
   }
 }
 
-/** Maps a native SignInVerdict into the generated SignIn machine verdict, account number, and second factor. */
-export function verdictFromNative(verdict: SignInReceipt["verdict"]): {
+/** What the SignIn machine reads of a native verdict: a pass names the account the phone holds, as `account` and its `identity`. */
+export interface NativeVerdict {
   readonly verdict: SignInGen.Verdict
   readonly account: number
   readonly factor: SignInGen.Factor
-  readonly credentialId: string
-  readonly endsAt: number
-} {
-  if (verdict.kind === "SignedInAs") {
-    const cred = String(verdict.credentialId)
-    return { verdict: "Passed", account: accountIdNumber(cred), factor: "Totp", credentialId: cred, endsAt: 0 }
-  }
-  if (verdict.kind === "AccountConfirmed") {
-    return { verdict: "Passed", account: 1, factor: "Totp", credentialId: "confirmed", endsAt: 0 }
+  readonly identity: AccountIdentity | undefined
+}
+
+/**
+ * Maps a native SignInVerdict into the generated SignIn machine verdict and second factor. A pass is the account the
+ * phone holds once it settled, read back from its sign-in plugin, so it has the number a later read of the phone's
+ * store gives it; a pass whose account cannot be read is unanswered.
+ */
+export effect function verdictFromNative(bridge: SignInClient, verdict: SignInReceipt["verdict"]): NativeVerdict!! {
+  if (verdict.kind === "SignedInAs" || verdict.kind === "AccountConfirmed") {
+    const status = try Effect.option(timeout(tryPromise(() => bridge.status({ environment: productionEnvironment })), "8 seconds"))
+    const identity = Option.isSome(status) ? identityFromSignInAccount(status.value.account) : undefined
+    if (identity === undefined) return { verdict: "Unreachable", account: 0, factor: "Totp", identity }
+    return { verdict: "Passed", account: identity.id, factor: "Totp", identity }
   }
   if (verdict.kind === "FactorAsked") {
-    const first = verdict.factors[0]
-    const factor: SignInGen.Factor = first === "sms" ? "Sms" : "Totp"
-    return { verdict: "NeedsSecond", account: 0, factor, credentialId: "", endsAt: toMillis(verdict.expiresAt) }
+    return { verdict: "NeedsSecond", account: 0, factor: verdict.factors[0] === "sms" ? "Sms" : "Totp", identity: undefined }
   }
   if (verdict.kind === "TryAgain") {
     const retry = verdict.retry
-    if (retry === "WrongCode") return { verdict: "Wrong", account: 0, factor: "Totp", credentialId: "", endsAt: 0 }
-    if (retry === "Expired") return { verdict: "Lapsed", account: 0, factor: "Totp", credentialId: "", endsAt: 0 }
-    if (retry === "Unavailable") return { verdict: "Unreachable", account: 0, factor: "Totp", credentialId: "", endsAt: 0 }
-    return { verdict: "Refused", account: 0, factor: "Totp", credentialId: "", endsAt: 0 }
+    if (retry === "WrongCode") return { verdict: "Wrong", account: 0, factor: "Totp", identity: undefined }
+    if (retry === "Expired") return { verdict: "Lapsed", account: 0, factor: "Totp", identity: undefined }
+    if (retry === "Unavailable") return { verdict: "Unreachable", account: 0, factor: "Totp", identity: undefined }
+    return { verdict: "Refused", account: 0, factor: "Totp", identity: undefined }
   }
-  return { verdict: "Refused", account: 0, factor: "Totp", credentialId: "", endsAt: 0 }
-}
-
-/** Validates an owner-supplied API key format before accepting it as a candidate. */
-export function checkOwnKeyFormat(kind: ProviderGen.Kind, rawKey: string): ProviderGen.Verdict {
-  const key = rawKey.trim()
-  if (key.length < 8) return "Refused"
-  if (key.startsWith("bad-") || key.startsWith("invalid-")) return "Refused"
-  if (key.startsWith("unreachable-")) return "Unchecked"
-  if (kind === "TextKey" && key.includes(" ")) return "Refused"
-  if (kind === "VoiceKey" && key.includes(" ")) return "Refused"
-  return "Accepted"
+  return { verdict: "Refused", account: 0, factor: "Totp", identity: undefined }
 }

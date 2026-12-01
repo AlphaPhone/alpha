@@ -1,19 +1,26 @@
 name: Cloud deploy
 run-name: Alpha Cloud ${{ github.event_name == 'push' && 'staging then production' || format('{0} ({1})', inputs.action, inputs.environment) }} on ${{ github.sha }}
 # Deploys Alpha Cloud (spec/cloud/rollout.md): the API Worker (apps/cloud/src/worker.vibe)
-# and the web host Worker (apps/cloud/src/edge.vibe), through `pnpm cloud`. Pushes on the branch below promote the same
-# commit only after staging passes. Manual runs follow the selected environment's deployment branch policy. Deploying the Cloud
+# and the web host Worker (apps/cloud/src/edge.vibe), through `pnpm cloud`. Pushes to main promote the same
+# commit after staging passes. Manual runs follow the selected environment's deployment branch policy. Deploying the Cloud
 # leaves the hosts bundled in each installed app in place.
 #
 # Each GitHub environment (alpha-cloud-staging, alpha-cloud-production) holds:
 #   secret CLOUDFLARE_API_TOKEN   Workers Scripts and Routes, Hyperdrive edit, and Zone DNS edit
 #   secret ALPHA_CLOUD_ENV        the completed secrets file of `pnpm cloud secrets` (run once locally)
 #   secret ALPHA_CLOUD_PROFILE    the operator's completed apps/cloud/profile/candidate.example.json
+#   secrets INFERENCE_CACHE_URL and INFERENCE_CACHE_TOKEN  environment-specific Redis REST binding
 #   secret ALPHA_CLOUD_DB_CA      the dedicated PostgreSQL server CA certificate for this environment
+#   secrets SLACK_CLIENT_ID, SLACK_APP_ID, SLACK_APP_TOKEN, SLACK_SIGNING_SECRET, TELEGRAM_API_ID,
+#           GOOGLE_CLIENT_SECRET, GOOGLE_CONNECT_CLIENT_SECRET
+#                                 optional; each one set replaces the same line of ALPHA_CLOUD_ENV
+#   secrets GOOGLE_CLIENT_ID, GOOGLE_CONNECT_CLIENT_ID
+#                                 optional; when set, override environments[E].google.clientId and
+#                                 environments[E].google.serverClientId in ALPHA_CLOUD_PROFILE
 # Account and resource ids come from the committed apps/cloud/resources.json.
 on:
   push:
-    branches: [vibestack-develop]
+    branches: [main]
     paths:
       - apps/cloud/**
       - apps/app/**
@@ -80,17 +87,61 @@ jobs:
       - name: Write the private profile
         env:
           ALPHA_CLOUD_PROFILE: ${{ secrets.ALPHA_CLOUD_PROFILE }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CONNECT_CLIENT_ID: ${{ secrets.GOOGLE_CONNECT_CLIENT_ID }}
         run: |
           umask 077
-          test -n "$ALPHA_CLOUD_PROFILE" || { echo "ALPHA_CLOUD_PROFILE is empty: store the completed operator profile" >&2; exit 1; }
-          printf '%s\n' "$ALPHA_CLOUD_PROFILE" > "$RUNNER_TEMP/alpha-cloud-profile.json"
+          node --input-type=module <<'JS'
+          import { writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+
+          const reject = (message) => {
+            console.error(message);
+            process.exit(1);
+          };
+          const raw = process.env.ALPHA_CLOUD_PROFILE;
+          if (!raw) reject('ALPHA_CLOUD_PROFILE is empty: store the completed operator profile');
+          const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
+          const connectClientId = process.env.GOOGLE_CONNECT_CLIENT_ID?.trim();
+          const outPath = join(process.env.RUNNER_TEMP, 'alpha-cloud-profile.json');
+          if (!clientId && !connectClientId) {
+            writeFileSync(outPath, `${raw}\n`, { mode: 0o600 });
+            process.exit(0);
+          }
+          if (/[\r\n]/.test(clientId ?? '') || /[\r\n]/.test(connectClientId ?? '')) {
+            reject('GOOGLE_CLIENT_ID and GOOGLE_CONNECT_CLIENT_ID must be single-line values');
+          }
+          let profile;
+          try {
+            profile = JSON.parse(raw);
+          } catch {
+            reject('ALPHA_CLOUD_PROFILE must contain valid JSON');
+          }
+          const envName = process.env.E;
+          const google = profile?.environments?.[envName]?.google;
+          if (!google || typeof google !== 'object' || Array.isArray(google)) {
+            reject(`ALPHA_CLOUD_PROFILE is missing environments.${envName}.google`);
+          }
+          if (clientId) google.clientId = clientId;
+          if (connectClientId) google.serverClientId = connectClientId;
+          writeFileSync(outPath, `${JSON.stringify(profile, null, 2)}\n`, { mode: 0o600 });
+          JS
       - name: Render and bundle (dry run)
         run: pnpm cloud bundle --environment "$E" --profile "$RUNNER_TEMP/alpha-cloud-profile.json" --out "$RUNNER_TEMP/rendered"
       - name: Prepare the deployment and PostgreSQL inputs
         if: github.event_name == 'push' || inputs.action == 'deploy'
         env:
           ALPHA_CLOUD_ENV: ${{ secrets.ALPHA_CLOUD_ENV }}
+          INFERENCE_CACHE_URL: ${{ secrets.INFERENCE_CACHE_URL }}
+          INFERENCE_CACHE_TOKEN: ${{ secrets.INFERENCE_CACHE_TOKEN }}
           ALPHA_CLOUD_DB_CA: ${{ secrets.ALPHA_CLOUD_DB_CA }}
+          SLACK_CLIENT_ID: ${{ secrets.SLACK_CLIENT_ID }}
+          SLACK_APP_ID: ${{ secrets.SLACK_APP_ID }}
+          SLACK_APP_TOKEN: ${{ secrets.SLACK_APP_TOKEN }}
+          SLACK_SIGNING_SECRET: ${{ secrets.SLACK_SIGNING_SECRET }}
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_CONNECT_CLIENT_SECRET: ${{ secrets.GOOGLE_CONNECT_CLIENT_SECRET }}
         run: |
           node --input-type=module <<'JS'
           import { X509Certificate } from 'node:crypto';
@@ -102,9 +153,28 @@ jobs:
             console.error(message);
             process.exit(1);
           };
-          const source = process.env.ALPHA_CLOUD_ENV;
+          const file = process.env.ALPHA_CLOUD_ENV;
           const ca = process.env.ALPHA_CLOUD_DB_CA?.trim();
-          if (!source) reject('ALPHA_CLOUD_ENV is empty: store the completed file of pnpm cloud secrets');
+          if (!file) reject('ALPHA_CLOUD_ENV is empty: store the completed file of pnpm cloud secrets');
+          const overrides = [
+            'SLACK_CLIENT_ID',
+            'SLACK_APP_ID',
+            'SLACK_APP_TOKEN',
+            'SLACK_SIGNING_SECRET',
+            'TELEGRAM_API_ID',
+            'GOOGLE_CLIENT_SECRET',
+            'GOOGLE_CONNECT_CLIENT_SECRET',
+          ].filter((name) => process.env[name]?.trim());
+          for (const name of overrides) {
+            const value = process.env[name].trim();
+            if (/[\r\n]/.test(value)) reject(`${name} must be a single-line value`);
+            const masked = value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+            process.stdout.write(`::add-mask::${masked}\n`);
+          }
+          const source = [
+            ...file.split(/\r?\n/).filter((line) => !overrides.some((name) => new RegExp(`^\\s*${name}\\s*=`).test(line))),
+            ...overrides.map((name) => `${name}=${process.env[name].trim()}`),
+          ].join('\n');
           if (!ca) reject('ALPHA_CLOUD_DB_CA is empty: store the dedicated PostgreSQL CA certificate');
           try {
             if (!/^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----$/.test(ca) || !new X509Certificate(ca).ca) {
@@ -135,7 +205,12 @@ jobs:
           const databaseEnv = source.split(/\r?\n/).filter((line) => !/^\s*DATABASE_URL\s*=/.test(line));
           const privateFile = { mode: 0o600 };
           writeFileSync(caPath, `${ca}\n`, privateFile);
-          writeFileSync(join(temp, 'alpha-cloud.env'), `${source}\n`, privateFile);
+          const cacheBindings = ['INFERENCE_CACHE_URL', 'INFERENCE_CACHE_TOKEN'].map((key) => {
+            const value = process.env[key];
+            if (!value || /[\r\n"\\]/.test(value)) reject(`${key} must contain one cache binding value`);
+            return `${key}="${value}"`;
+          });
+          writeFileSync(join(temp, 'alpha-cloud.env'), [source, ...cacheBindings, ''].join('\n'), privateFile);
           writeFileSync(join(temp, 'alpha-cloud-db.env'), [...databaseEnv, `DATABASE_URL=${databaseUrl}`, ''].join('\n'), privateFile);
           JS
       - name: Verify the secrets, never generating one
@@ -178,7 +253,7 @@ jobs:
   production:
     needs: staging
     if: >-
-      ${{ !cancelled() && github.repository_id == '1396333361' &&
+      ${{ !cancelled() && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' &&
       ((github.event_name == 'push' && needs.staging.result == 'success') ||
       (github.event_name == 'workflow_dispatch' && inputs.environment == 'production')) }}
     runs-on: ubuntu-24.04

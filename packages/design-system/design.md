@@ -38,7 +38,8 @@ do next.
   `font-display`, are a contact's name and initials at the top of their card. `text-lead` is the street of the next turn,
   `text-title` a document's name over its preview and Notes' recorder and Recently deleted headers on the launcher, and `text-figure` and `text-figure-sm` a route's time, `text-figure-lg` the distance to Maps guidance's next turn.
   `leading-row` sets `text-body` as a note's or a routine's title in a list, and `leading-transcript` a transcript read back, such as a voicemail's.
-  `text-badge` is a video's length over a thumbnail and `text-tile-name` an album's name under its cover.
+  `text-badge` is a video's length over a thumbnail, and in a `bg-destructive` badge the count on a Home card's icon,
+  the one badge Home draws, as the owner asked; `text-tile-name` is an album's name under its cover.
   `text-headline` is an open voice or link note's title and `text-quote` a clip kept from a page; `text-panel-title` heads a panel that covers Ask Alpha, such as its chat search.
   `text-recorder-timer` is the elapsed time in the voice recorder and `text-speaker` is the initials of a speaker in a voice note's transcript.
   On Camera, `text-camera-badge` is the timer and flash badge, `text-camera-countdown` the self-timer digit and

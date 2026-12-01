@@ -1,11 +1,11 @@
 import { Layer } from "effect";
 import { area, type Resident, type Shown } from "../runtime/ui.tsx";
+import { telegramBack } from "./desk.vibe";
 import { TelegramScreen } from "./Telegram.tsx";
-import { telegramBack } from "./resident.vibe";
 
 function TelegramView({ runtime, alpha }: Shown<Resident>) {
   return <TelegramScreen runtime={runtime} onBack={() => { void alpha.back(); }} />;
 }
 
-/** Telegram user-account client area mounted at `view:Telegram`; its machines and store are resident. */
+/** Telegram at `view:Telegram`: the owner's account as the agent holds it, over the Telegram desk Alpha keeps from launch. */
 export default area(Layer.empty, TelegramView, { back: telegramBack });

@@ -7,12 +7,13 @@ import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts
 import { type AiMode, iosOnDeviceEngine, isIOS } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { BillingView } from "./BillingView.tsx";
+import { openBillingOffers } from "./machines.vibe";
 import { GoogleView } from "./GoogleView.tsx";
 import type { Profile } from "./profile.vibe";
 import { ProviderView, useIosLiveAiSummary } from "./ProviderView.tsx";
 import { RecordsView } from "./RecordsView.tsx";
 import { SignInView } from "./SignInView.tsx";
-import { type AccountRuntime, currentMillis, setAccountAiMode, useAccountShelf, useAccountTimed } from "./useAccount.ts";
+import { type AccountRuntime, currentMillis, setAccountAiMode, setAccountVoiceMode, useAccountShelf, useAccountTimed } from "./useAccount.ts";
 
 const sessionTroubles: Partial<Record<SessionTrouble, string>> = {
   NotStored: "Couldn’t save sign-in",
@@ -77,10 +78,7 @@ export function AccountPanel({
   const iosAiSummary = useIosLiveAiSummary(shelf.aiMode === "cloud" && shelf.providerMode === "CloudAi");
 
   return (
-    <div
-      data-alpha-account-panel=""
-      className="min-h-[min(65dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(73)))] space-y-3"
-    >
+    <div className="min-h-[min(65dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(73)))] space-y-3 overflow-y-auto">
       {!onIOS || profile.tag === "Read" ? <VerifiedProfileSummary profile={profile} aiMode={shelf.aiMode} /> : null}
 
       {sesState && sesState.notice === "SignedOut" ? (
@@ -124,7 +122,11 @@ export function AccountPanel({
       {sigState && sigState.step !== "Closed" ? (
         <SignInView runtime={runtime} />
       ) : (
-        <Tabs defaultValue={onIOS ? "provider" : "overview"} className={onIOS ? "gap-2.5" : "space-y-3"}>
+        <Tabs
+          defaultValue={onIOS ? "provider" : "overview"}
+          className={onIOS ? "gap-2.5" : "space-y-3"}
+          onValueChange={(tab) => { if (tab === "billing") runtime.runFork(openBillingOffers()); }}
+        >
           {onIOS ? (
             <TabsList className="grid w-full grid-cols-4">
               <TabsTrigger value="provider" className="px-2">AI</TabsTrigger>
@@ -177,7 +179,10 @@ export function AccountPanel({
                     size="sm"
                     variant="secondary"
                     onClick={() => {
-                      void setAccountAiMode(runtime, "local", shelf.localModel).then(() => { onRefresh?.(); });
+                      void Promise.all([
+                        setAccountAiMode(runtime, "local", shelf.localModel),
+                        setAccountVoiceMode(runtime, "local"),
+                      ]).then(() => { onRefresh?.(); });
                     }}
                   >
                     Use on-device AI

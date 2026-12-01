@@ -132,7 +132,6 @@ async function openNotesFromHome(world: Scene) {
 }
 
 async function openRecentlyDeleted(alpha: Awaited<ReturnType<typeof open>>["alpha"], runtime: ReturnType<typeof notes.runtime>, count: number) {
-  await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
   await until(alpha, runtime, List, (state) => state.read.status === "Loaded");
   await control("Notes options");
   await drawn(() => button("Notes options")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
@@ -295,6 +294,21 @@ describe("Notes", () => {
     await press("Done");
     await until(alpha, runtime, List, (state) => state.read.status === "Loaded" && state.version === world.notes.revision + 1 && world.notes.notes.some((row) => row.body.includes("Monday")));
     expect(world.notes.notes.filter((row) => row.title === "Studio invoice").map((row) => row.body.trim())).toEqual(["Send by Monday"]);
+
+    // spec/app/notes/editor.md, "The owner types, adds or ticks an item, and each change is kept on the phone at once": an item typed and not yet added is kept when the checklist turns into text and when Done closes it
+    await control("New note");
+    await press("New note");
+    await until(alpha, runtime, Editor, (state) => state.showing && state.fresh);
+    await fill("Title", "Errands");
+    await press("Turn into checklist");
+    await fill("New item", "Oat milk");
+    await press("Turn into text");
+    await press("Turn into checklist");
+    await fill("New item", "Lemons");
+    await press("Done");
+    await until(alpha, runtime, Editor, (state) => !state.showing && !waiting(state));
+    await rendered(() => expect((world.notes.notes.find((row) => row.title === "Errands")?.format?.data.items as readonly { readonly t: string; readonly done: boolean }[] | undefined))
+      .toEqual([{ t: "Oat milk", done: false }, { t: "Lemons", done: false }]));
   });
 
   it(`A new note's editor stays as it is typed and saved, and the list under it is not drawn again (spec/app/notes/editor.md, "Story: Write a note")`, async () => {
@@ -314,6 +328,18 @@ describe("Notes", () => {
     await later(alpha, 800);
     await until(alpha, runtime, Editor, (state) => state.showing && !state.fresh && state.note > 0);
     expect(title?.isConnected).toBe(true);
+
+    // spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land, as v119's did"; spec/app/notes/actions.md, "Back and leaving Notes close the menu, and so do a restart and another owner taking the phone"
+    await fill("Note", "Send by Monday");
+    await until(alpha, runtime, Editor, (state) => waiting(state));
+    await drawn(() => button("More")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    await later(alpha, 800);
+    await until(alpha, runtime, Editor, (state) => !waiting(state));
+    await drawn(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((row) => row.textContent?.trim() === "Share")?.click());
+    await control("Close share");
+    await pressOnTop("Close share");
+    await hardware("back");
+    await rendered(() => expect(document.querySelector('[role=menu][aria-label="Note actions"]')).toBeNull());
   });
 
   it("Write a note (spec/app/notes/editor.md, \"Story: Write a note\")", async () => {
@@ -1167,6 +1193,7 @@ describe("Notes", () => {
     );
     const { alpha } = await openOver(platform, only("view:Notes"));
     const runtime = notes.runtime(alpha);
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
     await openRecentlyDeleted(alpha, runtime, 2);
 
     await press("Empty Recently deleted");
@@ -1175,6 +1202,10 @@ describe("Notes", () => {
     await until(alpha, runtime, Trash, (state) => state.failed || state.attempt.outcome === "Confirmed");
     expect((await runtime.runPromise(Trash.use((t) => t.get()))).attempt.outcome).toBe("Confirmed");
     expect(world.notes.trash).toEqual([]);
+    // spec/app/notes/trash.md, "A note can be in Recently deleted, can be recovered, and Recently deleted can be empty or unavailable"
+    await until(alpha, runtime, Trash, (state) => !state.showing);
+    await openRecentlyDeleted(alpha, runtime, 0);
+    await rendered(() => expect(document.body.textContent).toContain("No recently deleted notes"));
   });
 
   it('Closes the Note Actions menu on hardware Back before closing the editor (spec/app/notes/actions.md, "Back and leaving Notes close the menu, and so do a restart and another owner taking the phone")', async () => {
