@@ -2499,4 +2499,92 @@ describe("the agent on a phone", () => {
     expect(await executeMedia(alpha, check, availabilityCall("availability-6"), approved)).toEqual({ kind: "refused", code: "not_shared", result: { summary: "Calendar access was not allowed, so no calendar was read. Nothing was shared." } });
     expect(checks().length).toBe(reads);
   });
+
+  // spec/app/calendar/editor.md, "Saving sends the form once, as a new numbered write built on the revision its edits began from"; spec/app/calendar/editor.md, "While a create is in doubt its form waits; checking the phone's receipts finds it or not"
+  it("Saves consecutive local phone events with UUIDv4 creation receipts, acknowledges them, handles Stop checking, and covers the dock on New event (spec/app/calendar/editor.md, \"Story: Write an event\"; spec/app/calendar/editor.md, \"Story: Never create an event twice\")", async () => {
+    const uuid4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const world = morning(true);
+    world.calendar.granted = true;
+    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phoneRows === 1);
+
+    const openPhoneForm = async (title: string) => {
+      await press("New event");
+      await until(alpha, runtime, Editor, (e) => e.shown && e.form === "NewEvent" && e.receipts.status === "Loaded");
+      await fill("Title", title);
+      await press("This phone's calendar");
+    };
+
+    await openPhoneForm("Phone Event One");
+    const formEl = document.querySelector('[data-alpha-subview="calendar-form"]');
+    expect(formEl?.hasAttribute("data-alpha-covers-assistant")).toBe(true);
+    const timingText = formEl?.textContent ?? "";
+    expect([timingText.includes("Start"), timingText.includes("End · 1 h")]).toEqual([true, true]);
+    await press("Save event");
+    await until(alpha, runtime, Editor, (e) => e.form === "NoForm" && e.write.outcome === "Confirmed");
+    await until(alpha, runtime, View, (s) => s.phoneRows === 2);
+    const firstIds = [...world.calendar.creations.keys()];
+    expect(firstIds).toHaveLength(1);
+    expect(uuid4.test(firstIds[0] ?? "")).toBe(true);
+    expect(world.calendar.acknowledgedCreations.has(firstIds[0] ?? "")).toBe(true);
+
+    await openPhoneForm("Phone Event Two");
+    await press("Save event");
+    await until(alpha, runtime, Editor, (e) => e.form === "NoForm" && e.write.outcome === "Confirmed");
+    await until(alpha, runtime, View, (s) => s.phoneRows === 3);
+    expect(world.calendar.phoneEvents.map((e) => e.title)).toEqual(["Gym", "Phone Event One", "Phone Event Two"]);
+    expect([...world.calendar.creations.keys()].every((id) => uuid4.test(id) && world.calendar.acknowledgedCreations.has(id))).toBe(true);
+
+    world.calendar.createRejection = "Calendar is read-only";
+    await openPhoneForm("Blocked Event");
+    await press("Save event");
+    await until(alpha, runtime, Editor, (e) => e.write.outcome === "Refused");
+    expect((await runtime.runPromise(Effect.flatMap(Editor, (m) => m.get()))).unknownCreate).toBe(false);
+    world.calendar.createRejection = undefined;
+
+    world.calendar.lostWithoutInsert = true;
+    await press("Save event");
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.write.outcome === "Unknown");
+    expect(document.body.textContent).toContain("Last event unconfirmed");
+    world.calendar.lostWithoutInsert = false;
+    await press("Check if events were saved");
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.draft.sync !== "Saving");
+    await press("Stop checking");
+    await until(alpha, runtime, Editor, (e) => !e.unknownCreate);
+    const dismissedId = [...world.calendar.creations.entries()].find(([, status]) => status === "dismissed")?.[0];
+    expect(dismissedId).toBeDefined();
+    expect(world.calendar.acknowledgedCreations.has(dismissedId ?? "")).toBe(true);
+
+    await press("Save event");
+    await until(alpha, runtime, Editor, (e) => e.form === "NoForm" && e.write.outcome === "Confirmed");
+    await until(alpha, runtime, View, (s) => s.phoneRows === 4);
+    expect(world.calendar.phoneEvents.map((e) => e.title)).toEqual(["Gym", "Phone Event One", "Phone Event Two", "Blocked Event"]);
+  });
+
+  // spec/app/calendar/agent.md, "A read back that fails leaves a confirmed deletion deleted by its receipt, and any other change sent but unverified"; spec/app/calendar/agent.md, "The agent is told once, when its change ends"
+  it("Dismisses live Unverified outcome notice and does not resurrect stale Sent, unverified across restarts (spec/app/calendar/agent.md, \"Story: Approve what the agent changes\")", async () => {
+    const world = morning(false);
+    world.calendar.approvals.push(agentRequest("approval-unverified", {
+      action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
+      fields: { title: "Checkup", description: "", location: "", startAt: new Date(world.at(1, 10)).toISOString(), endAt: new Date(world.at(1, 11)).toISOString(), isAllDay: false, timeZone: "UTC" },
+    }));
+    const { alpha, close, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.connected);
+    await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting");
+
+    world.calendar.down = true;
+    await press("Approve");
+    await until(alpha, runtime, Changes, (a) => a.stage === "Idle" && a.result === "Unverified");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Sent, unverified"));
+
+    await press("Dismiss calendar notice");
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Sent, unverified"));
+
+    world.calendar.down = false;
+    await close();
+    const restarted = await open(world, only("view:Calendar", "notice"));
+    const after = calendar.runtime(restarted.alpha);
+    await until(restarted.alpha, after, View, (s) => s.front && s.connected);
+    const persisted = await after.runPromise(Effect.flatMap(Changes, (m) => m.get()));
+    expect([persisted.stage, persisted.result]).toEqual(["Idle", "Unverified"]);
+    expect(document.body.textContent).not.toContain("Sent, unverified");
+  });
 });

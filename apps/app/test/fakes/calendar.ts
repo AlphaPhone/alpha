@@ -88,9 +88,14 @@ export interface CalendarScene {
   /** A read of the agent's calendar feed is taken and never answered, as by an agent still busy starting. */
   silent: boolean;
   asked: number;
-  /** The phone's journal of creations, by creation identity; a create the phone cannot confirm; how often Android Calendar was handed a form. */
+  /** The phone's journal of creations, by creation identity; acknowledged creation identities; a create the phone cannot confirm; how often Android Calendar was handed a form. */
   readonly creations: Map<string, string>;
+  readonly acknowledgedCreations: Set<string>;
   lost: boolean;
+  /** Reject the next local create after recording an unknown receipt without inserting an event. */
+  lostWithoutInsert?: boolean;
+  /** Reject the next local create before dispatch with a definite native refusal message. */
+  createRejection?: string;
   handedOff: number;
   readonly handoffs: AndroidCalendarHandoffEvent[];
   /** Each agent action the phone's own review was given, as `<type> <operationId>`, and what the owner answers there. */
@@ -106,7 +111,7 @@ export function calendarScene(): CalendarScene {
   return {
     events: [], writes: [], keys: new Map(), down: false, stalled: false, queued: false,
     calendars: [{ id: "local", name: "Phone", writable: true, local: true }], phoneEvents: [], granted: false, denies: false, marked: new Map(), readOnly: false, eventReads: [], silent: false, asked: 0,
-    creations: new Map(), lost: false, handedOff: 0, handoffs: [],
+    creations: new Map(), acknowledgedCreations: new Set(), lost: false, handedOff: 0, handoffs: [],
     reviewed: [], review: "applied",
     control: { revision: 0, paused: true, destination: null, links: [] }, approvals: [], heldCalendars: [], heldApprovals: [], heldFeed: [],
   };
@@ -318,6 +323,7 @@ interface Creations {
   save(input: { id?: string; title: string; body?: string; location?: string; begin: number; end: number; calendarId: string; creationId?: string; separateCreation?: boolean; expected?: { revision: string } }): Promise<{ status: string; id?: string; calendarId?: string; creationId?: string }>;
   saveOptions(input: { event: AndroidCalendarHandoffEvent; calendarId: string; creationId: string; separateCreation: boolean }): ReturnType<Creations["save"]>;
   pendingCreations(): Promise<{ status: string; creations: { creationId: string; status: string }[] }>;
+  acknowledgeCreation(input: { creationId: string; resolution?: "dismissed" }): Promise<{ status: string }>;
   executeAgent(input: { operation: unknown; operationId: string }): Promise<{ status: string; result?: unknown }>;
   cancelAgent(input: { operationId: string }): Promise<{ status: string }>;
   requestWorkflowReadAccess(): Promise<{ status: string }>;
@@ -330,8 +336,11 @@ interface Creations {
 /** The phone's calls: what eliza's definition lists, which eliza checks against the compiled plugin, then the calls it does not name yet. */
 type PhoneCalendar = Omit<AndroidCalendarPlugin, "save"> & Creations;
 const CREATION_CALLS = Object.keys({
-  saveOptions: true, pendingCreations: true, executeAgent: true, cancelAgent: true, requestWorkflowReadAccess: true, readWorkflowRange: true, availabilitySources: true, readAvailability: true, prepareAgentSource: true,
+  saveOptions: true, pendingCreations: true, acknowledgeCreation: true, executeAgent: true, cancelAgent: true, requestWorkflowReadAccess: true, readWorkflowRange: true, availabilitySources: true, readAvailability: true, prepareAgentSource: true,
 } satisfies Record<Exclude<keyof Creations, "save">, true>) as ReadonlyArray<Exclude<keyof Creations, "save">>;
+
+/** Matches `CalendarCreationStore.identity` in `ai.eliza.plugins.calendar`: lowercase UUIDv4 only. */
+const UUID4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** A phone calendar's source revision as `CalendarSourceIdentity.java` names it: 64 hex digits that change with its name, account or kind. */
 const sourceRevisionOf = (row: AndroidCalendarRow) => [...JSON.stringify([row.id, row.name, row.account, row.local])].map((one) => one.charCodeAt(0).toString(16)).join("").padEnd(64, "0").slice(-64);
@@ -351,7 +360,15 @@ export function elizaCalendar(scene: CalendarScene): Faked {
   const reads = () => scene.granted || scene.readOnly;
   const inFront = () => document.visibilityState === "visible";
   let nextPhoneId = Math.max(0, ...scene.phoneEvents.map((event) => Number(event.id.replace(/^p/, "")) || 0));
-  function create(input: AndroidCalendarEditorFields, creationId = "", allDay = false, recurring = false): ReturnType<Creations["save"]> {
+  function create(input: AndroidCalendarEditorFields, creationId = "", allDay = false, recurring = false, separateCreation = false): ReturnType<Creations["save"]> {
+    if (!UUID4_PATTERN.test(creationId)) return Promise.reject(rejection("Calendar creation identity required"));
+    if (scene.createRejection !== undefined) return Promise.reject(rejection(scene.createRejection));
+    const hasPending = [...scene.creations.keys()].some((existing) => !scene.acknowledgedCreations.has(existing));
+    if (hasPending && !separateCreation) return Promise.resolve({ status: "pending-creation" });
+    if (scene.lostWithoutInsert) {
+      scene.creations.set(creationId, "unknown");
+      return Promise.reject(rejection("Calendar write could not be confirmed. Check creation receipts before retrying."));
+    }
     nextPhoneId = Math.max(nextPhoneId, ...scene.phoneEvents.map((event) => Number(event.id.replace(/^p/, "")) || 0)) + 1;
     const id = `p${nextPhoneId}`;
     scene.phoneEvents.push({ id, calendarId: "local", title: input.title, body: input.body ?? "", location: input.location ?? "", begin: input.begin, end: input.end, allDay, recurring, creationId });
@@ -382,17 +399,33 @@ export function elizaCalendar(scene: CalendarScene): Faked {
       return Promise.resolve(event ? { status: "ready", revision: revisionOf(event), sourceRevision: revisionOf(event) } : { status: "conflict" });
     },
     save(input) {
-      if (input.id === undefined || input.id === "") return create(input, input.creationId);
+      if (input.id === undefined || input.id === "") return create(input, input.creationId, false, false, Boolean(input.separateCreation));
       const event = find(input.id);
       if (!event || input.expected?.revision !== revisionOf(event)) return Promise.resolve({ status: "conflict" });
       Object.assign(event, { title: input.title, body: input.body ?? "", location: input.location ?? "", begin: input.begin, end: input.end });
       return Promise.resolve({ status: "saved", id: event.id, calendarId: event.calendarId });
     },
-    saveOptions({ event, creationId }) {
+    saveOptions({ event, creationId, separateCreation }) {
       if (event.allDay && (event.timeZone !== "UTC" || event.end <= event.begin || event.begin % 86_400_000 !== 0 || event.end % 86_400_000 !== 0)) return Promise.reject(rejection("Invalid all-day event"));
-      return create(event, creationId, event.allDay, Boolean(event.rrule));
+      return create(event, creationId, event.allDay, Boolean(event.rrule), separateCreation);
     },
-    pendingCreations: () => Promise.resolve({ status: "ready", creations: [...scene.creations].map(([creationId, status]) => ({ creationId, status })) }),
+    pendingCreations: () => Promise.resolve({
+      status: "ready",
+      creations: [...scene.creations].filter(([creationId]) => !scene.acknowledgedCreations.has(creationId)).map(([creationId, status]) => ({ creationId, status })),
+    }),
+    acknowledgeCreation({ creationId, resolution }) {
+      if (!UUID4_PATTERN.test(creationId) || !scene.creations.has(creationId)) return Promise.reject(rejection("Calendar creation receipt could not be acknowledged."));
+      if (resolution === "dismissed") {
+        const current = scene.creations.get(creationId);
+        scene.acknowledgedCreations.add(creationId);
+        if (current === "saved") return Promise.resolve({ status: "acknowledged" });
+        scene.creations.set(creationId, "dismissed");
+        return Promise.resolve({ status: "dismissed" });
+      }
+      if (scene.creations.get(creationId) !== "saved") return Promise.reject(rejection("Unconfirmed calendar creation cannot be cleared"));
+      scene.acknowledgedCreations.add(creationId);
+      return Promise.resolve({ status: "acknowledged" });
+    },
     inspectDeletion({ id, expected }) {
       if (document.visibilityState !== "visible") return Promise.resolve({ status: "unavailable" });
       const series = scene.phoneEvents.filter((event) => event.id === id);
