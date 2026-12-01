@@ -3,7 +3,7 @@ import {
   Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, Button, AssistantConversation, AssistantGrabber, AssistantMessageDraftCard, AssistantNoticeCard, AssistantPhotoPreview, ConfirmDialog, Sheet, SheetContent, SmsReviewCard, Textarea,
   type AssistantAttachment, type AssistantComposerProps, type AssistantPull, type AssistantDraftNoticeProps, type AssistantMessageProps, type AssistantTranscriptProps, type AssistantTurnNoteProps,
 } from "@repo/ui";
-import { Effect, Option, type ManagedRuntime } from "effect";
+import { Effect, Option, Stream, type ManagedRuntime } from "effect";
 import type * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { FileText, FileWarning } from "lucide-react";
 import { type FormEvent, type ReactNode, type RefObject, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -393,14 +393,60 @@ function DockHandle({ dock, variant, gesture, done }: DockHandleProps) {
   );
 }
 
-function readCanvasMetrics(runtime: AssistantProps["runtime"]): { bar: number; lift: number } {
-  const held = runtime.runSyncExit(Effect.gen(function* () {
-    const found = yield* Effect.serviceOption(CanvasMachine);
-    if (Option.isNone(found)) return { bar: 0, lift: 0 };
-    const state = yield* found.value.get();
-    return { bar: state.bar, lift: state.covered ? Math.max(0, state.base.h - state.visible) : 0 };
-  }));
-  return held._tag === "Success" ? held.value : { bar: 0, lift: 0 };
+type CanvasViewport = { readonly covered: boolean; readonly height: number; readonly visible: number };
+
+const canvasStores = new WeakMap<object, { readonly get: () => CanvasViewport | undefined; readonly subscribe: (notify: () => void) => () => void }>();
+
+function canvasStoreFor(runtime: AssistantProps["runtime"]) {
+  const existing = canvasStores.get(runtime);
+  if (existing) return existing;
+  let current: CanvasViewport | undefined;
+  const listeners = new Set<() => void>();
+  let stop: (() => void) | undefined;
+  const publish = (next: CanvasViewport) => {
+    if (current?.covered === next.covered && current.height === next.height && current.visible === next.visible) return;
+    current = { covered: next.covered, height: next.height, visible: next.visible };
+    for (const notify of listeners) notify();
+  };
+  const store = {
+    get: () => current,
+    subscribe: (notify: () => void) => {
+      listeners.add(notify);
+      if (!stop) {
+        const fiber = runtime.runFork(Effect.gen(function* () {
+          const found = yield* Effect.serviceOption(CanvasMachine);
+          if (Option.isNone(found)) return;
+          yield* Stream.runForEach(found.value.changes, (state) => Effect.sync(() => publish(state)));
+        }));
+        stop = () => { fiber.interruptUnsafe(); };
+      }
+      return () => {
+        listeners.delete(notify);
+        if (!listeners.size) { stop?.(); stop = undefined; current = undefined; }
+      };
+    },
+  };
+  canvasStores.set(runtime, store);
+  return store;
+}
+
+function useCanvasViewport(runtime: AssistantProps["runtime"]): CanvasViewport | undefined {
+  const store = useMemo(() => canvasStoreFor(runtime), [runtime]);
+  return useSyncExternalStore(store.subscribe, store.get, store.get);
+}
+
+/** Remaining keyboard overlap below the dock's host frame: zero once adjustResize or App's covered main already shrank to visible. */
+function keyboardOverlap(canvas: CanvasViewport | undefined): number {
+  if (!canvas?.covered || canvas.visible <= 0) return 0;
+  const uncovered = Math.max(0, canvas.height - canvas.visible);
+  if (uncovered === 0) return 0;
+  const host = typeof document === "undefined" ? null : document.querySelector<HTMLElement>("main:has([data-alpha-assistant-host])");
+  if (host) {
+    const bottom = host.getBoundingClientRect().bottom;
+    if (bottom > 0) return Math.max(0, Math.round(bottom - canvas.visible));
+    if (host.style.height === `${canvas.visible}px`) return 0;
+  }
+  return uncovered;
 }
 
 function openLiveAttachments(
@@ -736,6 +782,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const search = useSearch(runtime);
   const shell = useShell(runtime);
   const dock = useDock(runtime);
+  const canvasViewport = useCanvasViewport(runtime);
   const comms = useComms(runtime);
   const contact = useContact(runtime).state;
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
@@ -837,8 +884,8 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const view = talking.context.showing.tag === "App" ? talking.context.showing.view : "Home";
   const full = assistantDetent === "Full";
   const textAsk = shell.state?.textAsk.tag === "TextAskVisit";
-  const canvasMetrics = readCanvasMetrics(runtime);
-  const lift = assistantDetent === "Typing" ? composerLift(true, canvasMetrics.lift, 0) : 0;
+  // spec/app/assistant/dock.md, "While typing the composer sits above the keyboard and the navigation bar; otherwise on the navigation bar alone"
+  const lift = composerLift(assistantDetent === "Typing", keyboardOverlap(canvasViewport), 0);
   const raiseAll = (asks: ReturnType<typeof dockTouched>) => {
     for (const ask of asks) if (ask.tag === "Raise" && shell.can({ type: "raise", detent: ask.detent })) void shell.send({ type: "raise", detent: ask.detent });
   };

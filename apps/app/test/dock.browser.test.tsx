@@ -494,4 +494,28 @@ describe("Ask Alpha dock", () => {
     await shellReaches(runtime, (s) => s.assistant === "Sheet");
     expect(document.querySelector("section[aria-label='Ask Alpha']")?.getAttribute("data-alpha-detent")).toBe("sheet");
   });
+
+  // spec/app/assistant/dock.md, "While typing the composer sits above the keyboard and the navigation bar; otherwise on the navigation bar alone"
+  it("keeps the floating Ask Alpha dock directly above an adjustResize soft keyboard without double-lifting", async () => {
+    await page.viewport(412, 915);
+    const { runtime } = await mountDock({ view: "Home" });
+    const field = page.getByRole("textbox", { name: "Message Alpha" });
+    const canvasReaches = (ok: (state: { readonly field: string; readonly covered: boolean; readonly visible: number }) => boolean) =>
+      runtime.runPromise(Effect.flatMap(Canvas, (machine) => Stream.runHead(Stream.filter(machine.changes, ok))));
+
+    await field.click();
+    await Promise.all([shellReaches(runtime, (s) => s.assistant === "Typing"), canvasReaches((s) => s.field === "Composer")]);
+
+    await page.viewport(412, 575);
+    await canvasReaches((s) => s.covered && s.visible === 575);
+    await userEvent.type(field, "Hi");
+
+    const mainBox = document.querySelector<HTMLElement>("main")?.getBoundingClientRect();
+    const barBox = document.querySelector<HTMLElement>("[data-alpha-input-bar]")?.getBoundingClientRect();
+    const composerHost = document.querySelector<HTMLElement>("section[aria-label='Ask Alpha'] > [data-host-chrome]");
+    expect(Math.round(mainBox?.bottom ?? 0)).toBe(575);
+    expect(composerHost?.style.marginBottom).toBe("");
+    expect(barBox?.bottom ?? 0).toBeGreaterThanOrEqual(575 - 64);
+    expect(barBox?.bottom ?? 0).toBeLessThanOrEqual(575);
+  });
 });
