@@ -20,13 +20,18 @@ module web {
     return new TextEncoder().encode(text)
   }
 
+  /** Create a deferred wake signal for bridging push callbacks into an `AsyncIterable`. @throws {never} */
+  export function nextSignal(register: (wake: () => void) => void): Promise<void> {
+    return new Promise<void>((resolve) => { register(resolve) })
+  }
+
   let cached: ElizaAgentPlugin | undefined
   /** Read the cached native `ElizaAgent` plugin proxy once for remote host forwarding. @throws {never} */
   export function nativeRemotePlugin(): ElizaAgentPlugin {
     return (cached ??= agentClient())
   }
 }
-import { decodeBase64, encodeUtf8, nativeRemotePlugin } from web
+import { decodeBase64, encodeUtf8, nativeRemotePlugin, nextSignal } from web
 
 const waits = { startupTimeoutMs: 15_000, pollMs: 150, requestTimeoutMs: 30_000 }
 const methods: ReadonlyArray<string> = ["GET", "POST", "PUT", "PATCH", "DELETE"] satisfies ReadonlyArray<AgentMethod>
@@ -86,7 +91,7 @@ function remoteStreamFrames(plugin: ElizaAgentPlugin, route: AgentRoute, signal?
         while (true) {
           if (queue.length === 0) {
             if (done || signal?.aborted) break
-            await new Promise<void>((resolve) => { wake = resolve })
+            await nextSignal((resolve) => { wake = resolve })
           }
           const next = queue.shift()
           if (next === undefined) continue
@@ -133,7 +138,7 @@ function localStreamFrames(host: IosElizaAgentHost, route: AgentRoute, signal?: 
       while (!finished || queue.length > 0) {
         if (signal?.aborted) break
         if (queue.length === 0) {
-          await new Promise<void>((resolve) => { wake = resolve })
+          await nextSignal((resolve) => { wake = resolve })
           continue
         }
         const bytes = queue.shift()

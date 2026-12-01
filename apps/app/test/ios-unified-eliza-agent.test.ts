@@ -1,5 +1,7 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
+import { ConversationRecord, TurnController, statusRead, type TurnTransport } from "@elizaos/agent";
 import { createNotesClient } from "@elizaos/plugin-notes-client";
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   IosClockStore,
@@ -130,7 +132,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
       .map((json) => JSON.parse(json) as Record<string, unknown>);
     expect(events.some((e) => e.type === "token" && e.text === "You spent ")).toBe(true);
     const done = events.find((e) => e.type === "done");
-    expect(done?.text).toBe("You spent $42 at Blue Bottle.");
+    expect(done?.fullText).toBe("You spent $42 at Blue Bottle.");
     expect(done?.agentName).toBe("Alpha");
   });
 
@@ -197,6 +199,66 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     const clockData = clockRes.data as { timers: Array<{ durationMs: number }>; alarms: Array<{ hour: number; minute: number }> };
     expect(clockData.timers.some((t) => t.durationMs === 300_000)).toBe(true);
     expect(clockData.alarms.some((a) => a.hour === 7 && a.minute === 30)).toBe(true);
+  });
+
+  it("satisfies Ask Alpha launchOwnerAt, statusRead, ConversationRecord, and real TurnController send/stream contracts", async () => {
+    const { host } = makeFreshHost();
+
+    const status = await host.request({ method: "GET", path: "/api/status" });
+    expect(statusRead(status.data).tag).toBe("Read");
+
+    const authMe = await host.request({ method: "GET", path: "/api/auth/me" });
+    const caps = await host.request({ method: "GET", path: "/api/client-devices/capabilities" });
+    const meData = authMe.data as { identity: { kind: string; id: string }; access: { role: string; mode: string } };
+    const capData = caps.data as { protocol: number; agentId: string; identityId: string };
+    expect(meData.identity.kind).toBe("owner");
+    expect(meData.access).toEqual({ role: "OWNER", mode: "local" });
+    expect(capData.protocol).toBe(1);
+    expect(capData.agentId).toBe(meData.identity.id);
+
+    const created = await host.request({ method: "POST", path: "/api/conversations", body: { title: "Ask Alpha" } });
+    const conv = (created.data as { conversation: unknown }).conversation;
+    const decoded = Schema.decodeUnknownSync(ConversationRecord)(conv);
+    expect(decoded.id).toBeTruthy();
+    expect(decoded.roomId).toBeTruthy();
+
+    const transport: TurnTransport = {
+      request: async (path, body) => (await host.request({ method: body === undefined ? "GET" : "POST", path, ...(body ? { body: body as Record<string, unknown> } : {}) })).data,
+      stream: async (path, body, signal) => {
+        const chunks: Uint8Array[] = [];
+        const enc = new TextEncoder();
+        await host.stream({ method: "POST", path, body: body as Record<string, unknown> }, (chunk) => chunks.push(enc.encode(chunk)), signal);
+        return {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+          body: {
+            async *[Symbol.asyncIterator]() {
+              await Promise.resolve();
+              for (const c of chunks) yield c;
+            },
+          },
+        };
+      },
+    };
+    const controller = new TurnController(transport);
+    await controller.bind(decoded);
+    const previews: string[] = [];
+    const streamedResult = await controller.send(
+      { text: "How much did I spend on coffee?" },
+      { stream: { onPreview: (text) => { previews.push(text); } } },
+    );
+    expect(streamedResult.kind).toBe("Replied");
+    if (streamedResult.kind === "Replied") {
+      expect(streamedResult.reply.text).toBe("You spent $42 at Blue Bottle.");
+      expect(streamedResult.reply.agentName).toBe("Alpha");
+    }
+    expect(previews.length).toBeGreaterThan(0);
+
+    const bufferedResult = await controller.send({ text: "Summarize my notes." });
+    expect(bufferedResult.kind).toBe("Replied");
+    if (bufferedResult.kind === "Replied") {
+      expect(bufferedResult.reply.text).toBe("Grounded reply from Apple FoundationModels via @elizaos/core.");
+    }
   });
 
   it("persists remote apps/agent host pairing configuration cleanly", () => {

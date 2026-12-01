@@ -1388,15 +1388,33 @@ export class IosConversationStore {
     return this.append(created.id, sliced, source.title);
   }
 
-  /** Search stored conversation messages by query text. */
-  search(query: string, offset = 0, limit = 20): ReadonlyArray<{ readonly conversationId: string; readonly message: IosStoredMessage }> {
+  /** Search stored conversation messages by query text in Alpha's canonical search hit shape. */
+  search(query: string, offset = 0, limit = 20): ReadonlyArray<{
+    readonly conversationId: string;
+    readonly roomId: string;
+    readonly messageId: string;
+    readonly role: "user" | "assistant";
+    readonly text: string;
+  }> {
     const q = query.trim().toLowerCase();
     if (!q) return [];
-    const hits: Array<{ readonly conversationId: string; readonly message: IosStoredMessage }> = [];
+    const hits: Array<{
+      readonly conversationId: string;
+      readonly roomId: string;
+      readonly messageId: string;
+      readonly role: "user" | "assistant";
+      readonly text: string;
+    }> = [];
     for (const conv of this.list()) {
       for (const message of conv.messages) {
         if (message.text.toLowerCase().includes(q)) {
-          hits.push({ conversationId: conv.id, message });
+          hits.push({
+            conversationId: conv.id,
+            roomId: conv.roomId,
+            messageId: message.id,
+            role: message.role,
+            text: message.text,
+          });
         }
       }
     }

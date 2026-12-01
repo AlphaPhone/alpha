@@ -361,16 +361,22 @@ export const openPhotoGraphSettings = effect {
   return service.openPhotoSettings() catch () => false
 }
 
-/** Clear skipped-photo records so previously skipped photos can be scanned again. */
+/** Clear skipped-photo records and immediately start re-scanning them. */
 export const resetSkippedPhotoGraphAssets = effect {
   const service = try PhotoGraph
   const shelf = try PhotoGraphShelf
+  const graph = try Graph.Machine
   const ok = service.resetSkipped() catch () => false
-  if (ok) {
-    shelf.set({ statusText: "Cleared skipped photos — ready to re-scan." })
+  if (!ok) {
+    try refreshSnapshot()
+    return false
   }
+  shelf.set({ skippedCount: 0, statusText: "Cleared skipped photos — starting re-scan…" })
   try refreshSnapshot()
-  return ok
+  if (Graph.enabled(try graph.get(), { type: "startScan" })) {
+    try contained(graph.send({ type: "startScan" }), "re-scanning skipped photos")
+  }
+  return true
 }
 
 /** Reload Photo Graph records, places, deadlines, and unindexed photo counts from the host. */

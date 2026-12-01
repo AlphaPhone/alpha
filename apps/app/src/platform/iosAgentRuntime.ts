@@ -7,7 +7,6 @@ import {
   type IDatabaseAdapter,
   type IAgentRuntime,
   type Memory,
-  type ModelHandler,
   type Plugin,
   type Provider,
   type State,
@@ -590,8 +589,9 @@ export class IosElizaAgentHost {
     const pathname = parsedUrl.pathname;
     const body = asRecord(input.body);
 
+    const rt = await this.ensureRuntime();
     if (pathname === "/api/health") {
-      return { status: 200, data: { ok: true, ready: true, runtime: "elizaos-core" } };
+      return { status: 200, data: { ok: true, ready: true, status: "ok", runtime: "elizaos-core" } };
     }
     if (pathname === "/api/status") {
       await this.refreshModelAvailability();
@@ -600,18 +600,43 @@ export class IosElizaAgentHost {
         data: {
           ready: true,
           canRespond: true,
+          state: "running",
+          serverInstanceId: "alpha-ios-eliza-1",
           agentName: ALPHA_CHARACTER.name,
           engine: this.modelStatusCache.engine,
           runtime: "elizaos-core",
         },
       };
     }
+    if (pathname === "/api/auth/me") {
+      return {
+        status: 200,
+        data: {
+          identity: { kind: "owner", id: rt.agentId },
+          access: { role: "OWNER", mode: "local" },
+        },
+      };
+    }
+    if (pathname === "/api/client-devices/capabilities") {
+      return {
+        status: 200,
+        data: {
+          protocol: 1,
+          agentId: rt.agentId,
+          identityId: "alpha-ios-owner",
+        },
+      };
+    }
     if (pathname === "/api/agents") {
-      const rt = await this.ensureRuntime();
       return { status: 200, data: { agents: [{ id: rt.agentId, name: rt.character.name, status: "active" }] } };
     }
     if (pathname === "/api/turns/warm") {
       return { status: 200, data: { ok: true, warm: true } };
+    }
+    if (method === "POST" && pathname.startsWith("/api/turns/") && pathname.endsWith("/abort")) {
+      const roomId = decodeURIComponent(pathname.slice("/api/turns/".length, -"/abort".length));
+      const reason = asString(body.reason) ?? "stopped";
+      return { status: 200, data: { aborted: true, roomId, reason, outcome: "stopped" } };
     }
     if (pathname.startsWith("/api/notes")) return this.handleNotesRoute(method, pathname, body);
     if (pathname.startsWith("/api/alpha/clock")) return this.handleClockRoute(method, pathname, body);
@@ -652,14 +677,15 @@ export class IosElizaAgentHost {
     const userText = typeof body.text === "string" ? body.text : "";
     const clientMessageId = asString(body.clientMessageId);
 
+    let cumulative = "";
     const turn = await this.executeTurn(conversationId, userText, clientMessageId, body, (delta) => {
       if (signal?.aborted) return;
-      emit(`data: ${JSON.stringify({ type: "token", text: delta })}\n\n`);
+      cumulative += delta;
+      emit(`data: ${JSON.stringify({ type: "token", text: delta, fullText: cumulative })}\n\n`);
     });
     if (signal?.aborted) return;
     emit(`data: ${JSON.stringify({
       type: "done",
-      text: turn.text,
       fullText: turn.text,
       agentName: ALPHA_CHARACTER.name,
       messageId: turn.assistantMessageId,
@@ -679,7 +705,7 @@ export class IosElizaAgentHost {
     });
     await this.refreshModelAvailability();
 
-    const textHandler: ModelHandler<Record<string, unknown>, string> = async (_agent, params) => {
+    const textHandler = async (_agent: IAgentRuntime, params: unknown): Promise<string> => {
       if (!this.foundationModel) return "";
       const extracted = extractPromptAndSystem(params);
       return runFoundationStream(this.foundationModel, {
@@ -692,7 +718,7 @@ export class IosElizaAgentHost {
           : undefined,
       });
     };
-    const embedHandler: ModelHandler<Record<string, unknown>, number[]> = async (_agent, params) => {
+    const embedHandler = async (_agent: IAgentRuntime, params: unknown): Promise<number[]> => {
       if (!this.foundationModel) return [];
       const rec = asRecord(params);
       const rawText = typeof params === "string" ? params : asString(rec.text) ?? asString(rec.input) ?? "dimension probe";
@@ -704,14 +730,14 @@ export class IosElizaAgentHost {
     const registerable = rt as unknown as {
       registerModel(
         type: string,
-        handler: ModelHandler<Record<string, object>, object>,
+        handler: (runtime: IAgentRuntime, params: unknown) => Promise<unknown>,
         provider: string,
         priority: number,
         metadata?: Record<string, unknown>,
       ): void;
     };
-    registerable.registerModel("TEXT_SMALL", textHandler as unknown as ModelHandler<Record<string, object>, object>, "apple-foundation-models", 100, localMeta);
-    registerable.registerModel("TEXT_LARGE", textHandler as unknown as ModelHandler<Record<string, object>, object>, "apple-foundation-models", 100, localMeta);
+    registerable.registerModel("TEXT_SMALL", textHandler, "apple-foundation-models", 100, localMeta);
+    registerable.registerModel("TEXT_LARGE", textHandler, "apple-foundation-models", 100, localMeta);
     registerable.registerModel("TEXT_EMBEDDING", embedHandler, "apple-natural-language", 100, { local: true });
 
     await rt.registerPlugin(buildAlphaViewsPlugin());
@@ -789,11 +815,11 @@ export class IosElizaAgentHost {
       if (result && result.success) {
         actionResults.push({
           action: action.name,
-          actionName: action.name,
-          success: true,
-          ...(result.text ? { text: result.text } : {}),
-          ...(result.values ? { values: result.values } : {}),
-          ...(result.data ? { data: result.data } : {}),
+          data: {
+            ...(result.data ? asRecord(result.data) : {}),
+            ...(result.values ? { values: result.values } : {}),
+            ...(result.text ? { text: result.text } : {}),
+          },
         });
         if (result.text) actionTexts.push(result.text);
         break;
@@ -1027,6 +1053,7 @@ export class IosElizaAgentHost {
       if (method === "GET") {
         const conversations = this.conversations.list().map((c) => ({
           id: c.id,
+          roomId: c.roomId,
           title: c.title,
           createdAt: c.createdAt,
           updatedAt: c.updatedAt,
@@ -1040,6 +1067,7 @@ export class IosElizaAgentHost {
           data: {
             conversation: {
               id: created.id,
+              roomId: created.roomId,
               title: created.title,
               createdAt: created.createdAt,
               updatedAt: created.updatedAt,
@@ -1062,6 +1090,7 @@ export class IosElizaAgentHost {
         data: {
           conversation: {
             id: forked.id,
+            roomId: forked.roomId,
             title: forked.title,
             createdAt: forked.createdAt,
             updatedAt: forked.updatedAt,
