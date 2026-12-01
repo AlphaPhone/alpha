@@ -151,8 +151,9 @@ They stay out of Terraform, service-account JSON files, VM metadata, and the pre
 Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the reviewed
 `main` commit and approve its `release` deployment to verify the public fingerprints.
 
-1. Prepare a private, reviewed **input snapshot** in the Alpha project. Its ext4 filesystem
-   contains `aosp/` and `otatools.zip` at its root. The source tree
+1. Prepare a private, reviewed **input snapshot** in the Alpha project. The bake mounts
+   the whole disk device directly. Use an ext4 filesystem starting at byte zero on a
+   dedicated data disk, with `aosp/` and `otatools.zip` at its root. The source tree
    includes the pinned manifest Git repositories, exact project list and local manifests,
    stock vendor inventory and declared overrides. Start from a clean source-only checkout
    with self-contained Git objects and links, with neither build output nor a previous
@@ -194,7 +195,41 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
    Preserve its required reviewers. When the AOSP/Eliza pin, the offline dependencies,
    or trusted tools change, bake a new version and enroll the reviewed image.
 
+On the Linux computer holding the source, set `INPUT_ROOT` to the mount point of
+the prepared ext4 disk and run this from the reviewed Alpha checkout. The first
+comparison checks that every locked path appears in the project list. The second
+checks the exact bytes of the project list and both manifest files. Use the SHA-256
+of the independently reviewed OTA tools as `OTATOOLS_SHA256`.
+
 ```bash
+(
+  set -euo pipefail
+  lock=$(realpath .eliza/packages/os/aosp/sources/pixel10a-stallion.json)
+  cd "${INPUT_ROOT:?}/aosp"
+  jq -r '.projects[].path' "$lock" | LC_ALL=C sort | cmp - .repo/project.list
+  jq -r '.manifest.configuration[] | "\(.sha256)  \(.path)"' "$lock" |
+    sha256sum --check --strict
+  cd ..
+  printf '%s  otatools.zip\n' "${OTATOOLS_SHA256:?}" | sha256sum --check --strict
+)
+```
+
+Once the source-only disk is in the Alpha project and unmounted, snapshot it and
+retain its exact ID for the bake. `SOURCE_DISK` and `SOURCE_ZONE` identify that
+disk. Choose an unused `SOURCE_SNAPSHOT` name. [Google Cloud snapshot command](https://docs.cloud.google.com/sdk/gcloud/reference/compute/snapshots/create)
+
+```bash
+gcloud compute snapshots create "$SOURCE_SNAPSHOT" --project=alpha-aosp-lab-20261024 \
+  --source-disk="$SOURCE_DISK" --source-disk-zone="$SOURCE_ZONE" --storage-location=us-east1
+SOURCE_SNAPSHOT_ID=$(gcloud compute snapshots describe "$SOURCE_SNAPSHOT" \
+  --project=alpha-aosp-lab-20261024 --format='value(id)')
+```
+
+```bash
+ubuntu=$(gcloud compute images describe-from-family ubuntu-2404-lts-amd64 \
+  --project=ubuntu-os-cloud --format=json)
+UBUNTU_IMAGE=$(jq -er '.name' <<< "$ubuntu")
+UBUNTU_IMAGE_ID=$(jq -er '.id' <<< "$ubuntu")
 bash infra/pixel-release/image/bake.sh "$(git rev-parse HEAD)" \
   "$UBUNTU_IMAGE" "$UBUNTU_IMAGE_ID" "$SOURCE_SNAPSHOT" "$SOURCE_SNAPSHOT_ID" \
   "$OTATOOLS_SHA256" "$BAKE_SUBNET" "$NEW_IMAGE_NAME"
@@ -348,6 +383,21 @@ and read back the anonymous archive and manifest.
 
 ### OS updater enrollment on GCP
 
+The four cable drills exercise the phone's recovery and slot transitions. The disabled
+Android updater exits before it reads its private journal or collects cached payloads.
+For [cache retention](https://github.com/AlphaPhone/alpha/issues/890), retain the pinned
+SDK test results and the spare's observed storage use under repeated offers. For
+[applied-candidate recovery](https://github.com/AlphaPhone/alpha/issues/891), record
+the release owner's withdrawal policy, the journal and slot observations for applied B
+when its offer changes, and the result of an ordinary reboot.
+
+Collect native updater evidence on an owner-approved isolated spare after all four
+drills and the initial signed production publication. This requires a qualified lab setup
+with an enabled signed baseline, a newer enabled signed target and a controlled HTTPS
+feed. Record the build identities, feed, actual engine decisions and boot outcome.
+The production workflow uses Alpha's public OS feed. Keep fleet enrollment pending
+while the private qualification setup or device evidence is outstanding.
+
 Once the owner has performed the four physical drills and verified the public production OTA,
 record the results and each of the [OS gates](../spec/release/os.md) with
 `pnpm --filter @repo/app aosp os --ledger FILE`. Record each observed result and end the ledger
@@ -380,6 +430,8 @@ After the change reaches `main`, the next qualified launcher publication starts 
 GCP workflow. The builder applies the enrollment against the reviewed makefile and stores its
 receipt. Both the build and signing steps check the compiled updater state in their archives.
 For an enrolled build they also verify the updater's channel URL and certificate digest.
+A stock or test-key phone first needs physical provisioning onto the production release-key
+baseline. A launcher update changes only the app.
 Install this first signed, enabled image once on the backed-up, release-key pilot under the
 physical operator's control. Build, sign and publish a newer compatible OS release through
 the same workflow, then verify that the enrolled pilot downloads, installs and boots that
