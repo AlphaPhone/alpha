@@ -434,6 +434,37 @@ describe("Account", () => {
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "choosePlan", tier: "Pro", reviewed, signIn, standing: "Unfunded", origin: "ByOwner", elsewhere: false, now: untimed })));
   };
 
+  it('keeps the second sign-in’s checkout usable when the first confirmation arrives late (spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async () => {
+    const held = Promise.withResolvers<void>();
+    const { scene, runtime } = await bootFreeAccount({ checkoutStatus: "embedded", confirmCheckoutStatus: "completed", holdConfirmation: held.promise });
+    const free = scene.snapshot;
+    const owner = () => runtime.runPromise(Session.Machine.use((m) => m.get())).then(Session.currentSignIn);
+    const choose = async (signIn: number) => {
+      await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
+      await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+      await reviewAndChoosePro(runtime, signIn);
+    };
+    const former = await owner();
+    const priorRead = (await runtime.runPromise(Plan.Machine.use((m) => m.get()))).check.ticket;
+    await choose(former);
+    await vi.waitFor(() => expect(scene.holdConfirmation).toBeUndefined());
+    scene.userId = "different-owner";
+    scene.credentialId = "other-credential";
+    scene.snapshot = free;
+    scene.checkoutStatus = "open";
+    await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "restart" })));
+    await waitFor(runtime, Session.Machine, (s) => Session.currentSignIn(s) > former);
+    const current = await owner();
+    await waitFor(runtime, Plan.Machine, (p) => p.check.ticket > priorRead && p.standing === "Unfunded");
+    await choose(current);
+    await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://checkout.stripe.test/session/cs_2"]));
+    held.resolve();
+    await drawn(() => runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 10 })));
+    await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "stopWaiting", now: untimed })));
+    await waitFor(runtime, Billing.Machine, (b) => b.confirm.outcome !== "Sent");
+    expect((await runtime.runPromise(Billing.Machine.use((m) => m.get()))).notice).toBe("PlanActive");
+  });
+
   it("handles checkout, plan upgrade/cancel/keep quotes, gift redemption, and referrals (spec/app/account/billing.md, \"Story: Pay in the browser\")", async () => {
     const { alpha, scene, runtime } = await bootFreeAccount();
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
