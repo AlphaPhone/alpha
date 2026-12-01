@@ -294,6 +294,8 @@ pure def sometimesTwoChecksFailedInARow(s: Updates): bool = s.misses >= 2
 
 ### Alpha checks on its own only while on screen, when a check is due, and never during another check or an install
 
+If Alpha comes back on screen while the scheduler is reading the clock, a due check starts on that return to Home.
+
 ```quint
 type Effect =
   | CheckFeed({ ticket: int })

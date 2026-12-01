@@ -1,5 +1,5 @@
 // spec/app/update/index.md, "Story: Read the update channel"; spec/app/update/index.md, "Story: Check for updates"; spec/app/update/index.md, "Story: Install an update"; spec/app/update/index.md, "Story: Start again where Alpha left off"
-import { LauncherClock, LauncherUpdate, UpdateNames, followLauncher, updateNames } from "@elizaos/os-bridges"
+import { LauncherClock, LauncherUpdate, UpdateNames, followLauncher, scheduleLauncherUpdates, updateNames } from "@elizaos/os-bridges"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { Machine as Bar } from "../../gen/app__phone__call.effect.vibe"
 import * as Pages from "../../gen/app__settings.effect.vibe"
@@ -224,30 +224,12 @@ const activity = started(effect {
     (fact) => contained(updates.send({ type: "observeActivity", activity: fact }), "observing activity for updates"))
 }, "following the owner's activity for updates")
 
-/** The earliest future time a check falls due or a put-off automatic update may be tried again, while Alpha is on screen and free. */
-function nextWake(state: Updates.Updates, now: number): Option.Option<number> {
-  if (!state.visible || !Updates.free(state)) return Option.none()
-  const check = state.checked === "Never" ? 0 : state.checkedAt + (state.checked === "Missed" ? Updates.backoff(state.misses) : Updates.interval)
-  const candidates = [check, ...(state.deferrals > 0 ? [state.retryAt] : [])].filter((at) => at > now)
-  return candidates.length > 0 ? Option.some(Math.min(...candidates)) : Option.none()
-}
-
 // spec/app/update/index.md, "Alpha checks on its own only while on screen, when a check is due, and never during another check or an install"; spec/app/update/index.md, "An automatic update starts only on screen, with the owner idle, the phone quiet, Android's permission, and an offer from a check that succeeded"
-const schedule = started(effect {
+export const scheduleAutomaticUpdates = effect {
   const updates = try Updates.Machine
   const time = try Time
-  for (;;) {
-    const state = try updates.get()
-    const now = try time.now()
-    const due: Event | undefined = Updates.canStartAutomatically(state, now) ? { type: "startAutomatically", now: untimed }
-      : Updates.canPoll(state, now) ? { type: "poll", now: untimed } : undefined
-    if (due !== undefined && (try contained(updates.send(due), "the update schedule"))) continue
-    const next = nextWake(state, now)
-    const changed = Stream.runHead(Stream.drop(updates.changes, 1))
-    if (Option.isSome(next)) try race(Effect.asVoid(changed), time.until(next.value))
-    else try changed
-  }
-}, "the update schedule")
+  provide LauncherUpdate.Machine = updates, LauncherClock = time { try scheduleLauncherUpdates() }
+}
 
 /** Alpha's launcher updates, from launch: checks and automatic updates run whether or not Settings was ever opened. */
-export const updating = together(names, engagements, systemUpdater, machine, phone, shown, activity, schedule, notesReported, readSystemUpdater)
+export const updating = together(names, engagements, systemUpdater, machine, phone, shown, activity, started(scheduleAutomaticUpdates, "the update schedule"), notesReported, readSystemUpdater)
