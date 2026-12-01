@@ -1,0 +1,207 @@
+locals {
+  instance_path = "projects/${local.project}/zones/${local.zone}/instances/${local.name}"
+  disk_path     = "projects/${local.project}/zones/${local.zone}/disks/${local.name}"
+  object_path   = "projects/_/buckets/${local.artifact_bucket}/objects"
+  build_path    = "${local.object_path}/pixel-builds/"
+  ota_path      = "${local.object_path}/signed/os-ota/"
+  guest_files = {
+    build = ["receipt.json", "target-files.zip", "physical-product.json"]
+    sign  = ["receipt.json", "release-record.json", "signed-target-files.zip", "fastboot-image.zip", "avb_pkmd.bin"]
+  }
+  guest_objects = {
+    for lane, files in local.guest_files : lane => format(
+      "resource.name.startsWith('%s') && (%s)",
+      local.build_path,
+      join(" || ", [for file in files : "resource.name.endsWith('/${lane}/${file}')"]),
+    )
+  }
+  delivered_objects = "resource.name.startsWith('${local.object_path}/delivered/')"
+  ota_objects       = "resource.name.startsWith('${local.ota_path}') && resource.name.endsWith('/ota.zip')"
+  guest_read_objects = {
+    build = [local.delivered_objects, local.guest_objects.build]
+    sign  = [local.guest_objects.build, local.guest_objects.sign, local.ota_objects]
+  }
+  guest_write_objects = {
+    build = [local.guest_objects.build]
+    sign  = [local.guest_objects.sign, local.ota_objects]
+  }
+}
+
+resource "google_service_account" "dispatch" {
+  project      = local.project
+  account_id   = "alpha-pixel-dispatch"
+  display_name = "Alpha Pixel release workflow"
+  depends_on   = [google_project_service.release]
+}
+
+resource "google_service_account" "guest" {
+  for_each = local.guest_ips
+
+  project      = local.project
+  account_id   = "alpha-pixel-${each.key}"
+  display_name = "Alpha Pixel release ${each.key} VM"
+  depends_on   = [google_project_service.release]
+}
+
+resource "google_iam_workload_identity_pool" "release" {
+  project                   = local.project
+  workload_identity_pool_id = local.name
+  display_name              = "Alpha Pixel releases"
+  depends_on                = [google_project_service.release]
+}
+
+resource "google_iam_workload_identity_pool_provider" "github" {
+  project                            = local.project
+  workload_identity_pool_id          = google_iam_workload_identity_pool.release.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github-main"
+  display_name                       = "Protected main Pixel workflow"
+
+  attribute_mapping = {
+    "google.subject"          = "assertion.sub"
+    "attribute.repository_id" = "assertion.repository_id"
+  }
+  attribute_condition = join(" && ", [
+    "assertion.repository_id == '${local.repository_id}'",
+    "assertion.repository_owner_id == '${local.owner_id}'",
+    "assertion.ref == 'refs/heads/main'",
+    "assertion.environment == 'release'",
+    "assertion.workflow_ref == '${local.workflow_ref}'",
+    "assertion.event_name == 'workflow_dispatch'",
+  ])
+
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_service_account_iam_member" "github_dispatch" {
+  service_account_id = google_service_account.dispatch.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.release.name}/attribute.repository_id/${local.repository_id}"
+  depends_on         = [google_iam_workload_identity_pool_provider.github]
+}
+
+resource "google_service_account_iam_member" "dispatch_act_as" {
+  for_each = google_service_account.guest
+
+  service_account_id = each.value.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = google_service_account.dispatch.member
+}
+
+resource "google_project_iam_custom_role" "dispatch_compute" {
+  project     = local.project
+  role_id     = "alphaPixelDispatchCompute"
+  title       = "Alpha Pixel dispatch compute"
+  description = "Dispatch release VMs and inspect their boot disks and SSH identity."
+  permissions = [
+    "compute.disks.create",
+    "compute.disks.get",
+    "compute.instances.create",
+    "compute.instances.delete",
+    "compute.instances.get",
+    "compute.instances.getGuestAttributes",
+    "compute.instances.osAdminLogin",
+    "compute.instances.osLogin",
+    "compute.instances.setMetadata",
+    "compute.instances.setServiceAccount",
+    "compute.machineTypes.get",
+    "compute.projects.get",
+    "compute.zoneOperations.get",
+    "compute.zones.get",
+    "resourcemanager.projects.get",
+  ]
+}
+
+resource "google_project_iam_member" "dispatch_compute" {
+  project = local.project
+  role    = google_project_iam_custom_role.dispatch_compute.name
+  member  = google_service_account.dispatch.member
+
+  condition {
+    title       = "alpha_pixel_release_compute"
+    description = "Release instance and boot disk names plus project-level creation and operation checks."
+    expression  = <<-CEL
+      (resource.type == 'compute.googleapis.com/Instance' && (resource.name.startsWith('${local.instance_path}-build-') || resource.name.startsWith('${local.instance_path}-sign-'))) ||
+      (resource.type == 'compute.googleapis.com/Disk' && (resource.name.startsWith('${local.disk_path}-build-') || resource.name.startsWith('${local.disk_path}-sign-'))) ||
+      (resource.type != 'compute.googleapis.com/Instance' && resource.type != 'compute.googleapis.com/Disk')
+    CEL
+  }
+}
+
+resource "google_project_iam_custom_role" "dispatch_subnet" {
+  project     = local.project
+  role_id     = "alphaPixelDispatchSubnet"
+  title       = "Alpha Pixel dispatch subnet"
+  description = "Use the private release subnet without external IP addresses."
+  permissions = ["compute.subnetworks.get", "compute.subnetworks.use"]
+}
+
+resource "google_compute_subnetwork_iam_member" "dispatch_subnet" {
+  project    = local.project
+  region     = local.region
+  subnetwork = google_compute_subnetwork.release.name
+  role       = google_project_iam_custom_role.dispatch_subnet.name
+  member     = google_service_account.dispatch.member
+}
+
+resource "google_compute_image_iam_member" "dispatch_image" {
+  project = local.project
+  image   = data.google_compute_image.release.name
+  role    = "roles/compute.imageUser"
+  member  = google_service_account.dispatch.member
+}
+
+resource "google_project_iam_member" "dispatch_iap" {
+  project = local.project
+  role    = "roles/iap.tunnelResourceAccessor"
+  member  = google_service_account.dispatch.member
+
+  condition {
+    title       = "alpha_pixel_release_iap"
+    description = "SSH only to the two private release VM addresses."
+    expression  = "destination.port == 22 && (${join(" || ", [for ip in values(local.guest_ips) : "destination.ip == '${ip}'"])})"
+  }
+}
+
+resource "google_project_iam_custom_role" "read_object" {
+  project     = local.project
+  role_id     = "alphaPixelReadObject"
+  title       = "Alpha Pixel read artifact"
+  permissions = ["storage.objects.get"]
+}
+
+resource "google_project_iam_custom_role" "create_object" {
+  project     = local.project
+  role_id     = "alphaPixelCreateObject"
+  title       = "Alpha Pixel create artifact"
+  permissions = ["storage.objects.create"]
+}
+
+resource "google_storage_bucket_iam_member" "guest_read_objects" {
+  for_each = local.guest_read_objects
+
+  bucket = local.artifact_bucket
+  role   = google_project_iam_custom_role.read_object.name
+  member = google_service_account.guest[each.key].member
+
+  condition {
+    title       = "alpha_pixel_${each.key}_read_objects"
+    description = "Read approved artifact paths by exact name and generation."
+    expression  = "resource.type == 'storage.googleapis.com/Object' && ((${join(") || (", each.value)}))"
+  }
+}
+
+resource "google_storage_bucket_iam_member" "guest_create_objects" {
+  for_each = local.guest_write_objects
+
+  bucket = local.artifact_bucket
+  role   = google_project_iam_custom_role.create_object.name
+  member = google_service_account.guest[each.key].member
+
+  condition {
+    title       = "alpha_pixel_${each.key}_create_objects"
+    description = "Create release artifacts in the paths owned by this VM."
+    expression  = "resource.type == 'storage.googleapis.com/Object' && ((${join(") || (", each.value)}))"
+  }
+}

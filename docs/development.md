@@ -130,6 +130,109 @@ Host JVM checks for AOSP Fresh Presets (including the `OverlayManager` `RuntimeE
 python3 apps/app/aosp/branding/provision/test_fresh_presets.py
 ```
 
+### Cut a Pixel release from GitHub
+
+The launcher and OS have separate public channels. Publishing a voice-qualified launcher on
+`main` queues [the Pixel workflow](../.github/workflows/release-pixel.yml). It builds and
+signs a disabled Pixel 10a production image privately. A release owner publishes the OS
+pilot separately after hardware qualification. The compile and signing machines are created
+for the run and deleted afterwards. Compute Engine also enforces a shutdown deadline with
+automatic deletion if the runner disappears.
+
+**Set up the GCP project once.** The administrator needs Compute Engine, service enablement,
+service-account and workload identity administration, project and artifact-bucket IAM, and
+network provisioning access in `alpha-aosp-lab-20261024` (project number `484320254111`).
+Use a project-authorized Google session and authenticated Terraform Application Default
+Credentials, for example `gcloud auth application-default login` on an administrator's
+workstation. Use an IAM-authorized shell with GitHub release-environment administration
+for the two image variables below. Runtime authentication uses GitHub OIDC. The existing
+five secrets in the protected GitHub `release` environment supply both enrolled identities.
+They stay out of Terraform, service-account JSON files, VM metadata, and the prepared image.
+Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the reviewed
+`main` commit and approve its `release` deployment to verify the public fingerprints.
+
+1. Prepare a private, reviewed **input snapshot** in the Alpha project. Its ext4 filesystem
+   contains `aosp/`, `otatools.zip` and `key-mapping.json` at its root. The source tree
+   includes the pinned manifest Git repositories, exact project list and local manifests,
+   stock vendor inventory and declared overrides. Start from a clean source-only checkout
+   with self-contained Git objects and links, with neither build output nor a previous
+   `vendor/alphaphone` stage. Keep personal home directories, SSH keys, Git credentials and
+   other project data out of this disk. The source lock checks the required Soong patch.
+   Build and review the host OTA tools from the admitted source, then record the archive's
+   SHA-256 independently. It must unpack `bin/sign_target_files_apks`,
+   `bin/ota_from_target_files` and `bin/img_from_target_files` with their supporting tools.
+   The reviewed JSON map contains `keyMap` from each unsigned APK certificate path
+   (without `.x509.pem`) to an enrolled key name and `apexKeys` from each non-presigned
+   APEX filename to its enrolled `container` and `payload` key names. Keep the delivered
+   launcher presigned. Hash the exact map and record its review with the tools and source.
+2. From a clean reviewed Alpha `main` checkout, run the bake command below. Supply the
+   **name and numeric ID** of a specific Ubuntu 24.04 amd64 image in `ubuntu-os-cloud`
+   and of the source snapshot. Choose an existing `us-east1` bake subnet with outbound
+   access for public packages, GitHub, Android and Google's stock archive. The bake VM
+   uses no service account and mounts a private clone of the input snapshot read-only.
+   It verifies the SDK's physical-source lock and builds the offline Node/pnpm dependencies.
+   Allow quota for a temporary copy of the input disk and a 1,500 GB boot disk during
+   baking. Regular builds use a 64-vCPU N2 high-memory VM with a 1,500 GB disk. Signing
+   uses a separate 32-vCPU VM with a fresh disk from the same identified image.
+3. Apply the release [Terraform module](../infra/pixel-release/main.tf). Use your
+   organization's protected Terraform state storage, retain it for later changes, and
+   inspect the plan before applying. The module configures the APIs, private network,
+   OS Login over IAP, main-workflow identity federation and dedicated Google identities.
+   The builder can read delivered APKs and create build artifacts. The signer can read
+   those artifacts and create private signed releases. The release machines have no public
+   address. The compiler receives no signing secrets.
+4. Record the exact output image link and ID in the main-only `release` environment.
+   Preserve its required reviewers. When the AOSP/Eliza pin, the offline dependencies,
+   trusted tools or key map change, bake a new version and enroll the reviewed image.
+
+```bash
+bash infra/pixel-release/image/bake.sh "$(git rev-parse HEAD)" \
+  "$UBUNTU_IMAGE" "$UBUNTU_IMAGE_ID" "$SOURCE_SNAPSHOT" "$SOURCE_SNAPSHOT_ID" \
+  "$OTATOOLS_SHA256" "$KEY_MAPPING_SHA256" "$BAKE_SUBNET" "$NEW_IMAGE_NAME"
+
+terraform -chdir=infra/pixel-release init
+terraform -chdir=infra/pixel-release plan -var="image_name=$NEW_IMAGE_NAME" -out=pixel.tfplan
+terraform -chdir=infra/pixel-release apply pixel.tfplan
+image_vars=$(terraform -chdir=infra/pixel-release output -json github_release_environment_variables)
+for name in PIXEL_RELEASE_IMAGE PIXEL_RELEASE_IMAGE_ID; do
+  gh variable set "$name" --repo AlphaPhone/alpha --env release \
+    --body "$(jq -er --arg name "$name" '.[$name]' <<< "$image_vars")"
+done
+```
+
+**For each release**, promote the reviewed source to `main` and use the
+[launcher release procedure](../CONTRIBUTING.md#releasing).
+
+1. Review the unsigned candidate and the SHA-256 of its signing plan. Dispatch the
+   launcher workflow's `deliver` operation on `main`, then approve its protected job.
+   Obtain the signed APK through the private storage receipt at its exact generation.
+2. On a phone, voice-qualify those exact bytes. Record the APK SHA-256 and every required
+   Cartesia check in the HTTPS qualification record. Run `publish` on `main` with the
+   delivery run ID and evidence URL, approve it, and read back the public launcher manifest.
+   Phones on v1174 take this launcher once through **Settings → General → Install update**.
+3. Open the automatically queued **release-pixel** run. It verifies the publication,
+   current stable manifest, private receipt, and candidate ancestry. Approve **build** on
+   the reviewed main SHA and enrolled image. A longer build may request a **finish-build**
+   approval while the original VM is still running. Review the `pixel-build-<attempt>`
+   receipt, including the source lock, launcher digest, target-files digest and storage
+   generation. Approve **sign**. The temporary signer checks these inputs, verifies the
+   embedded APK, proves custody, and uses the full-image signer. Download
+   `pixel-sign-<attempt>` for the production fingerprint, OTA, fastboot image, verified
+   boot metadata, signed target-files and release record with their private locations.
+4. Qualify the signed baseline and a newer signed OTA on a backed-up spare. Record the
+   four Pixel recovery drills and retain the known-good image under the build and recovery
+   issues. To publish the qualified OTA, dispatch `release-os-ota-publish` on `main`
+   with the signing receipt's `ota.object`, `ota.generation`, `ota.sha256`, the reviewed
+   `workflow_commit` and a new immutable ZIP asset name. Approve the protected job and
+   read the public manifest and ZIP back. Enable the OS updater only after the recovery,
+   publication and device gates below have passed.
+
+A failed Pixel build can be dispatched again on the same reviewed main SHA with
+`gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"`.
+Use a fresh run for a failed or partially stored release. Output writes are create-only.
+An earlier launcher publication can be reused only while its manifest is still live, its
+main commit still matches the dispatch, and its Pixel input artifact exists.
+
 ### Pixel 10a production build and OTA
 
 Use the reviewed Alpha commit and its `eliza.lock.json` on the Linux AOSP

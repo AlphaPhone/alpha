@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { Cause, Effect, Exit } from "effect";
@@ -10,8 +10,8 @@ import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import {
-  type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osArchiveUrl, osBuildOf,
-  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, readBack, release,
+  type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osArchiveUrl, osBuildOf,
+  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, readBack, release, withPixelSigningKeys,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
 
@@ -629,8 +629,27 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
     const enrolled = { certificates, avbSha256: digestOf(avb.avb), appSigner, bits, publicDirectory: committed };
     // spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"
     expect(custodyProof({ secrets, enrolled, scratch: directory }).custody).toEqual({ pairs: 12, matching: 12, distinct: true, testKeys: false });
+    const existing = readdir(directory).sort();
+    expect(() => withPixelSigningKeys({ secrets, enrolled, scratch: directory }, (material) => {
+      expect(statSync(material).mode & 0o777).toBe(0o700);
+      expect(readdir(material).sort()).toEqual([
+        ...names.flatMap((name) => [`${name}.pk8`, `${name}.x509.pem`]),
+        ...["apex_payload", "avb"].flatMap((name) => [`${name}.avbpubkey`, `${name}.pem`, `${name}.pub.pem`]),
+        "avb_pkmd.bin",
+      ].sort());
+      expect(readdir(material).every((name) => (statSync(join(material, name)).mode & 0o777) === 0o600)).toBe(true);
+      const key = openssl("pkcs8", "-nocrypt", "-inform", "DER", "-in", join(material, "platform.pk8"));
+      expect(createPublicKey(key).export({ type: "spki", format: "der" })).toEqual(
+        createPublicKey(readFileSync(join(committed, "platform.x509.pem"))).export({ type: "spki", format: "der" }),
+      );
+      expect(readFileSync(join(material, "avb_pkmd.bin"))).toEqual(avb.avb);
+      throw new Error("signing stopped");
+    })).toThrow("signing stopped");
+    expect(readdir(directory).sort()).toEqual(existing);
     copyFileSync(join(committed, "media.x509.pem"), join(committed, "platform.x509.pem"));
     expect(custodyProof({ secrets, enrolled, scratch: directory }).custody).toEqual({ pairs: 12, matching: 11, distinct: true, testKeys: false });
+    expect(() => withPixelSigningKeys({ secrets, enrolled, scratch: directory }, () => "signed")).toThrow("not the enrolled keys");
+    expect(readdir(directory).sort()).toEqual(existing);
   }, 300_000);
 });
 
@@ -653,6 +672,23 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     execFileSync("zip", ["-qrX", join(directory, `${name}.zip`), "."], { cwd: root });
     return join(directory, `${name}.zip`);
   };
+
+  it("refuses Pixel archives that select an executable tool, bring a hook or target user data before signing (spec/release/index.md, \"Story: Sign a release\")", () => {
+    const directory = scratch();
+    const misc = "ab_update=true\navb_avbtool=avbtool\ntool_extensions=vendor/google_devices/stallion/../common\n";
+    const admitted = { "META/misc_info.txt": misc, "META/ab_partitions.txt": "system\nvendor\n", "SYSTEM/build.prop": "ro.system.build.type=user\n" };
+    expect(() => admitPixelTargetFiles(zipped(directory, "pixel-user", admitted))).not.toThrow();
+    for (const [name, updates] of [
+      ["tool", { "META/misc_info.txt": misc.replace("avb_avbtool=avbtool", "avb_avbtool=/unreviewed/avbtool") }],
+      ["helper", { "META/misc_info.txt": `${misc}avb_boot_add_hash_footer_args=--signing_\"helper\" helper\n` }],
+      ["extension", { "META/misc_info.txt": misc.replace("vendor/google_devices/stallion/../common", "other") }],
+      ["hook", { "META/releasetools.pyc": "unreviewed" }],
+      ["data", { "META/ab_partitions.txt": "system\nuserdata\n" }],
+      ["debug", { "SYSTEM/build.prop": "ro.build.type=userdebug\n" }],
+    ] as const) {
+      expect(() => admitPixelTargetFiles(zipped(directory, name, { ...admitted, ...updates }))).toThrow(ReleaseRefused);
+    }
+  });
 
   it("admits only the reviewed text of a plan that names one reviewed build, a reviewed producer and the pinned tools", async () => {
     const bytes = text(plan);

@@ -1,0 +1,216 @@
+name: release-pixel
+run-name: Pixel 10a release for launcher publication ${{ inputs.publish_run }}.${{ inputs.publish_attempt }}
+on:
+  workflow_dispatch:
+    inputs:
+      publish_run:
+        description: Main launcher release workflow run that published the qualified APK
+        required: true
+        type: string
+      publish_attempt:
+        description: Its successful publish job attempt
+        required: true
+        type: string
+        default: '1'
+
+concurrency:
+  group: alpha-production-pixel-compute
+  queue: max
+permissions: {}
+
+env:
+  VM: .github/actions/pixel-vm/transport.sh
+
+jobs:
+  admit:
+    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Verify the exact main publication and successful publish job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.publish_run }}
+          ATTEMPT: ${{ inputs.publish_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN" =~ ^[1-9][0-9]*$ && "$ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          base="repos/$GITHUB_REPOSITORY/actions/runs/$RUN/attempts/$ATTEMPT"
+          gh api "$base" | jq -e --arg sha "$GITHUB_SHA" '
+            .head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch" and
+            .path == ".github/workflows/release.yml" and .head_repository.id == 1396333361'
+          gh api "$base/jobs" | jq -e '[.jobs[] | select(.name == "publish" and .conclusion == "success")] | length == 1'
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: pixel-launcher-${{ inputs.publish_attempt }}
+          run-id: ${{ inputs.publish_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/published
+      - name: Bind the published manifest, public channel, delivered bytes and source candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/published"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 \
+            https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json > live.json
+          jq -en --slurpfile live live.json --slurpfile m alpha-update-stable.json \
+            --slurpfile r private-storage-receipt.json --slurpfile l run.json '
+            $m[0] == $live[0] and $m[0].schema == "alpha-update/v1" and $m[0].variant == "launcher" and
+            $m[0].sha256 == $r[0].sha256 and $m[0].sizeBytes == $r[0].bytes and
+            $m[0].versionCode == $r[0].number and $l[0].state.number == $r[0].number and
+            $l[0].state.qualifiedAt > 0 and $l[0].state.apkVerified == true'
+          candidate=$(jq -er '.candidateRunId | numbers | tostring | select(test("^[1-9][0-9]*$"))' private-storage-receipt.json)
+          source=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate" | jq -er '
+            select(.head_repository.id == 1396333361 and .path == ".github/workflows/release.yml" and
+            .event == "push" and .conclusion == "success" and (.head_branch == "main" or .head_branch == "develop"))
+            | .head_sha | select(test("^[0-9a-f]{40}$"))')
+          gh api "repos/$GITHUB_REPOSITORY/compare/$source...$GITHUB_SHA" |
+            jq -e --arg source "$source" '.merge_base_commit.sha == $source and (.status == "ahead" or .status == "identical")'
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: pixel-delivery-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/published/private-storage-receipt.json
+          if-no-files-found: error
+          retention-days: 14
+      - id: attempt
+        run: echo "number=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+    outputs:
+      attempt: ${{ steps.attempt.outputs.number }}
+
+  build:
+    needs: admit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PIXEL_ROLE: build
+      PIXEL_ATTEMPT: ${{ needs.admit.outputs.attempt }}
+    outputs:
+      ready: ${{ steps.wait.outputs.ready }}
+      image_id: ${{ steps.image.outputs.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: pixel-delivery-${{ needs.admit.outputs.attempt }}
+          path: ${{ runner.temp }}/delivery
+      - uses: ./.github/actions/pixel-vm
+      - run: bash "$VM" create
+      - id: image
+        run: echo "id=$PIXEL_RELEASE_IMAGE_ID" >> "$GITHUB_OUTPUT"
+      - run: bash "$VM" connect
+      - run: bash "$VM" prepare "$RUNNER_TEMP/delivery/private-storage-receipt.json"
+      - run: bash "$VM" build
+      - id: wait
+        run: bash "$VM" wait 15000
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        if: steps.wait.outputs.ready == 'true'
+        with:
+          name: pixel-build-${{ needs.admit.outputs.attempt }}
+          path: ${{ runner.temp }}/build-receipt.json
+          if-no-files-found: error
+      - if: always() && (steps.wait.outputs.ready != 'false' || failure() || cancelled())
+        run: if test -f "$RUNNER_TEMP/pixel-build/created"; then bash "$VM" delete; fi
+
+  finish-build:
+    needs: [admit, build]
+    if: needs.build.outputs.ready == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PIXEL_ROLE: build
+      PIXEL_ATTEMPT: ${{ needs.admit.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pixel-vm
+      - run: bash "$VM" connect
+      - id: wait
+        run: bash "$VM" wait 19200
+      - run: test "$READY" = true
+        env:
+          READY: ${{ steps.wait.outputs.ready }}
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: pixel-build-${{ needs.admit.outputs.attempt }}
+          path: ${{ runner.temp }}/build-receipt.json
+          if-no-files-found: error
+      - if: always()
+        run: bash "$VM" delete
+
+  sign:
+    needs: [admit, build, finish-build]
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' &&
+      (needs.build.outputs.ready == 'true' || needs.finish-build.result == 'success') }}
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 345
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PIXEL_ROLE: sign
+      PIXEL_ATTEMPT: ${{ needs.admit.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: pixel-build-${{ needs.admit.outputs.attempt }}
+          path: ${{ runner.temp }}/build
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        with:
+          name: pixel-delivery-${{ needs.admit.outputs.attempt }}
+          path: ${{ runner.temp }}/delivery
+      - name: Verify the build used the admitted image and launcher
+        env:
+          BUILT_IMAGE: ${{ needs.build.outputs.image_id }}
+          PIXEL_RELEASE_IMAGE_ID: ${{ vars.PIXEL_RELEASE_IMAGE_ID }}
+        run: |
+          set -euo pipefail
+          test "$BUILT_IMAGE" = "$PIXEL_RELEASE_IMAGE_ID"
+          jq -en --slurpfile build "$RUNNER_TEMP/build/build-receipt.json" --slurpfile delivery "$RUNNER_TEMP/delivery/private-storage-receipt.json" \
+            '$build[0].launcherSha256 == $delivery[0].sha256 and ($delivery[0].sha256 | test("^[a-f0-9]{64}$"))'
+          echo "BUILD_SHA=$(sha256sum "$RUNNER_TEMP/build/build-receipt.json" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
+          echo "LAUNCHER_SHA=$(jq -er .sha256 "$RUNNER_TEMP/delivery/private-storage-receipt.json")" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/pixel-vm
+      - run: bash "$VM" create
+      - run: bash "$VM" connect
+      - run: bash "$VM" prepare "$RUNNER_TEMP/build/build-receipt.json"
+      - name: Send the enrolled keys through the authenticated signer session
+        env:
+          ALPHA_APP_RELEASE_KEYSTORE_B64: ${{ secrets.ALPHA_APP_RELEASE_KEYSTORE_B64 }}
+          ALPHA_APP_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ALPHA_APP_RELEASE_KEYSTORE_PASSWORD }}
+          ALPHA_OS_RELEASE_KEYS_PART1_B64: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PART1_B64 }}
+          ALPHA_OS_RELEASE_KEYS_PART2_B64: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PART2_B64 }}
+          ALPHA_OS_RELEASE_KEYS_PASSPHRASE: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          set +x
+          ulimit -c 0
+          names=(ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD ALPHA_OS_RELEASE_KEYS_PART1_B64 ALPHA_OS_RELEASE_KEYS_PART2_B64 ALPHA_OS_RELEASE_KEYS_PASSPHRASE)
+          node -e 'const keys=process.argv.slice(1);if(keys.some(k=>!process.env[k]))process.exit(1);process.stdout.write(JSON.stringify(Object.fromEntries(keys.map(k=>[k,process.env[k]]))))' "${names[@]}" | (unset "${names[@]}"; bash "$VM" sign)
+      - run: bash "$VM" receipt
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: pixel-sign-${{ needs.admit.outputs.attempt }}
+          path: ${{ runner.temp }}/sign-receipt.json
+          if-no-files-found: error
+          retention-days: 90
+      - if: always()
+        run: if test -f "$RUNNER_TEMP/pixel-sign/created"; then bash "$VM" delete; fi
