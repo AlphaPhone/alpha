@@ -1,6 +1,6 @@
 /* eslint-disable @eslint-react/no-array-index-key -- A reply's blocks and runs are read from its text in order and never move. */
 import { type ComponentProps, Fragment, type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useId, useMemo, useState } from "react";
-import { AudioLines, Copy, CornerUpLeft, GitBranch, Mail, Pencil, Square } from "lucide-react";
+import { ArrowLeft, AudioLines, Copy, CornerUpLeft, Ellipsis, GitBranch, Mail, Pencil, Square } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Mark } from "../Mark.tsx";
 import { AssistantAttachmentChip, type AssistantAttachment } from "./AssistantAttachmentChip.tsx";
@@ -40,7 +40,7 @@ export type AssistantMessageProps = Omit<ComponentProps<"article">, "children"> 
   onOpenLink?: (href: string) => void;
 };
 
-const actionItem = cn(focusRing, "flex min-h-11 shrink-0 items-center gap-2 rounded-option px-3.5 text-sm font-semibold whitespace-nowrap focus-visible:-outline-offset-2 active:bg-accent pointer-fine:hover:bg-accent [&_svg]:size-4 [&_svg]:shrink-0");
+const actionItem = cn(focusRing, "flex min-h-11 shrink-0 items-center gap-1.5 rounded-option px-3 text-sm font-semibold whitespace-nowrap focus-visible:-outline-offset-2 active:bg-accent pointer-fine:hover:bg-accent [&_svg]:size-4 [&_svg]:shrink-0");
 
 /** Alpha's words as the model wrote them; a bare https address opens through `onOpenLink`. */
 function ReplyText({ text, onOpenLink }: { text: string; onOpenLink?: ((href: string) => void) | undefined }): ReactNode {
@@ -87,10 +87,10 @@ export function AssistantMessage({ author, text, quote, attachments = [], childr
   [onOpenLink, owner, text]);
   const bubble = cn("max-w-full text-left text-base", owner ? "rounded-tile rounded-br-box bg-alpha px-4 py-2.75 leading-normal text-alpha-foreground" : "text-body leading-chat");
   const actions = Boolean(onQuote || onCopy || onUseInEmail || onEditAgain || onFork || onReadAloud);
-  const [open, setOpen] = useState<false | "pointer" | "keys">(false);
+  const [open, setOpen] = useState<false | "pointer" | "keys" | "more" | "back">(false);
   const rowId = useId();
-  const close = useCallback(() => setOpen(false), []);
-  const toggle = useCallback(() => setOpen((was) => (was ? false : "pointer")), []);
+  const close = useCallback(() => setOpen(false), [setOpen]);
+  const toggle = useCallback(() => setOpen((was) => (was ? false : "pointer")), [setOpen]);
   const press = useMessageText(actions, hold, { toggle, open: () => setOpen("pointer"), close });
   const dismissible = useCallback((node: HTMLDivElement | null) => {
     if (node) return watchMessageMenu(node, close);
@@ -133,17 +133,26 @@ export function AssistantMessage({ author, text, quote, attachments = [], childr
         </div>
       ) : null}
       {text && actions && open ? (
-        <div ref={dismissible} id={rowId} role="menu" aria-label="Message actions" aria-orientation="horizontal" className={cn("flex max-w-full overflow-x-auto rounded-md bg-secondary p-1", owner ? "self-end" : "self-start")} onKeyDown={(event) => roam(event, close)}>
-          {[
-            onQuote && { key: "reply", act: onQuote, icon: <CornerUpLeft aria-hidden />, text: "Reply" },
-            onCopy && { key: "copy", act: onCopy, icon: <Copy aria-hidden />, text: "Copy", className: "w-25" },
-            onUseInEmail && { key: "email", act: onUseInEmail, icon: <Mail aria-hidden />, text: "Email", label: "Use in email" },
-            onReadAloud && { key: "read", act: onReadAloud, icon: readAloudActive ? <Square aria-hidden /> : <AudioLines aria-hidden />, text: "Read aloud", label: readAloudActive ? "Stop reading" : undefined, className: "text-primary" },
-            onEditAgain && { key: "edit", act: onEditAgain, icon: <Pencil aria-hidden />, text: "Edit", label: "Edit and resend" },
-            onFork && { key: "fork", act: onFork, icon: <GitBranch aria-hidden />, text: "New chat from here" },
-          ].filter((item) => item !== undefined).map((item, index) => (
-            <button key={item.key} type="button" role="menuitem" autoFocus={open === "keys" && index === 0} aria-label={item.label} className={cn(actionItem, item.className)} onClick={item.key === "read" ? item.act : (event) => pick(event, item.act)}>{item.icon}{item.text}</button>
-          ))}
+        <div ref={dismissible} id={rowId} role="menu" aria-label={open === "more" ? "More message actions" : "Message actions"} aria-orientation="horizontal" className={cn("flex max-w-full flex-wrap items-center gap-0.5 rounded-md bg-secondary p-1", owner ? "self-end justify-end" : "self-start")} onKeyDown={(event) => roam(event, open === "more" ? () => setOpen("back") : close)}>
+          {open === "more" && onFork ? (
+            <>
+              <button type="button" role="menuitem" autoFocus className={actionItem} onClick={(event) => pick(event, onFork)}><GitBranch aria-hidden />New chat from here</button>
+              <button type="button" role="menuitem" aria-label="Back to message actions" className={actionItem} onClick={() => setOpen("back")}><ArrowLeft aria-hidden /></button>
+            </>
+          ) : (
+            <>
+              {[
+                onQuote && { key: "reply", act: onQuote, icon: <CornerUpLeft aria-hidden />, text: "Reply" },
+                onCopy && { key: "copy", act: onCopy, icon: <Copy aria-hidden />, text: "Copy" },
+                onUseInEmail && { key: "email", act: onUseInEmail, icon: <Mail aria-hidden />, text: "Email", label: "Use in email" },
+                onReadAloud && { key: "read", act: onReadAloud, icon: readAloudActive ? <Square aria-hidden /> : <AudioLines aria-hidden />, text: "Read aloud", label: readAloudActive ? "Stop reading" : undefined, className: "text-primary" },
+                onEditAgain && { key: "edit", act: onEditAgain, icon: <Pencil aria-hidden />, text: "Edit", label: "Edit and resend" },
+              ].filter((item) => item !== undefined).map((item, index) => (
+                <button key={item.key} type="button" role="menuitem" autoFocus={open === "keys" && index === 0} aria-label={item.label} className={cn(actionItem, item.className)} onClick={item.key === "read" ? item.act : (event) => pick(event, item.act)}>{item.icon}{item.text}</button>
+              ))}
+              {onFork && <button type="button" role="menuitem" aria-haspopup="menu" aria-label="More message actions" autoFocus={open === "back"} className={actionItem} onClick={() => setOpen("more")}><Ellipsis aria-hidden /></button>}
+            </>
+          )}
         </div>
       ) : null}
       {children ? <div className="flex w-full flex-col gap-3">{children}</div> : null}
