@@ -54,6 +54,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: ./.github/actions/prepare-release-tools
       - name: Prepare the signing workspace
         run: |
           set -euo pipefail
