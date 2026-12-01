@@ -58,9 +58,10 @@ The phone once kept each workspace's Slack grant in its own secure store.
 The agent holds them now, so the phone erases that slot whenever Alpha
 starts, which erases nothing once it is gone, and Slack shows the owner
 how to connect a workspace again. Android erases the slot an earlier
-phone shared between Slack and Telegram (`messaging-sessions:v1`) the
-same way, rather than moving its grants on.
+phone shared between Slack and Telegram (`retiredSharedSignIn`) the
+same way, for both apps, rather than moving its grants on.
 
 ```quint
 pure val retiredSlackSignIn: str = "messaging-sessions:slack:v2"
+pure val retiredSharedSignIn: str = "messaging-sessions:v1"
 ```
