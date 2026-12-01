@@ -1,5 +1,5 @@
 // spec/app/phone/index.md, "The phone reports missed calls not yet seen"; spec/app/phone/index.md, "The Voicemail tab is offered only while the carrier's visual voicemail is ready"; spec/app/messages/index.md, "The phone reports how many conversations are unread, for the list and Home"; spec/app/phone/voicemail.md, "The phone reports how many voicemails are unheard, for Home and the tab"
-import { Machine as Messages } from "../../gen/app__messages.effect.vibe"
+import { Machine as Messages, type Messages as MessagesState } from "../../gen/app__messages.effect.vibe"
 import type { Row } from "../../gen/app__home__cards.effect.vibe"
 import { Conversations, titleOf, unreadThreads } from "../messages/messages.vibe"
 import { Machine as Phone } from "../../gen/app__phone.effect.vibe"
@@ -107,7 +107,10 @@ export effect function openUnread(): void!!(Telephony | Messages | Conversations
   const messages = try Messages
   const ready = try Effect.timeoutOption(Stream.runHead(Stream.filter(messages.changes, (s) => s.front && s.pane === "Threads" && s.sms.grant === "Granted")), "3 seconds")
   if (Option.isNone(ready) || Option.isNone(ready.value)) return
-  const unread = (try unreadThreads()) ?? []
-  const only = unread.length === 1 ? try (try Conversations).of({ id: unread[0].id, addresses: unread[0].addresses }) : 0
-  try contained(messages.send({ type: "openUnread", only }), "the unread card")
+  const visit = ready.value.value.list.ticket
+  const here = (s: MessagesState) => s.front && s.pane === "Threads" && s.list.ticket === visit
+  const unread = try unreadThreads()
+  if (unread !== undefined && !(try contained(messages.send({ type: "unreadReported", count: unread.length }, here), "the current unread count"))) return
+  const only = unread?.length === 1 ? try (try Conversations).of({ id: unread[0].id, addresses: unread[0].addresses }) : 0
+  try contained(messages.send({ type: "openUnread", only }, here), "the unread card")
 }

@@ -233,7 +233,8 @@ effect function planned(ticket: number, origin: Origin, travel: Travel, place: n
       .filter((route) => route.geometry.length > 0)
       .slice(0, 3)
       .map((route) => ({
-        meters: Math.round(route.distanceMeters), seconds: Math.round(route.durationSeconds), line: route.geometry.map(pointOf), live: route.traffic === "live",
+        mode: route.mode, providerId: route.providerId, attribution: route.attribution, traffic: route.traffic,
+        meters: Math.round(route.distanceMeters), seconds: Math.round(route.durationSeconds), line: route.geometry.map(pointOf),
         turns: route.steps.map((step) => ({ instruction: step.instruction, at: pointOf(step.coordinate), meters: Math.round(step.distanceMeters), ...(step.maneuver === undefined ? {} : { maneuver: step.maneuver }) })),
       }))
     const first = ways[0]
