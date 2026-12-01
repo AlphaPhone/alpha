@@ -322,11 +322,14 @@ describe("Settings", () => {
     const checkout: CheckoutScene = { starts: [], confirmations: [], opened: [], returned: null, paid: false };
     const world = { ...scene(), phone: true, checkout };
     const { alpha } = await settingsOpen(world);
+    const reviewPlus = async () => {
+      await vi.waitFor(() => expect(document.querySelector('[aria-label="Cloud plan"]')?.textContent).toContain("No plan"));
+      await drawn(() => document.querySelector<HTMLElement>('[role="dialog"] summary')?.click());
+      await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
+      await press("Review Plus subscription");
+    };
     await tap("Account");
-    await vi.waitFor(() => expect(document.querySelector('[aria-label="Cloud plan"]')?.textContent).toContain("No plan"));
-    await drawn(() => document.querySelector<HTMLElement>('[role="dialog"] summary')?.click());
-    await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
-    await press("Review Plus subscription");
+    await reviewPlus();
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Review subscription"]')?.textContent).toContain("$19.50"));
     expect(checkout.starts).toEqual([]);
     await press("Not now");
@@ -342,10 +345,7 @@ describe("Settings", () => {
     await seen(true);
     await until(alpha, accountRuntime(alpha), Session.Machine, (state) => state.authority.includes("cred-new"));
     await until(alpha, accountRuntime(alpha), Access.Machine, (state) => state.read.ticket > asked);
-    await vi.waitFor(() => expect(document.querySelector('[aria-label="Cloud plan"]')?.textContent).toContain("No plan"));
-    await drawn(() => document.querySelector<HTMLElement>('[role="dialog"] summary')?.click());
-    await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
-    await press("Review Plus subscription");
+    await reviewPlus();
     await press("Continue to Stripe");
     await vi.waitFor(() => expect(checkout.opened).toEqual([checkoutUrl]));
     expect(checkout.starts).toHaveLength(1);
