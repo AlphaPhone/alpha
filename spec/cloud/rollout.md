@@ -192,12 +192,12 @@ pure def renderAccepted(problems: List[RenderProblem], namesElizaCloud: bool): b
 > operator reviewed, and to ask a phone to try again rather than serve
 > another.
 
-Once the agent pack carries Telegram's module, which it does not yet
-(`spec/agent/index.md`), the owner's Telegram account is held by the agent on
-the phone, which speaks to Telegram as Alpha’s own Telegram application: the
-agent pack's build takes `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from its
-release configuration, and the agent sends login codes and two-factor proofs
-directly to Telegram. The Cloud already publishes the numeric API ID at
+The agent pack carries Telegram's module (`spec/agent/index.md`): the
+owner's Telegram account is held by the agent on the phone, which speaks to
+Telegram as Alpha’s own Telegram application: the agent pack's build takes
+`TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from its release configuration, and
+the agent sends login codes and two-factor proofs directly to Telegram. The
+Cloud publishes the numeric API ID at
 `GET /.well-known/alpha-telegram` (1 through 2,147,483,647); the Cloud
 deployment takes only `TELEGRAM_API_ID` and returns 503 until it is configured.
 
