@@ -330,7 +330,7 @@ def mirror_launcher(directory, source, build_run, build_attempt):
     query = urlencode({"uploadType": "media", "name": obj, "ifGenerationMatch": 0})
     with apk.open("rb") as payload, storage_request("POST", f"/upload/storage/v1/b/{PRIVATE_APK_BUCKET}/o?{query}", payload) as response:
         status = response.status
-        require(status in (200, 201, 412), "Private create-only launcher upload failed")
+        require(status in (200, 201, 412), f"Private create-only launcher upload failed (HTTP {status})")
         metadata = decode(response.read(65536)) if status != 412 else None
     if metadata is None:
         with storage_request("GET", f"/storage/v1/b/{PRIVATE_APK_BUCKET}/o/{quote(obj, safe='')}") as response:
