@@ -72,6 +72,7 @@ import { MapView } from "../src/components/MapView.tsx";
 import { ChatComposer } from "../src/components/messaging/ChatComposer.tsx";
 import { PhotosMenu } from "../src/components/photos/PhotosMenu.tsx";
 import { Progress } from "../src/components/Progress.tsx";
+import { Sheet, SheetContent } from "../src/components/Sheet.tsx";
 import { SettingsNetworkPage } from "../src/components/settings/SettingsNetworkPage.tsx";
 import { StartupMark } from "../src/components/startup/StartupMark.tsx";
 import { StartupSurface } from "../src/components/startup/StartupSurface.tsx";
@@ -446,5 +447,24 @@ describe("UI component contracts", () => {
       />,
     );
     expect(mapState.fitBounds.at(-1)).toMatchObject({ padding: { top: 48, left: 48, right: 48, bottom: 232 }, maxZoom: 15 });
+  });
+
+  // spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
+  it("clamps SheetContent to the viewport height and safe top inset with a single header close button", () => {
+    const onOpenChange = vi.fn();
+    render(
+      <Sheet open onOpenChange={onOpenChange}>
+        <SheetContent title="Example sheet" closeLabel="Close Example sheet">
+          <p>Body</p>
+        </SheetContent>
+      </Sheet>,
+    );
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.className).toContain("max-h-[min(85dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(35)))]");
+    const closeButtons = dialog?.querySelectorAll<HTMLButtonElement>('button[aria-label="Close Example sheet"]');
+    expect(closeButtons?.length).toBe(1);
+    act(() => { closeButtons?.[0]?.click(); });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });
