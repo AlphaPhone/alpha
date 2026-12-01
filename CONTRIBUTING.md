@@ -134,6 +134,8 @@ errors in subscribers, since Node reports a thrown subscriber error as an uncaug
 
 ## Releasing
 
+Publishing a voice-qualified launcher from `main` queues the private Pixel 10a build and full-image signing workflow. Follow [Cut a Pixel release from GitHub](docs/development.md#cut-a-pixel-release-from-github) for first-time GCP setup, build and signing approvals, and the separate physical QA and OS publication steps.
+
 Alpha's launcher uses the [Release workflow](.github/workflows/release.yml) and the
 [release spec](spec/release/index.md). A push to `main` or `develop` builds an unsigned
 candidate. Use the successful `main` candidate from the exact reviewed commit.
@@ -154,6 +156,38 @@ candidate. Use the successful `main` candidate from the exact reviewed commit.
    is unsettled, inspect the live manifest and ledger before retrying. Commit the
    resulting release floor in `apps/app/aosp/signing/release-signer.json` in a reviewed
    pull request.
+
+The candidate run summary contains the signing plan hash. Set `CANDIDATE_RUN` and
+`REVIEWED_PLAN_SHA256` from the candidate you reviewed, then dispatch private delivery.
+
+```sh
+gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=deliver \
+  -f candidate="$CANDIDATE_RUN" -f plan-sha256="$REVIEWED_PLAN_SHA256"
+```
+
+When delivery completes, set `DELIVERY_RUN` and `DELIVERY_ATTEMPT` from its run page.
+From the reviewed checkout, the QA operator can fetch the exact APK with an authorized
+Google session. The commands check the bytes and the [enrolled launcher certificate](apps/app/aosp/signing/release-signer.json).
+
+```sh
+set -eu
+qa_dir=$(mktemp -d)
+gh run download "$DELIVERY_RUN" --repo AlphaPhone/alpha \
+  -n "release-delivery-$DELIVERY_RUN-$DELIVERY_ATTEMPT" -D "$qa_dir"
+receipt="$qa_dir/private-storage-receipt.json"
+gcloud storage cp "$(jq -er '"gs://\(.bucket)/\(.object)#\(.generation)"' "$receipt")" "$qa_dir/launcher.apk"
+test "$(shasum -a 256 "$qa_dir/launcher.apk" | cut -d' ' -f1)" = "$(jq -er '.sha256' "$receipt")"
+apksigner verify --print-certs "$qa_dir/launcher.apk" > "$qa_dir/certificates"
+test "$(awk '/^Signer #[0-9]+ certificate SHA-256 digest: / {print $NF}' "$qa_dir/certificates")" = \
+  "$(jq -er .signerSha256 apps/app/aosp/signing/release-signer.json)"
+```
+
+After recording voice QA on that APK, set `QA_URL` to its evidence and publish.
+
+```sh
+gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=publish \
+  -f delivery-run="$DELIVERY_RUN" -f qualification="$QA_URL"
+```
 
 The [Pixel production image and OS OTA handoff](docs/development.md#pixel-10a-production-build-and-ota)
 covers the separate operating-system release.
@@ -454,6 +488,7 @@ configured scopes are in `knip.config.js`, `.madgerc`, `.jscpd.json` and
 | PR merged into `main` or `develop` | The retirement workflow cancels any active run of `ci` for that PR. |
 | Nightly | Every check fresh under the fixed nightly profile; saved counterexamples become a pull request into the branch the run checked, or the default branch for a tag run. Beside it, the three `selftest:tools` tasks without the selftest's shared tool runs |
 | Push to `main` or `develop` / dispatch (`release.yml`) | Builds an unsigned Alpha launcher candidate. Manual dispatch in the protected `release` environment signs, delivers, qualifies and publishes it ([Releasing](#releasing)) |
+| Successful launcher publication from `main` | `release-pixel.yml` queues an on-demand GCP build and full-image signature. The private receipt identifies the images for physical qualification. |
 
 GitHub may require a maintainer with write access to approve workflow runs
 from a fork before jobs start. The workflow run page shows when approval is
