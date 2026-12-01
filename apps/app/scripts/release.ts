@@ -59,6 +59,7 @@ const USAGE = [
   "pnpm release pilot --serial SERIAL --apk FILE --version N --record NEW_FILE [--stock-home PACKAGE/ACTIVITY]",
   "pnpm release readback --serial SERIAL --record NEW_FILE [--before FILE]",
   "pnpm release custody --out NEW_FILE [--scratch TMPFS_DIR]",
+  "pnpm release pixel-sign --request FILE [--scratch TMPFS_DIR] < PROTECTED_KEY_STREAM",
   "pnpm release os-plan --plan FILE --plan-sha256 HEX",
   "pnpm release os-sign --plan FILE --plan-sha256 HEX --target-files FILE --ota-tools FILE --work NEW_DIR [--scratch TMPFS_DIR]",
   "pnpm release os-manifest --ota FILE --asset NAME --out NEW_FILE [--receipt FILE] [--tag TAG]",
@@ -996,6 +997,12 @@ const commands = {
     if (!custodyProven(proof.custody)) return yield* new ReleaseRefused({ message: `the protected keys are not the enrolled ones; the proof is ${out}` });
     return proof;
   }),
+  "pixel-sign": (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
+    const found = yield* attempt(() => flags(argv, ["request", "scratch"]));
+    const [file = ""] = yield* attempt(() => found.need("request"));
+    for (const name of CUSTODY_SECRETS) delete process.env[name];
+    return yield* attempt(() => signPixelRelease(file, found.values.scratch ?? "/dev/shm"));
+  }),
   "os-plan": (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const found = yield* attempt(() => flags(argv, ["plan", "plan-sha256"]));
     const [file = "", reviewed = ""] = yield* attempt(() => found.need("plan", "plan-sha256"));
@@ -1384,7 +1391,7 @@ export function avbMetadata(publicKey: Buffer, bits: number) {
  * Alpha enrolled and committed, none is a test key, and no two are the same. Secrets stay in memory and in `scratch`,
  * a memory-backed directory removed at the end; the proof records only public digests.
  */
-export function custodyProof({ secrets, enrolled, scratch }: { readonly secrets: Readonly<Record<string, string>>; readonly enrolled: Enrolled; readonly scratch: string }) {
+export function custodyProof({ secrets, enrolled, scratch }: CustodyInput) {
   const [part1 = "", part2 = "", passphrase = "", keystore = "", password = ""] = CUSTODY_SECRETS.map((name) => secrets[name] ?? "");
   if (passphrase === "" || password === "") refuse("a key password is missing");
   const files = keyArchive(Buffer.concat([decoded(part1), decoded(part2)]));
@@ -1443,6 +1450,144 @@ export function custodyProof({ secrets, enrolled, scratch }: { readonly secrets:
     testKeys: fingerprints.schemaVersion !== 1 || fingerprints.testKeys !== false,
   };
   return { custody, keys: keys.map((key) => ({ name: key.name, publicKeySha256: sha256(key.publicKey), enrolled: key.enrolled })), signedImageProduced: false, deviceQualified: false };
+}
+
+interface CustodyInput {
+  readonly secrets: Readonly<Record<string, string>>;
+  readonly enrolled: Enrolled;
+  readonly scratch: string;
+}
+
+/** Opens the enrolled OS keys for a single signing operation. Alpha's launcher stays presigned. */
+export function withPixelSigningKeys<T>(input: CustodyInput, sign: (directory: string, proof: ReturnType<typeof custodyProof>) => T): T {
+  const proof = custodyProof(input);
+  if (!custodyProven(proof.custody)) refuse("the Pixel signing keys are not the enrolled keys");
+  const [part1 = "", part2 = "", passphrase = ""] = CUSTODY_SECRETS.slice(0, 3).map((name) => input.secrets[name] ?? "");
+  const archive = keyArchive(Buffer.concat([decoded(part1), decoded(part2)]));
+  const stage = mkdtempSync(join(realpathSync(input.scratch), "alpha-pixel-sign-"));
+  try {
+    const keep = (name: string, bytes: Buffer) => writeFileSync(join(stage, name), bytes, { mode: 0o600, flag: "wx" });
+    const archived = (name: string) => archive.get(name) ?? refuse(`the key archive lacks ${name}`);
+    const unlock = (name: string, encoding: "DER" | "PEM") => openssl(["pkcs8", "-inform", encoding, "-passin", "env:ALPHA_PROOF_PASSWORD"], archived(`${name}.enc`), passphrase);
+    for (const name of OS_CERTIFICATES) {
+      const key = unlock(`${name}.pk8`, "DER");
+      try {
+        const der = openssl(["pkcs8", "-topk8", "-nocrypt", "-outform", "DER"], key);
+        try { keep(`${name}.pk8`, der); }
+        finally { der.fill(0); }
+      }
+      finally { key.fill(0); }
+      keep(`${name}.x509.pem`, readFileSync(join(input.enrolled.publicDirectory, `${name}.x509.pem`)));
+    }
+    for (const name of AVB_KEYS) {
+      const key = unlock(`${name}.pem`, "PEM");
+      try { keep(`${name}.pem`, key); }
+      finally { key.fill(0); }
+      for (const suffix of ["pub.pem", "avbpubkey"]) {
+        const file = `${name}.${suffix}`;
+        keep(file, archived(file));
+      }
+    }
+    keep("avb_pkmd.bin", readFileSync(join(input.enrolled.publicDirectory, "avb_pkmd.bin")));
+    return sign(stage, proof);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+/** Reads the exact protected packet from the pipe after the signing process is isolated. */
+function pixelSigningSecrets() {
+  const packet = Buffer.alloc(256 * 1024 + 1);
+  try {
+    let size = 0;
+    while (size < packet.length) {
+      const count = readSync(0, packet, size, packet.length - size, null);
+      if (count === 0) break;
+      size += count;
+    }
+    if (size === packet.length) return refuse("the Pixel signing key packet is too large");
+    let input: unknown;
+    try { input = JSON.parse(packet.toString("utf8", 0, size)); }
+    catch { return refuse("the Pixel signing key packet is invalid"); }
+    if (input === null || typeof input !== "object" || Array.isArray(input)) return refuse("the Pixel signing key packet is invalid");
+    const entries = new Map<string, unknown>(Object.entries(input));
+    if (entries.size !== CUSTODY_SECRETS.length) return refuse("the Pixel signing key packet is incomplete");
+    return Object.fromEntries(CUSTODY_SECRETS.map((name) => {
+      const entry = entries.get(name);
+      if (typeof entry !== "string" || entry === "") return refuse("the Pixel signing key packet is incomplete");
+      return [name, entry] as const;
+    }));
+  } finally {
+    packet.fill(0);
+  }
+}
+
+/** The last lines of a diagnostics file, read from at most its final 16 KiB. */
+function tail(file: string) {
+  const handle = openSync(file, "r");
+  try {
+    const size = statSync(file).size;
+    const buffer = Buffer.alloc(Math.min(size, 16 * 1024));
+    readSync(handle, buffer, 0, buffer.length, size - buffer.length);
+    return buffer.toString("utf8").trimEnd().split("\n").slice(-40).join("\n");
+  } finally {
+    closeSync(handle);
+  }
+}
+
+/** A full-image release uses the source, signing maps and tools admitted for this build by the protected workflow. */
+function signPixelRelease(file: string, scratch: string) {
+  if (process.platform !== "linux" || execFileSync("stat", ["-f", "-c", "%T", scratch], { encoding: "utf8" }).trim() !== "tmpfs") {
+    return refuse("Pixel signing requires Linux and a memory-backed scratch directory");
+  }
+  if (readFileSync("/proc/swaps", "utf8").trim().split("\n").length !== 1
+    || !/^Max core file size\s+0\s+0\s+bytes\s*$/m.test(readFileSync("/proc/self/limits", "utf8"))
+    || readFileSync("/proc/sys/kernel/core_pattern", "utf8").trim().startsWith("|")) {
+    return refuse("Pixel signing requires disabled swap and core dumps");
+  }
+  const request: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (request === null || typeof request !== "object" || Array.isArray(request)
+    || ["keysDir", "managed", "apksigner", "incrementalFrom", "descriptor", "product", "channel", "keyManifest"].some((field) => Object.hasOwn(request, field))
+    || !("targetFiles" in request) || typeof request.targetFiles !== "string" || !("out" in request) || typeof request.out !== "string"
+    || !("targetFilesSha256" in request) || typeof request.targetFilesSha256 !== "string" || !HEX.test(request.targetFilesSha256)) {
+    throw new UsageError({ message: "supply a full Pixel signing request without signer, executable or policy overrides" });
+  }
+  const targetFiles = resolve(request.targetFiles);
+  if (digestFile(targetFiles) !== request.targetFilesSha256) return refuse("the Pixel target-files differ from the admitted digest");
+  admitPixelTargetFiles(targetFiles);
+  const out = resolve(request.out);
+  if (existsSync(out)) return refuse("the Pixel release output already exists");
+  return withPixelSigningKeys({ secrets: pixelSigningSecrets(), enrolled: enrolledKeys(), scratch }, (keysDir) => {
+    const requestFile = join(keysDir, "request.json");
+    const temporary = join(keysDir, "tools");
+    mkdirSync(temporary, { mode: 0o700 });
+    const workspace = mkdtempSync(join(dirname(out), ".alpha-signed-pixel-"));
+    try {
+      const pending = join(workspace, "release");
+      writeFileSync(requestFile, JSON.stringify({ ...request, keysDir, out: pending }), { mode: 0o600, flag: "wx" });
+      for (const [name, mode] of [["admission", ["--dry-run"]], ["signing", []]] as const) {
+        const log = join(temporary, `${name}.log`);
+        const diagnostics = openSync(log, "wx", 0o600);
+        const result = spawnSync(process.execPath, [join(app, "scripts/aosp.ts"), "sign", "--request", requestFile, ...mode], {
+          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", JAVA_HOME: process.env.JAVA_HOME, LC_ALL: "C", TMPDIR: temporary, TMP: temporary, TEMP: temporary, JAVA_TOOL_OPTIONS: `-Djava.io.tmpdir=${temporary}` },
+          stdio: ["ignore", "ignore", diagnostics], timeout: 4 * 60 * 60_000,
+        });
+        closeSync(diagnostics);
+        if (result.status !== 0) refuse(`Pixel ${name} did not complete (${result.signal ?? `exit ${result.status}`}); its last diagnostics:\n${tail(log)}`);
+      }
+      const signed: unknown = JSON.parse(readFileSync(join(pending, "release-record.json"), "utf8"));
+      if (signed === null || typeof signed !== "object" || !("build" in signed) || signed.build === null || typeof signed.build !== "object"
+        || !("fingerprint" in signed.build) || typeof signed.build.fingerprint !== "string" || !OS_FINGERPRINT.test(signed.build.fingerprint)
+        || !signed.build.fingerprint.endsWith(":user/release-keys")) {
+        return refuse("the signed Pixel record does not name a user/release-keys build");
+      }
+      if (existsSync(out)) return refuse("the Pixel release output already exists");
+      renameSync(pending, out);
+      return { record: join(out, "release-record.json"), fingerprint: signed.build.fingerprint };
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
 }
 
 const OTA_TOOLS = join(app, "aosp/signing/ota-tools.json");
@@ -1541,9 +1686,36 @@ const canonical = (value: unknown): string => Array.isArray(value) ? `[${value.m
 
 const unsafeName = (name: string) => name.startsWith("/") || name.includes("\\") || name.split("/").includes("..");
 
+const osArchiveNames = (zip: string) => execFileSync("unzip", ["-Z1", zip], {
+  maxBuffer: 16 << 20, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+}).split("\n").filter((name) => name !== "");
+
+/** Admits target files for a full OTA. AOSP's fixed META/liblz4.so entry is reserved for incremental OTAs. */
+export function admitPixelTargetFiles(zip: string): void {
+  const names = osArchiveNames(zip);
+  if (new Set(names).size !== names.length || names.some((name) => unsafeName(name) || controlled(name) || /(?:^|\/)\.(?:\/|$)|\/\//.test(name))) {
+    return refuse("the Pixel archive has an ambiguous or out-of-tree entry");
+  }
+  if (names.some((name) => name !== "META/liblz4.so" && /^META\/.*\.(?:py[co]?|sh|so|jar|zip)$/i.test(name))) {
+    return refuse("the Pixel archive carries executable signing metadata");
+  }
+  const misc = fieldsOf(unzipText(zip, "META/misc_info.txt").split(/\r?\n/).map((line) => line.trim().replace(/\s*=\s*/, "=")).join("\n"));
+  const extension = misc.tool_extensions ?? "";
+  if ((extension !== "" && extension !== "vendor/google_devices/stallion/../common") || misc.avb_avbtool !== "avbtool"
+    || Object.entries(misc).some(([name, value]) => /signing[_-]helper|payload[_-]signer|extra[_-]signapk|enable[_-]lz4diff/.test(`${name}=${value}`.replace(/["'\\]/g, "")))) {
+    return refuse("the Pixel archive selects an unreviewed signing tool or hook");
+  }
+  const partitions = unzipText(zip, "META/ab_partitions.txt").trim().split(/\r?\n/);
+  if (misc.ab_update !== "true" || partitions.some((name) => TRUST_PARTITIONS.has(name) || !/^[a-z][a-z0-9_]*$/.test(name))) {
+    return refuse("the Pixel target-files must preserve data and device trust partitions");
+  }
+  const system = fieldsOf(unzipText(zip, "SYSTEM/build.prop"));
+  if ((system["ro.build.type"] ?? system["ro.system.build.type"]) !== "user") return refuse("the Pixel target-files must be a user build");
+}
+
 /** What the rule reads of the unsigned build: whether it keeps its keys, replaces nothing it must not, brings no hook, and is the planned build. */
 export function osBuildOf(zip: string, plan: OsSigningPlan, pin: ToolsPin, binding: ReviewedTarget | undefined) {
-  const names = execFileSync("unzip", ["-Z1", zip], { maxBuffer: 16 << 20, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).split("\n").filter((name) => name !== "");
+  const names = osArchiveNames(zip);
   if (new Set(names).size !== names.length || names.some(unsafeName)) throw new ReleaseRefused({ message: "the OS build's archive names an entry twice or outside itself" });
   const misc = fieldsOf(unzipText(zip, "META/misc_info.txt"));
   const partitions = unzipText(zip, "META/ab_partitions.txt").split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
@@ -1572,7 +1744,7 @@ export function osBuildOf(zip: string, plan: OsSigningPlan, pin: ToolsPin, bindi
 
 /** The OTA tools unpacked into `directory`, refused when an entry or a link would land outside it. */
 function unpackTools(zip: string, directory: string) {
-  const names = execFileSync("unzip", ["-Z1", zip], { maxBuffer: 16 << 20, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).split("\n").filter((name) => name !== "");
+  const names = osArchiveNames(zip);
   if (names.length > 30_000 || new Set(names).size !== names.length || names.some(unsafeName)) throw new ReleaseRefused({ message: "the OTA tools' archive names an entry twice or outside itself" });
   mkdirSync(directory, { mode: 0o700 });
   execFileSync("unzip", ["-q", zip, "-d", directory], { stdio: ["ignore", "ignore", "pipe"], timeout: 1_800_000 });
