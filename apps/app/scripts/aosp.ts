@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Keep the phone and messages on Alpha's phone"; spec/app/image/index.md, "Story: Let a handed-over phone update its launcher on its own"; spec/app/image/index.md, "Story: Update an Alpha Pixel by cable, and get back"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"; spec/release/os.md, "Story: Update an image by hand"; spec/release/os.md, "Story: Recover an image"; spec/release/os.md, "Story: Run the drills"; spec/release/os.md, "Enrolment is staged only with exactly the pinned profile, and staged disabled"; spec/release/os.md, "A drill's result is recorded by the release owner only once that drill has been run, and a failed drill takes back physical recovery and turns the updater off"
+// spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Keep the phone and messages on Alpha's phone"; spec/app/image/index.md, "Story: Let a handed-over phone update its launcher on its own"; spec/app/image/index.md, "Story: Update an Alpha Pixel by cable, and get back"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"; spec/release/os.md, "Story: Update an image by hand"; spec/release/os.md, "Story: Recover an image"; spec/release/os.md, "Story: Run the drills"; spec/release/os.md, "Enrolment is staged only with exactly the pinned profile, and staged disabled"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A drill's result is recorded by the release owner only once that drill has been run, and a failed drill takes back physical recovery and turns the updater off"
 import { createHash } from "node:crypto";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -111,6 +111,7 @@ const OTA_COMMANDS: Readonly<Record<string, OtaCommand>> = {
 
 const USAGE = [
   "pnpm aosp stage --target cuttlefish|pixel10a --apk FILE --aosp-source DIR --output NEW_DIR [--development [--owner-telephony]] [--descriptor FILE] [--factory-image FILE (pixel10a)] [--listener-apk FILE --listener-descriptor FILE [--listener-qualification FILE --listener-voice-host FILE --listener-voice-host-sha256 SHA256 --listener-models FILE --listener-models-sha256 SHA256]] [--patch chip|ops|assist|protected-power|soong-memory|sense-policy ...] [--aapt PATH] [--apksigner PATH]",
+  "pnpm aosp descriptor --apk-sha256 SHA256 --certificate-sha256 SHA256 --output NEW_FILE",
   "pnpm aosp ota check|apply|status|fallback|stock-archive|verify-stock|retain-known-good [eliza's operator options]",
   "pnpm aosp verify --target pixel10a|cuttlefish --serial SERIAL --user N --expected FILE [--adb PATH] [--out NEW_FILE]",
   "pnpm aosp sign --request FILE [--dry-run]",
@@ -223,13 +224,15 @@ export function stageRequest(argv: readonly string[]) {
 
 interface Launcher { readonly moduleName: string; readonly packageName: string }
 
+const launcherOf = (target: Target) => attempt(() => (json(PRODUCTS[target]) as { readonly launcher: Launcher }).launcher);
+const alphaPermissions = { defaultPermissions: firstBootGrants, privilegedPermissions: alphaPrivileged };
+
 /** The descriptor a stage installs: the reviewed one, or one described from a development APK, held to Alpha's first-boot grants and privileges. */
 const launcherDescriptor = (found: Flags, stage: Stage, apk: string, apksigner: string) => Effect.gen(function* () {
-  const { launcher } = (yield* attempt(() => json(PRODUCTS[stage.target]))) as { readonly launcher: Launcher };
+  const launcher = yield* launcherOf(stage.target);
   const supplied = found.values.descriptor;
   const descriptor = supplied === undefined
-    ? { ...(yield* createDevelopmentLauncherDescriptor({ identity: { brand: "alpha", ...launcher }, apk, apksigner, development: true })),
-        defaultPermissions: firstBootGrants, privilegedPermissions: alphaPrivileged }
+    ? { ...(yield* createDevelopmentLauncherDescriptor({ identity: { brand: "alpha", ...launcher }, apk, apksigner, development: true })), ...alphaPermissions }
     : yield* validateDescriptor(yield* attempt((): unknown => JSON.parse(readFileSync(supplied, "utf8"))));
   const problems: string[] = [];
   if (descriptor.packageName !== launcher.packageName || descriptor.moduleName !== launcher.moduleName) problems.push(`the descriptor is not Alpha's launcher ${launcher.packageName} (${launcher.moduleName})`);
@@ -237,6 +240,15 @@ const launcherDescriptor = (found: Flags, stage: Stage, apk: string, apksigner: 
   if (!privilegedAdmitted([...(descriptor.privilegedPermissions ?? [])])) problems.push(`its privileged permissions must be exactly ${JSON.stringify(alphaPrivileged)} or none`);
   if (problems.length) return yield* new StageRefused({ problems, message: `Refusing the launcher descriptor: ${problems.join("; ")}` });
   return { descriptor, launcher };
+});
+
+/** Writes Alpha's Pixel production launcher descriptor for a reviewed APK and its release certificate, with Alpha's first-boot grants and privileges. */
+const productionDescriptor = (argv: readonly string[]) => Effect.gen(function* () {
+  const found = yield* attempt(() => flags(argv, { valued: ["apk-sha256", "certificate-sha256", "output"] }));
+  const [apkSha256 = "", certificateSha256 = "", output = ""] = yield* attempt(() => required(found, "apk-sha256", "certificate-sha256", "output"));
+  const reviewed = yield* validateDescriptor({ schemaVersion: 1, brand: "alpha", ...(yield* launcherOf("Pixel10a")), apkSha256, certificateSha256, ...alphaPermissions });
+  yield* attempt(() => writeFileSync(output, `${JSON.stringify(reviewed, null, 2)}\n`, { flag: "wx", mode: 0o600 }));
+  return { descriptor: output, packageName: reviewed.packageName };
 });
 
 const stage = (argv: readonly string[]) => Effect.gen(function* () {
@@ -490,19 +502,19 @@ export function reviewedPixelEnrollment(root: string) {
   }))(load(manifestFile));
   const productionFingerprint = /^Alpha\/alpha_stallion_phone\/stallion:17\/\S+:user\/release-keys$/;
   const knownGood = channel.recovery.knownGoodRelease;
-  if (!state.enabled || !Os.everyGate(state.gates) || !Os.allDrillsPassed(state) || state.apply !== "Steady"
-    || state.knownGood !== baseline.build || baseline.product !== Os.pinned.product || baseline.device !== Os.pinned.device
-    || baseline.certificate !== Os.pinned.certificate || baseline.avb !== Os.pinned.avb || baseline.wipe
-    || !productionFingerprint.test(release.build.fingerprint) || knownGood.buildFingerprint !== release.build.fingerprint
+  if (!productionFingerprint.test(release.build.fingerprint) || knownGood.buildFingerprint !== release.build.fingerprint
     || knownGood.otaSha256 !== release.artifacts.ota.sha256 || knownGood.recordFile !== approval.knownGood.file
-    || Object.keys(channel.drills).sort().join() !== "compatibleRollback,interruptedUpdate,signedUpdate,stockRecovery") {
-    throw new UsageError({ message: "The replayed enrollment and channel do not establish a qualified known-good production image" });
+    || Object.keys(channel.drills).sort().join() !== Object.keys(Os.initial.drills).sort().join()) {
+    throw new UsageError({ message: "The channel does not name the reviewed known-good production image with every drill passed" });
   }
   const asset = manifest.url.split("/").at(-1) ?? "";
   if (manifest.product !== Os.pinned.product || manifest.device !== Os.pinned.device || !osKept(manifest.url, asset)
     || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/.test(asset) || !Number.isSafeInteger(manifest.sizeBytes) || manifest.sizeBytes <= 0 || manifest.sizeBytes > Os.maxOsBytes
-    || !productionFingerprint.test(manifest.buildFingerprint) || !state.applied.includes(manifest.buildTimestamp) || manifest.buildTimestamp <= baseline.build) {
-    throw new UsageError({ message: "The reviewed OS publication does not name a production OTA applied during qualification" });
+    || !productionFingerprint.test(manifest.buildFingerprint)) {
+    throw new UsageError({ message: "The reviewed OS publication does not name a production OTA of Alpha's channel" });
+  }
+  if (!Os.qualifiedForEnrollment(state, baseline, manifest.buildTimestamp)) {
+    throw new UsageError({ message: "The replayed enrollment does not qualify the known-good image and the OTA applied during qualification" });
   }
   const sourceLock = Schema.decodeUnknownSync(Schema.Struct({ sourceLock: Schema.Struct({ sha256: reviewDigest }) }))(load(join(root, RELEASE)));
   if (sourceLock.sourceLock.sha256 !== approval.sourceLockSha256) throw new UsageError({ message: "The Pixel enrollment applies to a different source lock" });
@@ -1555,7 +1567,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
   }
 });
 
-const commands = { stage, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, os, suite } as const;
+const commands = { stage, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, os, suite } as const;
 
 /** One `pnpm aosp` command, as an effect over Node's services. */
 export const aosp = (argv: readonly string[]) => dispatch(commands, argv, (message) => new UsageError({ message }));

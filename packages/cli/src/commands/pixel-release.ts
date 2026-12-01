@@ -201,13 +201,6 @@ async function receipt<T>(location: string, object: string, body: T) {
   return { receipt: body, stored };
 }
 
-const firstBootGrants = [
-  "POST_NOTIFICATIONS", "RECORD_AUDIO", "CAMERA", "ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION",
-  "READ_CALENDAR", "WRITE_CALENDAR", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_VISUAL_USER_SELECTED",
-  "READ_CONTACTS", "WRITE_CONTACTS", "READ_PHONE_STATE", "READ_PHONE_NUMBERS",
-].map((permission) => `android.permission.${permission}`);
-const privilegedPermissions = ["android.permission.READ_PRIVILEGED_PHONE_STATE", "android.permission.INSTALL_SELF_UPDATES"];
-
 type Guest = {
   readonly root: string;
   readonly app: string;
@@ -297,25 +290,27 @@ async function confirmEnrollmentReceipt(approval: NonNullable<Guest["enrollment"
   }
 }
 
+/** Holds a staged product to the reviewed source lock and launcher, staged with the updater disabled before any enrollment is applied. */
+async function assertProductionStage(productFile: string, guest: Guest, launcherSha256: string) {
+  const product = await readJson(productFile, "staged Pixel product");
+  if (product.lunch !== "alpha_stallion_phone-cp2a-user" || product.sourceLock !== guest.sourceLockSha256 ||
+      objectFrom(product.launcher, "staged launcher").apkSha256 !== launcherSha256 ||
+      objectFrom(product.systemUpdater, "staged updater").enabled !== false) {
+    throw new Error("Staged Pixel product differs from the reviewed release inputs, staged before enrollment with the updater disabled");
+  }
+}
+
 async function build(guest: Guest, run: Run, delivery: StoredArtifact, work: string) {
   const apk = path.join(work, "launcher.apk");
   await download(delivery, apk);
   const descriptor = path.join(work, "launcher-descriptor.json");
-  await writeFile(descriptor, JSON.stringify({
-    schemaVersion: 1, brand: "alpha", moduleName: "AlphaPhone", packageName: "ai.alphacompute.alphaphone",
-    apkSha256: delivery.sha256, certificateSha256: guest.signerSha256, partition: "product",
-    defaultPermissions: firstBootGrants, privilegedPermissions,
-  }), { flag: "wx", mode: 0o600 });
+  runCommand("pnpm", ["--filter", "@repo/app", "aosp", "descriptor", "--apk-sha256", delivery.sha256,
+    "--certificate-sha256", guest.signerSha256, "--output", descriptor], guest.root);
   const staged = path.join(aospRoot, "vendor/alphaphone");
   runCommand("pnpm", ["--filter", "@repo/app", "aosp", "stage", "--target", "pixel10a", "--apk", apk, "--descriptor", descriptor,
     "--aosp-source", aospRoot, "--factory-image", guest.factory, "--output", staged], guest.root);
   const productFile = path.join(staged, "physical-product.json");
-  const product = await readJson(productFile, "staged Pixel product");
-  if (product.lunch !== "alpha_stallion_phone-cp2a-user" || product.sourceLock !== guest.sourceLockSha256 ||
-      objectFrom(product.launcher, "staged launcher").apkSha256 !== delivery.sha256 ||
-      objectFrom(product.systemUpdater, "staged updater").enabled !== false) {
-    throw new Error("Staged product differs from the reviewed release inputs");
-  }
+  await assertProductionStage(productFile, guest, delivery.sha256);
   const applied = path.join(work, "enrollment.json");
   if (guest.enrollment !== undefined) {
     runCommand("pnpm", ["-s", "aosp", "enroll", "--checkout", aospRoot, "--certificate", path.join(guest.app, "aosp/signing/public/releasekey.x509.pem"),
@@ -396,12 +391,7 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
   const mapping = pixelReleaseMapping(targetFiles);
   if (pixelReleaseMappingSha256(mapping) !== built.mappingSha256) throw new Error("Signing mapping differs from the reviewed build receipt");
   await download(built.product, productFile);
-  const product = await readJson(productFile, "staged Pixel product");
-  if (product.lunch !== "alpha_stallion_phone-cp2a-user" || product.sourceLock !== guest.sourceLockSha256 ||
-      objectFrom(product.launcher, "staged launcher").apkSha256 !== built.launcherSha256 ||
-      objectFrom(product.systemUpdater, "staged updater").enabled !== false) {
-    throw new Error("Build receipt does not name a disabled Pixel production stage");
-  }
+  await assertProductionStage(productFile, guest, built.launcherSha256);
   if (built.enrollment !== undefined && guest.enrollment !== undefined) {
     const applied = path.join(work, "enrollment.json");
     await download(built.enrollment.receipt, applied);
@@ -449,7 +439,7 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
   if (releaseBuild.incremental !== built.buildNumber) throw new Error("Signed OS build number differs from the build receipt");
   const signedImage = path.join(output, "fastboot-image.zip");
   runCommand(path.join(tools, "bin/img_from_target_files"), [signedFiles, signedImage], work);
-  const privateId = createHash("sha256").update(`${run.run}:${run.attempt}`).digest("hex").slice(0, 32);
+  const attemptKey = createHash("sha256").update(`${run.run}:${run.attempt}`).digest("hex").slice(0, 32);
   const ota = path.join(output, "ota.zip");
   const otaSha256 = await digest(ota);
   const body = {
@@ -460,7 +450,7 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
     image: await upload(signedImage, `${run.prefix}/sign/fastboot-image.zip`),
     avb: await upload(path.join(output, "avb_pkmd.bin"), `${run.prefix}/sign/avb_pkmd.bin`),
     record: await upload(signedRecordFile, `${run.prefix}/sign/release-record.json`),
-    ota: await upload(ota, `signed/os-ota/${otaSha256}/${privateId}/ota.zip`, otaSha256),
+    ota: await upload(ota, `signed/os-ota/${otaSha256}/${attemptKey}/ota.zip`, otaSha256),
   };
   return receipt(path.join(workRoot, "sign-receipt.json"), `${run.prefix}/sign/receipt.json`, body);
 }
