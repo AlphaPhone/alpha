@@ -19,12 +19,13 @@ module native {
   /** Capacitor reports native listener errors on the callback and returns a callback ID only after dispatch. @throws {never} */
   export function listen(wake: () => void, refused: (event: string) => void): () => void {
     const bridge = (globalThis as { Capacitor?: Partial<Pick<CapacitorInstance, "nativeCallback">> }).Capacitor
+    let observer: { wake: () => void; refused: (event: string) => void } | undefined = { wake, refused }
     const handles = new Map<string, string>()
     for (const eventName of [ready, settled]) {
       try {
         const callbackId = bridge?.nativeCallback?.(name, "addListener", { eventName }, (_, error) => {
-          if (error) refused(eventName)
-          else wake()
+          if (error) observer?.refused(eventName)
+          else observer?.wake()
         })
         if (typeof callbackId !== "string" || callbackId === "" || callbackId === "-1") {
           refused(eventName)
@@ -37,9 +38,11 @@ module native {
       }
     }
     return () => {
+      observer = undefined
       for (const [eventName, callbackId] of handles) {
         try { bridge?.nativeCallback?.(name, "removeListener", { eventName, callbackId }) } catch {}
       }
+      handles.clear()
     }
   }
 }
