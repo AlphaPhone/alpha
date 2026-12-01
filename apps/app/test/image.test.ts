@@ -673,7 +673,7 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
   };
 
   it("refuses Pixel archives that select an executable tool, bring a hook or target user data before signing", () => {
-    // spec/release/index.md, "Story: Sign a release"
+    // spec/release/os.md, "The build keeps its own APK signers and verified-boot keys, replaces no data or trust-state partition, and brings no signing hook of its own"
     const directory = scratch();
     const misc = "ab_update=true\navb_avbtool=avbtool\ntool_extensions=vendor/google_devices/stallion/../common\n";
     const admitted = {
