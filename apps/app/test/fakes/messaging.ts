@@ -15,6 +15,8 @@ export interface SlackScene {
   /** Approve the open browser request after the owner returns to it. */
   resumeConsent: (() => void) | undefined;
   accountReads: number;
+  /** Hold the next activity reply until the test records changes at the agent. */
+  holdActivity?: Promise<void>;
   /** The workspace the next sign-in connects. */
   joins: SlackAccountView;
   accounts: SlackAccountView[];
@@ -119,6 +121,11 @@ export function slackRoutes(scene: SlackScene): Route[] {
         if (path[0] === "front") return Response.json(done);
         if (path[0] === "activity") {
           const after = Number(url.searchParams.get("after") ?? "0");
+          const held = scene.holdActivity;
+          if (held !== undefined) {
+            delete scene.holdActivity;
+            await held;
+          }
           return Response.json({ events: scene.events.filter((event) => event.sequence > after), sequence: scene.sequence });
         }
         const owner = account(path[1] ?? "");

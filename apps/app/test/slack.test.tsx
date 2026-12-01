@@ -1,11 +1,10 @@
 // @vitest-environment happy-dom
 import type { SlackConversationView, SlackMessageView } from "@elizaos/plugin-slack-client";
 import { Effect } from "effect";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
-import { SlackDesk } from "../src/slack/desk.vibe";
 import { button, choose, closeAll, drawn, fill, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { slackChanged, slackScene } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
@@ -27,6 +26,9 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
     vi.stubEnv("VITE_ALPHA_VIEW", "");
     const world = { ...scene(), phone: true };
+    const firstActivity = Promise.withResolvers<void>();
+    world.slack.holdActivity = firstActivity.promise;
+    onTestFinished(() => firstActivity.resolve());
     world.secrets.set("messaging-sessions:slack:v2", JSON.stringify("an old grant"));
     world.slack.conversations.set("T1:U1", [
       conversation("C1", { name: "design", title: "design", unread: 2, mentions: 1 }),
@@ -39,12 +41,13 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     ]);
     world.slack.users.set("T1:U1", [{ id: "U3", name: "ben", realName: "Ben Ito" }]);
     const { alpha } = await open(world, only("home", "view:Slack"));
-    const desk = <A,>(work: (one: SlackDesk.Shape) => Effect.Effect<A>) => drawn(() => alpha.runtime.runPromise(Effect.flatMap(SlackDesk, work)));
     // spec/app/slack/index.md, "The phone erases the Slack sign-ins it kept itself, and Slack asks the owner to connect a workspace through the agent"
     await vi.waitFor(() => expect(world.secrets.has("messaging-sessions:slack:v2")).toBe(false));
 
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Slack" }))));
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
     await vi.waitFor(() => expect(shownText()).toContain("Connect Slack"));
+    await vi.waitFor(() => expect(world.slack.holdActivity).toBeUndefined());
     // spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
     world.slack.consent = "leaves";
     await press("Connect workspace");
@@ -82,11 +85,13 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await press("Back to channel");
     await press("Back to conversations");
 
+    // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+    const beforeDraft = world.slack.accountReads;
     world.slack.drafts = [{ id: "d1", accountId: "T1:U1", teamName: "Acme", channel: "D1", destination: "Ana Lima", text: "On my way", revision: 1, phase: "open" }];
     slackChanged(world.slack, { kind: "draft", accountId: "T1:U1" });
-    await desk((one) => one.look());
-    await desk((one) => one.look());
+    await drawn(() => firstActivity.resolve());
     await vi.waitFor(() => expect(shownText()).toContain("On my way"));
+    expect(world.slack.accountReads).toBe(beforeDraft + 1);
     await fill("Message to Acme · Ana Lima", "On my way, 5 min");
     await press("Send");
     await vi.waitFor(() => expect(world.slack.drafts[0]?.phase).toBe("sent"));

@@ -321,9 +321,9 @@ const made = effect {
     const first = !looked
     looked = true
     seen = slackSeenThrough(seen, page.sequence)
-    if (first) return
     const kinds = new Set(page.events.map((event) => event.kind))
     if (kinds.has("accounts") || kinds.has("draft") || kinds.has("counts")) try reload()
+    if (first) return
     const here = account === undefined ? [] : page.events.filter((event) => event.accountId === account.accountId)
     if (here.some((event) => event.kind === "message" || event.kind === "counts") && slackScreenEnabled(shown.get().screen, { type: "refresh" })) try carry(try sent({ type: "refresh" }))
     if (here.some((event) => event.kind === "message" && event.channel === channel)) try reread()
