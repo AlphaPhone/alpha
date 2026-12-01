@@ -491,7 +491,7 @@ describe("An open page during an update (spec/app/update/page.md, \"Story: Save 
     expect(document.body.textContent).not.toContain("Updating Alpha…");
   });
 
-  it.each(["not-dispatched", "rejected"] as const)('Home answers a later staged update when its settlement listener is %s (spec/app/update/page.md, "While an update is pending or the page holds, Android\'s activation is read again every second")', async (reason) => {
+  it.each(["not-dispatched", "rejected"] as const)(`Home answers a later staged update when its settlement listener is %s (spec/app/update/page.md, "While an update is pending or the page holds, Android's activation is read again every second")`, async (reason) => {
     const world = phoneWith([]);
     world.platform.unavailableListener = { plugin: "AlphaDevice", event: "alphaUpdateSettled", reason };
     const { alpha } = await open(world, only("home", "overlay", "notice"));
