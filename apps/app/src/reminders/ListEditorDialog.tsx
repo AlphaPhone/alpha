@@ -9,33 +9,28 @@ import { LIST_COLORS, LIST_ICONS, ListIcon, listColorBadgeClass, listColorLabel,
 export function ListEditorDialog({
   open,
   initial,
+  canSubmit,
   onClose,
   onSubmit,
 }: {
   readonly open: boolean;
   readonly initial: ReminderListRecord | null;
+  readonly canSubmit: boolean;
   readonly onClose: () => void;
   readonly onSubmit: (name: string, color: ReminderListColor, icon: ReminderListIcon) => Promise<boolean>;
 }) {
   const [name, setName] = useState(initial?.name ?? "");
   const [color, setColor] = useState<ReminderListColor>(initial?.color ?? "blue");
   const [icon, setIcon] = useState<ReminderListIcon>(initial?.icon ?? "list");
-  const [saving, setSaving] = useState(false);
   const trimmed = name.trim();
 
   async function handleSave() {
-    if (saving || trimmed === "") return;
-    setSaving(true);
-    try {
-      const saved = await onSubmit(trimmed, color, icon);
-      if (saved) onClose();
-    } finally {
-      setSaving(false);
-    }
+    if (!canSubmit || trimmed === "") return;
+    if (await onSubmit(trimmed, color, icon)) onClose();
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next && !saving) onClose(); }}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent closeLabel="Close list editor" aria-describedby={undefined}>
         <DialogTitle>{initial ? "Edit list" : "New list"}</DialogTitle>
         <div className="flex flex-col gap-4">
@@ -48,7 +43,6 @@ export function ListEditorDialog({
             <Label htmlFor="reminder-list-name">Name</Label>
             <Input
               id="reminder-list-name"
-              disabled={saving}
               value={name}
               placeholder="List name"
               onChange={(event) => setName(event.target.value)}
@@ -62,7 +56,6 @@ export function ListEditorDialog({
                 <button
                   key={swatch}
                   type="button"
-                  disabled={saving}
                   aria-label={listColorLabel(swatch)}
                   aria-pressed={color === swatch}
                   onClick={() => setColor(swatch)}
@@ -89,7 +82,6 @@ export function ListEditorDialog({
                 <Button
                   key={choice}
                   type="button"
-                  disabled={saving}
                   variant={icon === choice ? "primary" : "secondary"}
                   size="sm"
                   className="min-h-11"
@@ -103,8 +95,8 @@ export function ListEditorDialog({
             </div>
           </div>
           <div className="grid grid-cols-2 gap-2 pt-2">
-            <Button type="button" variant="secondary" disabled={saving} onClick={onClose}>Cancel</Button>
-            <Button type="button" disabled={saving || trimmed === ""} onClick={() => { void handleSave(); }}>{initial ? "Save list" : "Create list"}</Button>
+            <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
+            <Button type="button" disabled={!canSubmit || trimmed === ""} onClick={() => { void handleSave(); }}>{initial ? "Save list" : "Create list"}</Button>
           </div>
         </div>
       </DialogContent>
