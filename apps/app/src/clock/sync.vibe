@@ -223,6 +223,7 @@ function fromWireTimer(record: TimerRecordSchema, localId: number, now: number):
 effect function pushClockSnapshotLocked(
   coordinator: SyncCoordinator,
   records: ClockRecordsStore,
+  restoreHistory = false,
 ): boolean!!(Agent | Alarms.Machine | Timers.Machine | World.Machine | Time | KeyValueStore.KeyValueStore) {
   const { payload, seqBefore, held, fingerprint } = try Semaphore.withPermit(coordinator.alarmStateLock, effect {
     const now = try (try Time).now()
@@ -237,8 +238,8 @@ effect function pushClockSnapshotLocked(
       alarms: alarmState.items.map((item) => toWireAlarm(records, item)),
       timers: timerState.items.map((item) => toWireTimer(records, item)),
       world: toWireWorld(worldState.cities),
-      deletedAlarmIds: meta.deletedAlarmIds.filter((id) => id !== held),
-      deletedTimerIds: [...meta.deletedTimerIds],
+      deletedAlarmIds: Alarms.sentDeletions(restoreHistory, [...meta.deletedAlarmIds], [...meta.pendingAlarmIds]).filter((id) => id !== held),
+      deletedTimerIds: Alarms.sentDeletions(restoreHistory, [...meta.deletedTimerIds], [...meta.pendingTimerIds]),
     }
     return { payload, seqBefore: meta.localSeq, held, fingerprint: syncFingerprint(alarmState, timerState, worldState, meta) }
   })
@@ -249,7 +250,7 @@ effect function pushClockSnapshotLocked(
     if (Number.isFinite(answered.version) && answered.version >= 0) {
       records.setVersion(Math.floor(answered.version))
     }
-    if (held === undefined) records.clearDirty(seqBefore)
+    records.acknowledge(seqBefore, answered.deletedAlarmIds, answered.deletedTimerIds, held)
     try persistClockMeta()
     coordinator.setLastSynced(fingerprint)
   })
@@ -273,7 +274,7 @@ function mergeAlarms(
   currentAlarms: Alarms.Alarms,
   metaSnap: ClockMetaState,
   now: number,
-): { readonly nextAlarms: Alarm[]; readonly nextAlarmIssued: number; readonly nextAlarmMeta: Map<number, AlarmMeta>; readonly nextDeletedAlarms: string[] } {
+): { readonly nextAlarms: Alarm[]; readonly nextAlarmIssued: number; readonly nextAlarmMeta: Map<number, AlarmMeta>; readonly nextDeletedAlarms: string[]; readonly pendingAlarmIds: string[] } {
   const existingAlarmByRemote = new Map<string, number>()
   for (const [id, meta] of metaSnap.alarms) existingAlarmByRemote.set(meta.remoteId, id)
   let nextAlarmIssued = currentAlarms.issued
@@ -338,9 +339,10 @@ function mergeAlarms(
     }
   }
 
-  const nextDeletedAlarms = Alarms.deletedAfterSync([...metaSnap.deletedAlarmIds], [...remote.deletedAlarmIds])
+  const pendingAlarmIds = Alarms.deletionsToSend([...metaSnap.deletedAlarmIds], [...metaSnap.pendingAlarmIds], remote.alarms.filter((item) => !remoteDeleted.has(item.id)).map((item) => item.id))
+  const nextDeletedAlarms = Alarms.deletedAfterSync([...metaSnap.deletedAlarmIds], [...remote.deletedAlarmIds], pendingAlarmIds)
 
-  return { nextAlarms, nextAlarmIssued, nextAlarmMeta, nextDeletedAlarms }
+  return { nextAlarms, nextAlarmIssued, nextAlarmMeta, nextDeletedAlarms, pendingAlarmIds }
 }
 
 function mergeTimers(
@@ -348,7 +350,7 @@ function mergeTimers(
   currentTimers: Timers.Timers,
   metaSnap: ClockMetaState,
   now: number,
-): { readonly nextTimers: Timer[]; readonly nextTimerIssued: number; readonly nextTimerMeta: Map<number, TimerMeta>; readonly nextDeletedTimers: string[] } {
+): { readonly nextTimers: Timer[]; readonly nextTimerIssued: number; readonly nextTimerMeta: Map<number, TimerMeta>; readonly nextDeletedTimers: string[]; readonly pendingTimerIds: string[] } {
   const existingTimerByRemote = new Map<string, number>()
   for (const [id, meta] of metaSnap.timers) existingTimerByRemote.set(meta.remoteId, id)
   let nextTimerIssued = currentTimers.issued
@@ -412,9 +414,10 @@ function mergeTimers(
     }
   }
 
-  const nextDeletedTimers = Alarms.deletedAfterSync([...metaSnap.deletedTimerIds], [...remote.deletedTimerIds])
+  const pendingTimerIds = Alarms.deletionsToSend([...metaSnap.deletedTimerIds], [...metaSnap.pendingTimerIds], remote.timers.filter((item) => !remoteDeleted.has(item.id)).map((item) => item.id))
+  const nextDeletedTimers = Alarms.deletedAfterSync([...metaSnap.deletedTimerIds], [...remote.deletedTimerIds], pendingTimerIds)
 
-  return { nextTimers, nextTimerIssued, nextTimerMeta, nextDeletedTimers }
+  return { nextTimers, nextTimerIssued, nextTimerMeta, nextDeletedTimers, pendingTimerIds }
 }
 
 /** Pull the canonical Clock snapshot from the resident agent and reconcile it into local Clock machines. */
@@ -432,9 +435,8 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
     const remoteVersion = finiteNonNegative(remote.version, 0)
     const remoteEmpty = remoteVersion === 0 && remote.alarms.length === 0 && remote.timers.length === 0 && remote.world.length === 0
 
-    if (remoteVersion < metaSnap.version || (metaSnap.dirty && remoteVersion <= metaSnap.version)) {
-      return "Push"
-    }
+    if (remoteVersion < metaSnap.version) return remoteEmpty ? "Restore" : "Push"
+    if (metaSnap.dirty && remoteVersion === metaSnap.version) return "Push"
     if (remoteEmpty && metaSnap.version === 0 && !metaSnap.dirty) {
       coordinator.setLastSynced(syncFingerprint(currentAlarms, currentTimers, currentWorld, metaSnap))
       try confirmClockSnapshot()
@@ -474,19 +476,24 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
       "applying synced world cities",
     )
 
+    const pendingAlarmIds = alarmsApplied && mergedAlarms !== undefined ? mergedAlarms.pendingAlarmIds : metaSnap.pendingAlarmIds
+    const pendingTimerIds = timersApplied ? mergedTimers.pendingTimerIds : metaSnap.pendingTimerIds
+    const dirty = metaSnap.dirty || pendingAlarmIds.length > 0 || pendingTimerIds.length > 0
     records.replaceAll({
       alarms: alarmsApplied && mergedAlarms !== undefined ? mergedAlarms.nextAlarmMeta : metaSnap.alarms,
       timers: timersApplied ? mergedTimers.nextTimerMeta : metaSnap.timers,
       deletedAlarmIds: alarmsApplied && mergedAlarms !== undefined ? mergedAlarms.nextDeletedAlarms : metaSnap.deletedAlarmIds,
       deletedTimerIds: timersApplied ? mergedTimers.nextDeletedTimers : metaSnap.deletedTimerIds,
       version: alarmsApplied && timersApplied && worldApplied ? Math.max(metaSnap.version, remoteVersion) : metaSnap.version,
-      dirty: metaSnap.dirty,
+      pendingAlarmIds,
+      pendingTimerIds,
+      dirty,
     })
 
     const afterAlarms = try alarmMachine.get()
     const afterTimers = try timerMachine.get()
     const afterWorld = try worldMachine.get()
-    if (metaSnap.dirty) {
+    if (dirty) {
       try persistClockMeta()
       return "Push"
     }
@@ -499,7 +506,7 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
     const remote = ask(Agent, HttpClientRequest.get("/api/alpha/clock"), ClockSnapshotSchema) catch () => undefined
     if (remote === undefined) return false
     const reconciliation = try Semaphore.withPermit(coordinator.alarmStateLock, reconcile(remote))
-    if (reconciliation === "Push") return try pushClockSnapshotLocked(coordinator, records)
+    if (reconciliation === "Restore" || reconciliation === "Push") return try pushClockSnapshotLocked(coordinator, records, reconciliation === "Restore")
     return reconciliation === "Synced"
   })
 }

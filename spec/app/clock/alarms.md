@@ -310,15 +310,26 @@ pure def applySync(s: Alarms, synced: List[Alarm], nextIssued: int): Alarms =
 
 The phone merges the alarms and timers deleted on the phone with those the
 agent deleted by the kit's merge rules (`spec/kit/merge.md`), the rules the
-agent merges by, so what each sync carries stays small. The phone counts its own
-deletions as newer than the agent's, as the agent counts the ones the phone
-sends, so a deletion the phone has not sent yet is never the first to be
-forgotten, and the agent learns of it on the push that follows.
+agent merges by, so what each sync carries stays small. The phone keeps the
+agent's newest deletions ahead of older history and reserves room for its own
+deletions that the agent has not acknowledged. An ordinary push carries only
+those outstanding deletions, so an unrelated edit cannot displace the agent's
+newer deletions with old history. If the agent sends a record the phone still
+remembers deleting, the phone sends that deletion again. If the agent has lost its snapshot, the
+phone also sends the deletions it remembers to restore it.
 
 ```quint
 import merge as M from "../../kit/merge"
 
-pure def deletedAfterSync(phone: List[str], agent: List[str]): List[str] = M::remembered(agent, phone)
+pure def deletionsToSend(phone: List[str], pending: List[str], records: List[str]): List[str] =
+  M::remembered(phone.select(id => records.includes(id)), pending)
+
+pure def sentDeletions(restore: bool, phone: List[str], pending: List[str]): List[str] =
+  if (restore) phone else pending
+
+pure def deletedAfterSync(phone: List[str], agent: List[str], pending: List[str]): List[str] =
+  val history = phone.select(id => not(agent.includes(id))).concat(agent)
+  M::remembered(history.select(id => not(pending.includes(id))), pending)
 ```
 
 ### Safety invariants hold in every reachable state
