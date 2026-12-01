@@ -1003,16 +1003,17 @@ describe("on a phone", () => {
     addExtraPhoneEvents(world);
     const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phoneRows === 3 && s.google.status === "Loaded");
     const toastState = () => alpha.runtime.runPromise(Effect.flatMap(Toasts, (m) => m.get()));
+    const confirmWhileStaging = async (title: string) => {
+      await tap(title);
+      await until(alpha, runtime, View, (s) => s.open !== 0);
+      await deleteOpenEvent(alpha, runtime);
+      await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.current.undo && t.current.area === "Calendar");
+      await vi.waitFor(() => expect(world.calendar.heldInspectDeletion).toHaveLength(1));
+    };
 
     try {
       vi.useFakeTimers({ toFake: ["performance"] });
-      await tap("Gym");
-      await until(alpha, runtime, View, (s) => s.open !== 0);
-      await chooseEventAction("Delete");
-      await until(alpha, runtime, Held, (d) => d.asked !== 0);
-      await press("Yes");
-      await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.current.undo && t.current.area === "Calendar");
-      await vi.waitFor(() => expect(world.calendar.heldInspectDeletion).toHaveLength(1));
+      await confirmWhileStaging("Gym");
 
       world.calendar.holdInspectDeletion = false;
       world.calendar.heldInspectDeletion.shift()?.();
@@ -1032,13 +1033,7 @@ describe("on a phone", () => {
       await until(alpha, runtime, View, (s) => s.front);
 
       world.calendar.holdInspectDeletion = true;
-      await tap("Piano");
-      await until(alpha, runtime, View, (s) => s.open !== 0);
-      await chooseEventAction("Delete");
-      await until(alpha, runtime, Held, (d) => d.asked !== 0);
-      await press("Yes");
-      await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.current.undo && t.current.area === "Calendar");
-      await vi.waitFor(() => expect(world.calendar.heldInspectDeletion).toHaveLength(1));
+      await confirmWhileStaging("Piano");
 
       world.calendar.holdInspectDeletion = false;
       await seen(false);

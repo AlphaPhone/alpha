@@ -79,11 +79,8 @@ export effect function confirmDelete(event: Extract<Event, { readonly type: "con
   if (active !== id) return true
   const prev = meta.offered()
   if (prev === id) return true
-  if (prev !== 0) {
-    meta.setOffered(0)
-    try withdraw(undoArea, prev)
-  }
   meta.setOffered(id)
+  if (prev !== 0) try withdraw(undoArea, prev)
   const undo = try undoOffered()
   try offer(`${title} deleted`, undoArea, id, undo)
   const after = try held.get()
