@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { afterEach, expect, it, vi } from "vitest";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
+import { Machine as Trash } from "../gen/app__photos__trash.effect.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as Adding } from "../gen/app__inbox__adding.effect.vibe";
 import inbox from "../src/inbox/index.tsx";
@@ -11,7 +12,7 @@ import { Machine as MessageComposer } from "../gen/app__messages__composer.effec
 import { Drafts as MessageDrafts } from "../src/messages/composer.vibe";
 import photosArea from "../src/photos/index.tsx";
 import { headingOf } from "../src/runtime/dateHeading.ts";
-import { button, closeAll, drawn, fill, hardware, only, open, press, readInboxFirst, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, open, press, readInboxFirst, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import type { FixturePicture } from "./fakes/photos.ts";
 
@@ -144,6 +145,59 @@ it('Favourite photos at once and hear of the one that changed since (spec/app/ph
   // spec/app/photos/changes.md, "A request ends as the phone answers it, item by item": the owner is told of the item left as it was
   await until(alpha, runtime, Library, (state) => !state.selecting && state.job.done.length === 2 && state.job.stale.length === 1);
   await drawn(() => expect(document.body.textContent).toContain("1 not changed: it changed since you chose it."));
+});
+
+it('Recover a photo, let a deletion expire, then delete forever (spec/app/photos/trash.md, "Story: See what I deleted"; spec/app/photos/trash.md, "Story: Recover photos"; spec/app/photos/trash.md, "Story: Delete photos forever")', async () => {
+  const world = { ...scene(), phone: true };
+  world.photos.access = { scope: "full", images: "full", videos: "denied" };
+  for (const item of world.photos.rows) item.trashed = item.name !== "Camera.jpg";
+  world.photos.changeMany = ({ operation, items }) => Promise.resolve({
+    status: "complete",
+    outcomes: items.map(({ id }) => {
+      const item = world.photos.rows.find((row) => row.id === id && row.trashed === true);
+      if (item === undefined || operation !== "restore") return { id, status: "stale" };
+      item.trashed = false;
+      item.mutationRevision = `restore-${id}`;
+      return { id, status: "restored", item };
+    }),
+  });
+  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
+  await press("Photos");
+  const runtime = photosArea.runtime(alpha);
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded");
+  await press("Albums");
+  // spec/app/photos/trash.md, "Opening Recently deleted reads it, only while Photos has access and never from the lock screen; closing it keeps nothing on screen"
+  await press("Recently deleted");
+  await until(alpha, runtime, Trash, (bin) => bin.open && bin.read.status === "Loaded" && bin.rows.length === 2);
+
+  // spec/app/photos/trash.md, "Recovering starts a run of exactly the selection, at the revision listed, while nothing else is changing and the list is the phone's last answer"
+  await photoAction("Select", "Photos tools");
+  await press("Park.jpg");
+  await press("Recover");
+  // spec/app/photos/trash.md, "The phone sends the recovery's requests one at a time; when the run is over Recently deleted is read again"
+  await until(alpha, runtime, Trash, (bin) => bin.job.done.length === 1 && bin.read.status === "Loaded" && bin.rows.length === 1);
+  expect(world.photos.rows.filter((item) => item.trashed === true).map((item) => item.name)).toEqual(["Original.jpg"]);
+
+  await photoAction("Select", "Photos tools");
+  await press("Select all");
+  await press("Delete");
+  // spec/app/photos/trash.md, "Once prepared, \"Delete photos forever\" shows the owner what will go"
+  await until(alpha, runtime, Trash, (bin) => bin.confirm.showing && bin.prepared.length === 1);
+  await drawn(() => expect(document.body.textContent).toContain("1 item"));
+  // spec/app/photos/trash.md, "A confirmation not given in time expires, and says to review the trash again": the phone's prepared deletion is cancelled with it
+  await later(alpha, 5 * 60_000 + 1);
+  await until(alpha, runtime, Trash, (bin) => bin.expired && bin.prepared.length === 0 && !bin.confirm.showing);
+  await drawn(() => expect([document.body.textContent?.includes("Confirmation expired"), world.photos.preparedTrash.size]).toEqual([true, 0]));
+
+  // spec/app/photos/trash.md, "The deletion is carried out once, only when the owner confirms it while nothing changed since it was shown"
+  await photoAction("Select", "Photos tools");
+  await press("Select all");
+  await press("Delete");
+  await until(alpha, runtime, Trash, (bin) => bin.confirm.showing && bin.prepared.length === 1);
+  await press("Delete forever");
+  await until(alpha, runtime, Trash, (bin) => bin.forever.outcome === "Confirmed" && bin.read.status === "Loaded" && bin.rows.length === 0);
+  expect([world.photos.rows.map((item) => item.name), world.photos.preparedTrash.size]).toEqual([["Park.jpg", "Camera.jpg"], 0]);
+  await drawn(() => expect(document.body.textContent).toContain("Trash empty"));
 });
 
 it('Use a photo in Messages from its still-open viewer (spec/app/photos/viewer.md, "Use in Messages offers the exact readable original of a permitted photo"; spec/app/messages/index.md, "A picture from Files is offered in a new recipient picker and can join only its chosen empty draft")', async () => {

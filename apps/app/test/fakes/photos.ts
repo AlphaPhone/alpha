@@ -40,13 +40,15 @@ export interface PhotosScene {
   changeMany?: PhotosPlugin["changeMany"];
   /** The albums the owner made on this phone. */
   readonly albums: { id: string; name: string; revision: string; count: number; memberIds: string[] }[];
+  /** The deletions from the trash the phone prepared and has not yet carried out or cancelled, by confirmation. */
+  readonly preparedTrash: Map<string, string[]>;
 }
 
 export function photosScene(): PhotosScene {
   return {
     access: { scope: "denied", images: "denied", videos: "denied" },
     rows: [row(3, "Park.jpg", false), row(2, "Camera.jpg", true, `data:image/jpeg;base64,${boardingPass}`), row(1, "Original.jpg", false)],
-    watching: false, changed: () => {}, promptCount: 0, settingsOpens: 0, readCount: 0, saves: [], editLookups: [], albums: [],
+    watching: false, changed: () => {}, promptCount: 0, settingsOpens: 0, readCount: 0, saves: [], editLookups: [], albums: [], preparedTrash: new Map(),
   };
 }
 
@@ -75,7 +77,8 @@ export function elizaPhotosPermissions(scene: PhotosScene): Faked {
 /** The native Photos plugin fixture talks to the real Eliza media bridge. */
 export function alphaPhotos(scene: PhotosScene): Faked {
   type Used = "libraryAccess" | "requestLibraryAccess" | "watchLibrary" | "list" | "listPermitted" | "read" | "readPermitted"
-    | "thumbnails" | "beginEdit" | "previewEdit" | "saveEdit" | "editResult" | "cancelEdit" | "albums" | "openLibrarySettings" | "changeMany" | "changeAlbum";
+    | "thumbnails" | "beginEdit" | "previewEdit" | "saveEdit" | "editResult" | "cancelEdit" | "albums" | "openLibrarySettings" | "changeMany" | "changeAlbum"
+    | "prepareDeleteTrash" | "cancelDeleteTrash" | "deletePreparedTrash";
   type Originals = { readMessagePicture(input: Reviewed): Promise<FixturePicture>; readEmailPicture(input: Reviewed): Promise<FixturePicture> };
   return plugin<Pick<PhotosPlugin, Used> & Originals, { libraryChanged: undefined }>((emit) => {
     scene.changed = () => { if (scene.watching) emit("libraryChanged", undefined); };
@@ -93,6 +96,7 @@ export function alphaPhotos(scene: PhotosScene): Faked {
     const preview = { sessionId: session, operationId: session, image: photo, width: 1, height: 1, reduced: false, maxEdge: 1024, filter: "none", canReplace: true };
     let nextRowId = Math.max(0, ...scene.rows.map((item) => Number(ownedKey(item).replace(/^v:/, "")) || 0));
     let activeSession: string | undefined;
+    let confirmations = 0;
     let beganEdit = false;
     const savedEdits = new Map<string, { id: string; revision: string; replaced: boolean }>();
     return {
@@ -165,6 +169,26 @@ export function alphaPhotos(scene: PhotosScene): Faked {
         beganEdit = true;
         savedEdits.delete(session);
         return Promise.resolve();
+      },
+      prepareDeleteTrash: (selection) => {
+        const binned = scene.rows.filter((item) => item.trashed === true);
+        const asked = "items" in selection ? selection.items : binned.map((item) => ({ id: item.id, revision: item.mutationRevision ?? item.revision }));
+        const found = asked.flatMap(({ id, revision }) => binned.filter((item) => item.id === id && (item.mutationRevision ?? item.revision) === revision));
+        if (found.length !== asked.length) return Promise.reject(rejection("The trash changed", "LIBRARY_STALE"));
+        const confirmation = `trash-${++confirmations}`;
+        scene.preparedTrash.set(confirmation, found.map((item) => item.id));
+        return Promise.resolve({ confirmation, count: found.length });
+      },
+      cancelDeleteTrash: ({ confirmation }) => {
+        scene.preparedTrash.delete(confirmation);
+        return Promise.resolve();
+      },
+      deletePreparedTrash: ({ confirmation }) => {
+        const ids = scene.preparedTrash.get(confirmation);
+        if (ids === undefined) return Promise.reject(rejection("No deletion is prepared", "INVALID_ARGUMENT"));
+        scene.preparedTrash.delete(confirmation);
+        scene.rows.splice(0, scene.rows.length, ...scene.rows.filter((item) => !ids.includes(item.id)));
+        return Promise.resolve({ status: "deleted", deletedIds: ids, skippedIds: [], failedIds: [] });
       },
       albums: () => Promise.resolve({ items: scene.albums }),
       changeAlbum: (change) => {
