@@ -153,9 +153,8 @@ jobs:
           from zipfile import ZipFile
           registration = os.environ["TELEGRAM_API_HASH"].encode("ascii")
           with ZipFile("apps/app/artifacts/launcher-release-unsigned.apk") as apk:
-              if not any(registration in apk.read(name) for name in apk.namelist()
-                         if name.startswith("assets/public/") and name.endswith(".js")):
-                  raise SystemExit("The unsigned Android launcher lacks its Telegram registration.")
+              if registration not in apk.read("assets/agent/agent.mjs"):
+                  raise SystemExit("The unsigned Android launcher's agent lacks its Telegram registration.")
           PYAPK
       - name: Build the candidate, mirror it and plan its signing
         working-directory: apps/app
