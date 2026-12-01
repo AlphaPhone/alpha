@@ -183,7 +183,9 @@ public class AlphaSlackOAuthPluginTest {
    var second = shadow.getNextStartedActivityForResult();
    assertNotNull(second);
    assertEquals("Slack authorization superseded", previous.failure);
-   assertTrue(registry.dispatchResult(first.requestCode, AuthTabIntent.RESULT_CANCELED, null));
+   Intent stale = returned(LAUNCHER, STATE, "code=retired");
+   assertTrue(registry.dispatchResult(first.requestCode, AuthTabIntent.RESULT_OK, stale));
+   assertNull(stale.getData());
    assertEquals(1, previous.settlements);
    assertEquals(0, current.settlements);
 

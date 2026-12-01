@@ -43,21 +43,29 @@ public final class AlphaSlackOAuthPlugin extends Plugin {
  private enum BrowserView implements BrowserLaunch { INSTANCE }
  private record PendingConsent(PluginCall call, Activity owner, String path, String state, BrowserLaunch browser) {}
 
- private final class AuthTabLaunch implements BrowserLaunch {
+ private static final class AuthTabLaunch implements BrowserLaunch {
+  private final WeakReference<AlphaSlackOAuthPlugin> receiver;
   private final ActivityResultLauncher<Intent> launcher;
 
-  AuthTabLaunch(ComponentActivity owner) {
+  AuthTabLaunch(ComponentActivity owner, AlphaSlackOAuthPlugin plugin) {
+   receiver = new WeakReference<>(plugin);
    launcher = owner.getActivityResultRegistry().register("alpha-slack-" + UUID.randomUUID(),
        new StartActivityForResult(), this::returned);
   }
 
   private void returned(ActivityResult result) {
+   Intent data = result.getData();
+   Uri returned = data == null ? null : data.getData();
+   scrub(data);
    try {
-    acceptAuthTab(this, result);
+    AlphaSlackOAuthPlugin plugin = receiver.get();
+    if (plugin != null) plugin.acceptAuthTab(this, result.getResultCode(), returned);
    } finally {
     new Handler(Looper.getMainLooper()).post(launcher::unregister);
    }
   }
+
+  void retire() { receiver.clear(); }
  }
 
  private PendingConsent pending;
@@ -161,7 +169,7 @@ public final class AlphaSlackOAuthPlugin extends Plugin {
    AuthTabLaunch launch = null;
    try {
     if (CustomTabsClient.isAuthTabSupported(owner, provider)) {
-     launch = new AuthTabLaunch(component);
+     launch = new AuthTabLaunch(component, this);
      pending = new PendingConsent(call, owner, path, state, launch);
      var tab = new AuthTabIntent.Builder().build();
      tab.intent.setPackage(provider);
@@ -169,7 +177,10 @@ public final class AlphaSlackOAuthPlugin extends Plugin {
      return;
     }
    } catch (RuntimeException unavailable) {
-    if (launch != null) launch.launcher.unregister();
+    if (launch != null) {
+     launch.retire();
+     launch.launcher.unregister();
+    }
    }
   }
   pending = new PendingConsent(call, owner, path, state, BrowserView.INSTANCE);
@@ -199,17 +210,14 @@ public final class AlphaSlackOAuthPlugin extends Plugin {
   return acceptReturn(url);
  }
 
- private void acceptAuthTab(AuthTabLaunch launch, ActivityResult result) {
-  Intent data = result.getData();
-  Uri returned = data == null ? null : data.getData();
-  scrub(data);
+ private void acceptAuthTab(AuthTabLaunch launch, int resultCode, Uri returned) {
   if (pending == null || pending.browser() != launch) return;
   if (active.get().get() != this) {
    rejectPending("Slack authorization superseded");
    return;
   }
-  if (result.getResultCode() == AuthTabIntent.RESULT_OK && acceptReturn(returned) != null) return;
-  rejectPending(result.getResultCode() == AuthTabIntent.RESULT_CANCELED
+  if (resultCode == AuthTabIntent.RESULT_OK && acceptReturn(returned) != null) return;
+  rejectPending(resultCode == AuthTabIntent.RESULT_CANCELED
       ? "Slack authorization closed" : "Slack authorization returned an invalid result");
  }
 
@@ -227,7 +235,7 @@ public final class AlphaSlackOAuthPlugin extends Plugin {
   var errors = url.getQueryParameters("error");
   if (!(codes.size() == 1 && !codes.get(0).isEmpty() && errors.isEmpty()
       || errors.size() == 1 && !errors.get(0).isEmpty() && codes.isEmpty())) return null;
-  pending = null;
+  retirePending();
   attempt.call().resolve(new JSObject().put("state", attempt.state()).put("code", codes.isEmpty() ? "" : codes.get(0)).put("error", errors.isEmpty() ? "" : errors.get(0)));
   return attempt.owner();
  }
@@ -239,9 +247,15 @@ public final class AlphaSlackOAuthPlugin extends Plugin {
   intent.replaceExtras((Bundle) null);
  }
 
- private void rejectPending(String reason) {
+ private PendingConsent retirePending() {
   PendingConsent attempt = pending;
   pending = null;
+  if (attempt != null && attempt.browser() instanceof AuthTabLaunch launch) launch.retire();
+  return attempt;
+ }
+
+ private void rejectPending(String reason) {
+  PendingConsent attempt = retirePending();
   if (attempt != null) attempt.call().reject(reason);
  }
 
