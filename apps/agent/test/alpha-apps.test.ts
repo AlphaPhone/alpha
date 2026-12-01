@@ -804,7 +804,9 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     const { store, runtime, action, routes } = createRemindersTestHarness(nowMs, []);
 
     const alertParam = action.parameters?.find((p) => p.name === "alertMinutes");
-    expect(alertParam?.schema).toMatchObject({ type: "integer", minimum: 0 });
+    expect(alertParam?.schema).toEqual({
+      anyOf: [{ type: "integer", minimum: 0, maximum: 1440 }, { type: "null" }],
+    });
 
     const dated = await action.handler(runtime, emptyMessage("Remind me to pay rent at 6pm"), emptyState, {
       parameters: { op: "create", title: "Pay rent", dueDate: "2026-11-24", dueMinute: 18 * 60 },
@@ -816,7 +818,13 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     const early = await action.handler(runtime, emptyMessage("Remind me 15 minutes before standup"), emptyState, {
       parameters: { op: "create", title: "Standup", dueDate: "2026-11-24", dueMinute: 19 * 60, alertMinutes: 15 },
     });
-    expect((early?.data as { item: ReminderItemRecord }).item.alertMinutes).toBe(15);
+    const earlyItem = (early?.data as { item: ReminderItemRecord }).item;
+    expect(earlyItem.alertMinutes).toBe(15);
+
+    const disabledAlert = await action.handler(runtime, emptyMessage("Silence standup alert"), emptyState, {
+      parameters: { op: "update", id: earlyItem.id, alertMinutes: null },
+    });
+    expect((disabledAlert?.data as { item: ReminderItemRecord }).item.alertMinutes).toBeNull();
 
     const silent = await action.handler(runtime, emptyMessage("Silent reminder"), emptyState, {
       parameters: { op: "create", title: "Silent task", dueDate: "2026-11-24", dueMinute: 20 * 60, alertMinutes: null },
