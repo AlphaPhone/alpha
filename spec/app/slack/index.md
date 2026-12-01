@@ -22,7 +22,11 @@ The agent starts each sign-in and names its state. The phone opens
 Slack's consent in the system browser through `AlphaSlackOAuth`, and hands
 the agent the code that comes back with that state. A return that names
 another state, or brings no code, as when the owner declines, is not
-handed over: the phone says the sign-in did not finish.
+handed over: the phone says the sign-in did not finish. An owner who
+leaves the browser without answering is never reported by Android, so
+while the phone waits it offers to stop waiting, and the owner can
+connect again; a sign-in the owner stopped waiting for no longer changes
+what Slack shows.
 
 ```quint
 pure def slackHandsBack(started: str, returned: str, code: str): bool = started != "" and returned == started and code != ""
