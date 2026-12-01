@@ -309,13 +309,10 @@ export function MapView(props: MapViewProps) {
     try {
       maplibregl.setWorkerUrl(mapWorkerUrl);
       maplibregl.setWorkerCount(1);
-      const fillZoom = node.clientHeight > 0 ? Math.max(0, Math.log2(node.clientHeight / 512)) : 0;
-      const minZoom = Math.max(chosen.kind === "raster" ? chosen.minZoom : 0, fillZoom);
       instance = new maplibregl.Map({
         container: node, style: styleOf(chosen, protocol, mapLand(node)), attributionControl: false,
-        center: opening === undefined ? [0, 20] : [opening.at.lng, opening.at.lat], zoom: Math.max(minZoom, opening?.zoom ?? 1.5),
-        minZoom,
-        ...(chosen.kind === "raster" ? { maxZoom: chosen.maxZoom } : {}),
+        center: opening === undefined ? [0, 20] : [opening.at.lng, opening.at.lat], zoom: opening?.zoom ?? 1.5,
+        ...(chosen.kind === "raster" ? { minZoom: chosen.minZoom, maxZoom: chosen.maxZoom } : {}),
       });
     } catch {
       if (chosen.kind === "raster") maplibregl.removeProtocol(protocol);
