@@ -82,8 +82,8 @@
         },
         "reviewNumber": 0,
         "offers": {
-          "status": "Loaded",
-          "ticket": 1
+          "status": "Idle",
+          "ticket": 0
         },
         "visit": {
           "open": false,

@@ -13,7 +13,7 @@ import type { resident } from "../resident.vibe";
 import type { Whole } from "./reactor.vibe";
 
 /** What the root runtime gives every area: the platform and the resident machines. */
-export type Resident = Platform | MediaHandoff | AgentPages | BrowserDownloadsHandoff | InboxBrowserLinks | InboxCardEntry | ScanExports | CalendarReviews | SignInMachine | StartupSignIn | Layer.Success<typeof resident>;
+export type Resident = Platform | MediaHandoff | AgentPages | BrowserDownloadsHandoff | InboxBrowserLinks | InboxCardEntry | ScanExports | CalendarReviews | SignInMachine | StartupSignIn | Layer.Success<ReturnType<typeof resident>>;
 
 /** Alpha as boot.tsx opened it. */
 export interface Alpha {

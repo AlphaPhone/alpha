@@ -12,7 +12,8 @@ it("Keep a message and its list on a wide phone canvas", async () => {
   const world = { ...scene(), phone: true };
   const { alpha } = await open(world, only("home", "view:Inbox", "assistant"));
   await coverLifted(alpha);
-  await page.getByRole("button", { name: /^Inbox(?![A-Za-z])/ }).click();
+  await page.getByRole("navigation", { name: "Apps on Home" })
+    .getByRole("button", { name: /^Inbox(?![A-Za-z])/ }).click();
   const subviewElement = async (name: string) => {
     const selector = `[data-alpha-subview="${name}"]`;
     await expect.poll(() => document.querySelector(selector), { timeout: 10_000 }).toBeInstanceOf(HTMLElement);
@@ -76,8 +77,10 @@ it("Review an attachment and save the copy in Files", async () => {
   const { alpha } = await open(world, only("home", "view:Inbox", "view:Files", "assistant"));
   await coverLifted(alpha);
   // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram and Slack carry a badge, only when something waits there, and no tile does while Home is being edited": the tile's name is its app's, with what waits there said after it
-  await page.getByRole("button", { name: /^Inbox(?![A-Za-z])/ }).click();
-  await page.getByRole("button", { name: /Revised term sheet/ }).click();
+  await page.getByRole("navigation", { name: "Apps on Home" })
+    .getByRole("button", { name: /^Inbox(?![A-Za-z])/ }).click();
+  await page.getByRole("list", { name: "Email messages" })
+    .getByRole("button", { name: /Revised term sheet/ }).click();
   const reader = page.getByRole("button", { name: /^Open Inbox receipt / });
   await reader.click();
   const opening = page.getByRole("dialog", { name: "Open this file?" });

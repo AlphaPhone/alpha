@@ -776,7 +776,7 @@ describe("Clock journeys", () => {
   it('Preserves timer tombstones and never lets a stale empty remote overwrite newer local clock state (spec/app/clock/alarms.md, "Syncing from the resident agent admits only valid, unique, bounded alarm lists")', async () => {
     const startMs = new Date(2026, 10, 24, 9, 0, 0, 0).getTime();
     const remote = emptyRemote(startMs);
-    const session = await mountClock(startMs, remote);
+    let session = await mountClock(startMs, remote);
 
     const alarmPushed = remote.waitForPut();
     await press("Add alarm");
@@ -823,6 +823,9 @@ describe("Clock journeys", () => {
     remote.offline = true;
     await press("Delete 5m timer");
     await session.waitFor(Timers.Machine, (s) => s.items.length === 0);
+    await session.close();
+    session = await mountClock(startMs, remote);
+    await clickTab("Timers");
     remote.offline = false;
     const agentForgot = Array.from({ length: 200 }, (_, index) => `timer-gone-${index}`);
     remote.snapshot = { ...remote.snapshot, version: remote.snapshot.version + 1, deletedTimerIds: agentForgot };
@@ -835,6 +838,30 @@ describe("Clock journeys", () => {
       agentTimers: remote.snapshot.timers.map((timer) => timer.id),
       shown: (await session.runtime.runPromise(Timers.Machine.use((m) => m.get()))).items.length,
     }).toEqual({ phone: unsent, agent: unsent, agentTimers: [], shown: 0 });
+
+    // spec/app/clock/alarms.md, "A deletion on either side stays deleted through a sync, and the phone remembers the newest 128 deletions as the agent does": later agent deletions survive an unrelated phone edit and a stale timer replay
+    const newTimer = remote.waitForPut();
+    await press("Start 1m timer");
+    await newTimer;
+    const stale = structuredClone(remote.snapshot);
+    const deleted = stale.timers.find((timer) => timer.durationMs === 60_000);
+    if (!deleted) throw new Error("expected a 1 minute timer on both devices");
+    const recent = [...Array.from({ length: 127 }, (_, index) => `new-agent-deletion-${index}`), deleted.id];
+    remote.snapshot = { ...remote.snapshot, version: remote.snapshot.version + 1, timers: [], deletedTimerIds: recent };
+    await drawn(() => session.runtime.runPromise(syncClockNow()));
+    const afterPull = (await session.runtime.runPromise(activeClockRecords())).snapshot().deletedTimerIds.includes(deleted.id);
+    const unseen = "deleted-while-phone-was-away";
+    remote.snapshot = { ...remote.snapshot, version: remote.snapshot.version + 1, deletedTimerIds: [
+      ...Array.from({ length: 126 }, (_, index) => `next-agent-deletion-${index}`), unseen, deleted.id,
+    ] };
+    const nextPush = remote.waitForPut();
+    await press("Start 5m timer");
+    await nextPush;
+    const afterPush = [deleted.id, unseen].every((id) => remote.snapshot.deletedTimerIds.includes(id));
+    remote.snapshot = syncedClock(remote.snapshot, stale, startMs + 10_000);
+    await drawn(() => session.runtime.runPromise(syncClockNow()));
+    const returned = (await session.runtime.runPromise(Timers.Machine.use((m) => m.get()))).items.some((timer) => timer.durationMs === 60_000);
+    expect({ afterPull, afterPush, returned }).toEqual({ afterPull: true, afterPush: true, returned: false });
 
     remote.snapshot = {
       version: 0,

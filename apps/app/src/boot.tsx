@@ -19,6 +19,7 @@ import { AgentPages, BrowserDownloadsHandoff, InboxBrowserLinks } from "./platfo
 import { launchSiblingApp, openAlphaOverlay, openAppViaOverlay } from "./platform/contextBridge.vibe";
 import { Device } from "./platform/device.vibe";
 import type { Platform } from "./platform/platform.vibe";
+import { usesSheetCommerce } from "./account/account.vibe";
 import { resident } from "./resident.vibe";
 import type { Alpha, Area } from "./runtime/area.tsx";
 import { Contained } from "./runtime/contained.tsx";
@@ -289,7 +290,8 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
     useLocalMode: () => Effect.suspend(() => signedIn().useLocalMode()),
   });
   const signIn = Layer.tap(startupSignIn(requireNativeSignIn), (context) => Effect.sync(() => { builtSignIn = Context.get(context, StartupSignIn); }));
-  const startup = Layer.provideMerge(startupAccessLifecycle(requireNativeSignIn), Layer.provideMerge(signIn, Layer.provideMerge(resident, lateSignIn)));
+  const accountSheet = usesSheetCommerce((place) => mounts.some((mount) => mount.at === place));
+  const startup = Layer.provideMerge(startupAccessLifecycle(requireNativeSignIn), Layer.provideMerge(signIn, Layer.provideMerge(resident(accountSheet), lateSignIn)));
   const root = rooted(Layer.provideMerge(startup, Layer.merge(platform, crossAreaLayers(() => alpha))));
   const placed = new Map<Place, ReactElement[]>();
   /** The runtimes `over` makes while a screen is being opened. */
@@ -310,7 +312,6 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
       return root.dispose();
     },
   };
-  void import("./account/index.tsx").then((account) => account.accountRuntime(alpha).runPromiseExit(Effect.void), () => undefined);
   if (requireNativeSignIn) alpha.taking("startup/sign-in", () => root.runtime.runPromise(StartupSignIn.use((signIn) => Effect.gen(function* () {
     if (yield* signIn.active()) {
       yield* signIn.back();

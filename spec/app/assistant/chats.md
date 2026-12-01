@@ -190,6 +190,12 @@ pure val followReach = 80
 
 pure def followsEnd(seenHeight: int, seenView: int, top: int): bool = seenHeight - top - seenView < followReach
 
+pure def sendResumesFollowing(newest: bool, priorSend: int, nextSend: int): bool = newest and nextSend > priorSend
+
+pure def lawOnlyANewSendOnTheNewestPageResumesFollowing(priorSend: int, nextSend: int): bool =
+  not(sendResumesFollowing(false, priorSend, nextSend)) and not(sendResumesFollowing(true, nextSend, nextSend))
+    and (nextSend > priorSend implies sendResumesFollowing(true, priorSend, nextSend))
+
 pure def lawArrivingTextNeverStopsFollowing(seenHeight: int, seenView: int, arrived: int): bool =
   val end = seenHeight - seenView
   arrived >= followReach implies (followsEnd(seenHeight, seenView, end) and not(followsEnd(seenHeight + arrived, seenView, end)))

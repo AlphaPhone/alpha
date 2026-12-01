@@ -155,8 +155,9 @@ export service PhoneCalendar {
   handOff(event: AndroidCalendarHandoffEvent): boolean!CalendarUnread
   /** Create once under `creationId`, first acknowledging every saved receipt the phone still holds, since any receipt it holds refuses a create that is not `separate`. */
   create(creation: CalendarCreation, creationId: string, separate: boolean): Written!!
-  /** What the phone's receipts say of the create `creationId`, once every saved receipt it held was acknowledged. */
+  /** Read the named creation, including a retained saved receipt that is already acknowledged. */
   created(creationId: string): Receipt!CalendarUnread
+  acknowledgeSaved(creationId: string): boolean!CalendarUnread
   /** Retire the receipt of the create `creationId` in doubt: acknowledged where it was saved, dismissed where it is still unknown; whether the phone holds it no more. */
   dismissCreation(creationId: string): Retired!CalendarUnread
   update(pick: CalendarPick, fields: AndroidCalendarEditorFields): Written!!
@@ -251,17 +252,11 @@ export const phoneCalendar = Layer.effect(PhoneCalendar, effect {
     })
     return review?.review
   }
-  /** Acknowledge every saved receipt the phone holds: the receipts read, and those it still holds after; none where the phone would not say. */
-  const acknowledgeSaved = async () => {
-    const pending = await native().pendingCreations()
-    if (pending.status !== "ready") return undefined
-    const read = pending.creations ?? []
-    const held: Array<(typeof read)[number]> = []
-    for (const row of read) {
-      const acknowledged = row.status === "saved" && await native().acknowledgeCreation({ creationId: row.creationId }).then((reply) => reply.status === "acknowledged", () => false)
-      if (!acknowledged) held.push(row)
-    }
-    return { read, held }
+  const acknowledged = async (creationId: string) => (await native().acknowledgeCreation({ creationId })).status === "acknowledged"
+  const pending = async () => {
+    const reply = await native().pendingCreations()
+    if (reply.status !== "ready" || reply.creations === undefined) throw new Error("the phone's creation receipts could not be read")
+    return reply.creations
   }
   return {
     present,
@@ -307,7 +302,9 @@ export const phoneCalendar = Layer.effect(PhoneCalendar, effect {
     }),
     handOff: (event: AndroidCalendarHandoffEvent) => !present ? fail(absent()) : tryPromise({ try: async () => (await client().insertHandoff(event)).outcome === "Opened", catch: (cause) => new CalendarUnread({ cause }) }),
     create: (creation: CalendarCreation, creationId: string, separate: boolean) => !present ? succeed(refused) : Effect.orElseSucceed(tryPromise(async (): Promise<Written> => {
-      await acknowledgeSaved().catch(() => undefined)
+      for (const old of await pending().catch(() => [])) {
+        if (old.creationId !== creationId && old.status === "saved") await acknowledged(old.creationId).catch(() => false)
+      }
       const calendarId = shelf.get().writableCalendarId ?? "local"
       const destination = { calendarId, creationId, separateCreation: separate }
       try {
@@ -319,21 +316,18 @@ export const phoneCalendar = Layer.effect(PhoneCalendar, effect {
     }), () => lost),
     created: (creationId: string) => !present ? fail(absent()) : tryPromise({
       try: async (): Promise<Receipt> => {
-        const receipts = await acknowledgeSaved()
-        if (receipts === undefined) throw new Error("the phone's creation receipts could not be read")
-        return {
-          saved: receipts.read.some((row) => row.creationId === creationId && row.status === "saved"),
-          held: receipts.held.some((row) => row.creationId === creationId),
-        }
+        const row = (await pending()).find((one) => one.creationId === creationId)
+        return { saved: row === undefined ? await acknowledged(creationId).catch(() => false) : row.status === "saved", held: row !== undefined }
       },
       catch: (cause) => new CalendarUnread({ cause }),
     }),
+    acknowledgeSaved: (creationId: string) => !present ? fail(absent()) : tryPromise({ try: () => acknowledged(creationId), catch: (cause) => new CalendarUnread({ cause }) }),
     dismissCreation: (creationId: string) => !present ? fail(absent()) : tryPromise({
       try: async (): Promise<Retired> => {
         const pending = await native().pendingCreations()
         if (pending.status !== "ready") return "held"
         const row = (pending.creations ?? []).find((one) => one.creationId === creationId)
-        if (row === undefined) return "dismissed"
+        if (row === undefined) return (await acknowledged(creationId).catch(() => false)) ? "saved" : "dismissed"
         const { status } = await native().acknowledgeCreation(row.status === "saved" ? { creationId } : { creationId, resolution: "dismissed" })
         return status === "acknowledged" ? "saved" : status === "dismissed" ? "dismissed" : "held"
       },
@@ -396,6 +390,7 @@ export const browserCalendar = Layer.succeed(PhoneCalendar, {
   handOff: () => fail(absent()),
   create: () => succeed(refused),
   created: () => fail(absent()),
+  acknowledgeSaved: () => fail(absent()),
   dismissCreation: () => fail(absent()),
   update: () => succeed(refused),
   stage: () => succeed<Staged>({ kind: "refused" }),

@@ -1,6 +1,7 @@
 // spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in"
 import { type Account as CloudProfile, checkoutFromResponse, CloudError, isCredentialInvalid, networkError, pathOf, type PlanOffer, routesByName } from "@elizaos/cloud"
 import * as Codes from "../../gen/app__account__codes.effect.vibe"
+import type { AccountIdentity } from "./bridge.vibe"
 import { changeIsOpen } from "./change.vibe"
 import * as Billing from "../../gen/app__account__billing.effect.vibe"
 import { type Account, ask, CLOUD_ENVIRONMENT, Cloud, cloudPlugin, openCloudCheckout, registered } from "../platform/index.vibe"
@@ -47,7 +48,29 @@ effect function checkBuyer(cloud: Account, buyer: Buyer): Custody!! {
   return current === undefined ? "Unconfirmed" : sameBuyer(buyer, current) ? "Matches" : "Changed"
 }
 
+/** A Settings purchase can already belong to the native sign-in that Session has just adopted. */
+export effect function resetBillingFor(signIn: number, identity: AccountIdentity | undefined) {
+  const billing = try Billing.Machine
+  const slot = try Effect.serviceOption(Purchases)
+  if (signIn > 0 && identity !== undefined && Option.isSome(slot)) {
+    const purchase = try slot.value.get()
+    const state = try billing.get()
+    if (purchase !== undefined && purchase.visit === state.visit.number && state.checkout.signIn === signInOf(purchase.buyer)
+      && purchase.buyer.userId === identity.userId && purchase.buyer.organizationId === identity.organizationId
+      && purchase.buyer.credentialId === identity.credentialId && purchase.buyer.expiresAt === identity.endsAt) return
+  }
+  try contained(billing.send({ type: "reset", signIn }), "billing reset")
+}
+
 const snapshot = (cloud: Account) => timeout(tryPromise({ try: (signal) => cloud.client.snapshot({ signal }), catch: networkError }), "10 seconds")
+
+type CheckoutAnswer = Effect.Success<ReturnType<typeof checkoutFromResponse>>
+
+/** What Cloud's answer says of the exact checkout Alpha confirmed: an answer for another command or session says nothing of it. */
+export const paidOf = (answered: CheckoutAnswer | undefined, command: string, session: string): Billing.Paid =>
+  answered?.commandId !== command ? "NotKnown"
+    : answered.status === "completed" ? "Settled" : answered.status !== "open" ? "Expired"
+    : "sessionId" in answered && answered.sessionId === session ? "NotPaid" : "NotKnown"
 
 const offerMatches = (one: PlanOffer, other: PlanOffer): boolean => one.key === other.key && one.name === other.name
   && one.amountCents === other.amountCents && one.currency === other.currency && one.interval === other.interval
@@ -142,9 +165,7 @@ effect function checkCheckout(attempt: number) {
     try contained(billing.send({ type: "checkoutOwnerLost", visit: state.visit.number, signIn }), "retiring checkout owner")
     return
   }
-  const result: Billing.Paid = after !== "Matches" || answered?.commandId !== command ? "NotKnown"
-    : answered.status === "completed" ? "Settled" : answered.status !== "open" ? "Expired"
-    : "sessionId" in answered && answered.sessionId === session ? "NotPaid" : "NotKnown"
+  const result = after === "Matches" ? paidOf(answered, command, session) : "NotKnown"
   try contained(billing.send({ type: "checkoutConfirmed", attempt, signIn, command, result }), "confirming exact checkout")
 }
 

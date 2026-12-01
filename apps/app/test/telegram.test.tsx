@@ -953,10 +953,9 @@ describe("Telegram on a phone", () => {
     if (record === "legacy") {
       localStorage.removeItem(storeKey);
       const composerKey = "alpha/app/telegram/composer@1";
-      const earlier = JSON.parse(localStorage.getItem(composerKey) ?? "null") as Record<string, unknown>;
-      expect(earlier).toMatchObject({ sendOp: { outcome: "Sent" } });
-      delete earlier.askOwner;
-      localStorage.setItem(composerKey, JSON.stringify(earlier));
+      const kept = Composer.parseState(JSON.parse(localStorage.getItem(composerKey) ?? "null"));
+      expect(kept?.sendOp.outcome).toBe("Sent");
+      localStorage.setItem(composerKey, JSON.stringify({ ...kept, askOwner: undefined }));
     }
 
     const { alpha } = await open(phone, mounts);
