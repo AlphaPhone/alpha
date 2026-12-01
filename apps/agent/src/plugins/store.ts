@@ -7,6 +7,9 @@ import type {
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { clockDeletions, clockRecordReplaced, nextDueDate } from "../../gen/agent.ts";
+import { type CivilDate, type Repeat, validDate } from "../../gen/app__reminders__recurrence.ts";
+import { maxTombstones, remembered } from "../../gen/kit__merge.ts";
 
 /** Default list identifier always present in Reminders. */
 export const DEFAULT_LIST_ID = "default";
@@ -16,7 +19,6 @@ export const DEFAULT_SNOOZE_MINUTES = 10;
 const MAX_ALARMS = 64;
 const MAX_TIMERS = 16;
 const MAX_WORLD_CITIES = 24;
-const MAX_TOMBSTONES = 128;
 const VALID_SOUNDS = new Set<ClockSound>(["radar", "chime", "pulse", "gentle", "classic"]);
 const VALID_ALARM_PHASES = new Set<ClockAlarmPhase>(["idle", "ringing", "snoozed"]);
 const VALID_TIMER_STATUSES = new Set<ClockTimerStatus>(["ready", "running", "paused", "ringing"]);
@@ -25,30 +27,17 @@ const VALID_LIST_ICONS = new Set<ReminderListIcon>(["list", "home", "work", "sho
 const VALID_RECURRENCES = new Set<ReminderRecurrence>(["none", "daily", "weekdays", "weekly", "monthly", "yearly"]);
 const VALID_PRIORITIES = new Set<ReminderPriority>(["none", "low", "medium", "high"]);
 
-/** Days in a Gregorian calendar month (month is 1..12). */
-export function daysInMonth(year: number, month: number): number {
-  if (month === 2) {
-    const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-    return leap ? 29 : 28;
-  }
-  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
-}
-
-/** Format a civil date triple as YYYY-MM-DD. */
-export function formatCivilDate(year: number, month: number, day: number): string {
+/** Format a civil date as YYYY-MM-DD. */
+export function formatCivilDate({ year, month, day }: CivilDate): string {
   return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
-/** Parse a YYYY-MM-DD string into validated civil date components. */
-export function parseCivilDate(date: string): { readonly year: number; readonly month: number; readonly day: number } | undefined {
+/** Parse a YYYY-MM-DD string into a civil date the recurrence rules admit. */
+export function parseCivilDate(date: string): CivilDate | undefined {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim());
   if (match === null) return undefined;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  if (month < 1 || month > 12) return undefined;
-  if (day < 1 || day > daysInMonth(year, month)) return undefined;
-  return { year, month, day };
+  const parsed = { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) };
+  return validDate(parsed) ? parsed : undefined;
 }
 
 /** Today's civil date (YYYY-MM-DD) in the given IANA time zone. */
@@ -61,7 +50,7 @@ export function todayCivilDate(nowMs: number, timeZone: string): string {
     return `${year}-${month}-${day}`;
   } catch {
     const d = new Date(nowMs);
-    return formatCivilDate(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+    return formatCivilDate({ year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() });
   }
 }
 
@@ -70,36 +59,18 @@ export function addCivilDays(date: string, delta: number): string {
   const parsed = parseCivilDate(date);
   if (parsed === undefined) return date;
   const shifted = new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day + delta));
-  return formatCivilDate(shifted.getUTCFullYear(), shifted.getUTCMonth() + 1, shifted.getUTCDate());
+  return formatCivilDate({ year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1, day: shifted.getUTCDate() });
 }
 
-/** Advance a civil date by one recurrence step with month-end and leap-year clamping. */
+const repeats: Readonly<Record<Exclude<ReminderRecurrence, "none">, Repeat>> = {
+  daily: "Daily", weekdays: "Weekdays", weekly: "Weekly", monthly: "Monthly", yearly: "Yearly",
+};
+
+/** Advance a civil date by one recurrence step, as the phone does (spec/agent/index.md). */
 export function advanceDueDate(dueDate: string, recurrence: ReminderRecurrence): string | null {
-  if (recurrence === "none") return null;
   const parsed = parseCivilDate(dueDate);
-  if (parsed === undefined) return null;
-  switch (recurrence) {
-    case "daily":
-      return addCivilDays(dueDate, 1);
-    case "weekdays": {
-      const dow = new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day)).getUTCDay();
-      const step = dow === 5 ? 3 : dow === 6 ? 2 : 1;
-      return addCivilDays(dueDate, step);
-    }
-    case "weekly":
-      return addCivilDays(dueDate, 7);
-    case "monthly": {
-      const nextMonth = parsed.month === 12 ? 1 : parsed.month + 1;
-      const nextYear = parsed.month === 12 ? parsed.year + 1 : parsed.year;
-      const clampedDay = Math.min(parsed.day, daysInMonth(nextYear, nextMonth));
-      return formatCivilDate(nextYear, nextMonth, clampedDay);
-    }
-    case "yearly": {
-      const nextYear = parsed.year + 1;
-      const clampedDay = Math.min(parsed.day, daysInMonth(nextYear, parsed.month));
-      return formatCivilDate(nextYear, parsed.month, clampedDay);
-    }
-  }
+  if (recurrence === "none" || parsed === undefined) return null;
+  return formatCivilDate(nextDueDate(parsed, new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day)).getUTCDay(), repeats[recurrence]));
 }
 
 /** Error raised when a bounded Alpha store collection is at capacity. */
@@ -422,9 +393,7 @@ function emptyReminders(nowMs: number): RemindersSnapshot {
 }
 
 function appendTombstone(existing: readonly string[], id: string): string[] {
-  const deduped = existing.filter((entry) => entry !== id);
-  deduped.push(id);
-  return deduped.slice(-MAX_TOMBSTONES);
+  return remembered(existing.filter((entry) => entry !== id), [id]);
 }
 
 function hasInvalidClockEntryField(entry: Record<string, unknown>, numericFields: readonly string[]): boolean {
@@ -542,6 +511,8 @@ export class AlphaAppsStore {
     const nowMs = this.now();
     const incomingDeletedAlarms = (incoming.deletedAlarmIds ?? []).filter((id): id is string => typeof id === "string" && id.trim() !== "");
     const incomingDeletedTimers = (incoming.deletedTimerIds ?? []).filter((id): id is string => typeof id === "string" && id.trim() !== "");
+    const deletedAlarmIds = clockDeletions(this.clock.deletedAlarmIds, incomingDeletedAlarms);
+    const deletedTimerIds = clockDeletions(this.clock.deletedTimerIds, incomingDeletedTimers);
     const deletedAlarms = new Set([...this.clock.deletedAlarmIds, ...incomingDeletedAlarms]);
     const deletedTimers = new Set([...this.clock.deletedTimerIds, ...incomingDeletedTimers]);
     const alarmsById = new Map<string, ClockAlarmRecord>();
@@ -550,7 +521,7 @@ export class AlphaAppsStore {
       const alarm = parseAlarmRecord(entry);
       if (alarm === undefined || deletedAlarms.has(alarm.id)) continue;
       const current = alarmsById.get(alarm.id);
-      if (current === undefined || alarm.revision > current.revision || (alarm.revision === current.revision && alarm.updatedAtMs >= current.updatedAtMs)) {
+      if (current === undefined || clockRecordReplaced(alarm, current)) {
         alarmsById.set(alarm.id, alarm);
       }
     }
@@ -560,7 +531,7 @@ export class AlphaAppsStore {
       const timer = parseTimerRecord(entry);
       if (timer === undefined || deletedTimers.has(timer.id)) continue;
       const current = timersById.get(timer.id);
-      if (current === undefined || timer.revision > current.revision || (timer.revision === current.revision && timer.updatedAtMs >= current.updatedAtMs)) {
+      if (current === undefined || clockRecordReplaced(timer, current)) {
         timersById.set(timer.id, timer);
       }
     }
@@ -579,8 +550,8 @@ export class AlphaAppsStore {
       alarms: [...alarmsById.values()].slice(0, MAX_ALARMS),
       timers: [...timersById.values()].slice(0, MAX_TIMERS),
       world,
-      deletedAlarmIds: [...deletedAlarms].slice(-MAX_TOMBSTONES),
-      deletedTimerIds: [...deletedTimers].slice(-MAX_TOMBSTONES),
+      deletedAlarmIds,
+      deletedTimerIds,
     });
   }
 
@@ -639,7 +610,7 @@ export class AlphaAppsStore {
     const nowMs = this.now();
     this.deletedItems.delete(id);
     this.deletedItems.set(id, existing);
-    while (this.deletedItems.size > MAX_TOMBSTONES) {
+    while (this.deletedItems.size > maxTombstones) {
       const oldest = this.deletedItems.keys().next().value;
       if (oldest === undefined) break;
       this.deletedItems.delete(oldest);

@@ -330,7 +330,7 @@ function mergeAlarms(
     }
   }
 
-  const nextDeletedAlarms = [...new Set([...metaSnap.deletedAlarmIds, ...remote.deletedAlarmIds])]
+  const nextDeletedAlarms = Alarms.deletedAfterSync([...metaSnap.deletedAlarmIds], [...remote.deletedAlarmIds])
 
   return { nextAlarms, nextAlarmIssued, nextAlarmMeta, nextDeletedAlarms }
 }
@@ -404,7 +404,7 @@ function mergeTimers(
     }
   }
 
-  const nextDeletedTimers = [...new Set([...metaSnap.deletedTimerIds, ...remote.deletedTimerIds])]
+  const nextDeletedTimers = Alarms.deletedAfterSync([...metaSnap.deletedTimerIds], [...remote.deletedTimerIds])
 
   return { nextTimers, nextTimerIssued, nextTimerMeta, nextDeletedTimers }
 }

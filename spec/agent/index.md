@@ -240,6 +240,34 @@ pure def lawCompletingCompletesTheTask(retimed: bool): bool =
   taskSteps(true, true, true, false, retimed, true) == List(CompleteTask)
 ```
 
+### A repeating reminder completed in chat moves to the date the phone would move it to
+
+The agent advances a repeating reminder's due date by the phone's own
+recurrence rules (`spec/app/reminders/recurrence.md`, "Story: Repeat
+reminders cleanly across months and leap years"), and reads a due date only
+as those rules admit it, so a reminder completed in chat and one completed
+on the phone land on the same day.
+
+```quint
+import recurrence as Recurrence from "../app/reminders/recurrence"
+
+pure def nextDueDate(d: Recurrence::CivilDate, dow: int, repeat: Recurrence::Repeat): Recurrence::CivilDate =
+  Recurrence::nextOccurrence(d, dow, repeat)
+```
+
+### The agent merges the phone's Clock by the kit's merge rules
+
+When the phone sends its Clock, each alarm and timer the agent keeps is
+replaced only by a newer revision of it (`spec/kit/merge.md`), and what
+either side deleted stays deleted, remembered up to the kit's bound.
+
+```quint
+import merge as Merge from "../kit/merge"
+
+pure def clockRecordReplaced(incoming: Merge::Stamp, kept: Merge::Stamp): bool = Merge::supersedes(incoming, kept)
+pure def clockDeletions(kept: List[str], incoming: List[str]): List[str] = Merge::remembered(kept, incoming)
+```
+
 ### A proposed device step goes through eliza's device-action module, and the phone says which steps it takes
 
 The old agent asked the phone to do things on the device (create an event,
