@@ -55,6 +55,7 @@ type Effect =
   | Answer({ attempt: int, id: int, going: bool, base: int })
   | HandOff({ id: int, day: int })
   | CheckReceipts({ ticket: int })
+  | RetireReceipt({ ticket: int })
   | KeepDraft
   | ResetSlot
 
@@ -368,7 +369,7 @@ pure def alwaysNothingWithPeopleOrVideoIsWritten(s: Editor): bool =
 
 Found, the event exists and its form closes as saved. Not found, the form
 keeps its edits, and only a separate event the owner asks for can be
-created; the owner may also let the doubt go.
+created, or the owner lets the doubt go.
 
 ```quint
 pure def canCheckReceipts(s: Editor): bool = (s.unknownCreate or s.receipts.status == R::Failed) and s.receipts.status != R::Loading
@@ -390,10 +391,33 @@ pure def receiptsChecked(s: Editor, ticket: int, found: bool): Editor =
 pure def canReceiptsFailed(s: Editor, ticket: int): bool = R::canAnswer(s.receipts, ticket)
 
 pure def receiptsFailed(s: Editor, ticket: int): Editor = { ...s, receipts: R::answer(s.receipts, false) }
+```
 
-pure def canLetDoubtGo(s: Editor): bool = s.unknownCreate and not(s.form == NewEvent and s.draft.sync == D::Saving)
+### Letting a create's doubt go first retires its receipt on the phone; the doubt goes only once the phone says the receipt is retired
 
-pure def letDoubtGo(s: Editor): Editor = { ...s, unknownCreate: false, separate: false }
+The phone holds the receipt of a create in doubt, and refuses every later
+create while it does. Letting the doubt go asks the phone to retire that
+receipt, as another reading of the receipts, so no create is saved and no
+check is asked meanwhile. Only when the phone says it is retired is the
+doubt let go. Where the phone could not retire it, the doubt stays, and the
+receipt read failed, as a failed check does: the owner checks again or lets
+the doubt go again. A new event's form still waiting on its own save, sent
+or in doubt, keeps the doubt it waits on.
+
+```quint
+pure def waitsOnACreate(s: Editor): bool = s.form == NewEvent and s.draft.sync == D::Saving
+
+pure def canLetDoubtGo(s: Editor): bool = s.unknownCreate and not(waitsOnACreate(s)) and s.receipts.status != R::Loading
+
+pure def letDoubtGo(s: Editor): Composed =
+  val asked = R::ask(s.receipts)
+  { state: { ...s, receipts: asked }, out: List(RetireReceipt({ ticket: asked.ticket })) }
+
+pure def canReceiptRetired(s: Editor, ticket: int, ok: bool): bool = R::canAnswer(s.receipts, ticket)
+
+pure def receiptRetired(s: Editor, ticket: int, ok: bool): Editor =
+  val told = { ...s, receipts: R::answer(s.receipts, ok) }
+  if (ok and not(waitsOnACreate(s))) { ...told, unknownCreate: false, separate: false } else told
 ```
 
 ### "Create a separate event" is offered only beside a create in doubt

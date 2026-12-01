@@ -41,7 +41,7 @@ import { type RequestStatus, requestStatus } from "../../gen/app__calendar__agen
 import { type Request, type RequestFields, type RequestsStore, reviewedTimes } from "./requests.ts";
 import { type Calendared, openColumn } from "./calendar.vibe";
 import { confirmDelete } from "./deletions.vibe";
-import { type Fields, confirmCalendarReschedule, dismissDoubt, kept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
+import { type Fields, confirmCalendarReschedule, kept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
 import { type Row, type ShownStore, matchesSearch, onDay, searchWords } from "./shown.ts";
 import { Requests, Shown } from "./stores.vibe";
 import { type CalendarRow, type DatedReminder, calendarRowKey, datedReminders } from "./reminders.ts";
@@ -828,8 +828,8 @@ function Drafts({ runtime, day }: CalendarProps & { day: number }) {
 }
 
 /** Banners over the event form for storage failures, draft clashes, event conflicts, and doubtful creations. */
-function FormBanners({ e, editor, onReload, onTakeSaved, onDismissDoubt, wallError, reminder }: {
-  e: Editor.Editor; editor: ReturnType<typeof useEditor>; onReload: () => void; onTakeSaved: () => void; onDismissDoubt: () => void; wallError: string; reminder: boolean;
+function FormBanners({ e, editor, onReload, onTakeSaved, wallError, reminder }: {
+  e: Editor.Editor; editor: ReturnType<typeof useEditor>; onReload: () => void; onTakeSaved: () => void; wallError: string; reminder: boolean;
 }) {
   return (
     <>
@@ -862,7 +862,7 @@ function FormBanners({ e, editor, onReload, onTakeSaved, onDismissDoubt, wallErr
         <CalendarNotice tone="caution" className="mx-6" actions={<>
           {editor.can({ type: "checkReceipts" }) ? <CalendarNoticeAction aria-label="Check if events were saved" onClick={() => void editor.send({ type: "checkReceipts" })}><Undo2 aria-hidden />Check</CalendarNoticeAction> : null}
           {editor.can({ type: "createSeparately" }) ? <CalendarNoticeAction aria-label="Create a separate event" onClick={() => void editor.send({ type: "createSeparately" })}>Create new</CalendarNoticeAction> : null}
-          {editor.can({ type: "letDoubtGo" }) ? <CalendarNoticeAction onClick={onDismissDoubt}>Stop checking</CalendarNoticeAction> : null}
+          {editor.can({ type: "letDoubtGo" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "letDoubtGo" })}>Stop checking</CalendarNoticeAction> : null}
         </>}>Last event unconfirmed</CalendarNotice>
       ) : null}
     </>
@@ -1234,7 +1234,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
             onConfirm={() => void editor.send({ type: "discard" })} onCancel={() => void editor.send({ type: "callOff" })} />
         </>
       ) : null}
-      <FormBanners e={e} editor={editor} onReload={reloadFromStore} onTakeSaved={handleTakeSaved} onDismissDoubt={() => void runtime.runPromise(dismissDoubt())} wallError={wallError} reminder={reminder} />
+      <FormBanners e={e} editor={editor} onReload={reloadFromStore} onTakeSaved={handleTakeSaved} wallError={wallError} reminder={reminder} />
       <CalendarFormTitle value={fields.title} disabled={!editor.can({ type: "editTitle", blank: false })}
         onChange={(input) => change({ ...fields, title: input.target.value }, { type: "editTitle", blank: input.target.value.trim() === "" })} />
       {reminder && e.form === "NewEvent" ? <div aria-label="Selected event date" aria-live="polite" className="px-6 pt-2 text-sm text-muted-foreground">{fullDate.format(dateOf(startDay))}</div> : null}
