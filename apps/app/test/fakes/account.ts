@@ -5,7 +5,7 @@ import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import type { InvoicePage } from "../../src/account/bridge.vibe";
 import { type Platform, phonePlatform } from "../../src/platform/platform.vibe";
-import { type Faked, plugIn, plugin, rejection } from "./phone.ts";
+import { type Faked, plugIn, plugin, rejection, unavailableWalletKeys } from "./phone.ts";
 import { type Route, answering } from "./routes.ts";
 
 /** Mutable Google account entry served by the fake Cloud Google endpoints. */
@@ -550,6 +550,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       abort: () => Promise.resolve({ aborted: false }),
       subscribeEvents: ({ id }) => Promise.resolve({ id }),
       unsubscribeEvents: () => Promise.resolve({ aborted: false }),
+      ...unavailableWalletKeys,
       reviewRecovery: () => Promise.resolve(scene.agentState === "failed" && scene.agentFailure === "storage" && scene.retainedRecords > 0
         ? { kind: "reviewable", reviewToken: "rec-tok-1", retainedCount: scene.retainedRecords }
         : { kind: "unavailable" }),
