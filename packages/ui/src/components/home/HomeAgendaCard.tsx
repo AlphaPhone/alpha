@@ -29,9 +29,7 @@ export type HomeAgendaMark =
   }
   | { kind: "Overdue"; count: number };
 
-export type HomeAgendaCardProps = Omit<ComponentProps<"button">, "children" | "title" | "aria-label"> & {
-  /** What a press opens and what waits there, in words. */
-  "aria-label": string;
+export type HomeAgendaCardProps = Omit<ComponentProps<"button">, "children" | "title"> & {
   /** What the card leads with: the overdue reminder, or else the next item that has not ended. */
   item: HomeAgendaItem;
   /** The item's day, or the number of overdue reminders, in place of the icon. */
@@ -59,7 +57,7 @@ export function HomeAgendaCard({ item, mark, origin, next, readLine, ...props }:
   );
   const aside = readLine ?? origin;
   return (
-    <HomeCard variant="agenda" icon={icon} count={overdue && mark.count > 1 ? mark.count : 0} {...props}>
+    <HomeCard variant="agenda" iconLabel={overdue ? `${mark.count} overdue` : `${mark.weekday} ${mark.day}`} icon={icon} count={overdue && mark.count > 1 ? mark.count : 0} {...props}>
       <HomeCardText>
         <span className="line-clamp-2 font-display text-panel-title leading-tight font-light tracking-tight wrap-anywhere [font-variation-settings:'opsz'_144]">{item.title}</span>
       </HomeCardText>

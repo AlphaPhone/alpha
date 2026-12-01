@@ -1,0 +1,32 @@
+{
+  "key": "alpha/app/account/plan@1",
+  "spec": "spec/app/account/plan.md",
+  "shape": "8c95fc30c04e8142",
+  "sealed": {
+    "shape": "8c95fc30c04e8142",
+    "state": "2ccc28535ea7adce"
+  },
+  "state": {
+    "standing": "Checking",
+    "tier": "Plus",
+    "until": 0,
+    "ending": false,
+    "revision": 0,
+    "usage": -1,
+    "seen": 0,
+    "check": {
+      "status": "Idle",
+      "ticket": 0
+    },
+    "checkedAt": 0,
+    "permit": false,
+    "kept": {
+      "signIn": 0,
+      "until": 0
+    },
+    "offline": false,
+    "refusal": "PlanNeeded",
+    "funding": false,
+    "dismissed": "NoNotice"
+  }
+}

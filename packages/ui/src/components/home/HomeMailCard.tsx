@@ -2,9 +2,7 @@ import type { ComponentProps } from "react";
 import { Inbox } from "lucide-react";
 import { HomeCard, HomeCardFoot, type HomeCardLine, HomeCardLines, type HomeCardMeta } from "./HomeCard.tsx";
 
-export type HomeMailCardProps = Omit<ComponentProps<"button">, "children" | "title" | "aria-label"> & {
-  /** What a press opens and what waits there, in words. */
-  "aria-label": string;
+export type HomeMailCardProps = Omit<ComponentProps<"button">, "children" | "title"> & {
   /** How many messages are unread. */
   unread: number;
   /** The count covers a partial page and can be higher. */
@@ -20,7 +18,7 @@ export type HomeMailCardProps = Omit<ComponentProps<"button">, "children" | "tit
 /** The mail card: the unread count on its icon, who wrote and about what, and when it was read; a press opens Inbox. */
 export function HomeMailCard({ unread, more = false, lines, meta, foot, ...props }: HomeMailCardProps) {
   return (
-    <HomeCard icon={<Inbox />} count={unread} countMore={more} {...props}>
+    <HomeCard iconLabel={`Inbox, ${unread}${more ? "+" : ""} unread`} icon={<Inbox />} count={unread} countMore={more} {...props}>
       <HomeCardLines lines={lines} meta={meta} />
       {foot ? <HomeCardFoot>{foot}</HomeCardFoot> : null}
     </HomeCard>

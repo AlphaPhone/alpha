@@ -11,10 +11,10 @@ export type HomeCardTone = "quiet" | "mention" | "warn" | "strong";
 /** The short words beside a card's first title: when, how many more, or why it is not up to date. */
 export type HomeCardMeta = { text: string; tone: HomeCardTone };
 
-export type HomeCardProps = Omit<ComponentProps<"button">, "title" | "aria-label"> & {
-  /** What a press opens and what waits there, in words: the count is a badge no one hears, so the card's text alone does not name it. */
-  "aria-label": string;
-  /** The icon of the app the card opens, or the agenda's date; decorative. */
+export type HomeCardProps = Omit<ComponentProps<"button">, "title"> & {
+  /** The icon and its badge in words, heard before the card's lines: the app a press opens and what waits there, such as "Inbox, 3 unread". */
+  iconLabel: string;
+  /** The icon of the app the card opens, or the agenda's date, heard as `iconLabel`. */
   icon: ReactNode;
   /** How many wait, drawn as a badge on the icon; left out or 0, no badge. */
   count?: number;
@@ -47,7 +47,7 @@ const tones: Record<HomeCardTone, string> = {
  * A card in Home's row: one press opens the app it comes from. The icon, with its count as a badge, sits beside the
  * first of the card's lines; every later line lines up under the first.
  */
-export function HomeCard({ icon, count = 0, countMore = false, variant = "row", className, children, ...props }: HomeCardProps) {
+export function HomeCard({ iconLabel, icon, count = 0, countMore = false, variant = "row", className, children, ...props }: HomeCardProps) {
   const agenda = variant === "agenda";
   return (
     <Card
@@ -65,7 +65,8 @@ export function HomeCard({ icon, count = 0, countMore = false, variant = "row", 
     >
       <button type="button" {...props} data-home-card={variant}>
         <span
-          aria-hidden
+          role="img"
+          aria-label={iconLabel}
           className={cn(
             "relative row-start-1 flex size-9 items-center justify-center rounded-full [&_svg:not([class*='size-'])]:size-4.5",
             agenda ? "bg-alpha-foreground/16 text-alpha-foreground" : "bg-primary/12 text-primary",
