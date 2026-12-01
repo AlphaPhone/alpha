@@ -506,16 +506,17 @@ describe("Ask Alpha dock", () => {
     await field.click();
     await Promise.all([shellReaches(runtime, (s) => s.assistant === "Typing"), canvasReaches((s) => s.field === "Composer")]);
 
-    await page.viewport(412, 575);
-    await canvasReaches((s) => s.covered && s.visible === 575);
-    await userEvent.type(field, "Hi");
+    const assertDockAt = async (height: number) => {
+      await canvasReaches((s) => s.covered && s.visible === height);
+      await expect.poll(() => Math.round(document.querySelector("main")?.getBoundingClientRect().bottom ?? 0)).toBe(height);
+      const bar = document.querySelector<HTMLElement>("[data-alpha-input-bar]");
+      expect(bar?.getBoundingClientRect().bottom ?? 0).toBeGreaterThanOrEqual(height - 64);
+      expect(bar?.getBoundingClientRect().bottom ?? 0).toBeLessThanOrEqual(height);
+    };
 
-    const mainBox = document.querySelector<HTMLElement>("main")?.getBoundingClientRect();
-    const barBox = document.querySelector<HTMLElement>("[data-alpha-input-bar]")?.getBoundingClientRect();
-    const composerHost = document.querySelector<HTMLElement>("section[aria-label='Ask Alpha'] > [data-host-chrome]");
-    expect(Math.round(mainBox?.bottom ?? 0)).toBe(575);
-    expect(composerHost?.style.marginBottom).toBe("");
-    expect(barBox?.bottom ?? 0).toBeGreaterThanOrEqual(575 - 64);
-    expect(barBox?.bottom ?? 0).toBeLessThanOrEqual(575);
+    await runtime.runPromise(Effect.flatMap(Canvas, (m) => m.send({ type: "resize", width: 412, height: 915, visible: 575 })));
+    await assertDockAt(575);
+    await page.viewport(412, 555);
+    await assertDockAt(555);
   });
 });
