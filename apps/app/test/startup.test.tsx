@@ -268,14 +268,15 @@ describe("startup", () => {
     const acc = accountScene({ signedIn: false });
     const { alpha: signInAlpha, close: closeSignIn } = await openOver(accountPlatform(acc), startupMounts(), { requireNativeSignIn: true });
     const signInRuntime = startupArea.runtime(signInAlpha);
-    await drawn(() => signInRuntime.runPromise(Effect.flatMap(UpdatePage, (m) => m.send({
+    await drawn(() => signInRuntime.runPromise(Effect.flatMap(UpdatePage, (m) => Effect.ignore(m.send({
       type: "endUpdate",
       activation: 0,
       bridge: 0,
       ending: "Gone",
       resume: false,
       idle: true,
-    }))));
+    })))));
+    await until(signInAlpha, signInRuntime, UpdatePage, (s) => s.mount === "Mounted");
     await drawn(() => signInRuntime.runPromise(StartupSignIn.use((s) => s.check())));
     await vi.waitFor(async () => {
       const read = await signInRuntime.runPromise(Effect.map(signInShelf, (s) => s.snapshot()));
