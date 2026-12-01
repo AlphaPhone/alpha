@@ -189,6 +189,12 @@ export function chatAction(item: string) {
   });
 }
 
+/** Choose `item` from the menu `trigger` opens, as a keyboard user does. */
+export const choose = async (trigger: string, item: string) => {
+  await drawn(() => button(trigger)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  await drawn(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => one.textContent === item)?.click());
+};
+
 /** Press the button named `name` on the sheet or dialog on top, where the page behind it may hold one of the same name. */
 export const pressOnTop = (name: string) => drawn(() => {
   const top = [...document.querySelectorAll("[role=dialog], [role=alertdialog]")].at(-1);
@@ -224,6 +230,9 @@ export function shownWords(element: Element | null | undefined) {
   for (const hidden of copy.querySelectorAll(".sr-only")) hidden.remove();
   return copy.textContent?.trim();
 }
+
+/** All the text the page holds, as a journey reads it to see what is shown. */
+export const shownText = () => document.body.textContent ?? "";
 
 /** The input whose accessible name is `name`, or null while none is drawn. */
 export const input = (name: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`);

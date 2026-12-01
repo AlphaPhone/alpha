@@ -8,7 +8,7 @@ import { retiredTelegramSignIn, telegramChatBehind, telegramOffered, telegramSho
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot } from "../messaging/bridge.vibe"
 import { Agent, Device, type MessagingSlot, type Reached, Vault, agentRoute } from "../platform/index.vibe"
-import { type Shelf, createShelf, started, together } from "../runtime/index.vibe"
+import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 
 /** A sign-in step the owner takes on the phone, as the agent's sign-in routes take it. */
 export type TelegramStep =
@@ -192,16 +192,23 @@ const reading = started(effect {
   try (try TelegramDesk).look()
 }, "reading Telegram")
 
+/** Whether Home may learn something from Telegram while it is closed: an account the agent has signed in, or no answer from the agent yet. */
+const worthReading = (shown: TelegramShown) => shown.status === undefined ? !shown.absent : telegramShowsChats(shown.status.auth.stage)
+
 /**
  * While Telegram is the app on top, the sign-in, the list and the open chat are read every few seconds, and the open
- * chat counts as in front; otherwise they are read every few minutes for Home, and the open chat is not in front.
+ * chat counts as in front; otherwise the open chat is not in front, and they are read every few minutes for Home while
+ * the agent has the account signed in.
  */
 const watching = started(effect {
   const desk = try TelegramDesk
   const shell = try Shell
   const device = try Device
-  const front = Stream.changes(Stream.map(shell.changes, (where) => showing(where, "Telegram")))
-  const ticks = Stream.switchMap(front, (open) => Stream.concat(Stream.succeed(open), Stream.as(Stream.fromSchedule(Schedule.spaced(open ? "5 seconds" : "3 minutes")), open)))
+  const place = Stream.changes(Stream.map(Stream.zipLatest(shell.changes, shelfChanges(desk.shown)), ([where, shown]) =>
+    showing(where, "Telegram") ? "Front" as const : worthReading(shown) ? "Behind" as const : "Idle" as const))
+  const ticks = Stream.switchMap(place, (now) => now === "Idle"
+    ? Stream.succeed(false)
+    : Stream.concat(Stream.succeed(now === "Front"), Stream.as(Stream.fromSchedule(Schedule.spaced(now === "Front" ? "5 seconds" : "3 minutes")), now === "Front")))
   try Stream.runForEach(ticks, effect (open) => {
     if (!(try device.showing())) return
     const conversation = desk.shown.get().conversation
@@ -217,12 +224,7 @@ const watching = started(effect {
 const telling = started(effect {
   const desk = try TelegramDesk
   const bridge = try MessagingBridge
-  const changes = Stream.callback<TelegramShown>((queue) => effect {
-    Queue.offerUnsafe(queue, desk.shown.get())
-    const stop = desk.shown.subscribe(() => { Queue.offerUnsafe(queue, desk.shown.get()) })
-    try addFinalizer(() => sync(stop))
-  })
-  try Stream.runForEach(changes, (now) => sync(() => {
+  try Stream.runForEach(shelfChanges(desk.shown), (now) => sync(() => {
     bridge.publishContext("Telegram", contextOf(now))
     const { attention } = now.list
     const rows = now.list.chats.filter((chat) => chat.unread > 0 && !chat.archived).slice(0, 2).map((chat) => ({ title: chat.title, detail: chat.lastMessage?.text ?? "" }))
