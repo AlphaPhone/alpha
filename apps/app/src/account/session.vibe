@@ -12,7 +12,7 @@ import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import { Cloud, Device } from "../platform/index.vibe"
 import { type Job, Time, answer, contained, due, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { type AccountIdentity, AccountShelf, type NativeVerdict, identityFromSignInAccount, productionEnvironment, readSignInReadiness, readSignInStatus, signInBridge, verdictFromNative } from "./bridge.vibe"
-import { nowMillis, toMillis } from "./clock.vibe"
+import { nowMillis } from "./clock.vibe"
 import { normalizePhoneNumber } from "./phone.ts"
 
 SignIn.opaque.international = normalizePhoneNumber
@@ -39,31 +39,27 @@ function authorityOf(identity: Pick<AccountIdentity, "organizationId" | "userId"
   return JSON.stringify([identity.organizationId, identity.userId, identity.credentialId])
 }
 
-effect function readStoredSignIn(check: number): Session.Event!!(Cloud | AccountShelf) {
+effect function readStoredSignIn(check: number): Session.Event!!(Cloud | AccountShelf | Session.Machine) {
   const shelf = try AccountShelf
+  const session = try Session.Machine
   const status = try readSignInStatus()
   if (Option.isNone(status)) {
     return { type: "signInRead", ticket: check, ok: false, account: 0, authority: "", endsAt: 0 }
   }
-  const acct = status.value.account
-  if (acct.kind !== "signedIn") {
-    try shelf.update((now) => ({ ...now, identity: undefined }))
-    return { type: "signInRead", ticket: check, ok: true, account: 0, authority: "", endsAt: 0 }
-  }
-  const base = identityFromSignInAccount(acct)
+  const base = identityFromSignInAccount(status.value.account)
   if (base === undefined) {
-    try shelf.update((now) => ({ ...now, identity: undefined }))
+    if (Session.canSignInRead(try session.get(), check, 0)) try shelf.update((now) => ({ ...now, identity: undefined }))
     return { type: "signInRead", ticket: check, ok: true, account: 0, authority: "", endsAt: 0 }
   }
   const cloud = try Cloud
-  const profile = timeout(tryPromise(() => cloud.client.account()), "5 seconds") catch () => undefined
+  const profile = timeout(tryPromise(() => cloud.clientFor(base.credentialId).account()), "5 seconds") catch () => undefined
   const enriched = {
     ...base,
     email: profile?.email?.trim() ?? base.email,
     phone: profile?.phone?.trim() ?? base.phone,
     name: profile?.name?.trim() ?? base.name,
   }
-  try shelf.update((now) => ({ ...now, identity: enriched }))
+  if (Session.canSignInRead(try session.get(), check, enriched.id)) try shelf.update((now) => ({ ...now, identity: enriched }))
   return { type: "signInRead", ticket: check, ok: true, account: enriched.id, authority: authorityOf(enriched), endsAt: enriched.endsAt }
 }
 
@@ -77,10 +73,11 @@ effect function storeVerifiedSignIn(ticket: number): Session.Event!!(Cloud | Acc
   const previous = shelf.snapshot().identity
   const revoked = previous === undefined || previous.id === pending.account
   const status = try readSignInStatus()
-  const nativeEnds = Option.isSome(status) && status.value.account.kind === "signedIn"
-    ? toMillis(status.value.account.keyExpiresAt)
-    : 0
-  const endsAt = pending.endsAt > 0 ? pending.endsAt : nativeEnds > 0 ? nativeEnds : nowMs + 30 * 86_400_000
+  const native = Option.isSome(status) ? identityFromSignInAccount(status.value.account) : undefined
+  if (native === undefined || authorityOf(native) !== authorityOf(pending)) {
+    return { type: "signInStored", ticket, ok: false, revoked: false, endsAt: 0, authority: "" }
+  }
+  const endsAt = native.endsAt > 0 ? native.endsAt : pending.endsAt > 0 ? pending.endsAt : nowMs + 30 * 86_400_000
   try shelf.update((now) => ({
     ...now,
     identity: {
