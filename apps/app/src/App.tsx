@@ -37,6 +37,7 @@ import type { Alpha } from "./runtime/area.tsx";
 import { versions } from "./settings/build.ts";
 import { AppBack } from "./shell/AppBack.tsx";
 import { measureChrome, watchChrome } from "./shell/chrome.vibe";
+import { launcherHeaderTop } from "./shell/launcherFrame.ts";
 import { ShellLayerHost } from "./shell/ShellLayerHost.tsx";
 import { home } from "./shell/shell.vibe";
 import { isCommsView, viewHasHeader, views } from "./shell/views.tsx";
@@ -456,7 +457,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
           {!viewHasHeader(view) && <AppHeader
             title={views[view].label}
             leading={hasStepBack && <AppBack alpha={alpha} />}
-            className="mt-[var(--alpha-safe-top)] shrink-0 in-data-[alpha-launcher]:mt-[max(--spacing(11),var(--alpha-safe-top))]"
+            className={launcherHeaderTop}
           />}
           {alpha.slot(`view:${view}`)}
         </div>
@@ -624,7 +625,7 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
                   {!viewHasHeader(showing) && <AppHeader
                     title={views[showing].label}
                     leading={back && <AppBack alpha={alpha} />}
-                    className="mt-[var(--alpha-safe-top)] shrink-0 in-data-[alpha-launcher]:mt-[max(--spacing(11),var(--alpha-safe-top))]"
+                    className={launcherHeaderTop}
                   />}
                   {alpha.slot(`view:${showing}`)}
                 </div>
