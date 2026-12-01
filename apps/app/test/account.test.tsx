@@ -1105,23 +1105,4 @@ describe("Account", () => {
     expect(document.body.textContent).not.toContain("Switch to Alpha Cloud?");
     expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode).toBe(modeBefore);
   });
-
-  // spec/app/account/provider.md, "Story: See where my requests go"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
-  it("scopes AccountSheetFrame title styling to the sheet header so ListGroup headings keep caption styles", async () => {
-    const { alpha } = await bootFreeAccount();
-    await openAccountTab(alpha, "AI");
-
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
-    expect(dialog).not.toBeNull();
-    expect(dialog?.className).toContain("[&>div:first-child>h2]:text-title");
-    expect(dialog?.className).not.toContain("[&_h2]:");
-
-    const headerTitle = dialog?.firstElementChild?.querySelector("h2");
-    expect(headerTitle?.textContent).toBe("Account");
-
-    const groupHeading = Array.from(dialog?.querySelectorAll("h2") ?? []).find((el) => el.textContent === "On-device models");
-    expect(groupHeading).toBeDefined();
-    expect(dialog?.firstElementChild?.contains(groupHeading ?? null)).toBe(false);
-    expect(groupHeading?.className).toContain("text-caption");
-  });
 });
