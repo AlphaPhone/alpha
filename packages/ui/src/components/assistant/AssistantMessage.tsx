@@ -101,7 +101,7 @@ export function AssistantMessage({ author, text, quote, attachments = [], childr
     act();
   };
   return (
-    <article aria-label={owner ? "You" : "Alpha"} onBlur={(event) => { if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) close(); }} className={cn("flex flex-col gap-2", owner ? "ml-auto max-w-4/5 items-end" : "items-start", className)} {...props}>
+    <article aria-label={owner ? "You" : "Alpha"} onBlur={(event) => { if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) close(); }} className={cn("flex flex-col gap-2", owner ? "ml-auto max-w-4/5 items-end" : "items-start", className)} {...props}>
       {attachments.length ? (
         <div className={cn("flex flex-wrap gap-2", owner && "justify-end")}>
           {attachments.map((attachment) => <AssistantAttachmentChip key={attachment.id} attachment={attachment} onPreview={onPreview && (() => onPreview(attachment.id))} />)}

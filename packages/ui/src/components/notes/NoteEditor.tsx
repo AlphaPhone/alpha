@@ -53,7 +53,7 @@ const box = (done: boolean) => cn("flex size-5.5 items-center justify-center rou
 /** Writing a text note or a checklist: its title, then its words or its items, under Back, the format, its actions and Done. */
 export function NoteEditor({ title, kind, body = "", items = [], next = "", status, feedback, locked = false, menu, onTitle, onBody, onItem, onRemoveItem, onNext, onAddItem, onFormat, onBack, onDone, className, ...props }: NoteEditorProps) {
   return (
-    <section aria-label={title || "New note"} className={cn("absolute inset-0 z-10 flex flex-col bg-background pb-[calc(6.25rem+var(--alpha-safe-bottom))]", className)} {...props}>
+    <section aria-label={title || "New note"} className={cn("absolute inset-0 z-10 flex flex-col bg-background", className)} {...props}>
       <div className="flex h-13 shrink-0 items-center gap-0.5 px-2">
         <button type="button" aria-label="Back to notes" onClick={onBack} className={iconButton}><ChevronLeft aria-hidden className="size-5.5" /></button>
         <div className="grow" />

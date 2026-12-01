@@ -25,13 +25,18 @@ module web {
     return new Promise<void>((resolve) => { register(resolve) })
   }
 
+  /** Construct an `AbortController` for cancelling in-flight iOS agent streams when a reader stops. @throws {never} */
+  export function createAbortController(): AbortController {
+    return new AbortController()
+  }
+
   let cached: ElizaAgentPlugin | undefined
   /** Read the cached native `ElizaAgent` plugin proxy once for remote host forwarding. @throws {never} */
   export function nativeRemotePlugin(): ElizaAgentPlugin {
     return (cached ??= agentClient())
   }
 }
-import { decodeBase64, encodeUtf8, nativeRemotePlugin, nextSignal } from web
+import { createAbortController, decodeBase64, encodeUtf8, nativeRemotePlugin, nextSignal } from web
 
 const waits = { startupTimeoutMs: 15_000, pollMs: 150, requestTimeoutMs: 30_000 }
 const methods: ReadonlyArray<string> = ["GET", "POST", "PUT", "PATCH", "DELETE"] satisfies ReadonlyArray<AgentMethod>
@@ -115,7 +120,8 @@ function remoteStreamFrames(plugin: ElizaAgentPlugin, route: AgentRoute, signal?
   }
 }
 
-function localStreamFrames(host: IosElizaAgentHost, route: AgentRoute, signal?: AbortSignal): AsyncIterable<RuntimeStreamFrame> {
+/** Stream SSE frames from the in-process iOS ElizaOS agent host, waking and aborting promptly when `signal` fires. */
+export function localStreamFrames(host: IosElizaAgentHost, route: AgentRoute, signal?: AbortSignal): AsyncIterable<RuntimeStreamFrame> {
   return {
     async *[Symbol.asyncIterator]() {
       const queue: Uint8Array[] = []
@@ -126,26 +132,43 @@ function localStreamFrames(host: IosElizaAgentHost, route: AgentRoute, signal?: 
         wake?.()
         wake = undefined
       }
-      yield { kind: "head", status: 200, headers: { "content-type": "text/event-stream" } }
-      const running = host.stream(
-        route,
-        (chunk) => {
-          queue.push(encodeUtf8(chunk))
-          notify()
-        },
-        signal,
-      ).then(() => { finished = true; notify() }, () => { failed = true; finished = true; notify() })
-      while (!finished || queue.length > 0) {
-        if (signal?.aborted) break
-        if (queue.length === 0) {
-          await nextSignal((resolve) => { wake = resolve })
-          continue
+      const onAbort = () => { notify() }
+      signal?.addEventListener("abort", onAbort, { once: true })
+      try {
+        if (signal?.aborted) {
+          yield { kind: "end" }
+          return
         }
-        const bytes = queue.shift()
-        if (bytes) yield { kind: "chunk", data: bytes }
+        yield { kind: "head", status: 200, headers: { "content-type": "text/event-stream" } }
+        const running = host.stream(
+          route,
+          (chunk) => {
+            if (signal?.aborted) return
+            queue.push(encodeUtf8(chunk))
+            notify()
+          },
+          signal,
+        ).then(() => { finished = true; notify() }, () => { failed = true; finished = true; notify() })
+        while (!finished || queue.length > 0) {
+          if (signal?.aborted) break
+          if (queue.length === 0) {
+            await nextSignal((resolve) => {
+              if (finished || queue.length > 0 || signal?.aborted) {
+                resolve()
+                return
+              }
+              wake = resolve
+            })
+            continue
+          }
+          const bytes = queue.shift()
+          if (bytes) yield { kind: "chunk", data: bytes }
+        }
+        await running
+        yield failed && !signal?.aborted ? { kind: "error" } : { kind: "end" }
+      } finally {
+        signal?.removeEventListener("abort", onAbort)
       }
-      await running
-      yield failed ? { kind: "error" } : { kind: "end" }
     },
   }
 }
@@ -204,20 +227,22 @@ function unifiedDirect(host: IosElizaAgentHost): Remote {
     events(request: HttpClientRequest.HttpClientRequest, listening?: Listening) {
       return Stream.unwrap(effect {
         const route = try toRoute(request)
+        const controller = createAbortController()
+        const body = Stream.fromAsyncIterable(
+          (async function* () {
+            const source = isRemoteActive()
+              ? remoteStreamFrames(nativeRemotePlugin(), route, controller.signal)
+              : localStreamFrames(host, route, controller.signal)
+            for await (const frame of source) {
+              if (frame.kind === "chunk") yield frame.data
+            }
+          })(),
+          (cause) => new Unreachable({ cause }),
+        )
         const opened: Opened = {
           status: 200,
           headers: { "content-type": "text/event-stream" },
-          body: Stream.fromAsyncIterable(
-            (async function* () {
-              const source = isRemoteActive()
-                ? remoteStreamFrames(nativeRemotePlugin(), route)
-                : localStreamFrames(host, route)
-              for await (const frame of source) {
-                if (frame.kind === "chunk") yield frame.data
-              }
-            })(),
-            (cause) => new Unreachable({ cause }),
-          ),
+          body: Stream.ensuring(body, sync(() => { controller.abort() })),
           text: succeed(""),
         }
         return sse(opened.body, listening)

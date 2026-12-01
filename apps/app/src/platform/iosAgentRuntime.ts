@@ -14,7 +14,7 @@ import {
   type State,
   type UUID,
 } from "@elizaos/core";
-import type { ClockSound, ReminderPriority, ReminderRecurrence } from "@repo/launcher-records";
+import type { ClockSound, ReminderItemRecord, ReminderListColor, ReminderListIcon, ReminderPriority, ReminderRecurrence } from "@repo/launcher-records";
 import { plugin as capacitorPlugin } from "./capacitor.ts";
 import {
   IosClockStore,
@@ -53,8 +53,18 @@ export interface AppleFoundationModelPlugin {
 /** Optional native Photo Graph plugin methods consumed by the `alpha-photo-memory` Eliza plugin. */
 interface NativePhotoGraphBridge {
   searchMemory(options: { readonly query: string; readonly limit?: number }): Promise<{ readonly records?: ReadonlyArray<Record<string, unknown>> }>;
-  getInsights(): Promise<{ readonly insights?: Record<string, unknown> }>;
-  askMemory(options: { readonly question: string; readonly limit?: number }): Promise<{ readonly answer?: string; readonly engineUsed?: string; readonly citedRecords?: ReadonlyArray<Record<string, unknown>> }>;
+  getInsights(): Promise<{
+    readonly insights?: Record<string, unknown>;
+    readonly totalCount?: number;
+    readonly totalSpendFormatted?: string;
+    readonly [key: string]: unknown;
+  }>;
+  askMemory(options: { readonly question: string; readonly limit?: number }): Promise<{
+    readonly answer?: string;
+    readonly engineUsed?: string;
+    readonly engine?: string;
+    readonly citedRecords?: ReadonlyArray<Record<string, unknown>>;
+  }>;
 }
 
 /** Optional native Safari Extension plugin methods consumed by the `alpha-safari-copilot` Eliza plugin. */
@@ -165,7 +175,14 @@ function resolveDefaultSafari(): NativeSafariBridge | undefined {
   return capacitorPlugin<NativeSafariBridge>("ElizaSafariExtension");
 }
 
-function extractPromptAndSystem(params: unknown): { readonly prompt: string; readonly system: string; readonly maxTokens?: number; readonly temperature?: number; readonly onStreamChunk?: (chunk: string, messageId?: string) => Promise<void> | void } {
+function extractPromptAndSystem(params: unknown): {
+  readonly prompt: string;
+  readonly system: string;
+  readonly maxTokens?: number;
+  readonly temperature?: number;
+  readonly signal?: AbortSignal;
+  readonly onStreamChunk?: (chunk: string, messageId?: string) => Promise<void> | void;
+} {
   const rec = asRecord(params);
   const directPrompt = typeof rec.prompt === "string" ? rec.prompt : "";
   const messages = Array.isArray(rec.messages) ? rec.messages : [];
@@ -185,14 +202,23 @@ function extractPromptAndSystem(params: unknown): { readonly prompt: string; rea
     system,
     maxTokens: asNumber(rec.maxTokens),
     temperature: asNumber(rec.temperature),
+    signal: rec.signal instanceof AbortSignal ? rec.signal : undefined,
     onStreamChunk: typeof rec.onStreamChunk === "function" ? (rec.onStreamChunk as (chunk: string, messageId?: string) => Promise<void> | void) : undefined,
   };
 }
 
 async function runFoundationStream(
   bridge: AppleFoundationModelPlugin,
-  input: { readonly prompt: string; readonly system: string; readonly maxTokens?: number; readonly temperature?: number; readonly onStreamChunk?: (chunk: string) => Promise<void> | void },
+  input: {
+    readonly prompt: string;
+    readonly system: string;
+    readonly maxTokens?: number;
+    readonly temperature?: number;
+    readonly signal?: AbortSignal;
+    readonly onStreamChunk?: (chunk: string) => Promise<void> | void;
+  },
 ): Promise<string> {
+  if (input.signal?.aborted) return "";
   if (!input.onStreamChunk) {
     const res = await bridge.generate({
       systemPrompt: input.system,
@@ -205,31 +231,56 @@ async function runFoundationStream(
   const streamId = `afm-${makeUuid().slice(0, 12)}`;
   return new Promise<string>((resolve) => {
     let settled = false;
+    let abortSent = false;
     let accumulated = "";
     let deltaHandle: { remove(): Promise<void> } | undefined;
     let doneHandle: { remove(): Promise<void> } | undefined;
+    const sendAbort = () => {
+      if (abortSent) return;
+      abortSent = true;
+      void bridge.abort({ id: streamId }).catch(() => undefined);
+    };
+    const onAbort = () => {
+      sendAbort();
+      finish(accumulated);
+    };
     const finish = (text: string) => {
       if (settled) return;
       settled = true;
+      input.signal?.removeEventListener("abort", onAbort);
       void deltaHandle?.remove().catch(() => undefined);
       void doneHandle?.remove().catch(() => undefined);
       resolve(text);
     };
+    input.signal?.addEventListener("abort", onAbort, { once: true });
+    if (input.signal?.aborted) {
+      onAbort();
+      return;
+    }
     void (async () => {
       try {
         deltaHandle = await bridge.addListener("streamDelta", (payload) => {
-          if (payload.id !== streamId) return;
+          if (payload.id !== streamId || settled || input.signal?.aborted) return;
           const delta = typeof payload.delta === "string" ? payload.delta : "";
           if (delta) {
             accumulated += delta;
             void input.onStreamChunk?.(delta);
           }
         });
+        if (settled) {
+          void deltaHandle.remove().catch(() => undefined);
+          return;
+        }
         doneHandle = await bridge.addListener("streamDone", (payload) => {
-          if (payload.id !== streamId) return;
+          if (payload.id !== streamId || settled) return;
           const finalText = typeof payload.text === "string" && payload.text !== "" ? payload.text : accumulated;
           finish(finalText);
         });
+        if (settled || input.signal?.aborted) {
+          void doneHandle.remove().catch(() => undefined);
+          onAbort();
+          return;
+        }
         const started = await bridge.generateStream({
           id: streamId,
           systemPrompt: input.system,
@@ -237,6 +288,11 @@ async function runFoundationStream(
           maxTokens: input.maxTokens,
           temperature: input.temperature,
         });
+        if (settled || input.signal?.aborted) {
+          sendAbort();
+          finish(accumulated);
+          return;
+        }
         if (!started.started) {
           const fallback = await bridge.generate({
             systemPrompt: input.system,
@@ -244,6 +300,10 @@ async function runFoundationStream(
             maxTokens: input.maxTokens,
             temperature: input.temperature,
           });
+          if (settled || input.signal?.aborted) {
+            finish(accumulated);
+            return;
+          }
           if (fallback.available && fallback.text) {
             await input.onStreamChunk?.(fallback.text);
             finish(fallback.text);
@@ -280,25 +340,38 @@ function stripConversationalPrefix(text: string): string {
   return cleaned.replace(/[?.!]+$/, "").trim();
 }
 
+const HOME_PHRASE_RE = /^(?:(?:go\s+(?:back\s+)?(?:to\s+)?|take\s+me\s+(?:back\s+)?(?:to\s+)?|back\s+to\s+|return\s+(?:to\s+)?|head\s+)(?:the\s+)?home(?:\s+screen)?|home\s+screen)(?:\s+(?:please|now))?$/i;
+const NAV_VERB_RE = /^(?:open(?:\s+up)?|go\s+(?:back\s+)?(?:to\s+)?|show(?:\s+me)?|switch(?:\s+over)?\s+to|launch|take\s+me\s+(?:back\s+)?(?:to\s+)?|bring\s+up|pull\s+up|jump\s+to|navigate\s+to)\s+(.+)$/i;
+
 function matchNavigationView(text: string, availableViews?: readonly string[]): { readonly id: string; readonly label: string } | undefined {
   const raw = text.trim();
   if (/^(?:how|what|why|when|where|who|which|do\s+i|is\s+there|are\s+there)\b/i.test(raw)) {
     return undefined;
   }
   const normalized = stripConversationalPrefix(raw).toLowerCase();
-  const isHomePhrase = /^(?:go\s+(?:back\s+)?(?:to\s+)?home|take\s+me\s+(?:back\s+)?(?:to\s+)?home|back\s+to\s+home|return\s+(?:to\s+)?home|head\s+home|home\s+screen)\b/.test(normalized);
-  const isNavVerb = /^(?:open(?:\s+up)?|go\s+(?:back\s+)?(?:to\s+)?|show(?:\s+me)?|switch(?:\s+over)?\s+to|launch|take\s+me\s+(?:back\s+)?(?:to\s+)?|bring\s+up|pull\s+up|jump\s+to|navigate\s+to)\b/.test(normalized);
-  if (!isHomePhrase && !isNavVerb) {
+  const allowed = availableViews && availableViews.length > 0 ? new Set(availableViews.map((v) => v.toLowerCase())) : undefined;
+  if (HOME_PHRASE_RE.test(normalized)) {
+    return !allowed || allowed.has("home") ? { id: "home", label: "Home" } : undefined;
+  }
+  const verbMatch = NAV_VERB_RE.exec(normalized);
+  if (!verbMatch?.[1]) {
     return undefined;
   }
-  const allowed = availableViews && availableViews.length > 0 ? new Set(availableViews.map((v) => v.toLowerCase())) : undefined;
-  if (isHomePhrase && (!allowed || allowed.has("home"))) {
-    return { id: "home", label: "Home" };
+  const target = verbMatch[1]
+    .trim()
+    .replace(/^(?:the|my)\s+/i, "")
+    .replace(/^alpha(?:'s)?\s+/i, "")
+    .replace(/\s+(?:app|screen|view|tab|page)(?:\s+(?:please|now))?$/i, "")
+    .replace(/\s+(?:please|now)$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!target) {
+    return undefined;
   }
   for (const entry of VIEW_ALIASES) {
     if (allowed && !allowed.has(entry.id)) continue;
     for (const pattern of entry.patterns) {
-      if (new RegExp(`\\b${pattern.replace(/\s+/g, "\\s+")}\\b`, "i").test(normalized)) {
+      if (target === pattern) {
         return { id: entry.id, label: entry.label };
       }
     }
@@ -500,10 +573,10 @@ function buildPhotoMemoryPlugin(photoGraph: NativePhotoGraphBridge | undefined):
       const query = (message.content.text ?? "").trim();
       try {
         const [insightsRes, searchRes] = await Promise.all([
-          photoGraph.getInsights().catch(() => ({ insights: undefined })),
+          photoGraph.getInsights().catch((): { readonly insights?: Record<string, unknown> } => ({})),
           query ? photoGraph.searchMemory({ query, limit: 5 }).catch(() => ({ records: [] })) : Promise.resolve({ records: [] }),
         ]);
-        const ins = asRecord(insightsRes.insights);
+        const ins = asRecord(insightsRes.insights ?? insightsRes);
         const total = asNumber(ins.totalCount) ?? 0;
         const spend = asString(ins.totalSpendFormatted);
         const records = Array.isArray(searchRes.records) ? searchRes.records : [];
@@ -618,6 +691,41 @@ export function ensureIosCoreHostPrimitives(): void {
   }
 }
 
+interface TurnExecutionResult {
+  readonly text: string;
+  readonly userMessageId: string;
+  readonly assistantMessageId: string;
+  readonly actionResults: ReadonlyArray<Record<string, unknown>>;
+}
+
+function sanitizeReminderItemPatch(body: Record<string, unknown>): Partial<ReminderItemRecord> {
+  const patch: { -readonly [K in keyof ReminderItemRecord]?: ReminderItemRecord[K] } = {};
+  if (typeof body.listId === "string" && body.listId.trim() !== "") patch.listId = body.listId.trim();
+  if (typeof body.title === "string" && body.title.trim() !== "") patch.title = body.title.trim();
+  if (typeof body.notes === "string") patch.notes = body.notes;
+  if (body.dueDate === null || typeof body.dueDate === "string") patch.dueDate = body.dueDate;
+  if (body.dueMinute === null || asNumber(body.dueMinute) !== undefined) patch.dueMinute = body.dueMinute === null ? null : (asNumber(body.dueMinute) ?? null);
+  if (body.alertMinutes === null || asNumber(body.alertMinutes) !== undefined) patch.alertMinutes = body.alertMinutes === null ? null : (asNumber(body.alertMinutes) ?? null);
+  const recurrence = asString(body.recurrence);
+  if (recurrence) patch.recurrence = recurrence as ReminderRecurrence;
+  const priority = asString(body.priority);
+  if (priority) patch.priority = priority as ReminderPriority;
+  if (typeof body.flagged === "boolean") patch.flagged = body.flagged;
+  if (Array.isArray(body.subtasks)) patch.subtasks = body.subtasks as ReminderItemRecord["subtasks"];
+  if (typeof body.completed === "boolean") patch.completed = body.completed;
+  if (body.completedAtMs === null || asNumber(body.completedAtMs) !== undefined) patch.completedAtMs = body.completedAtMs === null ? null : (asNumber(body.completedAtMs) ?? null);
+  if (Array.isArray(body.history)) patch.history = body.history as ReminderItemRecord["history"];
+  if (body.snoozedUntilMs === null || asNumber(body.snoozedUntilMs) !== undefined) patch.snoozedUntilMs = body.snoozedUntilMs === null ? null : (asNumber(body.snoozedUntilMs) ?? null);
+  if (body.notifiedAtMs === null || asNumber(body.notifiedAtMs) !== undefined) patch.notifiedAtMs = body.notifiedAtMs === null ? null : (asNumber(body.notifiedAtMs) ?? null);
+  if (body.agentTaskId === null || typeof body.agentTaskId === "string") patch.agentTaskId = body.agentTaskId;
+  if (body.rescheduleCompleted === true) {
+    patch.completed = false;
+    patch.completedAtMs = null;
+    patch.agentTaskId = null;
+  }
+  return patch;
+}
+
 /** Real in-process `@elizaos/core` agent host with Apple FoundationModels plugged in as its model provider. */
 export class IosElizaAgentHost {
   readonly notes: IosNotesStore;
@@ -631,6 +739,10 @@ export class IosElizaAgentHost {
   private runtime: AgentRuntime | undefined;
   private bootPromise: Promise<AgentRuntime> | undefined;
   private readonly ownerEntityId: UUID;
+  private readonly activeTurnAborts = new Map<string, Set<AbortController>>();
+  private readonly inflightTurns = new Map<string, Promise<TurnExecutionResult>>();
+  private readonly turnActionResults = new Map<string, ReadonlyArray<Record<string, unknown>>>();
+  private activeModelSignal: AbortSignal | undefined;
   private modelStatusCache: { readonly available: boolean; readonly engine: string; readonly modelId: string } = {
     available: false,
     engine: "Apple FoundationModels (Checking)",
@@ -741,11 +853,14 @@ export class IosElizaAgentHost {
     if (method === "POST" && pathname.startsWith("/api/turns/") && pathname.endsWith("/abort")) {
       const roomId = decodeURIComponent(pathname.slice("/api/turns/".length, -"/abort".length));
       const reason = asString(body.reason) ?? "stopped";
+      for (const controller of this.activeTurnAborts.get(roomId) ?? []) {
+        controller.abort();
+      }
       return { status: 200, data: { aborted: true, roomId, reason, outcome: "stopped" } };
     }
     if (pathname.startsWith("/api/notes")) return this.handleNotesRoute(method, pathname, body);
     if (pathname.startsWith("/api/alpha/clock")) return this.handleClockRoute(method, pathname, body);
-    if (pathname.startsWith("/api/alpha/reminders")) return this.handleRemindersRoute(method, pathname, body);
+    if (pathname.startsWith("/api/alpha/reminders")) return this.handleRemindersRoute(method, pathname, parsedUrl.searchParams, body);
     if (pathname.startsWith("/api/alpha/local-llm")) return this.handleLocalLlmRoute(method, pathname);
     if (pathname.startsWith("/api/conversations")) return this.handleConversationRoute(method, pathname, parsedUrl.searchParams, body);
     if (pathname === "/api/views/interact-claim") {
@@ -783,11 +898,18 @@ export class IosElizaAgentHost {
     const clientMessageId = asString(body.clientMessageId);
 
     let cumulative = "";
-    const turn = await this.executeTurn(conversationId, userText, clientMessageId, body, (delta) => {
-      if (signal?.aborted) return;
-      cumulative += delta;
-      emit(`data: ${JSON.stringify({ type: "token", text: delta, fullText: cumulative })}\n\n`);
-    });
+    const turn = await this.executeTurn(
+      conversationId,
+      userText,
+      clientMessageId,
+      body,
+      (delta) => {
+        if (signal?.aborted) return;
+        cumulative += delta;
+        emit(`data: ${JSON.stringify({ type: "token", text: delta, fullText: cumulative })}\n\n`);
+      },
+      signal,
+    );
     if (signal?.aborted) return;
     emit(`data: ${JSON.stringify({
       type: "done",
@@ -819,6 +941,7 @@ export class IosElizaAgentHost {
         system: extracted.system || ALPHA_CHARACTER.system || "",
         maxTokens: extracted.maxTokens,
         temperature: extracted.temperature,
+        signal: extracted.signal ?? this.activeModelSignal,
         onStreamChunk: extracted.onStreamChunk
           ? (delta) => extracted.onStreamChunk?.(delta)
           : undefined,
@@ -869,104 +992,201 @@ export class IosElizaAgentHost {
     }
   }
 
+  private findDeduplicatedTurn(conversationId: string, clientMessageId: string): TurnExecutionResult | undefined {
+    const conv = this.conversations.ensure(conversationId);
+    const existingIdx = conv.messages.findIndex((m) => m.role === "user" && m.clientMessageId === clientMessageId);
+    if (existingIdx < 0) return undefined;
+    const existingUser = conv.messages[existingIdx];
+    const nextMsg = conv.messages[existingIdx + 1];
+    const existingAssistant = nextMsg?.role === "assistant" ? nextMsg : undefined;
+    if (!existingUser || !existingAssistant) return undefined;
+    const cacheKey = `${conversationId}:${clientMessageId}`;
+    return {
+      text: existingAssistant.text,
+      userMessageId: existingUser.id,
+      assistantMessageId: existingAssistant.id,
+      actionResults: this.turnActionResults.get(cacheKey) ?? [],
+    };
+  }
+
+  private rememberTurnActionResults(cacheKey: string, actionResults: ReadonlyArray<Record<string, unknown>>): void {
+    if (actionResults.length === 0) return;
+    if (this.turnActionResults.size >= 200) {
+      const oldest = this.turnActionResults.keys().next().value;
+      if (oldest !== undefined) this.turnActionResults.delete(oldest);
+    }
+    this.turnActionResults.set(cacheKey, actionResults);
+  }
+
   private async executeTurn(
     conversationId: string,
     userText: string,
     clientMessageId: string | undefined,
     body: Record<string, unknown>,
     onToken?: (delta: string) => void,
-  ): Promise<{
-    readonly text: string;
-    readonly userMessageId: string;
-    readonly assistantMessageId: string;
-    readonly actionResults: ReadonlyArray<Record<string, unknown>>;
-  }> {
+    signal?: AbortSignal,
+  ): Promise<TurnExecutionResult> {
     const rt = await this.ensureRuntime();
+    const conv = this.conversations.ensure(conversationId);
+
+    if (clientMessageId) {
+      const existing = this.findDeduplicatedTurn(conversationId, clientMessageId);
+      if (existing) {
+        if (!signal?.aborted) onToken?.(existing.text);
+        return existing;
+      }
+      const inflightKey = `${conversationId}:${clientMessageId}`;
+      const inflight = this.inflightTurns.get(inflightKey);
+      if (inflight) {
+        const joined = await inflight;
+        if (!signal?.aborted) onToken?.(joined.text);
+        return joined;
+      }
+      const promise = this.runFreshTurn(rt, conv.id, conv.roomId, userText, clientMessageId, body, onToken, signal);
+      this.inflightTurns.set(inflightKey, promise);
+      try {
+        return await promise;
+      } finally {
+        this.inflightTurns.delete(inflightKey);
+      }
+    }
+
+    return this.runFreshTurn(rt, conv.id, conv.roomId, userText, undefined, body, onToken, signal);
+  }
+
+  private async runFreshTurn(
+    rt: AgentRuntime,
+    conversationId: string,
+    roomId: UUID,
+    userText: string,
+    clientMessageId: string | undefined,
+    body: Record<string, unknown>,
+    onToken?: (delta: string) => void,
+    externalSignal?: AbortSignal,
+  ): Promise<TurnExecutionResult> {
     const conv = this.conversations.ensure(conversationId);
     const nowMs = Date.now();
     const userMessageId = `msg-u-${makeUuid().slice(0, 8)}`;
     const assistantMessageId = `msg-a-${makeUuid().slice(0, 8)}`;
 
-    const requestMeta = asRecord(body.metadata);
-    const voiceUi = asRecord(requestMeta.voiceUi ?? body.voiceUi);
-    const viewClientId =
-      asString(requestMeta.viewClientId) ??
-      asString(body.viewClientId) ??
-      asString(voiceUi.uiClientId) ??
-      asString(requestMeta.clientId) ??
-      asString(body.clientId);
-    const uiViews = Array.isArray(voiceUi.uiViews)
-      ? voiceUi.uiViews
-      : Array.isArray(requestMeta.availableViews)
-        ? requestMeta.availableViews
-        : Array.isArray(body.availableViews)
-          ? body.availableViews
-          : undefined;
-    const incomingMemory: Memory = {
-      id: makeUuid(),
-      entityId: this.ownerEntityId,
-      agentId: rt.agentId,
-      roomId: conv.roomId,
-      content: { text: userText, source: "alpha-ios" },
-      createdAt: nowMs,
-      metadata: {
-        type: "message",
-        clientId: viewClientId,
-        installationId: asString(requestMeta.installationId) ?? asString(body.installationId) ?? "alpha-ios-1",
-        availableViews: uiViews,
-      } as unknown as Memory["metadata"],
-    };
-    await rt.createMemory(incomingMemory, "messages");
-
-    const state: State = await rt.composeState(incomingMemory);
-    const actionResults: Record<string, unknown>[] = [];
-    const actionTexts: string[] = [];
-
-    for (const action of rt.actions) {
-      const matched = await action.validate(rt, incomingMemory, state).catch(() => false);
-      if (!matched) continue;
-      const result = await action.handler(rt, incomingMemory, state).catch(() => undefined);
-      if (result && result.success) {
-        actionResults.push({
-          action: action.name,
-          data: {
-            ...(result.data ? asRecord(result.data) : {}),
-            ...(result.values ? { values: result.values } : {}),
-            ...(result.text ? { text: result.text } : {}),
-          },
-        });
-        if (result.text) actionTexts.push(result.text);
-        break;
-      }
+    const turnController = new AbortController();
+    const onExternalAbort = () => { turnController.abort(); };
+    if (externalSignal?.aborted) {
+      turnController.abort();
+    } else {
+      externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
     }
-
-    const replyText = actionTexts.length > 0
-      ? (() => {
-          const joined = actionTexts.join("\n");
-          onToken?.(joined);
-          return joined;
-        })()
-      : await this.generateModelReply(rt, conv.messages.slice(-8), userText, state, onToken);
-
-    const assistantMemory: Memory = {
-      id: makeUuid(),
-      entityId: rt.agentId,
-      agentId: rt.agentId,
-      roomId: conv.roomId,
-      content: { text: replyText, source: "alpha-ios" },
-      createdAt: nowMs + 1,
+    const registerAbort = (key: string) => {
+      const set = this.activeTurnAborts.get(key) ?? new Set<AbortController>();
+      set.add(turnController);
+      this.activeTurnAborts.set(key, set);
     };
-    await rt.createMemory(assistantMemory, "messages");
-    this.conversations.append(
-      conversationId,
-      [
-        { id: userMessageId, role: "user", text: userText, timestamp: nowMs, ...(clientMessageId ? { clientMessageId } : {}) },
-        { id: assistantMessageId, role: "assistant", text: replyText, timestamp: nowMs + 1 },
-      ],
-      userText,
-    );
+    const unregisterAbort = (key: string) => {
+      const set = this.activeTurnAborts.get(key);
+      if (!set) return;
+      set.delete(turnController);
+      if (set.size === 0) this.activeTurnAborts.delete(key);
+    };
+    registerAbort(roomId);
+    if (conversationId !== roomId) registerAbort(conversationId);
 
-    return { text: replyText, userMessageId, assistantMessageId, actionResults };
+    try {
+      const requestMeta = asRecord(body.metadata);
+      const voiceUi = asRecord(requestMeta.voiceUi ?? body.voiceUi);
+      const viewClientId =
+        asString(requestMeta.viewClientId) ??
+        asString(body.viewClientId) ??
+        asString(voiceUi.uiClientId) ??
+        asString(requestMeta.clientId) ??
+        asString(body.clientId);
+      const uiViews = Array.isArray(voiceUi.uiViews)
+        ? voiceUi.uiViews
+        : Array.isArray(requestMeta.availableViews)
+          ? requestMeta.availableViews
+          : Array.isArray(body.availableViews)
+            ? body.availableViews
+            : undefined;
+      const incomingMemory: Memory = {
+        id: makeUuid(),
+        entityId: this.ownerEntityId,
+        agentId: rt.agentId,
+        roomId: conv.roomId,
+        content: { text: userText, source: "alpha-ios" },
+        createdAt: nowMs,
+        metadata: {
+          type: "message",
+          clientId: viewClientId,
+          installationId: asString(requestMeta.installationId) ?? asString(body.installationId) ?? "alpha-ios-1",
+          availableViews: uiViews,
+        } as unknown as Memory["metadata"],
+      };
+      await rt.createMemory(incomingMemory, "messages");
+
+      const state: State = await rt.composeState(incomingMemory);
+      const actionResults: Record<string, unknown>[] = [];
+      const actionTexts: string[] = [];
+
+      for (const action of rt.actions) {
+        const matched = await action.validate(rt, incomingMemory, state).catch(() => false);
+        if (!matched) continue;
+        const result = await action.handler(rt, incomingMemory, state).catch(() => undefined);
+        if (result && result.success) {
+          actionResults.push({
+            action: action.name,
+            data: {
+              ...(result.data ? asRecord(result.data) : {}),
+              ...(result.values ? { values: result.values } : {}),
+              ...(result.text ? { text: result.text } : {}),
+            },
+          });
+          if (result.text) actionTexts.push(result.text);
+          break;
+        }
+      }
+
+      const generatedReply = actionTexts.length > 0
+        ? (() => {
+            const joined = actionTexts.join("\n");
+            if (!turnController.signal.aborted) onToken?.(joined);
+            return { text: joined, engine: undefined as string | undefined };
+          })()
+        : await this.generateModelReply(rt, conv.messages.slice(-8), userText, state, onToken, turnController.signal);
+      const replyText = generatedReply.text;
+
+      if (turnController.signal.aborted) {
+        return { text: replyText, userMessageId, assistantMessageId, actionResults };
+      }
+
+      const assistantMemory: Memory = {
+        id: makeUuid(),
+        entityId: rt.agentId,
+        agentId: rt.agentId,
+        roomId: conv.roomId,
+        content: { text: replyText, source: "alpha-ios" },
+        createdAt: nowMs + 1,
+        ...(generatedReply.engine
+          ? { metadata: { type: "message", engine: generatedReply.engine } as unknown as Memory["metadata"] }
+          : {}),
+      };
+      await rt.createMemory(assistantMemory, "messages");
+      this.conversations.append(
+        conversationId,
+        [
+          { id: userMessageId, role: "user", text: userText, timestamp: nowMs, ...(clientMessageId ? { clientMessageId } : {}) },
+          { id: assistantMessageId, role: "assistant", text: replyText, timestamp: nowMs + 1 },
+        ],
+        userText,
+      );
+      if (clientMessageId) {
+        this.rememberTurnActionResults(`${conversationId}:${clientMessageId}`, actionResults);
+      }
+
+      return { text: replyText, userMessageId, assistantMessageId, actionResults };
+    } finally {
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+      unregisterAbort(roomId);
+      if (conversationId !== roomId) unregisterAbort(conversationId);
+    }
   }
 
   private async generateModelReply(
@@ -975,7 +1195,8 @@ export class IosElizaAgentHost {
     userText: string,
     state: State,
     onToken?: (delta: string) => void,
-  ): Promise<string> {
+    signal?: AbortSignal,
+  ): Promise<{ readonly text: string; readonly engine?: string }> {
     const historyLines = history.map((m) => `${m.role === "assistant" ? "Alpha" : "Owner"}: ${m.text}`).join("\n");
     const contextBlock = typeof state.text === "string" ? state.text.trim() : "";
     const promptParts = [
@@ -985,6 +1206,8 @@ export class IosElizaAgentHost {
     ].filter(Boolean);
 
     let streamed = "";
+    const prevSignal = this.activeModelSignal;
+    this.activeModelSignal = signal;
     try {
       const generated = await rt.useModel("TEXT_LARGE", {
         prompt: promptParts.join("\n\n"),
@@ -992,32 +1215,43 @@ export class IosElizaAgentHost {
         stream: onToken !== undefined,
         onStreamChunk: onToken
           ? (chunk: string) => {
+              if (signal?.aborted) return;
               streamed += chunk;
               onToken(chunk);
             }
           : undefined,
       });
+      if (signal?.aborted) {
+        return { text: streamed.trim() };
+      }
       const text = typeof generated === "string" && generated.trim() !== "" ? generated.trim() : streamed.trim();
       if (text !== "") {
         if (streamed === "" && onToken) onToken(text);
-        return text;
+        return { text, engine: this.modelStatusCache.engine };
       }
     } catch {
       streamed = "";
+    } finally {
+      this.activeModelSignal = prevSignal;
+    }
+
+    if (signal?.aborted) {
+      return { text: streamed.trim() };
     }
 
     if (this.photoGraph && isPhotoMemoryQuestion(userText)) {
       const asked = await this.photoGraph.askMemory({ question: userText, limit: 6 }).catch(() => undefined);
       if (asked?.answer && asked.answer.trim() !== "") {
+        const askedEngine = asString(asked.engineUsed ?? asked.engine);
         onToken?.(asked.answer);
-        return asked.answer;
+        return { text: asked.answer, ...(askedEngine ? { engine: askedEngine } : {}) };
       }
     }
     const fallback = contextBlock
       ? `Running on-device ElizaOS Core (Apple FoundationModels is unavailable on this device/simulator). Current device context:\n${contextBlock.slice(0, 420)}`
       : "Running on-device ElizaOS Core. Ask me to open any app, create a note, add a reminder, start a timer, set an alarm, or pair a remote Alpha Agent in Settings → AI Provider.";
     onToken?.(fallback);
-    return fallback;
+    return { text: fallback };
   }
 
   private handleNotesRoute(method: string, pathname: string, body: Record<string, unknown>): IosAgentHttpResponse {
@@ -1088,15 +1322,52 @@ export class IosElizaAgentHost {
     return { status: 200, data: this.clock.snapshot() };
   }
 
-  private handleRemindersRoute(method: string, pathname: string, body: Record<string, unknown>): IosAgentHttpResponse {
+  private handleRemindersRoute(
+    method: string,
+    pathname: string,
+    searchParams: URLSearchParams,
+    body: Record<string, unknown>,
+  ): IosAgentHttpResponse {
     if (method === "GET" && pathname === "/api/alpha/reminders") {
       return { status: 200, data: this.reminders.snapshot() };
     }
     if (method === "POST" && pathname === "/api/alpha/reminders/lists") {
       const name = asString(body.name);
       if (!name) return { status: 400, data: { error: "invalid_list_name" } };
-      const list = this.reminders.createList({ id: asString(body.id), name });
+      const list = this.reminders.createList({
+        id: asString(body.id),
+        name,
+        color: asString(body.color) as ReminderListColor | undefined,
+        icon: asString(body.icon) as ReminderListIcon | undefined,
+      });
       return { status: 201, data: { list, snapshot: this.reminders.snapshot() } };
+    }
+    if (pathname.startsWith("/api/alpha/reminders/lists/")) {
+      const rest = pathname.slice("/api/alpha/reminders/lists/".length);
+      const [rawId, action] = rest.split("/");
+      const id = decodeURIComponent(rawId ?? "");
+      if (method === "PATCH" && !action) {
+        if (typeof body.name === "string" && body.name.trim() === "") {
+          return { status: 400, data: { error: "invalid_list_name" } };
+        }
+        const list = this.reminders.updateList(id, {
+          name: asString(body.name),
+          color: body.color,
+          icon: body.icon,
+          order: asNumber(body.order),
+        });
+        return list ? { status: 200, data: { list, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "list_not_found" } };
+      }
+      if (method === "DELETE" && !action) {
+        const existing = this.reminders.findList(id);
+        if (!existing) return { status: 404, data: { error: "list_not_found" } };
+        if (existing.isDefault || existing.id === "default") {
+          return { status: 400, data: { error: "cannot_delete_default_list" } };
+        }
+        const mode = searchParams.get("mode") === "cascade" ? "cascade" : "reassign";
+        const list = this.reminders.deleteList(id, mode);
+        return list ? { status: 200, data: { list, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "list_not_found" } };
+      }
     }
     if (method === "POST" && pathname === "/api/alpha/reminders/items") {
       const title = asString(body.title);
@@ -1112,6 +1383,7 @@ export class IosElizaAgentHost {
         recurrence: asString(body.recurrence) as ReminderRecurrence | undefined,
         priority: asString(body.priority) as ReminderPriority | undefined,
         flagged: typeof body.flagged === "boolean" ? body.flagged : false,
+        subtasks: Array.isArray(body.subtasks) ? (body.subtasks as readonly { readonly id: string; readonly title: string; readonly done: boolean }[]) : undefined,
       });
       return { status: 201, data: { item, snapshot: this.reminders.snapshot() } };
     }
@@ -1124,11 +1396,29 @@ export class IosElizaAgentHost {
         return item ? { status: 200, data: { item, nextItem: null, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "reminder_not_found" } };
       }
       if (method === "POST" && action === "reopen") {
-        const item = this.reminders.reopenItem(id);
+        const reopenPatch = {
+          ...(body.dueDate === null || typeof body.dueDate === "string" ? { dueDate: body.dueDate } : {}),
+          ...(body.dueMinute === null || asNumber(body.dueMinute) !== undefined
+            ? { dueMinute: body.dueMinute === null ? null : asNumber(body.dueMinute) }
+            : {}),
+        };
+        const item = this.reminders.reopenItem(id, Object.keys(reopenPatch).length > 0 ? reopenPatch : undefined);
+        return item ? { status: 200, data: { item, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "reminder_not_found" } };
+      }
+      if (method === "POST" && action === "restore") {
+        const rawItem = asRecord(body.item);
+        const sanitized = Object.keys(rawItem).length > 0 ? sanitizeReminderItemPatch(rawItem) : undefined;
+        const item = this.reminders.restoreItem(id, sanitized);
+        return item ? { status: 200, data: { item, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "reminder_not_found" } };
+      }
+      if (method === "POST" && action === "snooze") {
+        const snoozedUntilMs = body.snoozedUntilMs === null ? null : asNumber(body.snoozedUntilMs);
+        if (snoozedUntilMs === undefined) return { status: 400, data: { error: "invalid_snooze_until" } };
+        const item = this.reminders.snoozeItem(id, snoozedUntilMs);
         return item ? { status: 200, data: { item, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "reminder_not_found" } };
       }
       if (method === "PATCH" && !action) {
-        const item = this.reminders.updateItem(id, body);
+        const item = this.reminders.updateItem(id, sanitizeReminderItemPatch(body));
         return item ? { status: 200, data: { item, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "reminder_not_found" } };
       }
       if (method === "DELETE" && !action) {

@@ -16,7 +16,8 @@ html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
 @media (hover: none) and (pointer: coarse) {
   html:not([data-alpha-keyboard]) button:focus-visible,
   html:not([data-alpha-keyboard]) a:focus-visible,
-  html:not([data-alpha-keyboard]) [role="button"]:focus-visible {
+  html:not([data-alpha-keyboard]) [role="button"]:focus-visible,
+  html:not([data-alpha-keyboard]) [tabindex="0"]:not(input):not(textarea):not([contenteditable]):focus-visible {
     outline: none;
   }
 }

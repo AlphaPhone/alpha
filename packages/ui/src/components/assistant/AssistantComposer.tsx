@@ -1,4 +1,4 @@
-import { type ComponentProps, type PointerEvent, type ReactNode, type Ref, useCallback, useRef, useState } from "react";
+import { type ComponentProps, type MouseEvent, type PointerEvent, type ReactNode, type Ref, useCallback, useRef, useState } from "react";
 import { ArrowUp, Keyboard, Mic } from "lucide-react";
 import { cn } from "../../lib/cn.ts";
 import { Button } from "../Button.tsx";
@@ -93,7 +93,10 @@ export type AssistantComposerProps = Omit<ComponentProps<"div">, "children" | "o
 
 const reasons = { away: "Alpha cannot be reached", sensitive: "This screen is private and is never sent" };
 
-function keepComposerFocus(event: PointerEvent<HTMLButtonElement>) {
+/** Interactive controls inside the composer other than the text field itself. */
+const composerControl = "button:not(:disabled), a, [role='button']:not([aria-disabled='true']), [role='menuitem']";
+
+function keepComposerFocus(event: PointerEvent<HTMLButtonElement> | MouseEvent<HTMLButtonElement>) {
   event.stopPropagation();
   if (event.button === 0 && event.currentTarget.ownerDocument.activeElement?.matches("textarea[data-alpha-composer]")) event.preventDefault();
 }
@@ -106,7 +109,8 @@ function keepComposerFocus(event: PointerEvent<HTMLButtonElement>) {
  */
 export function AssistantComposer({
   variant = "sheet", still = false, value, onValueChange, closed = false, notice, unavailable, attachments = [], limit = 4, quote, editing = false, lift,
-  onSend, onStop, stopping = false, onAttach, onSearch, onTalk, onDictate, showUnavailableTalk = false, voice, onOpen, onType, leading, opener, placeholder, onFocusField, fieldRef, fieldPull, onRemoveAttachment, onPreviewAttachment, onUnquote, onStopEditing, className, style, ...props
+  onSend, onStop, stopping = false, onAttach, onSearch, onTalk, onDictate, showUnavailableTalk = false, voice, onOpen, onType, leading, opener, placeholder, onFocusField, fieldRef, fieldPull, onRemoveAttachment, onPreviewAttachment, onUnquote, onStopEditing,
+  onBlur, onPointerDownCapture, onMouseDownCapture, onTouchStartCapture, onPointerCancelCapture, onClickCapture, onFocusCapture, className, style, ...props
 }: AssistantComposerProps) {
   const written = value.trim() !== "" || attachments.length > 0;
   // spec/app/assistant/dock.md, "A press does one thing: a tap is never also a drag, and a late click never taps"
@@ -123,6 +127,11 @@ export function AssistantComposer({
   const pickedFiles = attachments.every(({ kind }) => kind === "image" || kind === "file");
   const frame = bar ? "mx-4 [--alpha-composer-rest:1.75rem]" : "mx-3 [--alpha-composer-rest:1.875rem]";
   const pull = useAssistantPull<HTMLTextAreaElement>(fieldPull, true);
+  /** Guards against iOS/WebKit touch taps on composer controls firing textarea blur with relatedTarget=null before click. */
+  const pressingControlRef = useRef(false);
+  const markControlPress = (target: EventTarget | null) => {
+    if (target instanceof Element && target.closest(composerControl) !== null) pressingControlRef.current = true;
+  };
   const [seen, setSeen] = useState({ bar, compact, enter: 0 });
   if (seen.bar !== bar || seen.compact !== compact) {
     const toggledAtBar = seen.bar && bar && seen.compact !== compact;
@@ -139,7 +148,47 @@ export function AssistantComposer({
     return () => { motion.cancel(); };
   }, [enter]);
   return (
-    <div role={compact ? "group" : undefined} aria-label={compact ? "Assistant controls" : undefined} data-alpha-compact-dock={compact ? "" : undefined} data-host-chrome={bar ? "" : undefined} className={cn("flex shrink-0 flex-col gap-2", frame, !compact && !targeting && !voice && "not-in-data-[alpha-native]:[--alpha-composer-fit:clamp(0px,calc((412px_-_100vw)_/_11),2px)]", "mb-[max(calc(var(--alpha-composer-rest)_-_var(--alpha-composer-fit,0px)),calc(var(--alpha-safe-bottom)_+_0.75rem))]", className)} style={lift ? { marginBottom: lift, ...style } : style} {...props}>
+    <div
+      role={compact ? "group" : undefined}
+      aria-label={compact ? "Assistant controls" : undefined}
+      data-alpha-compact-dock={compact ? "" : undefined}
+      data-host-chrome={bar ? "" : undefined}
+      className={cn("flex shrink-0 flex-col gap-2", frame, !compact && !targeting && !voice && "not-in-data-[alpha-native]:[--alpha-composer-fit:clamp(0px,calc((412px_-_100vw)_/_11),2px)]", "mb-[max(calc(var(--alpha-composer-rest)_-_var(--alpha-composer-fit,0px)),calc(var(--alpha-safe-bottom)_+_0.75rem))]", className)}
+      style={lift ? { marginBottom: lift, ...style } : style}
+      onPointerDownCapture={(event) => {
+        if (event.button === 0) markControlPress(event.target);
+        onPointerDownCapture?.(event);
+      }}
+      onTouchStartCapture={(event) => {
+        markControlPress(event.target);
+        onTouchStartCapture?.(event);
+      }}
+      onMouseDownCapture={(event) => {
+        if (event.button === 0) markControlPress(event.target);
+        onMouseDownCapture?.(event);
+      }}
+      onPointerCancelCapture={(event) => {
+        pressingControlRef.current = false;
+        onPointerCancelCapture?.(event);
+      }}
+      onClickCapture={(event) => {
+        pressingControlRef.current = false;
+        onClickCapture?.(event);
+      }}
+      onFocusCapture={(event) => {
+        pressingControlRef.current = false;
+        onFocusCapture?.(event);
+      }}
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (pressingControlRef.current) {
+          pressingControlRef.current = false;
+          if (next === null || (next instanceof Element && event.currentTarget.contains(next))) return;
+        }
+        onBlur?.(event);
+      }}
+      {...props}
+    >
       {notice ? <AssistantDraftNotice {...notice} /> : null}
       {unavailable ? <span role="status" className="sr-only">{reasons[unavailable]}</span> : null}
       {!compact && attachments.length ? (
@@ -187,12 +236,13 @@ export function AssistantComposer({
             className="bg-alpha text-alpha-foreground hover:bg-alpha/90"
             disabled={closed || !onSend}
             onPointerDown={keepComposerFocus}
+            onMouseDown={keepComposerFocus}
             onClick={onSend}
           ><ArrowUp aria-hidden /></Button>
         ) : onTalk ? (
-          <Button key={`${look}-talk`} variant="ghost" size="icon" aria-label="Talk" className={bar || targeting ? undefined : "bg-foreground text-background hover:bg-foreground/90"} onPointerDown={keepComposerFocus} onClick={onTalk}><Mic aria-hidden /></Button>
+          <Button key={`${look}-talk`} variant="ghost" size="icon" aria-label="Talk" className={bar || targeting ? undefined : "bg-foreground text-background hover:bg-foreground/90"} onPointerDown={keepComposerFocus} onMouseDown={keepComposerFocus} onClick={onTalk}><Mic aria-hidden /></Button>
         ) : !compact && onDictate ? (
-          <Button variant="ghost" size="icon" aria-label="Dictate" onPointerDown={keepComposerFocus} onClick={onDictate}><Mic aria-hidden /></Button>
+          <Button variant="ghost" size="icon" aria-label="Dictate" onPointerDown={keepComposerFocus} onMouseDown={keepComposerFocus} onClick={onDictate}><Mic aria-hidden /></Button>
         ) : compact || showUnavailableTalk ? (
           <Button key={`${look}-talk`} variant="ghost" size="icon" aria-label="Talk" className={!bar && !targeting ? "bg-foreground text-background" : undefined} disabled><Mic aria-hidden /></Button>
         ) : null}

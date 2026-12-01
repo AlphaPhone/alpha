@@ -21,7 +21,7 @@ import { type Composer as Writing, type Event as ComposerEvent, Machine as Compo
 import { enabled as composerAllows, maxFiles, textLimit } from "../../gen/app__assistant__composer.ts";
 import { useMachine as useComposer } from "../../gen/app__assistant__composer.react.ts";
 import type { Machine as DockMachine } from "../../gen/app__assistant__dock.effect.vibe";
-import { browserFieldPull, composerLift, isOpen as dockOpen, pill as dockPill, sent as dockSent, touched as dockTouched } from "../../gen/app__assistant__dock.ts";
+import { browserFieldPull, composerLift, isOpen as dockOpen, pill as dockPill, touched as dockTouched } from "../../gen/app__assistant__dock.ts";
 import { useMachine as useDock } from "../../gen/app__assistant__dock.react.ts";
 import type { Machine as ReplyMachine } from "../../gen/app__assistant__reply.effect.vibe";
 import { live as replyLive, liveAddsToHistory } from "../../gen/app__assistant__reply.ts";
@@ -49,7 +49,7 @@ import type { Machine as NotesMachine } from "../../gen/app__notes.effect.vibe";
 import type { Documents } from "../platform/index.vibe";
 import { AttachmentSources, type AttachmentSourceRow } from "./AttachmentSources.tsx";
 import { AttachmentPicker, choosePickerRow, clearPickerChoice, importPickerFiles, openAttachmentPicker, openContactAttachmentPicker, pickSystemDocument, selectPickerVolume, upPickerFolder } from "./attachment-picker.vibe";
-import { askComms, checkAgain, damagedCopyKept, draftCardOf, freedom, holdAndSend, itWasSent, keepBoth, openChatSearch, restTyping, startAndSend } from "./assistant.vibe";
+import { askComms, checkAgain, damagedCopyKept, draftCardOf, freedom, holdAndSend, itWasSent, keepBoth, openChatSearch, openDockSheet, restTyping, startAndSend } from "./assistant.vibe";
 import { contactChatActionsId } from "./contact-chat-id.ts";
 import { acceptedFiles, acceptedPhotos, attachmentAuthority, previewFile, removeContactFile, removeFile, retireTranscript, sameBinding } from "./attachments.vibe";
 import { chip, type MessageActions, useHistorySheets, useMessageRows } from "./history.tsx";
@@ -824,7 +824,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const raiseAll = (asks: ReturnType<typeof dockTouched>) => {
     for (const ask of asks) if (ask.tag === "Raise" && shell.can({ type: "raise", detent: ask.detent })) void shell.send({ type: "raise", detent: ask.detent });
   };
-  const openSheet = () => raiseAll(dockSent(assistantDetent));
+  const openSheet = () => { void runtime.runPromise(openDockSheet); };
   const touchedAsks = () => dockTouched(assistantDetent, heldDraft !== undefined);
   const revealComposer = () => {
     if (heldDraft !== undefined) {
@@ -836,6 +836,12 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
     if (dock.state?.tucked) void dock.send({ type: "putAway", now: untimed });
     focusOnRevealRef.current = true;
     void shell.send(typing).then((sent) => { if (sent._tag === "Failure") focusOnRevealRef.current = false; });
+    const field = composerRef.current;
+    if (field) {
+      field.hidden = false;
+      field.classList.remove("hidden");
+      field.focus();
+    }
   };
   const draftEditable = composer.can({ type: "edit", blank: false, long: false });
   const pullFromField = shell.state && browserFieldPull(shell.state, seen.typed === "", draftEditable);

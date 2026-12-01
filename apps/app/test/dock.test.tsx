@@ -9,6 +9,8 @@ import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe
 import { Machine as Dock } from "../gen/app__assistant__dock.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
+import { AssistantMessage } from "@repo/ui";
+import { openDockSheet, restTyping } from "../src/assistant/assistant.vibe";
 import { AttachmentSources } from "../src/assistant/AttachmentSources.tsx";
 import type { Tab } from "../gen/app__assistant__attachments.ts";
 import type { Dock as DockState } from "../gen/app__assistant__dock.ts";
@@ -835,5 +837,108 @@ describe("Ask Alpha dock and shell navigation", () => {
 
     await openConversationSheet(runtime);
     await offersAttachAndSearch();
+  });
+
+  // spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"
+  it.each(["Home", "Notes"] as const)("WebKit touch tap on Send from %s Typing detent blurs textarea with relatedTarget=null without collapsing before click, sends, and opens Sheet", async (view) => {
+    const world = scene();
+    world.ask.nextReplyChunks = ["Got it."];
+    const { runtime } = await mountDock({ view, over: world, flush: underAct });
+    const shellState = () => runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()));
+    const field = document.querySelector<HTMLTextAreaElement>("textarea[data-alpha-composer]");
+    expect(field).not.toBeNull();
+
+    if (view === "Notes") {
+      const typeBtn = document.querySelector<HTMLButtonElement>("[data-alpha-compact-dock] button[aria-label='Type']");
+      expect(typeBtn).not.toBeNull();
+      await act(async () => {
+        typeBtn?.click();
+        expect(field?.hidden).toBe(false);
+        expect(document.activeElement).toBe(field);
+        await resting(runtime, "Typing");
+      });
+    } else {
+      await act(async () => {
+        field?.focus();
+        await resting(runtime, "Typing");
+      });
+    }
+
+    await fill("Message Alpha", "hello from small chat");
+    await act(async () => {
+      await runtime.runPromise(Effect.flatMap(Composer, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.editor.text))));
+    });
+
+    const sendBtn = named<HTMLButtonElement>("Send");
+    expect(sendBtn).not.toBeNull();
+    expect(sendBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      sendBtn?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 71, pointerType: "touch", isPrimary: true }));
+      field?.dispatchEvent(new FocusEvent("blur", { bubbles: false, relatedTarget: null }));
+      field?.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+      await runtime.runPromise(Effect.void);
+    });
+
+    expect((await shellState()).assistant).toBe("Typing");
+    expect(named<HTMLButtonElement>("Send")).not.toBeNull();
+
+    await act(async () => {
+      named<HTMLButtonElement>("Send")?.click();
+      await resting(runtime, "Sheet");
+    });
+
+    expect((await shellState()).assistant).toBe("Sheet");
+    expect(detent()).toBe("sheet");
+    await expect.poll(() => world.ask.said).toContain("hello from small chat");
+  });
+
+  // spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"
+  it("openDockSheet serialized with concurrent restTyping settles on Sheet and never lowers Sheet back to Bar", async () => {
+    const { runtime } = await mountDock({ view: "Home", flush: underAct });
+    const shellState = () => runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()));
+    const field = document.querySelector<HTMLTextAreaElement>("textarea[data-alpha-composer]");
+    await act(async () => {
+      field?.focus();
+      await resting(runtime, "Typing");
+    });
+
+    await act(async () => {
+      await Promise.all([
+        runtime.runPromise(openDockSheet),
+        runtime.runPromise(restTyping),
+      ]);
+    });
+    expect((await shellState()).assistant).toBe("Sheet");
+
+    await act(async () => {
+      await runtime.runPromise(restTyping);
+    });
+    expect((await shellState()).assistant).toBe("Sheet");
+  });
+
+  it("AssistantMessage action menu stays open across WebKit blur(relatedTarget=null) so tapping Copy runs", async () => {
+    const onCopy = vi.fn();
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await underAct(() => {
+        root.render(<AssistantMessage author="alpha" text="Hello from Alpha" onCopy={onCopy} />);
+      });
+      const text = host.querySelector<HTMLElement>("[data-alpha-message-text]");
+      expect(text).not.toBeNull();
+      await underAct(() => { text?.click(); });
+      const copyBtn = host.querySelector<HTMLButtonElement>("[role='menuitem']");
+      expect(copyBtn).not.toBeNull();
+      await underAct(() => {
+        copyBtn?.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+      });
+      expect(host.querySelector("[role='menu']")).not.toBeNull();
+      await underAct(() => { copyBtn?.click(); });
+      expect(onCopy).toHaveBeenCalledTimes(1);
+    } finally {
+      await underAct(() => { root.unmount(); });
+      host.remove();
+    }
   });
 });

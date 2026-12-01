@@ -2290,7 +2290,18 @@ const rested = started(effect {
 export const restTyping = resting.withPermits(1)(effect {
   const shell = try Shell
   const current = try shell.get()
-  if (Dock.keyboardClosed(current.assistant).length > 0) try contained(shell.send({ type: "goBack" }), "resting Ask Alpha after typing")
+  if (Dock.keyboardClosed(current.assistant).length > 0) {
+    try contained(shell.send({ type: "goBack" }, (showing) => Dock.keyboardClosed(showing.assistant).length > 0), "resting Ask Alpha after typing")
+  }
+})
+
+/** Raises Ask Alpha to the conversation sheet under the resting semaphore so sending never races with typing blur or keyboard dismissal. */
+export const openDockSheet = resting.withPermits(1)(effect {
+  const shell = try Shell
+  const current = try shell.get()
+  for (const ask of Dock.sent(current.assistant)) {
+    if (ask.tag === "Raise") try contained(shell.send({ type: "raise", detent: ask.detent }), "opening Ask Alpha to send")
+  }
 })
 
 // spec/app/assistant/dock.md, "A keyboard closed while typing puts Ask Alpha back on the bar"

@@ -1179,6 +1179,17 @@ export class IosClockStore {
   }
 }
 
+const VALID_REMINDER_LIST_COLORS = new Set<ReminderListColor>(["accent", "blue", "green", "amber", "rose", "violet"]);
+const VALID_REMINDER_LIST_ICONS = new Set<ReminderListIcon>(["list", "home", "work", "shopping", "heart", "star", "bookmark", "bolt"]);
+
+function normalizeReminderListColor(value: unknown, fallback: ReminderListColor = "blue"): ReminderListColor {
+  return typeof value === "string" && VALID_REMINDER_LIST_COLORS.has(value as ReminderListColor) ? (value as ReminderListColor) : fallback;
+}
+
+function normalizeReminderListIcon(value: unknown, fallback: ReminderListIcon = "list"): ReminderListIcon {
+  return typeof value === "string" && VALID_REMINDER_LIST_ICONS.has(value as ReminderListIcon) ? (value as ReminderListIcon) : fallback;
+}
+
 function defaultReminderList(nowMs: number): ReminderListRecord {
   return {
     id: "default",
@@ -1213,14 +1224,19 @@ export class IosRemindersStore {
     return this.state;
   }
 
+  /** Find a reminder list by id. */
+  findList(id: string): ReminderListRecord | undefined {
+    return this.state.lists.find((list) => list.id === id);
+  }
+
   /** Create a custom reminder list. */
   createList(input: { readonly name: string; readonly color?: ReminderListColor; readonly icon?: ReminderListIcon; readonly id?: string }): ReminderListRecord {
     const now = Date.now();
     const list: ReminderListRecord = {
       id: input.id ?? makeUuid(),
       name: input.name.trim() || "List",
-      color: input.color ?? "blue",
-      icon: input.icon ?? "list",
+      color: normalizeReminderListColor(input.color),
+      icon: normalizeReminderListIcon(input.icon),
       isDefault: false,
       order: this.state.lists.length,
       createdAtMs: now,
@@ -1229,6 +1245,58 @@ export class IosRemindersStore {
     this.state = { ...this.state, version: this.state.version + 1, updatedAtMs: now, lists: [...this.state.lists, list] };
     this.persist();
     return list;
+  }
+
+  /** Update an existing reminder list by id. */
+  updateList(
+    id: string,
+    patch: { readonly name?: string; readonly color?: unknown; readonly icon?: unknown; readonly order?: number },
+  ): ReminderListRecord | undefined {
+    const existing = this.state.lists.find((list) => list.id === id);
+    if (!existing) return undefined;
+    const now = Date.now();
+    const nextName = typeof patch.name === "string" && patch.name.trim() !== "" ? patch.name.trim() : existing.name;
+    const updated: ReminderListRecord = {
+      ...existing,
+      id: existing.id,
+      isDefault: existing.isDefault,
+      name: nextName,
+      color: normalizeReminderListColor(patch.color, existing.color),
+      icon: normalizeReminderListIcon(patch.icon, existing.icon),
+      order: typeof patch.order === "number" && Number.isFinite(patch.order) ? patch.order : existing.order,
+      updatedAtMs: now,
+    };
+    this.state = {
+      ...this.state,
+      version: this.state.version + 1,
+      updatedAtMs: now,
+      lists: this.state.lists.map((list) => (list.id === id ? updated : list)),
+    };
+    this.persist();
+    return updated;
+  }
+
+  /** Delete a custom reminder list, reassigning its items to the default list or cascading deletes. */
+  deleteList(id: string, mode: "reassign" | "cascade" = "reassign"): ReminderListRecord | undefined {
+    const existing = this.state.lists.find((list) => list.id === id);
+    if (!existing || existing.isDefault || existing.id === "default") return undefined;
+    const now = Date.now();
+    const defaultId = this.state.lists.find((list) => list.isDefault)?.id ?? "default";
+    const nextLists = this.state.lists.filter((list) => list.id !== id);
+    const nextItems = mode === "cascade"
+      ? this.state.items.filter((item) => item.listId !== id)
+      : this.state.items.map((item) => (
+          item.listId === id ? { ...item, listId: defaultId, revision: item.revision + 1, updatedAtMs: now } : item
+        ));
+    this.state = {
+      ...this.state,
+      version: this.state.version + 1,
+      updatedAtMs: now,
+      lists: nextLists,
+      items: nextItems,
+    };
+    this.persist();
+    return existing;
   }
 
   /** Create a reminder item. */
@@ -1243,6 +1311,7 @@ export class IosRemindersStore {
     readonly recurrence?: ReminderRecurrence;
     readonly priority?: ReminderPriority;
     readonly flagged?: boolean;
+    readonly subtasks?: readonly { readonly id: string; readonly title: string; readonly done: boolean }[];
   }): ReminderItemRecord {
     const now = Date.now();
     const item: ReminderItemRecord = {
@@ -1256,7 +1325,7 @@ export class IosRemindersStore {
       recurrence: input.recurrence ?? "none",
       priority: input.priority ?? "none",
       flagged: input.flagged ?? false,
-      subtasks: [],
+      subtasks: input.subtasks ? input.subtasks.map((sub) => ({ ...sub })) : [],
       completed: false,
       completedAtMs: null,
       snoozedUntilMs: null,
@@ -1299,8 +1368,80 @@ export class IosRemindersStore {
   }
 
   /** Reopen an existing reminder item by id. */
-  reopenItem(id: string): ReminderItemRecord | undefined {
-    return this.updateItem(id, { completed: false, completedAtMs: null });
+  reopenItem(id: string, patch?: { readonly dueDate?: string | null; readonly dueMinute?: number | null }): ReminderItemRecord | undefined {
+    return this.updateItem(id, {
+      completed: false,
+      completedAtMs: null,
+      snoozedUntilMs: null,
+      ...(patch?.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
+      ...(patch?.dueMinute !== undefined ? { dueMinute: patch.dueMinute, alertMinutes: null, agentTaskId: null } : {}),
+    });
+  }
+
+  /** Snooze an existing reminder item until a specific epoch millisecond timestamp (or clear snooze with `null`). */
+  snoozeItem(id: string, snoozedUntilMs: number | null): ReminderItemRecord | undefined {
+    return this.updateItem(id, { snoozedUntilMs });
+  }
+
+  /** Restore a previously completed or deleted reminder item back to its prior snapshot state. */
+  restoreItem(id: string, prior?: Partial<ReminderItemRecord>): ReminderItemRecord | undefined {
+    const now = Date.now();
+    const defaultId = this.state.lists.find((list) => list.isDefault)?.id ?? "default";
+    const resolveListId = (candidate?: string): string => (
+      candidate && this.state.lists.some((list) => list.id === candidate) ? candidate : defaultId
+    );
+    const existing = this.state.items.find((item) => item.id === id);
+    if (existing) {
+      const restored: ReminderItemRecord = {
+        ...existing,
+        ...(prior ?? {}),
+        id: existing.id,
+        listId: resolveListId(prior?.listId ?? existing.listId),
+        title: typeof prior?.title === "string" && prior.title.trim() !== "" ? prior.title.trim() : existing.title,
+        revision: Math.max(existing.revision, typeof prior?.revision === "number" ? prior.revision : existing.revision) + 1,
+        updatedAtMs: now,
+      };
+      this.state = {
+        ...this.state,
+        version: this.state.version + 1,
+        updatedAtMs: now,
+        items: this.state.items.map((item) => (item.id === id ? restored : item)),
+      };
+      this.persist();
+      return restored;
+    }
+    const title = typeof prior?.title === "string" ? prior.title.trim() : "";
+    if (!title) return undefined;
+    const restored: ReminderItemRecord = {
+      id,
+      listId: resolveListId(prior?.listId),
+      title,
+      notes: typeof prior?.notes === "string" ? prior.notes : "",
+      dueDate: typeof prior?.dueDate === "string" ? prior.dueDate : null,
+      dueMinute: typeof prior?.dueMinute === "number" && Number.isFinite(prior.dueMinute) ? prior.dueMinute : null,
+      alertMinutes: typeof prior?.alertMinutes === "number" && Number.isFinite(prior.alertMinutes) ? prior.alertMinutes : null,
+      recurrence: prior?.recurrence ?? "none",
+      priority: prior?.priority ?? "none",
+      flagged: prior?.flagged === true,
+      subtasks: prior?.subtasks !== undefined ? prior.subtasks.map((sub) => ({ ...sub })) : [],
+      completed: prior?.completed === true,
+      completedAtMs: typeof prior?.completedAtMs === "number" && Number.isFinite(prior.completedAtMs) ? prior.completedAtMs : null,
+      ...(prior?.history !== undefined ? { history: prior.history.map((entry) => ({ ...entry })) } : {}),
+      snoozedUntilMs: typeof prior?.snoozedUntilMs === "number" && Number.isFinite(prior.snoozedUntilMs) ? prior.snoozedUntilMs : null,
+      notifiedAtMs: typeof prior?.notifiedAtMs === "number" && Number.isFinite(prior.notifiedAtMs) ? prior.notifiedAtMs : null,
+      agentTaskId: typeof prior?.agentTaskId === "string" ? prior.agentTaskId : null,
+      revision: typeof prior?.revision === "number" && Number.isFinite(prior.revision) ? prior.revision + 1 : 1,
+      createdAtMs: typeof prior?.createdAtMs === "number" && Number.isFinite(prior.createdAtMs) ? prior.createdAtMs : now,
+      updatedAtMs: now,
+    };
+    this.state = {
+      ...this.state,
+      version: this.state.version + 1,
+      updatedAtMs: now,
+      items: [...this.state.items, restored],
+    };
+    this.persist();
+    return restored;
   }
 
   /** Delete a reminder item by id. */

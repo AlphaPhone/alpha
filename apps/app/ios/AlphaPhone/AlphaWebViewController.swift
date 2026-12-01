@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import OSLog
 import Photos
@@ -5,6 +6,7 @@ import PhotosUI
 import SafariServices
 import UIKit
 import UniformTypeIdentifiers
+import UserNotifications
 import WebKit
 import ElizaMemoryGraphCore
 import ElizaPhotoGraphCore
@@ -400,7 +402,13 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 "activateUpdate",
                 "continueUpdate",
                 "openUpdatePermissionSettings",
-                "setCameraVolumeShutter",
+                "setVolumeShutter",
+                "settingsFacts",
+                "openSettings",
+                "passwordProviderStatus",
+                "openPasswordProvider",
+                "accessPermissionStatus",
+                "requestAccessPermission",
             ],
             supportsListeners: true
         ),
@@ -1089,6 +1097,107 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         activeModelTasks[streamId] = task
     }
 
+    private func alphaSettingsFacts() async -> [String: Any] {
+        let cameraAuthorized = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+        let micAuthorized = AVAudioApplication.shared.recordPermission == .granted
+        let notifSettings = await UNUserNotificationCenter.current().notificationSettings()
+        let notifAuthorized: Bool = {
+            switch notifSettings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                return true
+            default:
+                return false
+            }
+        }()
+        return [
+            "startupPermissionDefaults": false,
+            "systemUpdaterAvailable": false,
+            "bootCount": 0,
+            "permissions": [
+                "Camera": cameraAuthorized,
+                "Microphone": micAuthorized,
+                "Notifications": notifAuthorized,
+            ],
+        ]
+    }
+
+    private func accessPermissionState(for permission: String) async -> String {
+        switch permission.lowercased() {
+        case "camera":
+            switch AVCaptureDevice.authorizationStatus(for: .video) {
+            case .authorized:
+                return "granted"
+            case .denied, .restricted:
+                return "denied"
+            case .notDetermined:
+                return "prompt"
+            @unknown default:
+                return "prompt"
+            }
+        case "microphone":
+            switch AVAudioApplication.shared.recordPermission {
+            case .granted:
+                return "granted"
+            case .denied:
+                return "denied"
+            case .undetermined:
+                return "prompt"
+            @unknown default:
+                return "prompt"
+            }
+        case "notifications":
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                return "granted"
+            case .denied:
+                return "denied"
+            case .notDetermined:
+                return "prompt"
+            @unknown default:
+                return "prompt"
+            }
+        default:
+            return "denied"
+        }
+    }
+
+    private func requestAccessPermissionState(for permission: String) async -> String {
+        switch permission.lowercased() {
+        case "camera":
+            let status = AVCaptureDevice.authorizationStatus(for: .video)
+            if status == .authorized { return "granted" }
+            if status == .denied || status == .restricted { return "denied" }
+            let granted = await AVCaptureDevice.requestAccess(for: .video)
+            return granted ? "granted" : "denied"
+        case "microphone":
+            let status = AVAudioApplication.shared.recordPermission
+            if status == .granted { return "granted" }
+            if status == .denied { return "denied" }
+            let granted: Bool = await withCheckedContinuation { cont in
+                AVAudioApplication.requestRecordPermission { ok in
+                    cont.resume(returning: ok)
+                }
+            }
+            return granted ? "granted" : "denied"
+        case "notifications":
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                return "granted"
+            case .denied:
+                return "denied"
+            case .notDetermined:
+                let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])) ?? false
+                return granted ? "granted" : "denied"
+            @unknown default:
+                return "denied"
+            }
+        default:
+            return "denied"
+        }
+    }
+
     private func dispatch(plugin: String, method: String, options: [String: Any]) async throws -> Any {
         switch (plugin, method) {
         case ("AlphaDevice", "haptic"):
@@ -1118,12 +1227,34 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         case ("AlphaDevice", "setAgentGoogleConsent"),
              ("AlphaDevice", "activateUpdate"),
              ("AlphaDevice", "continueUpdate"),
-             ("AlphaDevice", "setCameraVolumeShutter"):
+             ("AlphaDevice", "setVolumeShutter"):
             return ["ok": true]
         case ("AlphaDevice", "textAsk"):
-            return ["ticket": 1]
+            return ["ticket": 0]
         case ("AlphaDevice", "closeTextAsk"):
             return ["closed": true]
+        case ("AlphaDevice", "settingsFacts"):
+            return await self.alphaSettingsFacts()
+        case ("AlphaDevice", "openSettings"):
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                let opened = await UIApplication.shared.open(url)
+                return ["status": opened ? "opened" : "failed", "specific": false]
+            }
+            return ["status": "failed", "specific": false]
+        case ("AlphaDevice", "passwordProviderStatus"):
+            return [
+                "installation": "absent",
+                "selection": "none",
+                "support": "unavailable",
+            ]
+        case ("AlphaDevice", "openPasswordProvider"):
+            return ["opened": false]
+        case ("AlphaDevice", "accessPermissionStatus"):
+            let permission = (options["permission"] as? String) ?? ""
+            return ["state": await self.accessPermissionState(for: permission)]
+        case ("AlphaDevice", "requestAccessPermission"):
+            let permission = (options["permission"] as? String) ?? ""
+            return ["state": await self.requestAccessPermissionState(for: permission)]
         case ("AlphaDevice", "snapshot"):
             return [
                 "appVersionCode": 1,
