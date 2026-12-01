@@ -220,11 +220,11 @@ it('Let Alpha read my favourites, then favourite the photo it proposed once I co
   if (park === undefined || original === undefined) throw new Error("The scene has no Park.jpg or Original.jpg");
 
   // spec/app/photos/agent.md, "The agent asks for a search by kind, favourites, dates or the Camera and Screenshots albums, or for one item, reading only identities, revisions, kinds, dates and sizes in pixels, never from the lock screen or without access": the favourite is read without its favourite flag
-  const found = await runtime.runPromise(agentAsks({ type: "photo_library_search", favorites: true, limit: 5 } as Parameters<typeof agentAsks>[0]));
+  const found = await runtime.runPromise(agentAsks({ type: "photo_library_search", favorites: true, limit: 5 }));
   expect(found).toEqual({ kind: "photo_library_search", scope: "full", items: [{ id: park.id, revision: park.revision, kind: "image", takenAt: park.date, width: 1, height: 1 }], more: false });
 
   // spec/app/photos/agent.md, "The agent proposes a favourite, an unfavourite, a move to Recently deleted, a share of at most a hundred, or a new album, of items the owner is looking at, while no change runs; a proposal from an older read opens no review"
-  const proposed = await runtime.runPromise(agentAsks({ type: "photo_library_review", action: "favorite", items: [{ id: original.id, revision: original.revision }] } as Parameters<typeof agentAsks>[0]));
+  const proposed = await runtime.runPromise(agentAsks({ type: "photo_library_review", action: "favorite", items: [{ id: original.id, revision: original.revision }] }));
   expect(proposed).toEqual({ kind: "photo_library_review", status: "review_opened", action: "favorite", count: 1 });
   await drawn(() => expect(document.body.textContent).toContain("Favorite photos?"));
   expect(original.favorite).toBeUndefined();
