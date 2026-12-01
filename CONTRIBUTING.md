@@ -139,6 +139,8 @@ Publishing a voice-qualified launcher from `main` queues the private Pixel 10a b
 Alpha's launcher uses the [Release workflow](.github/workflows/release.yml) and the
 [release spec](spec/release/index.md). A push to `main` queues a protected
 `prepare` run for its exact commit. Approve the `release` environment for this build.
+Reject any prepare run you will not release; while it waits for approval it holds the
+release queue, and later main pushes, deliveries and publications wait behind it.
 The main push's run number determines the launcher version. Its Telegram registration
 is embedded in the Android APK. Android CI, emulator, and resident builds use
 credential-free inputs for their downloadable APKs.
