@@ -178,11 +178,11 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
    Allow quota for a temporary copy of the input disk and a 1,500 GB boot disk during
    baking. Regular builds use a 64-vCPU N2 high-memory VM with a 1,500 GB disk. Signing
    uses a separate 32-vCPU VM with a fresh disk from the same identified image.
-3. Apply the release [Terraform module](../infra/pixel-release/main.tf). Use a private,
-   versioned GCS state bucket accessible to the administrators on both computers. Pass
-   its name in `TF_STATE_BUCKET`. To create one in the Alpha project, choose an unused
-   bucket name and run the two `gcloud storage buckets` commands below once. Inspect the
-   Terraform plan before applying. The module configures the APIs, private network,
+3. Apply the release [Terraform module](../infra/pixel-release/main.tf) from either
+   computer using the existing private, versioned bucket `alpha-aosp-lab-20261024-pixel-tfstate`.
+   The default Terraform workspace stores shared state under `alpha/pixel-release`. After initialization, check
+   that the state lists the release network and service accounts. Review the plan before
+   applying it. The module configures the APIs, private network,
    OS Login over IAP, main-workflow identity federation and dedicated Google identities.
    The builder can read delivered APKs and create build artifacts. The signer can read
    those artifacts and create private signed releases. The release machines have no public
@@ -234,10 +234,9 @@ bash infra/pixel-release/image/bake.sh "$(git rev-parse HEAD)" \
   "$UBUNTU_IMAGE" "$UBUNTU_IMAGE_ID" "$SOURCE_SNAPSHOT" "$SOURCE_SNAPSHOT_ID" \
   "$OTATOOLS_SHA256" "$BAKE_SUBNET" "$NEW_IMAGE_NAME"
 
-gcloud storage buckets create "gs://$TF_STATE_BUCKET" --project=alpha-aosp-lab-20261024 \
-  --location=us-east1 --uniform-bucket-level-access --public-access-prevention
-gcloud storage buckets update "gs://$TF_STATE_BUCKET" --versioning
-terraform -chdir=infra/pixel-release init -backend-config="bucket=$TF_STATE_BUCKET"
+export TF_WORKSPACE=default GOOGLE_CLOUD_QUOTA_PROJECT=alpha-aosp-lab-20261024
+terraform -chdir=infra/pixel-release init -reconfigure -backend-config=bucket=alpha-aosp-lab-20261024-pixel-tfstate
+terraform -chdir=infra/pixel-release state list
 terraform -chdir=infra/pixel-release plan -var="image_name=$NEW_IMAGE_NAME" -out=pixel.tfplan
 terraform -chdir=infra/pixel-release apply pixel.tfplan
 image_vars=$(terraform -chdir=infra/pixel-release output -json github_release_environment_variables)
@@ -278,6 +277,21 @@ done
    `workflow_commit` and a new immutable ZIP asset name. Approve the protected job and
    read the public manifest and ZIP back. Use [OS updater enrollment on GCP](#os-updater-enrollment-on-gcp)
    after the recovery, publication and device gates have passed.
+
+If the launcher publication moved the public manifest and then failed while reading it
+back, identify the failed publish run and its exact attempt. Dispatch the protected
+read-only recovery from `main` and approve its **reconcile** job.
+
+```sh
+gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=reconcile \
+  -f publish-run="$FAILED_PUBLISH_RUN" -f attempt="$FAILED_PUBLISH_ATTEMPT"
+```
+
+The recovery reads the archived voice-qualified ledger and the private delivery receipt
+used by that attempt. It verifies the live signed APK and original manifest, records
+the launcher floor and queues the Pixel workflow. Its `release-ledger-<attempt>` artifact contains
+the recorded signer file and the IDs and digests of both original GitHub artifacts.
+Use the successful **reconcile** run ID and attempt for subsequent Pixel builds.
 
 A Pixel build can be dispatched on a reviewed main SHA with
 `gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"`.

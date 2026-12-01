@@ -91,6 +91,7 @@ data "google_project" "release" {
 
 resource "google_project_service" "release" {
   for_each = toset([
+    "cloudresourcemanager.googleapis.com",
     "compute.googleapis.com",
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
