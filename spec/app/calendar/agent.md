@@ -323,7 +323,7 @@ own result, never from the owner's words. While a change is under way its
 card stays at the foot of each conversation where a reply filed one. Once
 it ends, how it ended shows under the reply that filed it, as Sunday's v119
 showed each request on its own reply's card, so it never reads as a later
-reply's outcome, until the owner asks something else.
+reply's outcome, until the owner asks something else or dismisses it.
 
 The card at the foot of a conversation is bound to the request the
 calendar holds: it shows, and its Approve and Decline act, only while that
@@ -431,6 +431,23 @@ pure def alwaysDeletedByReceiptOnlyWhenConfirmed(s: AgentCalendar): bool =
 pure def sometimesDeletedByReceipt(s: AgentCalendar): bool = s.result == DeletedByReceipt
 
 pure def sometimesUnverified(s: AgentCalendar): bool = s.result == Unverified and s.change == Respond
+```
+
+### How a change ended shows until the owner dismisses it or the agent proposes the next; a restart keeps it
+
+Once a change ends, how it ended stays shown, across a restart, until the
+agent proposes its next change or the owner dismisses it. Only the owner
+dismisses it, and only while no change is under way. A dismissed ending is
+gone everywhere it showed: from Calendar, and from under the reply that
+filed it in Ask Alpha, which then has nothing to show for it. The agent was
+already told how the change ended, and is told nothing more.
+
+```quint
+pure def canDismissResult(s: AgentCalendar, by: Actor): bool = by == Owner and s.stage == Idle and s.result != NoResult
+
+pure def dismissResult(s: AgentCalendar, by: Actor): AgentCalendar = { ...s, result: NoResult }
+
+pure def sometimesAnEndingDismissed(s: AgentCalendar): bool = s.stage == Idle and s.result == NoResult and s.write.id > 0
 ```
 
 ### The agent is told a change is done only after Google confirmed it and it was read back

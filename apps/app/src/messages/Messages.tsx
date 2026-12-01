@@ -1,20 +1,20 @@
 // spec/app/messages/index.md, "Story: See my conversations"; spec/app/messages/index.md, "Story: Read a conversation"; spec/app/messages/index.md, "Story: Act on a message"; spec/app/messages/index.md, "Story: Start a new message"; spec/app/messages/composer.md, "Story: Keep my draft"; spec/app/messages/composer.md, "Story: Send a message"
-import { MMS_ATTACHMENT_TYPES, MMS_MAX_BODY } from "@elizaos/os-bridges";
+import { MMS_ATTACHMENT_TYPES, MMS_MAX_BODY, MMS_MAX_RECIPIENTS } from "@elizaos/os-bridges";
 import type { MessageRow, ThreadRow } from "@elizaos/os-bridges";
-import { Alert, AppHeader, Avatar, Banner, Button, Chip, EmptyState, Input, Mark, MessageAttachmentsMenu, MessagePictureChip, SearchField, Spinner, Textarea, cn, focusRing, watchMessageMenu } from "@repo/ui";
+import { Alert, AppHeader, Avatar, Banner, Button, Chip, EmptyState, Input, Mark, MessageAttachmentsMenu, MessagePictureChip, RecipientField, SearchField, Sheet, SheetContent, Spinner, Textarea, cn, focusRing, watchMessageMenu } from "@repo/ui";
 import { Effect, type Layer, type ManagedRuntime } from "effect";
-import { ArrowUp, ChevronDown, ChevronLeft, ChevronUp, CircleAlert, Image as PictureIcon, MessageSquare, Mic, Pencil, Phone as Call, Plus, RefreshCw, Search, Square, X } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleAlert, Image as PictureIcon, MessageSquare, Mic, Pencil, Phone as Call, RefreshCw, Search, Square, UserPlus, X } from "lucide-react";
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
 import { clear, liveCall } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
-import { content, noChoices, noMatches, noThreads, smsNeeded, threadsFailed } from "../../gen/app__messages.ts";
+import { addsRecipient, content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, smsNeeded, stampsMessage, tagChangeAfter, threadsFailed, toIsFull } from "../../gen/app__messages.ts";
 import { useMachine as useMessages } from "../../gen/app__messages.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { delivered, sentAll, uncertain } from "../../gen/app__messages__sending.ts";
 import { useMachine as useComposer } from "../../gen/app__messages__composer.react.ts";
 import { Time } from "../runtime/index.vibe";
-import { callerInitials, displayNumber, shortWhen } from "../comms/index.vibe";
+import { addressees, callerInitials, displayNumber, sameNumber, shortCode, shortWhen, writingTo } from "../comms/index.vibe";
 import { Drafts, type NewMessageHandoff, attachAll, discardMessageDraft, editNewMessage, messageRecipients, newDraftHeld, openMessageDraft, prepare, removeMessagePicture, retryMessageHandoff, sameSubscription, startNewMessage, supported, takeSavedMessageDraft, writeMessageDraft } from "./composer.vibe";
 import { Conversations, type CopyReport, Inbox, titleOf } from "./messages.vibe";
 import { CommsBar, useCommsDock } from "../comms/ui.tsx";
@@ -26,6 +26,7 @@ import { dictateMessage, type voiceArea } from "./dictation.vibe";
 import { DeleteMessageDialog } from "./DeleteMessageDialog.tsx";
 import { MessageActionMenu, type MessageActions } from "./MessageActionMenu.tsx";
 import { NewMessageDock } from "./NewMessageDock.tsx";
+import { useNewRecipientTitle } from "./new-recipient.ts";
 
 export interface MessagesProps {
   /** Provides Messages' and the composer's machines, both resident, Phone's, for whether a call may be an emergency call, and what they count. */
@@ -56,12 +57,25 @@ const contactRow = cn(focusRing, "flex min-h-15 w-full items-center gap-3 px-5 p
 const messageURL = /\bhttps?:\/\/[^\s<>"']+/giu;
 const noMessages: ReadonlyArray<MessageRow> = [];
 
-function firstName(title: string) {
-  return /^[+(\d]/.test(title) || title.includes(",") ? title : (title.split(/\s+/, 1)[0] ?? title);
-}
-
 function avatarName(title: string) {
   return callerInitials(title) === "#" ? "#" : title;
+}
+
+/** The contact's name for `number` among `names`, matched as the phone matches numbers. */
+function nameFor(number: string, names: ReadonlyMap<string, string>): string | undefined {
+  return names.get(number) || Array.from(names).find(([held]) => sameNumber(held, number))?.[1];
+}
+
+/** Two of a group's people, their initials overlapping. */
+function Faces({ labels, large }: { labels: ReadonlyArray<string>; large: boolean }) {
+  const [first = "", second = ""] = labels;
+  const face = large ? "size-8 text-xs" : "size-6.5 text-2xs";
+  return (
+    <span aria-hidden data-alpha-stage-avatar className={cn("relative shrink-0", large ? "size-12" : "size-9")}>
+      <Avatar name={avatarName(first)} className={cn("absolute top-0 left-0 bg-accent font-bold", face)} />
+      <Avatar name={avatarName(second)} className={cn("absolute right-0 bottom-0 font-bold ring-2 ring-background", face)} />
+    </span>
+  );
 }
 
 /** A message's time as develop's bubbles say it: the time today, and the date before it on another day. */
@@ -101,8 +115,8 @@ export function Messages({ runtime, onBack, onOpenLink }: MessagesProps) {
       className="group/messages relative flex h-full min-h-0 flex-col overflow-hidden data-[sheet=closed]:pt-2">
       {state.pane === "Threads" && <Threads runtime={runtime} messages={messages} onBack={onBack} handoff={handoff} discardHandoff={discardHandoff} />}
       {state.pane === "Conversation" && <Conversation key={state.thread} runtime={runtime} messages={messages} onOpenLink={onOpenLink} view={view} />}
-      {state.pane === "Picker" && <Picker key="handoff" runtime={runtime} messages={messages} discardHandoff={discardHandoff} />}
-      {state.pane === "New" && <Picker key={state.newDraft.visit} runtime={runtime} messages={messages} handoff={handoff} discardHandoff={discardHandoff} />}
+      {state.pane === "Picker" && <PicturePicker key="handoff" runtime={runtime} messages={messages} />}
+      {state.pane === "New" && <NewMessage key={state.newDraft.visit} runtime={runtime} messages={messages} handoff={handoff} discardHandoff={discardHandoff} />}
     </section>
   );
 }
@@ -194,7 +208,8 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
                   return (
                     <li key={row.id}>
                       <button type="button" disabled={!can({ type: "openThread", thread: 1 })} aria-label={title} aria-description={complete?.unread ? "Unread" : undefined} onClick={() => open(row)} className={`${contactRow} min-h-17 items-start py-2.5`}>
-                        <Avatar name={avatarName(title)} aria-hidden className="size-12 text-md font-bold" />
+                        {complete && complete.addresses.length > 1 ? <Faces large labels={complete.addresses.map((address) => nameFor(address, names) || displayNumber(address))} />
+                          : <Avatar name={avatarName(title)} aria-hidden className="size-12 text-md font-bold" />}
                         <span className="flex min-w-0 flex-1 flex-col gap-0.75">
                           <span className="flex items-center gap-1.5">
                             {complete?.unread && <span aria-hidden className="size-2 shrink-0 rounded-full bg-primary" />}
@@ -260,7 +275,8 @@ function PictureGlyph() {
 }
 
 // spec/app/messages/index.md, "Story: Act on a message"
-const Bubble = memo(function Bubble({ row, now, choose, actions, hold, onOpenLink }: { row: MessageRow; now: number; choose: (id: string, toggle?: boolean) => void; actions?: MessageActions | undefined; hold: (held: () => void) => () => void; onOpenLink?: MessagesProps["onOpenLink"] }) {
+// spec/app/messages/index.md, "In a conversation with several people, each run of received messages names its sender"
+const Bubble = memo(function Bubble({ row, now, choose, actions, hold, onOpenLink, sender, mark, beside, stamped }: { row: MessageRow; now: number; choose: (id: string, toggle?: boolean) => void; actions?: MessageActions | undefined; hold: (held: () => void) => () => void; onOpenLink?: MessagesProps["onOpenLink"]; sender?: string | undefined; mark?: string | undefined; beside: boolean; stamped: boolean }) {
   const triggerRef = useRef<HTMLDivElement>(null);
   const pointerRef = useRef<{ id: number; x: number; y: number; cancel: () => void } | undefined>(undefined);
   const skipTapRef = useRef(false);
@@ -310,42 +326,46 @@ const Bubble = memo(function Bubble({ row, now, choose, actions, hold, onOpenLin
   };
   const label = complete ? complete.body || "Picture" : "Open in messaging app";
   return (
-    <div className={`flex max-w-[min(17.5rem,100%)] flex-col ${outgoing ? "items-end self-end" : "items-start self-start"}`}>
-      <div ref={trigger} data-alpha-message-id={row.id} data-alpha-sms-outgoing={outgoing} role="button" tabIndex={0} aria-label={`Message actions: ${label}`} aria-haspopup="menu" aria-expanded={Boolean(actions)}
-        className={cn(focusRing, "flex max-w-full flex-col gap-0.5 rounded-tile", outgoing ? "items-end" : "items-start")}
-        onClick={(event) => {
-          const suppressed = event.detail !== 0 && skipTapRef.current;
-          skipTapRef.current = false;
-          if (!suppressed && selectable(event)) showActions(true, event.detail === 0);
-        }}
-        onContextMenu={(event) => {
-          if (!selectable(event)) return;
-          event.preventDefault();
-          release();
-          skipTapRef.current = true;
-          showActions();
-        }}
-        onPointerDown={begin}
-        onPointerMove={moved}
-        onPointerLeave={cancel}
-        onPointerCancel={cancel}
-        onLostPointerCapture={cancel}
-        onPointerUp={(event) => { if (pointerRef.current?.id === event.pointerId) release(); }}
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget) return;
-          if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10") || event.key === "Enter" || event.key === " ") {
+    <div className={cn("flex flex-col", beside ? "max-w-[min(20rem,100%)]" : "max-w-[min(17.5rem,100%)]", outgoing ? "items-end self-end" : "items-start self-start")}>
+      {sender && <span className={cn("pt-1.5 text-caption font-semibold text-muted-foreground", beside ? "pl-12" : "pl-1.5")}>{sender}</span>}
+      <div className="flex max-w-full items-end gap-2">
+        {beside && (mark ? <Avatar name={avatarName(mark)} aria-label={mark} className="mb-4.5 size-8 shrink-0 bg-accent text-2xs font-bold" /> : <span aria-hidden className="w-8 shrink-0" />)}
+        <div ref={trigger} data-alpha-message-id={row.id} data-alpha-sms-outgoing={outgoing} role="button" tabIndex={0} aria-label={`Message actions: ${label}`} aria-haspopup="menu" aria-expanded={Boolean(actions)}
+          className={cn(focusRing, "flex max-w-full flex-col gap-0.5 rounded-tile", outgoing ? "items-end" : "items-start")}
+          onClick={(event) => {
+            const suppressed = event.detail !== 0 && skipTapRef.current;
+            skipTapRef.current = false;
+            if (!suppressed && selectable(event)) showActions(true, event.detail === 0);
+          }}
+          onContextMenu={(event) => {
+            if (!selectable(event)) return;
             event.preventDefault();
-            showActions(true, true);
-          }
-        }}>
-        {!complete ? <p data-alpha-message-body className="rounded-tile bg-secondary px-4 py-2.75 text-body leading-detail text-muted-foreground">{label}</p> : (
-          <>
-            {complete.attachments > 0 && <span className="flex items-center gap-1.5 text-caption text-muted-foreground"><PictureGlyph />{complete.attachments === 1 ? "Picture" : `${complete.attachments} pictures`}</span>}
-            {complete.body && <p data-alpha-message-body className={`rounded-tile px-4 py-2.75 text-body leading-detail whitespace-pre-wrap wrap-anywhere ${outgoing ? "bg-foreground text-background" : "bg-secondary text-secondary-foreground"}`}><MessageText text={complete.body} onOpenLink={onOpenLink} /></p>}
-          </>
-        )}
-        <span data-alpha-message-meta title={new Date(row.date).toLocaleString()} className="px-1.5 text-2xs text-muted-foreground">{[stamp(row.date, now), status].filter(Boolean).join(" · ")}</span>
-        {failed && <CircleAlert className="size-4 text-hangup" role="img" aria-label="Message failed" />}
+            release();
+            skipTapRef.current = true;
+            showActions();
+          }}
+          onPointerDown={begin}
+          onPointerMove={moved}
+          onPointerLeave={cancel}
+          onPointerCancel={cancel}
+          onLostPointerCapture={cancel}
+          onPointerUp={(event) => { if (pointerRef.current?.id === event.pointerId) release(); }}
+          onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return;
+            if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10") || event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              showActions(true, true);
+            }
+          }}>
+          {!complete ? <p data-alpha-message-body className="rounded-tile bg-secondary px-4 py-2.75 text-body leading-detail text-muted-foreground">{label}</p> : (
+            <>
+              {complete.attachments > 0 && <span className="flex items-center gap-1.5 text-caption text-muted-foreground"><PictureGlyph />{complete.attachments === 1 ? "Picture" : `${complete.attachments} pictures`}</span>}
+              {complete.body && <p data-alpha-message-body className={`rounded-tile px-4 py-2.75 text-body leading-detail whitespace-pre-wrap wrap-anywhere ${outgoing ? "bg-foreground text-background" : "bg-secondary text-secondary-foreground"}`}><MessageText text={complete.body} onOpenLink={onOpenLink} /></p>}
+            </>
+          )}
+          {stamped && <span data-alpha-message-meta title={new Date(row.date).toLocaleString()} className="px-1.5 text-2xs text-muted-foreground">{[stamp(row.date, now), status].filter(Boolean).join(" · ")}</span>}
+          {failed && <CircleAlert className="size-4 text-hangup" role="img" aria-label="Message failed" />}
+        </div>
       </div>
       {actions && <MessageActionMenu ref={watchMenu} actions={actions} focusOnOpen={keyboardMenu} close={() => { choose(""); triggerRef.current?.focus({ preventScroll: true }); }} />}
     </div>
@@ -355,6 +375,7 @@ const Bubble = memo(function Bubble({ row, now, choose, actions, hold, onOpenLin
 /** One conversation: provider rows, their actions, and the draft belonging to this exact thread. */
 function Conversation({ runtime, messages: { state, can, send }, onOpenLink, view }: MessagesProps & { messages: MessagesUI; view: HTMLElement | null }) {
   const phone = usePhone(runtime).state;
+  const shell = useShell(runtime);
   const [selected, setSelected] = useState("");
   const cancelFocusRef = useRef<{ id: string; element: HTMLElement } | undefined>(undefined);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -410,6 +431,14 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   const conversationId = conversation._tag === "Some" ? conversation.value.id : "";
   const addresses = conversation._tag === "Some" ? conversation.value.addresses : [];
   const title = titleOf(addresses, held.names) || "Conversation";
+  const labels = addresses.map((address) => nameFor(address, held.names) || displayNumber(address));
+  const several = addresses.length > 1;
+  const contactsOffered = shell.can({ type: "openView", view: "Contacts" }) || shell.can({ type: "openCommsView", view: "Contacts" });
+  const person = (at: number) => ({ type: "openPerson", at, count: addresses.length }) as const;
+  const people = { type: "openPeople", count: addresses.length } as const;
+  const unnamed = addresses.length === 1 && held.naming && nameFor(addresses[0] ?? "", held.names) === undefined;
+  const openTitle = contactsOffered && (several ? can(people) && (() => void send(people)) : can(person(0)) && (() => void send(person(0))));
+  const senderOf = (row: MessageRow) => "incomplete" in row ? "" : row.direction === "incoming" ? row.addresses[0] ?? "" : "owner";
   const selectedRow = rows.find((row) => row.id === selected);
   const confirm = { type: "confirmDelete", clear: clear(phone) } as const;
   const keep = { type: "keep" } as const;
@@ -448,10 +477,45 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
     <>
       <header className={cn(header, "pb-2", messagesTop)} data-alpha-navigation-header data-alpha-stage-header>
         {(can({ type: "back" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label="Back" onClick={() => { clearChoice(runtime); void send({ type: "back" }); }}><ChevronLeft /></Button>}
-        <Avatar name={avatarName(title)} aria-hidden size="sm" data-alpha-stage-avatar className="text-caption font-bold group-data-[sheet=closed]/messages:size-9" />
-        <h1 data-alpha-messages-title className="min-w-0 flex-1 truncate pl-1.5 text-lg font-bold">{title}</h1>
+        <h1 className="flex min-w-0 flex-1 text-lg font-bold">
+          <button type="button" disabled={!openTitle} onClick={openTitle || undefined}
+            aria-description={!openTitle ? undefined : several ? "Shows the people in it" : unnamed ? "Adds the number to contacts" : "Opens the contact"}
+            className={cn(focusRing, "flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-tile pr-2 text-left disabled:opacity-100")}>
+            {several ? <Faces labels={labels} large={false} />
+              : <Avatar name={avatarName(title)} aria-hidden size="sm" data-alpha-stage-avatar className="text-caption font-bold group-data-[sheet=closed]/messages:size-9" />}
+            <span data-alpha-messages-title className="min-w-0 truncate">{title}</span>
+            {openTitle && <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />}
+          </button>
+        </h1>
         {addresses.length === 1 && (can({ type: "call" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label={`Call ${title}`} onClick={() => void send({ type: "call" })}><Call /></Button>}
       </header>
+      {unnamed && contactsOffered && !shortCode(addresses[0] ?? "") && can(person(0)) && (
+        <div className="flex shrink-0 px-4 pb-2 pl-14">
+          <Button variant="outline" size="sm" className="min-h-10 gap-2 rounded-full" onClick={() => void send(person(0))}><UserPlus aria-hidden className="size-4.5" />Add contact</Button>
+        </div>
+      )}
+      <Sheet open={state.people} onOpenChange={(open) => { if (!open && can({ type: "closePeople" })) void send({ type: "closePeople" }); }}>
+        <SheetContent title={`${addresses.length} people`} container={view ?? undefined} closeLabel="Close">
+          <ul aria-label="People" className="-mx-5">
+            {addresses.map((number, at) => {
+              const name = nameFor(number, held.names);
+              return (
+                <li key={number}>
+                  <button type="button" className={contactRow} disabled={!can(person(at))} onClick={() => void send(person(at))}
+                    aria-description={name ? "Opens the contact" : "Adds the number to contacts"}>
+                    <Avatar name={avatarName(name ?? displayNumber(number))} aria-hidden className="size-11 text-base font-bold" />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-md font-semibold">{name ?? displayNumber(number)}</span>
+                      <span className="text-sm text-muted-foreground tabular-nums">{name ? displayNumber(number) : "Add contact"}</span>
+                    </span>
+                    <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </SheetContent>
+      </Sheet>
       <div ref={viewport} data-alpha-messages-thread className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain px-4 pb-3.5" onScroll={(event) => {
         const viewport = event.currentTarget;
         nearEndRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 64;
@@ -464,7 +528,19 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
             void send({ type: "earlierMessages" });
           }}><ChevronUp className="size-5" /></Button>}
           <div role="log" aria-label="Messages" className="mt-auto flex flex-col gap-1.5">
-            {chronological.map((row) => <Bubble key={row.id} row={row} now={now} choose={choose} hold={hold} actions={row.id === selected && (actions?.copy || actions?.remove) ? actions : undefined} onOpenLink={onOpenLink} />)}
+            {chronological.map((row, at) => {
+              const before = chronological[at - 1];
+              const after = chronological[at + 1];
+              const who = senderOf(row);
+              const incoming = who !== "" && who !== "owner";
+              const continues = before !== undefined && continuesRun(who !== "" && senderOf(before) === who, row.date - before.date);
+              const continued = after !== undefined && continuesRun(who !== "" && senderOf(after) === who, after.date - row.date);
+              const settled = "incomplete" in row || (row.status !== "pending" && row.status !== "failed");
+              const label = incoming ? nameFor(who, held.names) || displayNumber(who) : undefined;
+              return <Bubble key={row.id} row={row} now={now} choose={choose} hold={hold} actions={row.id === selected && (actions?.copy || actions?.remove) ? actions : undefined} onOpenLink={onOpenLink}
+                sender={namesSender(several, incoming, continues) ? label : undefined} mark={marksSender(several, incoming, continued) ? label : undefined}
+                beside={several && incoming} stamped={stampsMessage(continued, settled)} />;
+            })}
           </div>
           {selectedRow && "incomplete" in selectedRow && can({ type: "openElsewhere" }) && <Button size="sm" variant="outline" className="self-start" onClick={() => void send({ type: "openElsewhere" })}>Open in messaging app</Button>}
           <div key={`${latest ?? ""}:${oldest ?? ""}`} data-oldest={oldest ?? ""} ref={latest ? anchor : undefined} aria-hidden />
@@ -480,13 +556,13 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
           void send(confirm);
         }}
         onCloseAutoFocus={focusAfterCancel} />
-      <Compose runtime={runtime} title={title} addresses={addresses} thread={state.thread} />
+      <Compose runtime={runtime} title={title} labels={labels} addresses={addresses} thread={state.thread} />
     </>
   );
 }
 
 /** The thread's one person-target input, or its complete draft while the Alpha sheet is up. */
-function Compose({ runtime, title, addresses, thread }: MessagesProps & { title: string; addresses: ReadonlyArray<string>; thread: number }) {
+function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & { title: string; labels: ReadonlyArray<string>; addresses: ReadonlyArray<string>; thread: number }) {
   const composer = useComposer(runtime);
   const phone = usePhone(runtime).state;
   const dock = useCommsDock(runtime);
@@ -568,7 +644,7 @@ function Compose({ runtime, title, addresses, thread }: MessagesProps & { title:
         camera: () => cameraInputRef.current?.click(),
         files: () => picturesInputRef.current?.click(),
       } : undefined} onSuggest={canSuggest ? () => void send({ type: "suggest" }) : undefined} />
-      <Textarea className="max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 leading-field shadow-none focus-visible:outline-none" aria-label={`Text ${firstName(title)}`} placeholder={`Text ${firstName(title)}`} rows={1} value={text} maxLength={MMS_MAX_BODY} readOnly={!editable}
+      <Textarea className="max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 leading-field shadow-none focus-visible:outline-none" aria-label={writingTo(labels)} placeholder={writingTo(labels)} rows={1} value={text} maxLength={MMS_MAX_BODY} readOnly={!editable}
         ref={(element) => {
           fieldRef.current = element;
           if (element && focusRef.current) { focusRef.current = false; element.focus(); }
@@ -582,7 +658,7 @@ function Compose({ runtime, title, addresses, thread }: MessagesProps & { title:
         }} />
       ))}
       {sendable && <Button size="icon" aria-label={sendLabel} data-alpha-bar-send onClick={submit}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
-      {editable && !liveCall(phone) && voice.can({ type: "openRecorder", target: "MessagesBar" }) && <Button variant="ghost" size="icon" aria-label={`Dictate a text to ${firstName(title)}`} onClick={() => void runtime.runPromise(dictateMessage(thread))}><Mic /></Button>}
+      {editable && !liveCall(phone) && voice.can({ type: "openRecorder", target: "MessagesBar" }) && <Button variant="ghost" size="icon" aria-label={`Dictate a text to ${addressees(labels) || "them"}`} onClick={() => void runtime.runPromise(dictateMessage(thread))}><Mic /></Button>}
     </div>
   );
   return (
@@ -656,22 +732,97 @@ function Compose({ runtime, title, addresses, thread }: MessagesProps & { title:
 
 type NewTextEdit = {
   readonly body?: string | undefined;
-  readonly to?: { readonly value: string; readonly closePicker: boolean } | undefined;
+  readonly to?: string | undefined;
 };
 
 type NewTextSave = { readonly status: "Saving" | "Failed"; readonly edit: NewTextEdit };
 
-/** A recipient choice either addresses the separate New draft or completes an existing handoff. */
-function Picker({ runtime, messages: { state, can, send }, handoff, discardHandoff }: MessagesProps & HandoffProps & { messages: MessagesUI }) {
-  const composer = useComposer(runtime);
+const recipientList = (numbers: ReadonlyArray<string>) => numbers.join(", ");
+
+/** A recipient choice from Files or Photos: the picture's conversation, chosen from the contacts or by a typed number. */
+function PicturePicker({ runtime, messages: { state, can, send } }: MessagesProps & { messages: MessagesUI }) {
   const [typed, setTyped] = useState("");
-  const [browsing, setBrowsing] = useState(false);
+  if (!state) return null;
+  const held = runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
+  const find = (text: string) => {
+    setTyped(text);
+    runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ typed: text.split(",").at(-1)?.trim() ?? "" })));
+    if (can({ type: "findChoices" })) void send({ type: "findChoices" });
+  };
+  const choice = (typedIn: boolean) => ({ type: state.offeredPicture > 0 ? "choosePictureRecipient" : "choose", thread: 1, typed: typedIn }) as const;
+  const open = (addresses: ReadonlyArray<string>, typedIn: boolean) => {
+    clearChoice(runtime);
+    const thread = runtime.runSync(Effect.flatMap(Conversations, (numbering) => numbering.of({ id: "", addresses })));
+    const event = { ...choice(typedIn), thread };
+    if (can(event)) void send(event);
+  };
+  const offer = state.offeredPicture > 0 ? runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.offeredPicture())) : undefined;
+  const to = typed.split(",").map((part) => part.trim());
+  const numbers = messageRecipients(typed);
+  const allow = { type: "allow", need: "ContactsAccess" } as const;
+  const settings = { type: "goToSettings", need: "ContactsAccess" } as const;
+  return (
+    <>
+      <header data-alpha-navigation-header className={cn(header, "pr-4 pb-2", messagesTop)}>
+        {can({ type: "back" }) && <Button variant="ghost" size="icon" aria-label="Back" onClick={() => void send({ type: "back" })}><ChevronLeft /></Button>}
+        <form className="min-w-0 flex-1" onSubmit={(event) => { event.preventDefault(); if (numbers.length > 0) open(numbers, true); }}>
+          <Input type="text" aria-label="To" placeholder="To" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={230}
+            value={typed} onChange={(event) => find(event.target.value)} className="h-11 rounded-tile border-0 px-4 text-body leading-normal focus-visible:outline-none" />
+        </form>
+      </header>
+      {offer?.ticket === state.offeredPicture && (
+        <div aria-label="Picture for this message" className="flex px-5 py-2">
+          <Chip clearLabel={`Remove ${offer.picture.name}`} onClear={can({ type: "clearPictureOffer", ticket: offer.ticket }) ? () => void send({ type: "clearPictureOffer", ticket: offer.ticket }) : undefined}>
+            <PictureIcon aria-hidden />{offer.picture.name}
+          </Chip>
+        </div>
+      )}
+      <div data-alpha-messages-picks className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain pb-2">
+        {numbers.length > 0 && <div className="px-5 py-1"><Button variant="outline" disabled={!can(choice(true))} onClick={() => open(numbers, true)}>{numbers.length === 1 ? `Text ${numbers[0]}` : `Text ${numbers.length} recipients`}</Button></div>}
+        {state.picker.status === "Loading" && <div className="flex justify-center py-4"><Spinner size="sm" label="Loading contacts" /></div>}
+        {state.picker.status === "Failed" && can({ type: "findChoices" }) && <Banner variant="destructive" className="mx-4 my-2" action={<Button size="sm" variant="outline" onClick={() => void send({ type: "findChoices" })}>Retry</Button>}>Couldn’t load contacts</Banner>}
+        {can(allow) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(allow)}>Allow Contacts access</button>}
+        {can(settings) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(settings)}>Open Settings for Contacts access</button>}
+        {noChoices(state) && <EmptyState title={held.typed === "" ? "No contacts with a number" : "No matching contacts"} />}
+        {state.choices > 0 && (
+          <ul aria-label="Contacts" data-alpha-messages-contact-picker>
+            {held.choices.flatMap((contact) => contact.phones.map((phone) => (
+              <li key={`${contact.id}:${phone}`}>
+                <button type="button" className={contactRow} aria-label={contact.name} aria-description={phone} disabled={to.length === 1 && !can(choice(false))} onClick={() => {
+                  if (to.length === 1) open([phone], false);
+                  else find([...to.slice(0, -1), phone].join(", "));
+                }}>
+                  <Avatar name={contact.name} aria-hidden className="size-11 text-base font-bold" />
+                  <span className="min-w-0 flex-1 truncate text-md font-semibold">{contact.name}</span>
+                  <span className="shrink-0 text-sm text-muted-foreground tabular-nums">{displayNumber(phone)}</span>
+                </button>
+              </li>
+            )))}
+          </ul>
+        )}
+        {can({ type: "loadMoreChoices" }) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send({ type: "loadMoreChoices" })}>More contacts</button>}
+      </div>
+      <CommsBar runtime={runtime} />
+    </>
+  );
+}
+
+/**
+ * The owner's New message: its recipients as tags over the contacts the phone holds now, and its own draft below.
+ * Each tag is a contact's name, or the number no contact holds; the contacts are read again whenever To opens.
+ */
+function NewMessage({ runtime, messages: { state, can, send }, handoff, discardHandoff }: MessagesProps & HandoffProps & { messages: MessagesUI }) {
+  const composer = useComposer(runtime);
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<string>();
   const [textSave, setTextSave] = useState<NewTextSave>();
   const latestTextSaveRef = useRef<NewTextSave | undefined>(undefined);
   const inputRef = useRef<HTMLInputElement>(null);
   const messageRef = useRef<HTMLTextAreaElement>(null);
-  const [composingHeight, setComposingHeight] = useState<number>();
-  const prefill = state?.pane === "New" && handoff !== undefined && "visit" in handoff && handoff.visit === state.newDraft.visit ? handoff : undefined;
+  const fresh = state?.pane === "New" ? state.newDraft : undefined;
+  const contactsAllowed = state?.book.grant === "Granted";
+  const { names } = useNewRecipientTitle(runtime, fresh, contactsAllowed);
+  const prefill = fresh !== undefined && handoff !== undefined && "visit" in handoff && handoff.visit === fresh.visit ? handoff : undefined;
   const textIsSaved = useCallback(() => latestTextSaveRef.current === undefined && prefill === undefined, [prefill]);
   const showSave = (next: NewTextSave | undefined) => {
     latestTextSaveRef.current = next;
@@ -682,15 +833,14 @@ function Picker({ runtime, messages: { state, can, send }, handoff, discardHando
     let saving = latestTextSaveRef.current;
     while (saving?.status === "Saving") {
       const { body, to } = saving.edit;
-      const edit = { ...(body === undefined ? {} : { body }), ...(to === undefined ? {} : { recipients: to.value }) };
-      const saved = await runtime.runPromise(editNewMessage(visit, edit, to?.closePicker ?? false)).catch(() => false);
+      const edit = { ...(body === undefined ? {} : { body }), ...(to === undefined ? {} : { recipients: to }) };
+      const saved = await runtime.runPromise(editNewMessage(visit, edit)).catch(() => false);
       const latest = latestTextSaveRef.current;
       if (latest === undefined) return;
       if (!saved) {
         showSave({ ...latest, status: "Failed" });
         return;
       }
-      if (to?.closePicker) setTyped("");
       const remaining = { body: latest.edit.body === body ? undefined : latest.edit.body, to: latest.edit.to === to ? undefined : latest.edit.to };
       saving = remaining.body === undefined && remaining.to === undefined ? undefined : { status: "Saving", edit: remaining };
       showSave(saving);
@@ -701,117 +851,135 @@ function Picker({ runtime, messages: { state, can, send }, handoff, discardHando
     showSave({ status: "Saving", edit: { ...previous?.edit, ...edit } });
     if (previous?.status !== "Saving") void flushText(visit);
   };
-  if (!state) return null;
-  const fresh = state.pane === "New" ? state.newDraft : undefined;
-  const editable = !fresh || !composer.state || !newDraftHeld(composer.state, fresh.revision);
-  const kept = fresh && runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.newDraft()));
-  const selecting = fresh?.picking ?? browsing;
-  const draftTo = textSave?.edit.to?.value ?? prefill?.address ?? kept?.recipients ?? "";
-  const savingChoice = textSave?.status === "Saving" && textSave.edit.to?.closePicker === true;
-  const typedTo = kept && !selecting ? draftTo : typed;
-  const before = kept ? messageRecipients(draftTo) : [];
+  if (!state || !fresh) return null;
+  const editable = !composer.state || !newDraftHeld(composer.state, fresh.revision);
+  const kept = runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.newDraft()));
   const held = runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
-  const query = (text: string) => {
-    runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ typed: text.split(",").at(-1)?.trim() ?? "" })));
-    if (can({ type: "findChoices" })) void send({ type: "findChoices" });
+  const chosen = messageRecipients(textSave?.edit.to ?? prefill?.address ?? kept.recipients);
+  const picked = (number: string) => chosen.some((one) => sameNumber(one, number));
+  const holder = (number: string) => held.choices.find((contact) => contact.phones.some((phone) => sameNumber(phone, number)));
+  const named = (number: string) => names.get(number) || holder(number)?.name;
+  const tags = chosen.map((number) => {
+    const name = named(number);
+    return { key: number, label: name || displayNumber(number), contact: Boolean(name), ...(name ? { detail: displayNumber(number) } : {}) };
+  });
+  const showList = fresh.picking || chosen.length === 0;
+  const openContacts = { type: "openNewContacts", visit: fresh.visit } as const;
+  const closeContacts = { type: "closeNewContacts", visit: fresh.visit } as const;
+  const lookFor = (text: string) => {
+    runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ typed: text.trim() })));
+    if (can(openContacts)) void send(openContacts);
+    else if (can({ type: "findChoices" })) void send({ type: "findChoices" });
   };
-  const find = (text: string) => {
-    if (fresh && !selecting) {
-      if (prefill !== undefined) discardHandoff();
-      saveText(fresh.visit, { to: { value: text, closePicker: false } });
+  const search = (text: string) => {
+    setQuery(text);
+    setSelected(undefined);
+    lookFor(text);
+  };
+  const address = (numbers: ReadonlyArray<string>) => {
+    if (!editable) return;
+    if (prefill !== undefined) discardHandoff();
+    setSelected(undefined);
+    saveText(fresh.visit, { to: recipientList(numbers) });
+  };
+  // spec/app/messages/index.md, "To takes a number once, up to the phone's limit, and says when it is full"
+  const add = (...numbers: ReadonlyArray<string>) => {
+    const { to, left } = numbers.reduce<{ to: ReadonlyArray<string>; left: ReadonlyArray<string> }>((so, number) => {
+      const already = so.to.some((one) => sameNumber(one, number));
+      if (addsRecipient(so.to.length, MMS_MAX_RECIPIENTS, already)) return { ...so, to: [...so.to, number] };
+      return already ? so : { ...so, left: [...so.left, number] };
+    }, { to: chosen, left: [] });
+    if (to.length > chosen.length) address(to);
+    const rest = left.join(", ");
+    if (rest !== "" || query !== "") {
+      setQuery(rest);
+      lookFor(rest);
+    } else if (can(openContacts)) void send(openContacts);
+  };
+  const remove = (number: string) => address(chosen.filter((one) => one !== number));
+  const typedNumber = messageRecipients(query).length === 1 && !/,/.test(query) ? messageRecipients(query)[0] : undefined;
+  const rows = held.choices.flatMap((contact) => contact.phones.map((phone) => ({ contact, phone, on: picked(phone) })));
+  const commit = (text: string) => {
+    const parts = text.split(/[,;]/u).map((part) => part.trim()).filter((part) => part !== "");
+    const numbers = parts.flatMap((part) => messageRecipients(part).slice(0, 1));
+    const first = state.picker.status === "Loaded" && held.typed === parts[0] ? rows.find((row) => !row.on) : undefined;
+    if (parts.length > 0 && numbers.length === parts.length) add(...numbers);
+    else if (parts.length === 1 && first !== undefined) add(first.phone);
+    else search(text.replace(/[,;]\s*$/u, ""));
+  };
+  const typing = (text: string) => {
+    if (/[,;]/u.test(text)) commit(text);
+    else search(text);
+  };
+  // spec/app/messages/index.md, "Backspace in an empty To field selects the last tag, and a second Backspace removes it"
+  const pressed = (key: "Backspace" | "Other") => {
+    const change = tagChangeAfter(tags.length, selected !== undefined, query !== "", key === "Backspace" ? "Backspace" : "OtherKey");
+    switch (change) {
+      case "SelectLastTag": setSelected(tags.at(-1)?.key); break;
+      case "RemoveSelectedTag": if (selected !== undefined) remove(selected); break;
+      case "UnselectTag": setSelected(undefined); break;
+      case "KeepTags": break;
+      default: { const _exhaustive: never = change; return _exhaustive; }
     }
-    else setTyped(text);
-    query(text);
   };
-  const open = (addresses: ReadonlyArray<string>, typedIn: boolean) => {
-    if (fresh) {
-      if (!editable || (latestTextSaveRef.current?.status === "Saving" && latestTextSaveRef.current.edit.to?.closePicker)) return;
-      const previous = selecting ? before : messageRecipients(typedTo.split(",").slice(0, -1).join(","));
-      const recipients = [...new Set([...previous, ...addresses])].join(", ");
-      if (prefill !== undefined) discardHandoff();
-      saveText(fresh.visit, { to: { value: recipients, closePicker: true } });
-      return;
-    }
-    clearChoice(runtime);
-    const thread = runtime.runSync(Effect.flatMap(Conversations, (numbering) => numbering.of({ id: "", addresses })));
-    const event = { type: state.offeredPicture > 0 ? "choosePictureRecipient" : "choose", thread, typed: typedIn } as const;
-    if (can(event)) void send(event);
-  };
-  const offer = state.offeredPicture > 0 ? runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.offeredPicture())) : undefined;
-  const to = typedTo.split(",").map((part) => part.trim());
-  const numbers = messageRecipients(typedTo);
-  const showChoices = !fresh || selecting || fresh.recipient === 0;
-  const togglePicker = () => {
-    if (!fresh) setBrowsing(!browsing);
-    else if (selecting) {
-      if (numbers.length > 0) open(numbers, true);
-      else { setTyped(""); void send({ type: "back" }); }
-    } else {
-      const event = { type: "openNewContacts", visit: fresh.visit } as const;
-      if (!can(event)) return;
-      setComposingHeight(messageRef.current?.offsetHeight);
-      setTyped("");
-      runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ typed: "" })));
-      void send(event);
-    }
-    inputRef.current?.focus();
-  };
+  const full = toIsFull(chosen.length, MMS_MAX_RECIPIENTS);
+  const offerTyped = !full && typedNumber !== undefined && !picked(typedNumber) && !rows.some((row) => sameNumber(row.phone, typedNumber));
   const allow = { type: "allow", need: "ContactsAccess" } as const;
   const settings = { type: "goToSettings", need: "ContactsAccess" } as const;
   return (
     <>
-      <header data-alpha-navigation-header className={cn(header, "pr-4 pb-2", messagesTop)}>
+      <header data-alpha-navigation-header className={cn(header, "items-start pr-3 pb-2", messagesTop)}>
         {can({ type: "back" }) && <Button variant="ghost" size="icon" aria-label="Back" disabled={textSave?.status === "Saving"} onClick={() => void send({ type: "back" })}><ChevronLeft /></Button>}
-        <form className="min-w-0 flex-1" onSubmit={(event) => {
-          event.preventDefault();
-          if (numbers.length > 0 && (!fresh || selecting)) open(numbers, true);
-          else if (fresh && selecting) query(typedTo);
-        }}>
-          <Input ref={inputRef} type="text" aria-label="To" placeholder={selecting ? `Recipient ${fresh ? before.length + 1 : to.slice(0, -1).filter(Boolean).length + 1}` : "To"} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={230}
-            data-alpha-messages-recipients value={typedTo} readOnly={!editable || savingChoice} onChange={(event) => find(event.target.value)} className="h-11 rounded-tile border-0 px-4 text-body leading-normal focus-visible:outline-none" />
-        </form>
-        <Button variant="ghost" size="icon" aria-label={selecting ? "Close contact picker" : "Choose contacts"} aria-expanded={selecting} disabled={savingChoice || !editable && !selecting} onClick={togglePicker}><Plus /></Button>
+        <RecipientField tags={tags} selected={selected} query={query} placeholder="Name or number" readOnly={!editable} inputRef={inputRef}
+          onQuery={typing}
+          onSelect={(key) => { setSelected(key); inputRef.current?.focus(); }}
+          onRemove={remove} onKey={pressed} onCommit={commit}
+          onFocus={() => { if (can(openContacts)) { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ typed: query.trim() }))); void send(openContacts); } }} />
       </header>
-      {offer?.ticket === state.offeredPicture && (
-        <div aria-label="Picture for this message" className="flex px-5 py-2">
-          <Chip clearLabel={`Remove ${offer.picture.name}`} onClear={can({ type: "clearPictureOffer", ticket: offer.ticket }) ? () => void send({ type: "clearPictureOffer", ticket: offer.ticket }) : undefined}>
-            <PictureIcon aria-hidden />{offer.picture.name}
-          </Chip>
-        </div>
-      )}
+      {full && <p role="status" className={`${notice} px-3`}>{`To is full: a group message goes to at most ${MMS_MAX_RECIPIENTS} people`}</p>}
       <div data-alpha-messages-picks className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain pb-2">
-        {!fresh && numbers.length > 0 && <div className="px-5 py-1"><Button variant="outline" disabled={!can({ type: state.offeredPicture > 0 ? "choosePictureRecipient" : "choose", thread: 1, typed: true })} onClick={() => open(numbers, true)}>{numbers.length === 1 ? `Text ${numbers[0]}` : `Text ${numbers.length} recipients`}</Button></div>}
-        {state.picker.status === "Loading" && <div className="flex justify-center py-4"><Spinner size="sm" label="Loading contacts" /></div>}
-        {state.picker.status === "Failed" && can({ type: "findChoices" }) && <Banner variant="destructive" className="mx-4 my-2" action={<Button size="sm" variant="outline" onClick={() => void send({ type: "findChoices" })}>Retry</Button>}>Couldn’t load contacts</Banner>}
-        {can(allow) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(allow)}>Allow Contacts access</button>}
-        {can(settings) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(settings)}>Open Settings for Contacts access</button>}
-        {noChoices(state) && showChoices && <EmptyState title={held.typed === "" ? "No contacts with a number" : "No matching contacts"} />}
-        {state.choices > 0 && showChoices && (
-          <ul aria-label="Contacts" data-alpha-messages-contact-picker={selecting || undefined}>
-            {held.choices.flatMap((contact) => contact.phones.filter((phone) => !fresh || !before.some((number) => number === phone)).map((phone) => (
-              <li key={`${contact.id}:${phone}`}>
-                <button type="button" className={contactRow} aria-label={contact.name} aria-description={phone} disabled={savingChoice || (!fresh && to.length === 1 && !can({ type: state.offeredPicture > 0 ? "choosePictureRecipient" : "choose", thread: 1, typed: false }))} onClick={() => {
-                  if (fresh || to.length === 1) { open([phone], false); return; }
-                  find([...to.slice(0, -1), phone].join(", "));
-                }}>
-                  <Avatar name={contact.name} aria-hidden className="size-11 text-base font-bold" />
-                  <span className="min-w-0 flex-1 truncate text-md font-semibold">{contact.name}</span>
-                  <span className="shrink-0 text-sm text-muted-foreground tabular-nums">{displayNumber(phone)}</span>
-                </button>
-              </li>
-            )))}
-          </ul>
-        )}
-        {showChoices && can({ type: "loadMoreChoices" }) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send({ type: "loadMoreChoices" })}>More contacts</button>}
+        {showList && <>
+          {offerTyped && typedNumber !== undefined && <button type="button" className={contactRow} onClick={() => add(typedNumber)}>
+            <span aria-hidden className="flex size-11 shrink-0 items-center justify-center rounded-full bg-foreground text-background"><MessageSquare className="size-5" /></span>
+            <span className="min-w-0 flex-1 truncate text-md font-semibold">{`Text ${displayNumber(typedNumber)}`}</span>
+          </button>}
+          {state.picker.status === "Loading" && rows.length === 0 && <div className="flex justify-center py-4"><Spinner size="sm" label="Loading contacts" /></div>}
+          {state.picker.status === "Failed" && can({ type: "findChoices" }) && <Banner variant="destructive" className="mx-4 my-2" action={<Button size="sm" variant="outline" onClick={() => void send({ type: "findChoices" })}>Retry</Button>}>Couldn’t load contacts</Banner>}
+          {can(allow) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(allow)}>Allow Contacts access</button>}
+          {can(settings) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(settings)}>Open Settings for Contacts access</button>}
+          {noChoices(state) && !offerTyped && <EmptyState title={held.typed === "" ? "No contacts with a number" : "No matching contacts"} />}
+          {state.choices > 0 && (
+            <ul aria-label="Contacts" data-alpha-messages-contact-picker>
+              {rows.map(({ contact, phone, on }) => (
+                <li key={`${contact.id}:${phone}`}>
+                  <button type="button" className={contactRow} aria-pressed={on} aria-label={contact.name} aria-description={displayNumber(phone)} disabled={!editable || full && !on}
+                    onClick={() => (on ? remove(chosen.find((one) => sameNumber(one, phone)) ?? phone) : add(phone))}>
+                    <Avatar name={contact.name} aria-hidden className="size-11 text-base font-bold" />
+                    <span className="min-w-0 flex-1 truncate text-md font-semibold">{contact.name}</span>
+                    <span className="shrink-0 text-sm text-muted-foreground tabular-nums">{displayNumber(phone)}</span>
+                    {on && <Check aria-hidden className="size-5 shrink-0 text-primary" />}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {can({ type: "loadMoreChoices" }) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send({ type: "loadMoreChoices" })}>More contacts</button>}
+        </>}
       </div>
-      {fresh && kept ? <NewMessageDock runtime={runtime} scope={fresh} contactsAllowed={state.book.grant === "Granted"} draft={kept} textarea={messageRef}
-        minHeight={selecting ? composingHeight : undefined}
+      <NewMessageDock runtime={runtime} scope={fresh} contactsAllowed={contactsAllowed} draft={kept} textarea={messageRef} labels={tags.map((tag) => tag.label)}
         body={textSave?.edit.body ?? kept.body} saveStatus={textSave?.status ?? (prefill?.phase === "Saving" ? "Saving" : prefill?.phase === "SaveFailed" ? "Failed" : undefined)} textIsSaved={textIsSaved}
-        onBody={(body) => { setComposingHeight(undefined); saveText(fresh.visit, { body }); }}
+        onFocus={() => {
+          if (typedNumber !== undefined) add(typedNumber);
+          setSelected(undefined);
+          if (can(closeContacts) && (chosen.length > 0 || typedNumber !== undefined)) void send(closeContacts);
+        }}
+        addressing={query.trim() !== ""}
+        closeContacts={() => can(closeContacts) ? send(closeContacts) : Promise.resolve()}
+        onBody={(body) => saveText(fresh.visit, { body })}
         onRetrySave={() => {
           if (textSave?.status === "Failed") saveText(fresh.visit, {});
           else if (prefill?.phase === "SaveFailed") void runtime.runPromise(retryMessageHandoff(prefill)).catch(() => false);
-        }} /> : <CommsBar runtime={runtime} />}
+        }} />
     </>
   );
 }

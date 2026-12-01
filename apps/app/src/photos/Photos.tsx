@@ -41,8 +41,8 @@ interface Tool {
 /** v121's selection bar: a line on top, each action an icon over its name, 24px higher than the Ask Alpha dock clearance alone, as v121 placed it. */
 function ToolBar({ tools }: { tools: readonly Tool[] }) {
   return (
-    <div role="toolbar" aria-label="Selection actions" className={cn("mb-6 flex shrink-0 items-start justify-around border-t border-border bg-background px-3 pt-2.5", dockClearance)}>
-      {tools.map(({ icon, label, run, disabled }) => <button key={label} type="button" disabled={disabled} className="flex min-h-12 min-w-16 flex-col items-center gap-0.75 text-xs text-foreground focus-visible:outline-focus focus-visible:outline-offset-focus disabled:opacity-35 [&_svg]:size-5.5" onClick={run}>{icon}{label}</button>)}
+    <div role="toolbar" aria-label="Selection actions" className={cn("mb-6 flex shrink-0 flex-wrap items-start justify-around gap-x-1 gap-y-2 border-t border-border bg-background px-2 pt-2.5", dockClearance)}>
+      {tools.map(({ icon, label, run, disabled }) => <button key={label} type="button" disabled={disabled} className="flex min-h-12 min-w-0 flex-1 basis-16 flex-col items-center gap-0.75 text-center text-xs leading-tight text-foreground focus-visible:outline-focus focus-visible:outline-offset-focus disabled:opacity-35 [&_svg]:size-5.5" onClick={run}>{icon}{label}</button>)}
     </div>
   );
 }
@@ -382,7 +382,9 @@ export function Photos({ runtime, alpha }: PhotosProps) {
             : <><Button variant="secondary" onClick={() => talk({ type: "closeDialog" })}>Cancel</Button><Button disabled={!owner(albumName)} onClick={() => talk(albumName)}>Save</Button></>}>
           {dialog === "ChooseAlbum"
             ? (customAlbumRows.length > 0 ? customAlbumRows : <EmptyState icon={<Folder />} title="No albums" />)
-            : <Input aria-label="Album name" maxLength={80} value={name} onChange={(event) => setName(event.currentTarget.value)} />}
+            : <form noValidate onSubmit={(event) => { event.preventDefault(); if (owner(albumName)) talk(albumName); }}>
+                <Input aria-label="Album name" maxLength={80} value={name} onChange={(event) => setName(event.currentTarget.value)} />
+              </form>}
         </SheetContent>
       </Sheet>
       <ConfirmDialog open={dialog === "DeleteAlbum"} title={`Delete ${album?.title ?? "album"}?`} destructive confirmLabel="Delete"

@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
+import { pixelReleaseMapping, pixelReleaseMappingSha256 } from "../src/commands/pixel-release-mapping.ts";
 import {
   REQUIRED_CORE_COMPONENTS,
   WALKTHROUGH_VIEWS,
@@ -157,7 +158,7 @@ describe("project CLI", () => {
     };
     expect(helpPayload.ok).toBe(true);
     expect(helpPayload.command).toBe("help");
-    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "alpha-next", "ota"]);
+    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "alpha-next", "ota", "pixel-release"]);
     expect(helpPayload.data.commands[0]).toEqual({
       name: "status",
       summary: "Inspect workspace packages, specs, and generated outputs",
@@ -205,6 +206,91 @@ describe("project CLI", () => {
         },
       },
     });
+  });
+
+  test('Pixel production rejects a public delivery and cross-attempt build receipt (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key")', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-release-"));
+    try {
+      const file = path.join(directory, "receipt.json");
+      const commit = "a".repeat(40);
+      const options = ["--commit", commit, "--run", "42", "--attempt", "2", "--json"];
+      for (const testCase of [
+        {
+          args: ["build", "--delivery"],
+          receipt: {
+            public: true, bucket: "alpha-aosp-lab-20261024-private-apks", object: "delivered/10-1/alpha-phone-1174.apk",
+            generation: "123", bytes: 100, sha256: "b".repeat(64), number: 1174,
+          },
+          message: "Launcher receipt is not an exact private delivery",
+        },
+        {
+          args: ["sign", "--build"],
+          receipt: { schema: "alpha-pixel-build/v1", commit, run: "42", attempt: "1", buildNumber: "alpha.42.1" },
+          message: "Build receipt is not from this exact Pixel release attempt",
+        },
+      ]) {
+        const contents = JSON.stringify(testCase.receipt);
+        fs.writeFileSync(file, contents);
+        const signing = testCase.args[0] === "sign" ? [
+          "--build-sha256", createHash("sha256").update(contents).digest("hex"), "--launcher-sha256", "c".repeat(64),
+        ] : [];
+        const result = createRecorder();
+        expect(await runCli({
+          argv: ["pixel-release", ...testCase.args, file, ...options, ...signing],
+          commands, rootDir: templateRoot, cwd: directory, io: result.io,
+        })).toBe(1);
+        expect(parseJson(result.out())).toMatchObject({ ok: false, error: testCase.message });
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('Pixel release maps the packaged APK and APEX keys (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key")', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-mapping-"));
+    try {
+      fs.mkdirSync(path.join(directory, "META"));
+      fs.mkdirSync(path.join(directory, "PRODUCT"));
+      fs.mkdirSync(path.join(directory, "SYSTEM"));
+      for (const name of ["PRODUCT/AlphaPhone.apk", "SYSTEM/Settings.apk", "SYSTEM/com.android.foo.capex", "SYSTEM/bin/[", "SYSTEM/framework/oat/arm64/apex@framework.jar@classes.odex"]) {
+        const file = path.join(directory, name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, "");
+      }
+      const platform = "build/make/target/product/security/platform";
+      const inputs = {
+        apk: 'name="AlphaPhone.apk" certificate="PRESIGNED" private_key=""\n' +
+          `name="Settings.apk" certificate="${platform}.x509.pem" private_key="${platform}.pk8"\n` +
+          'name="Unpackaged.apk" certificate="unmapped.x509.pem" private_key="unmapped.pk8"\n',
+        apex: 'name="com.android.foo.apex" public_key="apex/foo.avbpubkey" private_key="apex/foo.pem" container_certificate="apex/foo.x509.pem" container_private_key="apex/foo.pk8"\n',
+      };
+      const archive = (name: string, apk: string, apex: string) => {
+        fs.writeFileSync(path.join(directory, "META/apkcerts.txt"), apk);
+        fs.writeFileSync(path.join(directory, "META/apexkeys.txt"), apex);
+        const file = path.join(directory, `${name}.zip`);
+        execFileSync("zip", ["-q", "-r", file, "META", "PRODUCT", "SYSTEM"], { cwd: directory });
+        return file;
+      };
+      const mapping = pixelReleaseMapping(archive("reviewed", inputs.apk, inputs.apex));
+      expect(mapping).toEqual({
+        keyMap: { [platform]: "platform" },
+        apexKeys: { "com.android.foo.apex": { container: "apex", payload: "apex_payload" } },
+      });
+      expect(pixelReleaseMappingSha256(mapping)).toBe(pixelReleaseMappingSha256({
+        apexKeys: { "com.android.foo.apex": { payload: "apex_payload", container: "apex" } },
+        keyMap: { [platform]: "platform" },
+      }));
+      expect(() => pixelReleaseMapping(archive("unknown-apk", inputs.apk.replaceAll(platform, "vendor/other/platform"), inputs.apex)))
+        .toThrow(/unreviewed source certificate/);
+      expect(() => pixelReleaseMapping(archive("partial-apex", inputs.apk, inputs.apex.replace("apex/foo.pk8", "PRESIGNED"))))
+        .toThrow(/partly presigned/);
+      expect(() => pixelReleaseMapping(archive("nonstandard-key", inputs.apk, inputs.apex.replace("apex/foo.pk8", "apex/foo@bar.pk8"))))
+        .toThrow(/invalid or partly presigned/);
+      fs.writeFileSync(path.join(directory, "SYSTEM/bin/unsafe\npath"), "");
+      expect(() => pixelReleaseMapping(archive("control-path", inputs.apk, inputs.apex))).toThrow(/unsafe ZIP paths/);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test("status inspects workspace packages and specs and supports filtering", async () => {

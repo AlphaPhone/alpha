@@ -169,15 +169,16 @@ effect function commitListMutation(
   event: Event,
   nextSnapshot: RemindersSnapshot,
   now: number,
-): void!!RemindersEnv {
+): boolean!!RemindersEnv {
   const ledger = try RemindersLedger
   const ok = try sendChecked(event)
   if (!ok) {
     ledger.pendingWrites.delete(nextAttempt)
-    return
+    return false
   }
   const after = try (try Reminders.Machine).get()
   try persistAndBroadcast(nextSnapshot, now, after.nextListId, after.nextItemId)
+  return true
 }
 
 effect function persistViewAndBroadcast(
@@ -725,6 +726,10 @@ effect function updateReminderItem(id: string, patch: Partial<CreateReminderInpu
   const recurrence: ReminderRecurrence = dueDate !== null ? (patch.recurrence !== undefined ? patch.recurrence : existing.recurrence) : "none"
   const alertMinutes = dueDate !== null ? (patch.alertMinutes !== undefined ? patch.alertMinutes : existing.alertMinutes) : null
   const listId = patch.listId !== undefined && current.lists.some((l) => l.id === patch.listId) ? patch.listId : existing.listId
+  const timingChanged = existing.dueDate !== dueDate
+    || existing.dueMinute !== dueMinute
+    || existing.alertMinutes !== alertMinutes
+    || existing.recurrence !== recurrence
   const updated: ReminderItemRecord = {
     ...existing,
     listId,
@@ -734,6 +739,7 @@ effect function updateReminderItem(id: string, patch: Partial<CreateReminderInpu
     dueMinute,
     alertMinutes,
     recurrence,
+    ...(timingChanged ? { snoozedUntilMs: null, notifiedAtMs: null } : {}),
     priority: patch.priority ?? existing.priority,
     flagged: patch.flagged ?? existing.flagged,
     subtasks: patch.subtasks !== undefined ? patch.subtasks.map((sub) => ({ ...sub })) : existing.subtasks,
@@ -919,7 +925,7 @@ export effect function clearCompletedReminders(): void!!RemindersEnv {
   return try inTurn(clearCompletedRemindersNow())
 }
 
-effect function createReminderListNow(name: string, color: ReminderListColor, icon: ReminderListIcon): (ReminderListRecord | undefined)!!RemindersEnv {
+effect function prepareListWrite(name: string) {
   const trimmed = name.trim()
   if (trimmed === "") return undefined
   try settlePendingUndoBeforeWrite()
@@ -928,9 +934,18 @@ effect function createReminderListNow(name: string, color: ReminderListColor, ic
   const ledger = try RemindersLedger
   const machine = try Reminders.Machine
   const currentView = store.snapshot()
-  const current = currentView.snapshot
   const state = try machine.get()
-  if (!Reminders.canCreateList(state)) return undefined
+  return { trimmed, now, store, ledger, currentView, current: currentView.snapshot, state }
+}
+
+effect function createReminderListNow(name: string, color: ReminderListColor, icon: ReminderListIcon): (ReminderListRecord | undefined)!!RemindersEnv {
+  const ctx = try prepareListWrite(name)
+  if (ctx === undefined) return undefined
+  const { trimmed, now, store, ledger, currentView, current, state } = ctx
+  if (!Reminders.canCreateList(state)) {
+    if (state.lists.length >= 32) try say("Reminders holds 32 lists. Delete one to add another.", true)
+    return undefined
+  }
   const assignedListSpecId = state.nextListId
   const list: ReminderListRecord = {
     id: `list_${fresh()}`,
@@ -966,33 +981,28 @@ export effect function createReminderList(name: string, color: ReminderListColor
   return try inTurn(createReminderListNow(name, color, icon))
 }
 
-effect function updateReminderListNow(id: string, name: string, color: ReminderListColor, icon: ReminderListIcon): void!!RemindersEnv {
-  const trimmed = name.trim()
-  if (trimmed === "") return
-  try settlePendingUndoBeforeWrite()
-  const now = try (try Time).now()
-  const store = (try RemindersShelf).store
-  const ledger = try RemindersLedger
-  const machine = try Reminders.Machine
-  const current = store.snapshot().snapshot
+effect function updateReminderListNow(id: string, name: string, color: ReminderListColor, icon: ReminderListIcon): (ReminderListRecord | undefined)!!RemindersEnv {
+  const ctx = try prepareListWrite(name)
+  if (ctx === undefined) return undefined
+  const { trimmed, now, store, ledger, current, state } = ctx
   const existing = current.lists.find((list) => list.id === id)
-  if (existing === undefined) return
+  if (existing === undefined) return undefined
   const listSpecId = store.specIdForList(id)
-  const state = try machine.get()
-  if (listSpecId <= 0 || !Reminders.canRenameList(state, listSpecId)) return
+  if (listSpecId <= 0 || !Reminders.canRenameList(state, listSpecId)) return undefined
   const updated: ReminderListRecord = { ...existing, name: trimmed, color, icon, updatedAtMs: now }
   const nextAttempt = state.write.id + 1
   ledger.pendingWrites.set(nextAttempt, { kind: "updateList", list: updated })
-  try commitListMutation(
+  const ok = try commitListMutation(
     nextAttempt,
     { type: "renameList", listId: listSpecId },
     { ...current, version: current.version + 1, updatedAtMs: now, lists: current.lists.map((list) => (list.id === id ? updated : list)) },
     now,
   )
+  return ok ? updated : undefined
 }
 
 /** Rename or restyle an existing custom list. */
-export effect function updateReminderList(id: string, name: string, color: ReminderListColor, icon: ReminderListIcon): void!!RemindersEnv {
+export effect function updateReminderList(id: string, name: string, color: ReminderListColor, icon: ReminderListIcon): (ReminderListRecord | undefined)!!RemindersEnv {
   return try inTurn(updateReminderListNow(id, name, color, icon))
 }
 

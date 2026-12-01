@@ -5,7 +5,8 @@ the conversation list, one conversation, and the picker that starts a new
 message. What the phone holds is kept in memory only while Messages is
 showing, and each read takes a new ticket, so an answer for a list or a
 conversation no longer showing is refused. Calling from a conversation opens
-[Phone](../phone/) with the number filled in.
+[Phone](../phone/) with the number filled in, and a person of a conversation
+opens in [Contacts](../contacts/).
 
 - [Composer](./composer.md): the open conversation's draft, Alpha's suggestion, the SIM, pictures and access for sending
 - [Sending](./sending.md): one message sent once to each recipient, with an honest outcome
@@ -25,7 +26,9 @@ conversation's messages as last read; a "Delete message?" question and the
 last removal; whether Alpha is the phone's SMS app; and the recipient
 picker's choices. A New visit holds its own draft revision and recipient,
 independently of any existing conversation. A page counts the messages read,
-those whose send failed, and those whose content Alpha cannot show.
+those whose send failed, and those whose content Alpha cannot show. Messages
+also holds whether the open conversation lists its people, and the
+conversation to come back to once a person handed to Contacts returns.
 
 ```quint
 import read as R from "../../kit/read"
@@ -43,7 +46,7 @@ type Messages = {
   thread: int, page: R::Read, shown: Page, earlier: bool, smsApp: bool,
   confirming: bool, removal: A::Attempt,
   picker: R::Read, choices: int, moreChoices: bool, offeredPicture: int,
-  newDraft: NewDraft,
+  newDraft: NewDraft, people: bool, returning: int,
 }
 
 pure val blankPage: Page = { rows: 0, failed: 0, partial: 0 }
@@ -55,7 +58,7 @@ pure val initial: Messages = {
   thread: 0, page: R::unread, shown: blankPage, earlier: false, smsApp: false,
   confirming: false, removal: A::plan(0),
   picker: R::unread, choices: 0, moreChoices: false, offeredPicture: 0,
-  newDraft: blankNew,
+  newDraft: blankNew, people: false, returning: 0,
 }
 ```
 
@@ -65,8 +68,9 @@ A read of the conversation list, of one conversation or of the picker's
 choices, each under its ticket and either afresh or further back; marking a
 conversation's shown messages read; Android's prompts and Settings; a
 message's text put on the clipboard; Phone opened with the number; the
-messaging app opened for a message Alpha cannot show; and the removal of one
-message under its number.
+messaging app opened for a message Alpha cannot show; the removal of one
+message under its number; and one of the open conversation's people opened
+in Contacts.
 
 ```quint
 type Effect =
@@ -80,6 +84,7 @@ type Effect =
   | OpenPhone({ thread: int, ticket: int })
   | OpenMessagingApp
   | RemoveMessage({ id: int })
+  | OpenPerson({ thread: int, at: int })
 
 type Moved = { state: Messages, out: List[Effect] }
 
@@ -143,15 +148,18 @@ pure def show(s: Messages): Moved = askThreads(false, { ...s, front: true, pane:
 
 ### Moving to another pane, or leaving Messages, forgets what the phone said and refuses its late answers
 
+Moving to another pane also forgets the conversation to come back to from
+Contacts; leaving Messages keeps it, for Contacts to hand back.
+
 ```quint
 pure def cleared(pane: Pane, s: Messages): Messages =
   { ...s, pane: pane, thread: 0, threads: 0, moreThreads: false, shown: blankPage, earlier: false, confirming: false,
     choices: 0, moreChoices: false, list: R::drop(s.list), page: R::drop(s.page), picker: R::drop(s.picker), offeredPicture: 0,
-    newDraft: { ...blankNew, visit: s.newDraft.visit } }
+    newDraft: { ...blankNew, visit: s.newDraft.visit }, people: false, returning: 0 }
 
 pure def canLeave(s: Messages): bool = s.front
 
-pure def leave(s: Messages): Messages = { ...cleared(Threads, s), front: false, searching: false }
+pure def leave(s: Messages): Messages = { ...cleared(Threads, s), front: false, searching: false, returning: s.returning }
 ```
 
 ### The filter chip and the search start a new list, and Retry reads it again
@@ -411,13 +419,15 @@ pure def stepNoticeOpensItsConversation(before: Messages, via: str, after: Messa
 ### Back returns from a conversation or the picker to the list, and reads it again
 
 In a New message the first Back closes its recipient picker. The next
-returns to the list, keeping the owner's unsent New draft.
+returns to the list, keeping the owner's unsent New draft. In a
+conversation that lists its people, the first Back closes the list.
 
 ```quint
 pure def canBack(s: Messages): bool = s.front and s.pane != Threads and not(s.confirming)
 
 pure def back(s: Messages): Moved = if (s.pane == New and s.newDraft.picking)
   { state: { ...s, newDraft: { ...s.newDraft, picking: false } }, out: List() }
+  else if (s.people) { state: { ...s, people: false }, out: List() }
   else askThreads(false, cleared(Threads, s))
 ```
 
@@ -579,8 +589,11 @@ pure def lawClosingOrSwitchingMessageClearsCopyFeedback(
 
 ### "Delete message?" is asked over a message that is shown, and Keep closes it
 
+It is not asked while the conversation lists its people.
+
 ```quint
-pure def canAskDelete(s: Messages): bool = showingPane(s, Conversation) and content(s) and not(s.confirming) and not(removing(s))
+pure def canAskDelete(s: Messages): bool =
+  showingPane(s, Conversation) and content(s) and not(s.confirming) and not(removing(s)) and not(s.people)
 
 pure def askDelete(s: Messages): Messages = { ...s, confirming: true }
 
@@ -661,16 +674,131 @@ pure def sometimesDeleteUnknown(s: Messages): bool = s.removal.outcome == A::Unk
 pure def sometimesDeleteAsked(s: Messages): bool = s.confirming and s.shown.failed > 0
 ```
 
+## Story: Know who I'm writing with
+
+> As the owner, I want to see who wrote each message in a group, and to go
+> from a conversation to the contact of anyone in it, or add a number to my
+> contacts, and then come back to the conversation.
+
+### In a conversation with several people, each run of received messages names its sender
+
+A run is the messages one person sent in a row, each within five minutes
+of the one before. In a conversation with several people the first message
+of a run received shows its sender's name, or their number where no contact
+holds it, and its last shows their initials. A conversation with one person
+and the owner's own messages show neither. The time and status of a message
+show under the last message of its run, and under any message that failed
+or is still being sent.
+
+```quint
+pure val runGapMs = 300000
+
+pure def continuesRun(sameSender: bool, sinceMs: int): bool = sameSender and 0 <= sinceMs and sinceMs <= runGapMs
+
+pure def namesSender(several: bool, incoming: bool, continuesPrevious: bool): bool =
+  several and incoming and not(continuesPrevious)
+
+pure def marksSender(several: bool, incoming: bool, continuedByNext: bool): bool =
+  several and incoming and not(continuedByNext)
+
+pure def stampsMessage(continuedByNext: bool, finished: bool): bool = not(continuedByNext) or not(finished)
+
+pure def lawOnePersonNamesNoSender(incoming: bool, continuesPrevious: bool): bool =
+  not(namesSender(false, incoming, continuesPrevious)) and not(marksSender(false, incoming, continuesPrevious))
+
+pure def lawTheOwnersMessagesNameNoSender(several: bool, continuesPrevious: bool): bool =
+  not(namesSender(several, false, continuesPrevious)) and not(marksSender(several, false, continuesPrevious))
+
+pure def lawARunNeverOutlastsItsGap(sameSender: bool): bool = not(continuesRun(sameSender, runGapMs + 1)) and not(continuesRun(false, 0))
+```
+
+### The title of a conversation with one person opens them in Contacts, and a group's lists its people
+
+Where the phone offers Contacts, tapping the title of a conversation with
+one person opens their contact in Contacts, where it can be changed, or a new contact holding the number
+where no contact holds it. Where Alpha may read contacts, a conversation with
+one number no contact holds, other than a short code of six digits or
+fewer, also offers Add contact under its title. Tapping
+the title of a conversation with several people lists them, each by name or
+number, and tapping one opens them the same way. `count` is the number of
+people the phone listed for the conversation.
+
+```quint
+pure def isShortCode(digits: int): bool = digits <= 6
+
+pure def canOpenPeople(s: Messages, count: int): bool =
+  showingPane(s, Conversation) and count > 1 and not(s.people) and not(s.confirming)
+
+pure def openPeople(s: Messages, count: int): Messages = { ...s, people: true }
+
+pure def canClosePeople(s: Messages): bool = s.people
+
+pure def closePeople(s: Messages): Messages = { ...s, people: false }
+
+pure def canOpenPerson(s: Messages, at: int, count: int): bool =
+  showingPane(s, Conversation) and not(s.confirming) and 0 <= at and at < count and (count > 1 implies s.people)
+
+pure def openPerson(s: Messages, at: int, count: int): Moved =
+  { state: { ...s, people: false, returning: s.thread }, out: List(OpenPerson({ thread: s.thread, at: at })) }
+
+pure def alwaysPeopleAreListedOnlyInTheirConversation(s: Messages): bool =
+  s.people implies (showingPane(s, Conversation) and not(s.confirming))
+
+pure def stepOpeningAPersonOnlyRemembersTheConversation(before: Messages, via: str, after: Messages, out: List[Effect]): bool =
+  out.some(e => match e { | OpenPerson(p) => true | _ => false }) implies
+    (via == "openPerson" and before.pane == Conversation and after == { ...before, people: false, returning: before.thread }
+      and out.length() == 1)
+```
+
+### Coming back from Contacts opens the conversation the person was opened from
+
+When the contact or the new contact opened from a conversation is closed or
+saved in Contacts, Contacts hands back and Messages opens that conversation
+again, reading its messages and their names afresh; the phone's own contact
+editor does not hand back. Messages holds that conversation only while it
+shows it, while it is away, or on the list it comes back to, and moving to
+any pane forgets it: Back from the conversation, opening any conversation,
+or starting a new message.
+
+```quint
+pure def canReturnToPerson(s: Messages): bool = showingPane(s, Threads) and readable(s) and s.returning > 0 and not(removing(s))
+
+pure def returnToPerson(s: Messages): Moved = openConversation(s.returning, s)
+
+pure def stepComingBackOpensThatConversation(before: Messages, via: str, after: Messages): bool =
+  via == "returnToPerson" implies (before.returning > 0 and after.pane == Conversation
+    and after.thread == before.returning and after.returning == 0 and after.page.status == R::Loading)
+
+pure def alwaysTheConversationToComeBackToIsHeldOnlyOnItsWay(s: Messages): bool =
+  s.returning > 0 implies (s.pane == Threads or (s.pane == Conversation and s.thread == s.returning))
+```
+
+### A group can list its people, and a person handed to Contacts can be waited for
+
+```quint
+pure def sometimesPeopleListed(s: Messages): bool = s.people and s.shown.rows > 0
+pure def sometimesAwayWithAPerson(s: Messages): bool = not(s.front) and s.returning > 0
+```
+
 ## Story: Start a new message
 
-> As the owner, I want to pick a recipient from my contacts, or type a
-> number, and keep writing the same New message while addressing it.
+> As the owner, I want to address a new message to one person or several,
+> picking from my contacts as they are now or typing numbers, to see each
+> recipient as a tag with their name, and to keep writing the same New
+> message while addressing it.
 
 ### New message reads the contacts that have a number and brings back the owner's unsent New draft
 
-Message from a contact card or voicemail opens this same New draft. It fills an
-empty To field with the selected number, leaves any existing recipient and body
-in place, and leaves Send to the owner. The address belongs to the receiving
+The contacts are read afresh each time a New visit opens and each time its
+To field opens, so a contact added in Contacts meanwhile is offered. A saved
+New draft comes back with its text and pictures, and a kept recipient stays
+only alongside kept text or pictures: a draft that holds recipients alone
+opens with To empty.
+
+Message from a contact card or voicemail opens this same New draft. Where To
+is then empty it fills To with the selected number; where a recipient stayed
+with kept text or pictures, it leaves that recipient and the text in place
+and adds nothing. It leaves Send to the owner. The address belongs to the receiving
 Messages route, and it can be saved only after that route has opened New.
 If opening the draft or saving the address fails, the owner can retry while
 that route and, once open, that New visit are still current.
@@ -762,29 +890,118 @@ The New draft's bytes and address are held together on the phone. The
 view names the exact visit when editing it. An older view cannot displace
 the current selection, mutate the draft, or close its recipient picker.
 
-```quint
-pure def canEditNewDraft(s: Messages, visit: int, revision: int, thread: int, closePicker: bool): bool =
-  holdsNewDraft(s, visit) and revision > s.newDraft.revision and thread >= 0 and (closePicker implies thread > 0)
+To shows each recipient as a tag: the contact's name where a contact holds
+the number, else the number as the phone formats it, named afresh each time
+it is shown. Choosing a contact's number, or a typed number the owner
+confirms, adds it in the order chosen and keeps the contacts open for
+another; a chosen number is marked in the list, and choosing it again
+removes it. A contact with several numbers is offered once for each.
+Tapping a tag selects it, with a control that removes it. Turning to the
+message closes the contacts, and a number typed in To becomes a tag; Send
+waits while To holds typing. Several recipients make one group message.
 
-pure def editNewDraft(s: Messages, visit: int, revision: int, thread: int, closePicker: bool): Messages =
-  { ...s, newDraft: { ...s.newDraft, revision: revision, recipient: thread, picking: s.newDraft.picking and not(closePicker) } }
+```quint
+pure def canEditNewDraft(s: Messages, visit: int, revision: int, thread: int): bool =
+  holdsNewDraft(s, visit) and revision > s.newDraft.revision and thread >= 0
+
+pure def editNewDraft(s: Messages, visit: int, revision: int, thread: int): Messages =
+  { ...s, newDraft: { ...s.newDraft, revision: revision, recipient: thread } }
 
 pure def canOpenNewContacts(s: Messages, visit: int): bool = holdsNewDraft(s, visit) and not(s.newDraft.picking)
 
 pure def openNewContacts(s: Messages, visit: int): Moved =
   askChoices(false, { ...s, newDraft: { ...s.newDraft, picking: true } })
 
-pure def canFinishNewDraft(s: Messages, visit: int, revision: int, thread: int): bool =
-  holdsNewDraft(s, visit) and s.newDraft.revision == revision and thread > 0 and s.newDraft.recipient == thread
+pure def canCloseNewContacts(s: Messages, visit: int): bool = holdsNewDraft(s, visit) and s.newDraft.picking
 
-pure def finishNewDraft(s: Messages, visit: int, revision: int, thread: int): Moved =
-  askThreads(false, cleared(Threads, s))
+pure def closeNewContacts(s: Messages, visit: int): Messages = { ...s, newDraft: { ...s.newDraft, picking: false } }
 
 pure def alwaysOnlyNewHoldsItsDraft(s: Messages): bool =
   s.newDraft.visit >= 0 and (s.pane != New implies s.newDraft == { ...blankNew, visit: s.newDraft.visit })
 
 pure def stepNewAddressStaysInTheDraft(before: Messages, via: str, after: Messages): bool =
   via == "editNewDraft" implies (after.pane == New and after.thread == 0 and after.newDraft.visit == before.newDraft.visit)
+```
+
+### Backspace in an empty To field selects the last tag, and a second Backspace removes it
+
+Backspace with a tag selected and nothing typed removes that tag. Any other
+key, or Backspace while something is typed, changes no tag and lets go of a
+selected one. `tags` is how many tags To holds, and `typed` whether
+anything is typed after them.
+
+```quint
+type ToKey = Backspace | OtherKey
+type TagChange = KeepTags | SelectLastTag | RemoveSelectedTag | UnselectTag
+
+pure def tagChangeAfter(tags: int, selected: bool, typed: bool, pressed: ToKey): TagChange =
+  if (pressed == Backspace and not(typed) and tags > 0 and selected) RemoveSelectedTag
+  else if (pressed == Backspace and not(typed) and tags > 0) SelectLastTag
+  else if (selected) UnselectTag
+  else KeepTags
+
+pure def lawASecondBackspaceRemovesTheLastTag(tags: int): bool =
+  tags > 0 implies (tagChangeAfter(tags, false, false, Backspace) == SelectLastTag
+    and tagChangeAfter(tags, true, false, Backspace) == RemoveSelectedTag)
+
+pure def lawOnlyBackspaceInAnEmptyFieldRemovesATag(tags: int, selected: bool, typed: bool, pressed: ToKey): bool =
+  tagChangeAfter(tags, selected, typed, pressed) == RemoveSelectedTag implies (pressed == Backspace and not(typed) and selected)
+```
+
+### Two numbers are one recipient when all their digits agree, or their last ten where at most one names its country
+
+Where each number has at least ten digits and at most one of them starts
+with +, their last ten digits decide; otherwise every digit must agree. A
+number without digits is no one's. This decides whether To already holds a
+number, which contacts are marked chosen, and which contact holds the number
+of a conversation. `digits` and `otherDigits` count each number's digits.
+
+```quint
+pure def numbersMatch(digits: int, otherDigits: int, sameDigits: bool, sameLastTen: bool, bothInternational: bool): bool =
+  digits > 0 and (sameDigits or (not(bothInternational) and digits >= 10 and otherDigits >= 10 and sameLastTen))
+
+pure def lawANumberWithoutDigitsMatchesNone(otherDigits: int, sameDigits: bool, sameLastTen: bool, bothInternational: bool): bool =
+  not(numbersMatch(0, otherDigits, sameDigits, sameLastTen, bothInternational))
+
+pure def lawShortOrInternationalNumbersMatchOnlyWhole(digits: int, otherDigits: int, sameDigits: bool, sameLastTen: bool, bothInternational: bool): bool =
+  (bothInternational or digits < 10 or otherDigits < 10)
+    implies (numbersMatch(digits, otherDigits, sameDigits, sameLastTen, bothInternational) implies sameDigits)
+```
+
+### To takes a number once, up to the phone's limit, and says when it is full
+
+A number To already holds is not added again. To holds at most as many
+recipients as the phone sends one group message to, ten; once it holds
+that many it says it is full and offers no further contact, and a typed or
+pasted number that did not fit stays typed in To, where Send waits for it.
+`held` is how many recipients To holds, `limit` the phone's limit, and
+`already` whether To holds the number.
+
+```quint
+pure def addsRecipient(held: int, limit: int, already: bool): bool = not(already) and 0 <= held and held < limit
+
+pure def toIsFull(held: int, limit: int): bool = held >= limit
+
+pure def lawARecipientIsAddedOnce(held: int, limit: int): bool = not(addsRecipient(held, limit, true))
+
+pure def lawAFullToTakesNoOne(held: int, limit: int, already: bool): bool =
+  toIsFull(held, limit) implies not(addsRecipient(held, limit, already))
+```
+
+### Once a New message is sent and its draft cleared, Messages opens the conversation it went to
+
+The conversation is the one the phone holds for exactly those recipients,
+the existing one where they already have one.
+
+```quint
+pure def canFinishNewDraft(s: Messages, visit: int, revision: int, thread: int): bool =
+  holdsNewDraft(s, visit) and s.newDraft.revision == revision and thread > 0 and s.newDraft.recipient == thread
+
+pure def finishNewDraft(s: Messages, visit: int, revision: int, thread: int): Moved = openConversation(thread, s)
+
+pure def stepASentNewMessageOpensItsConversation(before: Messages, via: str, after: Messages): bool =
+  via == "finishNewDraft" implies (after.pane == Conversation and after.thread == before.newDraft.recipient
+    and after.newDraft == { ...blankNew, visit: before.newDraft.visit })
 ```
 
 ### A search starts the choices afresh, and more are read only when the phone said there are more

@@ -19,7 +19,7 @@ import home from "../src/home/index.tsx";
 import { phoneAction } from "../src/phone/agent.vibe";
 import { phoneContactChoices, pickPhoneContact } from "../src/phone/named-review.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, closeAll, drawn, fill, filledPhoneKeypad, hardware, only, open, press, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, filledPhoneKeypad, hardware, heard, only, open, press, underAct, until } from "./alpha.tsx";
 import { alphaImage, scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 
@@ -85,7 +85,7 @@ async function openReadyRecents(alpha: Alpha, matches: (state: PhoneState) => bo
 
 const pressPhoneCard = () => drawn(() => {
   const cards = document.querySelectorAll<HTMLButtonElement>("[aria-label='Your day'] button");
-  const card = [...cards].find((item) => item.getAttribute("aria-label")?.startsWith("Open Phone"));
+  const card = [...cards].find((item) => heard(item).startsWith("Phone, "));
   if (!card) throw new Error("no call card on Home");
   card.click();
 });
@@ -515,7 +515,7 @@ describe("Phone on an Alpha image", () => {
     await until(alpha, alpha.runtime, Voicemail, (state) => state.open && state.audio.status === "Loaded");
 
     await press("Message");
-    const to = () => document.querySelector<HTMLInputElement>('input[aria-label="To"]')?.value;
+    const to = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[aria-label='Recipients'] button[value]"), (tag) => tag.value).join(", ");
     await vi.waitFor(() => expect(to()).toBe("+14155550100"), { timeout: 12_000 });
     expect(world.telephony.sent).toEqual([]);
   });

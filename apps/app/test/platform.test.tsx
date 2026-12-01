@@ -8,6 +8,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { at, mounts } from "../src/areas.ts";
+import { accountRuntime } from "../src/account/index.tsx";
 import { adopt, earlierSlot, keptAt, vaulted } from "../src/platform/adoption.vibe";
 import { Agent, type Reached, viewDiagnostic } from "../src/platform/agent.vibe";
 import { plugin as capacitorPlugin } from "../src/platform/capacitor.ts";
@@ -500,7 +501,8 @@ async function keptOver(stored: ReadonlyMap<string, unknown>) {
   await drawn(() => Promise.all(runtimes.map((runtime) => runtime.runPromise(Effect.void))));
   const machines = await Promise.all(keptRecords.map(async ({ key }) => [key, (await machineOf(key)).Machine] as const));
   const states = async () => new Map(await Promise.all(machines.map(async ([key, Machine]) => {
-    for (const runtime of runtimes) {
+    const owners: readonly Running[] = key === "alpha/app/account/signIn@1" ? [accountRuntime(alpha)] : runtimes;
+    for (const runtime of owners) {
       const found = await runtime.runPromise(Effect.serviceOption(Machine));
       if (Option.isSome(found)) return [key, await runtime.runPromise(found.value.get())] as const;
     }

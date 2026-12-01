@@ -63,6 +63,7 @@ function LocalModelsSection({
   readonly localLlm: LocalLlmController;
 }) {
   const { status: llmStatus, models } = localLlm.catalog;
+  const deleteTarget = models.find((model) => model.id === localLlm.deletePromptModelId && model.downloaded);
   return (
     <>
       {localLlm.notice ? (
@@ -181,7 +182,7 @@ function LocalModelsSection({
                       size="sm"
                       variant="ghost"
                       disabled={busy}
-                      onClick={() => { void localLlm.remove(model.id); }}
+                      onClick={() => { localLlm.askDelete(model.id); }}
                     >
                       Delete
                     </Button>
@@ -192,6 +193,20 @@ function LocalModelsSection({
           );
         })}
       </ListGroup>
+
+      <ConfirmDialog
+        open={deleteTarget !== undefined}
+        title={deleteTarget ? `Delete ${deleteTarget.name}?` : "Delete model?"}
+        confirmLabel="Delete model"
+        cancelLabel="Cancel"
+        destructive
+        onConfirm={() => { void localLlm.confirmDelete(); }}
+        onCancel={localLlm.cancelDelete}
+      >
+        {deleteTarget
+          ? `Removes ${formatGigabytes(deleteTarget.sizeBytes)} from this phone. You can download it again later.`
+          : undefined}
+      </ConfirmDialog>
     </>
   );
 }
@@ -277,6 +292,8 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const removeTextEvent = { type: "removeKey", kind: "TextKey", busy: false, origin: "ByOwner", now: untimed } as const;
   const removeVoiceEvent = { type: "removeKey", kind: "VoiceKey", busy: false, origin: "ByOwner", now: untimed } as const;
   const beginSignInEvent = { type: "begin", origin: "ByOwner" } as const;
+  const enterKeyEvent = { type: "enterKey", key: keyInput } as const;
+  const canEnterKey = keyInput.trim() !== "" && provider.can(enterKeyEvent);
 
   const signedIn = session.state !== undefined && session.state.account > 0 && session.state.known;
   const aiMode = shelf.aiMode;
@@ -421,40 +438,47 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
       {state.form ? (
         <Card className="space-y-3 p-4">
           <CardTitle>{state.kind === "VoiceKey" ? "Enter voice key" : "Enter Cerebras key"}</CardTitle>
-          <div className="space-y-1.5">
-            <Label htmlFor="account-provider-key">
-              {state.kind === "VoiceKey" ? "Voice API key" : "Cerebras API key"}
-            </Label>
-            <Input
-              id="account-provider-key"
-              type="password"
-              placeholder={state.kind === "VoiceKey" ? "vk-..." : "csk-..."}
-              value={keyInput}
-              onChange={(event) => setKeyInput(event.target.value)}
-            />
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              loading={state.work === "CheckingKey"}
-              disabled={keyInput.trim() === "" || !provider.can({ type: "enterKey", key: keyInput })}
-              onClick={() => {
-                const value = keyInput;
-                setKeyInput("");
-                void provider.send({ type: "enterKey", key: value });
-              }}
-            >
-              Check key
-            </Button>
-            {state.work === "CheckingKey" ? (
-              <Button variant="secondary" onClick={() => { void provider.send({ type: "withdrawKey" }); }}>
-                Back
+          <form
+            noValidate
+            className="space-y-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!canEnterKey) return;
+              setKeyInput("");
+              void provider.send(enterKeyEvent);
+            }}
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="account-provider-key">
+                {state.kind === "VoiceKey" ? "Voice API key" : "Cerebras API key"}
+              </Label>
+              <Input
+                id="account-provider-key"
+                type="password"
+                placeholder={state.kind === "VoiceKey" ? "vk-..." : "csk-..."}
+                value={keyInput}
+                onChange={(event) => setKeyInput(event.target.value)}
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="submit"
+                loading={state.work === "CheckingKey"}
+                disabled={!canEnterKey}
+              >
+                Check key
               </Button>
-            ) : (
-              <Button variant="secondary" onClick={() => { setKeyInput(""); void provider.send({ type: "closeKeyForm" }); }}>
-                Cancel
-              </Button>
-            )}
-          </div>
+              {state.work === "CheckingKey" ? (
+                <Button variant="secondary" onClick={() => { void provider.send({ type: "withdrawKey" }); }}>
+                  Back
+                </Button>
+              ) : (
+                <Button variant="secondary" onClick={() => { setKeyInput(""); void provider.send({ type: "closeKeyForm" }); }}>
+                  Cancel
+                </Button>
+              )}
+            </div>
+          </form>
         </Card>
       ) : null}
 

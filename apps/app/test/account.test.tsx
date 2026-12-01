@@ -26,14 +26,14 @@ import { AccountShelf } from "../src/account/bridge.vibe";
 import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/account/index.tsx";
 import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileShelf } from "../src/account/profile.vibe";
-import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_KEY, LOCAL_MODEL_KEY, VOICE_MODE_KEY } from "../src/platform/index.vibe";
+import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_KEY } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
 import { rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
 import { SignIn as StartupSignInView, useFirstRun } from "../src/startup/SignIn.tsx";
 import { StartupSignIn, checkSignIn, signInClock, signInShelf, startupSignIn } from "../src/startup/signIn.vibe";
 import { engagements } from "../src/update/activity.vibe";
-import { button, closeAll, drawn, fill, press, seen, underAct } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, press, pressOnTop, seen, typeInto, underAct } from "./alpha.tsx";
 import { type AccountScene, accountPlatform, accountScene, makeSnapshot } from "./fakes/account.ts";
 
 underAct();
@@ -144,6 +144,17 @@ async function choosingSignIn(overrides: Partial<AccountScene>, offered: (s: Sig
   return booted;
 }
 
+/** Types `value` into the field `selector` finds and submits its form, as Enter does. */
+async function submitInput(selector: string, value: string) {
+  const field = await vi.waitFor(() => {
+    const found = document.querySelector<HTMLInputElement>(selector);
+    if (!found?.form) throw new Error(`no form field ${selector}`);
+    return found;
+  });
+  await drawn(() => typeInto(field, value));
+  await drawn(() => { field.form?.requestSubmit(); });
+}
+
 describe("Account", () => {
   it("normalizes typed phone numbers to E.164 without guessing other countries (spec/app/account/signIn.md, \"The phone writes a typed number in international form, and leaves a number already in that form as it is\")", () => {
     expect(normalizePhoneNumber(" (415) 555-0100 ")).toBe("+14155550100");
@@ -179,7 +190,8 @@ describe("Account", () => {
     expect(SignIn.canBegin(SignIn.initial, "ByAgent")).toBe(false);
 
     // spec/app/account/signIn.md, "A text goes to the number in international form, an email to the address as typed, and the same number written another way waits its minute"
-    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "sendCode", method: "Phone", address: "(415) 555-0100", now: untimed, online: true })));
+    await press("Phone");
+    await submitInput("#account-signin-address", "(415) 555-0100");
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.address === "+14155550100");
     expect(scene.sentPhones).toEqual(["+14155550100"]);
 
@@ -199,7 +211,7 @@ describe("Account", () => {
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: "000000", now: untimed, online: true })));
     await waitFor(runtime, SignIn.Machine, (s) => s.trouble === "WrongCode" && s.wrong === 1);
 
-    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: "123456", now: untimed, online: true })));
+    await submitInput("#account-signin-code", "123456");
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.work === "Resting" && s.how === "Phone");
     await waitFor(runtime, Resident.Machine, (s) => s.phase === "Up" && !s.forSignIn);
@@ -249,11 +261,25 @@ describe("Account", () => {
     const renewed = await runtime.runPromise(Session.Machine.use((m) => m.get()));
     expect([renewed.account, renewed.devices]).toEqual([storedBefore.account, false]);
 
-    // spec/app/account/session.md, "The store's answer is the account signed in: the same sign-in keeps its number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again"
+    // spec/app/account/session.md, "The store's answer is the account signed in: the same native credential keeps its sign-in number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again"
     await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "restart" })));
     await waitFor(runtime, Session.Machine, (s) => s.store.status === "Loaded");
     const reread = await runtime.runPromise(Session.Machine.use((m) => m.get()));
     expect([reread.account, reread.signIn, reread.restored]).toEqual([storedBefore.account, renewed.signIn, false]);
+
+    // spec/app/account/session.md, "Story: Keep my sign-in across a restart"; spec/app/account/codes.md, "Redemption belongs to one native credential, including between restarts": a cold start with the same credential keeps the sign-in, and a rotated credential takes a new one with its codes bound to it
+    for (const dispose of disposers.splice(0)) await dispose();
+    const cold = await bootAccount({ signedIn: true, userId: scene.userId, organizationId: scene.organizationId, credentialId: scene.credentialId });
+    await waitFor(cold.runtime, Session.Machine, (s) => s.store.status === "Loaded");
+    const same = await cold.runtime.runPromise(Session.Machine.use((m) => m.get()));
+    expect([same.account, same.signIn, same.restored]).toEqual([reread.account, reread.signIn, false]);
+
+    for (const dispose of disposers.splice(0)) await dispose();
+    const rotated = await bootAccount({ signedIn: true, userId: scene.userId, organizationId: scene.organizationId, credentialId: "replacement-credential" });
+    await waitFor(rotated.runtime, Session.Machine, (s) => s.store.status === "Loaded");
+    const replacement = await rotated.runtime.runPromise(Session.Machine.use((m) => m.get()));
+    expect([replacement.account, replacement.signIn, replacement.restored]).toEqual([same.account, same.signIn + 1, true]);
+    await waitFor(rotated.runtime, Codes.Machine, (c) => c.authority === "replacement-credential");
   });
 
   it("adopts an offline-completed sign-in on returning to the app and wipes bound state on sign-out (spec/app/account/session.md, \"Story: Keep my sign-in across a restart\")", async () => {
@@ -307,15 +333,16 @@ describe("Account", () => {
   });
 
   it("answers a typed key as one that could not be checked, keeps no key and leaves where requests go as it was (spec/app/account/provider.md, \"Story: Use my own key\")", async () => {
-    const { runtime } = await bootAccount({ signedIn: true });
+    const { alpha, runtime } = await bootAccount({ signedIn: true });
     await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
     await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    await openAccountTab(alpha, "AI");
     const before = await runtime.runPromise(Provider.Machine.use((m) => m.get()));
 
     // spec/app/account/provider.md, "A key the provider accepts is kept aside and offered with what it sends; one it refuses, or that could not be checked, changes nothing"; spec/app/account/provider.md, "A key that could not be checked has the status read again"
     for (const kind of ["TextKey", "VoiceKey"] as const) {
       await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "openKeyForm", kind })));
-      await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "enterKey", key: "csk-typed-key-1234" })));
+      await submitInput("#account-provider-key", "csk-typed-key-1234");
       await waitFor(runtime, Provider.Machine, (p) => p.trouble === "KeyUnchecked" && p.report.status === "Loaded" && p.work === "Resting");
       const after = await runtime.runPromise(Provider.Machine.use((m) => m.get()));
       expect([after.mode, after.text, after.voice, after.candidate, after.choice.showing]).toEqual([before.mode, false, false, false, false]);
@@ -361,11 +388,13 @@ describe("Account", () => {
     await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "Ended");
   });
 
-  const bootFreeAccount = async (startNow = 1_700_000_000_000) => {
+  const bootFreeAccount = async (overrides: Partial<AccountScene> = {}) => {
+    const startNow = 1_700_000_000_000;
     const booted = await bootAccount({
       now: startNow,
       signedIn: true,
       snapshot: makeSnapshot({ nowMs: startNow, planKey: "free", source: "free", balanceUsdMicros: 0 }),
+      ...overrides,
     });
     await waitFor(booted.runtime, Session.Machine, (s) => s.account > 0);
     await waitFor(booted.runtime, Plan.Machine, (p) => p.standing === "Unfunded");
@@ -395,7 +424,7 @@ describe("Account", () => {
   };
 
   it("handles checkout, plan upgrade/cancel/keep quotes, gift redemption, and referrals (spec/app/account/billing.md, \"Story: Pay in the browser\")", async () => {
-    const { scene, runtime } = await bootFreeAccount();
+    const { alpha, scene, runtime } = await bootFreeAccount();
     const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
 
     await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "askOffers", signIn })));
@@ -428,7 +457,8 @@ describe("Account", () => {
     await waitFor(runtime, Plan.Machine, (p) => !p.ending);
 
     // spec/app/account/codes.md, "Story: Redeem a code"
-    await runtime.runPromise(Codes.Machine.use((m) => m.send({ type: "redeem", code: "gift-50-abc", signIn, origin: "ByOwner", elsewhere: false })));
+    await openAccountTab(alpha, "Billing");
+    await submitInput("#account-redeem-code", "gift-50-abc");
     await waitFor(runtime, Codes.Machine, (c) => c.notice === "Redeemed");
 
     // spec/app/account/codes.md, "Story: Share or apply a referral"
@@ -437,7 +467,7 @@ describe("Account", () => {
     const shelfSnap = runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot())));
     expect(shelfSnap.referral?.code).toBe("ALPHA-REF");
 
-    await runtime.runPromise(Codes.Machine.use((m) => m.send({ type: "applyReferral", code: "FRIEND-2026", signIn, origin: "ByOwner", elsewhere: false })));
+    await submitInput("#account-referral-code", "FRIEND-2026");
     await waitFor(runtime, Codes.Machine, (c) => c.notice === "ReferralApplied");
   });
 
@@ -755,7 +785,19 @@ describe("Account", () => {
   });
 
   it("exposes 3-way AI mode switcher, Gemma 4 catalog, and Billing review-to-Stripe checkout inside AccountPanel (spec/app/account/billing.md, \"Story: Pay in the browser\")", async () => {
-    const { alpha, scene, runtime } = await bootFreeAccount();
+    const deleted: string[] = [];
+    const localLlm = () => ({
+      status: () => Promise.resolve({
+        deviceRamMb: 8192,
+        freeDiskMb: 12288,
+        models: PINNED_LOCAL_MODELS.map(({ id }) => ({ id, installed: id === DEFAULT_LOCAL_MODEL_ID && deleted.length === 0 })),
+      }),
+      delete: ({ modelId }: { readonly modelId: string }) => {
+        deleted.push(modelId);
+        return Promise.resolve({ ok: true });
+      },
+    });
+    const { alpha, scene, runtime } = await bootFreeAccount({ localLlm });
 
     await openAccountTab(alpha, "AI");
     expect(document.body.textContent).toContain("Language Model");
@@ -764,6 +806,16 @@ describe("Account", () => {
     expect(document.body.textContent).toContain("On-Device (Paradee)");
     expect(document.body.textContent).toContain("Gemma 4 E2B IT (Q4_0)");
     expect(document.body.textContent).toContain("Qwen 3.5 4B (Q4_K_M)");
+
+    // spec/app/account/provider.md, "Story: See where my requests go"
+    await vi.waitFor(() => expect(button("Delete")).toBeDefined());
+    await press("Delete");
+    await pressOnTop("Cancel");
+    await press("Delete");
+    expect(deleted).toEqual([]);
+    await pressOnTop("Delete model");
+    await vi.waitFor(() => expect(button("Delete")).toBeUndefined());
+    expect(deleted).toEqual([DEFAULT_LOCAL_MODEL_ID]);
 
     const localModeBtn = Array.from(document.querySelectorAll("button")).find((btn) => btn.textContent === "On-Device (Gemma 4)");
     await drawn(async () => {
@@ -833,7 +885,7 @@ describe("Account", () => {
     // spec/app/account/billing.md, "Adding from five to a thousand dollars of funds opens Stripe's page"
     // spec/app/account/billing.md, "A page the phone could not open in the browser is said so, and ends its visit as coming back does"
     scene.portalStatus = 503;
-    await press("Add funds");
+    await submitInput("#account-funds-amount", "25");
     await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.goal === "Fund" && b.notice === "BrowserUnopened");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open Stripe billing. Try again."));
     await press("Dismiss");

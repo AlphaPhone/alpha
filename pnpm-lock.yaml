@@ -311,6 +311,9 @@ importers:
       '@effect/vitest':
         specifier: 4.1.1
         version: 4.1.1(effect@4.1.1)(vitest@5.1.0)
+      '@elizaos/core':
+        specifier: link:../../.eliza/packages/core
+        version: link:../../.eliza/packages/core
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6

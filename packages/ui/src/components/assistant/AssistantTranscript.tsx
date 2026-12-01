@@ -14,6 +14,8 @@ export type AssistantTranscriptProps = Omit<ComponentProps<"div">, "children"> &
   messages: readonly TranscriptMessage[];
   /** Messages from a new turn shown after the Later boundary of an older page. */
   messagesAfterLater?: readonly TranscriptMessage[];
+  /** The send attempt that began the current turn. */
+  sendId?: number;
   /** Arms a hold on recorded message text. */
   holdMessage?: MessageHold;
   /** Facts from the current screen shown in the transcript without Alpha's signature. */
@@ -45,7 +47,15 @@ export type AssistantTranscriptProps = Omit<ComponentProps<"div">, "children"> &
  * Where the conversation is read from: whether it follows the end, the size it had when last seen, against which the end
  * is judged, and the place the owner was reading at when it does not follow.
  */
-type TranscriptScroll = { page?: string; follows: boolean; seen: { height: number; view: number }; top: number; paging?: { id: string; offset: number } };
+type TranscriptScroll = {
+  page?: string;
+  follows: boolean;
+  seen: { height: number; view: number };
+  top: number;
+  drawnTop?: number;
+  paging?: { id: string; offset: number };
+  sendId?: number;
+};
 
 function messageRow(content: HTMLElement, id: string) {
   return Array.from(content.querySelectorAll<HTMLElement>("[data-alpha-message-id]"))
@@ -62,9 +72,16 @@ function topIn(viewport: HTMLElement, row: HTMLElement) {
  * left the conversation shorter for a moment, as a finished reply put in place of its streamed words, drew it earlier.
  */
 function followEnd(viewport: HTMLElement, reading: TranscriptScroll) {
+  const top = viewport.scrollTop;
+  const limit = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+  if (top < Math.min(reading.drawnTop ?? top, limit) && (!reading.follows || (!atSeenEnd(reading, top) && !atCurrentEnd(viewport)))) {
+    reading.follows = false;
+    reading.top = top;
+  }
   const selection = viewport.ownerDocument.getSelection();
   if (reading.follows && !(selection?.anchorNode && !selection.isCollapsed && viewport.contains(selection.anchorNode))) viewport.scrollTop = viewport.scrollHeight;
   else if (!reading.follows && viewport.scrollTop < reading.top) viewport.scrollTop = reading.top;
+  reading.drawnTop = viewport.scrollTop;
   if (reading.follows || viewport.scrollHeight - viewport.clientHeight >= reading.top) {
     reading.seen = { height: viewport.scrollHeight, view: viewport.clientHeight };
   }
@@ -72,6 +89,8 @@ function followEnd(viewport: HTMLElement, reading: TranscriptScroll) {
 
 /** v119's measure (45f6bed30 model.js:5585): within 80 points of the end as the conversation was last seen. */
 const atSeenEnd = (reading: TranscriptScroll, top: number) => reading.seen.height - top - reading.seen.view < 80;
+/** Within 80 points of the current rendered end, so a growing viewport clamping scrollTop keeps following. */
+const atCurrentEnd = (viewport: HTMLElement) => viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 80;
 
 const MessageRows = memo(function MessageRows({ messages, hold }: { messages: readonly TranscriptMessage[]; hold?: MessageHold }) {
   return messages.map(({ id, ...message }) => (
@@ -85,11 +104,12 @@ const MessageRows = memo(function MessageRows({ messages, hold }: { messages: re
  * (45f6bed30 phone.css:1), so the sheet around it never stretches with the finger.
  * @model spec/app/assistant/chats.md
  */
-export function AssistantTranscript({ messages, messagesAfterLater, holdMessage, briefing, liveMessages, standing, interim, position, visible = true, status = "loaded", turn, onRetry, onEarlier, onLater, onReturnToOriginal, className, onScroll, ...props }: AssistantTranscriptProps) {
-  const scrollRef = useRef<TranscriptScroll>({ follows: true, seen: { height: 0, view: 0 }, top: 0 });
+export function AssistantTranscript({ messages, messagesAfterLater, sendId, holdMessage, briefing, liveMessages, standing, interim, position, visible = true, status = "loaded", turn, onRetry, onEarlier, onLater, onReturnToOriginal, className, onScroll, ...props }: AssistantTranscriptProps) {
+  const scrollRef = useRef<TranscriptScroll>({ follows: true, seen: { height: 0, view: 0 }, top: 0, sendId });
   const contentRef = useRef<HTMLDivElement | null>(null);
   const page = position?.page;
   const around = position?.around;
+  const hasLater = onLater !== undefined;
   const placed = useCallback((content: HTMLDivElement | null) => {
     contentRef.current = content;
     const viewport = content?.parentElement;
@@ -104,8 +124,13 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
       reading.page = page;
       reading.follows = !row;
       reading.top = viewport.scrollTop;
+      reading.drawnTop = viewport.scrollTop;
       reading.paging = undefined;
+    } else if (!hasLater && sendId !== undefined && sendId !== reading.sendId) {
+      reading.follows = true;
+      reading.drawnTop = viewport.scrollTop;
     }
+    reading.sendId = sendId;
     const follow = () => followEnd(viewport, reading);
     follow();
     if (typeof ResizeObserver === "undefined") return;
@@ -114,7 +139,7 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
     observer.observe(content);
     return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- each change to what the conversation shows is followed as it is drawn, as v119 did (45f6bed30 model.js:5561-5576), so a size the observer never sees still keeps the end
-  }, [around, page, status, visible, messages, messagesAfterLater, briefing, liveMessages, standing, interim, turn]);
+  }, [around, page, status, visible, sendId, messages, messagesAfterLater, briefing, liveMessages, standing, interim, turn, hasLater]);
   const pageFrom = (id: string | undefined, load: () => void) => {
     const content = contentRef.current;
     const viewport = content?.parentElement;
@@ -151,15 +176,16 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
         if (visible && status === "loaded") {
           const maxScroll = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
           if (reading.follows || maxScroll >= reading.top || viewport.scrollTop < maxScroll - 1) {
-            reading.follows = atSeenEnd(reading, viewport.scrollTop);
+            reading.follows = atSeenEnd(reading, viewport.scrollTop) || atCurrentEnd(viewport);
             reading.top = viewport.scrollTop;
+            reading.drawnTop = viewport.scrollTop;
           }
         }
         onScroll?.(event);
       }}
       {...props}
     >
-      <div ref={placed} className="flex min-h-full flex-col gap-5">
+      <div ref={placed} className="flex min-h-full flex-col gap-4">
         {onReturnToOriginal ? <Button variant="ghost" size="sm" className="self-start" onClick={onReturnToOriginal}>Original chat</Button> : null}
         {body()}
       </div>

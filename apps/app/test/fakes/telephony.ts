@@ -18,8 +18,8 @@ const bridges = () => import("@elizaos/os-bridges");
 export interface LoggedCall { id: number; number: string; name: string | null; date: number; type: "incoming" | "outgoing" | "missed"; seconds?: number }
 /** A voicemail the carrier delivered. */
 export interface HeldVoicemail { id: number; number: string; date: number; heard: boolean; deleted: boolean; seconds?: number; name?: string; transcript?: string; deletionWitness?: string }
-/** A text in the phone's SMS provider: received into the inbox, or sent from it. */
-export interface Text { id: number; thread: number; address: string; box: "inbox" | "sent"; date: number; body: string; read: boolean; pictures?: number }
+/** A text in the phone's SMS provider: received into the inbox, or sent from it; in a group, `members` are the conversation's people and `address` its sender. */
+export interface Text { id: number; thread: number; address: string; box: "inbox" | "sent"; date: number; body: string; read: boolean; pictures?: number; members?: string[] }
 /** A contact in the address book. */
 export interface Person { id: string; displayName: string; givenName: string; familyName: string; phoneNumbers: { number: string; type: string }[]; emailAddresses: { address: string; type: string }[]; notes?: string; starred?: boolean; revision: number }
 /** A call Telecom holds. */
@@ -69,6 +69,7 @@ export interface TelephonyScene {
   editable: boolean;
   /** While this waits, Android has queued the contact deletion and still holds the contact. */
   holdContactDeletion: Promise<void> | undefined;
+  readContacts?: (query: string) => Promise<void>;
   /** The phone's own contact editor, each time it was opened: on a new contact, or on the contact named. */
   editors: string[];
   people: Person[];
@@ -222,7 +223,7 @@ function telephony(world: TelephonyScene): Faked {
     };
     const thread = (number: number) => {
       const rows = world.texts.filter((one) => one.thread === number).sort((x, y) => y.date - x.date);
-      return { id: `thread:${number}`, date: rows[0].date, messageCount: rows.length, snippet: rows[0].body, unread: rows.some((one) => !one.read), addresses: [rows[0].address] };
+      return { id: `thread:${number}`, date: rows[0].date, messageCount: rows.length, snippet: rows[0].body, unread: rows.some((one) => !one.read), addresses: rows.find((one) => one.members)?.members ?? [rows[0].address] };
     };
     const message = (one: Text) => ({
       id: `sms:${one.id}`, kind: "sms", threadId: `thread:${one.thread}`, direction: one.box === "inbox" ? "incoming" : "outgoing",
@@ -360,9 +361,12 @@ function telephony(world: TelephonyScene): Faked {
         const { smsBindingHash } = await bridges();
         const bindingHash = await smsBindingHash({ recipients: recipients as never, body, subscriptionId });
         world.sent.push({ operationId, recipients, body });
-        const thread = world.texts.find((one) => one.address === recipients[0])?.thread ?? Math.max(0, ...world.texts.map((one) => one.thread)) + 1;
+        const group = recipients.length > 1 ? [...recipients] : undefined;
+        const sameMembers = (one: Text) => group === undefined ? one.members === undefined && one.address === recipients[0]
+          : one.members?.length === group.length && group.every((number) => one.members?.includes(number));
+        const thread = world.texts.find(sameMembers)?.thread ?? Math.max(0, ...world.texts.map((one) => one.thread)) + 1;
         const submitted = world.holdSmsSubmission;
-        if (!submitted) world.texts.push({ id: Math.max(0, ...world.texts.map((one) => one.id)) + 1, thread, address: recipients[0], box: "sent", date: Math.max(1_700_000_400_000 + world.sent.length, ...world.texts.map((one) => one.date + 1)), body, read: true });
+        if (!submitted) world.texts.push({ id: Math.max(0, ...world.texts.map((one) => one.id)) + 1, thread, address: recipients[0], box: "sent", date: Math.max(1_700_000_400_000 + world.sent.length, ...world.texts.map((one) => one.date + 1)), body, read: true, ...(group ? { members: group } : {}) });
         const parts = recipients.map((_number, recipientIndex) => ({ index: recipientIndex, recipientIndex, partIndex: 0, sent: submitted ? "unknown" : "success", delivery: "unknown" }));
         const record = { kind: "sms-send", operationId, subscriptionId, bindingHash, status: submitted ? "submitted" : "sent", parts, createdAt: 1_700_000_400_000 };
         world.journal.set(operationId, record);
@@ -410,7 +414,8 @@ function contacts(world: TelephonyScene, now: () => number): Faked {
         world.contacts = true;
         return Promise.resolve(status());
       },
-      list: ({ query, limit, cursor }) => {
+      list: async ({ query, limit, cursor }) => {
+        if (world.readContacts) await world.readContacts(query);
         const q = query.toLowerCase();
         const digits = query.replace(/[^\d+]/g, "");
         const found = world.people.filter((one) => one.displayName.toLowerCase().includes(q) || (digits !== "" && one.phoneNumbers.some((phone) => phone.number.replace(/[^\d+]/g, "").includes(digits)))).sort((x, y) => Number(x.id) - Number(y.id));

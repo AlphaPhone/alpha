@@ -6,6 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { defineRoutes } from "@elizaos/agent";
+import { validateToolArgs } from "@elizaos/core";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
@@ -796,6 +797,70 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     const syncedTimer = syncedSnapshot.timers.find((entry) => entry.id === "partial-timer");
     expect({ sound: syncedAlarm?.sound, label: syncedAlarm?.label, status: syncedTimer?.status, remainingMs: syncedTimer?.remainingMs })
       .toEqual({ sound: "radar", label: "", status: "ready", remainingMs: 60_000 });
+  });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("alerts a dated reminder from chat at its due time unless the model says no alert, and lets a new time fire afresh", async () => {
+    const nowMs = Date.UTC(2026, 10, 24, 15, 0, 0);
+    const { store, runtime, action, routes } = createRemindersTestHarness(nowMs, []);
+    const run = async (parameters: Record<string, unknown>) => {
+      const checked = validateToolArgs(action, parameters);
+      expect(checked.errors).toEqual([]);
+      const result = await action.handler(runtime, emptyMessage(""), emptyState, { parameters: checked.args as never });
+      return (result?.data as { item: ReminderItemRecord }).item;
+    };
+
+    expect(action.parameters?.find((p) => p.name === "alertMinutes")?.schema)
+      .toEqual({ anyOf: [{ type: "integer", minimum: 0, maximum: 1440 }, { type: "null" }] });
+
+    const dated = await run({ op: "create", title: "Pay rent", dueDate: "2026-11-24", dueMinute: 18 * 60 });
+    const early = await run({ op: "create", title: "Standup", dueDate: "2026-11-24", dueMinute: 19 * 60, alertMinutes: 15 });
+    const silent = await run({ op: "create", title: "Silent task", dueDate: "2026-11-24", dueMinute: 20 * 60, alertMinutes: null });
+    const undated = await run({ op: "create", title: "Read book" });
+    const scheduledUndated = await run({ op: "update", id: undated.id, dueDate: "2026-11-25", dueMinute: 10 * 60 });
+    const silenced = await run({ op: "update", id: early.id, alertMinutes: null });
+    expect([dated, early, silent, undated, scheduledUndated, silenced].map((item) => item.alertMinutes)).toEqual([0, 15, null, null, 0, null]);
+
+    store.updateItem(dated.id, { snoozedUntilMs: nowMs + 600_000, notifiedAtMs: nowMs - 60_000 });
+    expect(await run({ op: "update", id: dated.id, dueDate: "2026-11-25", dueMinute: 18 * 60 })).toMatchObject({ snoozedUntilMs: null, notifiedAtMs: null });
+
+    store.updateItem(dated.id, { snoozedUntilMs: nowMs + 600_000, notifiedAtMs: nowMs - 60_000 });
+    const rescheduledViaPatch = await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", {
+      params: { id: dated.id },
+      body: { dueMinute: 19 * 60 },
+    });
+    expect(rescheduledViaPatch.status).toBe(200);
+    expect(rescheduledViaPatch.body.item).toMatchObject({ snoozedUntilMs: null, notifiedAtMs: null });
+  });
+
+  it("acts on a reminder only when the model names which one, preferring an exact title, then open reminders, and completed ones to reopen (spec/agent/index.md, \"Story: Run Alpha's agent on the phone\")", async () => {
+    const { store, runtime, action } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15, 0, 0), []);
+    const run = (parameters: Record<string, unknown>) => action.handler(runtime, emptyMessage(""), emptyState, { parameters: parameters as never });
+    const doneMilk = store.createItem({ title: "Buy milk" });
+    store.completeItem(doneMilk.id, "UTC");
+    const openMilk = store.createItem({ title: "Buy milk" });
+    const milk = () => Object.fromEntries(store.getReminders().items.map(({ id, flagged, completed }) => [id, { flagged, completed }]));
+
+    expect((await run({ op: "flag", title: "Buy milk", flagged: true }))?.success).toBe(true);
+    expect(milk()).toEqual({ [doneMilk.id]: { flagged: false, completed: true }, [openMilk.id]: { flagged: true, completed: false } });
+
+    expect((await run({ op: "reopen", title: "Buy milk" }))?.success).toBe(true);
+    const bothOpen = { [doneMilk.id]: { flagged: false, completed: false }, [openMilk.id]: { flagged: true, completed: false } };
+    expect(milk()).toEqual(bothOpen);
+
+    expect((await run({ op: "complete", title: "Buy milk" }))?.success).toBe(false);
+    expect(milk()).toEqual(bothOpen);
+
+    const bread = store.createItem({ title: "Buy oat bread" });
+    expect((await run({ op: "delete", title: "Buy" }))?.success).toBe(false);
+    expect(Object.keys(milk())).toEqual(expect.arrayContaining([doneMilk.id, openMilk.id, bread.id]));
+
+    const finished = store.createItem({ title: "Water basil" });
+    store.completeItem(finished.id, "UTC");
+    const upcoming = store.createItem({ title: "Water basil tomorrow" });
+    expect((await run({ op: "delete", title: "Water basil" }))?.success).toBe(true);
+    expect(Object.keys(milk())).toEqual(expect.arrayContaining([upcoming.id]));
+    expect(Object.keys(milk())).not.toContain(finished.id);
   });
 });
 

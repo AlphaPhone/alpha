@@ -135,6 +135,23 @@ pure def alwaysEnabledOnlyAfterEveryGate(s: Os): bool =
   s.enabled implies (s.staged and everyGate(s.gates))
 ```
 
+### A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release
+
+The release owner's reviewed ledger is replayed from the start. Later
+production releases carry the updater enrolled only when the replay ends
+steady, with the updater on, every gate and all four drills passed, the
+known-good release being the baseline the owner reviewed, and the published
+update one that the qualification applied and that is newer than the
+baseline.
+
+```quint
+pure def qualifiedForEnrollment(s: Os, baseline: ImageRecord, published: int): bool =
+  s.enabled and everyGate(s.gates) and allDrillsPassed(s) and s.apply == Steady
+    and s.knownGood == baseline.build and baseline.product == pinned.product and baseline.device == pinned.device
+    and baseline.certificate == pinned.certificate and baseline.avb == pinned.avb and not(baseline.wipe)
+    and s.applied.contains(published) and published > baseline.build
+```
+
 ### Physical recovery has passed only with all four drills passed
 
 ```quint

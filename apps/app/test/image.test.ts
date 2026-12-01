@@ -1,17 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { Cause, Effect, Exit } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
-import { aosp, otaArguments, place } from "../scripts/aosp.ts";
+import { aosp, otaArguments, place, reviewedPixelEnrollment } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import {
-  type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osArchiveUrl, osBuildOf,
-  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, readBack, release,
+  type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osArchiveUrl, osBuildOf,
+  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, readBack, release, withPixelSigningKeys,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
 
@@ -70,6 +70,9 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(admittedDescriptor.said).not.toContain("INSTALL_SELF_UPDATES");
     expect(await stageWith({ packageName: "com.example.launcher", defaultPermissions: grants }))
       .toMatchObject({ ok: false, tag: "StageRefused", problems: [expect.stringContaining("not Alpha's launcher")] });
+    const production = join(directory, "production.json");
+    expect(await run("descriptor", "--apk-sha256", digest("launcher"), "--certificate-sha256", digest("signer"), "--output", production)).toMatchObject({ ok: true });
+    expect(JSON.parse(readFileSync(production, "utf8"))).toEqual(descriptor({ defaultPermissions: grants, privilegedPermissions: alphaPrivileged }));
   });
 });
 
@@ -628,10 +631,92 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
     const bits = Object.fromEntries([...names, "apex_payload", "avb", "alphaphone_app"].map((name) => [name, 2048]));
     const enrolled = { certificates, avbSha256: digestOf(avb.avb), appSigner, bits, publicDirectory: committed };
     // spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"
-    expect(custodyProof({ secrets, enrolled, scratch: directory }).custody).toEqual({ pairs: 12, matching: 12, distinct: true, testKeys: false });
+    const existing = readdir(directory).sort();
+    expect(() => withPixelSigningKeys({ secrets, enrolled, scratch: directory }, (material, proof) => {
+      expect(proof.custody).toEqual({ pairs: 12, matching: 12, distinct: true, testKeys: false });
+      expect(statSync(material).mode & 0o777).toBe(0o700);
+      expect(readdir(material).sort()).toEqual([
+        ...names.flatMap((name) => [`${name}.pk8`, `${name}.x509.pem`]),
+        ...["apex_payload", "avb"].flatMap((name) => [`${name}.avbpubkey`, `${name}.pem`, `${name}.pub.pem`]),
+        "avb_pkmd.bin",
+      ].sort());
+      expect(readdir(material).every((name) => (statSync(join(material, name)).mode & 0o777) === 0o600)).toBe(true);
+      const key = openssl("pkcs8", "-nocrypt", "-inform", "DER", "-in", join(material, "platform.pk8"));
+      expect(createPublicKey(key).export({ type: "spki", format: "der" })).toEqual(
+        createPublicKey(readFileSync(join(committed, "platform.x509.pem"))).export({ type: "spki", format: "der" }),
+      );
+      expect(readFileSync(join(material, "avb_pkmd.bin"))).toEqual(avb.avb);
+      throw new Error("signing stopped");
+    })).toThrow("signing stopped");
+    expect(readdir(directory).sort()).toEqual(existing);
     copyFileSync(join(committed, "media.x509.pem"), join(committed, "platform.x509.pem"));
     expect(custodyProof({ secrets, enrolled, scratch: directory }).custody).toEqual({ pairs: 12, matching: 11, distinct: true, testKeys: false });
+    expect(readdir(directory).sort()).toEqual(existing);
   }, 300_000);
+});
+
+it("admits reviewed production enrollment after every gate and refuses edited receipts or a fabricated ledger state (spec/release/os.md, \"The updater is enabled only when every gate has passed\"; spec/release/os.md, \"A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release\")", () => {
+  const directory = scratch();
+  mkdirSync(join(directory, "aosp/release-evidence"), { recursive: true });
+  const evidenceFile = (name: string, contents: unknown) => {
+    const file = `aosp/release-evidence/${name}.json`;
+    return { file, sha256: digestOf(readFileSync(write(directory, file, contents))) };
+  };
+  const { product, device, certificate, avb } = Os.pinned;
+  const baseline = { build: 1, product, device, certificate, avb, wipe: false };
+  const newer = { ...baseline, build: 2 };
+  const gates = {
+    "signed-image": "SignedImage", channel: "ChannelGate", trust: "Trust", selinux: "Selinux", engine: "Engine",
+    "cache-retention": "CacheRetention", "candidate-recovery": "CandidateRecovery", "physical-recovery": "PhysicalRecovery",
+  } as const;
+  const drills = {
+    "signed-update": "SignedUpdate", "interrupted-update": "InterruptedUpdate", "compatible-rollback": "CompatibleRollback", "stock-recovery": "StockRecovery",
+  } as const;
+  const world = ledger<Os.Os, Os.Event>(Os, join(directory, "aosp/release-evidence/ledger.json"));
+  const events: Os.Event[] = [
+    { type: "stage", profile: Os.pinned }, { type: "check", base: Os.stock, goal: baseline },
+    { type: "startApply" }, { type: "finish" }, { type: "retainKnownGood" },
+    { type: "check", base: baseline, goal: newer }, { type: "startApply" }, { type: "interrupt" }, { type: "resume" }, { type: "finish" },
+    { type: "fallback", toStock: false, image: "" }, { type: "fallback", toStock: true, image: Os.stockFactoryImage },
+    ...Object.values(drills).map((drill): Os.Event => ({ type: "recordDrill", drill, passed: true })),
+    ...Object.values(gates).map((gate): Os.Event => ({ type: "pass", gate })), { type: "enable" },
+  ];
+  for (const event of events) world.take(event);
+  const ledgerRef = { file: "aosp/release-evidence/ledger.json", sha256: digestOf(readFileSync(join(directory, "aosp/release-evidence/ledger.json"))) };
+  const fingerprint = (number: number) => `Alpha/alpha_stallion_phone/stallion:17/cp2a/${number}:user/release-keys`;
+  const otaSha256 = digest("baseline.zip");
+  const knownGood = evidenceFile("known-good", {
+    build: { fingerprint: fingerprint(1), dateUtc: 1 }, product, device, certificates: { releasekey: certificate },
+    verifiedBoot: { publicKeySha256: avb }, artifacts: { ota: { sha256: otaSha256 } },
+  });
+  write(directory, "aosp/pixel10a-ota-channel.json", {
+    recovery: { knownGoodRelease: { buildFingerprint: fingerprint(1), otaSha256, recordFile: knownGood.file } },
+    drills: { signedUpdate: "passed", interruptedUpdate: "passed", compatibleRollback: "passed", stockRecovery: "passed" },
+  });
+  const sourceLockSha256 = digest("aosp-source-lock");
+  write(directory, "aosp/pixel10a-release.json", { sourceLock: { sha256: sourceLockSha256 } });
+  const manifest = evidenceFile("published", {
+    schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip"), buildFingerprint: fingerprint(2),
+    buildTimestamp: 2, sizeBytes: 1900, sha256: digest("update.zip"),
+  });
+  const report = evidenceFile("drill-report", { result: "test receipt" });
+  const approval = {
+    schema: 1, ledger: ledgerRef, knownGood, manifest, sourceLockSha256, productMakefileSha256: digest("makefile"),
+    publication: { run: "42", attempt: "1", commit: "a".repeat(40) },
+    evidence: Object.fromEntries([...Object.keys(drills), ...Object.keys(gates)].map((name) => [name, report])),
+  };
+  const approvalFile = write(directory, "aosp/pixel10a-enrollment.json", approval);
+  expect(reviewedPixelEnrollment(directory)).toEqual({
+    qualificationSha256: digestOf(readFileSync(approvalFile)), productMakefileSha256: approval.productMakefileSha256,
+    manifestFile: join(directory, manifest.file), manifestUrl: Os.pinned.manifest, certificateSha256: certificate,
+    publishRun: "42", publishAttempt: "1", publishCommit: "a".repeat(40),
+  });
+  const forged = evidenceFile("skipped-gates", { state: { enabled: true }, taken: events.filter((event) => event.type !== "pass") });
+  write(directory, "aosp/pixel10a-enrollment.json", { ...approval, ledger: forged });
+  expect(() => reviewedPixelEnrollment(directory)).toThrow("cannot be replayed");
+  write(directory, "aosp/pixel10a-enrollment.json", approval);
+  evidenceFile("drill-report", { result: "changed after review" });
+  expect(() => reviewedPixelEnrollment(directory)).toThrow("The reviewed enrollment file changed");
 });
 
 describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a preserving OS update\")", () => {
@@ -653,6 +738,29 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     execFileSync("zip", ["-qrX", join(directory, `${name}.zip`), "."], { cwd: root });
     return join(directory, `${name}.zip`);
   };
+
+  it("refuses Pixel archives that select an executable tool, bring a hook or target user data before signing", () => {
+    // spec/release/os.md, "The build keeps its own APK signers and verified-boot keys, replaces no data or trust-state partition, and brings no signing hook of its own"
+    const directory = scratch();
+    const misc = "ab_update=true\navb_avbtool=avbtool\ntool_extensions=vendor/google_devices/stallion/../common\n";
+    const admitted = {
+      "META/misc_info.txt": misc, "META/ab_partitions.txt": "system\nvendor\n", "META/liblz4.so": "incremental library",
+      "SYSTEM/build.prop": "ro.system.build.type=user\n",
+    };
+    expect(() => admitPixelTargetFiles(zipped(directory, "pixel-user", admitted))).not.toThrow();
+    for (const [name, updates] of [
+      ["tool", { "META/misc_info.txt": misc.replace("avb_avbtool=avbtool", "avb_avbtool=/unreviewed/avbtool") }],
+      ["helper", { "META/misc_info.txt": `${misc}avb_boot_add_hash_footer_args=--signing_"helper" helper\n` }],
+      ["extension", { "META/misc_info.txt": misc.replace("vendor/google_devices/stallion/../common", "other") }],
+      ["hook", { "META/releasetools.pyc": "unreviewed" }],
+      ["library", { "META/custom/liblz4.so": "unreviewed" }],
+      ["incremental-library", { "META/misc_info.txt": `${misc}enable_lz4diff=true\n` }],
+      ["data", { "META/ab_partitions.txt": "system\nuserdata\n" }],
+      ["debug", { "SYSTEM/build.prop": "ro.build.type=userdebug\n" }],
+    ] as const) {
+      expect(() => admitPixelTargetFiles(zipped(directory, name, { ...admitted, ...updates }))).toThrow(ReleaseRefused);
+    }
+  });
 
   it("admits only the reviewed text of a plan that names one reviewed build, a reviewed producer and the pinned tools", async () => {
     const bytes = text(plan);

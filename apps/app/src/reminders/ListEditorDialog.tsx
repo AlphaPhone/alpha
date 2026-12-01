@@ -9,23 +9,24 @@ import { LIST_COLORS, LIST_ICONS, ListIcon, listColorBadgeClass, listColorLabel,
 export function ListEditorDialog({
   open,
   initial,
+  canSubmit,
   onClose,
   onSubmit,
 }: {
   readonly open: boolean;
   readonly initial: ReminderListRecord | null;
+  readonly canSubmit: boolean;
   readonly onClose: () => void;
-  readonly onSubmit: (name: string, color: ReminderListColor, icon: ReminderListIcon) => void;
+  readonly onSubmit: (name: string, color: ReminderListColor, icon: ReminderListIcon) => Promise<boolean>;
 }) {
   const [name, setName] = useState(initial?.name ?? "");
   const [color, setColor] = useState<ReminderListColor>(initial?.color ?? "blue");
   const [icon, setIcon] = useState<ReminderListIcon>(initial?.icon ?? "list");
   const trimmed = name.trim();
 
-  function handleSave() {
-    if (trimmed === "") return;
-    onSubmit(trimmed, color, icon);
-    onClose();
+  async function handleSave() {
+    if (!canSubmit || trimmed === "") return;
+    if (await onSubmit(trimmed, color, icon)) onClose();
   }
 
   return (
@@ -45,7 +46,7 @@ export function ListEditorDialog({
               value={name}
               placeholder="List name"
               onChange={(event) => setName(event.target.value)}
-              onKeyDown={(event) => { if (event.key === "Enter") handleSave(); }}
+              onKeyDown={(event) => { if (event.key === "Enter") void handleSave(); }}
             />
           </div>
           <div className="flex flex-col gap-2">
@@ -95,7 +96,7 @@ export function ListEditorDialog({
           </div>
           <div className="grid grid-cols-2 gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
-            <Button type="button" disabled={trimmed === ""} onClick={handleSave}>{initial ? "Save list" : "Create list"}</Button>
+            <Button type="button" disabled={!canSubmit || trimmed === ""} onClick={() => { void handleSave(); }}>{initial ? "Save list" : "Create list"}</Button>
           </div>
         </div>
       </DialogContent>

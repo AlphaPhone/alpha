@@ -1,14 +1,15 @@
 {
   "key": "alpha/app/account/session@1",
   "spec": "spec/app/account/session.md",
-  "shape": "065b61bf3ef04c97",
+  "shape": "b9e4d47b5edd6b16",
   "sealed": {
-    "shape": "065b61bf3ef04c97",
-    "state": "dbec15a73ce3f208"
+    "shape": "b9e4d47b5edd6b16",
+    "state": "e979229408303954"
   },
   "state": {
     "account": 913957304,
-    "signIn": 1,
+    "signIn": 3,
+    "authority": "[\"org-1\",\"user-1\",\"cred-1\"]",
     "how": "Email",
     "restored": true,
     "endsAt": 4102444800000,
@@ -16,7 +17,7 @@
     "known": true,
     "store": {
       "status": "Loaded",
-      "ticket": 1
+      "ticket": 3
     },
     "work": "Resting",
     "deferred": false,
@@ -25,18 +26,86 @@
     "pendingHow": "Email",
     "pendingCreated": false,
     "ending": "ByOwner",
-    "ticket": 0,
+    "ticket": 4,
     "leave": {
       "showing": false,
-      "revision": 1,
+      "revision": 0,
       "shown": 0
     },
     "notice": "Quiet",
     "devices": false,
     "trouble": "Fine"
   },
+  "earlier": [
+    {
+      "from": "8ae522356",
+      "until": "97426e278 (#2015)",
+      "state": {
+        "account": 913957304,
+        "signIn": 1,
+        "how": "Email",
+        "restored": true,
+        "endsAt": 4102444800000,
+        "created": false,
+        "known": true,
+        "store": {
+          "status": "Loaded",
+          "ticket": 1
+        },
+        "work": "Resting",
+        "deferred": false,
+        "since": 0,
+        "pending": 0,
+        "pendingHow": "Email",
+        "pendingCreated": false,
+        "ending": "ByOwner",
+        "ticket": 0,
+        "leave": {
+          "showing": false,
+          "revision": 1,
+          "shown": 0
+        },
+        "notice": "Quiet",
+        "devices": false,
+        "trouble": "Fine"
+      },
+      "reads": {
+        "account": 913957304,
+        "signIn": 1,
+        "authority": "[\"org-1\",\"user-1\",\"cred-1\"]",
+        "how": "Email",
+        "restored": true,
+        "endsAt": 4102444800000,
+        "created": false,
+        "known": true,
+        "store": {
+          "status": "Loaded",
+          "ticket": 2
+        },
+        "work": "Resting",
+        "deferred": false,
+        "since": 0,
+        "pending": 0,
+        "pendingHow": "Email",
+        "pendingCreated": false,
+        "ending": "ByOwner",
+        "ticket": 0,
+        "leave": {
+          "showing": false,
+          "revision": 2,
+          "shown": 0
+        },
+        "notice": "Quiet",
+        "devices": false,
+        "trouble": "Fine"
+      }
+    }
+  ],
   "kept": [
     "account",
-    "signIn"
+    "authority",
+    "signIn",
+    "endsAt",
+    "ticket"
   ]
 }
