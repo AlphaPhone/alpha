@@ -148,15 +148,18 @@ pure def show(s: Messages): Moved = askThreads(false, { ...s, front: true, pane:
 
 ### Moving to another pane, or leaving Messages, forgets what the phone said and refuses its late answers
 
+Moving to another pane also forgets the conversation to come back to from
+Contacts; leaving Messages keeps it, for Contacts to hand back.
+
 ```quint
 pure def cleared(pane: Pane, s: Messages): Messages =
   { ...s, pane: pane, thread: 0, threads: 0, moreThreads: false, shown: blankPage, earlier: false, confirming: false,
     choices: 0, moreChoices: false, list: R::drop(s.list), page: R::drop(s.page), picker: R::drop(s.picker), offeredPicture: 0,
-    newDraft: { ...blankNew, visit: s.newDraft.visit }, people: false }
+    newDraft: { ...blankNew, visit: s.newDraft.visit }, people: false, returning: 0 }
 
 pure def canLeave(s: Messages): bool = s.front
 
-pure def leave(s: Messages): Messages = { ...cleared(Threads, s), front: false, searching: false }
+pure def leave(s: Messages): Messages = { ...cleared(Threads, s), front: false, searching: false, returning: s.returning }
 ```
 
 ### The filter chip and the search start a new list, and Retry reads it again
@@ -371,7 +374,7 @@ pure def askPage(further: bool, s: Messages): Moved =
   val page = R::ask(s.page)
   { state: { ...s, page: page }, out: List(ReadConversation({ ticket: page.ticket, thread: s.thread, further: further })) }
 
-pure def openConversation(thread: int, s: Messages): Moved = askPage(false, { ...cleared(Conversation, s), thread: thread, returning: 0 })
+pure def openConversation(thread: int, s: Messages): Moved = askPage(false, { ...cleared(Conversation, s), thread: thread })
 
 pure def canOpenThread(s: Messages, thread: int): bool = showingPane(s, Threads) and s.threads > 0 and thread > 0
 
@@ -750,7 +753,10 @@ pure def stepOpeningAPersonOnlyRemembersTheConversation(before: Messages, via: s
 When the contact or the new contact opened from a conversation is closed or
 saved in Contacts, Contacts hands back and Messages opens that conversation
 again, reading its messages and their names afresh; the phone's own contact
-editor does not hand back. Opening any conversation forgets it.
+editor does not hand back. Messages holds that conversation only while it
+shows it, while it is away, or on the list it comes back to, and moving to
+any pane forgets it: Back from the conversation, opening any conversation,
+or starting a new message.
 
 ```quint
 pure def canReturnToPerson(s: Messages): bool = showingPane(s, Threads) and readable(s) and s.returning > 0 and not(removing(s))
@@ -760,6 +766,9 @@ pure def returnToPerson(s: Messages): Moved = openConversation(s.returning, s)
 pure def stepComingBackOpensThatConversation(before: Messages, via: str, after: Messages): bool =
   via == "returnToPerson" implies (before.returning > 0 and after.pane == Conversation
     and after.thread == before.returning and after.returning == 0 and after.page.status == R::Loading)
+
+pure def alwaysTheConversationToComeBackToIsHeldOnlyOnItsWay(s: Messages): bool =
+  s.returning > 0 implies (s.pane == Threads or (s.pane == Conversation and s.thread == s.returning))
 ```
 
 ### A group can list its people, and a person handed to Contacts can be waited for
