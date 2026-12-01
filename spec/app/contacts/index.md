@@ -21,7 +21,8 @@ blank screen.
 
 The list as last read, with its filter and filter chip, and whether the
 phone lets Alpha write contacts; the open contact as the phone holds it; the
-form; and the one change being written. A sheet
+form; the one change being written; and whether what is showing was
+brought from Messages, to hand back there. A sheet
 counts what a contact has: a name, phone numbers, email addresses and
 notes, and says whether its notes can be read and edited here.
 
@@ -42,7 +43,7 @@ type Contacts = {
   list: R::Read, rows: int, more: bool, sought: bool, chip: Chip, editable: bool,
   opened: bool, contact: str, card: R::Read, held: Sheet, confirming: bool,
   form: Form, sheet: Sheet, dirty: bool,
-  write: A::Attempt, change: Change,
+  write: A::Attempt, change: Change, brought: bool,
 }
 
 pure val blankSheet: Sheet = { names: 0, phones: 0, emails: 0, notes: 0, notable: true }
@@ -52,7 +53,7 @@ pure val initial: Contacts = {
   list: R::unread, rows: 0, more: false, sought: false, chip: Everyone, editable: false,
   opened: false, contact: "", card: R::unread, held: blankSheet, confirming: false,
   form: Shut, sheet: blankSheet, dirty: false,
-  write: A::plan(0), change: Create,
+  write: A::plan(0), change: Create, brought: false,
 }
 ```
 
@@ -61,7 +62,8 @@ pure val initial: Contacts = {
 A read of the list or of one contact under its ticket, Android's prompt for
 address-book access, Android's Settings, Phone or Messages opened with a
 number filled in, the phone's own contact editor on a new contact or the
-open one, and one change to the address book under its number.
+open one, one change to the address book under its number, and Messages
+shown again when what it brought is done.
 
 ```quint
 type Effect =
@@ -71,6 +73,7 @@ type Effect =
   | Open({ app: Reach })
   | Editor({ fresh: bool })
   | Write({ id: int, change: Change, contact: str })
+  | Return
 
 type Moved = { state: Contacts, out: List[Effect] }
 
@@ -127,11 +130,13 @@ pure def show(s: Contacts): Moved =
 
 ### Leaving Contacts forgets the rows and the open contact, and keeps a form the owner was filling in
 
+It also forgets that Messages brought what was showing.
+
 ```quint
 pure def canLeave(s: Contacts): bool = s.front
 
 pure def leave(s: Contacts): Contacts =
-  { ...s, front: false, rows: 0, more: false, opened: false, held: blankSheet, confirming: false }
+  { ...s, front: false, rows: 0, more: false, opened: false, held: blankSheet, confirming: false, brought: false }
 ```
 
 ### A refresh reads the list again and keeps the rows shown until it answers
@@ -395,6 +400,32 @@ pure def stepReachingOnlyOpens(before: Contacts, via: str, after: Contacts, out:
   via == "reach" implies (after == before and not(writes(out)))
 ```
 
+### A contact named by Messages opens on its card, and closing what Messages brought hands back to it
+
+Messages names the contact that holds a number of one of its
+conversations, and Contacts opens that contact as it opens one from its
+list, without waiting for the list. Back from a contact or a new contact
+Messages brought closes it and shows Messages again, instead of the list,
+except while a change to it is being written.
+
+```quint
+pure def canShowNamed(s: Contacts, contact: str): bool =
+  readable(s) and contact != "" and not(s.opened) and s.form == Shut and not(s.confirming)
+
+pure def showNamed(s: Contacts, contact: str): Moved = readCard(contact, { ...s, brought: true })
+
+pure def canReturnBrought(s: Contacts): bool = s.brought and not(pending(s))
+
+pure def returnBrought(s: Contacts): Moved =
+  { state: { ...s, brought: false, opened: false, held: blankSheet, confirming: false, form: Shut, sheet: blankSheet, dirty: false },
+    out: List(Return) }
+
+pure def alwaysWhatMessagesBroughtIsShowing(s: Contacts): bool = s.brought implies s.front
+
+pure def stepOnlyWhatMessagesBroughtHandsBack(before: Contacts, via: str, after: Contacts, out: List[Effect]): bool =
+  out.some(e => match e { | Return => true | _ => false }) implies (before.brought and not(after.brought))
+```
+
 ### What is shown of a contact is what the phone last said, and nothing while it is closed
 
 ```quint
@@ -446,6 +477,20 @@ pure def stepTheFormOpensOnlyWhereAlphaMayWrite(before: Contacts, via: str, afte
   (before.form == Shut and after.form != Shut) implies before.editable
 
 pure def sometimesTheEditorIsHandedOver(s: Contacts): bool = shown(s) and not(s.editable) and s.list.status == R::Loaded
+```
+
+### A number handed from Messages starts a new contact holding it
+
+Where the phone lets Alpha write contacts, the form opens holding the number,
+for the owner to name and save. Where it does not, the phone's own contact
+editor opens on a new contact, and the owner types the number there.
+
+```quint
+pure def canAddNumber(s: Contacts): bool = canCompose(s)
+
+pure def addNumber(s: Contacts): Contacts = { ...compose(s), sheet: { ...blankSheet, phones: 1 }, dirty: true, brought: true }
+
+pure def sometimesANumberHandedOver(s: Contacts): bool = s.brought and s.form == Adding and s.sheet.phones == 1 and s.sheet.names == 0
 ```
 
 ### The form takes a name, several numbers and addresses, and notes only where the contact's notes are available
@@ -592,7 +637,8 @@ If Android queues a deletion, the change stays pending until the receipt
 for that deletion settles. A deleted receipt confirms it. A kept contact
 or a conflict refuses it.
 When no answer can be trusted the form, the question and the contact close,
-and Contacts says the outcome is unknown.
+and Contacts says the outcome is unknown. A contact added or changed that
+Messages brought hands back to Messages once it is made.
 
 ```quint
 pure def canWriteAnswered(s: Contacts, id: int): bool = A::canConclude(s.write, id)
@@ -609,7 +655,8 @@ pure def writeAnswered(s: Contacts, id: int, made: bool, known: bool): Moved =
       { ...s, write: write, form: Shut, sheet: blankSheet, dirty: false, opened: false, held: blankSheet, confirming: false }
     else if (s.change == Remove) { ...s, write: write, opened: false, held: blankSheet }
     else { ...s, write: write, form: Shut, sheet: blankSheet, dirty: false }
-  if (write.outcome == A::Confirmed and readable(after)) bookChanged(after)
+  if (write.outcome == A::Confirmed and s.brought and s.change != Remove) returnBrought(after)
+  else if (write.outcome == A::Confirmed and readable(after)) bookChanged(after)
   else { state: after, out: List() }
 ```
 

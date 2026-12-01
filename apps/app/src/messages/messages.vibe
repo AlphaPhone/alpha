@@ -16,7 +16,9 @@ import { type Dialer, dialing, grantOf } from "../comms/index.vibe"
 import { type Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe"
 import { on, visiting } from "../comms/index.vibe"
 import { displayNumber, matches } from "../comms/index.vibe"
-import { pageAddressBook } from "../contacts/contacts.vibe"
+import { Rows, blankForm, pageAddressBook } from "../contacts/contacts.vibe"
+import * as Contacts from "../../gen/app__contacts.effect.vibe"
+import { sameNumber } from "../comms/index.vibe"
 
 module nativeNotice {
   import { type PluginListenerHandle, registerPlugin } from "@capacitor/core"
@@ -129,9 +131,10 @@ export interface Texts {
   readonly choicesNext: ContactCursor | undefined
   readonly typed: string
   readonly names: ReadonlyMap<string, string>
+  readonly naming: boolean
 }
 
-const empty: Texts = { threads: [], threadsNext: undefined, sought: "", messagesThread: 0, messages: [], messagesNext: undefined, chosen: "", copyRequest: undefined, deleteTarget: undefined, choices: [], choicesNext: undefined, typed: "", names: new Map() }
+const empty: Texts = { threads: [], threadsNext: undefined, sought: "", messagesThread: 0, messages: [], messagesNext: undefined, chosen: "", copyRequest: undefined, deleteTarget: undefined, choices: [], choicesNext: undefined, typed: "", names: new Map(), naming: false }
 
 /** A conversation's title: the contacts' names for its numbers, and readable numbers for the rest. */
 export function titleOf(addresses: ReadonlyArray<string>, names: ReadonlyMap<string, string>): string {
@@ -139,7 +142,7 @@ export function titleOf(addresses: ReadonlyArray<string>, names: ReadonlyMap<str
 }
 
 interface NewRecipientScope { readonly visit: number; readonly recipient: number; readonly contacts: boolean }
-interface NewRecipientTitle extends NewRecipientScope { readonly title: string; readonly numbers: string }
+interface NewRecipientTitle extends NewRecipientScope { readonly title: string; readonly numbers: string; readonly names: ReadonlyMap<string, string> }
 
 interface NewRecipientSnapshot {
   readonly get: () => NewRecipientTitle | undefined
@@ -238,7 +241,7 @@ effect function threadsRead(ticket: number, further: boolean): Event!!(Telephony
   }
   const rows = Array.from(found.values())
   if (Messages.canThreadsRead(try machine.get(), ticket, rows.length)) {
-    try store.set({ threads: rows, threadsNext: more ? cursor : undefined, names: visibleNames })
+    try store.set({ threads: rows, threadsNext: more ? cursor : undefined, names: visibleNames, naming: canName })
   }
   return { type: "threadsRead", ticket, ok: true, grant, count: rows.length, further: more && cursor !== undefined }
 }
@@ -281,7 +284,7 @@ effect function pageRead(ticket: number, thread: number, further: boolean): Even
   effect function admit(seen: Page): boolean!! {
     const current = try machine.get()
     if (current.thread !== thread || !Messages.canPageRead(current, ticket, seen)) return false
-    if (!canName) try store.set({ names: new Map() })
+    try store.set(canName ? { naming: true } : { naming: false, names: new Map() })
     return true
   }
   const conversation = try (try Conversations).get(thread)
@@ -294,6 +297,8 @@ effect function pageRead(ticket: number, thread: number, further: boolean): Even
     if (try admit(blank)) try store.set({ messagesThread: thread, messages: [], messagesNext: undefined })
     return { type: "pageRead", ticket, ok: true, grant, seen: blank, further: false, unreadShown: false, role }
   }
+  const addresses = conversation.value.addresses
+  const pageNames = canName ? (readNames("messages", addresses) catch () => undefined) : undefined
   const page = telephony("messagePage", (c) => c.messages.messagePage(id.value, further ? held.messagesNext : undefined)) catch () => undefined
   if (page === undefined) {
     try admit(blank)
@@ -308,7 +313,8 @@ effect function pageRead(ticket: number, thread: number, further: boolean): Even
     partial: rows.filter((row) => "incomplete" in row).length,
   }
   if (try admit(seen)) {
-    try store.set({ messagesThread: thread, messages: rows, messagesNext: page.next ?? undefined })
+    const names = (try store.get()).names
+    try store.set({ messagesThread: thread, messages: rows, messagesNext: page.next ?? undefined, names: pageNames === undefined ? names : replaceNames(names, addresses, pageNames) })
     if (conversation.value.id === "") try (try Conversations).of({ id: id.value, addresses: conversation.value.addresses })
   }
   const unreadShown = rows.some((row) => !("incomplete" in row) && row.direction === "incoming" && !row.read)
@@ -431,7 +437,42 @@ export effect function elsewhere(thread: number, body = ""): void!!(Telephony | 
   try ignore(telephony("composeSms", (c) => c.messages.composeSms({ recipients: to, body, subscriptionId: null })))
 }
 
-function carry(fx: Out): Job<Event, Telephony | Inbox | Conversations | Messages.Machine | SystemSettings | CarrierSetup | Dialer | PhoneMachine | Shell | Time | Toasts | Said, []> {
+/** The contact on the phone that holds `number`, if Contacts access allows asking and one does. */
+effect function contactHolding(number: string): (string | undefined)!!Telephony {
+  const status = telephony("status", (c) => c.phone.status()) catch () => undefined
+  if (status?.permissions.contacts !== "granted") return undefined
+  const found = effect {
+    try readAddressBook("open contacts", (c) => c.open())
+    return try pageAddressBook({ query: number, limit: 20, maxPages: 2, existing: [], start: undefined,
+      accept: (row) => row.phones.some((phone) => sameNumber(phone, number)) })
+  } catch () => undefined
+  return found?.rows[0]?.id
+}
+
+// spec/app/messages/index.md, "The title of a conversation with one person opens them in Contacts, and a group's lists its people"; spec/app/contacts/index.md, "A number handed from Messages starts a new contact holding it"
+effect function personOpened(thread: number, at: number): void!!(Telephony | Conversations | Shell | Contacts.Machine | Rows) {
+  const address = (try numbers(thread))[at]
+  const shell = try Shell
+  const where = try shell.get()
+  if (address === undefined || !showing(where, "Messages")) return
+  const contact = try contactHolding(address)
+  const opening = where.assistant === "Sheet" || where.assistant === "Full" ? { type: "openCommsView", view: "Contacts" } as const : { type: "openView", view: "Contacts" } as const
+  if (!(try contained(shell.send(opening, (now) => now.route === where.route), "opening a person in Contacts"))) return
+  const contacts = try Contacts.Machine
+  const ready = (state: Contacts.Contacts) => contact !== undefined ? Contacts.canShowNamed(state, contact) : Contacts.canAddNumber(state) || Contacts.canComposeElsewhere(state)
+  const found = timeout(Stream.runHead(Stream.filter(contacts.changes, ready)), "5 seconds") catch () => Option.none()
+  const now = try shell.get()
+  if (Option.isNone(found) || now.route !== where.route + 1 || !showing(now, "Contacts")) return
+  if (contact !== undefined) {
+    try contained(contacts.send({ type: "showNamed", contact }, ready), "opening the contact")
+  } else if (Contacts.canAddNumber(found.value)) {
+    if (try contained(contacts.send({ type: "addNumber" }, Contacts.canAddNumber), "adding the number to contacts")) {
+      try (try Rows).set({ form: { ...blankForm, phones: [address] }, editBase: undefined, problem: undefined })
+    }
+  } else try contained(contacts.send({ type: "composeElsewhere" }, Contacts.canComposeElsewhere), "adding the number in the phone's own editor")
+}
+
+function carry(fx: Out): Job<Event, Telephony | Inbox | Conversations | Messages.Machine | SystemSettings | CarrierSetup | Dialer | PhoneMachine | Shell | Time | Toasts | Said | Contacts.Machine | Rows, []> {
   return match (fx) {
     when { tag: "ReadThreads", let ticket, let further }: answer("list", threadsRead(ticket, further), { type: "threadsRead", ticket, ok: false, grant: "Unasked", count: 0, further: false });
     when { tag: "ReadConversation", let ticket, let thread, let further }: answer("page", pageRead(ticket, thread, further), { type: "pageRead", ticket, ok: false, grant: "Unasked", seen: { rows: 0, failed: 0, partial: 0 }, further: false, unreadShown: false, role: false });
@@ -449,6 +490,7 @@ function carry(fx: Out): Job<Event, Telephony | Inbox | Conversations | Messages
     when { tag: "OpenPhone", let thread, let ticket }: run("call", called(thread, ticket));
     when { tag: "OpenMessagingApp" }: run("elsewhere", effect { try elsewhere((try (try Messages.Machine).get()).thread) });
     when { tag: "RemoveMessage", let id }: answer(`remove ${id}`, removed(id), { type: "removalLost" });
+    when { tag: "OpenPerson", let thread, let at }: run("person", personOpened(thread, at));
   }
 }
 
@@ -490,11 +532,11 @@ const nameNewRecipient = started(effect {
     if (conversation === undefined) return
     const { addresses } = conversation
     const displayedNumbers = addresses.map(displayNumber).join(", ")
-    const fallback = { ...one, title: displayedNumbers, numbers: displayedNumbers }
+    const fallback = { ...one, title: displayedNumbers, numbers: displayedNumbers, names: new Map<string, string>() }
     try sync(() => newRecipient.set(fallback))
     if (!one.contacts) return
     const names = timeout(readNames("messages", addresses), "2 seconds") catch () => undefined
-    if (names !== undefined && (try current)) try sync(() => newRecipient.set({ ...fallback, title: titleOf(addresses, names) }))
+    if (names !== undefined && (try current)) try sync(() => newRecipient.set({ ...fallback, title: titleOf(addresses, names), names }))
   })))
 }, "the New message recipient")
 

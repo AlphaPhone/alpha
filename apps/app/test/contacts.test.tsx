@@ -84,7 +84,7 @@ async function openContacts(world: Scene) {
 }
 
 describe("Contacts on an Alpha image", () => {
-  it("Retries a contact's New message in the same Ask stage and keeps an addressed draft", async () => {
+  it("Retries a contact's New message in the same Ask stage, and a later contact's opens New to them", async () => {
     const world = image();
     const slot = "sms-draft:v2:new";
     world.secrets.set(slot, "unreadable draft");
@@ -95,7 +95,7 @@ describe("Contacts on an Alpha image", () => {
       await press(name);
       await until(alpha, alpha.runtime, Contacts, (state) => state.opened && state.card.status === "Loaded");
     };
-    const to = () => document.querySelector<HTMLInputElement>('input[aria-label="To"]')?.value;
+    const to = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[aria-label='Recipients'] button[value]"), (tag) => tag.value).join(", ");
     /** Return to Contacts on the Ask Alpha stage, and wait until it reads Maya's card again. */
     const returnToCard = async () => {
       await pressEnabled("Return to Contacts");
@@ -158,8 +158,8 @@ describe("Contacts on an Alpha image", () => {
     await show("Ben Ortiz");
     await pressEnabled("Message +14155550122");
     await until(alpha, alpha.runtime, Messages, (state) => state.pane === "New" && state.newDraft.recipient > 0);
-    expect(to()).toBe("+14155550100");
-    expect(world.secrets.get(slot)).toBe(saved);
+    // spec/app/messages/index.md, "New message reads the contacts that have a number and brings back the owner's unsent New draft": Maya's draft held recipients alone, so New is Ben's
+    await vi.waitFor(() => expect(to()).toBe("+14155550122"));
     expect(world.telephony.sent).toEqual([]);
   });
 
@@ -274,7 +274,7 @@ describe("Contacts on an Alpha image", () => {
     onTestFinished(() => { vi.unstubAllEnvs(); });
     const world = image();
     const alpha = await mountedContacts(world);
-    const to = () => document.querySelector<HTMLInputElement>('input[aria-label="To"]')?.value;
+    const to = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[aria-label='Recipients'] button[value]"), (tag) => tag.value).join(", ");
     const text = () => document.querySelector<HTMLTextAreaElement>('[data-alpha-messages-composer] textarea');
 
     await launch("Messages");

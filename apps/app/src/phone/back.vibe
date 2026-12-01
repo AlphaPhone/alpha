@@ -1,4 +1,4 @@
-// spec/app/phone/voicemail.md, "Closing the voicemail returns to the list"; spec/app/messages/index.md, "Back returns from a conversation or the picker to the list, and reads it again"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"; spec/app/contacts/index.md, "Closing the contact returns to the list"
+// spec/app/phone/voicemail.md, "Closing the voicemail returns to the list"; spec/app/messages/index.md, "Back returns from a conversation or the picker to the list, and reads it again"; spec/app/messages/index.md, "The search field opens over the list, and Back closes it with what it typed"; spec/app/contacts/index.md, "Closing the contact returns to the list"; spec/app/contacts/index.md, "A contact named by Messages opens on its card, and closing what Messages brought hands back to it"
 import * as Contacts from "../../gen/app__contacts.effect.vibe"
 import * as Messages from "../../gen/app__messages.effect.vibe"
 import * as Phone from "../../gen/app__phone.effect.vibe"
@@ -26,11 +26,12 @@ export const messagesBack = effect {
   return try stepped(messages, state.confirming ? { type: "keep" } as const : state.pane !== "Threads" ? { type: "back" } as const : state.searching ? { type: "closeSearch" } as const : undefined)
 }
 
-/** Back on Contacts: a delete question, the form, the open contact, then any active filter. */
+/** Back on Contacts: a delete question, what Messages brought, the form, the open contact, then any active filter. */
 export const contactsBack = effect {
   const contacts = try Contacts.Machine
   const state = try contacts.get()
   const step = state.confirming ? { type: "keep" } as const
+    : Contacts.canReturnBrought(state) ? { type: "returnBrought" } as const
     : state.form !== "Shut" && !Contacts.pending(state) ? { type: "discard" } as const
     : state.opened ? { type: "closeContact" } as const
     : Contacts.canClearFilter(state) ? { type: "clearFilter" } as const
