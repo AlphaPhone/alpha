@@ -1,0 +1,38 @@
+{
+  "key": "alpha/app/account/provider@1",
+  "spec": "spec/app/account/provider.md",
+  "shape": "b1fcc9265653fdd0",
+  "sealed": {
+    "shape": "b1fcc9265653fdd0",
+    "state": "19a133b1e552ee54"
+  },
+  "state": {
+    "mode": "OwnKey",
+    "text": true,
+    "voice": true,
+    "revision": 4,
+    "report": {
+      "status": "Loaded",
+      "ticket": 4
+    },
+    "work": "Resting",
+    "ticket": 6,
+    "since": 0,
+    "form": false,
+    "kind": "VoiceKey",
+    "candidate": false,
+    "choice": {
+      "showing": false,
+      "revision": 0,
+      "shown": 0
+    },
+    "offer": "UseCloud",
+    "removing": false,
+    "holding": false,
+    "trouble": "Fine"
+  },
+  "kept": [
+    "kind",
+    "ticket"
+  ]
+}

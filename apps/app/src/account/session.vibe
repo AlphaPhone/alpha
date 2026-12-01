@@ -35,23 +35,25 @@ effect function releaseForSignIn(): void!!Resident.Machine {
   }
 }
 
-effect function readStoredSignIn(check: number): Session.Event!!(Cloud | AccountShelf | Session.Machine) {
+function authorityOf(identity: Pick<AccountIdentity, "organizationId" | "userId" | "credentialId">): string {
+  return JSON.stringify([identity.organizationId, identity.userId, identity.credentialId])
+}
+
+effect function readStoredSignIn(check: number): Session.Event!!(Cloud | AccountShelf) {
   const shelf = try AccountShelf
-  const session = try Session.Machine
-  const current = try session.get()
   const status = try readSignInStatus()
   if (Option.isNone(status)) {
-    return { type: "signInRead", ticket: check, ok: false, account: 0, signIn: 0, endsAt: 0 }
+    return { type: "signInRead", ticket: check, ok: false, account: 0, authority: "", endsAt: 0 }
   }
   const acct = status.value.account
   if (acct.kind !== "signedIn") {
     try shelf.update((now) => ({ ...now, identity: undefined }))
-    return { type: "signInRead", ticket: check, ok: true, account: 0, signIn: 0, endsAt: 0 }
+    return { type: "signInRead", ticket: check, ok: true, account: 0, authority: "", endsAt: 0 }
   }
   const base = identityFromSignInAccount(acct)
   if (base === undefined) {
     try shelf.update((now) => ({ ...now, identity: undefined }))
-    return { type: "signInRead", ticket: check, ok: true, account: 0, signIn: 0, endsAt: 0 }
+    return { type: "signInRead", ticket: check, ok: true, account: 0, authority: "", endsAt: 0 }
   }
   const cloud = try Cloud
   const profile = timeout(tryPromise(() => cloud.client.account()), "5 seconds") catch () => undefined
@@ -61,11 +63,8 @@ effect function readStoredSignIn(check: number): Session.Event!!(Cloud | Account
     phone: profile?.phone?.trim() ?? base.phone,
     name: profile?.name?.trim() ?? base.name,
   }
-  const prev = shelf.snapshot().identity
-  const sameCredential = prev !== undefined && prev.id === enriched.id && prev.credentialId === enriched.credentialId && current.account === enriched.id
-  const reportedSignIn = sameCredential ? current.signIn : current.signIn + 1
   try shelf.update((now) => ({ ...now, identity: enriched }))
-  return { type: "signInRead", ticket: check, ok: true, account: enriched.id, signIn: reportedSignIn, endsAt: enriched.endsAt }
+  return { type: "signInRead", ticket: check, ok: true, account: enriched.id, authority: authorityOf(enriched), endsAt: enriched.endsAt }
 }
 
 effect function storeVerifiedSignIn(ticket: number): Session.Event!!(Cloud | AccountShelf | Time) {
@@ -73,7 +72,7 @@ effect function storeVerifiedSignIn(ticket: number): Session.Event!!(Cloud | Acc
   const pending = try shelf.pendingSignIn()
   const nowMs = try nowMillis()
   if (pending === undefined) {
-    return { type: "signInStored", ticket, ok: false, revoked: true, endsAt: 0 }
+    return { type: "signInStored", ticket, ok: false, revoked: true, endsAt: 0, authority: "" }
   }
   const previous = shelf.snapshot().identity
   const revoked = previous === undefined || previous.id === pending.account
@@ -96,7 +95,7 @@ effect function storeVerifiedSignIn(ticket: number): Session.Event!!(Cloud | Acc
     },
   }))
   try shelf.setPendingSignIn(undefined)
-  return { type: "signInStored", ticket, ok: true, revoked, endsAt }
+  return { type: "signInStored", ticket, ok: true, revoked, endsAt, authority: authorityOf(pending) }
 }
 
 effect function removeStoredSignIn(ticket: number): Session.Event!!(Cloud | AccountShelf) {
@@ -144,10 +143,10 @@ function carrySession(fx: Session.Effect): Job<Session.Event, SessionPorts | Ses
   return match (fx) {
     when { tag: "HoldAgent" }: run("session hold agent", holdForSignIn());
     when { tag: "ReleaseAgent" }: run("session release agent", releaseForSignIn());
-    when { tag: "StoreSignIn", let ticket }: answer("store sign-in", storeVerifiedSignIn(ticket), { type: "signInStored", ticket, ok: false, revoked: false, endsAt: 0 });
+    when { tag: "StoreSignIn", let ticket }: answer("store sign-in", storeVerifiedSignIn(ticket), { type: "signInStored", ticket, ok: false, revoked: false, endsAt: 0, authority: "" });
     when { tag: "RemoveSignIn", let ticket }: answer("remove sign-in", removeStoredSignIn(ticket), { type: "signedOut", ticket, removed: false });
     when { tag: "DropSignIn" }: run("drop sign-in", effect { try (try AccountShelf).setPendingSignIn(undefined) });
-    when { tag: "ReadSignIn", let check }: answer("read sign-in", readStoredSignIn(check), { type: "signInRead", ticket: check, ok: false, account: 0, signIn: 0, endsAt: 0 });
+    when { tag: "ReadSignIn", let check }: answer("read sign-in", readStoredSignIn(check), { type: "signInRead", ticket: check, ok: false, account: 0, authority: "", endsAt: 0 });
     when { tag: "NewSignIn", let signIn }: run("new sign-in reset", notifyNewSignIn(signIn));
   }
 }
@@ -168,9 +167,8 @@ const adoptOfflineSignIn = started(effect {
     const status = try readSignInStatus()
     if (Option.isNone(status)) return
     const next = identityFromSignInAccount(status.value.account)
-    const prev = shelf.snapshot().identity
     if (next === undefined) return
-    if (state.account === 0 || (prev !== undefined && (prev.id !== next.id || prev.credentialId !== next.credentialId))) {
+    if (state.account !== next.id || state.authority !== authorityOf(next)) {
       try contained(session.send({ type: "restart" }), "adopt offline sign-in")
     }
   }
@@ -179,9 +177,15 @@ const adoptOfflineSignIn = started(effect {
   try Stream.runForEach(Stream.merge(onResume, onSettled), () => check)
 }, "offline sign-in adoption")
 
+// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+function storedSession(key: string, start = Session.initial) {
+  return Layer.provide(Session.stored(key, start), filledStore(key,
+    (kept) => ({ authority: Session.initial.authority, ...kept }), Session.parseState))
+}
+
 /** Account session machine managing custody, agent hold on change/sign-out, and offline sign-in adoption. */
 export const sessionMachine = together(
-  reacting(Session, { keep: 1, open: [{ type: "restart" }], carry: carrySession, timers: sessionTimers }),
+  reacting({ ...Session, stored: storedSession }, { keep: 1, open: [{ type: "restart" }], carry: carrySession, timers: sessionTimers }),
   adoptOfflineSignIn,
 )
 
