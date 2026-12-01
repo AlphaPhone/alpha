@@ -168,13 +168,13 @@ pure def lawAnIdNotGeneratedIsNeverWritten(kind: ViewStep, bodySmall: bool): boo
 
 ### A route the phone's gate does not carry reads as the agent's own 404
 
-eliza's route gate on the phone refuses a route the agent's pack does not
-list before it reaches the agent (`RouteRefused`). Alpha reads that
-refusal as the answer the agent itself gives in a browser for a route it
-does not have, `404`, through eliza's agent client as through a plain
-request, so an area tells an agent without that plugin from an unreachable
-one. Such a request never left the phone, so what it asked is known not to
-have been done. Every answer keeps the agent's own status.
+eliza's route gate on the phone refuses an unlisted route locally
+(`RouteRefused`). For a non-streamed request, Alpha presents that refusal
+as the same `404` the agent gives for a route it lacks. This applies to
+eliza's agent client and to plain requests, so an area can distinguish a
+missing plugin from an unreachable agent. The request ended at the phone,
+so the area knows the agent took no action. Answers from the agent keep
+their status.
 
 ```quint
 pure val noRouteStatus = 404

@@ -95,10 +95,11 @@ bundled speech models through the app's peer-checked local socket. Browser
 and pack smoke launches with no socket load no speech model. Text replies
 still use the launch's Cloud text backend and embeddings remain off.
 The owner's own Slack accounts are held by the agent too: eliza's
-`@elizaos/plugin-slack` is in the core group, hosted as the module it
-exports for the owner's accounts (`slackModule`), which keeps their
-sign-ins under the agent's state directory and publishes what changed for
-the page. The owner's own Telegram account is held the same way:
+`@elizaos/plugin-slack` is in the core group, hosted through
+`slackModuleWith` so the standalone app can request its own sign-in return
+path. The module keeps sign-ins under the agent's state directory and
+publishes what changed for the page. The owner's own Telegram account is
+held the same way:
 `@elizaos/plugin-telegram` is in the core group, hosted as its account
 module (`telegramAccountModule`), which keeps the account's session and
 cache under the agent's state directory and publishes what changed. That
@@ -831,7 +832,10 @@ conversation's history names its cursor, and a thread's replies the
 thread's timestamp and their cursor; finding people and searching messages
 send their words, and a search its page from 1 to 999; asking what changed
 sends the last event's sequence, and the workspace and conversation in
-front.
+front. Telegram's chat list takes a filter, folder, search words, cursor
+and limit. History takes the chat, cursor and limit. Message search takes
+the words, a cursor and a limit, and can name a chat. Resolving a peer takes
+its name.
 
 ```quint
 type QueryKind = AnyQuery | PatternQuery | FixedQuery
