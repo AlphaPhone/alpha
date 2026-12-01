@@ -49,6 +49,8 @@ export function ManagePlan({ runtime, subscription, offers, refresh }: Props) {
   const working = checking || state.step === "Quoting" || state.step === "Settling";
   const eligibleChange = next !== undefined && subscription.status === "active" && subscription.pendingPlanKey === null;
   const showControls = Change.quiet(state) && !requiresOwner && state.notice !== "FinishPayment";
+  const ready = verification?.tag === "UseFactor" ? verification.factors.filter((factor) => factor !== "sms" || sentSms) : [];
+  const submits = ready.length === 1;
   const begin = () => {
     setChecking(true);
     setVerificationError("");
@@ -120,9 +122,8 @@ export function ManagePlan({ runtime, subscription, offers, refresh }: Props) {
         {verification?.tag === "EnterCode" || verification?.tag === "UseFactor" ? <form noValidate className="grid gap-2" onSubmit={(event) => {
           event.preventDefault();
           if (checking || !code.trim()) return;
-          if (verification.tag === "EnterCode") { verify(); return; }
-          const readyFactor = verification.factors.find((factor) => factor !== "sms" || sentSms);
-          if (readyFactor) verify(readyFactor);
+          if (verification.tag === "EnterCode") verify();
+          else if (submits) verify(ready[0]);
         }}>
           <Input aria-label="Confirmation code" autoComplete="one-time-code" inputMode="numeric"
             value={code} onChange={(event) => setCode(event.currentTarget.value)} />
@@ -132,7 +133,7 @@ export function ManagePlan({ runtime, subscription, offers, refresh }: Props) {
               : verification.factors.map((factor) => factor === "sms" && !sentSms ? (
                 <Button key={factor} disabled={checking} onClick={sendSms}>Text me a code</Button>
               ) : (
-                <Button key={factor} disabled={checking || !code.trim()} onClick={() => verify(factor)}>
+                <Button key={factor} type={submits ? "submit" : "button"} disabled={checking || !code.trim()} onClick={submits ? undefined : () => verify(factor)}>
                   Verify {factor === "totp" ? "authenticator" : "text message"} code
                 </Button>
               ))}
