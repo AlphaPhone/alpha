@@ -31,11 +31,12 @@ const accountConnecting = started(effect {
 }, "reporting account connection activity for updates")
 
 /**
- * Resident account machines ready to be added to `resident.vibe` by `@areas-builder`:
- * Resident agent, Session, SignIn, Provider, Binding, Plan, Billing, Change, Codes, Google, Access, and AccountShelf.
- * Excludes `Records.Machine` so Settings's own `recovery` layer never collides on its durable KeyValueStore key.
+ * The account machines that live from launch, in `resident.vibe`, so the agent is started and held for an update
+ * before any Account or Wallet screen opens: Resident agent, Session, SignIn, Provider, Binding, Plan, Billing, Change,
+ * Codes, Google, Access, and AccountShelf. Excludes `Records.Machine` so Settings's own `recovery` layer never
+ * collides on its durable KeyValueStore key.
  */
-const accountResident = together(
+export const accountResident = together(
   accountShelfLive,
   residentMachine,
   sessionMachine,
@@ -51,7 +52,10 @@ const accountResident = together(
   accountConnecting,
 )
 
-/** Complete account area layer including Account's own kept-records review machine. */
+/**
+ * The account area's layer: the launch machines, built once at launch and named again so the area's runtime reads them
+ * rather than the startup sign-in's, and Account's own kept-records review machine.
+ */
 export const accountMachines = together(
   accountResident,
   recordsMachine,
