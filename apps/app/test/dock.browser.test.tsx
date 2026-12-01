@@ -5,6 +5,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
 import { Machine as Dock } from "../gen/app__assistant__dock.effect.vibe";
 import type { Shell as ShellState } from "../gen/app__shell.ts";
+import type { Canvas as CanvasState } from "../gen/app__shell__keyboard.ts";
 import { closeAllDocks, mountDock } from "./dock-support.tsx";
 import { untoldStep } from "./fakes/ask.ts";
 import { scene } from "./fakes/scene.ts";
@@ -495,28 +496,28 @@ describe("Ask Alpha dock", () => {
     expect(document.querySelector("section[aria-label='Ask Alpha']")?.getAttribute("data-alpha-detent")).toBe("sheet");
   });
 
-  // spec/app/assistant/dock.md, "While typing the composer sits above the keyboard and the navigation bar; otherwise on the navigation bar alone"
-  it("keeps the floating Ask Alpha dock directly above an adjustResize soft keyboard without double-lifting", async () => {
+  it("Keep the dock on the keyboard without lifting it twice (spec/app/assistant/dock.md, \"The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again\")", async () => {
     await page.viewport(412, 915);
     const { runtime } = await mountDock({ view: "Home" });
     const field = page.getByRole("textbox", { name: "Message Alpha" });
-    const canvasReaches = (ok: (state: { readonly field: string; readonly covered: boolean; readonly visible: number }) => boolean) =>
+    const canvasReaches = (ok: (state: CanvasState) => boolean) =>
       runtime.runPromise(Effect.flatMap(Canvas, (machine) => Stream.runHead(Stream.filter(machine.changes, ok))));
 
     await field.click();
-    await Promise.all([shellReaches(runtime, (s) => s.assistant === "Typing"), canvasReaches((s) => s.field === "Composer")]);
+    await Promise.all([shellReaches(runtime, (s) => s.assistant === "Typing"), canvasReaches((s) => s.field === "Composer" && s.height === 915 && s.visible === 915)]);
 
-    const assertDockAt = async (height: number) => {
-      await canvasReaches((s) => s.covered && s.visible === height);
-      await expect.poll(() => Math.round(document.querySelector("main")?.getBoundingClientRect().bottom ?? 0)).toBe(height);
-      const bar = document.querySelector<HTMLElement>("[data-alpha-input-bar]");
-      expect(bar?.getBoundingClientRect().bottom ?? 0).toBeGreaterThanOrEqual(height - 64);
-      expect(bar?.getBoundingClientRect().bottom ?? 0).toBeLessThanOrEqual(height);
+    const assertDockOnFrame = async (visible: number) => {
+      await canvasReaches((s) => s.covered && s.visible === visible);
+      await expect.poll(() => Math.round(document.querySelector("main")?.getBoundingClientRect().bottom ?? 0)).toBe(visible);
+      const bar = document.querySelector<HTMLElement>("[data-alpha-input-bar]")?.getBoundingClientRect();
+      expect(bar).toBeDefined();
+      const { top, bottom } = bar ?? new DOMRect();
+      expect([top >= 0, bottom <= visible, bottom >= visible - 64]).toEqual([true, true, true]);
     };
 
     await runtime.runPromise(Effect.flatMap(Canvas, (m) => m.send({ type: "resize", width: 412, height: 915, visible: 575 })));
-    await assertDockAt(575);
+    await assertDockOnFrame(575);
     await page.viewport(412, 555);
-    await assertDockAt(555);
+    await assertDockOnFrame(555);
   });
 });

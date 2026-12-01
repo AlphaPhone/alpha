@@ -419,17 +419,23 @@ pure def sometimesADragLeftTheDockInPlace(d: Dock): bool = d.placed
 > As the owner, I want the composer to stay above the keyboard while I
 > type, and Ask Alpha to rest again when the keyboard goes.
 
-### While typing the composer sits above the keyboard and the navigation bar; otherwise on the navigation bar alone
+### The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again
+
+The shell's canvas frame is as tall as the height left above the keyboard
+while the keyboard covers the composer, and as tall as the window otherwise
+([Keyboard and canvas](../shell/keyboard.md), "Story: Type without the page
+turning sideways"). Ask Alpha rests on the frame's bottom, above the
+navigation bar, so the frame clears the keyboard once and nothing lifts the
+composer by the keyboard's height again.
 
 ```quint
-pure def composerLift(typing: bool, keyboard: int, navigation: int): int =
-  if (typing and keyboard > navigation) keyboard else navigation
+pure def frameBottom(covered: bool, visible: int, height: int): int = if (covered and visible > 0) visible else height
 
-pure def lawTheComposerClearsTheKeyboardWhileTyping(keyboard: int, navigation: int): bool =
-  composerLift(true, keyboard, navigation) >= keyboard and composerLift(true, keyboard, navigation) >= navigation
+pure def lawTheFrameEndsAtTheKeyboardWhileItCovers(visible: int, height: int): bool =
+  visible > 0 implies frameBottom(true, visible, height) == visible
 
-pure def lawTheKeyboardLiftsNothingElse(keyboard: int, navigation: int): bool =
-  composerLift(false, keyboard, navigation) == navigation
+pure def lawTheFrameEndsAtTheWindowOtherwise(visible: int, height: int): bool =
+  frameBottom(false, visible, height) == height
 ```
 
 ### Focusing the composer on the bar raises Ask Alpha to typing
