@@ -71,6 +71,7 @@ jobs:
         env:
           SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
           TELEGRAM_API_ID: ${{ vars.TELEGRAM_API_ID }}
+          SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
           ELIZA_DEV_ALLOW_TEST_MOCKS: ""
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m"
