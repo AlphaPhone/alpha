@@ -934,4 +934,20 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     expect(document.querySelector('[aria-label="Automation controls"] [role="status"]')?.textContent).toContain("The agent ran it.");
     expect(world.workflows.tasks.find((task) => task.taskId === "morning-checkin")?.state.status).toBe("fired");
   });
+
+  it('Drops a raced workflow approval notice when DropNotice follows WantNotice immediately (spec/app/workflows/approvals.md, "Story: Answer a run\'s approval on the phone")', async () => {
+    const { alpha, area } = await launchWorkflows(undefined, true);
+    const digest = 91;
+
+    await area.runPromise(Effect.gen(function* () {
+      const approvals = yield* Approvals;
+      const before = yield* approvals.get();
+      yield* approvals.send({ type: "approvalAsked", owner: before.owner, runId: 7, digest, expires: 60_000, running: true, now: 1_000 });
+      yield* approvals.send({ type: "runEnded", runId: 7 });
+    }));
+    await later(alpha, 100);
+
+    const toastsAfter = await area.runPromise(Toasts.use((machine) => machine.get()));
+    expect(toastsAfter.kept.some((entry) => entry.area === "workflows-approval" && entry.about === digest)).toBe(false);
+  });
 });

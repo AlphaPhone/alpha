@@ -33,15 +33,24 @@ export function nameOf(area: string, about: number): string {
   return `${area}#${about}`
 }
 
-effect function raised(words: Words, undo: boolean, area: string, about: number): void!!(Toasts.Machine | Said) {
+effect function raised(words: Words, undo: boolean, area: string, about: number, takeBack?: void!!): void!!(Toasts.Machine | Said) {
   const toasts = try Toasts.Machine
   const sentences = try Said
   try sentences.turn.withPermits(1)(effect {
     const before = try toasts.get()
     const issued = before.issued + 1
+    const key = nameOf(area, about)
+    const priorUndo = takeBack === undefined ? undefined : sentences.undos.get(key)
     sentences.toasts.set(issued, words)
+    if (takeBack !== undefined) sentences.undos.set(key, takeBack)
     const ok = try contained(toasts.send({ type: "raise", chars: Math.max(1, words.message.length), undo, area, about }), "a toast")
-    if (!ok) sentences.toasts.delete(issued)
+    if (!ok) {
+      sentences.toasts.delete(issued)
+      if (takeBack !== undefined) {
+        if (priorUndo !== undefined) sentences.undos.set(key, priorUndo)
+        else sentences.undos.delete(key)
+      }
+    }
   })
 }
 
@@ -53,8 +62,7 @@ export effect function say(message: string, failure = false): void!!(Toasts.Mach
 // spec/app/notices/toasts.md, "Tapping Undo passes the tap on once, naming the change of the toast showing, and the next toast waiting is shown"
 /** Offer Undo of the change `about` of `area`, which `undo` takes back, until the area withdraws it. */
 export effect function offer(message: string, area: string, about: number, undo: void!!): void!!(Toasts.Machine | Said) {
-  (try Said).undos.set(nameOf(area, about), undo)
-  try raised({ message, failure: false }, true, area, about)
+  try raised({ message, failure: false }, true, area, about, undo)
 }
 
 // spec/app/notices/toasts.md, "The area that raised an Undo toast withdraws it, showing or waiting, once its change can no longer be undone"
@@ -73,8 +81,18 @@ export effect function withdraw(area: string, about: number): void!!(Toasts.Mach
 // spec/app/notices/toasts.md, "An area keeps a notice under its own name and number, once; at most three are listed, and a fourth pushes out the oldest"
 /** Keep `message` listed until the owner dismisses it, and announce it once as a failure. */
 export effect function keep(message: string, area: string, about: number): void!!(Toasts.Machine | Said) {
-  (try Said).kept.set(nameOf(area, about), message)
-  try contained((try Toasts.Machine).send({ type: "keep", area, about }), "a kept notice")
+  const sentences = try Said
+  const toasts = try Toasts.Machine
+  try sentences.turn.withPermits(1)(effect {
+    const key = nameOf(area, about)
+    const prior = sentences.kept.get(key)
+    sentences.kept.set(key, message)
+    const ok = try contained(toasts.send({ type: "keep", area, about }), "a kept notice")
+    if (!ok) {
+      if (prior !== undefined) sentences.kept.set(key, prior)
+      else sentences.kept.delete(key)
+    }
+  })
   try say(message, true)
 }
 
@@ -85,10 +103,13 @@ effect function scaleRead(ticket: number): Event!!Device {
 }
 
 effect function undone(area: string, about: number): void!!Said {
-  const undos = (try Said).undos
+  const sentences = try Said
   const name = nameOf(area, about)
-  const undo = undos.get(name)
-  undos.delete(name)
+  const undo = try sentences.turn.withPermits(1)(sync(() => {
+    const found = sentences.undos.get(name)
+    sentences.undos.delete(name)
+    return found
+  }))
   if (undo !== undefined) try contained(undo, "an Undo")
 }
 
