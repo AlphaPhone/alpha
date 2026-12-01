@@ -96,7 +96,7 @@ async function bootAccount(overrides: Partial<AccountScene> = {}) {
   const scene = accountScene(overrides);
   const platform = accountPlatform(scene);
   const minimalRoot = Layer.provideMerge(
-    whole(together(Shell.machine(), Layers.machine(), Pages.machine(), accountProfile)),
+    whole(together(Shell.machine(), Layers.machine(), Pages.machine(), UpdatePage.machine(), accountProfile)),
     platform,
   );
   const root = rooted(minimalRoot);

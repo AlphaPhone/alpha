@@ -117,7 +117,9 @@ export const phoneLauncherUpdates = Layer.succeed(LauncherUpdates, {
   install: (release: Release, manifest: Option.Option<string>) => effect {
     const reply = asked("installUpdate", () => plugin().installUpdate({ ...release, ...(Option.isSome(manifest) ? { automatic: true, manifestSha256: manifest.value } : {}) })) catch () => undefined
     if (reply === undefined) return "Deferred" as Ending
-    return reply.status === undefined ? "Finished" as Ending : endings[reply.status]
+    const status: unknown = reply.status
+    if (status === undefined) return "Finished" as Ending
+    return typeof status === "string" && Object.hasOwn(endings, status) ? endings[status as keyof typeof endings] : "Deferred" as Ending
   },
   activation: () => effect {
     if (!registered(updater)) return nothing

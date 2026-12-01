@@ -10,7 +10,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import type { SignInCard } from "../../gen/app__update.effect.vibe"
 import * as Page from "../../gen/app__update__page.effect.vibe"
-import { type AiMode, Agent, CLOUD_ENVIRONMENT, DEFAULT_LOCAL_MODEL_ID, Device, LOCAL_MODEL_KEY, Launcher, SystemSettings, WiFi, readStoredLlmMode, registered, setLocalLlmMode, setVoiceMode, signInAccounts, syncNativeLocalLlmMode, writeStoredLlmMode, writeStoredLocalModel } from "../platform/index.vibe"
+import { type AiMode, Agent, CLOUD_ENVIRONMENT, DEFAULT_LOCAL_MODEL_ID, Device, LOCAL_MODEL_KEY, Launcher, SystemSettings, WiFi, readStoredLlmMode, registered, setLocalLlmMode, setVoiceMode, signInAccounts } from "../platform/index.vibe"
 import { type Shelf, createShelf } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { Engagements } from "../update/activity.vibe"
@@ -384,8 +384,7 @@ export function startupSignIn(enabled: boolean) {
       const time = try Time
       const engaged = try Engagements
       const store = try KeyValueStore.KeyValueStore
-      const runtimeContext = try Effect.context<never>()
-      const maybeAgent = Context.getOption(runtimeContext, Agent)
+      const agent = try Agent
       const initial: FirstRun = { ...empty, stage: "Checking" }
       const reports = try SubscriptionRef.make<FirstRun>(initial)
       const reportsShelf = createShelf<FirstRun>(initial, { reset: () => initial })
@@ -489,15 +488,6 @@ export function startupSignIn(enabled: boolean) {
         try publishEngagement()
       }
 
-      const startAgentIfIdle = () => effect {
-        if (Option.isNone(maybeAgent)) return
-        const liveAgent = maybeAgent.value
-        const statusNow = liveAgent.life.status() catch () => undefined
-        if (statusNow?.state !== "running" && statusNow?.state !== "starting") {
-          try ignore(liveAgent.life.start())
-        }
-      }
-
       const check = () => effect {
         let before = try current()
         if (before.stage === "Disabled" || before.stage === "Admitted" || !(try foreground)) return
@@ -521,9 +511,6 @@ export function startupSignIn(enabled: boolean) {
               const currentModel = try signIn.get()
               if (storedAiMode === "local" && SignIn.canKeyInUse(currentModel, true)) {
                 try move({ type: "keyInUse", ownKey: true })
-              }
-              if (storedAiMode === "local") {
-                try startAgentIfIdle()
               }
               try admitted(false)
               return
@@ -585,20 +572,9 @@ export function startupSignIn(enabled: boolean) {
         const selectedModel = existingModel !== undefined && existingModel.trim() !== ""
           ? existingModel.trim()
           : DEFAULT_LOCAL_MODEL_ID
-        if (Option.isSome(maybeAgent)) {
-          const liveAgent = maybeAgent.value
-          provide KeyValueStore.KeyValueStore = store, Agent = liveAgent {
-            try ignore(setLocalLlmMode("local", selectedModel))
-            try ignore(setVoiceMode("local"))
-          }
-          try startAgentIfIdle()
-        } else {
-          provide KeyValueStore.KeyValueStore = store {
-            try ignore(writeStoredLlmMode("local"))
-            try ignore(writeStoredLocalModel(selectedModel))
-            try ignore(setVoiceMode("local"))
-          }
-          try syncNativeLocalLlmMode("local", selectedModel)
+        provide KeyValueStore.KeyValueStore = store, Agent = agent {
+          try ignore(setLocalLlmMode("local", selectedModel))
+          try ignore(setVoiceMode("local"))
         }
         if (nativeAttempt !== undefined && registered("ElizaSignIn")) {
           const toCancel = nativeAttempt

@@ -56,9 +56,9 @@ pure def record(j: Journal, kind: Kind, now: int): Journal =
 
 ### Each exit Android reports is recorded once, at the time it happened
 
-Android numbers Alpha's exits in order and says when each happened. The
-journal takes only an exit newer than the last one it recorded, and only
-a crash or a stop.
+Android says when each of Alpha's exits happened, and that time puts the
+exits in order, however often its log is read. The journal takes only an
+exit newer than the last one it recorded, and only a crash or a stop.
 
 ```quint
 pure def canHarvest(j: Journal, exit: int, kind: Kind): bool = exit > j.seen and not(fromAlpha(kind))

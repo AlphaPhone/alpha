@@ -4,7 +4,7 @@ import type { ManagedRuntime } from "effect";
 import { ChevronRight, Download, RotateCw, Shield } from "lucide-react";
 import type { Machine as UpdatesMachine } from "../../gen/app__update.effect.vibe";
 import {
-  automaticStatus, checkLabel, checking, downloading, installLabel, installRowShown, noteText, offerName, offerNotes,
+  automaticStatus, checkLabel, checking, downloading, installLabel, installRowShown, noteIsTrouble, noteText, offerName, offerNotes,
 } from "../../gen/app__update.ts";
 import { useMachine } from "../../gen/app__update.react.ts";
 import { useTimed } from "../runtime/ui.tsx";
@@ -54,7 +54,7 @@ export function UpdateRows({ runtime }: UpdateRowsProps) {
         {...(can(check) ? { onClick: () => void send(check) } : {})}
         trailing={checking(state) ? <Spinner size="sm" label="Checking" /> : undefined}
       />
-      {note !== "" && <div role="status"><SettingsFactRow title="Update check" reading={{ word: "reported", value: note }} /></div>}
+      {note !== "" && <div role="status"><SettingsFactRow title="Update check" reading={{ word: "reported", value: note, ...(noteIsTrouble(state) ? { status: "warn" as const } : {}) }} /></div>}
     </ListGroup>
   );
 }
