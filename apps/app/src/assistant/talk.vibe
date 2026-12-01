@@ -6,6 +6,7 @@ import { sameArchiveAuthority, type ArchiveAuthority } from "../../gen/app__assi
 import type { MediaCard, MediaNote } from "./media-review.vibe"
 import type { CutOff, Failure, Fix } from "../../gen/app__assistant__reply.ts"
 import type { MailQuestion } from "../inbox/mail-context.vibe"
+import { decodeEmailDraftOffers, type EmailDraftOffer } from "../inbox/handoff.vibe"
 import type { Sighting } from "../platform/index.vibe"
 import type { CommsPrompt } from "../comms/index.vibe"
 import type { NoteTranscript } from "../notes/selection.vibe"
@@ -149,6 +150,8 @@ export interface Seen {
   readonly media: ReadonlyArray<MediaCard>
   /** How each decided phone step ended: those that stand under the reply that offered them, then the latest of the others. */
   readonly mediaNotes: ReadonlyArray<MediaNote>
+  /** Email drafts handed from `INBOX_COMPOSE_EMAIL`, drawn inline under the reply that prepared each one. */
+  readonly emailDrafts: ReadonlyArray<EmailDraftOffer>
   /** The text of a message the slot marks as sending, under review; or the saved copy of a conflict. */
   readonly saved: string
   /** The hits of each search, by the ticket that asked from the first hit. */
@@ -250,6 +253,10 @@ function catalogueKey(authority: ArchiveAuthority): string {
   return `alpha/assistant/conversations-v2/${encodeURIComponent(JSON.stringify([authority.owner, authority.agent]))}`
 }
 
+function emailDraftsKey(authority: ArchiveAuthority): string {
+  return `alpha/assistant/email-drafts-v1/${encodeURIComponent(JSON.stringify([authority.owner, authority.agent]))}`
+}
+
 module pure {
   /** What was kept under `key`, or nothing. @throws {never} */
   export function unkept(text: string | undefined): ReadonlyArray<{ readonly id: string; readonly roomId: string; readonly title: string }> {
@@ -265,11 +272,28 @@ module pure {
 }
 import { unkept } from pure
 
+function emptySeen(titles: ReadonlyMap<number, string> = new Map(), emailDrafts: ReadonlyArray<EmailDraftOffer> = []): Seen {
+  return {
+    pages: new Map(), reply: "", replyUntold: [], label: "", failure: undefined, typed: "", files: [],
+    filesBinding: undefined, filesAuthority: undefined, contactDraft: undefined, transcript: undefined,
+    attachmentNotice: "", preview: undefined, recordingSummary: undefined, media: [], mediaNotes: [],
+    emailDrafts, saved: "", hits: [], titles, mending: undefined,
+  }
+}
+
+function restoreEmailDrafts(remembered: ReadonlyArray<EmailDraftOffer>, records: ReadonlyArray<Known>): ReadonlyArray<EmailDraftOffer> {
+  return remembered.map((item) => {
+    const at = records.findIndex((one) => one.record.id === item.conversationId)
+    return { ...item, conversation: at >= 0 ? at + 1 : 0 }
+  })
+}
+
 /** The board, with the conversations numbered before kept from the store, and each new one kept there. */
 export const talk = Layer.effect(Talk, effect {
   const store = try KeyValueStore.KeyValueStore
   let archiveAuthority: ArchiveAuthority | undefined
   let catalogue: string | undefined
+  let draftsStoreKey: string | undefined
   let records: Known[] = []
   const messages: string[] = []
   const numbers = new Map<string, number>()
@@ -284,10 +308,7 @@ export const talk = Layer.effect(Talk, effect {
   let sendWhenMade = 0
   let waitingRequest: Board["waitingRequest"] = undefined
   let postingRequest: Board["postingRequest"] = undefined
-  let seen: Seen = {
-    pages: new Map(), reply: "", replyUntold: [], label: "", failure: undefined, typed: "", files: [], filesBinding: undefined, filesAuthority: undefined, contactDraft: undefined, transcript: undefined, attachmentNotice: "", preview: undefined, recordingSummary: undefined, media: [], mediaNotes: [], saved: "", hits: [],
-    titles: new Map(), mending: undefined,
-  }
+  let seen: Seen = emptySeen()
   const keep = () => {
     const key = catalogue
     if (key !== undefined) runFork(ignore(store.set(key, JSON.stringify({ conversations: records.map((one) => ({ id: one.record.id, roomId: one.record.roomId, title: one.title })) }))))
@@ -342,9 +363,14 @@ export const talk = Layer.effect(Talk, effect {
     },
     change: (patch) => {
       const previous = seen.recordingSummary
+      const previousDrafts = seen.emailDrafts
       seen = { ...seen, ...patch }
       if (previewOrigin?.preview !== seen.preview) previewOrigin = undefined
       if (previous !== undefined && previous !== seen.recordingSummary) runFork(previous.runtime.disposeEffect)
+      if (patch.emailDrafts !== undefined && patch.emailDrafts !== previousDrafts && draftsStoreKey !== undefined) {
+        const key = draftsStoreKey
+        runFork(ignore(store.set(key, JSON.stringify(seen.emailDrafts))))
+      }
       for (const listener of listeners) listener()
     },
     numberOf: (record, title) => {
@@ -474,10 +500,14 @@ export const talk = Layer.effect(Talk, effect {
   }
   const seat = effect (next: DraftSeat | undefined): boolean!! => {
     const key = next === undefined ? undefined : catalogueKey(next.authority)
+    const draftsKey = next === undefined ? undefined : emailDraftsKey(next.authority)
     const preceding = key === undefined ? undefined : (store.get(selectedCatalogue) catch () => undefined)
     const remembered = key === undefined ? [] : unkept(store.get(key) catch () => undefined)
+    const rememberedDrafts = draftsKey === undefined ? [] : decodeEmailDraftOffers(store.get(draftsKey) catch () => undefined)
     catalogue = key
+    draftsStoreKey = undefined
     records = remembered.map((one) => ({ record: { id: one.id, roomId: one.roomId } as ConversationRecord, title: one.title }))
+    const restoredDrafts = restoreEmailDrafts(rememberedDrafts, records)
     messages.length = 0
     numbers.clear()
     position = undefined
@@ -494,11 +524,8 @@ export const talk = Layer.effect(Talk, effect {
     board.sendWhenMade = 0
     board.waitingRequest = undefined
     board.postingRequest = undefined
-    board.change({
-      pages: new Map(), reply: "", replyUntold: [], label: "", failure: undefined, typed: "", saved: "",
-      files: [], filesBinding: undefined, filesAuthority: undefined, contactDraft: undefined, transcript: undefined, attachmentNotice: "", preview: undefined,
-      hits: [], recordingSummary: undefined, media: [], mediaNotes: [], titles: new Map(records.map((one, at) => [at + 1, one.title])),
-    })
+    board.change(emptySeen(new Map(records.map((one, at) => [at + 1, one.title])), restoredDrafts))
+    draftsStoreKey = draftsKey
     return key !== undefined && preceding === key && remembered.length > 0
   }
   const markSeat = effect (open: boolean): boolean!! => {

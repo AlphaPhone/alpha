@@ -1,0 +1,280 @@
+// @vitest-environment happy-dom
+// spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/inbox/sending.md, "Story: Send a draft I reviewed"; spec/app/assistant/index.md, "Story: Ask Alpha something"
+import { Effect } from "effect";
+import { act } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
+import { Machine as Inbox } from "../gen/app__inbox.effect.vibe";
+import { Machine as Drafts } from "../gen/app__inbox__drafts.effect.vibe";
+import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
+import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
+import assistant from "../src/assistant/index.tsx";
+import { Letters } from "../src/inbox/composer.vibe";
+import { emailDraftIn } from "../src/inbox/handoff.vibe";
+import type { Alpha } from "../src/runtime/area.tsx";
+import { untimed } from "../src/runtime/reactor.vibe";
+import { closeAll, drawn, only, open, press, typeInto, underAct, until } from "./alpha.tsx";
+import { scene, type Scene } from "./fakes/scene.ts";
+
+underAct();
+afterEach(closeAll);
+
+const mounts = only("home", "view:Inbox", "view:Settings", "assistant", "notice");
+
+interface DraftFixture {
+  readonly to: readonly string[];
+  readonly subject: string;
+  readonly body: string;
+}
+
+function composeActionResult(requestMessageId: string, draft: DraftFixture) {
+  return {
+    action: "INBOX_COMPOSE_EMAIL",
+    data: {
+      actionName: "INBOX_COMPOSE_EMAIL",
+      values: {
+        mode: "local-compose",
+        targetId: "inbox",
+        emailDraft: {
+          version: 1,
+          requestMessageId,
+          to: [...draft.to],
+          subject: draft.subject,
+          body: draft.body,
+        },
+      },
+    },
+  };
+}
+
+async function askForEmailDraft(world: Scene, askFirst: boolean, prompt: string, replyText: string, draft: DraftFixture) {
+  world.ask.nextReplyChunks = [replyText];
+  world.ask.nextActions = () => [composeActionResult("m1u", draft)];
+  const { alpha, close } = await open(world, mounts);
+  const chat = assistant.runtime(alpha);
+  await until(alpha, chat, Composer, (state) => state.slot === "Open");
+  await until(alpha, chat, Conversation, (state) => state.ready);
+  await until(alpha, alpha.runtime, Prefs.Machine, (state) => state.document.read.status === "Loaded");
+  const currentPrefs = await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.get()));
+  if (currentPrefs.askFirst !== askFirst) {
+    await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) =>
+      prefs.send({ type: "setAskFirst", askFirst, at: untimed }, "Owner")));
+  }
+  if (world.signedIn) {
+    await until(alpha, alpha.runtime, Inbox, (state) => state.accounts.status === "Loaded" || state.accounts.status === "Failed");
+  }
+  await drawn(() => vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull()));
+  act(() => {
+    const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+    if (!box) throw new Error("no composer");
+    typeInto(box, prompt);
+  });
+  await press("Send");
+  return { alpha, chat, close };
+}
+
+async function expectNoDraftOrSend(alpha: Alpha, world: Scene) {
+  const draftState = await alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()));
+  expect(draftState.open).toBe(false);
+  expect(world.inbox.changes).toEqual([]);
+}
+
+async function reopenSheet(world: Scene) {
+  const reopened = await open(world, mounts);
+  const reopenedChat = assistant.runtime(reopened.alpha);
+  await until(reopened.alpha, reopenedChat, Composer, (state) => state.slot === "Open");
+  await until(reopened.alpha, reopenedChat, Conversation, (state) => state.ready);
+  await reopened.alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "raise", detent: "Sheet" })));
+  return reopened.alpha;
+}
+
+describe("emailDraftIn payload validation", () => {
+  it("accepts wrapped and direct local-compose payloads bound to the turn and rejects invalid ones", () => {
+    const wrapped = emailDraftIn([
+      composeActionResult("M1U", { to: ["alice@example.com", "Alice@Example.com", "bob@example.com"], subject: "Hello", body: "See you at noon." }),
+    ], "m1u");
+    expect(wrapped).toEqual({
+      version: 1,
+      requestMessageId: "m1u",
+      to: ["alice@example.com", "bob@example.com"],
+      subject: "Hello",
+      body: "See you at noon.",
+    });
+
+    const direct = emailDraftIn([
+      {
+        action: "INBOX_COMPOSE_EMAIL",
+        data: {
+          mode: "local-compose",
+          targetId: "inbox",
+          emailDraft: { version: 1, requestMessageId: "m2u", to: ["carol@example.com"], subject: "", body: "Ping" },
+        },
+      },
+    ], "m2u");
+    expect(direct?.to).toEqual(["carol@example.com"]);
+    expect(direct?.subject).toBe("");
+
+    expect(emailDraftIn([composeActionResult("m9u", { to: ["a@b.co"], subject: "S", body: "B" })], "m1u")).toBeUndefined();
+    expect(emailDraftIn([composeActionResult("m1u", { to: ["a@b.co"], subject: "Bad\r\nBcc: x@y.co", body: "B" })], "m1u")).toBeUndefined();
+    expect(emailDraftIn([composeActionResult("m1u", { to: ["a@b.co\n"], subject: "Ok", body: "B" })], "m1u")).toBeUndefined();
+    expect(emailDraftIn([
+      composeActionResult("m1u", { to: ["a@b.co"], subject: "One", body: "First" }),
+      composeActionResult("m1u", { to: ["c@d.co"], subject: "Two", body: "Second" }),
+    ], "m1u")).toBeUndefined();
+  });
+});
+
+describe("Ask Alpha inline email draft card", () => {
+  it.each([
+    { label: "approvals ON", askFirst: true },
+    { label: "approvals OFF", askFirst: false },
+  ])("renders clean inline email card with $label, opens prefilled Inbox composer, and never auto-sends", async ({ askFirst }) => {
+    const world = scene();
+    const { alpha } = await askForEmailDraft(
+      world,
+      askFirst,
+      "Email alice@example.com and bob@example.com about Project sync",
+      "I drafted an email to Alice and Bob for you to review.",
+      { to: ["alice@example.com", "bob@example.com"], subject: "Project sync", body: "Hi both,\n\nAre we still on for 3 PM?" },
+    );
+
+    await vi.waitFor(() => {
+      const card = document.querySelector("[data-alpha-email-review='pending']");
+      expect(card).not.toBeNull();
+      expect(card?.textContent).toContain("Review email");
+      expect(card?.textContent).toContain("From: you@gmail.example");
+      expect(card?.textContent).toContain("To (2 recipients)");
+      expect(card?.textContent).toContain("alice@example.com");
+      expect(card?.textContent).toContain("bob@example.com");
+      expect(card?.textContent).toContain("Subject: Project sync");
+      expect(card?.textContent).toContain("Are we still on for 3 PM?");
+      expect(card?.querySelector("[data-alpha-email-open='draft']")?.textContent).toBe("Open draft");
+    }, { timeout: 10_000 });
+
+    const recipientItems = [...document.querySelectorAll("ul[aria-label='Email recipient list'] li")].map((el) => el.textContent);
+    expect(recipientItems).toEqual(["alice@example.com", "bob@example.com"]);
+    expect(world.inbox.changes).toEqual([]);
+
+    await press("Open email draft");
+    await until(alpha, alpha.runtime, Shell, (state) => showing(state, "Inbox") && state.assistant === "Bar");
+    const draftState = await alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()));
+    expect(draftState.open).toBe(true);
+    expect(draftState.letter.recipients).toBe(2);
+    expect(draftState.letter.invalid).toBe(0);
+    const words = await alpha.runtime.runPromise(Effect.map(Letters, (letters) => letters.words(draftState.letter.id)));
+    expect(words.to).toEqual(["alice@example.com", "bob@example.com"]);
+    expect(words.subject).toBe("Project sync");
+    expect(words.text).toBe("Hi both,\n\nAre we still on for 3 PM?");
+    expect(world.inbox.changes).toEqual([]);
+  });
+
+  it("declining settles the card cleanly without opening Inbox or sending, and survives reload", async () => {
+    const world = scene();
+    const { alpha, close } = await askForEmailDraft(
+      world,
+      true,
+      "Email lena@ruiz.example about Friday tacos",
+      "I drafted an email to Lena.",
+      { to: ["lena@ruiz.example"], subject: "Friday tacos", body: "Count me in!" },
+    );
+
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-alpha-email-review='pending']")).not.toBeNull();
+    }, { timeout: 10_000 });
+
+    await press("Decline email draft");
+
+    await vi.waitFor(() => {
+      const settled = document.querySelector("[data-alpha-email-review='dismissed']");
+      expect(settled).not.toBeNull();
+      expect(settled?.textContent).toContain("Not sent.");
+      expect(settled?.textContent).toContain("lena@ruiz.example");
+      expect(settled?.textContent).toContain("Count me in!");
+      expect(settled?.querySelector("button")).toBeNull();
+    }, { timeout: 10_000 });
+
+    await expectNoDraftOrSend(alpha, world);
+
+    await close();
+    await reopenSheet(world);
+
+    await vi.waitFor(() => {
+      const restored = document.querySelector("[data-alpha-email-review='dismissed']");
+      expect(restored).not.toBeNull();
+      expect(restored?.textContent).toContain("Not sent.");
+      expect(restored?.textContent).toContain("lena@ruiz.example");
+      expect(restored?.textContent).toContain("Count me in!");
+    }, { timeout: 10_000 });
+  });
+
+  it.each([
+    {
+      label: "Gmail is disconnected",
+      askFirst: false,
+      setup: (world: Scene) => { world.inbox.google = undefined; },
+      to: "sam@okafor.example",
+      subject: "Standup",
+      body: "Looks good!",
+      notice: "Connect Gmail in Inbox to open and send this email.",
+      openInbox: true,
+    },
+    {
+      label: "Gmail accounts check fails",
+      askFirst: true,
+      setup: (world: Scene) => { world.inbox.offline = true; },
+      to: "maya@lumen.example",
+      subject: "Review",
+      body: "Notes look great.",
+      notice: "Gmail could not be reached right now. Open Inbox to retry or connect Gmail.",
+      openInbox: false,
+    },
+  ])("shows honest notice and Open Inbox when $label, never claiming a draft opened", async ({ askFirst, setup, to, subject, body, notice, openInbox }) => {
+    const world = scene();
+    setup(world);
+    const { alpha } = await askForEmailDraft(world, askFirst, `Email ${to}`, "I drafted an email.", { to: [to], subject, body });
+
+    await vi.waitFor(() => {
+      const card = document.querySelector("[data-alpha-email-review='pending']");
+      expect(card).not.toBeNull();
+      expect(card?.textContent).toContain(notice);
+      expect(card?.querySelector("[data-alpha-email-open='inbox']")?.textContent).toBe("Open Inbox");
+      expect(card?.querySelector("[data-alpha-email-open='draft']")).toBeNull();
+    }, { timeout: 10_000 });
+
+    if (openInbox) {
+      await press("Open Inbox");
+      await until(alpha, alpha.runtime, Shell, (state) => showing(state, "Inbox") && state.assistant === "Bar");
+    }
+
+    await expectNoDraftOrSend(alpha, world);
+  });
+
+  it("does not leak a persisted draft from an unmapped conversation into another conversation at slot 1", async () => {
+    const world = scene();
+    const { close } = await askForEmailDraft(
+      world,
+      true,
+      "Email lena@ruiz.example",
+      "I drafted an email to Lena.",
+      { to: ["lena@ruiz.example"], subject: "Leak guard", body: "Belongs only to its own chat." },
+    );
+    await vi.waitFor(() => {
+      expect(document.querySelector("[data-alpha-email-review='pending']")).not.toBeNull();
+    }, { timeout: 10_000 });
+    await close();
+
+    const draftsKey = Object.keys(localStorage).find((key) => key.startsWith("alpha/assistant/email-drafts-v1/"));
+    expect(draftsKey).toBeDefined();
+    if (draftsKey !== undefined) {
+      const saved = JSON.parse(localStorage.getItem(draftsKey) ?? "[]") as { conversationId: string; conversation: number }[];
+      localStorage.setItem(draftsKey, JSON.stringify(saved.map((item) => ({ ...item, conversationId: "c-pruned", conversation: 1 }))));
+    }
+
+    const reopenedAlpha = await reopenSheet(world);
+    await drawn(() => undefined);
+
+    expect(document.querySelector("[data-alpha-email-review]")).toBeNull();
+    await expectNoDraftOrSend(reopenedAlpha, world);
+  });
+});
