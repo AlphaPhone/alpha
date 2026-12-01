@@ -352,6 +352,21 @@ and read back the anonymous archive and manifest.
 
 ### OS updater enrollment on GCP
 
+The four cable drills exercise the phone's recovery and slot transitions. The disabled
+Android updater exits before it reads its private journal or collects cached payloads.
+For [cache retention](https://github.com/AlphaPhone/alpha/issues/890), retain the pinned
+SDK test results and the spare's observed storage use under repeated offers. For
+[applied-candidate recovery](https://github.com/AlphaPhone/alpha/issues/891), record
+the release owner's withdrawal policy, the journal and slot observations for applied B
+when its offer changes, and the result of an ordinary reboot.
+
+Collect native updater evidence on an owner-approved isolated spare after all four
+drills and the initial signed production publication. This requires a qualified lab setup
+with an enabled signed baseline, a newer enabled signed target and a controlled HTTPS
+feed. Record the build identities, feed, actual engine decisions and boot outcome.
+The production workflow uses Alpha's public OS feed. Keep fleet enrollment pending
+while the private qualification setup or device evidence is outstanding.
+
 Once the owner has performed the four physical drills and verified the public production OTA,
 record the results and each of the [OS gates](../spec/release/os.md) with
 `pnpm --filter @repo/app aosp os --ledger FILE`. Record each observed result and end the ledger
