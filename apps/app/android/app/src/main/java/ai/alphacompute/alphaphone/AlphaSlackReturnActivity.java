@@ -1,4 +1,4 @@
-// spec/app/slack/auth.md, "OAuth callback verifies the state nonce and exchanges the secret code and PKCE verifier; only user tokens (`UserToken`) are admitted"
+// spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.slack.AlphaSlackOAuthPlugin;
