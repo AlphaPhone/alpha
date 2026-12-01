@@ -131,6 +131,9 @@ describe("Workflows", () => {
     expect(visible("Monthly statement", "Desk check", "Retired brief")).toEqual(["Monthly statement", "Desk check"]);
 
     await press("Filter workflows");
+    await pressOnTop("Close filters");
+    await until(alpha, area, Listing, (state) => !state.sheet);
+    await press("Filter workflows");
     await pressOnTop("Removed");
     await pressOnTop("Done");
     expect(visible("Monthly statement", "Desk check", "Retired brief")).toEqual(["Retired brief"]);

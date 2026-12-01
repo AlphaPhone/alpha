@@ -217,8 +217,7 @@ describe("approvals", () => {
     expect([unheardRuns, harness2.claimCalls, harness2.toldCalls.filter((told) => told === "change-42")]).toEqual([1, ["change-41"], ["change-42"]]);
   });
 
-  // spec/app/approvals/proposal.md, "Story: Decide"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
-  it("renders a single header close button inside the approval sheet that declines the proposal", async () => {
+  it('declines the proposal from the single header Close button (spec/app/approvals/proposal.md, "Story: Decide"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
     const { alpha, world } = await openApprovals();
 
     await alpha.runtime.runPromise(submitProposal({
