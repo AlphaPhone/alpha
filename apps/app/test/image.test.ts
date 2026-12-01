@@ -50,7 +50,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
       return { path: name, sizeBytes: Buffer.byteLength(bytes), sha256: digest(bytes) };
     };
     const commit = (root: string) => {
-      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Alpha", "-c", "user.email=alpha@example.invalid", "-c", "commit.gpgsign=false", "-C", root, ...args], { encoding: "utf8" }).trim();
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Alpha", "-c", "user.email=alpha@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", root, ...args], { encoding: "utf8" }).trim();
       git("init", "--quiet");
       git("add", ".");
       git("commit", "--quiet", "-m", "Pin source fixture");
@@ -78,8 +78,9 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect([checked.reference.sha256, checked.state.lock.digest, checked.state.verdict, checked.problems]).toEqual([review.catalogSha256, inventorySha256, "Match", []]);
     expect(() => pixelSourceRequest(inputs, { ...review, inventorySha256: review.catalogSha256 })).toThrow("inventory");
     expect(() => pixelSourceRequest(inputs, { ...review, catalog: inventory })).toThrow("catalog");
+    put(sourceRoot, board, 'name: "RELEASE_BOARD_API_LEVEL"\nvalue: { string_value: "202504" }\n');
     put(sourceRoot, vendor, "<manifest><sepolicy><version>202504</version></sepolicy></manifest>");
-    expect((await Effect.runPromise(verifyDeviceSource(request))).state.verdict).not.toBe("Match");
+    expect((await Effect.runPromise(verifyDeviceSource(request))).problems).toEqual(expect.arrayContaining(["BoardApiDiffers", "VintfApiDiffers"]));
     const production = await run("source-request", "--aosp-source", sourceRoot, "--factory-image", inputs.factory);
     expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
       boardConfiguration: board, vendorManifest: vendor, patches: [{ name: "soong-app-native" }] } });
