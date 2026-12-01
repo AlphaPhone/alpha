@@ -245,16 +245,37 @@ async function deleteListFollowingTasks(store: AlphaAppsStore, runtime: AgentRun
   return { removed: store.deleteList(listId, mode), followed: true };
 }
 
-function findReminderTarget(store: AlphaAppsStore, params: Record<string, unknown>): ReminderItemRecord | undefined {
+type ReminderTargetResult =
+  | { readonly kind: "found"; readonly item: ReminderItemRecord }
+  | { readonly kind: "ambiguous"; readonly query: string; readonly matches: readonly ReminderItemRecord[] }
+  | { readonly kind: "missing" };
+
+function matchReminderInPool(pool: readonly ReminderItemRecord[], query: string, lower: string): ReminderTargetResult {
+  const exact = pool.filter((item) => item.title.toLowerCase() === lower);
+  if (exact.length === 1 && exact[0] !== undefined) return { kind: "found", item: exact[0] };
+  if (exact.length > 1) return { kind: "ambiguous", query, matches: exact };
+  const partial = pool.filter((item) => item.title.toLowerCase().includes(lower));
+  if (partial.length === 1 && partial[0] !== undefined) return { kind: "found", item: partial[0] };
+  if (partial.length > 1) return { kind: "ambiguous", query, matches: partial };
+  return { kind: "missing" };
+}
+
+function findReminderTarget(store: AlphaAppsStore, params: Record<string, unknown>, op: string): ReminderTargetResult {
   const { items } = store.getReminders();
   const id = readString(params, "id") ?? readString(params, "itemId");
-  if (id !== undefined) return items.find((item) => item.id === id);
-  const title = (readString(params, "title") ?? readString(params, "query"))?.toLowerCase();
-  if (title !== undefined) {
-    return items.find((item) => item.title.toLowerCase() === title)
-      ?? items.find((item) => item.title.toLowerCase().includes(title));
+  if (id !== undefined) {
+    const found = items.find((item) => item.id === id);
+    return found !== undefined ? { kind: "found", item: found } : { kind: "missing" };
   }
-  return undefined;
+  const rawTitle = readString(params, "title") ?? readString(params, "query");
+  if (rawTitle === undefined) return { kind: "missing" };
+  const lower = rawTitle.toLowerCase();
+  const preferCompleted = op === "reopen";
+  const primary = items.filter((item) => item.completed === preferCompleted);
+  const primaryMatch = matchReminderInPool(primary, rawTitle, lower);
+  if (primaryMatch.kind !== "missing") return primaryMatch;
+  const fallback = items.filter((item) => item.completed !== preferCompleted);
+  return matchReminderInPool(fallback, rawTitle, lower);
 }
 
 function isItemOverdue(item: ReminderItemRecord, nowMs: number, timeZone: string): boolean {
@@ -371,13 +392,19 @@ async function handleRemindersManage(
   if (op === "create") {
     const title = readString(params, "title");
     if (title === undefined) return { success: false, text: "A reminder needs a title: pass it as title." };
+    const dueDate = parseDueDateParam(params, store.now(), timeZone) ?? null;
+    const alertMinutes = dueDate === null
+      ? null
+      : params.alertMinutes === null
+        ? null
+        : (readNumber(params, "alertMinutes") ?? 0);
     const created = store.createItem({
       listId: resolveListId(store, params),
       title,
       notes: readRawString(params, "notes") ?? "",
-      dueDate: parseDueDateParam(params, store.now(), timeZone) ?? null,
+      dueDate,
       dueMinute: parseDueMinuteParam(params) ?? null,
-      alertMinutes: readNumber(params, "alertMinutes") ?? null,
+      alertMinutes,
       recurrence: normalizeRecurrence(params.recurrence),
       priority: normalizePriority(params.priority),
       flagged: readBoolean(params, "flagged") ?? false,
@@ -389,8 +416,13 @@ async function handleRemindersManage(
   if (op !== "complete" && op !== "reopen" && op !== "snooze" && op !== "flag" && op !== "move" && op !== "delete" && op !== "add_subtask" && op !== "toggle_subtask" && op !== "update") {
     return { success: false, text: `Unknown reminders action "${op}".` };
   }
-  const target = findReminderTarget(store, params);
-  if (target === undefined) return { success: false, text: "No matching reminder found." };
+  const targetResult = findReminderTarget(store, params, op);
+  if (targetResult.kind === "missing") return { success: false, text: "No matching reminder found." };
+  if (targetResult.kind === "ambiguous") {
+    const choices = targetResult.matches.slice(0, 5).map((item) => `"${item.title}" (${item.id})`).join(", ");
+    return { success: false, text: `Multiple reminders match "${targetResult.query}": ${choices}. Specify the reminder id.` };
+  }
+  const target = targetResult.item;
   if (op === "complete") {
     const completed = store.completeItem(target.id, timeZone);
     if (completed === undefined) return { success: false, text: "Reminder not found." };
@@ -464,13 +496,28 @@ async function handleRemindersManage(
   const hasListParam = params.listId !== undefined || params.listName !== undefined || params.list !== undefined;
   const targetListId = hasListParam ? findListId(store, params) : undefined;
   if (hasListParam && targetListId === undefined) return { success: false, text: "Reminder list not found." };
+  const dueDate = parseDueDateParam(params, store.now(), timeZone);
+  const dueMinute = parseDueMinuteParam(params);
+  const nextDueDate = dueDate === undefined ? target.dueDate : dueDate;
+  const explicitAlertMinutes = params.alertMinutes === null ? null : readNumber(params, "alertMinutes");
+  const alertMinutes = explicitAlertMinutes !== undefined
+    ? explicitAlertMinutes
+    : target.dueDate === null && nextDueDate !== null && target.alertMinutes === null
+      ? 0
+      : undefined;
+  const recurrence = params.recurrence === undefined ? undefined : normalizeRecurrence(params.recurrence, target.recurrence);
+  const timingChanged = (dueDate !== undefined && dueDate !== target.dueDate)
+    || (dueMinute !== undefined && dueMinute !== target.dueMinute)
+    || (alertMinutes !== undefined && alertMinutes !== target.alertMinutes)
+    || (recurrence !== undefined && recurrence !== target.recurrence);
   const updated = store.updateItem(target.id, {
     title: readString(params, "newTitle"),
     notes: readRawString(params, "notes"),
-    dueDate: parseDueDateParam(params, store.now(), timeZone),
-    dueMinute: parseDueMinuteParam(params),
-    alertMinutes: params.alertMinutes === null ? null : readNumber(params, "alertMinutes"),
-    recurrence: params.recurrence === undefined ? undefined : normalizeRecurrence(params.recurrence, target.recurrence),
+    dueDate,
+    dueMinute,
+    alertMinutes,
+    recurrence,
+    ...(timingChanged ? { snoozedUntilMs: null, notifiedAtMs: null } : {}),
     priority: params.priority === undefined ? undefined : normalizePriority(params.priority, target.priority),
     flagged: readBoolean(params, "flagged"),
     listId: targetListId,
@@ -499,6 +546,7 @@ export function remindersAction(store: AlphaAppsStore, timeZone: string): AgentA
       { name: "notes", description: "Notes.", required: false, schema: { type: "string" } },
       { name: "dueDate", description: "Due YYYY-MM-DD (owner zone).", required: false, schema: { type: "string" } },
       { name: "dueMinute", description: "Min past midnight, owner zone (18:00=1080).", required: false, schema: { type: "integer", minimum: 0, maximum: 1439 } },
+      { name: "alertMinutes", description: "Minutes before due to alert (0=at due, default 0 for dated; null=no alert).", required: false, schema: { type: "integer", minimum: 0, maximum: 1440 } },
       { name: "recurrence", description: "Repeat.", required: false, schema: { type: "string", enum: ["none", "daily", "weekdays", "weekly", "monthly", "yearly"] } },
       { name: "priority", description: "Priority.", required: false, schema: { type: "string", enum: ["none", "low", "medium", "high"] } },
       { name: "flagged", description: "Flagged.", required: false, schema: { type: "boolean" } },
@@ -724,8 +772,8 @@ export function remindersRoutes(store: AlphaAppsStore, runtime: AgentRuntimeLike
           subtasks: parseSubtasksParam(body.subtasks),
           completed: reschedule ? false : readBoolean(body, "completed"),
           completedAtMs: reschedule ? null : undefined,
-          snoozedUntilMs: reschedule || body.snoozedUntilMs === null ? null : readNumber(body, "snoozedUntilMs"),
-          notifiedAtMs: reschedule || body.notifiedAtMs === null ? null : readNumber(body, "notifiedAtMs"),
+          snoozedUntilMs: reschedule || body.snoozedUntilMs === null || (changedTiming && body.snoozedUntilMs === undefined) ? null : readNumber(body, "snoozedUntilMs"),
+          notifiedAtMs: reschedule || body.notifiedAtMs === null || (changedTiming && body.notifiedAtMs === undefined) ? null : readNumber(body, "notifiedAtMs"),
         });
         if (updated === undefined) return { status: 404, body: { error: "reminder_not_found" } };
         return taskAnswer(store, await followTask(store, runtime, before, updated, timeZone, !reschedule || alertMinutes !== null));

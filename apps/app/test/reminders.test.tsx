@@ -6,6 +6,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createRoot } from "react-dom/client";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import * as RemindersMachine from "../gen/app__reminders.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
@@ -13,7 +14,9 @@ import * as AlertsMachine from "../gen/app__reminders__alerts.effect.vibe";
 import * as EditorMachine from "../gen/app__reminders__editor.effect.vibe";
 import { Machine as Editor } from "../gen/app__reminders__editor.effect.vibe";
 import { Machine as Listing } from "../gen/app__workflows__list.effect.vibe";
+import { App } from "../src/App.tsx";
 import { at } from "../src/areas.ts";
+import { boot } from "../src/boot.tsx";
 import home from "../src/home/index.tsx";
 import { agentAt } from "../src/platform/agent.vibe";
 import { cloudAt } from "../src/platform/cloud.vibe";
@@ -43,7 +46,7 @@ import {
   defaultSnapshot,
 } from "../src/reminders/store.ts";
 import workflows from "../src/workflows/index.tsx";
-import { button, closeAll, drawn, fill, hardware, later, only, openOver, press, pressOnTop, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, openOver, press, pressOnTop, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { scene } from "./fakes/scene.ts";
 
@@ -277,9 +280,11 @@ describe("Reminders full journeys", () => {
 
     // spec/app/reminders/index.md, "Back from an open list returns to the overview before leaving Reminders, and leaving the app resets the overview"
     await press(/Today$/);
-    expect(button("All lists")).toBeDefined();
+    expect(document.querySelectorAll("header").length).toBe(1);
+    expect(document.querySelectorAll('header button[aria-label="Back"]').length).toBe(1);
+    expect(document.querySelector("header h1")?.textContent).toBe("Today");
     await press("Back");
-    expect(button("All lists")).toBeUndefined();
+    expect(document.querySelector("header h1")?.textContent).toBe("Reminders");
     expect(document.querySelector('section[aria-label="Smart lists"]')).toBeTruthy();
 
     const today = formatCivilDate(civilDateAt(world.now));
@@ -297,7 +302,8 @@ describe("Reminders full journeys", () => {
     await waitConfirmedAfter(prev);
 
     await press(/^Deep Work/);
-    expect(button("All lists")).toBeDefined();
+    expect(document.querySelectorAll("header").length).toBe(1);
+    expect(document.querySelector("header h1")?.textContent).toBe("Deep Work");
     await drawn(() => alpha.back());
     expect(document.querySelector('section[aria-label="Smart lists"]')).toBeTruthy();
 
@@ -860,5 +866,136 @@ describe("Reminders full journeys", () => {
       { ...fakePhone, list: () => Effect.succeed({ notificationsEnabled: true, reminders: [] }) },
     ));
     expect(cancelled).toEqual([]);
+  });
+
+  // spec/app/reminders/alerts.md, "Scheduling arms a reminder for its due time (including already-due overdue reminders) and replaces any earlier schedule for that reminder"
+  it("clears snoozedUntilMs and notifiedAtMs when rescheduling a reminder through the editor so the new time rings", async () => {
+    const initialAt = new Date(baseNow + 10 * 60_000);
+    const rescheduledAt = new Date(baseNow + 40 * 60_000);
+    const initialDate = formatCivilDate(civilDateAt(initialAt.getTime()));
+    const rescheduledDate = formatCivilDate(civilDateAt(rescheduledAt.getTime()));
+    const snoozedItem: ReminderItemRecord = {
+      id: "rem_reschedule_1",
+      listId: DEFAULT_LIST_ID,
+      title: "Check oven",
+      notes: "",
+      dueDate: initialDate,
+      dueMinute: initialAt.getHours() * 60 + initialAt.getMinutes(),
+      alertMinutes: 0,
+      recurrence: "none",
+      priority: "none",
+      flagged: false,
+      subtasks: [],
+      completed: false,
+      completedAtMs: null,
+      snoozedUntilMs: baseNow + 15 * 60_000,
+      notifiedAtMs: baseNow + 45 * 60_000,
+      agentTaskId: null,
+      revision: 1,
+      createdAtMs: baseNow - 60_000,
+      updatedAtMs: baseNow,
+    };
+    const { alpha, runtime, storeView, writeId, waitConfirmedAfter } = await launchReminders(baseNow, [snoozedItem]);
+
+    const prev = await writeId();
+    await drawn(() => runtime.runPromise(beginEditReminder(snoozedItem)));
+    await until(alpha, runtime, EditorMachine.Machine, (e) => e.open);
+    await drawn(() => runtime.runPromise(updateEditorDraft({
+      dueDate: rescheduledDate,
+      dueMinute: rescheduledAt.getHours() * 60 + rescheduledAt.getMinutes(),
+    })));
+    await drawn(() => runtime.runPromise(saveReminderDraft()));
+    await waitConfirmedAfter(prev);
+
+    const updated = storeView().snapshot.items.find((i) => i.id === snoozedItem.id);
+    expect(updated).toMatchObject({
+      snoozedUntilMs: null,
+      notifiedAtMs: null,
+      dueDate: rescheduledDate,
+      dueMinute: rescheduledAt.getHours() * 60 + rescheduledAt.getMinutes(),
+    });
+
+    await later(alpha, 20 * 60_000);
+    expect((await runtime.runPromise(AlertsMachine.Machine.use((m) => m.get()))).bannerId).toBe(0);
+    await later(alpha, 21 * 60_000);
+    await until(alpha, runtime, AlertsMachine.Machine, (s) => s.bannerId > 0);
+    expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Check oven");
+  });
+
+  // spec/app/reminders/index.md, "Creating, updating, flagging and moving a reminder validates its list, due time and recurrence and sends one write at a time"; spec/app/reminders/index.md, "Creating, renaming and deleting custom lists protects the default Reminders list and keeps every item in a valid list"; spec/app/reminders/index.md, "Deleting a reminder hides it immediately and holds it for five seconds before committing the deletion"
+  it("preserves Quick Add and List Editor inputs on capacity refusal, and awaits editor close before deleting", async () => {
+    const nearFullItems: ReminderItemRecord[] = Array.from({ length: 199 }, (_, n) => ({
+      id: `rem-cap-${n}`, listId: DEFAULT_LIST_ID, title: `Item ${n}`, notes: "", dueDate: null, dueMinute: null, alertMinutes: null,
+      recurrence: "none", priority: "none", flagged: false, subtasks: [], completed: false, completedAtMs: null, snoozedUntilMs: null,
+      notifiedAtMs: null, agentTaskId: null, revision: 1, createdAtMs: baseNow, updatedAtMs: baseNow,
+    }));
+    const nearFullLists: ReminderListRecord[] = Array.from({ length: 30 }, (_, n) => ({
+      id: `list-cap-${n}`, name: `List ${n}`, color: "accent", icon: "list", isDefault: false, order: n + 1, createdAtMs: baseNow, updatedAtMs: baseNow,
+    }));
+    const { alpha, runtime, storeView, writeId, waitConfirmedAfter } = await launchReminders(baseNow, {
+      seed: (snap) => ({ ...snap, version: 2, lists: [...snap.lists, ...nearFullLists], items: nearFullItems }),
+    });
+
+    await press("New list");
+    await drawn(() => {
+      const nameField = document.querySelector<HTMLInputElement>("#reminder-list-name");
+      if (!nameField) throw new Error("missing list name input");
+      typeInto(nameField, "Keep list name");
+    });
+    const prevListWrite = await writeId();
+    await drawn(() => runtime.runPromise(createReminderList("List 30", "green", "work")));
+    await waitConfirmedAfter(prevListWrite);
+    await pressOnTop("Create list");
+    await drawn(() => Promise.resolve());
+    expect(document.querySelector<HTMLInputElement>("#reminder-list-name")?.value).toBe("Keep list name");
+    expect(document.body.textContent).toContain("Reminders holds 32 lists. Delete one to add another.");
+    await pressOnTop("Cancel");
+
+    await press(/All$/);
+    await fill("Quick add reminder", "Keep my typed draft");
+    await drawn(async () => {
+      const filler = runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Item 199" }));
+      button("Add")?.click();
+      await filler;
+    });
+    await drawn(() => Promise.resolve());
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Quick add reminder"]')?.value).toBe("Keep my typed draft");
+    expect(document.body.textContent).toContain("Reminders holds 200 reminders. Delete one to add another.");
+
+    await drawn(() => runtime.runPromise(beginEditReminder(nearFullItems[0])));
+    await until(alpha, runtime, EditorMachine.Machine, (e) => e.open);
+    await pressOnTop("Delete");
+    await until(alpha, runtime, EditorMachine.Machine, (e) => !e.open);
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Held");
+    expect(storeView().hiddenIds.has(nearFullItems[0].id)).toBe(true);
+  });
+
+  // spec/app/shell/index.md, "Story: Move between Home and the apps"
+  it("applies top safe-area inset on thin-APK AppSurface headers and keeps Reminders to one header", async () => {
+    const { layer: agentHttp } = makeFakeAgentReminders(baseNow);
+    const platform = makePlatform(baseNow, agentHttp);
+    const alpha = boot(platform, withReminders, false);
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await drawn(async () => {
+        root.render(<App alpha={alpha} surface={{ mode: "app", view: "Clock" }} />);
+        await alpha.runtime.runPromise(Effect.void);
+      });
+      const clockHeader = document.querySelector("header");
+      expect(clockHeader?.className).toContain("mt-[var(--alpha-safe-top)]");
+
+      await drawn(async () => {
+        root.render(<App alpha={alpha} surface={{ mode: "app", view: "Reminders" }} />);
+        await alpha.runtime.runPromise(Effect.void);
+      });
+      const runtime = remindersArea.runtime(alpha);
+      await until(alpha, runtime, RemindersMachine.Machine, (s) => s.sync.status === "Loaded");
+      expect(document.querySelectorAll("header").length).toBe(1);
+    } finally {
+      await drawn(() => root.unmount());
+      host.remove();
+      await alpha.dispose();
+    }
   });
 });
