@@ -23,8 +23,11 @@ ELIZA_IOS_PKG = resolve_eliza_path('ELIZA_IOS_PKG_PATH', 'packages/os/ios')
 EXT_DIR = resolve_eliza_path('ELIZA_SAFARI_EXT_PATH', 'packages/plugin-native-safari-extension/extension')
 
 TEAM_ID = ENV.fetch('ELIZA_IOS_TEAM_ID', '').strip
-APP_BUNDLE_ID = ENV.fetch('ALPHA_IOS_BUNDLE_ID', 'ai.alphacompute.alphaphone').strip
+raw_bundle_id = ENV.fetch('ALPHA_IOS_BUNDLE_ID', '').strip
+raw_bundle_id = ENV.fetch('ELIZA_IOS_BUNDLE_ID', '').strip if raw_bundle_id.empty?
+APP_BUNDLE_ID = raw_bundle_id.empty? ? 'ai.alphacompute.alphaphone' : raw_bundle_id
 USE_APP_GROUPS = ENV['ELIZA_IOS_APP_GROUP_ENTITLEMENT'] == '1' && !TEAM_ID.empty?
+USE_INCREASED_MEMORY_LIMIT = ENV['ELIZA_IOS_INCREASED_MEMORY_LIMIT'] == '1' && !TEAM_ID.empty?
 raw_app_group = ENV.fetch('ELIZA_IOS_SHARED_APP_GROUP', '').strip
 APP_GROUP_ID = raw_app_group.empty? ? "group.#{APP_BUNDLE_ID}" : raw_app_group
 SIGN_IDENTITY = TEAM_ID.empty? ? '-' : 'Apple Development'
@@ -52,18 +55,30 @@ def add_package_product(project, target, local_pkg_ref, product_name)
   target.frameworks_build_phase.files << build_file
 end
 
-def write_entitlements(rel_path, app_group_id)
+def write_entitlements(rel_path, app_group_id: nil, increased_memory_limit: false)
   abs = File.join(ROOT, rel_path)
   FileUtils.mkdir_p(File.dirname(abs))
+  entries = []
+  if app_group_id
+    entries << <<~XML.chomp
+        <key>com.apple.security.application-groups</key>
+        <array>
+          <string>#{app_group_id}</string>
+        </array>
+    XML
+  end
+  if increased_memory_limit
+    entries << <<~XML.chomp
+        <key>com.apple.developer.kernel.increased-memory-limit</key>
+        <true/>
+    XML
+  end
   File.write(abs, <<~XML)
     <?xml version="1.0" encoding="UTF-8"?>
     <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
     <plist version="1.0">
     <dict>
-      <key>com.apple.security.application-groups</key>
-      <array>
-        <string>#{app_group_id}</string>
-      </array>
+    #{entries.join("\n")}
     </dict>
     </plist>
   XML
@@ -79,7 +94,7 @@ def configure_settings(target, bundle_id:, app_group_id:, info_plist:, entitleme
     s['IPHONEOS_DEPLOYMENT_TARGET'] = '17.0'
     s['TARGETED_DEVICE_FAMILY'] = '1,2'
     s['GENERATE_INFOPLIST_FILE'] = 'NO'
-    s['CODE_SIGN_STYLE'] = 'Automatic'
+    s['CODE_SIGN_STYLE'] = TEAM_ID.empty? ? 'Manual' : 'Automatic'
     s['CODE_SIGN_IDENTITY'] = SIGN_IDENTITY
     s['DEVELOPMENT_TEAM'] = TEAM_ID
     s['CURRENT_PROJECT_VERSION'] = '1'
@@ -108,10 +123,16 @@ assets_ref = app_group.new_file('AlphaPhone/Assets.xcassets')
 app_target.add_resources([assets_ref])
 
 app_ent = nil
-if USE_APP_GROUPS
+if USE_APP_GROUPS || USE_INCREASED_MEMORY_LIMIT
   app_ent = 'AlphaPhone/AlphaPhone.entitlements'
-  write_entitlements(app_ent, APP_GROUP_ID)
+  write_entitlements(
+    app_ent,
+    app_group_id: USE_APP_GROUPS ? APP_GROUP_ID : nil,
+    increased_memory_limit: USE_INCREASED_MEMORY_LIMIT
+  )
   app_group.new_file(app_ent)
+else
+  FileUtils.rm_f(File.join(ROOT, 'AlphaPhone/AlphaPhone.entitlements'))
 end
 
 public_ref = project.main_group.new_file('public')
@@ -126,7 +147,7 @@ configure_settings(
   entitlements: app_ent,
   is_extension: false
 )
-['ElizaMemoryGraphCore', 'ElizaPhotoGraphCore', 'ElizaSafariExtensionCore', 'ElizaOSBridges'].each do |prod|
+['ElizaMemoryGraphCore', 'ElizaPhotoGraphCore', 'ElizaSafariExtensionCore', 'ElizaOSBridges', 'ElizaLocalInference'].each do |prod|
   add_package_product(project, app_target, local_pkg_ref, prod)
 end
 
@@ -139,8 +160,10 @@ ext_group.new_file('AlphaSafariExtension/Info.plist')
 ext_ent = nil
 if USE_APP_GROUPS
   ext_ent = 'AlphaSafariExtension/AlphaSafariExtension.entitlements'
-  write_entitlements(ext_ent, APP_GROUP_ID)
+  write_entitlements(ext_ent, app_group_id: APP_GROUP_ID, increased_memory_limit: false)
   ext_group.new_file(ext_ent)
+else
+  FileUtils.rm_f(File.join(ROOT, 'AlphaSafariExtension/AlphaSafariExtension.entitlements'))
 end
 
 ext_res_group = project.main_group.new_group('SharedSafariExtensionResources')
@@ -174,4 +197,4 @@ scheme.set_launch_target(app_target)
 scheme.save_as(PROJECT_PATH, 'AlphaPhone', true)
 
 project.save
-puts "Generated #{PROJECT_PATH} (team=#{TEAM_ID.empty? ? 'ad-hoc' : TEAM_ID}, bundle=#{APP_BUNDLE_ID}, appGroup=#{APP_GROUP_ID}, entitlements=#{USE_APP_GROUPS})"
+puts "Generated #{PROJECT_PATH} (team=#{TEAM_ID.empty? ? 'ad-hoc' : TEAM_ID}, bundle=#{APP_BUNDLE_ID}, appGroup=#{APP_GROUP_ID}, entitlements=#{!app_ent.nil?}, appGroups=#{USE_APP_GROUPS}, increasedMemoryLimit=#{USE_INCREASED_MEMORY_LIMIT})"

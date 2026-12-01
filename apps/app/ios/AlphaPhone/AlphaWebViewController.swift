@@ -12,8 +12,195 @@ import ElizaMemoryGraphCore
 import ElizaPhotoGraphCore
 import ElizaSafariExtensionCore
 import ElizaOSBridges
+import ElizaLocalInference
 
 private let webViewLogger = Logger(subsystem: "ai.alphacompute.alphaphone", category: "WebView")
+
+private final class AlphaQrScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+    private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "ai.alphacompute.alphaphone.qr-scanner")
+    private var previewLayer: AVCaptureVideoPreviewLayer?
+    private var didFinish = false
+    var onResult: ((String?) -> Void)?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+
+        let header = UIView()
+        header.translatesAutoresizingMaskIntoConstraints = false
+        header.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+
+        let titleLabel = UILabel()
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.text = "Scan AlphaMac QR Code"
+        titleLabel.textColor = .white
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+
+        let cancelButton = UIButton(type: .system)
+        cancelButton.translatesAutoresizingMaskIntoConstraints = false
+        cancelButton.setTitle("Cancel", for: .normal)
+        cancelButton.setTitleColor(.white, for: .normal)
+        cancelButton.titleLabel?.font = .preferredFont(forTextStyle: .body)
+        cancelButton.addTarget(self, action: #selector(handleCancel), for: .touchUpInside)
+
+        let reticle = UIView()
+        reticle.translatesAutoresizingMaskIntoConstraints = false
+        reticle.layer.borderColor = UIColor.white.withAlphaComponent(0.85).cgColor
+        reticle.layer.borderWidth = 2
+        reticle.layer.cornerRadius = 16
+        reticle.isUserInteractionEnabled = false
+
+        let hintLabel = UILabel()
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+        hintLabel.text = "Point your camera at the QR code in AlphaMac"
+        hintLabel.textColor = UIColor.white.withAlphaComponent(0.88)
+        hintLabel.font = .preferredFont(forTextStyle: .subheadline)
+        hintLabel.textAlignment = .center
+        hintLabel.numberOfLines = 0
+
+        configureCaptureSession()
+
+        view.addSubview(reticle)
+        view.addSubview(hintLabel)
+        view.addSubview(header)
+        header.addSubview(titleLabel)
+        header.addSubview(cancelButton)
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: view.topAnchor),
+            header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            header.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 56),
+
+            titleLabel.centerXAnchor.constraint(equalTo: header.centerXAnchor),
+            titleLabel.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -14),
+
+            cancelButton.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
+            cancelButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+
+            reticle.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            reticle.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            reticle.widthAnchor.constraint(equalToConstant: 240),
+            reticle.heightAnchor.constraint(equalToConstant: 240),
+
+            hintLabel.topAnchor.constraint(equalTo: reticle.bottomAnchor, constant: 24),
+            hintLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+            hintLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
+        ])
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        previewLayer?.frame = view.bounds
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        let captureSession = session
+        sessionQueue.async {
+            if !captureSession.isRunning {
+                captureSession.startRunning()
+            }
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        let captureSession = session
+        sessionQueue.async {
+            if captureSession.isRunning {
+                captureSession.stopRunning()
+            }
+        }
+    }
+
+    private func configureCaptureSession() {
+        guard let device = AVCaptureDevice.default(for: .video),
+              let input = try? AVCaptureDeviceInput(device: device),
+              session.canAddInput(input) else {
+            return
+        }
+        session.addInput(input)
+
+        let output = AVCaptureMetadataOutput()
+        guard session.canAddOutput(output) else { return }
+        session.addOutput(output)
+        output.setMetadataObjectsDelegate(self, queue: DispatchQueue.main)
+        if output.availableMetadataObjectTypes.contains(.qr) {
+            output.metadataObjectTypes = [.qr]
+        }
+
+        let layer = AVCaptureVideoPreviewLayer(session: session)
+        layer.videoGravity = .resizeAspectFill
+        layer.frame = view.bounds
+        view.layer.insertSublayer(layer, at: 0)
+        previewLayer = layer
+    }
+
+    @objc private func handleCancel() {
+        complete(with: nil)
+    }
+
+    func complete(with code: String?) {
+        guard !didFinish else { return }
+        didFinish = true
+        let captureSession = session
+        sessionQueue.async {
+            if captureSession.isRunning {
+                captureSession.stopRunning()
+            }
+        }
+        dismiss(animated: true) { [weak self] in
+            self?.onResult?(code)
+        }
+    }
+
+    nonisolated func metadataOutput(
+        _ output: AVCaptureMetadataOutput,
+        didOutput metadataObjects: [AVMetadataObject],
+        from connection: AVCaptureConnection
+    ) {
+        let code = metadataObjects
+            .compactMap { ($0 as? AVMetadataMachineReadableCodeObject)?.stringValue }
+            .first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        guard let code else { return }
+        Task { @MainActor [weak self] in
+            self?.complete(with: code)
+        }
+    }
+}
+
+@MainActor
+private final class AlphaQrScannerCoordinator: NSObject, UIAdaptivePresentationControllerDelegate {
+    private var continuation: CheckedContinuation<String?, Never>?
+    private var retainedSelf: AlphaQrScannerCoordinator?
+
+    private func finish(with code: String?) {
+        guard let cont = continuation else { return }
+        continuation = nil
+        retainedSelf = nil
+        cont.resume(returning: code)
+    }
+
+    func present(from presenter: UIViewController) async -> String? {
+        await withCheckedContinuation { cont in
+            self.continuation = cont
+            self.retainedSelf = self
+            let vc = AlphaQrScannerViewController()
+            vc.modalPresentationStyle = .pageSheet
+            vc.presentationController?.delegate = self
+            vc.onResult = { [weak self] code in
+                self?.finish(with: code)
+            }
+            presenter.present(vc, animated: true)
+        }
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finish(with: nil)
+    }
+}
 
 @MainActor
 private final class AlphaPhotoPickerCoordinator: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
@@ -359,16 +546,31 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         let event: String
     }
 
+    private struct LocalDownloadTrack {
+        var phase: String
+        var downloadedBytes: Int64
+        var totalBytes: Int64
+        var progress: Double
+        var error: String?
+    }
+
     private var listeners: [String: ListenerBinding] = [:]
     private var activeStreams: Set<String> = []
     private var activeModelTasks: [String: Task<Void, Never>] = [:]
     private var activeRemoteStreamTasks: [String: Task<Void, Never>] = [:]
+    private var localLlmDownloads: [String: LocalDownloadTrack] = [:]
+    private var localLlmDownloadTasks: [String: Task<Void, Never>] = [:]
+    private var localLlmStreamTasks: [String: Task<Void, Never>] = [:]
+    private var localLlmLoadingModelId: String?
+    private var localLlmLoadingProgress: Double = 0
     private var lastProgressEmitAt: TimeInterval = 0
     private var lastRecordEmitAt: TimeInterval = 0
     private var cachedOverview: (screenshotsOnly: Bool, overview: ScreenshotLibraryOverview, fetchedAt: TimeInterval)?
     private static let hostModeDefaultsKey = "alpha.ios.remoteAgent.mode"
     private static let hostUrlDefaultsKey = "alpha.ios.remoteAgent.url"
     private static let hostTokenDefaultsKey = "alpha.ios.remoteAgent.token"
+    private static let hostNameDefaultsKey = "alpha.ios.remoteAgent.name"
+    private static let localLlmActiveModelDefaultsKey = "alpha.ios.localLlm.activeModelId"
     private let isoFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
@@ -486,6 +688,30 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 "embed",
             ],
             supportsListeners: true
+        ),
+        PluginDescriptor(
+            name: "ElizaLocalLlm",
+            promiseMethods: [
+                "getCatalog",
+                "getStatus",
+                "downloadModel",
+                "cancelDownload",
+                "activateModel",
+                "unloadModel",
+                "deleteModel",
+                "generateStream",
+                "abort",
+                "embed",
+            ],
+            supportsListeners: true
+        ),
+        PluginDescriptor(
+            name: "ElizaQrScanner",
+            promiseMethods: [
+                "isAvailable",
+                "scan",
+            ],
+            supportsListeners: false
         ),
         PluginDescriptor(
             name: "ElizaSafariExtension",
@@ -730,6 +956,11 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         ElizaDiagnosticsLog.record("WKWebView WebContent terminated — cancelling scan and reloading")
         ScreenshotScanner.shared.cancelScan()
         OnDeviceVoiceEngine.shared.stopPlayback(requestId: nil)
+        for (streamId, task) in localLlmStreamTasks {
+            task.cancel()
+            Task { await LocalInferenceCoordinator.shared.abort(streamId: streamId) }
+        }
+        localLlmStreamTasks.removeAll()
         listeners.removeAll()
         webView.reload()
     }
@@ -901,15 +1132,16 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         ]
     }
 
-    private func readRemoteHostConfig() -> (mode: String, remoteUrl: String, token: String) {
+    private func readRemoteHostConfig() -> (mode: String, remoteUrl: String, token: String, remoteName: String) {
         let defaults = UserDefaults.standard
         let mode = defaults.string(forKey: Self.hostModeDefaultsKey) == "remote" ? "remote" : "on-device"
         let url = (defaults.string(forKey: Self.hostUrlDefaultsKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let token = defaults.string(forKey: Self.hostTokenDefaultsKey) ?? ""
-        return (mode, url, token)
+        let name = (defaults.string(forKey: Self.hostNameDefaultsKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (mode, url, token, name)
     }
 
-    private func writeRemoteHostConfig(mode: String, remoteUrl: String?, token: String?) -> [String: Any] {
+    private func writeRemoteHostConfig(mode: String, remoteUrl: String?, token: String?, remoteName: String? = nil) -> [String: Any] {
         let defaults = UserDefaults.standard
         let normalizedUrl = (remoteUrl ?? defaults.string(forKey: Self.hostUrlDefaultsKey) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -925,11 +1157,21 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 defaults.set(trimmedToken, forKey: Self.hostTokenDefaultsKey)
             }
         }
+        if let remoteName {
+            let trimmedName = remoteName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedName.isEmpty {
+                defaults.removeObject(forKey: Self.hostNameDefaultsKey)
+            } else {
+                defaults.set(trimmedName, forKey: Self.hostNameDefaultsKey)
+            }
+        }
         let hasToken = !(defaults.string(forKey: Self.hostTokenDefaultsKey) ?? "").isEmpty
+        let savedName = (defaults.string(forKey: Self.hostNameDefaultsKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return [
             "mode": normalizedMode,
             "remoteUrl": normalizedUrl,
             "hasToken": hasToken,
+            "remoteName": savedName,
         ]
     }
 
@@ -1095,6 +1337,362 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             }
         }
         activeModelTasks[streamId] = task
+    }
+
+    private func serializeLocalLlmCatalog() -> [String: Any] {
+        let coordinator = LocalInferenceCoordinator.shared
+        let snapshot = coordinator.catalog()
+        let status = coordinator.status()
+        let mib: Int64 = 1024 * 1024
+
+        let serializedModels: [[String: Any]] = snapshot.models.map { info in
+            let entry = info.entry
+            let isActive = status.activeModelId == entry.id || status.loadedEmbeddingModelId == entry.id
+            let track = localLlmDownloads[entry.id]
+
+            let state: String
+            if isActive {
+                state = "active"
+            } else if localLlmLoadingModelId == entry.id {
+                state = "loading"
+            } else if let track, track.phase == "downloading" || track.phase == "verifying" {
+                state = track.phase
+            } else if info.installed {
+                state = "downloaded"
+            } else if let track, track.phase == "failed" {
+                state = "failed"
+            } else if info.partialBytes > 0 {
+                state = track?.phase == "cancelled" ? "cancelled" : "partial"
+            } else {
+                state = "not_downloaded"
+            }
+
+            let downloadedBytes: Int64
+            if info.installed {
+                downloadedBytes = entry.sizeBytes
+            } else if let track, track.phase == "downloading" || track.phase == "verifying" {
+                downloadedBytes = track.downloadedBytes
+            } else {
+                downloadedBytes = info.partialBytes
+            }
+
+            let progress: Double
+            if info.installed {
+                progress = 1.0
+            } else if let track, track.phase == "downloading" || track.phase == "verifying" {
+                progress = track.progress
+            } else if entry.sizeBytes > 0 && downloadedBytes > 0 {
+                progress = min(1.0, max(0.0, Double(downloadedBytes) / Double(entry.sizeBytes)))
+            } else {
+                progress = 0.0
+            }
+
+            return [
+                "id": entry.id,
+                "name": entry.displayName,
+                "family": entry.family.rawValue,
+                "role": entry.role.rawValue,
+                "license": entry.license,
+                "sizeBytes": entry.sizeBytes,
+                "minRamMb": entry.minRamMb,
+                "minRamBytes": Int64(entry.minRamMb) * mib,
+                "contextLength": entry.contextLength,
+                "recommended": entry.recommended,
+                "eligible": info.fit.fits,
+                "fitsRam": info.fit.fitsRam,
+                "fitsDisk": info.fit.fitsDisk,
+                "fitReason": info.fit.reason,
+                "state": state,
+                "downloaded": info.installed,
+                "downloadedBytes": downloadedBytes,
+                "progress": progress,
+                "active": isActive,
+                "description": entry.description,
+                "error": track?.error ?? NSNull(),
+            ]
+        }
+
+        return [
+            "defaultModelId": snapshot.defaultModelId,
+            "defaultEmbeddingId": snapshot.defaultEmbeddingId,
+            "deviceRamMb": snapshot.deviceRamMb,
+            "deviceRamBytes": snapshot.deviceRamMb * mib,
+            "freeDiskMb": snapshot.freeDiskMb,
+            "freeDiskBytes": snapshot.freeDiskMb * mib,
+            "ramTier": snapshot.ramTier.rawValue,
+            "engineAvailable": status.engineLinked,
+            "supportsGPUOffload": status.supportsGPUOffload,
+            "engineVersion": status.engineVersion,
+            "activeModelId": status.activeModelId ?? NSNull(),
+            "models": serializedModels,
+        ]
+    }
+
+    private func serializeLocalLlmStatus() -> [String: Any] {
+        let status = LocalInferenceCoordinator.shared.status()
+        let effectiveState: String
+        let loadingProgress: Double
+        if localLlmLoadingModelId != nil {
+            effectiveState = "loading"
+            loadingProgress = localLlmLoadingProgress
+        } else {
+            effectiveState = status.activeStatus
+            loadingProgress = status.activeModelId != nil ? 1.0 : 0.0
+        }
+        return [
+            "engineAvailable": status.engineLinked,
+            "engineReady": status.engineReady,
+            "supportsGPUOffload": status.supportsGPUOffload,
+            "engineVersion": status.engineVersion,
+            "activeModelId": status.activeModelId ?? NSNull(),
+            "savedModelId": UserDefaults.standard.string(forKey: Self.localLlmActiveModelDefaultsKey) ?? NSNull(),
+            "loadedEmbeddingModelId": status.loadedEmbeddingModelId ?? NSNull(),
+            "state": effectiveState,
+            "loadingProgress": loadingProgress,
+            "error": status.lastError ?? NSNull(),
+            "deviceRamMb": status.deviceRamMb,
+            "freeDiskMb": status.freeDiskMb,
+        ]
+    }
+
+    private func startLocalLlmDownload(modelId: String) -> [String: Any] {
+        guard let entry = LocalLlmCatalog.entry(id: modelId) else {
+            return ["ok": false, "started": false, "error": "Unknown local model: \(modelId)"]
+        }
+        if localLlmDownloadTasks[modelId] != nil {
+            return ["ok": true, "started": true, "modelId": modelId]
+        }
+        let initialTrack = LocalDownloadTrack(
+            phase: "downloading",
+            downloadedBytes: LocalLlmCatalog.partialBytes(for: entry),
+            totalBytes: entry.sizeBytes,
+            progress: entry.sizeBytes > 0
+                ? min(1.0, max(0.0, Double(LocalLlmCatalog.partialBytes(for: entry)) / Double(entry.sizeBytes)))
+                : 0.0,
+            error: nil
+        )
+        localLlmDownloads[modelId] = initialTrack
+
+        let task = Task { [weak self] in
+            let coordinator = LocalInferenceCoordinator.shared
+            do {
+                _ = try await coordinator.download(modelId: modelId) { [weak self] progress in
+                    let phase: String
+                    switch progress.state {
+                    case .downloading: phase = "downloading"
+                    case .verifying: phase = "verifying"
+                    case .completed: phase = "completed"
+                    case .cancelled: phase = "cancelled"
+                    case .failed: phase = "failed"
+                    case .idle: phase = "idle"
+                    }
+                    let normalized = min(1.0, max(0.0, progress.percent / 100.0))
+                    let errorMsg: String? = progress.state == .failed ? (progress.message ?? "Download failed") : nil
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        self.localLlmDownloads[modelId] = LocalDownloadTrack(
+                            phase: phase,
+                            downloadedBytes: progress.bytesDownloaded,
+                            totalBytes: progress.totalBytes,
+                            progress: normalized,
+                            error: errorMsg
+                        )
+                        self.emitEvent(plugin: "ElizaLocalLlm", event: "downloadProgress", payload: [
+                            "modelId": progress.modelId,
+                            "downloadedBytes": progress.bytesDownloaded,
+                            "totalBytes": progress.totalBytes,
+                            "progress": normalized,
+                            "percent": progress.percent,
+                            "phase": phase,
+                            "error": errorMsg ?? NSNull(),
+                        ])
+                    }
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    let current = self.localLlmDownloads[modelId]
+                    if current?.phase != "cancelled" && current?.phase != "failed" {
+                        let isCancelled = error is CancellationError
+                        let phase = isCancelled ? "cancelled" : "failed"
+                        let errMsg: String? = isCancelled ? nil : error.localizedDescription
+                        let bytes = LocalLlmCatalog.partialBytes(for: entry)
+                        let normalized = entry.sizeBytes > 0 ? min(1.0, max(0.0, Double(bytes) / Double(entry.sizeBytes))) : 0.0
+                        self.localLlmDownloads[modelId] = LocalDownloadTrack(
+                            phase: phase,
+                            downloadedBytes: bytes,
+                            totalBytes: entry.sizeBytes,
+                            progress: normalized,
+                            error: errMsg
+                        )
+                        self.emitEvent(plugin: "ElizaLocalLlm", event: "downloadProgress", payload: [
+                            "modelId": modelId,
+                            "downloadedBytes": bytes,
+                            "totalBytes": entry.sizeBytes,
+                            "progress": normalized,
+                            "percent": normalized * 100.0,
+                            "phase": phase,
+                            "error": errMsg ?? NSNull(),
+                        ])
+                    }
+                }
+            }
+            await MainActor.run { [weak self] in
+                self?.localLlmDownloadTasks.removeValue(forKey: modelId)
+            }
+        }
+        localLlmDownloadTasks[modelId] = task
+        return ["ok": true, "started": true, "modelId": modelId]
+    }
+
+    private func parseLocalChatMessages(from options: [String: Any]) -> [LocalChatMessage] {
+        var messages: [LocalChatMessage] = []
+        if let rawMessages = options["messages"] as? [[String: Any]] {
+            for item in rawMessages {
+                let role = (item["role"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "user"
+                let content = (item["content"] as? String) ?? ""
+                let name = item["name"] as? String
+                let toolCallId = item["toolCallId"] as? String ?? item["tool_call_id"] as? String
+                messages.append(LocalChatMessage(role: role, content: content, name: name, toolCallId: toolCallId))
+            }
+        }
+        let systemPrompt = (options["systemPrompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !systemPrompt.isEmpty && !messages.contains(where: { $0.role.lowercased() == "system" }) {
+            messages.insert(LocalChatMessage(role: "system", content: systemPrompt), at: 0)
+        }
+        let directPrompt = (options["prompt"] as? String) ?? ""
+        if messages.filter({ $0.role.lowercased() != "system" }).isEmpty && !directPrompt.isEmpty {
+            messages.append(LocalChatMessage(role: "user", content: directPrompt))
+        }
+        return messages
+    }
+
+    private func parseLocalToolSpecs(from options: [String: Any]) -> [LocalToolSpec] {
+        guard let rawTools = options["tools"] as? [[String: Any]] else { return [] }
+        var specs: [LocalToolSpec] = []
+        for item in rawTools {
+            let fnObj = (item["function"] as? [String: Any]) ?? item
+            guard let name = (fnObj["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty else {
+                continue
+            }
+            let description = (fnObj["description"] as? String) ?? ""
+            if let paramsDict = fnObj["parameters"] as? [String: Any] {
+                specs.append(LocalToolSpec(name: name, description: description, parameters: paramsDict))
+            } else if let paramsJSON = fnObj["parametersJSON"] as? String {
+                specs.append(LocalToolSpec(name: name, description: description, parametersJSON: paramsJSON))
+            } else {
+                specs.append(LocalToolSpec(name: name, description: description, parametersJSON: "{}"))
+            }
+        }
+        return specs
+    }
+
+    private func startLocalLlmStream(streamId: String, options: [String: Any]) {
+        let messages = parseLocalChatMessages(from: options)
+        let tools = parseLocalToolSpecs(from: options)
+        let maxTokens = (options["maxTokens"] as? Int) ?? 1_024
+        let temperature = (options["temperature"] as? Double) ?? 0.2
+
+        let task = Task { [weak self] in
+            let coordinator = LocalInferenceCoordinator.shared
+            do {
+                let completion = try await coordinator.generateStream(
+                    streamId: streamId,
+                    messages: messages,
+                    tools: tools,
+                    maxTokens: maxTokens,
+                    temperature: temperature,
+                    onDelta: { [weak self] delta, accumulated in
+                        await MainActor.run { [weak self] in
+                            self?.emitEvent(plugin: "ElizaLocalLlm", event: "streamDelta", payload: [
+                                "streamId": streamId,
+                                "id": streamId,
+                                "delta": delta,
+                                "text": accumulated,
+                            ])
+                        }
+                    }
+                )
+                let serializedTools: [[String: Any]] = completion.toolCalls.map { call in
+                    [
+                        "id": call.id,
+                        "name": call.name,
+                        "argumentsJSON": call.argumentsJSON,
+                        "arguments": call.decodedArguments(),
+                    ]
+                }
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.localLlmStreamTasks.removeValue(forKey: streamId)
+                    self.emitEvent(plugin: "ElizaLocalLlm", event: "streamDone", payload: [
+                        "streamId": streamId,
+                        "id": streamId,
+                        "modelId": completion.modelId,
+                        "text": completion.text,
+                        "toolCalls": serializedTools,
+                        "finishReason": completion.finishReason,
+                        "aborted": completion.aborted,
+                        "usage": [
+                            "promptTokens": completion.usage.promptTokens,
+                            "completionTokens": completion.usage.completionTokens,
+                            "totalTokens": completion.usage.totalTokens,
+                        ],
+                    ])
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.localLlmStreamTasks.removeValue(forKey: streamId)
+                    self.emitEvent(plugin: "ElizaLocalLlm", event: "streamError", payload: [
+                        "streamId": streamId,
+                        "id": streamId,
+                        "error": error.localizedDescription,
+                    ])
+                }
+            }
+        }
+        localLlmStreamTasks[streamId] = task
+    }
+
+    private func scanQrCode() async -> [String: Any] {
+        guard AVCaptureDevice.default(for: .video) != nil else {
+            return [
+                "ok": false,
+                "cancelled": false,
+                "error": "Camera is unavailable on this device. Paste the alpha-pair:// link instead.",
+            ]
+        }
+        let authStatus = AVCaptureDevice.authorizationStatus(for: .video)
+        if authStatus == .denied || authStatus == .restricted {
+            return [
+                "ok": false,
+                "cancelled": false,
+                "error": "Camera permission denied. Enable Camera access in Settings or paste the alpha-pair:// link.",
+            ]
+        }
+        if authStatus == .notDetermined {
+            let granted = await AVCaptureDevice.requestAccess(for: .video)
+            if !granted {
+                return [
+                    "ok": false,
+                    "cancelled": false,
+                    "error": "Camera permission was not granted. Paste the alpha-pair:// link instead.",
+                ]
+            }
+        }
+        guard let presenter = PhotoLibraryAccessHelper.topMostViewController() ?? webView?.window?.rootViewController else {
+            return [
+                "ok": false,
+                "cancelled": false,
+                "error": "Unable to present QR scanner right now.",
+            ]
+        }
+        let coordinator = AlphaQrScannerCoordinator()
+        if let code = await coordinator.present(from: presenter) {
+            return ["ok": true, "code": code, "cancelled": false]
+        }
+        return ["ok": false, "cancelled": true]
     }
 
     private func alphaSettingsFacts() async -> [String: Any] {
@@ -1879,18 +2477,102 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             let text = (options["text"] as? String) ?? ""
             return ["vector": OnDeviceIntelligence.embedText(text)]
 
+        case ("ElizaLocalLlm", "getCatalog"):
+            return serializeLocalLlmCatalog()
+        case ("ElizaLocalLlm", "getStatus"):
+            return serializeLocalLlmStatus()
+        case ("ElizaLocalLlm", "downloadModel"):
+            let modelId = ((options["modelId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return startLocalLlmDownload(modelId: modelId)
+        case ("ElizaLocalLlm", "cancelDownload"):
+            let modelId = ((options["modelId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cancelled = await LocalInferenceCoordinator.shared.cancelDownload(modelId: modelId)
+            localLlmDownloadTasks.removeValue(forKey: modelId)?.cancel()
+            if let entry = LocalLlmCatalog.entry(id: modelId) {
+                let bytes = LocalLlmCatalog.partialBytes(for: entry)
+                let progress = entry.sizeBytes > 0 ? min(1.0, max(0.0, Double(bytes) / Double(entry.sizeBytes))) : 0.0
+                localLlmDownloads[modelId] = LocalDownloadTrack(
+                    phase: "cancelled",
+                    downloadedBytes: bytes,
+                    totalBytes: entry.sizeBytes,
+                    progress: progress,
+                    error: nil
+                )
+            }
+            return ["ok": true, "cancelled": cancelled, "modelId": modelId]
+        case ("ElizaLocalLlm", "activateModel"):
+            let modelId = ((options["modelId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            localLlmLoadingModelId = modelId
+            localLlmLoadingProgress = 0.25
+            do {
+                let res = try await LocalInferenceCoordinator.shared.activate(modelId: modelId)
+                localLlmLoadingModelId = nil
+                localLlmLoadingProgress = 1.0
+                if let entry = LocalLlmCatalog.entry(id: modelId), entry.role == .chat {
+                    UserDefaults.standard.set(res.modelId, forKey: Self.localLlmActiveModelDefaultsKey)
+                }
+                return [
+                    "ok": res.ok,
+                    "modelId": res.modelId,
+                    "state": res.activeStatus,
+                    "contextLength": res.loadedContextLength,
+                    "gpuLayers": res.gpuLayers,
+                ]
+            } catch {
+                localLlmLoadingModelId = nil
+                localLlmLoadingProgress = 0.0
+                throw error
+            }
+        case ("ElizaLocalLlm", "unloadModel"):
+            await LocalInferenceCoordinator.shared.unload()
+            localLlmLoadingModelId = nil
+            localLlmLoadingProgress = 0.0
+            UserDefaults.standard.removeObject(forKey: Self.localLlmActiveModelDefaultsKey)
+            return ["ok": true]
+        case ("ElizaLocalLlm", "deleteModel"):
+            let modelId = ((options["modelId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            localLlmDownloadTasks.removeValue(forKey: modelId)?.cancel()
+            localLlmDownloads.removeValue(forKey: modelId)
+            try await LocalInferenceCoordinator.shared.delete(modelId: modelId)
+            if UserDefaults.standard.string(forKey: Self.localLlmActiveModelDefaultsKey) == modelId {
+                UserDefaults.standard.removeObject(forKey: Self.localLlmActiveModelDefaultsKey)
+            }
+            return ["ok": true, "modelId": modelId]
+        case ("ElizaLocalLlm", "generateStream"):
+            let streamId = (options["streamId"] as? String) ?? (options["id"] as? String) ?? UUID().uuidString
+            startLocalLlmStream(streamId: streamId, options: options)
+            return ["streamId": streamId, "id": streamId, "started": true]
+        case ("ElizaLocalLlm", "abort"):
+            let streamId = (options["streamId"] as? String) ?? (options["id"] as? String) ?? ""
+            if !streamId.isEmpty {
+                await LocalInferenceCoordinator.shared.abort(streamId: streamId)
+                localLlmStreamTasks.removeValue(forKey: streamId)?.cancel()
+            }
+            return ["aborted": true, "streamId": streamId]
+        case ("ElizaLocalLlm", "embed"):
+            let text = (options["text"] as? String) ?? ""
+            let vector = try await LocalInferenceCoordinator.shared.embed(text: text)
+            return ["vector": vector.map { Double($0) }]
+
+        case ("ElizaQrScanner", "isAvailable"):
+            return ["available": AVCaptureDevice.default(for: .video) != nil]
+        case ("ElizaQrScanner", "scan"):
+            return await scanQrCode()
+
         case ("ElizaAgent", "getHostConfig"):
             let cfg = readRemoteHostConfig()
             return [
                 "mode": cfg.mode,
                 "remoteUrl": cfg.remoteUrl,
                 "hasToken": !cfg.token.isEmpty,
+                "remoteName": cfg.remoteName,
             ]
         case ("ElizaAgent", "setHostConfig"):
             let mode = (options["mode"] as? String) ?? "on-device"
             let remoteUrl = options["remoteUrl"] as? String
             let token = options["token"] as? String
-            return writeRemoteHostConfig(mode: mode, remoteUrl: remoteUrl, token: token)
+            let remoteName = options["remoteName"] as? String
+            return writeRemoteHostConfig(mode: mode, remoteUrl: remoteUrl, token: token, remoteName: remoteName)
         case ("ElizaAgent", "testHostConnection"):
             let remoteUrl = (options["remoteUrl"] as? String) ?? ""
             let token = options["token"] as? String

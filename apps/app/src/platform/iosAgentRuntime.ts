@@ -87,9 +87,124 @@ export interface IosAgentRouteInput {
   readonly headers?: Readonly<Record<string, string>>;
 }
 
+/** Structured tool call returned by `ElizaLocalLlm` on stream completion. */
+export interface ElizaLocalLlmToolCall {
+  readonly id: string;
+  readonly name: string;
+  readonly argumentsJSON: string;
+  readonly arguments?: Record<string, unknown>;
+}
+
+/** Single model entry returned by the native `ElizaLocalLlm.getCatalog()` Capacitor bridge. */
+export interface ElizaLocalLlmModelEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly family: string;
+  readonly role?: "chat" | "embedding";
+  readonly license?: string;
+  readonly sizeBytes: number;
+  readonly minRamBytes: number;
+  readonly minRamMb?: number;
+  readonly eligible: boolean;
+  readonly fitsRam?: boolean;
+  readonly fitsDisk?: boolean;
+  readonly fitReason?: string;
+  readonly state:
+    | "active"
+    | "loading"
+    | "downloaded"
+    | "downloading"
+    | "verifying"
+    | "partial"
+    | "not_downloaded"
+    | "failed"
+    | "cancelled";
+  readonly downloadedBytes: number;
+  readonly progress?: number;
+  readonly active: boolean;
+  readonly recommended?: boolean;
+  readonly description: string;
+  readonly error?: string | null;
+}
+
+/** Catalog response returned by the native `ElizaLocalLlm.getCatalog()` bridge. */
+export interface ElizaLocalLlmCatalogResponse {
+  readonly models: readonly ElizaLocalLlmModelEntry[];
+  readonly deviceRamBytes: number;
+  readonly freeDiskBytes: number;
+  readonly engineAvailable: boolean;
+  readonly activeModelId?: string | null;
+  readonly defaultModelId?: string;
+}
+
+/** Live status snapshot returned by the native `ElizaLocalLlm.getStatus()` bridge. */
+export interface ElizaLocalLlmStatusResponse {
+  readonly engineAvailable: boolean;
+  readonly activeModelId: string | null;
+  readonly state: string;
+  readonly loadingProgress: number;
+  readonly error: string | null;
+}
+
+/** Progress event payload emitted by `ElizaLocalLlm` during resumable GGUF downloads. */
+export interface ElizaLocalLlmDownloadProgressEvent {
+  readonly modelId: string;
+  readonly downloadedBytes: number;
+  readonly totalBytes: number;
+  readonly progress: number;
+  readonly phase: string;
+  readonly error?: string | null;
+}
+
+/** Native Apple Metal `llama.cpp` GGUF inference Capacitor bridge (`ElizaLocalLlm`). */
+export interface ElizaLocalLlmPlugin {
+  getCatalog(): Promise<ElizaLocalLlmCatalogResponse>;
+  getStatus(): Promise<ElizaLocalLlmStatusResponse>;
+  downloadModel(options: { readonly modelId: string }): Promise<{ readonly ok: boolean; readonly started?: boolean; readonly error?: string }>;
+  cancelDownload(options: { readonly modelId: string }): Promise<{ readonly ok: boolean; readonly cancelled?: boolean }>;
+  activateModel(options: { readonly modelId: string }): Promise<{ readonly ok: boolean; readonly modelId?: string; readonly state?: string }>;
+  unloadModel(): Promise<{ readonly ok: boolean }>;
+  deleteModel(options: { readonly modelId: string }): Promise<{ readonly ok: boolean }>;
+  generateStream(options: {
+    readonly streamId: string;
+    readonly messages?: ReadonlyArray<{ readonly role: string; readonly content: string }>;
+    readonly systemPrompt?: string;
+    readonly prompt?: string;
+    readonly maxTokens?: number;
+    readonly temperature?: number;
+    readonly tools?: ReadonlyArray<Record<string, unknown>>;
+  }): Promise<{ readonly streamId?: string; readonly id?: string; readonly started: boolean }>;
+  abort(options: { readonly streamId: string }): Promise<{ readonly aborted: boolean }>;
+  embed(options: { readonly text: string }): Promise<{ readonly vector: readonly number[] }>;
+  addListener(
+    eventName: "downloadProgress" | "streamDelta" | "streamDone" | "streamError",
+    listener: (payload: Record<string, unknown>) => void,
+  ): Promise<{ remove(): Promise<void> }>;
+}
+
+/** Optional native iOS QR code scanner Capacitor bridge (`ElizaQrScanner`). */
+export interface ElizaQrScannerPlugin {
+  isAvailable?(): Promise<{ readonly available: boolean }>;
+  scan(): Promise<{ readonly ok: boolean; readonly code?: string; readonly cancelled?: boolean; readonly error?: string }>;
+}
+
+/** Validated AlphaMac pairing payload decoded from an `alpha-pair://v1` URI. */
+export interface AlphaPairingPayload {
+  readonly version: 1;
+  readonly url: string;
+  readonly token: string;
+  readonly name: string;
+}
+
+/** Result of parsing an untrusted `alpha-pair://v1` pairing link. */
+export type AlphaPairingParseResult =
+  | { readonly ok: true; readonly payload: AlphaPairingPayload }
+  | { readonly ok: false; readonly error: string };
+
 /** Injectable native bridges for deterministic unit testing and iOS Capacitor execution. */
 export interface IosAgentRuntimeDeps {
   readonly foundationModel?: AppleFoundationModelPlugin;
+  readonly localLlm?: ElizaLocalLlmPlugin;
   readonly photoGraph?: NativePhotoGraphBridge;
   readonly safari?: NativeSafariBridge;
   readonly notes?: IosNotesStore;
@@ -160,9 +275,149 @@ function isNativePluginAvailable(name: string): boolean {
   return true;
 }
 
+const PAIRED_MAC_NAME_STORAGE_KEY = "alpha.ios.eliza.v1.pairedMacName";
+let pairedMacNameMemory = "";
+
+/** Read the persisted AlphaMac display name saved during QR or link pairing. */
+export function loadIosPairedMacName(): string {
+  try {
+    const stored = globalThis.localStorage?.getItem(PAIRED_MAC_NAME_STORAGE_KEY);
+    if (typeof stored === "string" && stored.trim() !== "") {
+      pairedMacNameMemory = stored.trim();
+      return pairedMacNameMemory;
+    }
+  } catch {
+    return pairedMacNameMemory;
+  }
+  return pairedMacNameMemory;
+}
+
+/** Persist the paired AlphaMac display name alongside the remote host config. */
+export function saveIosPairedMacName(name: string): void {
+  const cleaned = name.trim();
+  pairedMacNameMemory = cleaned;
+  try {
+    if (cleaned === "") {
+      globalThis.localStorage?.removeItem(PAIRED_MAC_NAME_STORAGE_KEY);
+    } else {
+      globalThis.localStorage?.setItem(PAIRED_MAC_NAME_STORAGE_KEY, cleaned);
+    }
+  } catch {
+    return;
+  }
+}
+
+/** Parse and validate an `alpha-pair://v1?url=...&token=...&name=...` URI emitted by AlphaMac. */
+export function parseAlphaPairingUri(raw: string): AlphaPairingParseResult {
+  const trimmed = raw.trim();
+  if (trimmed === "") {
+    return { ok: false, error: "Paste an alpha-pair://v1 pairing link." };
+  }
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(trimmed);
+  if (!schemeMatch?.[1]) {
+    return { ok: false, error: "Invalid pairing link format. Expected alpha-pair://v1?url=...&token=...&name=..." };
+  }
+  const scheme = schemeMatch[1].toLowerCase();
+  if (scheme !== "alpha-pair") {
+    return { ok: false, error: `Unsupported pairing scheme "${scheme}". Expected alpha-pair://v1.` };
+  }
+
+  let versionHost: string;
+  let queryString: string;
+  try {
+    const parsed = new URL(trimmed);
+    versionHost = (parsed.hostname || parsed.host || "").replace(/^\/+|\/+$/g, "").toLowerCase();
+    if (versionHost === "" && parsed.pathname) {
+      versionHost = parsed.pathname.replace(/^\/+|\/+$/g, "").toLowerCase();
+    }
+    queryString = parsed.search.startsWith("?") ? parsed.search.slice(1) : parsed.search;
+  } catch {
+    return { ok: false, error: "Invalid pairing URL." };
+  }
+
+  if (versionHost !== "v1") {
+    return { ok: false, error: `Unsupported pairing version "${versionHost || "unknown"}". Expected v1.` };
+  }
+
+  const params = new URLSearchParams(queryString);
+  const rawEndpoint = (params.get("url") ?? "").trim();
+  if (rawEndpoint === "") {
+    return { ok: false, error: "Missing required pairing field: url." };
+  }
+
+  let normalizedEndpoint: string;
+  try {
+    const endpointUrl = new URL(rawEndpoint);
+    const endpointProtocol = endpointUrl.protocol.toLowerCase();
+    if ((endpointProtocol !== "http:" && endpointProtocol !== "https:") || !endpointUrl.hostname) {
+      return { ok: false, error: `Invalid pairing endpoint URL: ${rawEndpoint}.` };
+    }
+    normalizedEndpoint = rawEndpoint.replace(/\/+$/, "");
+  } catch {
+    return { ok: false, error: `Invalid pairing endpoint URL: ${rawEndpoint}.` };
+  }
+
+  const token = (params.get("token") ?? "").trim();
+  if (token === "") {
+    return { ok: false, error: "Missing required pairing field: token." };
+  }
+
+  const name = (params.get("name") ?? "").trim();
+  if (name === "") {
+    return { ok: false, error: "Missing required pairing field: name." };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      version: 1,
+      url: normalizedEndpoint,
+      token,
+      name,
+    },
+  };
+}
+
+/** Returns true when the native iOS `ElizaLocalLlm` Capacitor bridge is registered. */
+export function hasIosLocalLlmBridge(): boolean {
+  return isNativePluginAvailable("ElizaLocalLlm");
+}
+
+/** Returns the native iOS `ElizaLocalLlm` Capacitor plugin proxy when available. */
+export function getIosLocalLlmBridge(): ElizaLocalLlmPlugin | undefined {
+  if (!hasIosLocalLlmBridge()) return undefined;
+  return capacitorPlugin<ElizaLocalLlmPlugin>("ElizaLocalLlm");
+}
+
+/** Returns true when the native iOS `ElizaQrScanner` Capacitor bridge is registered. */
+export function hasIosQrScannerBridge(): boolean {
+  return isNativePluginAvailable("ElizaQrScanner");
+}
+
+/** Launches the native iOS QR code scanner sheet to capture an `alpha-pair://v1` payload. */
+export async function scanAlphaPairingQr(): Promise<{
+  readonly ok: boolean;
+  readonly code?: string;
+  readonly cancelled?: boolean;
+  readonly error?: string;
+}> {
+  if (!hasIosQrScannerBridge()) {
+    return { ok: false, cancelled: false, error: "Native QR scanner is unavailable. Paste the alpha-pair:// link instead." };
+  }
+  try {
+    return await capacitorPlugin<ElizaQrScannerPlugin>("ElizaQrScanner").scan();
+  } catch (cause) {
+    return { ok: false, cancelled: false, error: cause instanceof Error ? cause.message : String(cause) };
+  }
+}
+
 function resolveDefaultFoundationModel(): AppleFoundationModelPlugin | undefined {
   if (!isNativePluginAvailable("AppleFoundationModel")) return undefined;
   return capacitorPlugin<AppleFoundationModelPlugin>("AppleFoundationModel");
+}
+
+function resolveDefaultLocalLlm(): ElizaLocalLlmPlugin | undefined {
+  return getIosLocalLlmBridge();
 }
 
 function resolveDefaultPhotoGraph(): NativePhotoGraphBridge | undefined {
@@ -178,6 +433,8 @@ function resolveDefaultSafari(): NativeSafariBridge | undefined {
 function extractPromptAndSystem(params: unknown): {
   readonly prompt: string;
   readonly system: string;
+  readonly messages: ReadonlyArray<{ readonly role: string; readonly content: string }>;
+  readonly tools: ReadonlyArray<Record<string, unknown>>;
   readonly maxTokens?: number;
   readonly temperature?: number;
   readonly signal?: AbortSignal;
@@ -185,26 +442,169 @@ function extractPromptAndSystem(params: unknown): {
 } {
   const rec = asRecord(params);
   const directPrompt = typeof rec.prompt === "string" ? rec.prompt : "";
-  const messages = Array.isArray(rec.messages) ? rec.messages : [];
+  const rawMessages = Array.isArray(rec.messages) ? rec.messages : [];
   let system = typeof rec.system === "string" ? rec.system : "";
   const parts: string[] = [];
-  for (const item of messages) {
+  const normalizedMessages: Array<{ readonly role: string; readonly content: string }> = [];
+  for (const item of rawMessages) {
     const row = asRecord(item);
     const role = typeof row.role === "string" ? row.role : "user";
     const content = typeof row.content === "string" ? row.content : "";
     if (!content) continue;
     if (role === "system") system = system ? `${system}\n${content}` : content;
-    else parts.push(`${role === "assistant" ? "Assistant" : "User"}: ${content}`);
+    else {
+      parts.push(`${role === "assistant" ? "Assistant" : "User"}: ${content}`);
+      normalizedMessages.push({ role, content });
+    }
   }
   const prompt = directPrompt || parts.join("\n");
+  const tools = Array.isArray(rec.tools)
+    ? rec.tools.filter((entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null && !Array.isArray(entry))
+    : [];
   return {
     prompt,
     system,
+    messages: normalizedMessages,
+    tools,
     maxTokens: asNumber(rec.maxTokens),
     temperature: asNumber(rec.temperature),
     signal: rec.signal instanceof AbortSignal ? rec.signal : undefined,
     onStreamChunk: typeof rec.onStreamChunk === "function" ? (rec.onStreamChunk as (chunk: string, messageId?: string) => Promise<void> | void) : undefined,
   };
+}
+
+function parseLocalToolCalls(raw: unknown): readonly ElizaLocalLlmToolCall[] {
+  if (!Array.isArray(raw)) return [];
+  const calls: ElizaLocalLlmToolCall[] = [];
+  for (const item of raw) {
+    const rec = asRecord(item);
+    const name = asString(rec.name);
+    if (!name) continue;
+    const id = asString(rec.id) ?? `call_local_${calls.length + 1}`;
+    const argsObj = typeof rec.arguments === "object" && rec.arguments !== null && !Array.isArray(rec.arguments)
+      ? (rec.arguments as Record<string, unknown>)
+      : undefined;
+    const argumentsJSON = typeof rec.argumentsJSON === "string"
+      ? rec.argumentsJSON
+      : argsObj
+        ? JSON.stringify(argsObj)
+        : "{}";
+    calls.push({
+      id,
+      name,
+      argumentsJSON,
+      ...(argsObj ? { arguments: argsObj } : {}),
+    });
+  }
+  return calls;
+}
+
+async function runLocalLlmStream(
+  bridge: ElizaLocalLlmPlugin,
+  input: {
+    readonly prompt: string;
+    readonly system: string;
+    readonly messages: ReadonlyArray<{ readonly role: string; readonly content: string }>;
+    readonly tools: ReadonlyArray<Record<string, unknown>>;
+    readonly maxTokens?: number;
+    readonly temperature?: number;
+    readonly signal?: AbortSignal;
+    readonly onStreamChunk?: (chunk: string) => Promise<void> | void;
+  },
+): Promise<{ readonly text: string; readonly toolCalls: readonly ElizaLocalLlmToolCall[]; readonly failed: boolean }> {
+  if (input.signal?.aborted) {
+    return { text: "", toolCalls: [], failed: false };
+  }
+  const streamId = `gguf-${makeUuid().slice(0, 12)}`;
+  const chatMessages: Array<{ readonly role: string; readonly content: string }> = input.messages.length > 0
+    ? [...input.messages]
+    : [{ role: "user", content: input.prompt }];
+  return new Promise((resolve) => {
+    let settled = false;
+    let abortSent = false;
+    let accumulated = "";
+    let deltaHandle: { remove(): Promise<void> } | undefined;
+    let doneHandle: { remove(): Promise<void> } | undefined;
+    let errorHandle: { remove(): Promise<void> } | undefined;
+    const matchesStream = (payload: Record<string, unknown>) =>
+      payload.streamId === streamId || payload.id === streamId;
+    const sendAbort = () => {
+      if (abortSent) return;
+      abortSent = true;
+      void bridge.abort({ streamId }).catch(() => undefined);
+    };
+    const finish = (text: string, toolCalls: readonly ElizaLocalLlmToolCall[], failed: boolean) => {
+      if (settled) return;
+      settled = true;
+      input.signal?.removeEventListener("abort", onAbort);
+      void deltaHandle?.remove().catch(() => undefined);
+      void doneHandle?.remove().catch(() => undefined);
+      void errorHandle?.remove().catch(() => undefined);
+      resolve({ text, toolCalls, failed });
+    };
+    const onAbort = () => {
+      sendAbort();
+      finish(accumulated, [], false);
+    };
+    input.signal?.addEventListener("abort", onAbort, { once: true });
+    if (input.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    void (async () => {
+      try {
+        deltaHandle = await bridge.addListener("streamDelta", (payload) => {
+          if (!matchesStream(payload) || settled || input.signal?.aborted) return;
+          const delta = typeof payload.delta === "string" ? payload.delta : "";
+          if (delta) {
+            accumulated += delta;
+            void input.onStreamChunk?.(delta);
+          }
+        });
+        if (settled) {
+          void deltaHandle.remove().catch(() => undefined);
+          return;
+        }
+        doneHandle = await bridge.addListener("streamDone", (payload) => {
+          if (!matchesStream(payload) || settled) return;
+          const finalText = typeof payload.text === "string" && payload.text !== "" ? payload.text : accumulated;
+          const toolCalls = parseLocalToolCalls(payload.toolCalls);
+          finish(finalText, toolCalls, false);
+        });
+        if (settled) {
+          void doneHandle.remove().catch(() => undefined);
+          return;
+        }
+        errorHandle = await bridge.addListener("streamError", (payload) => {
+          if (!matchesStream(payload) || settled) return;
+          finish(accumulated, [], accumulated === "");
+        });
+        if (settled || input.signal?.aborted) {
+          onAbort();
+          return;
+        }
+        const started = await bridge.generateStream({
+          streamId,
+          messages: chatMessages,
+          systemPrompt: input.system,
+          prompt: input.prompt,
+          maxTokens: input.maxTokens,
+          temperature: input.temperature,
+          ...(input.tools.length > 0 ? { tools: input.tools } : {}),
+        });
+        if (settled || input.signal?.aborted) {
+          sendAbort();
+          finish(accumulated, [], false);
+          return;
+        }
+        if (!started.started) {
+          finish("", [], true);
+        }
+      } catch {
+        finish(accumulated, [], accumulated === "");
+      }
+    })();
+  });
 }
 
 async function runFoundationStream(
@@ -757,13 +1157,14 @@ function sanitizeReminderItemPatch(body: Record<string, unknown>): Partial<Remin
   return patch;
 }
 
-/** Real in-process `@elizaos/core` agent host with Apple FoundationModels plugged in as its model provider. */
+/** Real in-process `@elizaos/core` agent host with Local GGUF (`ElizaLocalLlm`) and Apple FoundationModels providers. */
 export class IosElizaAgentHost {
   readonly notes: IosNotesStore;
   readonly clock: IosClockStore;
   readonly reminders: IosRemindersStore;
   readonly conversations: IosConversationStore;
   private readonly foundationModel: AppleFoundationModelPlugin | undefined;
+  private readonly localLlm: ElizaLocalLlmPlugin | undefined;
   private readonly photoGraph: NativePhotoGraphBridge | undefined;
   private readonly safari: NativeSafariBridge | undefined;
   private readonly adapter: IosElizaDatabaseAdapter;
@@ -774,6 +1175,8 @@ export class IosElizaAgentHost {
   private readonly inflightTurns = new Map<string, Promise<TurnExecutionResult>>();
   private readonly turnActionResults = new Map<string, ReadonlyArray<Record<string, unknown>>>();
   private activeModelSignal: AbortSignal | undefined;
+  private activeLocalModelId: string | undefined;
+  private pendingLocalToolCalls: readonly ElizaLocalLlmToolCall[] = [];
   private modelStatusCache: { readonly available: boolean; readonly engine: string; readonly modelId: string } = {
     available: false,
     engine: "Apple FoundationModels (Checking)",
@@ -786,6 +1189,7 @@ export class IosElizaAgentHost {
     this.reminders = deps.reminders ?? new IosRemindersStore();
     this.conversations = deps.conversations ?? new IosConversationStore();
     this.foundationModel = deps.foundationModel ?? resolveDefaultFoundationModel();
+    this.localLlm = deps.localLlm ?? resolveDefaultLocalLlm();
     this.photoGraph = deps.photoGraph ?? resolveDefaultPhotoGraph();
     this.safari = deps.safari ?? resolveDefaultSafari();
     this.adapter = new IosElizaDatabaseAdapter();
@@ -817,12 +1221,13 @@ export class IosElizaAgentHost {
   }> {
     const rt = await this.ensureRuntime();
     await this.refreshModelAvailability();
+    const usingLocalGguf = Boolean(this.activeLocalModelId);
     return {
       runtimeKind: "elizaos-core-in-process",
       agentId: rt.agentId,
-      modelProvider: "apple-foundation-models",
-      modelAvailable: this.modelStatusCache.available,
-      modelEngine: this.modelStatusCache.engine,
+      modelProvider: usingLocalGguf ? "eliza-local-llm" : "apple-foundation-models",
+      modelAvailable: usingLocalGguf ? true : this.modelStatusCache.available,
+      modelEngine: usingLocalGguf ? `Local GGUF (${this.activeLocalModelId})` : this.modelStatusCache.engine,
       plugins: rt.plugins.map((p) => p.name),
       actions: rt.actions.map((a) => a.name),
       providers: rt.providers.map((p) => p.name),
@@ -843,6 +1248,9 @@ export class IosElizaAgentHost {
     }
     if (pathname === "/api/status") {
       await this.refreshModelAvailability();
+      const activeEngine = this.activeLocalModelId
+        ? `Local GGUF (${this.activeLocalModelId})`
+        : this.modelStatusCache.engine;
       return {
         status: 200,
         data: {
@@ -851,7 +1259,7 @@ export class IosElizaAgentHost {
           state: "running",
           serverInstanceId: "alpha-ios-eliza-1",
           agentName: ALPHA_CHARACTER.name,
-          engine: this.modelStatusCache.engine,
+          engine: activeEngine,
           runtime: "elizaos-core",
         },
       };
@@ -965,25 +1373,63 @@ export class IosElizaAgentHost {
     await this.refreshModelAvailability();
 
     const textHandler = async (_agent: IAgentRuntime, params: unknown): Promise<string> => {
-      if (!this.foundationModel) return "";
       const extracted = extractPromptAndSystem(params);
+      const effectiveSignal = extracted.signal ?? this.activeModelSignal;
+      const effectiveSystem = extracted.system || ALPHA_CHARACTER.system || "";
+      this.pendingLocalToolCalls = [];
+
+      if (this.localLlm) {
+        const localStatus = await this.localLlm.getStatus().catch(() => undefined);
+        const activeId = typeof localStatus?.activeModelId === "string" ? localStatus.activeModelId.trim() : "";
+        if (localStatus?.engineAvailable && activeId !== "") {
+          this.activeLocalModelId = activeId;
+          const localResult = await runLocalLlmStream(this.localLlm, {
+            prompt: extracted.prompt,
+            system: effectiveSystem,
+            messages: extracted.messages,
+            tools: extracted.tools,
+            maxTokens: extracted.maxTokens,
+            temperature: extracted.temperature,
+            signal: effectiveSignal,
+            onStreamChunk: extracted.onStreamChunk
+              ? (delta) => extracted.onStreamChunk?.(delta)
+              : undefined,
+          });
+          this.pendingLocalToolCalls = localResult.toolCalls;
+          if (!localResult.failed || localResult.text !== "" || localResult.toolCalls.length > 0 || effectiveSignal?.aborted) {
+            return localResult.text;
+          }
+        } else {
+          this.activeLocalModelId = undefined;
+        }
+      } else {
+        this.activeLocalModelId = undefined;
+      }
+
+      if (!this.foundationModel) return "";
       return runFoundationStream(this.foundationModel, {
         prompt: extracted.prompt,
-        system: extracted.system || ALPHA_CHARACTER.system || "",
+        system: effectiveSystem,
         maxTokens: extracted.maxTokens,
         temperature: extracted.temperature,
-        signal: extracted.signal ?? this.activeModelSignal,
+        signal: effectiveSignal,
         onStreamChunk: extracted.onStreamChunk
           ? (delta) => extracted.onStreamChunk?.(delta)
           : undefined,
       });
     };
     const embedHandler = async (_agent: IAgentRuntime, params: unknown): Promise<number[]> => {
-      if (!this.foundationModel) return [];
       const rec = asRecord(params);
       const rawText = typeof params === "string" ? params : asString(rec.text) ?? asString(rec.input) ?? "dimension probe";
-      const result = await this.foundationModel.embed({ text: rawText }).catch(() => ({ vector: [] }));
-      return [...result.vector];
+      if (this.foundationModel) {
+        const result = await this.foundationModel.embed({ text: rawText }).catch(() => ({ vector: [] }));
+        if (result.vector.length > 0) return [...result.vector];
+      }
+      if (this.localLlm) {
+        const result = await this.localLlm.embed({ text: rawText }).catch(() => ({ vector: [] }));
+        return [...result.vector];
+      }
+      return [];
     };
 
     const localMeta = { local: true, streamable: true, displayModel: "apple-foundation-models" };
@@ -1012,6 +1458,13 @@ export class IosElizaAgentHost {
   }
 
   private async refreshModelAvailability(): Promise<void> {
+    if (this.localLlm) {
+      const localStatus = await this.localLlm.getStatus().catch(() => undefined);
+      const activeId = typeof localStatus?.activeModelId === "string" ? localStatus.activeModelId.trim() : "";
+      this.activeLocalModelId = localStatus?.engineAvailable && activeId !== "" ? activeId : undefined;
+    } else {
+      this.activeLocalModelId = undefined;
+    }
     if (!this.foundationModel) {
       this.modelStatusCache = { available: false, engine: "On-Device Deterministic Fallback", modelId: "apple-foundation-unavailable" };
       return;
@@ -1179,9 +1632,23 @@ export class IosElizaAgentHost {
         ? (() => {
             const joined = actionTexts.join("\n");
             if (!turnController.signal.aborted) onToken?.(joined);
-            return { text: joined, engine: undefined as string | undefined };
+            return {
+              text: joined,
+              engine: undefined as string | undefined,
+              toolCalls: [] as readonly ElizaLocalLlmToolCall[],
+            };
           })()
         : await this.generateModelReply(rt, conv.messages.slice(-8), userText, state, onToken, turnController.signal);
+      for (const call of generatedReply.toolCalls) {
+        actionResults.push({
+          action: call.name,
+          data: {
+            toolCallId: call.id,
+            argumentsJSON: call.argumentsJSON,
+            ...(call.arguments ? { arguments: call.arguments } : {}),
+          },
+        });
+      }
       const replyText = generatedReply.text;
 
       if (turnController.signal.aborted) {
@@ -1227,7 +1694,7 @@ export class IosElizaAgentHost {
     state: State,
     onToken?: (delta: string) => void,
     signal?: AbortSignal,
-  ): Promise<{ readonly text: string; readonly engine?: string }> {
+  ): Promise<{ readonly text: string; readonly engine?: string; readonly toolCalls: readonly ElizaLocalLlmToolCall[] }> {
     const cleanHistory = history
       .filter((m) => m.text.trim() !== "" && !isPoisonedFallbackMessage(m.text))
       .slice(-6);
@@ -1241,8 +1708,12 @@ export class IosElizaAgentHost {
       `User: ${userText}`,
     ].filter(Boolean);
 
-    const invokeModel = async (prompt: string): Promise<string> => {
+    const activeEngineLabel = () =>
+      this.activeLocalModelId ? `Local GGUF (${this.activeLocalModelId})` : this.modelStatusCache.engine;
+
+    const invokeModel = async (prompt: string): Promise<{ readonly text: string; readonly toolCalls: readonly ElizaLocalLlmToolCall[] }> => {
       let streamed = "";
+      this.pendingLocalToolCalls = [];
       try {
         const generated = await rt.useModel("TEXT_LARGE", {
           prompt,
@@ -1256,12 +1727,15 @@ export class IosElizaAgentHost {
               }
             : undefined,
         });
-        if (signal?.aborted) return streamed.trim();
+        const capturedTools = this.pendingLocalToolCalls;
+        this.pendingLocalToolCalls = [];
+        if (signal?.aborted) return { text: streamed.trim(), toolCalls: capturedTools };
         const text = typeof generated === "string" && generated.trim() !== "" ? generated.trim() : streamed.trim();
         if (text !== "" && streamed === "" && onToken) onToken(text);
-        return text;
+        return { text, toolCalls: capturedTools };
       } catch {
-        return signal?.aborted ? streamed.trim() : "";
+        this.pendingLocalToolCalls = [];
+        return { text: signal?.aborted ? streamed.trim() : "", toolCalls: [] };
       }
     };
 
@@ -1269,16 +1743,16 @@ export class IosElizaAgentHost {
     this.activeModelSignal = signal;
     try {
       const firstReply = await invokeModel(promptParts.join("\n\n"));
-      if (signal?.aborted) return { text: firstReply };
-      if (firstReply !== "") {
-        return { text: firstReply, engine: this.modelStatusCache.engine };
+      if (signal?.aborted) return { text: firstReply.text, toolCalls: firstReply.toolCalls };
+      if (firstReply.text !== "" || firstReply.toolCalls.length > 0) {
+        return { text: firstReply.text, engine: activeEngineLabel(), toolCalls: firstReply.toolCalls };
       }
       const hadExtraContext = contextBlock !== "" || historyLines !== "";
       if (hadExtraContext) {
         const cleanRetry = await invokeModel(userText);
-        if (signal?.aborted) return { text: cleanRetry };
-        if (cleanRetry !== "") {
-          return { text: cleanRetry, engine: this.modelStatusCache.engine };
+        if (signal?.aborted) return { text: cleanRetry.text, toolCalls: cleanRetry.toolCalls };
+        if (cleanRetry.text !== "" || cleanRetry.toolCalls.length > 0) {
+          return { text: cleanRetry.text, engine: activeEngineLabel(), toolCalls: cleanRetry.toolCalls };
         }
       }
     } finally {
@@ -1286,7 +1760,7 @@ export class IosElizaAgentHost {
     }
 
     if (signal?.aborted) {
-      return { text: "" };
+      return { text: "", toolCalls: [] };
     }
 
     if (this.photoGraph && isPhotoMemoryQuestion(userText)) {
@@ -1294,14 +1768,14 @@ export class IosElizaAgentHost {
       if (asked?.answer && asked.answer.trim() !== "") {
         const askedEngine = asString(asked.engineUsed ?? asked.engine);
         onToken?.(asked.answer);
-        return { text: asked.answer, ...(askedEngine ? { engine: askedEngine } : {}) };
+        return { text: asked.answer, ...(askedEngine ? { engine: askedEngine } : {}), toolCalls: [] };
       }
     }
     const fallback = this.modelStatusCache.available
       ? "I couldn't answer that directly on-device — try rephrasing or starting a fresh chat."
       : "Apple FoundationModels isn't available on this device/simulator. You can still ask me to open any app, take a note, add a reminder, set a timer or alarm, or pair a remote Alpha Agent in Settings → AI Provider.";
     onToken?.(fallback);
-    return { text: fallback };
+    return { text: fallback, toolCalls: [] };
   }
 
   private handleNotesRoute(method: string, pathname: string, body: Record<string, unknown>): IosAgentHttpResponse {
@@ -1480,6 +1954,16 @@ export class IosElizaAgentHost {
   }
 
   private async handleLocalLlmRoute(method: string, pathname: string): Promise<IosAgentHttpResponse> {
+    if (this.localLlm) {
+      if (method === "GET" && pathname === "/api/alpha/local-llm/catalog") {
+        const catalog = await this.localLlm.getCatalog().catch(() => undefined);
+        if (catalog) return { status: 200, data: catalog };
+      }
+      const localStatus = await this.localLlm.getStatus().catch(() => undefined);
+      if (localStatus) {
+        return { status: 200, data: localStatus };
+      }
+    }
     await this.refreshModelAvailability();
     const status = {
       mode: "local",

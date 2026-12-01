@@ -1,16 +1,26 @@
 // spec/app/account/provider.md, "Story: See where my requests go"; spec/app/account/provider.md, "Story: Use my own key"; spec/app/account/provider.md, "Story: Choose Cloud or my key"
 import { Banner, Button, Card, CardTitle, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, StatusDot } from "@repo/ui";
-import { Cpu, HardDrive } from "lucide-react";
-import { useState } from "react";
+import { Cpu, HardDrive, QrCode } from "lucide-react";
+import { useState, useSyncExternalStore } from "react";
 import { shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
 import {
+  getIosLocalLlmBridge,
+  hasIosLocalLlmBridge,
+  hasIosQrScannerBridge,
   iosOnDeviceEngine,
   isIOS,
   loadIosAgentHostConfig,
   loadIosAgentOverview,
+  loadIosPairedMacName,
+  parseAlphaPairingUri,
+  saveIosPairedMacName,
+  scanAlphaPairingQr,
   testIosRemoteAgentHost,
   updateIosAgentHostConfig,
+  type ElizaLocalLlmCatalogResponse,
+  type ElizaLocalLlmModelEntry,
+  type ElizaLocalLlmStatusResponse,
   type IosAgentOverview,
   type LocalLlmModel,
 } from "../platform/index.vibe";
@@ -202,17 +212,405 @@ function LocalModelsSection({
   );
 }
 
-/** Unified iOS ElizaOS Core runtime status, Apple FoundationModels model provider, and remote `apps/agent` pairing controls. */
+interface IosLocalLlmStoreState {
+  readonly catalog: ElizaLocalLlmCatalogResponse | undefined;
+  readonly status: ElizaLocalLlmStatusResponse | undefined;
+  readonly loading: boolean;
+  readonly busyModelId: string | undefined;
+  readonly notice: { readonly variant: "info" | "warn" | "destructive"; readonly text: string } | undefined;
+}
+
+const initialIosLocalLlmState: IosLocalLlmStoreState = {
+  catalog: undefined,
+  status: undefined,
+  loading: false,
+  busyModelId: undefined,
+  notice: undefined,
+};
+
+function createIosLocalLlmStore() {
+  const listeners = new Set<() => void>();
+  let state: IosLocalLlmStoreState = initialIosLocalLlmState;
+  let hydrated = false;
+  let progressHandle: { remove(): Promise<void> } | undefined;
+
+  const setState = (next: IosLocalLlmStoreState) => {
+    state = next;
+    for (const listener of listeners) listener();
+  };
+
+  const refresh = () => {
+    const bridge = getIosLocalLlmBridge();
+    if (!bridge) return;
+    setState({ ...state, loading: true });
+    void Promise.all([
+      bridge.getCatalog().catch(() => undefined),
+      bridge.getStatus().catch(() => undefined),
+    ]).then(([catalog, status]) => {
+      setState({
+        ...state,
+        ...(catalog ? { catalog } : {}),
+        ...(status ? { status } : {}),
+        loading: false,
+      });
+    });
+  };
+
+  const attachListener = () => {
+    const bridge = getIosLocalLlmBridge();
+    if (!bridge || progressHandle) return;
+    void bridge.addListener("downloadProgress", (raw) => {
+      const modelId = typeof raw.modelId === "string" ? raw.modelId : "";
+      if (!modelId) return;
+      const downloadedBytes = typeof raw.downloadedBytes === "number" && Number.isFinite(raw.downloadedBytes) ? raw.downloadedBytes : 0;
+      const totalBytes = typeof raw.totalBytes === "number" && Number.isFinite(raw.totalBytes) ? raw.totalBytes : 0;
+      const rawProgress = typeof raw.progress === "number" && Number.isFinite(raw.progress) ? raw.progress : 0;
+      const phase = typeof raw.phase === "string" ? raw.phase : "downloading";
+      const errorText = typeof raw.error === "string" && raw.error.trim() !== "" ? raw.error : null;
+
+      if (state.catalog) {
+        const nextModels: ElizaLocalLlmModelEntry[] = state.catalog.models.map((model) => {
+          if (model.id !== modelId) return model;
+          const nextState: ElizaLocalLlmModelEntry["state"] = phase === "verifying"
+            ? "verifying"
+            : phase === "completed" || phase === "installed"
+              ? "downloaded"
+              : phase === "failed"
+                ? "failed"
+                : phase === "cancelled"
+                  ? "cancelled"
+                  : "downloading";
+          return {
+            ...model,
+            state: nextState,
+            downloadedBytes: totalBytes > 0 && nextState === "downloaded" ? totalBytes : downloadedBytes,
+            progress: nextState === "downloaded" ? 1 : rawProgress,
+            error: errorText,
+          };
+        });
+        setState({
+          ...state,
+          catalog: { ...state.catalog, models: nextModels },
+          ...(errorText ? { notice: { variant: "destructive", text: errorText } } : {}),
+        });
+      }
+      if (phase === "completed" || phase === "installed" || phase === "failed" || phase === "cancelled") {
+        refresh();
+      }
+    }).then((handle) => {
+      if (listeners.size === 0) {
+        void handle.remove().catch(() => undefined);
+      } else {
+        progressHandle = handle;
+      }
+    }).catch(() => undefined);
+  };
+
+  const detachListener = () => {
+    const handle = progressHandle;
+    progressHandle = undefined;
+    void handle?.remove().catch(() => undefined);
+  };
+
+  return {
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      if (listeners.size === 1) {
+        attachListener();
+        if (!hydrated) {
+          hydrated = true;
+          refresh();
+        }
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          detachListener();
+        }
+      };
+    },
+    snapshot: (): IosLocalLlmStoreState => state,
+    refresh,
+    dismissNotice: (): void => {
+      setState({ ...state, notice: undefined });
+    },
+    download: async (modelId: string): Promise<void> => {
+      const bridge = getIosLocalLlmBridge();
+      if (!bridge) return;
+      setState({ ...state, busyModelId: modelId, notice: undefined });
+      try {
+        const res = await bridge.downloadModel({ modelId });
+        if (!res.ok) {
+          setState({
+            ...state,
+            busyModelId: undefined,
+            notice: { variant: "destructive", text: res.error ?? "Couldn’t start model download." },
+          });
+          return;
+        }
+        setState({ ...state, busyModelId: undefined });
+        refresh();
+      } catch (cause) {
+        setState({
+          ...state,
+          busyModelId: undefined,
+          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
+        });
+      }
+    },
+    cancelDownload: async (modelId: string): Promise<void> => {
+      const bridge = getIosLocalLlmBridge();
+      if (!bridge) return;
+      setState({ ...state, busyModelId: modelId, notice: undefined });
+      try {
+        await bridge.cancelDownload({ modelId });
+      } finally {
+        setState({ ...state, busyModelId: undefined });
+        refresh();
+      }
+    },
+    activate: async (modelId: string, displayName: string): Promise<void> => {
+      const bridge = getIosLocalLlmBridge();
+      if (!bridge) return;
+      setState({ ...state, busyModelId: modelId, notice: undefined });
+      try {
+        await bridge.activateModel({ modelId });
+        setState({
+          ...state,
+          busyModelId: undefined,
+          notice: { variant: "info", text: `Activated ${displayName} on-device.` },
+        });
+        refresh();
+      } catch (cause) {
+        setState({
+          ...state,
+          busyModelId: undefined,
+          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : `Couldn’t load ${displayName}.` },
+        });
+        refresh();
+      }
+    },
+    unload: async (): Promise<void> => {
+      const bridge = getIosLocalLlmBridge();
+      if (!bridge) return;
+      const activeId = state.status?.activeModelId ?? undefined;
+      setState({ ...state, busyModelId: activeId, notice: undefined });
+      try {
+        await bridge.unloadModel();
+        setState({
+          ...state,
+          busyModelId: undefined,
+          notice: { variant: "info", text: "Unloaded GGUF model. Alpha now uses Apple Intelligence on-device." },
+        });
+      } finally {
+        refresh();
+      }
+    },
+    deleteModel: async (modelId: string): Promise<void> => {
+      const bridge = getIosLocalLlmBridge();
+      if (!bridge) return;
+      setState({ ...state, busyModelId: modelId, notice: undefined });
+      try {
+        await bridge.deleteModel({ modelId });
+        setState({
+          ...state,
+          busyModelId: undefined,
+          notice: { variant: "info", text: "Deleted local GGUF model files." },
+        });
+      } catch (cause) {
+        setState({
+          ...state,
+          busyModelId: undefined,
+          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
+        });
+      } finally {
+        refresh();
+      }
+    },
+  };
+}
+
+const iosLocalLlmStore = createIosLocalLlmStore();
+
+function iosLocalModelStatusBadge(model: ElizaLocalLlmModelEntry): { readonly status: "ok" | "warn" | "off"; readonly label: string } {
+  if (model.active || model.state === "active") return { status: "ok", label: "Active" };
+  if (model.state === "loading") return { status: "warn", label: "Loading" };
+  if (model.state === "downloading") {
+    const pct = Math.round((model.progress ?? (model.sizeBytes > 0 ? model.downloadedBytes / model.sizeBytes : 0)) * 100);
+    return { status: "warn", label: `Downloading ${pct}%` };
+  }
+  if (model.state === "verifying") return { status: "warn", label: "Verifying" };
+  if (model.state === "downloaded") return { status: "ok", label: "Downloaded" };
+  if (!model.eligible) return { status: "off", label: "Needs more RAM" };
+  if (model.state === "partial" || model.state === "cancelled") return { status: "warn", label: "Paused" };
+  return { status: "off", label: "Not Downloaded" };
+}
+
+/** Native iOS on-device GGUF model manager backed by `ElizaLocalLlm` (Metal `llama.cpp`). */
+function IOSLocalGgufSection({ onModelChanged }: { readonly onModelChanged: () => void }) {
+  const storeState = useSyncExternalStore(
+    iosLocalLlmStore.subscribe,
+    iosLocalLlmStore.snapshot,
+    iosLocalLlmStore.snapshot,
+  );
+  const catalog = storeState.catalog;
+  const models = catalog?.models ?? [];
+  const ramGb = catalog && catalog.deviceRamBytes > 0 ? (catalog.deviceRamBytes / (1024 * 1024 * 1024)).toFixed(1) : undefined;
+  const freeDiskGb = catalog && catalog.freeDiskBytes > 0 ? (catalog.freeDiskBytes / (1024 * 1024 * 1024)).toFixed(1) : undefined;
+  const engineAvailable = catalog?.engineAvailable ?? storeState.status?.engineAvailable ?? false;
+
+  return (
+    <div className="space-y-2">
+      {storeState.notice ? (
+        <Banner
+          variant={storeState.notice.variant}
+          action={(
+            <Button size="sm" variant="ghost" onClick={iosLocalLlmStore.dismissNotice}>
+              Dismiss
+            </Button>
+          )}
+        >
+          {storeState.notice.text}
+        </Banner>
+      ) : null}
+
+      <ListGroup heading="On-Device GGUF Models">
+        <div className="space-y-1 px-4 py-2 text-caption text-muted-foreground">
+          <p>
+            When no GGUF model is active, Alpha automatically uses Apple Intelligence on-device (0 MB download).
+          </p>
+          {ramGb && freeDiskGb ? (
+            <p className="flex items-center gap-1.5">
+              <HardDrive aria-hidden className="size-3.5 shrink-0" />
+              <span>
+                {ramGb} GB RAM · {freeDiskGb} GB free
+                {engineAvailable ? " · Apple Metal ready" : " · Engine unavailable"}
+              </span>
+            </p>
+          ) : null}
+        </div>
+        {models.length === 0 ? (
+          <ListRow
+            title={storeState.loading ? "Loading local model catalog…" : "No GGUF models reported"}
+            detail="Tap Inspect runtime or reopen this screen to refresh."
+            trailing={<StatusDot status="off" label={storeState.loading ? "Loading" : "Empty"} showLabel />}
+          />
+        ) : (
+          models.map((model) => {
+            const badge = iosLocalModelStatusBadge(model);
+            const busy = storeState.busyModelId === model.id;
+            const isDownloading = model.state === "downloading" || model.state === "verifying";
+            const isDownloaded = model.state === "downloaded" || model.state === "active" || model.active;
+            const progressPct = Math.round((model.progress ?? (model.sizeBytes > 0 ? model.downloadedBytes / model.sizeBytes : 0)) * 100);
+            const detailParts = [
+              formatGigabytes(model.sizeBytes),
+              model.eligible ? "RAM OK" : `Needs ${formatGigabytes(model.minRamBytes)} RAM`,
+              model.recommended ? "Recommended" : model.role === "embedding" ? "Embeddings" : undefined,
+              model.description,
+            ].filter(Boolean);
+            return (
+              <div key={model.id} className="border-t border-border first:border-t-0">
+                <ListRow
+                  title={model.name}
+                  detail={detailParts.join(" · ")}
+                  trailing={<StatusDot status={badge.status} label={badge.label} showLabel />}
+                />
+                {isDownloading ? (
+                  <div className="px-4 pb-2">
+                    <Progress
+                      aria-label={`Downloading ${model.name}`}
+                      value={model.state === "verifying" ? null : progressPct}
+                    />
+                  </div>
+                ) : null}
+                {model.error ? (
+                  <p className="px-4 pb-1 text-caption text-status-error">{model.error}</p>
+                ) : null}
+                <div className="flex flex-wrap gap-2 px-4 pb-3">
+                  {isDownloading ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() => { void iosLocalLlmStore.cancelDownload(model.id); }}
+                    >
+                      Cancel
+                    </Button>
+                  ) : !isDownloaded ? (
+                    <Button
+                      size="sm"
+                      variant={model.recommended ? "primary" : "secondary"}
+                      loading={busy}
+                      disabled={busy || !model.eligible}
+                      onClick={() => { void iosLocalLlmStore.download(model.id); }}
+                    >
+                      {model.state === "partial" || model.state === "cancelled" ? "Resume Download" : "Download"}
+                    </Button>
+                  ) : (
+                    <>
+                      {!model.active && model.role !== "embedding" ? (
+                        <Button
+                          size="sm"
+                          loading={busy}
+                          disabled={busy || !engineAvailable}
+                          onClick={() => {
+                            void iosLocalLlmStore.activate(model.id, model.name).then(onModelChanged);
+                          }}
+                        >
+                          Use Model
+                        </Button>
+                      ) : null}
+                      {model.active ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          loading={busy}
+                          disabled={busy}
+                          onClick={() => {
+                            void iosLocalLlmStore.unload().then(onModelChanged);
+                          }}
+                        >
+                          Unload
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => {
+                          void iosLocalLlmStore.deleteModel(model.id).then(onModelChanged);
+                        }}
+                      >
+                        Delete
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </ListGroup>
+    </div>
+  );
+}
+
+/** Unified iOS ElizaOS Core runtime status, on-device GGUF models, Apple FoundationModels, and AlphaMac pairing controls. */
 function IOSOnDeviceIntelligenceSection() {
   const engine = iosOnDeviceEngine();
   const initialHost = loadIosAgentHostConfig();
   const [hostMode, setHostMode] = useState(initialHost.mode);
   const [remoteUrl, setRemoteUrl] = useState(initialHost.remoteUrl);
   const [remoteToken, setRemoteToken] = useState("");
+  const [pairedMacName, setPairedMacName] = useState(loadIosPairedMacName);
+  const [pairingLink, setPairingLink] = useState("");
   const [hasSavedToken, setHasSavedToken] = useState(initialHost.hasToken);
   const [overview, setOverview] = useState<IosAgentOverview | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ readonly variant: "info" | "warn" | "destructive"; readonly text: string } | undefined>(undefined);
+
+  const localLlmBridgePresent = hasIosLocalLlmBridge();
+  const qrScannerPresent = hasIosQrScannerBridge();
 
   const refreshDiagnostics = async () => {
     setBusy(true);
@@ -227,8 +625,8 @@ function IOSOnDeviceIntelligenceSection() {
     }
   };
 
-  const pairRemoteHost = async () => {
-    const trimmedUrl = remoteUrl.trim().replace(/\/+$/, "");
+  const applyAndPairEndpoint = async (targetUrl: string, targetToken: string, targetName?: string) => {
+    const trimmedUrl = targetUrl.trim().replace(/\/+$/, "");
     if (!trimmedUrl) {
       setNotice({ variant: "warn", text: "Enter your Alpha Agent URL (for example http://macbook.local:3000 or https://agent.example.com)." });
       return;
@@ -236,7 +634,7 @@ function IOSOnDeviceIntelligenceSection() {
     setBusy(true);
     setNotice(undefined);
     try {
-      const check = await testIosRemoteAgentHost(trimmedUrl, remoteToken.trim() || undefined);
+      const check = await testIosRemoteAgentHost(trimmedUrl, targetToken.trim() || undefined);
       if (!check.ok) {
         setNotice({ variant: "destructive", text: check.error ?? `Could not reach ${trimmedUrl} (HTTP ${check.status}).` });
         return;
@@ -244,13 +642,54 @@ function IOSOnDeviceIntelligenceSection() {
       const saved = await updateIosAgentHostConfig({
         mode: "remote",
         remoteUrl: trimmedUrl,
-        ...(remoteToken.trim() ? { token: remoteToken.trim() } : {}),
+        ...(targetToken.trim() ? { token: targetToken.trim() } : {}),
       });
+      if (targetName && targetName.trim() !== "") {
+        saveIosPairedMacName(targetName.trim());
+        setPairedMacName(targetName.trim());
+      }
       setHostMode(saved.mode);
       setRemoteUrl(saved.remoteUrl);
       setHasSavedToken(saved.hasToken);
       setRemoteToken("");
-      setNotice({ variant: "info", text: `Paired with live Alpha Agent (${check.latencyMs} ms). All apps now route to ${saved.remoteUrl}.` });
+      const macLabel = targetName?.trim() || pairedMacName || "AlphaMac";
+      setNotice({
+        variant: "info",
+        text: `Paired with ${macLabel} (${check.latencyMs} ms). All apps now route to ${saved.remoteUrl}.`,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pairRemoteHost = async () => {
+    await applyAndPairEndpoint(remoteUrl, remoteToken, pairedMacName || undefined);
+  };
+
+  const applyPairingUri = async (rawUri: string) => {
+    const parsed = parseAlphaPairingUri(rawUri);
+    if (!parsed.ok) {
+      setNotice({ variant: "warn", text: parsed.error });
+      return;
+    }
+    setRemoteUrl(parsed.payload.url);
+    setRemoteToken(parsed.payload.token);
+    setPairedMacName(parsed.payload.name);
+    setPairingLink("");
+    await applyAndPairEndpoint(parsed.payload.url, parsed.payload.token, parsed.payload.name);
+  };
+
+  const handleScanQr = async () => {
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      const scanned = await scanAlphaPairingQr();
+      if (scanned.cancelled) return;
+      if (!scanned.ok || !scanned.code) {
+        setNotice({ variant: "warn", text: scanned.error ?? "Couldn’t scan QR code. Paste the alpha-pair:// link instead." });
+        return;
+      }
+      await applyPairingUri(scanned.code);
     } finally {
       setBusy(false);
     }
@@ -262,7 +701,7 @@ function IOSOnDeviceIntelligenceSection() {
     try {
       const saved = await updateIosAgentHostConfig({ mode: "on-device", remoteUrl });
       setHostMode(saved.mode);
-      setNotice({ variant: "info", text: "Switched back to On-Device ElizaOS Core with Apple FoundationModels." });
+      setNotice({ variant: "info", text: "Switched back to On-Device ElizaOS Core." });
     } finally {
       setBusy(false);
     }
@@ -271,6 +710,7 @@ function IOSOnDeviceIntelligenceSection() {
   const pluginSummary = overview
     ? `${overview.plugins.length} plugins · ${overview.actions.length} actions · ${overview.providers.length} providers`
     : "alpha-views · alpha-notes · alpha-clock · alpha-reminders · alpha-photo-memory · alpha-safari-copilot";
+  const remoteRowTitle = pairedMacName ? `Paired Mac: ${pairedMacName}` : "Paired AlphaMac (Remote)";
 
   return (
     <div className="space-y-3">
@@ -278,7 +718,7 @@ function IOSOnDeviceIntelligenceSection() {
 
       <ListGroup heading="Unified ElizaOS Agent (iOS)">
         <ListRow
-          title={hostMode === "remote" ? "Paired Alpha Agent (Remote)" : "ElizaOS Core Runtime (On-Device)"}
+          title={hostMode === "remote" ? remoteRowTitle : "ElizaOS Core Runtime (On-Device)"}
           detail={hostMode === "remote" ? remoteUrl : pluginSummary}
           trailing={<StatusDot status="ok" label={hostMode === "remote" ? "Paired" : "Active"} showLabel />}
         />
@@ -304,15 +744,48 @@ function IOSOnDeviceIntelligenceSection() {
         </div>
       </ListGroup>
 
+      {localLlmBridgePresent ? (
+        <IOSLocalGgufSection onModelChanged={() => { void refreshDiagnostics(); }} />
+      ) : null}
+
       <Card className="space-y-3 p-4">
         <div className="flex items-center justify-between gap-2">
-          <CardTitle>Pair Full Alpha Agent (Mac / Server / Cloud)</CardTitle>
+          <CardTitle>Pair with AlphaMac</CardTitle>
           <StatusDot status={hostMode === "remote" ? "ok" : "off"} label={hostMode === "remote" ? "Connected" : "Optional"} showLabel />
         </div>
         <p className="text-caption text-muted-foreground">
-          Connect your iPhone to a running Node.js Alpha Agent for full AOSP parity (PGlite, Telegram, Slack, Workflows) while keeping Photo Graph, Safari Co-Pilot, and Voice native on-device.
+          Scan the QR code in AlphaMac or paste its alpha-pair:// link to pair over LAN or Tailscale, while keeping Photo Graph, Safari Co-Pilot, and Voice native on-device.
         </p>
+        {hostMode === "remote" && remoteUrl ? (
+          <Banner variant="info">
+            Connected to {pairedMacName || "AlphaMac"} at {remoteUrl}
+          </Banner>
+        ) : null}
         <div className="space-y-2">
+          {qrScannerPresent ? (
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => { void handleScanQr(); }}>
+              <QrCode aria-hidden className="mr-1.5 size-4" />
+              Scan QR Code
+            </Button>
+          ) : null}
+          <Label htmlFor="ios-pairing-link">Paste alpha-pair:// link</Label>
+          <div className="flex flex-wrap gap-2">
+            <Input
+              id="ios-pairing-link"
+              placeholder="alpha-pair://v1?url=http://100.64.x.x:3000&token=...&name=MacBook"
+              value={pairingLink}
+              onChange={(event) => setPairingLink(event.target.value)}
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={busy}
+              disabled={busy || pairingLink.trim() === ""}
+              onClick={() => { void applyPairingUri(pairingLink); }}
+            >
+              Pair via Link
+            </Button>
+          </div>
           <Label htmlFor="ios-remote-agent-url">Agent URL</Label>
           <Input
             id="ios-remote-agent-url"
