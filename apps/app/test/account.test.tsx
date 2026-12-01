@@ -946,7 +946,12 @@ describe("Account", () => {
     if (checkoutStatus === "completed") scene.holdSnapshot = planRead.promise;
     await reviewAndChoosePro(runtime, signIn);
     if (checkoutStatus === "embedded") {
-      await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.pending && b.checkout.session === "cs_1" && b.notice === "NotYetPaid");
+      // spec/app/account/billing.md, "A page that did not open is never told as anything but paid by Cloud's answer to its checkout"
+      await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.pending && b.checkout.session === "cs_1" && b.confirm.outcome === "Refused" && b.notice === "BrowserUnopened");
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open Stripe billing. Try again."));
+      scene.confirmCheckoutStatus = "completed";
+      await runtime.runPromise(Billing.Machine.use((m) => m.send({ type: "checkPayment", now: untimed })));
+      await waitFor(runtime, Billing.Machine, (b) => !b.pending && b.confirm.outcome === "Confirmed" && b.notice === "PlanActive");
     } else {
       try {
         await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.unsettled && !b.pending && b.checkout.session === "" && b.notice === "Quiet");

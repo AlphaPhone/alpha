@@ -13,6 +13,7 @@ import { Cloud, Device, Refused, ask, attemptedUsing, billReturned, outcomeOf, t
 import { Attempts, type Job, Time, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { AccountShelf } from "./bridge.vibe"
 import { nowMillis, toMillis } from "./clock.vibe"
+import { paidOf } from "./billing.vibe"
 
 schema PortalReply { url: string }
 schema UndoReviewReply { quoteId: string }
@@ -238,19 +239,15 @@ export effect function openInvoiceLink(url: string): void!!(AccountShelf | Billi
 effect function confirmCheckoutAttempt(attempt: number): Billing.Event!!(Cloud | AccountShelf | Billing.Machine) {
   const cloud = try Cloud
   const shelf = try AccountShelf
-  const current = try (try Billing.Machine).get()
-  const { signIn, command } = current.checkout
-  const sessionId = try shelf.checkoutSession()
-  if (sessionId === undefined) return { type: "checkoutConfirmed", attempt, signIn, command, result: "NotKnown" }
-  return effect {
-    const body = try cloud.call(HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/v1/subscriptions/checkout/confirm"), { sessionId }))
-    const answerCheckout = try checkoutFromResponse(body)
-    if (answerCheckout.status === "completed") {
-      try shelf.setCheckoutSession(undefined)
-      return { type: "checkoutConfirmed", attempt, signIn, command, result: "Settled" } satisfies Billing.Event
-    }
-    return { type: "checkoutConfirmed", attempt, signIn, command, result: "NotPaid" } satisfies Billing.Event
-  } catch () => ({ type: "checkoutConfirmed", attempt, signIn, command, result: "NotKnown" } satisfies Billing.Event)
+  const { signIn, command, session } = (try (try Billing.Machine).get()).checkout
+  if (session !== (try shelf.checkoutSession())) return { type: "checkoutConfirmed", attempt, signIn, command, result: "NotKnown" }
+  const answered = effect {
+    const body = try cloud.call(HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/v1/subscriptions/checkout/confirm"), { sessionId: session }))
+    return try checkoutFromResponse(body)
+  } catch () => undefined
+  const result = paidOf(answered, command, session)
+  if (result === "Settled") try shelf.setCheckoutSession(undefined)
+  return { type: "checkoutConfirmed", attempt, signIn, command, result }
 }
 
 effect function requestPlanCheck(): void!!(Session.Machine | Plan.Machine) {
