@@ -20,11 +20,11 @@ case "$1" in
     name=${PIXEL_RELEASE_IMAGE#"$prefix"}
     [[ "$PIXEL_RELEASE_IMAGE" = "$prefix$name" && "$name" =~ ^[a-z][a-z0-9-]{0,61}[a-z0-9]$ && "$PIXEL_RELEASE_IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
     test "$(gcloud compute images describe "$name" --project="$project" --format='value(id)')" = "$PIXEL_RELEASE_IMAGE_ID"
-    if purpose=${PIXEL_PURPOSE:-release}
-[[ "$purpose" = release || "$purpose" = qualification ]]
-account="alpha-pixel-${PIXEL_ROLE}"
-if [[ "$purpose" = qualification ]]; then account="alpha-pixel-qa-${PIXEL_ROLE}"; fi
-[[ "$PIXEL_ROLE" = build ]]; then ip=10.209.0.2; flavor=n2-highmem-64; ttl=11h; else ip=10.209.0.3; flavor=n2-standard-32; ttl=6h; fi
+    if [[ "$PIXEL_ROLE" = build ]]; then
+      ip=10.209.0.2; flavor=n2-highmem-64; ttl=11h
+    else
+      ip=10.209.0.3; flavor=n2-standard-32; ttl=6h
+    fi
     gcloud compute instances create "$machine" "${place[@]}" --quiet --machine-type="$flavor" \
       --image="$name" --image-project="$project" --boot-disk-size=1500GB --boot-disk-type=pd-balanced \
       --subnet=alpha-pixel-release --private-network-ip="$ip" --no-address --scopes=cloud-platform \
