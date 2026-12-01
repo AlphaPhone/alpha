@@ -13,7 +13,7 @@ import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
 import home from "../src/home/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, closeAll, drawn, fill, hardware, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, heard, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { saveEarlierDefaultHome } from "./fakes/launcher.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
@@ -33,6 +33,9 @@ afterEach(closeAll);
 const tiles = () => [...document.querySelectorAll("nav[aria-label='Apps on Home'] [data-home-tile]")].map((tile) => tile.getAttribute("data-home-tile"));
 const tileButton = (id: string) => document.querySelector<HTMLButtonElement>(`[data-home-tile="${id}"]`);
 const toast = () => document.querySelector("[role=status]")?.textContent;
+const agenda = () => document.querySelector<HTMLButtonElement>("button[data-home-card='agenda']");
+/** What a screen reader hears of the agenda card, its day or overdue count before what it shows; empty when it is not drawn. */
+const agendaHeard = () => { const found = agenda(); return found ? heard(found) : ""; };
 const held = (name: string) => button(name)?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
 const pointer = (type: string, clientX: number, clientY: number) => new PointerEvent(type, { bubbles: true, isPrimary: true, pointerId: 1, button: 0, clientX, clientY });
 const pulled = (startY = 68, dx = 0) => drawn(() => {
@@ -488,21 +491,20 @@ describe("Home on a phone", () => {
     );
     const { alpha } = await open(world);
     const homes = home.runtime(alpha);
-    const agenda = () => document.querySelector<HTMLButtonElement>("button[aria-label^='Open calendar event:'], button[aria-label^='Open overdue reminder:']");
     const time = (offset: number) => new Date(day + offset * hour).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
     // spec/app/home/cards.md, "When Home shows and when Alpha comes back to the front, Home asks again for every calendar not read today that is not already being read"; spec/app/home/cards.md, "The card leads with an overdue reminder, then the item that begins first; of two alike, the first read"
     await until(alpha, homes, Cards.Machine, (c) => c.calendar.source === "Ready" && c.calendar.items.length === 2);
-    expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Dentist,/);
+    expect(agendaHeard()).toMatch(/^\S+ \d+Dentist/);
     expect(agenda()?.textContent).toContain(`${time(9)} – `);
     expect(agenda()?.textContent).toContain(time(10));
 
     // spec/app/home/cards.md, "The agenda draws on both calendars and the reminders saved on the phone, leaving out a calendar Calendar hides and a reminder already done"
     await drawn(() => fromAreas.hidden([2]));
-    expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Standup,/);
+    expect(agendaHeard()).toMatch(/^\S+ \d+Standup/);
     await drawn(() => fromAreas.reminders([{ due: day + 7 * hour, overdue: true, done: false, title: "Call the bank" }, { due: day, overdue: true, done: true, title: "Paid rent" }]));
     // spec/app/home/cards.md, "Under an overdue reminder the card also names the next item that is not overdue, so the reminder never hides it"
-    expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open overdue reminder: Call the bank,/);
+    expect(agendaHeard()).toMatch(/^1 overdueCall the bank/);
     expect(agenda()?.textContent).toMatch(/^Call the bank.*Standup/);
 
     // spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
@@ -511,8 +513,8 @@ describe("Home on a phone", () => {
       bridge.publishHomeCard("Telegram", { connected: true, unread: 2, mentions: 1, rows: [{ title: "Alex", detail: "See you at 5" }], current: true });
       bridge.publishHomeCard("Slack", { connected: true, unread: 0, mentions: 0, rows: [{ title: "#design", detail: "Quiet" }], current: true });
     });
-    expect(Boolean(button("Open Telegram: Telegram · 2 unread · 1 @"))).toBe(true);
-    expect(Boolean(button("Open Slack: Slack · 0 unread"))).toBe(false);
+    expect(Boolean(button(/^Telegram, 2 unreadAlex1 @/))).toBe(true);
+    expect(Boolean(button(/^Slack, /))).toBe(false);
 
     // spec/app/home/cards.md, "A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed"
     await drawn(() => agenda()?.click());
@@ -539,12 +541,12 @@ describe("Home on a phone", () => {
   // spec/app/home/cards.md, "Story: See my day at a glance"
   it("See my day as it is where I am, west of UTC and east of it (spec/app/home/cards.md, \"Story: See my day at a glance\")", async () => {
     const hour = 3_600_000;
-    const agenda = () => document.querySelector<HTMLButtonElement>("button[aria-label^='Open calendar event:']");
     const dated = (at: number) => new Date(at).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+    const marked = (at: number) => `${new Date(at).toLocaleDateString([], { weekday: "short" })} ${new Date(at).getDate()}`;
     // spec/app/home/cards.md, "Story: See my day at a glance": Home tells the day as it is where the owner is, west of UTC after its midnight as well as east of it. The agenda card heads its event with the owner's day and tells its time in the owner's zone, so the UTC day ("Mon, Nov 23" on Tuesday the 24th in Los Angeles) is never drawn. Each place is opened later than the last, as a restart keeps the day it last read.
     const zone = process.env.TZ;
     const day = 10 * 86_400_000;
-    const seenThere: Array<{ readonly card: string | undefined; readonly utcDay: boolean }> = [];
+    const seenThere: Array<{ readonly card: string; readonly utcDay: boolean }> = [];
     const wanted: string[][] = [];
     const allDay: string[] = [];
     /** A phone at `at` in time zone `where`, whose Work calendar holds `events`. */
@@ -563,8 +565,8 @@ describe("Home on a phone", () => {
         await drawn(() => undefined);
         const utcMidnight = Math.floor(at / 86_400_000) * 86_400_000;
         const utcDays = [dated(utcMidnight), new Date(utcMidnight).toLocaleDateString([], { weekday: "long", day: "numeric" })];
-        seenThere.push({ card: agenda()?.getAttribute("aria-label") ?? undefined, utcDay: dated(utcMidnight) !== dated(at) && utcDays.some((shown) => (document.body.textContent ?? "").includes(shown)) });
-        wanted.push(["Standup", dated(at + 2 * hour), new Date(at + 2 * hour).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: where })]);
+        seenThere.push({ card: agendaHeard(), utcDay: dated(utcMidnight) !== dated(at) && utcDays.some((shown) => (document.body.textContent ?? "").includes(shown)) });
+        wanted.push(["Standup", marked(at + 2 * hour), new Date(at + 2 * hour).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: where })]);
         await opened.close();
       }
       // spec/app/home/cards.md, "An item stays on the card until it ends: a timed item through its last minute, an all-day item until its day is over, an overdue reminder until it is handled": an all-day event is the owner's date, as v121 read it. In Tokyo at 06:00 on the 11th (UTC still the 10th) yesterday's all-day event has ended; in Los Angeles at 18:00 on the 11th (UTC already the 12th) today's has not.
@@ -577,16 +579,16 @@ describe("Home on a phone", () => {
         ]), only("home"));
         await until(opened.alpha, home.runtime(opened.alpha), Cards.Machine, (c) => c.calendar.source === "Ready" && c.calendar.items.length === 3);
         await drawn(() => undefined);
-        allDay.push(agenda()?.getAttribute("aria-label") ?? "");
+        allDay.push(agendaHeard());
         await opened.close();
       }
     } finally {
       if (zone === undefined) delete process.env.TZ;
       else process.env.TZ = zone;
     }
-    expect(seenThere.map(({ card, utcDay }, at) => [wanted[at]?.every((part) => card?.includes(part)) ?? false, utcDay])).toEqual(seenThere.map(() => [true, false]));
-    const owners = new Date(1970, 0, 11).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
-    expect(allDay).toEqual([`Open calendar event: Holiday, ${owners}, All day`, `Open calendar event: Holiday, ${owners}, All day`]);
+    expect(seenThere.map(({ card, utcDay }, at) => [wanted[at]?.every((part) => card.includes(part)) ?? false, utcDay])).toEqual(seenThere.map(() => [true, false]));
+    const owners = `${marked(new Date(1970, 0, 11).getTime())}HolidayAll day`;
+    expect(allDay.map((said) => said.slice(0, owners.length))).toEqual([owners, owners]);
   });
 
   it('Agenda advances once an event ends and a partial agent feed keeps prior titles (spec/app/home/cards.md, "An item stays on the card until it ends: a timed item through its last minute, an all-day item until its day is over, an overdue reminder until it is handled"; spec/app/home/cards.md, "An answer replaces what the calendar had; one whose access is off or has no account leaves nothing behind, and one that failed, could not reach it or ran out keeps what was read before, as not up to date")', async () => {
@@ -611,22 +613,21 @@ describe("Home on a phone", () => {
     ];
     const { alpha } = await open(world, only("home"));
     const homes = home.runtime(alpha);
-    const agenda = () => document.querySelector<HTMLButtonElement>("button[aria-label^='Open calendar event:'], button[aria-label^='Open overdue reminder:']");
     await until(alpha, homes, Cards.Machine, (c) => c.calendar.source === "Ready" && c.agent.source === "Ready");
-    expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Dentist,/);
+    expect(agendaHeard()).toMatch(/^\S+ \d+Dentist/);
 
     await later(alpha, 2 * hour);
-    expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Dentist,/);
+    expect(agendaHeard()).toMatch(/^\S+ \d+Dentist/);
     await later(alpha, 1);
-    await vi.waitFor(() => expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Standup,/));
+    await vi.waitFor(() => expect(agendaHeard()).toMatch(/^\S+ \d+Standup/));
 
     await later(alpha, 1 * hour);
-    await vi.waitFor(() => expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Holiday,/));
+    await vi.waitFor(() => expect(agendaHeard()).toMatch(/^\S+ \d+Holiday/));
 
     await later(alpha, holidayEnds - world.now - 1);
-    expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Holiday,/);
+    expect(agendaHeard()).toMatch(/^\S+ \d+Holiday/);
     await later(alpha, 1);
-    await vi.waitFor(() => expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Design Review,/));
+    await vi.waitFor(() => expect(agendaHeard()).toMatch(/^\S+ \d+Design Review/));
 
     world.calendar.feedState = "partial";
     world.calendar.events = [
@@ -634,7 +635,7 @@ describe("Home on a phone", () => {
     ];
     await later(alpha, 24 * hour);
     await until(alpha, homes, Cards.Machine, (c) => c.agent.source === "Unavailable");
-    expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Design Review,/);
+    expect(agendaHeard()).toMatch(/^\S+ \d+Design Review/);
   });
 
   it('Inline drawer notice clears when the drawer closes or retrying succeeds (spec/app/home/index.md, "A notice shows as a toast on bare Home and in the edit bar while editing")', async () => {
@@ -665,7 +666,7 @@ describe("Home on a phone", () => {
     await until(alpha, home.runtime(alpha), Home.Machine, (h) => h.tiles.load.status === "Loaded");
     await until(alpha, alpha.runtime, Shell, (s) => s.image);
     const card = (title: string) => [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Your day'] > button")]
-      .find((found) => found.textContent?.startsWith(title) || found.getAttribute("aria-label")?.startsWith(`Open ${title}`));
+      .find((found) => found.textContent?.startsWith(title) || heard(found).startsWith(title));
     const pressCard = (title: string) => drawn(() => {
       const found = card(title);
       if (!found || found.disabled) throw new Error(`Home card unavailable: ${title}`);
@@ -693,7 +694,7 @@ describe("Home on a phone", () => {
     expect(card("Morning brief")?.textContent).toBe("Morning briefSome unavailableInbox sweep");
 
     // spec/app/home/cards.md, "The row holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack and brief cards in that order, each only when drawn, and is not drawn when none is"
-    expect([...document.querySelectorAll("section[aria-label='Your day'] > button")].map((found) => ["Messages", "Morning brief", "Inbox", "Latest brief"].find((title) => found.textContent?.startsWith(title) || found.getAttribute("aria-label")?.startsWith(`Open ${title}`)))).toEqual(["Messages", "Morning brief", "Inbox", "Latest brief"]);
+    expect([...document.querySelectorAll("section[aria-label='Your day'] > button")].map((found) => ["Messages", "Morning brief", "Inbox", "Latest brief"].find((title) => found.textContent?.startsWith(title) || heard(found).startsWith(title)))).toEqual(["Messages", "Morning brief", "Inbox", "Latest brief"]);
 
     await drawn(() => { fromAreas.messages([]); fromAreas.mail({ connected: false, unread: 0, rows: [], current: false }); fromAreas.flows({ rows: [], freshness: "UpToDate" }); fromAreas.brief(undefined); });
     expect(document.querySelector("section[aria-label='Your day']")).toBeNull();

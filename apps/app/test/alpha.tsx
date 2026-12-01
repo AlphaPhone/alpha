@@ -156,9 +156,16 @@ export function asleep(world: Scene, ms: number) {
   world.now += ms;
 }
 
+/** What a screen reader names `node`: its aria-label, else its words, each labelled image read as its label and what is hidden left out. */
+export const heard = (node: Node): string => {
+  if (!(node instanceof Element)) return node.textContent ?? "";
+  if (node.getAttribute("aria-hidden") === "true") return "";
+  return node.getAttribute("aria-label") ?? [...node.childNodes].map(heard).join("");
+};
+
 /** The button whose accessible name is `name`, if one is shown: Home held under an app shows none. */
 export const button = (name: string | RegExp) => [...document.querySelectorAll("button")].filter((found) => !found.closest("[data-alpha-home-layer][inert]")).find((found) => {
-  const label = found.getAttribute("aria-label") ?? found.textContent ?? "";
+  const label = heard(found);
   return typeof name === "string" ? label === name : label.trim().search(name) !== -1;
 });
 

@@ -52,7 +52,7 @@ export function HomeAgendaCard({ item, mark, origin, next, readLine, ...props }:
   const icon = overdue ? <Bell /> : (
     <span className="flex flex-col items-center gap-px leading-none">
       <span className="text-2xs leading-none font-bold tracking-loose uppercase">{mark.weekday}</span>
-      <span className="text-md leading-none font-semibold">{mark.day}{" "}</span>
+      <span className="text-md leading-none font-semibold">{mark.day}</span>
     </span>
   );
   const aside = readLine ?? origin;

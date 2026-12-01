@@ -28,7 +28,7 @@ import browser from "../src/browser/index.tsx";
 import home from "../src/home/index.tsx";
 import messages from "../src/messages/index.tsx";
 import { displayNumber } from "../src/phone/words.ts";
-import { button, closeAll, drawn, fill, hardware, input, later, only, open, press, shownWords, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, heard, input, later, only, open, press, shownWords, underAct, until } from "./alpha.tsx";
 import { alphaImage as image } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 
@@ -134,7 +134,7 @@ const toastsIssued = async (alpha: Awaited<ReturnType<typeof openImage>>["alpha"
 
 async function openUnreadCard() {
   const card = await vi.waitFor(() => {
-    const found = [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Your day'] > button")].find((button) => button.getAttribute("aria-label")?.startsWith("Open Messages"));
+    const found = [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Your day'] > button")].find((button) => heard(button).startsWith("Messages, "));
     if (!found) throw new Error("Messages unread card was not drawn");
     return found;
   });
