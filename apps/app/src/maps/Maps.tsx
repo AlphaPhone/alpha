@@ -691,7 +691,7 @@ function DirectionsSheet({ screen, state, store, way, alternatives, height }: { 
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>
         <div role={way === undefined ? "status" : undefined} className="flex items-baseline gap-3">
           <span className="font-display text-figure font-light">{way !== undefined ? minutes(way.seconds) : state.trip.plan.status === "Loading" ? "Planning…" : "No route"}</span>
-          {way !== undefined && <span className="text-base text-muted-foreground">{`${distance(way.meters)}${way.live === true ? "" : " · no live traffic"}`}</span>}
+          {way !== undefined && <span className="text-base text-muted-foreground">{`${distance(way.meters)}${way.traffic === "live" ? "" : " · no live traffic"}`}</span>}
         </div>
         <div className="mt-2 text-sm text-muted-foreground">{way === undefined ? "Choose a starting point" : `${from === undefined ? "" : `From ${shown(from.name)} · `}${way.turns[0]?.instruction ?? ""}`}</div>
         {alternatives.length > 0 && (
@@ -780,7 +780,7 @@ function GuidanceFooter({ screen, state, way, clockNow }: { screen: Screen; stat
           <div className="font-display text-figure-sm font-light">{arrived ? "Arrived" : remaining === undefined ? "" : minutes(remaining.secondsLeft)}</div>
           {arrived
             ? <div className="mt-0.75 text-meta leading-tight text-muted-foreground">Destination reached</div>
-            : remaining !== undefined && way !== undefined && <div role="status" aria-label="Remaining distance and time" className="mt-0.5 text-meta leading-tight text-foreground/70">{`${distance(remaining.metersLeft)} · arrive ${new Date(clockNow + remaining.secondsLeft * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}${way.live === true ? "" : " · no live traffic"}`}</div>}
+            : remaining !== undefined && way !== undefined && <div role="status" aria-label="Remaining distance and time" className="mt-0.5 text-meta leading-tight text-foreground/70">{`${distance(remaining.metersLeft)} · arrive ${new Date(clockNow + remaining.secondsLeft * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}${way.traffic === "live" ? "" : " · no live traffic"}`}</div>}
         </div>
         {can({ type: "handOn", kind: "EtaShare" }) && <MapsRoundButton tone="nightFill" size="2xl" aria-label="Share arrival" onClick={() => void send({ type: "handOn", kind: "EtaShare" })}><Share2 /></MapsRoundButton>}
       </div>

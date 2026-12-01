@@ -478,8 +478,13 @@ describe("Maps in a browser", () => {
     const route = await runtime.runPromise(mapsSelected());
     expect(route?.kind).toBe("map-route");
     // spec/app/maps/index.md, "Approving hands the agent the place shown, as a read sent once under its question's number, or starts guidance on the route shown": the route from a place is read as that route
+    const available = world.maps.routes;
+    world.maps.routes = [];
+    await press("Walk");
+    await until(alpha, runtime, Screen, (s) => s.trip.travel === "Walk" && s.trip.plan.status === "Failed");
+    world.maps.routes = available;
     const toldRoute = route && await runtime.runPromise(readSelected({ type: "maps_read_selected", target: { kind: route.kind, id: route.id, revision: route.revision } }, () => Promise.resolve(true)));
-    expect(toldRoute).toMatchObject({ kind: "applied", result: { fields: { kind: "map-route" } } });
+    expect(toldRoute).toMatchObject({ kind: "applied", result: { fields: { kind: "map-route", mode: "drive" } } });
     await press("Swap starting point and destination");
     await until(alpha, runtime, Screen, (s) => s.place !== pin && s.startPlace === pin && s.trip.route !== 0);
     await hardware("back");
