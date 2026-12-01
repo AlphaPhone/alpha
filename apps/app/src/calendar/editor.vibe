@@ -323,8 +323,8 @@ effect function updateCalendarReminder(fields: Fields, owning: number, id: numbe
   if (fields.calendar !== "Reminders" || fields.reminderId === undefined || fields.reminderRevision === undefined
     || fields.reminderSpecId !== id || (try owner()) !== owning) return refused
   const saved = try editDatedReminder(fields.reminderId, fields.reminderRevision, reminderFields(fields), attempt, reschedule)
-  if (saved && reschedule) try say(fields.reminderAlert === null ? "Saved · No alert" : "Reminder rescheduled")
-  return { confirmed: saved, known: true }
+  if (saved.confirmed && reschedule) try say(fields.reminderAlert === null ? "Saved · No alert" : "Reminder rescheduled")
+  return saved
 }
 
 const calendarBase = "/api/lifeops/calendar"

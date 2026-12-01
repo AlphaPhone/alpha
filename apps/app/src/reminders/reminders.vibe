@@ -11,7 +11,7 @@ import { Said, offer, say, withdraw } from "../notices/index.vibe"
 import { Agent } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { PhoneReminders } from "../platform/index.vibe"
-import { ask, attempted, attemptedWith, outcomeOf } from "../platform/index.vibe"
+import { type Outcome, ask, attempted, attemptedWith, outcomeOf } from "../platform/index.vibe"
 import { Attempts, fresh } from "../runtime/index.vibe"
 import { type Job, answer, applying, contained, due, filledStore, hearing, reacting, started, stop, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
@@ -106,19 +106,23 @@ const SnapshotSchema = Schema.Struct({
 const SnapshotJsonSchema = Schema.fromJsonString(SnapshotSchema)
 const ItemReplySchema = Schema.Struct({ item: ItemSchema })
 
-/**
- * Send `request` to the resident agent: the item it answered with, whether it left Alpha, and whether the change may
- * have been kept, as it may have been where the answer was lost after it was sent.
- */
-effect function itemAnswer(request: HttpClientRequest.HttpClientRequest): { readonly sent: boolean; readonly kept: boolean; readonly item: typeof ItemReplySchema.Type["item"] | undefined }!!Agent {
+type ItemAnswer =
+  | { readonly kind: "Item"; readonly item: typeof ItemReplySchema.Type["item"] }
+  | { readonly kind: "Unknown" | "Unsent" | "Refused" }
+
+/** The agent's saved item from this write or its read-back, or how far the write is known to have gone. */
+effect function itemAnswer(id: string, request: HttpClientRequest.HttpClientRequest): ItemAnswer!!Agent {
   const agent = try Agent
-  return effect {
+  const answer: ItemAnswer = effect {
     const decoded = Schema.decodeUnknownOption(ItemReplySchema)(try agent.call(request))
-    return { sent: true, kept: true, item: Option.isSome(decoded) ? decoded.value.item : undefined }
+    return Option.isSome(decoded) && decoded.value.item.id === id ? { kind: "Item", item: decoded.value.item } : { kind: "Unknown" }
   } catch (failure) => {
-    const status = outcomeOf(failure)
-    return { sent: failure._tag !== "Unsent", kept: status.confirmed || !status.known, item: undefined }
+    return { kind: failure._tag === "Unsent" ? "Unsent" : outcomeOf(failure).known ? "Refused" : "Unknown" }
   }
+  if (answer.kind !== "Unknown") return answer
+  const snapshot = readReminders() catch () => undefined
+  const item = snapshot?.items.find((row) => row.id === id)
+  return item === undefined ? answer : { kind: "Item", item }
 }
 
 type RemindersEnv =
@@ -640,37 +644,34 @@ export effect function editDatedReminder(
   fields: DatedReminderFields,
   attempt: number,
   reschedule: boolean,
-): boolean!!(Agent | Attempts | Alerts.Machine | AlertBannerShelf | KeyValueStore.KeyValueStore | PhoneReminders | Reminders.Machine | RemindersShelf | RemindersNowShelf | RemindersLedger | Time) {
+): Outcome!!(Agent | Attempts | Alerts.Machine | AlertBannerShelf | KeyValueStore.KeyValueStore | PhoneReminders | Reminders.Machine | RemindersShelf | RemindersNowShelf | RemindersLedger | Time) {
   return try inTurn(effect {
     const store = (try RemindersShelf).store
     const seen = store.snapshot()
     const item = seen.snapshot.items.find((row) => row.id === id)
-    if (fields.title === "" || item === undefined || item.dueDate === null || seen.hiddenIds.has(id)) return false
-    if (item.revision !== revision || needsReschedule(item, fields) !== reschedule) return false
-    if (sameDatedFields(item, fields)) return true
+    if (fields.title === "" || item === undefined || item.dueDate === null || seen.hiddenIds.has(id)) return { confirmed: false, known: true }
+    if (item.revision !== revision || needsReschedule(item, fields) !== reschedule) return { confirmed: false, known: true }
+    if (sameDatedFields(item, fields)) return { confirmed: true, known: true }
     const timing = changedTiming(item, fields) ? { snoozedUntilMs: null, notifiedAtMs: null } : {}
     const key = try (try Attempts).key(attempt)
-    const outcome = try itemAnswer(HttpClientRequest.bodyJsonUnsafe(
+    const outcome = try itemAnswer(id, HttpClientRequest.bodyJsonUnsafe(
       HttpClientRequest.patch(`/api/alpha/reminders/items/${encodeURIComponent(id)}`),
       { ...fields, ...timing, ...(reschedule ? { rescheduleCompleted: true } : {}), expectedRevision: revision, idempotencyKey: key },
     ))
     const now = try (try Time).now()
     const view = store.snapshot()
     const latest = view.snapshot.items.find((row) => row.id === id)
-    if (!outcome.kept || latest?.revision !== revision || view.hiddenIds.has(id)) return false
+    if (outcome.kind !== "Item") return { confirmed: false, known: outcome.kind !== "Unknown" }
     const saved = outcome.item
-    const accepted = saved?.id === id && saved.revision > revision && sameDatedFields(saved, fields)
-      && (!reschedule || (!saved.completed && (fields.alertMinutes !== null || saved.agentTaskId === null))) ? saved : undefined
-    if (reschedule && accepted === undefined && latest.agentTaskId !== null) return false
-    const reopened = reschedule ? { completed: false, completedAtMs: null, agentTaskId: null } : {}
-    const updated = accepted ?? { ...latest, ...fields, ...timing, ...reopened, revision: revision + 1, updatedAtMs: now }
-    const snapshot = replaceItemInSnapshot(view.snapshot, updated, now)
+    if (latest?.revision !== revision || view.hiddenIds.has(id) || saved.revision <= revision || !sameDatedFields(saved, fields)
+      || (reschedule && (saved.completed || (fields.alertMinutes === null && saved.agentTaskId !== null)))) return { confirmed: false, known: false }
+    const snapshot = replaceItemInSnapshot(view.snapshot, saved, now)
     if (reschedule) try syncMachineFromSnapshot(snapshot, now)
     else {
       const state = try (try Reminders.Machine).get()
       try persistAndBroadcast(snapshot, now, state.nextListId, state.nextItemId)
     }
-    return true
+    return { confirmed: true, known: true }
   })
 }
 
@@ -709,33 +710,30 @@ effect function reopenDatedReminderNow(id: string, revision: number, dueAt: numb
   const date = new Date(dueAt)
   const dueDate = formatCivilDate(civilDateAt(dueAt))
   const dueMinute = date.getHours() * 60 + date.getMinutes()
-  const outcome = try itemAnswer(HttpClientRequest.bodyJsonUnsafe(
+  const outcome = try itemAnswer(id, HttpClientRequest.bodyJsonUnsafe(
     HttpClientRequest.post(`/api/alpha/reminders/items/${encodeURIComponent(id)}/reopen`),
     { expectedRevision: revision, dueDate, dueMinute, idempotencyKey: key },
   ))
-  if (!outcome.sent) {
-    try say("Couldn't reopen", true)
+  if (outcome.kind !== "Item") {
+    try say(outcome.kind === "Unsent" ? "Couldn't reopen" : outcome.kind === "Refused" ? "Changed" : "Couldn't confirm reopen", true)
     return
   }
   const store = (try RemindersShelf).store
   const view = store.snapshot()
-  const latest = view.snapshot.items.find((row) => row.id === id)
-  if (!outcome.kept || latest?.revision !== revision || view.hiddenIds.has(id)) {
+  if (view.snapshot.items.find((row) => row.id === id)?.revision !== revision || view.hiddenIds.has(id)) {
     try say("Changed", true)
     return
   }
-  const now = try clock.now()
   const saved = outcome.item
-  const accepted = saved?.id === id && saved.revision > revision && !saved.completed && saved.dueDate === dueDate
-    && saved.dueMinute === dueMinute && saved.alertMinutes === null && saved.agentTaskId === null ? saved : undefined
-  if (accepted === undefined && latest.agentTaskId !== null) {
+  if (saved.revision <= revision || saved.completed || saved.dueDate !== dueDate || saved.dueMinute !== dueMinute
+    || saved.alertMinutes !== null || saved.agentTaskId !== null) {
     try say("Couldn't confirm reopen", true)
     return
   }
-  const updated = accepted ?? { ...latest, completed: false, completedAtMs: null, dueDate, dueMinute, alertMinutes: null, snoozedUntilMs: null, notifiedAtMs: null, revision: revision + 1, updatedAtMs: now }
+  const now = try clock.now()
   const machine = try Reminders.Machine
   const state = try machine.get()
-  try persistAndBroadcast(replaceItemInSnapshot(view.snapshot, updated, now), now, state.nextListId, state.nextItemId)
+  try persistAndBroadcast(replaceItemInSnapshot(view.snapshot, saved, now), now, state.nextListId, state.nextItemId)
   const itemId = store.specIdForItem(id)
   const dueDay = civilDayNumber(dueAt)
   if (Reminders.canAdoptReopened(try machine.get(), itemId, dueDay, dueMinute)) {
