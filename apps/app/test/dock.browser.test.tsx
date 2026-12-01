@@ -562,7 +562,8 @@ describe("Ask Alpha dock", () => {
     expect(document.querySelector("section[aria-label='Ask Alpha']")?.getAttribute("data-alpha-detent")).toBe("sheet");
   });
 
-  it("Keep the dock on the keyboard without lifting it twice (spec/app/assistant/dock.md, \"The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again\")", async () => {
+  // spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
+  it("Keep the dock on the keyboard (spec/app/assistant/dock.md, \"Story: Type without losing the composer\")", async () => {
     await page.viewport(412, 915);
     const { runtime } = await mountDock({ view: "Home" });
     const field = page.getByRole("textbox", { name: "Message Alpha" });
@@ -610,7 +611,8 @@ describe("Ask Alpha dock", () => {
   });
 
   // spec/app/assistant/dock.md, "Story: Type without losing the composer"; spec/app/assistant/dock.md, "A sheet keeps the share of the screen it was left at"; spec/app/assistant/chats.md, "The conversation keeps its newest message in view until the owner scrolls up from it"
-  it("A sheet left small stays readable and steady while typing and sending (spec/app/assistant/dock.md, \"While the keyboard covers the composer, a sheet rests at least 300 points tall, and never taller than the full screen\")", async () => {
+  // spec/app/assistant/dock.md, "While the keyboard covers the composer, a sheet rests at least 300 points tall, and never taller than the full screen"
+  it("Type and send from a short sheet (spec/app/assistant/dock.md, \"Story: Type without losing the composer\")", async () => {
     const { runtime, world } = await openPhoneChat(
       Array.from({ length: 14 }, (_, at) => ({
         id: `m-${at + 1}`,

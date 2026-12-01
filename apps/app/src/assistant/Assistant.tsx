@@ -13,7 +13,7 @@ import { useMachine as useConversation } from "../../gen/app__assistant.react.ts
 import { Machine as AttachmentMachine, canOpenPicker } from "../../gen/app__assistant__attachments.effect.vibe";
 import { useMachine as useAttachments } from "../../gen/app__assistant__attachments.react.ts";
 import type { Machine as ChatsMachine } from "../../gen/app__assistant__chats.effect.vibe";
-import { loading as pageLoading } from "../../gen/app__assistant__chats.ts";
+import { loading as pageLoading, sendResumesFollowing } from "../../gen/app__assistant__chats.ts";
 import { useMachine as useCards } from "../../gen/app__assistant__cards.react.ts";
 import { offerShown } from "../../gen/app__assistant__cards.ts";
 import { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
@@ -701,7 +701,7 @@ function useAssistantTranscript({ runtime, board, seen, conversation, chats, wri
   const failed = failure === undefined || (readAgain && !liveAddsToHistory(failure.kind, liveFix, failure.waitMs)) ? [] : [{ id: "failure", author: "alpha", text: "", children: <ReplyFailure kind={failure.kind} fix={liveFix} waitMs={failure.waitMs} cutOff={failure.cutOff} live onRetry={retry} onSettings={settingsAction ? onSettings : undefined} /> } as const];
   return {
     ...rows,
-    sendId: talking.turn.send.id,
+    send: { id: talking.turn.send.id, resumesAfter: (previous) => sendResumesFollowing(later === undefined, previous, talking.turn.send.id) },
     messages: under(rows.messages),
     messagesAfterLater: rows.messagesAfterLater && under(rows.messagesAfterLater),
     holdMessage: open ? holdMessage : undefined,
