@@ -437,33 +437,39 @@ export effect function elsewhere(thread: number, body = ""): void!!(Telephony | 
   try ignore(telephony("composeSms", (c) => c.messages.composeSms({ recipients: to, body, subscriptionId: null })))
 }
 
-/** The contact on the phone that holds `number`, if Contacts access allows asking and one does. */
-effect function contactHolding(number: string): (string | undefined)!!Telephony {
+/** The contact that holds the number, null for a completed empty lookup, or undefined if the phone could not answer. */
+effect function contactHolding(number: string): (string | null | undefined)!!Telephony {
   const status = telephony("status", (c) => c.phone.status()) catch () => undefined
   if (status?.permissions.contacts !== "granted") return undefined
   const found = timeout(effect {
     try readAddressBook("open contacts", (c) => c.open())
-    return try pageAddressBook({ query: number, limit: 20, maxPages: 2, existing: [], start: undefined,
+    return try pageAddressBook({ query: number, limit: 20, existing: [], start: undefined,
       accept: (row) => row.phones.some((phone) => sameNumber(phone, number)) })
   }, "3 seconds") catch () => undefined
-  return found?.rows[0]?.id
+  return found === undefined ? undefined : found.rows[0]?.id ?? null
 }
 
 // spec/app/messages/index.md, "The title of a conversation with one person opens them in Contacts, and a group's lists its people"; spec/app/contacts/index.md, "A number handed from Messages starts a new contact holding it"
-effect function personOpened(thread: number, at: number): void!!(Telephony | Conversations | Shell | Contacts.Machine | Rows) {
+effect function personOpened(thread: number, at: number): void!!(Telephony | Conversations | Shell | Messages.Machine | Contacts.Machine | Rows) {
+  const messages = try Messages.Machine
+  const before = try messages.get()
   const address = (try numbers(thread))[at]
   const shell = try Shell
   const where = try shell.get()
-  if (address === undefined || !showing(where, "Messages")) return
+  if (address === undefined || !showing(where, "Messages") || !Messages.showingPane(before, "Conversation") || before.thread !== thread || before.returning !== thread) return
   const contact = try contactHolding(address)
+  const current = try messages.get()
+  if (!Messages.showingPane(current, "Conversation") || current.thread !== thread || current.returning !== thread || current.page.ticket !== before.page.ticket
+    || (try numbers(thread))[at] !== address) return
   const opening = where.assistant === "Sheet" || where.assistant === "Full" ? { type: "openCommsView", view: "Contacts" } as const : { type: "openView", view: "Contacts" } as const
   if (!(try contained(shell.send(opening, (now) => now.route === where.route), "opening a person in Contacts"))) return
+  if (contact === undefined) return
   const contacts = try Contacts.Machine
-  const ready = (state: Contacts.Contacts) => contact !== undefined ? Contacts.canShowNamed(state, contact) : Contacts.canAddNumber(state) || Contacts.canComposeElsewhere(state)
+  const ready = (state: Contacts.Contacts) => contact !== null ? Contacts.canShowNamed(state, contact) : Contacts.canAddNumber(state) || Contacts.canComposeElsewhere(state)
   const found = timeout(Stream.runHead(Stream.filter(contacts.changes, ready)), "5 seconds") catch () => Option.none()
   const now = try shell.get()
   if (Option.isNone(found) || now.route !== where.route + 1 || !showing(now, "Contacts")) return
-  if (contact !== undefined) {
+  if (contact !== null) {
     try contained(contacts.send({ type: "showNamed", contact }, ready), "opening the contact")
   } else if (Contacts.canAddNumber(found.value)) {
     if (try contained(contacts.send({ type: "addNumber" }, Contacts.canAddNumber), "adding the number to contacts")) {

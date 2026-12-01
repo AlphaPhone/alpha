@@ -1441,6 +1441,29 @@ describe("Messages with the people in them", () => {
     await ready(alpha.runtime, Contacts, "Maya's card", (s) => s.front && s.opened && s.brought && s.card.status === "Loaded");
     await press("Back to messages");
     await ready(alpha.runtime, Messages, "Back in the group again", (s) => s.front && s.pane === "Conversation" && s.page.status === "Loaded");
+
+    const lookup = Promise.withResolvers<void>();
+    let reading = false;
+    world.telephony.readContacts = async (query) => {
+      if (query === jo) {
+        reading = true;
+        await lookup.promise;
+      }
+    };
+    try {
+      await press(/Maya Chen, Ben Ortiz, Jo Rivera$/);
+      await press(/Jo Rivera\(415\) 555-0199$/);
+      await vi.waitFor(() => expect(reading).toBe(true));
+      await press("Back");
+      await ready(alpha.runtime, Messages, "The owner left the group during contact lookup", (s) => s.front && s.pane === "Threads" && s.list.status === "Loaded");
+      await press("Maya Chen");
+      await ready(alpha.runtime, Messages, "Maya's conversation is open", (s) => s.front && s.pane === "Conversation" && s.page.status === "Loaded");
+      await drawn(() => lookup.resolve());
+      await press("Back");
+      await ready(alpha.runtime, Messages, "Back from Maya’s conversation reaches the list", (s) => s.front && s.pane === "Threads" && s.list.status === "Loaded");
+    } finally {
+      lookup.resolve();
+    }
   });
 });
 

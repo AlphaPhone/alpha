@@ -70,10 +70,11 @@ export function RecipientField({ tags, selected, query, placeholder, readOnly, i
           </button>
         </span>
       ) : (
-        <button key={tag.key} type="button" value={tag.key} aria-label={tag.detail ? `${tag.label}, ${tag.detail}` : tag.label} disabled={readOnly} onClick={() => onSelect(tag.key)}
+        <button key={tag.key} type="button" value={tag.key} disabled={readOnly} onClick={() => onSelect(tag.key)}
           className={cn(focusRing, "relative inline-flex h-8 max-w-56 items-center gap-1.5 rounded-full bg-background text-sm font-semibold inset-ring inset-ring-border before:absolute before:inset-x-0 before:-inset-y-1.5", tag.contact ? "pr-3 pl-1" : "px-3 tabular-nums")}>
           {tag.contact && <Avatar name={tag.label} aria-hidden className="size-6 bg-accent text-2xs font-bold" />}
           <span className="truncate">{tag.label}</span>
+          {tag.detail && <span className="sr-only">, {tag.detail}</span>}
         </button>
       ))}
       <input ref={inputRef} type="text" aria-label="To" value={query} placeholder={tags.length === 0 ? placeholder : undefined} readOnly={readOnly}
