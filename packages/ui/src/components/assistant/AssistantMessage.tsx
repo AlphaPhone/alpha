@@ -89,8 +89,8 @@ export function AssistantMessage({ author, text, quote, attachments = [], childr
   const actions = Boolean(onQuote || onCopy || onUseInEmail || onEditAgain || onFork || onReadAloud);
   const [open, setOpen] = useState<false | "pointer" | "keys" | "more" | "back">(false);
   const rowId = useId();
-  const close = useCallback(() => setOpen(false), []);
-  const toggle = useCallback(() => setOpen((was) => (was ? false : "pointer")), []);
+  const close = useCallback(() => setOpen(false), [setOpen]);
+  const toggle = useCallback(() => setOpen((was) => (was ? false : "pointer")), [setOpen]);
   const press = useMessageText(actions, hold, { toggle, open: () => setOpen("pointer"), close });
   const dismissible = useCallback((node: HTMLDivElement | null) => {
     if (node) return watchMessageMenu(node, close);
