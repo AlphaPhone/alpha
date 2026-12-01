@@ -121,8 +121,8 @@ export function ManagePlan({ runtime, subscription, offers, refresh }: Props) {
           event.preventDefault();
           if (checking || !code.trim()) return;
           if (verification.tag === "EnterCode") { verify(); return; }
-          const readyFactors = verification.factors.filter((factor) => factor !== "sms" || sentSms);
-          if (readyFactors.length === 1) verify(readyFactors[0]);
+          const readyFactor = sentSms && verification.factors.includes("sms") ? "sms" : verification.factors.find((factor) => factor === "totp");
+          if (readyFactor) verify(readyFactor);
         }}>
           <Input aria-label="Confirmation code" autoComplete="one-time-code" inputMode="numeric"
             value={code} onChange={(event) => setCode(event.currentTarget.value)} />
