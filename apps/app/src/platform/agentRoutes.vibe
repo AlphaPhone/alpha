@@ -1,0 +1,55 @@
+// spec/app/platform/index.md, "Story: Talk to the resident agent"; spec/app/platform/index.md, "Only a 2xx answer is the reply; every other status is a refusal"
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Agent } from "./agent.vibe"
+import { Garbled, Refused, Unreachable, Unsent } from "./remote.vibe"
+
+module web {
+  /** `body` as the JSON answer of `status` a web client reads. @throws {never} */
+  export function answered(status: number, body: unknown): Response {
+    return new Response(body === undefined ? "null" : JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+  }
+}
+import { answered } from web
+
+/** What the agent answered a route of a plugin's own client: its status, and its JSON body, untrusted. */
+export interface AgentReply {
+  readonly status: number
+  readonly body: unknown
+}
+
+/**
+ * `request` to the agent through the page's agent service, answered as a plugin's own client reads an answer: a 2xx
+ * with its body, and a refusal with its status and the reason the agent named, as `{ error: { code, message } }`. A
+ * request that never left, or whose answer did not come, is unreachable.
+ */
+effect function agentReply(request: HttpClientRequest.HttpClientRequest): AgentReply!Unreachable!Agent {
+  const agent = try Agent
+  return effect {
+    return { status: 200, body: try agent.call(request) }
+  } catch effect (failure) => match (failure) {
+    when Refused: { status: failure.status, body: { error: { code: failure.reason ?? "REFUSED", message: failure.reason ?? "" } } };
+    when Garbled: { status: 200, body: undefined };
+    when Unsent: throw new Unreachable({ cause: failure.cause });
+    when Unreachable: throw failure;
+  }
+}
+
+/** The base a plugin's own client is given for the agent: `agentHttp` carries its path and query through the page's agent service. */
+export const agentOrigin = "http://agent.invalid"
+
+/** An `HttpClient` that carries each request of a plugin's own client to the agent, through the page's agent service. */
+export const agentHttp: Layer.Layer<HttpClient.HttpClient, never, Agent> = Layer.effect(HttpClient.HttpClient, effect {
+  const agent = try Agent
+  return HttpClient.make((request, url) => effect {
+    const path = `${url.pathname}${url.search}`
+    const relayed = request.method === "GET" ? HttpClientRequest.get(path) : HttpClientRequest.setBody(HttpClientRequest.post(path), request.body)
+    const reply = Effect.provideService(agentReply(relayed), Agent, agent) catch (failure) => failure
+    if (reply instanceof Unreachable) throw new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request, cause: reply.cause }) })
+    return HttpClientResponse.fromWeb(request, answered(reply.status, reply.body))
+  })
+})
+
+/** A route of the agent as a plugin's own transport asks it: a method, a path with its query, and a JSON body. */
+export effect function agentRoute(method: "GET" | "POST", path: string, body?: unknown): AgentReply!Unreachable!Agent {
+  return try agentReply(method === "GET" ? HttpClientRequest.get(path) : HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(path), body ?? {}))
+}

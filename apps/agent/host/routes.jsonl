@@ -129,3 +129,26 @@
 { "method": "POST", "path": "/api/alpha/local-llm/mode", "maxBodyBytes": 1024 }
 { "method": "POST", "path": "/api/alpha/local-llm/activate", "maxBodyBytes": 1024 }
 { "method": "POST", "path": "/api/alpha/local-llm/delete", "maxBodyBytes": 1024 }
+{ "method": "GET", "path": "/api/slack/accounts" }
+{ "method": "POST", "path": "/api/slack/oauth/start" }
+{ "method": "POST", "path": "/api/slack/oauth/complete" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/sign-out" }
+{ "method": "GET", "path": "/api/slack/accounts/{accountId}/conversations", "query": [{ "key": "section", "accepts": { "kind": "pattern", "pattern": "all|unread|mentions|channels|direct" } }, { "key": "query", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/slack/accounts/{accountId}/conversations/{channel}/history", "query": [{ "key": "cursor", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/slack/accounts/{accountId}/conversations/{channel}/info" }
+{ "method": "GET", "path": "/api/slack/accounts/{accountId}/conversations/{channel}/replies", "query": [{ "key": "thread", "accepts": { "kind": "pattern", "pattern": "[0-9]{1,16}[.][0-9]{1,8}" } }, { "key": "cursor", "accepts": { "kind": "any" } }] }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/conversations/{channel}/mark" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/conversations/{channel}/mute" }
+{ "method": "POST", "path": "/api/slack/front" }
+{ "method": "GET", "path": "/api/slack/accounts/{accountId}/users", "query": [{ "key": "query", "accepts": { "kind": "any" } }] }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/direct" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/messages" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/messages/edit" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/messages/delete" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/reactions" }
+{ "method": "GET", "path": "/api/slack/accounts/{accountId}/search", "query": [{ "key": "query", "accepts": { "kind": "any" } }, { "key": "page", "accepts": { "kind": "pattern", "pattern": "[1-9][0-9]{0,2}" } }] }
+{ "method": "GET", "path": "/api/slack/drafts" }
+{ "method": "POST", "path": "/api/slack/drafts/{draftId}/revise" }
+{ "method": "POST", "path": "/api/slack/drafts/{draftId}/approve" }
+{ "method": "POST", "path": "/api/slack/drafts/{draftId}/decline" }
+{ "method": "GET", "path": "/api/slack/activity", "query": [{ "key": "after", "accepts": { "kind": "pattern", "pattern": "0|[1-9][0-9]{0,14}" } }, { "key": "account", "accepts": { "kind": "any" } }, { "key": "channel", "accepts": { "kind": "any" } }] }

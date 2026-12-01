@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Qualify and publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"
+// spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Qualify and publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, copyFileSync, createWriteStream, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { constants as cryptoConstants, createHash, createPrivateKey, randomBytes, sign as signBytes, verify as verifyBytes, X509Certificate } from "node:crypto";
+import { closeSync, constants, copyFileSync, createWriteStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import https from "node:https";
 import { homedir, tmpdir } from "node:os";
 import { gunzipSync } from "node:zlib";
@@ -11,7 +11,8 @@ import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   aaptManifestTree, apkReleaseBlockers, apkUpdateAdmission, apkUpdateReceipt, integrityQuery, listAndroidArtifactEntries, manifestFacts, qaEvidenceAdmission,
-  readApkBuildFlags, readApkSignerDigest, readbackInventory, releaseArchiveEntries, snapshotAndroidArtifact,
+  readApkBuildFlags, readApkSignerDigest, readbackInventory, releaseArchiveEntries, reviewAppliedCandidateChallenge, snapshotAndroidArtifact,
+  type AppliedCandidateChallenge,
 } from "@elizaos/os";
 import { Data, Effect } from "effect";
 import type { verify } from "./android.ts";
@@ -60,6 +61,7 @@ const USAGE = [
   "pnpm release readback --serial SERIAL --record NEW_FILE [--before FILE]",
   "pnpm release custody --out NEW_FILE [--scratch TMPFS_DIR]",
   "pnpm release pixel-sign --request FILE [--scratch TMPFS_DIR] < PROTECTED_KEY_STREAM",
+  "pnpm release pixel-resolve --challenge FILE --action finish-superseded|recover-withdrawn --applied-sha256 HEX --challenge-sha256 HEX --out NEW_FILE",
   "pnpm release os-plan --plan FILE --plan-sha256 HEX",
   "pnpm release os-sign --plan FILE --plan-sha256 HEX --target-files FILE --ota-tools FILE --work NEW_DIR [--scratch TMPFS_DIR]",
   "pnpm release os-manifest --ota FILE --asset NAME --out NEW_FILE [--receipt FILE] [--tag TAG]",
@@ -1011,6 +1013,7 @@ const commands = {
     yield* admitPixelTargetFiles(request.targetFiles);
     return yield* attempt(() => signPixelRelease(request, scratch));
   }),
+  "pixel-resolve": (argv: readonly string[], _port: ChannelPort) => resolvePixelCandidate(argv),
   "os-plan": (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const found = yield* attempt(() => flags(argv, ["plan", "plan-sha256"]));
     const [file = "", reviewed = ""] = yield* attempt(() => found.need("plan", "plan-sha256"));
@@ -1345,8 +1348,9 @@ const openssl = (args: readonly string[], input?: Uint8Array, password?: string)
 });
 
 /** The key archive's files, each named once, regular and small; anything else refuses it. */
-function keyArchive(compressed: Buffer) {
+function keyArchive(compressed: Buffer, remember?: (bytes: Buffer) => void) {
   const bytes = gunzipSync(compressed, { maxOutputLength: 512 * 1024 });
+  remember?.(bytes);
   const files = new Map<string, Buffer>();
   for (let at = 0; at + 512 <= bytes.length;) {
     const header = bytes.subarray(at, at + 512);
@@ -1368,6 +1372,100 @@ const decoded = (text: string) => {
   if (text.length === 0 || text.length > 48 * 1024 || bytes.toString("base64").replace(/=+$/, "") !== text.replace(/\s+/g, "").replace(/=+$/, "")) refuse("a secret is not base64");
   return bytes;
 };
+
+const nowInSeconds = () => Math.floor(Date.now() / 1000);
+const resolutionFingerprint = (fingerprint: string) => OS_FINGERPRINT.test(fingerprint) && fingerprint.endsWith(":user/release-keys");
+
+function readResolutionChallenge(file: string) {
+  const input = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(input).isFile()) return refuse("the owner resolution challenge must be a regular file");
+    const bytes = Buffer.alloc(2049);
+    let size = 0;
+    while (size < bytes.length) {
+      const count = readSync(input, bytes, size, bytes.length - size, null);
+      if (count === 0) break;
+      size += count;
+    }
+    if (size === 0 || size === bytes.length) return refuse("the owner resolution challenge exceeds its permitted input");
+    return bytes.subarray(0, size);
+  } finally {
+    closeSync(input);
+  }
+}
+
+function signResolution(bytes: Buffer, reviewed: AppliedCandidateChallenge, enrolled: Enrolled) {
+  if (process.platform !== "linux" || readFileSync("/proc/swaps", "utf8").trim().split("\n").length !== 1 ||
+      !/^Max core file size\s+0\s+0\s+bytes\s*$/m.test(readFileSync("/proc/self/limits", "utf8")) ||
+      readFileSync("/proc/sys/kernel/core_pattern", "utf8").trim().startsWith("|")) {
+    return refuse("Pixel owner resolution signing requires Linux with swap and core dumps disabled");
+  }
+  if (reviewed.expiresAt <= nowInSeconds()) return refuse("the owner resolution challenge expired");
+  const [first, second, password] = CUSTODY_SECRETS;
+  const [part1, part2, passphrase] = [first, second, password].map((name) => process.env[name] ?? "");
+  for (const name of [first, second, password]) delete process.env[name];
+  if (!part1 || !part2 || !passphrase) return refuse("the OS release key packet is incomplete");
+  const sensitive: Buffer[] = [];
+  const remember = (buffer: Buffer) => {
+    sensitive.push(buffer);
+    return buffer;
+  };
+  try {
+    const compressed = remember(Buffer.concat([remember(decoded(part1)), remember(decoded(part2))]));
+    const archive = keyArchive(compressed, remember);
+    const certificate = new X509Certificate(archive.get("releasekey.x509.pem") ?? Buffer.alloc(0));
+    const committed = new X509Certificate(readFileSync(join(enrolled.publicDirectory, "releasekey.x509.pem")));
+    const expected = enrolled.certificates.releasekey;
+    const key = createPrivateKey({ key: archive.get("releasekey.pk8.enc") ?? Buffer.alloc(0), type: "pkcs8",
+      format: "der", passphrase: remember(Buffer.from(passphrase, "utf8")) });
+    if (expected !== Os.pinned.certificate || sha256(certificate.raw) !== expected || !certificate.raw.equals(committed.raw) ||
+      key.asymmetricKeyType !== "rsa" || key.asymmetricKeyDetails?.modulusLength !== enrolled.bits.releasekey || !certificate.checkPrivateKey(key)) {
+      return refuse("the owner resolution key is not the enrolled OS release key");
+    }
+    if (reviewed.expiresAt <= nowInSeconds()) return refuse("the owner resolution challenge expired");
+    const padding = cryptoConstants.RSA_PKCS1_PADDING;
+    const signature = signBytes("sha256", bytes, { key, padding });
+    if (!verifyBytes("sha256", bytes, { key: committed.publicKey, padding }, signature)) {
+      return refuse("the owner resolution signature did not verify");
+    }
+    return signature;
+  } catch (cause) {
+    if (cause instanceof ReleaseRefused) throw cause;
+    return refuse("the enrolled OS resolution key could not sign and verify the reviewed challenge");
+  } finally {
+    for (const buffer of sensitive) buffer.fill(0);
+  }
+}
+
+function resolvePixelCandidate(argv: readonly string[]) {
+  return Effect.gen(function* () {
+    const found = yield* attempt(() => flags(argv, ["challenge", "action", "applied-sha256", "challenge-sha256", "out"]));
+    const [file = "", action = "", applied = "", reviewedSha256 = "", out = ""] =
+      yield* attempt(() => found.need("challenge", "action", "applied-sha256", "challenge-sha256", "out"));
+    if ((action !== "finish-superseded" && action !== "recover-withdrawn") || !HEX.test(applied) || !HEX.test(reviewedSha256)) {
+      return yield* new UsageError({ message: "Supply the reviewed owner resolution action and both SHA-256 digests" });
+    }
+    const bytes = yield* attempt(() => readResolutionChallenge(file));
+    return yield* Effect.ensuring(Effect.gen(function* () {
+      if (sha256(bytes) !== reviewedSha256) return yield* new ReleaseRefused({ message: "the owner resolution challenge differs from the reviewed digest" });
+      const reviewed = yield* reviewAppliedCandidateChallenge(bytes, nowInSeconds()).pipe(
+        Effect.mapError(() => new ReleaseRefused({ message: "the SDK refused the owner resolution challenge" })),
+      );
+      if (reviewed.action !== action || reviewed.appliedSha256 !== applied || reviewed.product !== Os.pinned.product ||
+        reviewed.device !== Os.pinned.device || !resolutionFingerprint(reviewed.sourceFingerprint) || !resolutionFingerprint(reviewed.targetFingerprint) ||
+        (reviewed.successor !== undefined && !resolutionFingerprint(reviewed.successor.fingerprint))) {
+        return yield* new ReleaseRefused({ message: "the owner resolution challenge does not match the reviewed Alpha action and build" });
+      }
+      yield* attempt(() => {
+        if (existsSync(out)) return refuse("the owner resolution signature already exists");
+        const signature = signResolution(bytes, reviewed, enrolledKeys());
+        if (reviewed.expiresAt <= nowInSeconds()) return refuse("the owner resolution challenge expired");
+        writeFileSync(out, signature, { flag: "wx", mode: 0o600 });
+      });
+      return { signed: true };
+    }), Effect.sync(() => { bytes.fill(0); }));
+  });
+}
 
 const publicOf = (privateKey: Buffer) => { openssl(["pkey", "-check", "-noout"], privateKey); return openssl(["pkey", "-pubout", "-outform", "DER"], privateKey); };
 const identityOf = (certificate: Buffer) => ({

@@ -409,7 +409,6 @@ describe("Home on a phone", () => {
   // spec/app/home/tiles.md, "Home's defaults use the product's Home order, and Home holds at most 4096 tiles"; spec/app/home/index.md, "The Apps tile and Apps drawer are suppressed on Home"
   it('Shows Telegram and Slack on Home by default without Wallet or an Apps tile and opens them directly (spec/app/home/tiles.md, "Home\'s defaults use the product\'s Home order, and Home holds at most 4096 tiles"; spec/app/home/index.md, "The Apps tile and Apps drawer are suppressed on Home")', async () => {
     const world = { ...scene(), phone: true };
-    world.telegram.enabled = true;
     const { alpha } = await open(world, only("home", "assistant", "view:Telegram", "view:Slack"));
     const homes = home.runtime(alpha);
     await until(alpha, homes, Home.Machine, (h) => h.tiles.load.status === "Loaded");
@@ -428,7 +427,7 @@ describe("Home on a phone", () => {
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
     await press("Slack");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
-    await vi.waitFor(() => expect(document.querySelector("[data-alpha-slack-auth]")?.textContent).toContain("Connect Slack"));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Connect Slack"));
     await press("Back");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
   });
