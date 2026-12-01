@@ -19,7 +19,8 @@ import { PhoneCalendar, type Written, phoneCreationId } from "../platform/index.
 import { Attempts, fresh } from "../runtime/index.vibe"
 import { civilDateAt, formatCivilDate } from "../reminders/recurrence.ts"
 import { type DatedReminderFields, createReminderItem, editDatedReminder, needsReschedule } from "../reminders/reminders.vibe"
-import { DEFAULT_LIST_ID, remindersStore } from "../reminders/store.ts"
+import { DEFAULT_LIST_ID } from "../reminders/store.ts"
+import { RemindersShelf } from "../reminders/shelf.vibe"
 import { answer, contained, filledStore, hearing, reacting, run, started, stream, together } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { calendarInFront } from "./calendar.vibe"
@@ -197,8 +198,8 @@ export effect function startReminderEdit(selected: number, item: ReminderItemRec
   if (!Editor.canEditReminder(state, selected, item.revision)) return
   const view = try View.Machine
   const shown = try view.get()
-  const cached = remindersStore.snapshot()
-  if (!shown.front || shown.reminder !== selected || cached.hiddenIds.has(item.id) || remindersStore.findItem(item.id)?.revision !== item.revision) return
+  const store = (try RemindersShelf).store
+  if (!shown.front || shown.reminder !== selected || store.snapshot().hiddenIds.has(item.id) || store.findItem(item.id)?.revision !== item.revision) return
   const fields: Fields = {
     title: item.title, notes: item.notes, begin, end: begin + 900_000, place: "", allDay: false, people: "",
     calendar: "Reminders", reminderId: item.id, reminderSpecId: selected, reminderRevision: item.revision, reminderDateOnly: item.dueMinute === null,
@@ -251,7 +252,7 @@ export effect function saveCalendarReminder() {
   const state = try editor.get()
   if (!Editor.canSaveReminder(state)) return
   const fields = try kept(state.day, state.owner)
-  const item = fields.reminderId === undefined ? undefined : remindersStore.findItem(fields.reminderId)
+  const item = fields.reminderId === undefined ? undefined : (try RemindersShelf).store.findItem(fields.reminderId)
   if (state.form === "EditReminder" && item !== undefined && item.revision === fields.reminderRevision && needsReschedule(item, reminderFields(fields))) {
     if (!(try calendarShown())) return
     if (fields.reminderRepeat === "weekdays" && [0, 6].includes(new Date(fields.begin).getDay())) {
@@ -303,7 +304,7 @@ effect function createCalendarReminder(fields: Fields, owning: number) {
   if (fields.calendar !== "Reminders" || fields.title.trim() === "") return refused
   const id = fields.reminderId ?? `rem_${fresh()}`
   const input = reminderFields(fields)
-  const alreadySaved = remindersStore.findItem(id)
+  const alreadySaved = (try RemindersShelf).store.findItem(id)
   if (alreadySaved !== undefined) {
     if (alreadySaved.title !== input.title || alreadySaved.notes !== input.notes || alreadySaved.dueDate !== input.dueDate
       || alreadySaved.dueMinute !== input.dueMinute || alreadySaved.recurrence !== input.recurrence || alreadySaved.alertMinutes !== input.alertMinutes) return refused

@@ -7,14 +7,13 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import calendar from "../src/calendar/index.tsx";
 import { civilDay, dayStart, utcStart } from "../src/calendar/time.ts";
 import { createReminderItem } from "../src/reminders/reminders.vibe";
-import { DEFAULT_LIST_ID, remindersStore } from "../src/reminders/store.ts";
+import { DEFAULT_LIST_ID } from "../src/reminders/store.ts";
 import { closeAll, only, open, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import "../src/main.css";
 
 afterEach(async () => {
   await closeAll();
-  remindersStore.reset();
   document.documentElement.style.removeProperty("font-size");
   document.documentElement.style.removeProperty("--alpha-native-inset-top");
 });

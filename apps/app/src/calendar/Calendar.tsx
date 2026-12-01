@@ -45,7 +45,7 @@ import { type Fields, confirmCalendarReschedule, kept, rowFields, saveCalendarRe
 import { type Row, type ShownStore, matchesSearch, onDay, searchWords } from "./shown.ts";
 import { Requests, Shown } from "./stores.vibe";
 import { type CalendarRow, type DatedReminder, calendarRowKey, datedReminders } from "./reminders.ts";
-import { remindersStore } from "../reminders/store.ts";
+import { RemindersShelf } from "../reminders/shelf.vibe";
 import { ReminderPage } from "./ReminderPage.tsx";
 import { SourceNote } from "./SourceNote.tsx";
 import { eventKey } from "./noteOrigin.vibe";
@@ -298,7 +298,8 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   }, []);
   const [query, setQuery] = useState("");
   const [searchRound, setSearchRound] = useState(0);
-  const local = useSyncExternalStore(remindersStore.subscribe, remindersStore.snapshot, remindersStore.snapshot);
+  const reminderRecords = useMemo(() => runtime.runSync(Effect.map(RemindersShelf, (found) => found.store)), [runtime]);
+  const local = useSyncExternalStore(reminderRecords.subscribe, reminderRecords.snapshot, reminderRecords.snapshot);
   const s = view.state;
   const reminders = datedReminders(local);
   const openedReminder = reminders.find((row) => row.id === s?.reminder);

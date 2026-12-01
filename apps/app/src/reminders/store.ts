@@ -1,8 +1,8 @@
 // spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
 import type { ReminderItemRecord, ReminderListRecord, ReminderPriority, ReminderRecurrence, RemindersSnapshot } from "@repo/launcher-records";
-import type { Priority, SmartView, SortKey } from "../../gen/app__reminders.ts";
+import { type Clock, type ItemEntry, inSmartView, isOverdue, type Priority, type SmartView, smartCount, type SortKey } from "../../gen/app__reminders.ts";
 import type { Repeat } from "../../gen/app__reminders__recurrence.ts";
-import { type Shelf, createShelf } from "../runtime/store.ts";
+import type { Shelf } from "../runtime/store.ts";
 import { civilDayFromString, civilDayNumber, dueInstantMs, dueSortInstantMs, nextFutureOccurrence } from "./recurrence.ts";
 
 function withReminderCompletion(item: ReminderItemRecord, completedAtMs: number, skippedDates = 0): ReminderItemRecord {
@@ -97,23 +97,37 @@ const priorityRank: Readonly<Record<ReminderPriority, number>> = {
   none: 0,
 };
 
-/** Determine whether a reminder item is overdue at `nowMs`. @throws {never} */
-export function isItemOverdue(item: ReminderItemRecord, nowMs: number): boolean {
-  if (item.completed || !item.dueDate) return false;
-  if (item.snoozedUntilMs !== null && item.snoozedUntilMs > nowMs) return false;
-  if (item.dueMinute !== null) {
-    const due = dueInstantMs(item.dueDate, item.dueMinute);
-    return due !== null && due <= nowMs;
-  }
-  const dueDay = civilDayFromString(item.dueDate);
-  return dueDay !== undefined && dueDay < civilDayNumber(nowMs);
+/** The phone's clock at `nowMs`, as the smart lists read it: the civil day, the minute of that day and the instant. @throws {never} */
+export function clockAt(nowMs: number): Clock {
+  const at = new Date(nowMs);
+  return { day: civilDayNumber(nowMs), minute: at.getHours() * 60 + at.getMinutes(), at: nowMs };
 }
 
-/** Determine whether a reminder item belongs in the Today smart view at `nowMs`. */
-export function isItemToday(item: ReminderItemRecord, nowMs: number): boolean {
-  if (item.completed || !item.dueDate) return false;
-  const dueDay = civilDayFromString(item.dueDate);
-  return dueDay !== undefined && dueDay <= civilDayNumber(nowMs);
+/** `item` as Reminders holds it, numbered `id` in the list numbered `listId`. @throws {never} */
+export function itemEntryOf(item: ReminderItemRecord, { id, listId, nowMs }: { readonly id: number; readonly listId: number; readonly nowMs: number }): ItemEntry {
+  const hasDue = item.dueDate !== null;
+  const hasDueTime = hasDue && item.dueMinute !== null && item.dueMinute >= 0 && item.dueMinute < 1440;
+  return {
+    id,
+    listId,
+    hasDue,
+    dueDay: hasDue ? (civilDayFromString(item.dueDate) ?? civilDayNumber(nowMs)) : 0,
+    hasDueTime,
+    dueMinute: hasDueTime ? (item.dueMinute ?? 0) : 0,
+    repeat: hasDue ? recurrenceToSpec(item.recurrence) : "NoRepeat",
+    priority: priorityToSpec(item.priority),
+    flagged: item.flagged,
+    completed: item.completed,
+    snoozedUntil: item.snoozedUntilMs ?? 0,
+    revision: Math.max(1, item.revision),
+  };
+}
+
+const shownEntryOf = (item: ReminderItemRecord, nowMs: number): ItemEntry => itemEntryOf(item, { id: 0, listId: 1, nowMs });
+
+/** Determine whether a reminder item is overdue at `nowMs`. @throws {never} */
+export function isItemOverdue(item: ReminderItemRecord, nowMs: number): boolean {
+  return isOverdue(shownEntryOf(item, nowMs), clockAt(nowMs));
 }
 
 /** Determine the Scheduled smart view bucket for an active dated reminder. */
@@ -128,33 +142,16 @@ export function scheduledBucketOf(item: ReminderItemRecord, nowMs: number): Sche
 
 /** Compute live counts for all six built-in smart lists. */
 export function computeSmartCounts(items: readonly ReminderItemRecord[], hiddenIds: ReadonlySet<string>, nowMs: number): Readonly<Record<SmartView, number>> {
-  let today = 0;
-  let scheduled = 0;
-  let all = 0;
-  let flagged = 0;
-  let overdue = 0;
-  let completed = 0;
-  for (const item of items) {
-    if (hiddenIds.has(item.id)) continue;
-    if (item.completed) {
-      completed += 1;
-      continue;
-    }
-    all += 1;
-    if (item.flagged) flagged += 1;
-    if (item.dueDate) {
-      scheduled += 1;
-      if (isItemToday(item, nowMs)) today += 1;
-      if (isItemOverdue(item, nowMs)) overdue += 1;
-    }
-  }
+  const shown = items.filter((item) => !hiddenIds.has(item.id)).map((item) => shownEntryOf(item, nowMs));
+  const clock = clockAt(nowMs);
+  const count = (view: SmartView) => smartCount(shown, view, clock);
   return {
-    TodayView: today,
-    ScheduledView: scheduled,
-    AllView: all,
-    FlaggedView: flagged,
-    OverdueView: overdue,
-    CompletedView: completed,
+    TodayView: count("TodayView"),
+    ScheduledView: count("ScheduledView"),
+    AllView: count("AllView"),
+    FlaggedView: count("FlaggedView"),
+    OverdueView: count("OverdueView"),
+    CompletedView: count("CompletedView"),
   };
 }
 
@@ -202,17 +199,12 @@ export function selectViewItems(
   hiddenIds: ReadonlySet<string>,
   nowMs: number,
 ): ReminderItemRecord[] {
+  const clock = clockAt(nowMs);
   const matching = items.filter((item) => {
     if (hiddenIds.has(item.id)) return false;
     if (view.kind === "smart") {
-      switch (view.view) {
-        case "TodayView": if (!isItemToday(item, nowMs)) return false; break;
-        case "ScheduledView": if (item.completed || !item.dueDate) return false; break;
-        case "AllView": if (item.completed && !filter.showCompleted) return false; break;
-        case "FlaggedView": if (item.completed || !item.flagged) return false; break;
-        case "OverdueView": if (!isItemOverdue(item, nowMs)) return false; break;
-        case "CompletedView": if (!item.completed) return false; break;
-      }
+      const shownCompleted = view.view === "AllView" && item.completed && filter.showCompleted;
+      if (!shownCompleted && !inSmartView(shownEntryOf(item, nowMs), view.view, clock)) return false;
     } else {
       if (item.listId !== view.listId) return false;
       if (item.completed && !filter.showCompleted) return false;
@@ -437,41 +429,3 @@ export function createRemindersStore(shelf: Shelf<RemindersStoreView>): Reminder
   };
 }
 
-const remindersListeners = new Set<() => void>();
-let activeRemindersShelf: Shelf<RemindersStoreView> = createShelf<RemindersStoreView>(emptyStoreView(), { reset: emptyStoreView });
-let unsubActiveReminders = activeRemindersShelf.subscribe(() => {
-  for (const listener of remindersListeners) listener();
-});
-
-/** Bind the active scoped `RemindersShelf` so cross-area callers of `remindersStore` share one runtime-scoped store. @throws {never} */
-export function attachRemindersShelf(shelf: Shelf<RemindersStoreView>): () => void {
-  const previous = activeRemindersShelf;
-  unsubActiveReminders();
-  activeRemindersShelf = shelf;
-  unsubActiveReminders = shelf.subscribe(() => {
-    for (const listener of remindersListeners) listener();
-  });
-  for (const listener of remindersListeners) listener();
-  return () => {
-    if (activeRemindersShelf !== shelf) return;
-    unsubActiveReminders();
-    activeRemindersShelf = previous;
-    unsubActiveReminders = previous.subscribe(() => {
-      for (const listener of remindersListeners) listener();
-    });
-    for (const listener of remindersListeners) listener();
-  };
-}
-
-/** Reactive Reminders store backed by the active runtime-scoped `RemindersShelf` (with clean reset on disposal). */
-export const remindersStore: RemindersStoreApi = createRemindersStore({
-  snapshot: () => activeRemindersShelf.snapshot(),
-  get: () => activeRemindersShelf.get(),
-  set: (next) => { activeRemindersShelf.set(next); },
-  update: (fn) => activeRemindersShelf.update(fn),
-  reset: () => activeRemindersShelf.reset(),
-  subscribe: (listener) => {
-    remindersListeners.add(listener);
-    return () => { remindersListeners.delete(listener); };
-  },
-});
