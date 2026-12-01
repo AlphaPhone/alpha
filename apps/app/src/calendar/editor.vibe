@@ -575,7 +575,7 @@ effect function retire(ticket: number) {
   const phone = try PhoneCalendar
   const store = try KeyValueStore.KeyValueStore
   const creation = store.get(creationKey) catch () => undefined
-  if (!phone.present || creation === undefined) return { type: "receiptRetired", ticket, ok: true }
+  if (!phone.present || creation === undefined) return { type: "receiptRetired", ticket, ok: true } as Event
   const ok = phone.dismissCreation(creation) catch () => false
   if (ok) try ignore(store.remove(creationKey))
   return { type: "receiptRetired", ticket, ok } as Event
