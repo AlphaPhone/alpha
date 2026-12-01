@@ -59,6 +59,7 @@ import {
   refreshPhotoGraph,
   resetSkippedPhotoGraphAssets,
   scanPhotoGraph,
+  searchPhotoGraphMemory,
   selectMorePhotoGraphPhotos,
   selectPhotoGraphFilter,
   setPhotoGraphScope,
@@ -346,7 +347,7 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
   const state = graph.state;
   if (!state || !state.available) return null;
 
-  const busy = state.scanning || snap.pickingPhotos;
+  const busy = state.scanning || snap.pickingPhotos || snap.scanProgress?.isScanning === true;
   const visible = filterPhotoGraphRecords(snap.records, state.filter, searchQuery);
   const rendered = visible.slice(0, visibleLimit);
   const remainingRows = Math.max(0, visible.length - rendered.length);
@@ -520,7 +521,10 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
         aria-label="Search Photo Graph memories"
         placeholder="Search places, receipts, OCR text…"
         value={searchQuery}
-        onValueChange={setSearchQuery}
+        onValueChange={(next) => {
+          setSearchQuery(next);
+          void runtime.runPromiseExit(searchPhotoGraphMemory(next));
+        }}
         clearLabel="Clear memory search"
       />
 

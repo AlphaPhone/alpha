@@ -318,6 +318,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         }
         Task { @MainActor [weak self] in
             guard let self else { return }
+            self.cachedOverview = nil
             self.emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
         }
     }
@@ -365,6 +366,9 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
     private var conversations: [String: LocalConversation] = [:]
     private var conversationOrder: [String] = []
     private var activeStreams: Set<String> = []
+    private var lastProgressEmitAt: TimeInterval = 0
+    private var lastRecordEmitAt: TimeInterval = 0
+    private var cachedOverview: (screenshotsOnly: Bool, overview: ScreenshotLibraryOverview, fetchedAt: TimeInterval)?
     private let isoFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
@@ -626,10 +630,20 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         webViewLogger.error("WKWebView didFail navigation: \(error.localizedDescription, privacy: .public)")
+        ElizaDiagnosticsLog.record("WKWebView didFail: \(error.localizedDescription)")
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         webViewLogger.error("WKWebView didFailProvisionalNavigation: \(error.localizedDescription, privacy: .public)")
+        ElizaDiagnosticsLog.record("WKWebView didFailProvisional: \(error.localizedDescription)")
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        webViewLogger.error("WKWebView WebContent process terminated — cancelling active scan and reloading")
+        ElizaDiagnosticsLog.record("WKWebView WebContent terminated — cancelling scan and reloading")
+        ScreenshotScanner.shared.cancelScan()
+        listeners.removeAll()
+        webView.reload()
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -638,6 +652,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         if let logLevel = body["logLevel"] as? String, let logMsg = body["message"] as? String {
             if logLevel == "error" {
                 webViewLogger.error("JS[\(logLevel, privacy: .public)]: \(logMsg, privacy: .public)")
+                ElizaDiagnosticsLog.record("JS[error]: \(String(logMsg.prefix(400)))")
             } else {
                 webViewLogger.info("JS[\(logLevel, privacy: .public)]: \(logMsg, privacy: .public)")
             }
@@ -674,11 +689,25 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         }
     }
 
+    private static func safeJSONString(_ payload: Any, fallback: String) -> String {
+        guard JSONSerialization.isValidJSONObject(payload),
+              let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: [.fragmentsAllowed]),
+              let raw = String(data: jsonData, encoding: .utf8) else {
+            return fallback
+        }
+        return raw
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+
     private func resolve(callbackId: String, ok: Bool, payload: Any) {
-        let jsonData = (try? JSONSerialization.data(withJSONObject: payload, options: [.fragmentsAllowed])) ?? Data("null".utf8)
-        let jsonStr = String(data: jsonData, encoding: .utf8) ?? "null"
+        let jsonStr = Self.safeJSONString(payload, fallback: "null")
         let js = "window.__alphaResolveNative(\(String(reflecting: callbackId)), \(ok ? "true" : "false"), \(jsonStr));"
-        webView?.evaluateJavaScript(js, completionHandler: nil)
+        webView?.evaluateJavaScript(js) { _, error in
+            if let error {
+                ElizaDiagnosticsLog.record("resolve JS eval error (id=\(callbackId)): \(error.localizedDescription)")
+            }
+        }
     }
 
     private func emitEvent(plugin: String, event: String, payload: Any) {
@@ -686,8 +715,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             (binding.plugin == plugin && binding.event == event) ? key : nil
         }
         guard !matching.isEmpty else { return }
-        let jsonData = (try? JSONSerialization.data(withJSONObject: payload, options: [.fragmentsAllowed])) ?? Data("{}".utf8)
-        let jsonStr = String(data: jsonData, encoding: .utf8) ?? "{}"
+        let jsonStr = Self.safeJSONString(payload, fallback: "{}")
         for cid in matching {
             let js = "window.__alphaEmitCallback(\(String(reflecting: cid)), \(jsonStr));"
             webView?.evaluateJavaScript(js, completionHandler: nil)
@@ -708,18 +736,28 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         return "capacitor://localhost/__eliza_asset?id=\(encoded)&size=\(size)"
     }
 
-    private func serializeMemoryRecord(_ record: MemoryRecord) -> [String: Any] {
+    private func serializeMemoryRecord(_ record: MemoryRecord, maxRawTextChars: Int = 2000) -> [String: Any] {
         let assetId = record.localAssetId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let validAssetId = (assetId?.isEmpty == false) ? assetId : nil
         let thumbUrl = validAssetId.flatMap { assetImageURL(assetId: $0, size: 320) }
         let fullUrl = validAssetId.flatMap { assetImageURL(assetId: $0, size: 1400) }
+        let boundedRawText: Any
+        if record.rawText.isEmpty {
+            boundedRawText = NSNull()
+        } else if record.rawText.count > maxRawTextChars {
+            boundedRawText = String(record.rawText.prefix(maxRawTextChars)) + "…"
+        } else {
+            boundedRawText = record.rawText
+        }
+        let safeLat: Any = (record.latitude?.isFinite == true) ? record.latitude! : NSNull()
+        let safeLon: Any = (record.longitude?.isFinite == true) ? record.longitude! : NSNull()
         return [
             "id": record.id,
             "source": record.source.rawValue,
             "kind": record.kind.rawValue,
             "title": record.title,
             "summary": record.summary,
-            "rawText": record.rawText.isEmpty ? NSNull() : record.rawText,
+            "rawText": boundedRawText,
             "localAssetId": validAssetId ?? NSNull(),
             "thumbnailUrl": thumbUrl ?? NSNull(),
             "fullImageUrl": fullUrl ?? NSNull(),
@@ -727,8 +765,8 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             "placeName": record.placeName ?? NSNull(),
             "merchant": record.merchant ?? NSNull(),
             "amountText": record.amountText ?? NSNull(),
-            "latitude": record.latitude ?? NSNull(),
-            "longitude": record.longitude ?? NSNull(),
+            "latitude": safeLat,
+            "longitude": safeLon,
             "deadlineAt": record.deadlineAt.map { isoFormatter.string(from: $0) } ?? NSNull(),
             "capturedAt": isoFormatter.string(from: record.capturedAt),
         ]
@@ -900,7 +938,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             let q = queryDict["q"] ?? queryDict["query"] ?? ""
             let limit = Int(queryDict["limit"] ?? "") ?? 20
             let records = (try? await MemoryGraphDatabase.shared.search(query: q, limit: limit)) ?? []
-            return ["status": 200, "data": ["records": records.map(serializeMemoryRecord)]]
+            return ["status": 200, "data": ["records": records.map { serializeMemoryRecord($0) }]]
 
         case ("POST", "/api/alpha/memory/records"):
             return ["status": 200, "data": ["ok": true]]
@@ -1288,6 +1326,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             let screenshotsOnly = (options["screenshotsOnly"] as? Bool) ?? true
             let stats = (try? await MemoryGraphDatabase.shared.stats()) ?? MemoryGraphStats()
             let overview = await ScreenshotScanner.shared.libraryOverview(screenshotsOnly: screenshotsOnly)
+            cachedOverview = (screenshotsOnly, overview, Date().timeIntervalSinceReferenceDate)
             return [
                 "totalCount": stats.totalCount,
                 "screenshotCount": stats.screenshotCount,
@@ -1303,12 +1342,11 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             let screenshotsOnly = (options["screenshotsOnly"] as? Bool) ?? true
             let requestedBatch = (options["batchSize"] as? Int) ?? (options["limit"] as? Int) ?? 0
             let batchSize = requestedBatch <= 0 ? 0 : requestedBatch
+            cachedOverview = nil
+            ElizaDiagnosticsLog.record("Bridge ElizaPhotoGraph.scanScreenshots screenshotsOnly=\(screenshotsOnly) batchSize=\(batchSize) active=\(ScreenshotScanner.shared.isScanningActive)")
 
-            if ScreenshotScanner.shared.isScanningActive,
-               let live = ScreenshotScanner.shared.currentScanProgress {
-                return serializeScanProgress(live)
-            }
-
+            lastProgressEmitAt = 0
+            lastRecordEmitAt = 0
             let res = try await ScreenshotScanner.shared.scanLibrary(
                 screenshotsOnly: screenshotsOnly,
                 batchSize: batchSize,
@@ -1316,21 +1354,29 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 onProgress: { [weak self] progress in
                     Task { @MainActor [weak self] in
                         guard let self else { return }
-                        self.emitEvent(
-                            plugin: "ElizaPhotoGraph",
-                            event: "scanProgress",
-                            payload: self.serializeScanProgress(progress)
-                        )
+                        let now = Date().timeIntervalSinceReferenceDate
+                        if !progress.isScanning || progress.scannedInBatch <= 1 || (now - self.lastProgressEmitAt) >= 0.25 {
+                            self.lastProgressEmitAt = now
+                            self.emitEvent(
+                                plugin: "ElizaPhotoGraph",
+                                event: "scanProgress",
+                                payload: self.serializeScanProgress(progress)
+                            )
+                        }
                     }
                 },
                 onRecordIndexed: { [weak self] record in
                     Task { @MainActor [weak self] in
                         guard let self else { return }
-                        self.emitEvent(
-                            plugin: "ElizaPhotoGraph",
-                            event: "memoryChanged",
-                            payload: ["record": self.serializeMemoryRecord(record)]
-                        )
+                        let now = Date().timeIntervalSinceReferenceDate
+                        if (now - self.lastRecordEmitAt) >= 0.5 {
+                            self.lastRecordEmitAt = now
+                            self.emitEvent(
+                                plugin: "ElizaPhotoGraph",
+                                event: "memoryChanged",
+                                payload: ["record": self.serializeMemoryRecord(record, maxRawTextChars: 1200)]
+                            )
+                        }
                     }
                 }
             )
@@ -1343,6 +1389,8 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             return serializeScanProgress(res)
         case ("ElizaPhotoGraph", "pickPhotos"):
             let requestedLimit = (options["limit"] as? Int) ?? 0
+            cachedOverview = nil
+            ElizaDiagnosticsLog.record("Bridge ElizaPhotoGraph.pickPhotos limit=\(requestedLimit)")
             let coordinator = AlphaPhotoPickerCoordinator()
             let results = await coordinator.present(limit: requestedLimit)
             guard !results.isEmpty else {
@@ -1360,6 +1408,8 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                     "statusText": "",
                 ]
             }
+            lastProgressEmitAt = 0
+            lastRecordEmitAt = 0
             let res = try await ScreenshotScanner.shared.indexPickedStream(
                 totalCount: results.count,
                 database: .shared,
@@ -1369,21 +1419,29 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 onProgress: { [weak self] progress in
                     Task { @MainActor [weak self] in
                         guard let self else { return }
-                        self.emitEvent(
-                            plugin: "ElizaPhotoGraph",
-                            event: "scanProgress",
-                            payload: self.serializeScanProgress(progress)
-                        )
+                        let now = Date().timeIntervalSinceReferenceDate
+                        if !progress.isScanning || progress.scannedInBatch <= 1 || (now - self.lastProgressEmitAt) >= 0.25 {
+                            self.lastProgressEmitAt = now
+                            self.emitEvent(
+                                plugin: "ElizaPhotoGraph",
+                                event: "scanProgress",
+                                payload: self.serializeScanProgress(progress)
+                            )
+                        }
                     }
                 },
                 onRecordIndexed: { [weak self] record in
                     Task { @MainActor [weak self] in
                         guard let self else { return }
-                        self.emitEvent(
-                            plugin: "ElizaPhotoGraph",
-                            event: "memoryChanged",
-                            payload: ["record": self.serializeMemoryRecord(record)]
-                        )
+                        let now = Date().timeIntervalSinceReferenceDate
+                        if (now - self.lastRecordEmitAt) >= 0.4 {
+                            self.lastRecordEmitAt = now
+                            self.emitEvent(
+                                plugin: "ElizaPhotoGraph",
+                                event: "memoryChanged",
+                                payload: ["record": self.serializeMemoryRecord(record, maxRawTextChars: 1200)]
+                            )
+                        }
                     }
                 }
             )
@@ -1403,11 +1461,14 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             let opened = PhotoLibraryAccessHelper.openAppSettings()
             return ["opened": opened]
         case ("ElizaPhotoGraph", "resetSkipped"):
+            cachedOverview = nil
             await ScreenshotScanner.shared.resetSkippedAssets(database: .shared)
             emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
             return ["ok": true]
         case ("ElizaPhotoGraph", "cancelScan"):
+            cachedOverview = nil
             let live = ScreenshotScanner.shared.currentScanProgress
+            ElizaDiagnosticsLog.record("Bridge ElizaPhotoGraph.cancelScan")
             ScreenshotScanner.shared.cancelScan()
             emitEvent(plugin: "ElizaPhotoGraph", event: "scanProgress", payload: [
                 "totalAssets": live?.totalInLibrary ?? 0,
@@ -1424,28 +1485,41 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             ])
             return ["ok": true, "cancelled": true]
         case ("ElizaPhotoGraph", "runDemoOCR"):
+            cachedOverview = nil
             let count = try await ScreenshotScanner.shared.runLiveVisionOCRSamplePack()
             emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
             return ["indexed": count]
         case ("ElizaPhotoGraph", "searchMemory"):
             let query = (options["query"] as? String) ?? ""
-            let limit = max(1, min((options["limit"] as? Int) ?? 1000, 2000))
+            let limit = max(1, min((options["limit"] as? Int) ?? 400, 1000))
             let screenshotsOnly = (options["screenshotsOnly"] as? Bool) ?? true
             let records = (try? await MemoryGraphDatabase.shared.search(query: query, limit: limit)) ?? []
             let stats = (try? await MemoryGraphDatabase.shared.stats()) ?? MemoryGraphStats()
-            let overview = await ScreenshotScanner.shared.libraryOverview(screenshotsOnly: screenshotsOnly)
+            let now = Date().timeIntervalSinceReferenceDate
+            let remainingUnindexed: Int
+            if let cached = cachedOverview,
+               cached.screenshotsOnly == screenshotsOnly,
+               (now - cached.fetchedAt) < 5.0 || !query.isEmpty {
+                remainingUnindexed = cached.overview.remainingUnindexed
+            } else if !query.isEmpty {
+                remainingUnindexed = cachedOverview?.overview.remainingUnindexed ?? 0
+            } else {
+                let overview = await ScreenshotScanner.shared.libraryOverview(screenshotsOnly: screenshotsOnly)
+                cachedOverview = (screenshotsOnly, overview, Date().timeIntervalSinceReferenceDate)
+                remainingUnindexed = overview.remainingUnindexed
+            }
             return [
-                "records": records.map(serializeMemoryRecord),
+                "records": records.map { serializeMemoryRecord($0, maxRawTextChars: 2000) },
                 "totalCount": stats.totalCount,
-                "remainingUnindexed": overview.remainingUnindexed,
+                "remainingUnindexed": remainingUnindexed,
             ]
         case ("ElizaPhotoGraph", "getSavedPlaces"):
             let places = (try? await MemoryGraphDatabase.shared.geoTaggedRecords()) ?? []
-            return ["places": places.map(serializeMemoryRecord)]
+            return ["places": places.map { serializeMemoryRecord($0) }]
         case ("ElizaPhotoGraph", "getUpcomingDeadlines"):
             let withinDays = (options["withinDays"] as? Int) ?? 30
             let deadlines = (try? await MemoryGraphDatabase.shared.upcomingDeadlines(withinDays: withinDays)) ?? []
-            return ["deadlines": deadlines.map(serializeMemoryRecord)]
+            return ["deadlines": deadlines.map { serializeMemoryRecord($0) }]
         case ("ElizaPhotoGraph", "armGeofences"):
             await PlaceGeofenceEngine.shared.syncGeofencesAndDeadlines(database: .shared)
             let places = (try? await MemoryGraphDatabase.shared.geoTaggedRecords()) ?? []
@@ -1458,6 +1532,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         case ("ElizaPhotoGraph", "deleteRecord"):
             let id = (options["id"] as? String) ?? ""
             guard !id.isEmpty else { return ["ok": false] }
+            cachedOverview = nil
             let existing = try? await MemoryGraphDatabase.shared.get(id: id)
             try await MemoryGraphDatabase.shared.delete(id: id)
             if let assetId = existing?.localAssetId, !assetId.isEmpty {

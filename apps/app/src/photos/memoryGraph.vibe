@@ -77,11 +77,11 @@ function isDeadlineRecord(record: PhotoGraphRecord): boolean {
   return record.deadlineAt !== null && record.deadlineAt !== ""
 }
 
-function upsertRecord(list: readonly PhotoGraphRecord[], record: PhotoGraphRecord): readonly PhotoGraphRecord[] {
-  return [record, ...list.filter((item) => item.id !== record.id)]
+function upsertRecord(list: readonly PhotoGraphRecord[], record: PhotoGraphRecord, cap = 400): readonly PhotoGraphRecord[] {
+  return [record, ...list.filter((item) => item.id !== record.id)].slice(0, cap)
 }
 
-effect function refreshSnapshot(): {
+effect function refreshSnapshot(searchQuery = ""): {
   readonly records: readonly PhotoGraphRecord[]
   readonly places: readonly PhotoGraphRecord[]
   readonly deadlines: readonly PhotoGraphRecord[]
@@ -93,7 +93,7 @@ effect function refreshSnapshot(): {
   const prev = shelf.snapshot()
   const screenshotsOnly = prev.screenshotsOnly
   const status = service.status(screenshotsOnly) catch () => undefined
-  const page = service.searchMemory("", 1000, screenshotsOnly) catch () => ({
+  const page = service.searchMemory(searchQuery, 400, screenshotsOnly) catch () => ({
     records: [] as readonly PhotoGraphRecord[],
     totalCount: 0,
     remainingUnindexed: prev.remainingUnindexed,
@@ -115,7 +115,7 @@ effect function refreshSnapshot(): {
     remainingUnindexed,
     skippedCount,
     photoAccess,
-    ...(nativeIdle ? { scanProgress: undefined } : {}),
+    ...(nativeIdle ? { scanProgress: undefined, pickingPhotos: false } : {}),
   })
   return { records: page.records, places, deadlines, totalIndexed, remainingUnindexed }
 }
@@ -273,10 +273,23 @@ export const cancelPhotoGraphScan = effect {
   if (Graph.canCancelScan(try machine.get())) {
     return try contained(machine.send({ type: "cancelScan" }), "cancelling Vision OCR screenshot scan")
   }
-  if (!shelf.snapshot().pickingPhotos) return false
   const _cancelled = service.cancelScan(shelf.snapshot().screenshotsOnly) catch () => false
-  shelf.set({ scanProgress: undefined, pickingPhotos: false, statusText: "Import stopped" })
+  shelf.set({ scanProgress: undefined, pickingPhotos: false, statusText: "Scan stopped" })
   try refreshSnapshot()
+  return true
+}
+
+/** Query the full on-device SQLite FTS5 memory index across all stored records. */
+export const searchPhotoGraphMemory = (query: string) => effect {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  const prev = shelf.snapshot()
+  const page = service.searchMemory(query.trim(), 400, prev.screenshotsOnly) catch () => undefined
+  if (page === undefined) return false
+  shelf.set({
+    records: page.records,
+    totalIndexed: Math.max(page.records.length, page.totalCount, prev.totalIndexed),
+  })
   return true
 }
 
