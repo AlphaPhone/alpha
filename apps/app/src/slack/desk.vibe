@@ -8,7 +8,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { retiredSlackSignIn, slackHandsBack, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, type MessagingHomeCardSnapshot } from "../messaging/bridge.vibe"
-import { Agent, Device, type MessagingSlot, Vault, agentHttp, agentOrigin, authorizeSlack } from "../platform/index.vibe"
+import { Agent, Device, type MessagingSlot, Vault, agentHttp, agentOrigin, authorizeSlack, cancelSlackAuthorization } from "../platform/index.vibe"
 import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { builtSurface } from "../surface.ts"
 
@@ -135,14 +135,38 @@ function newestOf(messages: readonly SlackMessageView[]): string | undefined {
   return messages.reduce<string | undefined>((newest, message) => newest === undefined || Number(message.ts) > Number(newest) ? message.ts : newest, undefined)
 }
 
+interface SlackSignInOpening {
+  readonly ticket: number
+  browserState?: string
+}
+
+/** Owns the current screen ticket and the matching native browser request. */
+function signInOpenings() {
+  let latest: SlackSignInOpening = { ticket: 0 }
+  function advance() {
+    latest = { ticket: latest.ticket + 1 }
+    return latest
+  }
+  return {
+    begin: advance,
+    activeTicket: () => latest.ticket,
+    effect stop() {
+      const retired = latest
+      advance()
+      if (retired.browserState !== undefined) cancelSlackAuthorization(retired.browserState) catch () => undefined
+    },
+  }
+}
+
 /** Open and hand back consent only while the phone is waiting for this ticket. */
-effect function signIn(client: SlackAgent, ticket: number, activeTicket: () => number) {
+effect function signIn(client: SlackAgent, opening: SlackSignInOpening, activeTicket: () => number) {
   const surface = builtSurface()
   const standalone = surface.mode === "app" && surface.view === "Slack"
   const started = try client.startSignIn(standalone ? { redirect: "standalone" } : undefined)
-  if (ticket !== activeTicket()) return undefined
+  if (opening.ticket !== activeTicket()) return undefined
+  opening.browserState = started.state
   const returned = try authorizeSlack(started.authorizeUrl)
-  if (!slackHandsBack(ticket, activeTicket(), started.state, returned.state, returned.code)) return undefined
+  if (!slackHandsBack(opening.ticket, activeTicket(), started.state, returned.state, returned.code)) return undefined
   return try client.finishSignIn(returned.code, returned.state)
 }
 
@@ -185,7 +209,7 @@ const made = effect {
   const threads = numbering()
   let seen = 0
   let looked = false
-  let attempt = 0
+  const signIns = signInOpenings()
 
   const accountOf = (workspace: number) => workspaces.id(workspace)
   const shownAccount = (): SlackAccountView | undefined => {
@@ -302,11 +326,10 @@ const made = effect {
   // spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
   effect function connect(): void!! {
     if (shown.get().joining) return
-    attempt += 1
-    const mine = attempt
+    const mine = signIns.begin()
     try show({ joining: true, trouble: undefined })
-    const account = signIn(client, mine, () => attempt) catch () => undefined
-    if (mine !== attempt) return
+    const account = signIn(client, mine, signIns.activeTicket) catch () => undefined
+    if (mine.ticket !== signIns.activeTicket()) return
     try show({ joining: false, trouble: account === undefined ? "Slack sign-in did not finish." : undefined })
     if (account !== undefined) try reload()
   }
@@ -347,7 +370,7 @@ const made = effect {
     accountShown: shownAccount,
     connect,
     effect stopJoining() {
-      attempt += 1
+      try signIns.stop()
       try show({ joining: false })
     },
     effect signOut(accountId) {

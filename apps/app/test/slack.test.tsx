@@ -50,10 +50,13 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await press("Connect workspace");
     await vi.waitFor(() => expect(shownText()).toContain("Waiting for Slack"));
     await vi.waitFor(() => expect(world.slack.resumeConsent).toBeDefined());
+    const lateBrowserReturn = world.slack.resumeConsent;
+    // spec/app/slack/index.md, "Android brings the owner back to the Slack surface that opened consent"
     await press("Cancel");
+    await vi.waitFor(() => expect(world.slack.resumeConsent).toBeUndefined());
     const abandoned = [...world.slack.started];
     const accountReads = world.slack.accountReads;
-    await drawn(() => world.slack.resumeConsent?.());
+    await drawn(() => lateBrowserReturn?.());
     expect({ pending: [...world.slack.started], accounts: world.slack.accounts, reads: world.slack.accountReads })
       .toEqual({ pending: abandoned, accounts: [], reads: accountReads });
     expect(shownText()).toContain("Connect Slack");

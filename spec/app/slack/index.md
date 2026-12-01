@@ -43,7 +43,8 @@ Tab. The tab closes and returns control on Slack's callback. Closing it
 without consent settles the attempt that opened it. Other browsers open
 consent in a regular browser tab. Their return link brings the initiating
 Alpha app to the foreground once the pending attempt accepts it. The
-launcher and standalone app have separate return paths. Both delivery
+launcher and standalone app have separate return paths. Canceling from
+Alpha retires the native request for that sign-in's state. Both delivery
 channels require the pending route, one matching state and either one code
 or one provider error. A matching return consumes the pending attempt.
 A duplicate, an unrelated Android intent or a dismissal from an older tab
@@ -79,9 +80,11 @@ pure def slackBrowserTakes(pending: SlackBrowserPending, response: SlackBrowserR
 pure def slackBrowserAfterReturn(pending: SlackBrowserPending, response: SlackBrowserReturn): SlackBrowserPending =
   if (slackBrowserTakes(pending, response)) { ...pending, awaiting: false } else pending
 
+pure def slackBrowserAfterCancel(pending: SlackBrowserPending, sameOpening: bool): SlackBrowserPending =
+  if (sameOpening) { ...pending, awaiting: false } else pending
+
 pure def slackBrowserAfterClose(pending: SlackBrowserPending, sameOpening: bool): SlackBrowserPending =
-  if (pending.awaiting and sameOpening and pending.browser == SlackAuthTab)
-  { ...pending, awaiting: false } else pending
+  slackBrowserAfterCancel(pending, sameOpening and pending.browser == SlackAuthTab)
 
 pure def lawSlackBrowserReturnIsOwnedAndTakenOnce(pending: SlackBrowserPending, response: SlackBrowserReturn): bool =
   if (slackBrowserTakes(pending, response))
@@ -92,6 +95,10 @@ pure def lawSlackBrowserReturnIsOwnedAndTakenOnce(pending: SlackBrowserPending, 
 pure def lawSlackBrowserCloseStaysWithItsOpening(pending: SlackBrowserPending, sameOpening: bool): bool =
   (not(sameOpening) or pending.browser == SlackSystemBrowser)
     implies slackBrowserAfterClose(pending, sameOpening) == pending
+
+pure def lawSlackBrowserCancelRetiresOnlyItsOpening(pending: SlackBrowserPending, sameOpening: bool): bool =
+  if (sameOpening) not(slackBrowserAfterCancel(pending, sameOpening).awaiting)
+  else slackBrowserAfterCancel(pending, sameOpening) == pending
 ```
 
 ### The web return offers to reopen Alpha without carrying the sign-in
