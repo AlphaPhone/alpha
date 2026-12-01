@@ -2547,6 +2547,16 @@ describe("the agent on a phone", () => {
     await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.draft.sync !== "Saving" && e.receipts.status === "Loaded");
     const [doubted = ""] = held();
 
+    const read = localStorage.getItem.bind(localStorage);
+    const unavailable = vi.spyOn(localStorage, "getItem").mockImplementation((key: string) => {
+      if (key === "alpha.calendar.creation") throw new Error("The creation could not be read");
+      return read(key);
+    });
+    await press("Stop checking");
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.receipts.status === "Failed");
+    unavailable.mockRestore();
+    expect(held()).toEqual([doubted]);
+
     world.calendar.acknowledgeFails = true;
     await press("Stop checking");
     await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.receipts.status === "Failed");
@@ -2572,6 +2582,7 @@ describe("the agent on a phone", () => {
     if (!recovered) throw new Error("The phone has no event to recover");
     world.calendar.phoneEvents.push({ ...recovered, id: "p-late", title: "Saved during recovery" });
     world.calendar.creations.set(late, "saved");
+    world.calendar.acknowledgedCreations.add(late);
     world.calendar.lostWithoutInsert = false;
     await press("Stop checking");
     await until(alpha, runtime, Editor, (e) => !e.unknownCreate && e.form === "NoForm");
