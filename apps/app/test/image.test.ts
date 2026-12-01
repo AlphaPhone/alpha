@@ -710,13 +710,13 @@ it('binds an owner decision to the applied build and preserves an existing signa
   try {
     for (const [action, sha] of [["recover-withdrawn", applied], ["finish-superseded", "a".repeat(64)]] as const) {
       expect(await released(...args, "--action", action, "--applied-sha256", sha)).toMatchObject({
-        ok: false, tag: "ReleaseRefused", said: expect.stringContaining("reviewed Alpha action and build"),
+        ok: false, tag: "ReleaseRefused", said: "the owner resolution challenge does not match the reviewed Alpha action and build",
       });
     }
     expect(existsSync(out)).toBe(false);
     writeFileSync(out, "previous signature");
     expect(await released(...args, "--action", "finish-superseded", "--applied-sha256", applied)).toMatchObject({
-      ok: false, tag: "ReleaseRefused", said: expect.stringContaining("signature already exists"),
+      ok: false, tag: "ReleaseRefused", said: "release custody: the owner resolution signature already exists",
     });
     expect(readFileSync(out, "utf8")).toBe("previous signature");
   } finally {
