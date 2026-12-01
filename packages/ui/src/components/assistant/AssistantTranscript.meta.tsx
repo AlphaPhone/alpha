@@ -1,4 +1,3 @@
-import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
@@ -28,18 +27,18 @@ const asked = [{ id: "asked", author: "owner" as const, text: "Tell me a long st
  * question alone fits the log, so the browser has no place to keep; the size the observer sees at the end is the size
  * it saw before, so it never reports the moment between.
  */
-function finishingReply(canvasElement: HTMLElement, messages: AssistantTranscriptProps["messages"] = asked) {
+function finishingReply(canvasElement: HTMLElement) {
   const host = canvasElement.appendChild(Object.assign(document.createElement("div"), { style: "height: 160px; display: flex; flex-direction: column" }));
   const root = createRoot(host);
-  const draw = (props: Partial<AssistantTranscriptProps>) => root.render(<AssistantTranscript messages={messages} className="h-full" {...props} />);
+  const draw = (props: Partial<AssistantTranscriptProps>) => root.render(<AssistantTranscript messages={asked} className="h-full" {...props} />);
   draw({ liveMessages: [{ id: "reply", author: "alpha", text: replyText }] });
   return {
     host,
     async finish(log: HTMLElement) {
-      flushSync(() => draw({ liveMessages: [] }));
+      draw({ liveMessages: [] });
       await waitFor(() => expect(within(host).queryByText(replyText)).toBeNull());
       void log.scrollTop;
-      draw({ messages: [...messages, { id: "stored", author: "alpha", text: replyText }] });
+      draw({ messages: [...asked, { id: "stored", author: "alpha", text: replyText }] });
       await waitFor(() => expect(within(host).queryByText(replyText)).not.toBeNull());
     },
     done: () => { root.unmount(); host.remove(); },
@@ -96,6 +95,17 @@ export const meta: ComponentMeta<AssistantTranscriptProps> = {
       await waitFor(() => expect(scrollOf(log).below).toBeLessThan(2));
       arrive(log);
       await waitFor(() => expect(scrollOf(log).below).toBeLessThan(2));
+      await new Promise<void>((done) => {
+        const frame = new ResizeObserver(() => {
+          frame.disconnect();
+          log.scrollTop = 0;
+          arrive(log);
+          const painted = new ResizeObserver(() => { painted.disconnect(); done(); });
+          painted.observe(log.firstElementChild ?? log);
+        });
+        frame.observe(log);
+      });
+      await expect(log.scrollTop).toBe(0);
     },
     // spec/app/assistant/chats.md, "The conversation keeps its newest message in view until the owner scrolls up from it": a finished reply swapped for its stored message neither leaves the end nor moves the owner
     "A reply finishing": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
@@ -118,13 +128,6 @@ export const meta: ComponentMeta<AssistantTranscriptProps> = {
       await reading.finish(readingLog);
       await waitFor(() => expect(readingLog.scrollTop).toBe(place));
       reading.done();
-      const settling = finishingReply(canvasElement, long);
-      const settlingLog = await within(settling.host).findByRole("log");
-      await waitFor(() => expect(scrollOf(settlingLog).below).toBeLessThan(2));
-      settlingLog.scrollTop = 0;
-      await settling.finish(settlingLog);
-      await expect(settlingLog.scrollTop).toBe(0);
-      settling.done();
     },
     Failed: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       onRetry.mockClear();
