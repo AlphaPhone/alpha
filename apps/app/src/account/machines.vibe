@@ -289,7 +289,7 @@ const resumeBillingVisit = started(effect {
   const triggers = Stream.merge(Stream.filter(device.visible, (shown) => shown), billReturned)
   try Stream.runForEach(triggers, effect () => {
     const current = try billing.get()
-    const returned = try takeBillingReturn()
+    const returned = current.visit.open || current.visit.orphan ? try takeBillingReturn() : null
     if (returned !== null && current.visit.orphan && Billing.canReturnedCold(current, current.visit.number)) {
       try contained(billing.send({ type: "returnedCold", visit: current.visit.number }), "billing visit returned cold")
       return
@@ -305,25 +305,21 @@ const resumeBillingVisit = started(effect {
   })
 }, "billing resume watcher")
 
-const autoLoadBilling = started(effect {
+/** Read the available plans and invoices when the owner opens Billing. */
+export effect function openBillingOffers() {
   const session = try Session.Machine
   const billing = try Billing.Machine
-  const triggers = Stream.merge(Stream.as(session.changes, undefined), Stream.as(billing.changes, undefined))
-  try Stream.runForEach(triggers, effect () => {
-    const signIn = Session.currentSignIn(try session.get())
-    if (signIn <= 0) return
-    const current = try billing.get()
-    if (current.offers.status === "Idle" && Billing.canAskOffers(current, signIn)) {
-      try contained(billing.send({ type: "askOffers", signIn }), "auto load billing offers")
-    }
-  })
-}, "billing offers auto loader")
+  const signIn = Session.currentSignIn(try session.get())
+  const current = try billing.get()
+  if (Billing.canAskOffers(current, signIn)) {
+    try contained(billing.send({ type: "askOffers", signIn }), "reading billing offers")
+  }
+}
 
 /** Browser checkout, funds, invoice continuation, and checkout confirmation machine. */
 export const billingMachine = together(
   reacting(Billing, { keep: 1, open: [{ type: "restart" }], carry: carryBilling, timers: billingTimers }),
   resumeBillingVisit,
-  autoLoadBilling,
 )
 
 type ChangePorts = Cloud | AccountShelf | Attempts | Time | Session.Machine | Plan.Machine | Billing.Machine

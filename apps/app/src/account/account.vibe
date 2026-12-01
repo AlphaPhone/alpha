@@ -30,12 +30,8 @@ const accountConnecting = started(effect {
   )
 }, "reporting account connection activity for updates")
 
-/**
- * Resident account machines ready to be added to `resident.vibe` by `@areas-builder`:
- * Resident agent, Session, SignIn, Provider, Binding, Plan, Billing, Change, Codes, Google, Access, and AccountShelf.
- * Excludes `Records.Machine` so Settings's own `recovery` layer never collides on its durable KeyValueStore key.
- */
-const accountResident = together(
+/** Account services shared by the Settings sheet and the embedded Account panel. */
+export const accountCore = together(
   accountShelfLive,
   residentMachine,
   sessionMachine,
@@ -43,16 +39,11 @@ const accountResident = together(
   providerMachine,
   bindingMachine,
   planMachine,
-  billingMachine,
-  changeMachine,
-  codesMachine,
   googleMachine,
   accessMachine,
+  recordsMachine,
   accountConnecting,
 )
 
-/** Complete account area layer including Account's own kept-records review machine. */
-export const accountMachines = together(
-  accountResident,
-  recordsMachine,
-)
+/** Account panel services, including its invoice, plan change and referral flows. */
+export const accountMachines = together(accountCore, billingMachine, changeMachine, codesMachine)

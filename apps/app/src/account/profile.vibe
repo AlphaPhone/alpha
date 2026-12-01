@@ -253,7 +253,7 @@ function untilExpiry(profile: Profile): Stream.Stream<Profile, never, Time> {
 function visit<R>(
   cloud: Account,
   details: boolean,
-  checkPurchase: (owner: CloudProfile) => { readonly purchase: PurchaseVisibility; readonly codesAvailable: boolean }!!R,
+  checkPurchase: ((owner: CloudProfile) => { readonly purchase: PurchaseVisibility; readonly codesAvailable: boolean }!!R) | undefined,
   cached: { last: Profile | undefined },
 ): Stream.Stream<Profile, never, R | Time> {
   return Stream.unwrap(effect {
@@ -269,7 +269,7 @@ function visit<R>(
       cached.last = profile
       return Stream.succeed<Profile>(profile)
     }
-    const current = { ...profile, ...(try checkPurchase(owner)) }
+    const current = checkPurchase === undefined ? profile : { ...profile, ...(try checkPurchase(owner)) }
     const planStream = Stream.flatMap(Stream.fromEffect(readPlan(cloud, owner, current)), untilExpiry)
     return Stream.concat(
       Stream.succeed<Profile>({ ...current, plan: { tag: "CheckingPlan" } }),
@@ -320,7 +320,10 @@ export effect function readCatalog(ticket: number, publish: (catalog: Catalog | 
 }
 
 /** Reads the account on Settings or in the open Inbox account sheet. Leaving interrupts the read and drops its answer. */
-export function profileLive<R>(publish: (value: Profile) => void, publishCatalog: (catalog: Catalog | undefined) => void, refreshed: Stream.Stream<void>, checkPurchase: (owner: CloudProfile) => { readonly purchase: PurchaseVisibility; readonly codesAvailable: boolean }!!R) {
+export function profileLive<R = never>(shelf: ProfileShelf, catalog?: {
+  readonly checkPurchase: (owner: CloudProfile) => { readonly purchase: PurchaseVisibility; readonly codesAvailable: boolean }!!R
+  readonly retire: void!!R
+}) {
   return started(effect {
     const { changes } = try Layers.Machine
     const cloud = try Cloud
@@ -338,7 +341,7 @@ export function profileLive<R>(publish: (value: Profile) => void, publishCatalog
       ? Stream.succeed("Away" as const)
       : Stream.map(Stream.changes(Stream.concat(Stream.fromEffect(device.showing()), device.visible)), (showing) => showing ? place : "Away" as const))
     const watched = Stream.switchMap(visible, (place) => Stream.unwrap(effect {
-      if (place !== "Account") try closeCatalog(publishCatalog)
+      if (place !== "Account" && catalog !== undefined) try catalog.retire
       if (place === "Away") {
         cached.last = undefined
         return Stream.succeed<Profile>(reading)
@@ -346,19 +349,19 @@ export function profileLive<R>(publish: (value: Profile) => void, publishCatalog
       const periodic = place === "Account"
         ? Stream.map(Stream.fromSchedule(Schedule.spaced("30 seconds")), () => true)
         : Stream.empty
-      return Stream.switchMap(Stream.mergeAll([Stream.succeed(false), Stream.map(refreshed, () => true), periodic], { concurrency: "unbounded" }), (forced) => {
+      return Stream.switchMap(Stream.mergeAll([Stream.succeed(false), Stream.map(shelf.refreshed, () => true), periodic], { concurrency: "unbounded" }), (forced) => {
         if (!forced && place === "Settings" && cached.last !== undefined && cached.last.tag !== "Reading") {
           return Stream.succeed(cached.last)
         }
         if (!forced && place === "Account" && cached.last?.tag === "Read") {
           return Stream.concat(
             Stream.succeed<Profile>({ ...cached.last, plan: { tag: "CheckingPlan" } }),
-            visit(cloud, true, checkPurchase, cached),
+            visit(cloud, true, catalog?.checkPurchase, cached),
           )
         }
-        return Stream.concat(Stream.succeed<Profile>(reading), visit(cloud, place === "Account", checkPurchase, cached))
+        return Stream.concat(Stream.succeed<Profile>(reading), visit(cloud, place === "Account", catalog?.checkPurchase, cached))
       })
     }))
-    try Stream.runForEach(watched, (value) => sync(() => publish(value)))
+    try Stream.runForEach(watched, (value) => sync(() => shelf.publish(value)))
   }, "reading Account")
 }
