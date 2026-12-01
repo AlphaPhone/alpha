@@ -100,6 +100,7 @@ jobs:
             $m[0].versionCode == $r[0].number and $l[0].state.number == $r[0].number and
             $l[0].state.qualifiedAt > 0 and $l[0].state.apkVerified == true'
           if [[ "$KIND" == reconcile ]]; then
+            cmp -s live.json alpha-update-stable.json
             jq -e '.state | .stage == "Recorded" and .pointerRead and .pointer == .number and .floor >= .number' run.json
             jq -en --slurpfile r reconciliation.json --slurpfile p private-storage-receipt.json '
               $r[0].publication.artifactId > 0 and $r[0].delivery.artifactId > 0 and

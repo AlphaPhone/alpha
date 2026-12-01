@@ -437,6 +437,17 @@ def publication_inputs(run_id, attempt, directory):
     require(outcomes.get("Pull the delivered signed APK from private storage and verify its receipt") == "success" and
             outcomes.get("Verify, qualify, publish, check channel health and record") == "failure",
             "Publication did not fail after fetching the verified private APK")
+    check_id = job["check_run_url"].rsplit("/", 1)[-1]
+    require(positive_id(check_id), "Missing publication check run")
+    check = gh_json(f"repos/{REPOSITORY}/check-runs/{check_id}")
+    job_url = f"https://github.com/{REPOSITORY}/actions/runs/{run_id}/job/{job['id']}"
+    require(check["details_url"] == job_url and check["head_sha"] == original["head_sha"] and
+            check["deployment"]["environment"] == "release", "Publish job did not use the release environment")
+    deployment = check["deployment"]["id"]
+    statuses = gh_json(f"repos/{REPOSITORY}/deployments/{deployment}/statuses?per_page=100")
+    released = [s["state"] for s in reversed(statuses) if s["log_url"] == job_url]
+    require("waiting" in released and "in_progress" in released[released.index("waiting") + 1:],
+            "No release environment gate opened for this publication attempt")
     approvals = gh_json(f"repos/{REPOSITORY}/actions/runs/{run_id}/approvals")
     require(any(a["state"] == "approved" and any(e["name"] == "release" for e in a["environments"])
                 for a in approvals), "Original protected release approval is missing")
