@@ -1,6 +1,6 @@
 import type { ComponentProps } from "react";
 import { Inbox } from "lucide-react";
-import { HomeCard, type HomeCardLine, HomeCardLines } from "./HomeCard.tsx";
+import { HomeCard, HomeCardFoot, type HomeCardLine, HomeCardLines, type HomeCardMeta } from "./HomeCard.tsx";
 
 export type HomeMailCardProps = Omit<ComponentProps<"button">, "children" | "title"> & {
   /** How many messages are unread. */
@@ -9,15 +9,18 @@ export type HomeMailCardProps = Omit<ComponentProps<"button">, "children" | "tit
   more?: boolean;
   /** The unread messages Inbox loaded: subject and sender, never a body. */
   lines: readonly HomeCardLine[];
-  /** Which account and when Inbox read it, "Updating email…" while it reads, or "Open to retry" with when it last read. */
-  status?: string;
+  /** Beside the first message: when Inbox read its page, "Updating…" while it reads, or that it is not up to date. */
+  meta?: HomeCardMeta;
+  /** Under the messages, only when Inbox's last read failed: "Open to retry" with when it last read. */
+  foot?: string;
 };
 
-/** The mail card: the unread count over who wrote and about what, and when it was read; a press opens Inbox. */
-export function HomeMailCard({ unread, more = false, lines, status = "", ...props }: HomeMailCardProps) {
+/** The mail card: the unread count on its icon, who wrote and about what, and when it was read; a press opens Inbox. */
+export function HomeMailCard({ unread, more = false, lines, meta, foot, ...props }: HomeMailCardProps) {
   return (
-    <HomeCard title={`${unread}${more ? "+" : ""} unread`} icon={<Inbox />} status={status} {...props}>
-      <HomeCardLines lines={lines} />
+    <HomeCard icon={<Inbox />} count={unread} countMore={more} {...props}>
+      <HomeCardLines lines={lines} meta={meta} />
+      {foot ? <HomeCardFoot>{foot}</HomeCardFoot> : null}
     </HomeCard>
   );
 }
