@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { Effect } from "effect";
+import { Deferred, Effect, Option, Stream } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Resident from "../gen/app__account.effect.vibe";
 import * as Session from "../gen/app__account__session.effect.vibe";
@@ -14,7 +14,8 @@ import { accountRuntime } from "../src/account/index.tsx";
 import { dictate } from "../src/assistant/dictation.vibe";
 import assistant from "../src/assistant/index.tsx";
 import home from "../src/home/index.tsx";
-import { untimed } from "../src/runtime/index.vibe";
+import { Time, untimed } from "../src/runtime/index.vibe";
+import { scheduleAutomaticUpdates } from "../src/update/updates.vibe";
 import { button, closeAll, drawn, hardware, later, only, open as openAlpha, openOver, press, seen, underAct, until } from "./alpha.tsx";
 import { listenerCount } from "./fakes/phone.ts";
 import { scene } from "./fakes/scene.ts";
@@ -22,6 +23,7 @@ import { apk, manifestDigest, release, signer, tell } from "./fakes/update.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 
 const updateMounts = only("home", "assistant", "view:Settings", "settings/update", "overlay", "notice");
+await Promise.all(updateMounts.map((mount) => mount.load()));
 const open = (world: ReturnType<typeof scene>, mounts = updateMounts) => openAlpha(world, mounts);
 
 underAct();
@@ -261,6 +263,28 @@ describe("Updates", () => {
     await later(alpha, 31_000);
     await until(alpha, alpha.runtime, Updates.Machine, (s) => s.permission === "Supported" && !s.installing && world.update.installs.length === 1);
     expect(world.update.installs).toEqual([{ apkUrl: "https://releases.alphacompute.cc/alpha-121.apk", sha256: apk, sizeBytes: 4096, versionCode: 121, automatic: true, manifestSha256: manifestDigest }]);
+  });
+
+  it('Coming Home while the scheduler reads its clock starts the due check (spec/app/update/index.md, "Alpha checks on its own only while on screen, when a check is due, and never during another check or an install")', async () => {
+    const checking = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const updates = yield* Updates.Machine;
+      const reading = yield* Deferred.make<void>();
+      const released = yield* Deferred.make<void>();
+      const now = Effect.gen(function* () {
+        yield* Deferred.succeed(reading, undefined);
+        yield* Deferred.await(released);
+        return 1000;
+      });
+      yield* Effect.forkScoped(Effect.provideService(scheduleAutomaticUpdates, Time, {
+        now: () => now, latest: () => Effect.succeed(1000), until: () => Effect.never,
+      }));
+      yield* Deferred.await(reading);
+      yield* updates.send({ type: "show", visible: true });
+      yield* Deferred.succeed(released, undefined);
+      const due = Stream.runHead(Stream.filter(updates.changes, (state) => state.check.status === "Loading"));
+      return Option.flatten(yield* Effect.timeoutOption(due, 1000));
+    })).pipe(Effect.provide(Updates.machine())));
+    expect(Option.map(checking, (state) => state.check.status)).toEqual(Option.some("Loading"));
   });
 
   it('Home recovers a missing signing root and sees its offered update without being reopened (spec/app/update/index.md, "Story: Keep the offer that fits this phone")', async () => {
