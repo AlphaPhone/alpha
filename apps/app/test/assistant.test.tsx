@@ -294,6 +294,75 @@ it("Hear a brief acknowledgment and still get the whole answer: the replying dot
   await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete");
 });
 
+it('Read aloud and New chat from here stay on every reply across chats (spec/app/assistant/chats.md, "Read aloud hands a message of Alpha\'s in the conversation showing to the voice area"; spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing")', async () => {
+  const world = { ...scene(), phone: true };
+  const { alpha, runtime } = await openAssistant(world);
+  const sendTurn = async (prompt: string) => {
+    const before = (await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).turn.send.id;
+    write(prompt);
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text && !s.long);
+    await press("Send");
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === before + 1 && s.turn.reply === "Complete");
+    await until(alpha, runtime, Composer, (s) => s.away === "Free" && s.draft.sync === "Kept");
+    await drawn(() => vi.waitFor(() => expect(lines()).toContain(`You said: ${prompt}`)));
+  };
+
+  const expectReplyActions = async (replies: readonly string[]) => {
+    for (const replyText of replies) {
+      await vi.waitFor(() => {
+        const actions = messageActionLabels(replyText);
+        expect(actions).toContain("Read aloud");
+        expect(actions).toContain("New chat from here");
+      });
+    }
+  };
+
+  await sendTurn("First prompt");
+  await sendTurn("Second prompt");
+  await sendTurn("Third prompt");
+
+  for (const ownerText of ["First prompt", "Second prompt", "Third prompt"]) {
+    const actions = messageActionLabels(ownerText);
+    expect(actions).toContain("New chat from here");
+    expect(actions).not.toContain("Read aloud");
+  }
+  await expectReplyActions(["You said: First prompt", "You said: Second prompt", "You said: Third prompt"]);
+
+  await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "start", replying: false, holding: false })));
+  await until(alpha, runtime, Chats, (s) => s.chosen === 2 && s.page.status === "Loaded");
+  await sendTurn("Fresh chat first");
+  await sendTurn("Fresh chat second");
+
+  await expectReplyActions(["You said: Fresh chat first", "You said: Fresh chat second"]);
+  expect(messageActionLabels("Fresh chat first")).toContain("New chat from here");
+
+  await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "choose", conversation: 1, replying: false, holding: false })));
+  await until(alpha, runtime, Chats, (s) => s.chosen === 1 && s.page.status === "Loaded");
+  await sendTurn("Fourth prompt back in chat one");
+
+  await expectReplyActions([
+    "You said: First prompt",
+    "You said: Second prompt",
+    "You said: Third prompt",
+    "You said: Fourth prompt back in chat one",
+  ]);
+
+  let expectedTicket = 0;
+  for (const target of ["You said: First prompt", "You said: Second prompt", "You said: Fourth prompt back in chat one"]) {
+    expectedTicket += 1;
+    onMessage(target, "Read aloud");
+    await until(alpha, runtime, Speaker, (s) => s.ticket === expectedTicket && s.stage === "Silent" && s.outcome === "Finished" && !s.retiring);
+    act(() => {
+      document.querySelector("[role=menu]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+  }
+  expect(world.voice.spoken.map(({ text, channel }) => ({ text, channel }))).toEqual([
+    { text: "You said, First prompt", channel: "local" },
+    { text: "You said, Second prompt", channel: "local" },
+    { text: "You said, Fourth prompt back in chat one", channel: "local" },
+  ]);
+});
+
 describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone) => {
   // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/composer.md, "Story: Send what I wrote"; spec/app/assistant/chats.md, "Story: Start a conversation, or fork one"
   it("Ask Alpha something, in a conversation made for it (spec/app/assistant/index.md, \"Story: Ask Alpha something\")", async () => {
@@ -1759,75 +1828,5 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await until(second.alpha, second.runtime, Composer, (s) => !s.unsettled && s.draft.sync === "Kept" && s.editor.text);
     const { text, sending } = kept(world, dinner(world));
     expect([composerText(), { text, sending }, card(), world.ask.said]).toEqual(["Book the table\nfor four", { text: "Book the table\nfor four", sending: false }, [], ["Book the table"]]);
-  });
-
-  // spec/app/assistant/chats.md, "Read aloud hands a message of Alpha's in the conversation showing to the voice area"; spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing"
-  it("offers Read aloud and New chat from here consistently on first, middle, and latest assistant messages across chats", async () => {
-    const world = { ...scene(), phone: true };
-    const { alpha, runtime } = await openAssistant(world);
-    const sendTurn = async (prompt: string) => {
-      const before = (await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).turn.send.id;
-      write(prompt);
-      await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text && !s.long);
-      await press("Send");
-      await until(alpha, runtime, Conversation, (s) => s.turn.send.id === before + 1 && s.turn.reply === "Complete");
-      await until(alpha, runtime, Composer, (s) => s.away === "Free" && s.draft.sync === "Kept");
-      await drawn(() => vi.waitFor(() => expect(lines()).toContain(`You said: ${prompt}`)));
-    };
-
-    const expectReplyActions = async (replies: readonly string[]) => {
-      for (const replyText of replies) {
-        await vi.waitFor(() => {
-          const actions = messageActionLabels(replyText);
-          expect(actions).toContain("Read aloud");
-          expect(actions).toContain("New chat from here");
-        });
-      }
-    };
-
-    await sendTurn("First prompt");
-    await sendTurn("Second prompt");
-    await sendTurn("Third prompt");
-
-    for (const ownerText of ["First prompt", "Second prompt", "Third prompt"]) {
-      const actions = messageActionLabels(ownerText);
-      expect(actions).toContain("New chat from here");
-      expect(actions).not.toContain("Read aloud");
-    }
-    await expectReplyActions(["You said: First prompt", "You said: Second prompt", "You said: Third prompt"]);
-
-    await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "start", replying: false, holding: false })));
-    await until(alpha, runtime, Chats, (s) => s.chosen === 2 && s.page.status === "Loaded");
-    await sendTurn("Fresh chat first");
-    await sendTurn("Fresh chat second");
-
-    await expectReplyActions(["You said: Fresh chat first", "You said: Fresh chat second"]);
-    expect(messageActionLabels("Fresh chat first")).toContain("New chat from here");
-
-    await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "choose", conversation: 1, replying: false, holding: false })));
-    await until(alpha, runtime, Chats, (s) => s.chosen === 1 && s.page.status === "Loaded");
-    await sendTurn("Fourth prompt back in chat one");
-
-    await expectReplyActions([
-      "You said: First prompt",
-      "You said: Second prompt",
-      "You said: Third prompt",
-      "You said: Fourth prompt back in chat one",
-    ]);
-
-    let expectedTicket = 0;
-    for (const target of ["You said: First prompt", "You said: Second prompt", "You said: Fourth prompt back in chat one"]) {
-      expectedTicket += 1;
-      onMessage(target, "Read aloud");
-      await until(alpha, runtime, Speaker, (s) => s.ticket === expectedTicket && s.stage === "Silent" && s.outcome === "Finished" && !s.retiring);
-      act(() => {
-        document.querySelector("[role=menu]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      });
-    }
-    expect(world.voice.spoken.map(({ text, channel }) => ({ text, channel }))).toEqual([
-      { text: "You said, First prompt", channel: "local" },
-      { text: "You said, Second prompt", channel: "local" },
-      { text: "You said, Fourth prompt back in chat one", channel: "local" },
-    ]);
   });
 });
