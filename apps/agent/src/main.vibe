@@ -330,7 +330,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       const given = held[name]
       if (given !== undefined) {
         const settings = JSON.stringify(given.map(({ setting, held: value, secret }) => [setting, value, secret]))
-        factory = `(context) => { for (const [setting, value, secret] of ${settings}) context.runtime.setSetting(setting, value, secret); return Effect.map(host${index}(context), (module) => ({ ...module, name: ${JSON.stringify(name)} })); }`
+        factory = `(context) => { for (const [setting, value, secret] of ${settings}) context.runtime.setSetting(setting, value, secret); return Effect.map(host${index}(context), (module) => ({ ...module, name: ${JSON.stringify(name)}, plugin: { ...module.plugin, name: ${JSON.stringify(name)} } })); }`
       }
       if (name === localSpeechModule) {
         const named = JSON.stringify(localSpeechModule)

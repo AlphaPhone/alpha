@@ -152,3 +152,26 @@
 { "method": "POST", "path": "/api/slack/drafts/{draftId}/approve" }
 { "method": "POST", "path": "/api/slack/drafts/{draftId}/decline" }
 { "method": "GET", "path": "/api/slack/activity", "query": [{ "key": "after", "accepts": { "kind": "pattern", "pattern": "0|[1-9][0-9]{0,14}" } }, { "key": "account", "accepts": { "kind": "any" } }, { "key": "channel", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/telegram/account/status" }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/phone" }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/resend" }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/code" }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/password" }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/qr" }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/back" }
+{ "method": "POST", "path": "/api/telegram/account/sign-out" }
+{ "method": "GET", "path": "/api/telegram/account/chats", "query": [{ "key": "filter", "accepts": { "kind": "any" } }, { "key": "folder", "accepts": { "kind": "any" } }, { "key": "query", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/telegram/account/history", "query": [{ "key": "chat", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/telegram/account/search", "query": [{ "key": "query", "accepts": { "kind": "any" } }, { "key": "chat", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
+{ "method": "POST", "path": "/api/telegram/account/send" }
+{ "method": "POST", "path": "/api/telegram/account/edit" }
+{ "method": "POST", "path": "/api/telegram/account/delete" }
+{ "method": "POST", "path": "/api/telegram/account/react" }
+{ "method": "POST", "path": "/api/telegram/account/read" }
+{ "method": "POST", "path": "/api/telegram/account/mute" }
+{ "method": "GET", "path": "/api/telegram/account/resolve", "query": [{ "key": "name", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/telegram/account/contacts" }
+{ "method": "POST", "path": "/api/telegram/account/front" }
+{ "method": "GET", "path": "/api/telegram/account/proposals" }
+{ "method": "POST", "path": "/api/telegram/account/proposals/approve" }
+{ "method": "POST", "path": "/api/telegram/account/proposals/decline" }

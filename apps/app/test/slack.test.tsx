@@ -42,6 +42,11 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Slack" }))));
     await vi.waitFor(() => expect(shownText()).toContain("Connect Slack"));
     // spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
+    world.slack.consent = "leaves";
+    await press("Connect workspace");
+    await vi.waitFor(() => expect(shownText()).toContain("Waiting for Slack"));
+    await press("Cancel");
+    world.slack.consent = "approves";
     await press("Connect workspace");
     await vi.waitFor(() => expect(shownText()).toContain("Acme"));
     expect(world.slack.accounts.map((account) => account.teamName)).toEqual(["Acme"]);
@@ -71,9 +76,10 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await desk((one) => one.look());
     await desk((one) => one.look());
     await vi.waitFor(() => expect(shownText()).toContain("On my way"));
+    await fill("Message to Acme · Ana Lima", "On my way, 5 min");
     await press("Send");
     await vi.waitFor(() => expect(world.slack.drafts[0]?.phase).toBe("sent"));
-    expect(world.slack.posted.at(-1)).toEqual({ channel: "D1", text: "On my way" });
+    expect(world.slack.posted.at(-1)).toEqual({ channel: "D1", text: "On my way, 5 min" });
 
     await press("New message");
     await fill("Find a person", "ben");
