@@ -260,7 +260,16 @@ function matchReminderInPool(pool: readonly ReminderItemRecord[], query: string,
   return { kind: "missing" };
 }
 
-function findReminderTarget(store: AlphaAppsStore, params: Record<string, unknown>, op: string): ReminderTargetResult {
+const itemOps = ["complete", "reopen", "snooze", "flag", "move", "delete", "add_subtask", "toggle_subtask", "update"] as const;
+
+/** An op of REMINDERS_MANAGE that acts on one existing reminder. */
+type ItemOp = (typeof itemOps)[number];
+
+function isItemOp(op: string): op is ItemOp {
+  return itemOps.some((itemOp) => itemOp === op);
+}
+
+function findReminderTarget(store: AlphaAppsStore, params: Record<string, unknown>, op: ItemOp): ReminderTargetResult {
   const { items } = store.getReminders();
   const id = readString(params, "id") ?? readString(params, "itemId");
   if (id !== undefined) {
@@ -413,7 +422,7 @@ async function handleRemindersManage(
     const mirrored = (await followTask(store, runtime, undefined, created, timeZone)).item ?? created;
     return { success: true, text: `Added reminder "${mirrored.title}"${formatDueSummary(mirrored, store.now(), timeZone)}.`, data: { op, item: mirrored } };
   }
-  if (op !== "complete" && op !== "reopen" && op !== "snooze" && op !== "flag" && op !== "move" && op !== "delete" && op !== "add_subtask" && op !== "toggle_subtask" && op !== "update") {
+  if (!isItemOp(op)) {
     return { success: false, text: `Unknown reminders action "${op}".` };
   }
   const targetResult = findReminderTarget(store, params, op);
@@ -546,7 +555,7 @@ export function remindersAction(store: AlphaAppsStore, timeZone: string): AgentA
       { name: "notes", description: "Notes.", required: false, schema: { type: "string" } },
       { name: "dueDate", description: "Due YYYY-MM-DD (owner zone).", required: false, schema: { type: "string" } },
       { name: "dueMinute", description: "Min past midnight, owner zone (18:00=1080).", required: false, schema: { type: "integer", minimum: 0, maximum: 1439 } },
-      { name: "alertMinutes", description: "Minutes before due to alert (0=at due, default 0 for dated; null=no alert).", required: false, schema: { type: "integer", minimum: 0, maximum: 1440 } },
+      { name: "alertMinutes", description: "Minutes before due to alert (0=at due, default 0 for dated; null=no alert).", required: false, schema: { anyOf: [{ type: "integer", minimum: 0, maximum: 1440 }, { type: "null" }] } },
       { name: "recurrence", description: "Repeat.", required: false, schema: { type: "string", enum: ["none", "daily", "weekdays", "weekly", "monthly", "yearly"] } },
       { name: "priority", description: "Priority.", required: false, schema: { type: "string", enum: ["none", "low", "medium", "high"] } },
       { name: "flagged", description: "Flagged.", required: false, schema: { type: "boolean" } },
