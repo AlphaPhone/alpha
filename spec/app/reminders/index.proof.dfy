@@ -15,7 +15,7 @@ lemma FilterPartition<T>(p: T -> bool, q: T -> bool, xs: seq<T>)
 }
 
 lemma lawSmartCountsConsistent_ensures(items: seq<ItemEntry>, clock: Clock)
-  ensures (lawSmartCountsConsistent(items, clock) == true)
+  ensures lawSmartCountsConsistent(items, clock) == true
 {
   var pOver := (it: ItemEntry) => isOverdue(it, clock);
   var pToday := (it: ItemEntry) => isToday(it, clock);
