@@ -7,6 +7,7 @@ import https from "node:https";
 import { homedir, tmpdir } from "node:os";
 import { gunzipSync } from "node:zlib";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -54,7 +55,7 @@ const USAGE = [
   "pnpm release sign --run FILE --plan FILE --apk UNSIGNED --out NEW_FILE --keystore FILE --key-label LABEL [--apksigner PATH]",
   "pnpm release deliver --run FILE --apk SIGNED --apk-manifest FILE --to DIR",
   "pnpm release qualify --run FILE --apk SIGNED --evidence FILE",
-  "pnpm release publish --run FILE --apk SIGNED --manifest FILE [--execute]",
+  "pnpm release publish --run FILE --apk SIGNED --manifest FILE [--execute|--reconcile]",
   "pnpm release record --run FILE --manifest FILE",
   "pnpm release status",
   "pnpm release pilot --serial SERIAL --apk FILE --version N --record NEW_FILE [--stock-home PACKAGE/ACTIVITY]",
@@ -65,7 +66,7 @@ const USAGE = [
   "pnpm release os-plan --plan FILE --plan-sha256 HEX",
   "pnpm release os-sign --plan FILE --plan-sha256 HEX --target-files FILE --ota-tools FILE --work NEW_DIR [--scratch TMPFS_DIR]",
   "pnpm release os-manifest --ota FILE --asset NAME --out NEW_FILE [--receipt FILE] [--tag TAG]",
-  "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--execute]",
+  "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--execute|--reconcile]",
   "pnpm release os-status [--run FILE] [--min-timestamp N] [--manifest FILE]",
 ].join("\n");
 
@@ -115,6 +116,7 @@ export function ledger<S, E extends { readonly type: string }>(rules: Rules<S, E
   const taken = [...(kept.taken ?? [])];
   return {
     get state() { return state; },
+    get history(): readonly unknown[] { return taken; },
     can: (event: E) => rules.enabled(state, event),
     take(event: E) {
       if (!rules.enabled(state, event)) throw new ReleaseRefused({ message: `the spec refuses ${JSON.stringify(event)} from ${JSON.stringify(state)}` });
@@ -253,6 +255,7 @@ export interface Served { readonly size: number; readonly sha256: string; readon
  */
 export interface ChannelPort {
   readonly listed: Effect.Effect<readonly string[], ReleaseRefused>;
+  readonly assetDigest: (name: string) => Effect.Effect<string | undefined, ReleaseRefused>;
   readonly upload: (file: string, name: string, clobber: boolean) => Effect.Effect<unknown, ReleaseRefused>;
   readonly read: (url: string, bound: number) => Effect.Effect<Served, ReleaseRefused>;
   readonly download?: (url: string, bound: number, destination: string) => Effect.Effect<Served, ReleaseRefused>;
@@ -438,6 +441,14 @@ export function githubChannelFor(
   const repoFlag = `--repo=${repo}`;
   return {
     listed: Effect.map(runGh("release", "view", tag, repoFlag, "--json", "assets", "--jq", ".assets[].name"), (names) => names.split("\n").filter((name) => name !== "")),
+    assetDigest: (name) => Effect.gen(function* () {
+      const assets = yield* runGh("release", "view", tag, repoFlag, "--json", "assets", "--jq", ".assets[] | [.name,.digest] | @tsv");
+      const row = assets.split("\n").map((line) => line.split("\t")).find(([asset]) => asset === name);
+      if (row === undefined) return undefined;
+      const digest = /^sha256:([a-f0-9]{64})$/.exec(row[1] ?? "")?.[1];
+      if (digest === undefined) return yield* new ReleaseRefused({ message: `GitHub supplied no SHA-256 for ${name}` });
+      return digest;
+    }),
     upload: (file, name, clobber) => Effect.gen(function* () {
       if (!validAssetName(name)) {
         return yield* new ReleaseRefused({ message: `upload asset name must be a single clean filename: ${JSON.stringify(name)}` });
@@ -472,17 +483,20 @@ export const githubOsChannel: ChannelPort = githubChannelFor(osChannelTag, osCha
 
 const text = (served: Served) => new TextDecoder().decode(served.bytes);
 
-/** The version the stable manifest names now, or 0 where there is none. */
-const named = (port: ChannelPort) => Effect.gen(function* () {
-  const read = yield* Effect.exit(port.read(manifestUrl(), MANIFEST_BYTES));
-  if (read._tag !== "Success") return 0;
-  const parsed = yield* attempt(() => JSON.parse(text(read.value)) as { readonly versionCode?: unknown });
-  if (parsed === null || typeof parsed !== "object") return yield* new ReleaseRefused({ message: "the channel manifest is not a JSON object" });
-  if (parsed.versionCode === undefined) return 0;
-  if (typeof parsed.versionCode !== "number" || !Number.isSafeInteger(parsed.versionCode) || parsed.versionCode < 0) {
-    return yield* new ReleaseRefused({ message: `the channel manifest has invalid versionCode ${JSON.stringify(parsed.versionCode)}` });
+/** Anonymous response at the URL installed phones use. Only a missing asset may start an empty channel. */
+const launcherPointer = (port: ChannelPort) => Effect.gen(function* () {
+  const served = yield* Effect.catch(port.read(manifestUrl(), MANIFEST_BYTES), (error) =>
+    error.httpStatus === 404 ? Effect.succeed(undefined) : Effect.fail(error));
+  if (served === undefined) {
+    if ((yield* port.listed).includes(channelManifest)) return yield* new ReleaseRefused({ message: "the listed launcher manifest was not served", httpStatus: 404 });
+    return { version: 0, digest: undefined };
   }
-  return parsed.versionCode;
+  const parsed = yield* attempt((): unknown => JSON.parse(text(served)));
+  if (typeof parsed !== "object" || parsed === null || !("versionCode" in parsed) || typeof parsed.versionCode !== "number" ||
+      !Number.isSafeInteger(parsed.versionCode) || parsed.versionCode < 1) {
+    return yield* new ReleaseRefused({ message: "the channel manifest has no positive versionCode" });
+  }
+  return { version: parsed.versionCode, digest: served.sha256 };
 });
 
 /** The versions of the APKs the channel keeps, `alpha-phone-<version>.apk`, whoever uploaded them. */
@@ -504,40 +518,111 @@ interface Plan { readonly number: number; readonly attempt: number; readonly uns
 
 const runOf = (file: string) => ledger<Channel.Channel, Channel.Event>(Channel, file);
 
-/**
- * Publishes the qualified release `run` holds, or moves the manifest again for one whose read-back named an older
- * release: the admitted APK is uploaded unless the channel already keeps one under
- * its name, which is reused and never replaced; anyone's download of it must be exactly the admitted bytes; only then,
- * with the APK still kept and the manifest unchanged since publishing began, is the manifest moved, and it is read back.
- * The channel's retained APKs and the manifest's version raise the floor first.
- */
-export const publishRelease = ({ run, port, apk, manifestFile, read }: {
+type LauncherPublication = {
   readonly run: ReturnType<typeof runOf>; readonly port: ChannelPort; readonly apk: string; readonly manifestFile: string;
   readonly read: { readonly sha256: string; readonly apk: Apk };
-}) => Effect.gen(function* () {
+};
+
+function replayedPublication(run: LauncherPublication["run"]): boolean {
+  let state = Channel.initial;
+  let moved = false;
+  for (const raw of run.history) {
+    const event = Channel.parseEvent(raw);
+    if (event === undefined || !Channel.enabled(state, event)) return false;
+    state = Channel.step(state, event);
+    if (event.type === "movePointer") moved = true;
+    else if (event.type !== "readBack" && event.type !== "confirmPublication") moved = false;
+  }
+  return moved && isDeepStrictEqual(state, run.state);
+}
+
+const exactLauncherApk = ({ port, run, read }: LauncherPublication) => Effect.gen(function* () {
+  const served = yield* port.read(apkUrl(run.state.number), maxApkBytes);
+  return served.size === read.apk.bytes && served.sha256 === read.sha256;
+});
+
+const launcherInventory = (port: ChannelPort, number: number) => Effect.gen(function* () {
+  const name = `alpha-phone-${number}.apk`;
+  const listed = yield* port.listed;
+  return { present: listed.includes(name), otherFloor: retainedFloor(retainedVersions(listed.filter((asset) => asset !== name))) };
+});
+
+/** Confirms a protected publication from its original event history and fresh, read-only channel evidence. */
+export const reconcilePublication = (publication: LauncherPublication) => Effect.gen(function* () {
+  const { run, port, manifestFile } = publication;
+  const { number, stage } = run.state;
+  if ((stage !== "Verified" && stage !== "Published") || !replayedPublication(run)) {
+    return yield* new ReleaseRefused({ message: "the release history does not prove a previous pointer move for this candidate" });
+  }
+  const digest = yield* attempt(() => sha256File(manifestFile));
+  if (!(yield* exactLauncherApk(publication))) return yield* new ReleaseRefused({ message: "the retained APK differs from the admitted APK" });
+  const inventory = yield* launcherInventory(port, number);
+  const after = yield* launcherPointer(port);
+  if (!inventory.present || inventory.otherFloor >= number || after.version !== number || after.digest !== digest ||
+      (yield* port.assetDigest(channelManifest)) !== digest) {
+    return yield* new ReleaseRefused({ message: "the retained inventory, origin and anonymous manifest do not confirm the archived release" });
+  }
+  if (stage === "Verified") return yield* attempt(() => run.take({ type: "confirmPublication", priorMove: true, exact: true }));
+  if (!run.state.pointerRead) return yield* attempt(() => run.take({ type: "readBack", named: number }));
+  return run.state;
+});
+
+/** Uploads the qualified APK and moves the pointer once, then waits for the ordinary anonymous URL to serve the exact manifest. */
+export const publishRelease = (publication: LauncherPublication, delays: readonly number[] = [1000, 2000, 4000, 8000, 15000, 30000, 60000, 60000]) => Effect.gen(function* () {
+  const { run, port, apk, manifestFile, read } = publication;
   const number = run.state.number;
   const name = `alpha-phone-${number}.apk`;
-  const named0 = yield* named(port);
-  const kept0 = yield* port.listed;
-  for (const version of [named0, retainedFloor(retainedVersions(kept0.filter((asset) => asset !== name)))])
+  const initial = yield* launcherPointer(port);
+  const inventory = yield* launcherInventory(port, number);
+  const digest = yield* attempt(() => sha256File(manifestFile));
+  if (initial.version === number || (yield* port.assetDigest(channelManifest)) === digest) {
+    return yield* new ReleaseRefused({ message: "the candidate manifest is already present; use --reconcile with the original publish ledger" });
+  }
+  for (const version of [initial.version, inventory.otherFloor])
     if (run.can({ type: "retainElsewhere", version })) yield* attempt(() => run.take({ type: "retainElsewhere", version }));
   if (run.state.stage !== "Verified") {
-    const existing = kept0.includes(name);
+    const existing = inventory.present;
     const upload = { type: "upload" as const, now: hours(), existing, apk: read.apk };
     if (!run.can(upload)) return yield* new ReleaseRefused({ message: `the spec refuses the upload of ${number}: ${JSON.stringify(run.state)}` });
     if (!existing) yield* port.upload(apk, name, false);
     yield* attempt(() => run.take(upload));
-    const served = yield* port.read(apkUrl(number), maxApkBytes);
-    const exact = served.size === read.apk.bytes && served.sha256 === read.sha256;
+    const exact = yield* exactLauncherApk(publication);
     yield* attempt(() => run.take({ type: "verifyDownload", exact }));
     if (!exact) return yield* new ReleaseRefused({ message: "the anonymous download is not the admitted APK; the manifest is not moved" });
+  } else if (!(yield* exactLauncherApk(publication))) {
+    return yield* new ReleaseRefused({ message: "the anonymous download is not the admitted APK; the manifest is not moved" });
   }
-  const move = { type: "movePointer" as const, present: (yield* port.listed).includes(name), unchanged: (yield* named(port)) === named0 };
+  const final = yield* launcherInventory(port, number);
+  const before = yield* launcherPointer(port);
+  const move = { type: "movePointer" as const, present: final.present, unchanged: final.otherFloor < number &&
+    before.digest === initial.digest && (yield* port.assetDigest(channelManifest)) === initial.digest };
   if (!run.can(move)) return yield* new ReleaseRefused({ message: `the manifest is not moved: ${JSON.stringify(move)} at ${JSON.stringify(run.state)}` });
   yield* port.upload(manifestFile, channelManifest, true);
   yield* attempt(() => run.take(move));
-  const after = yield* named(port);
-  return yield* attempt(() => run.take({ type: "readBack", named: after }));
+  let last: number | undefined;
+  for (const delay of [0, ...delays]) {
+    if (delay > 0) yield* Effect.sleep(delay);
+    const after = yield* Effect.catch(launcherPointer(port), (error) =>
+      error._tag === "ReleaseRefused" && (error.httpStatus === 404 || error.httpStatus === 429 || (error.httpStatus ?? 0) >= 500)
+        ? Effect.succeed(undefined) : Effect.fail(error));
+    if (after === undefined) continue;
+    if (after.version > number) {
+      yield* attempt(() => run.take({ type: "readBack", named: after.version }));
+      return yield* new ReleaseRefused({ message: `the channel advanced to ${after.version} while publishing ${number}` });
+    }
+    if (after.version === number) {
+      if (after.digest !== digest) return yield* new ReleaseRefused({ message: "the served manifest for this version differs from the qualified manifest" });
+      const finalInventory = yield* launcherInventory(port, number);
+      if (!finalInventory.present || finalInventory.otherFloor >= number || (yield* port.assetDigest(channelManifest)) !== digest) {
+        return yield* new ReleaseRefused({ message: "the retained inventory or origin changed while reading back the launcher" });
+      }
+      return yield* attempt(() => run.take({ type: "readBack", named: number }));
+    }
+    last = after.version;
+  }
+  const observation = last === undefined ? undefined : { type: "readBack" as const, named: last };
+  if (observation && run.can(observation)) yield* attempt(() => run.take(observation));
+  return yield* new ReleaseRefused({ message: `public manifest readback did not settle (last version ${last ?? "unavailable"}) after publishing ${number}; keep the ledger for --reconcile` });
 });
 
 /** Wire representation of `alpha-os-update.json` read by Android's `UpdateChannel`. */
@@ -927,17 +1012,23 @@ const commands = {
     });
   }),
   publish: (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
-    const found = yield* attempt(() => flags(argv, ["run", "apk", "manifest"], ["execute"]));
+    const found = yield* attempt(() => flags(argv, ["run", "apk", "manifest"], ["execute", "reconcile"]));
     const [file = "", apk = "", manifestFile = ""] = yield* attempt(() => found.need("run", "apk", "manifest"));
     const run = yield* attempt(() => runOf(file));
     const number = run.state.number;
     const read = yield* admit(apk, number);
-    const manifest = yield* attempt(() => JSON.parse(readFileSync(manifestFile, "utf8")) as { readonly apkUrl?: string; readonly sha256?: string; readonly sizeBytes?: number; readonly versionCode?: number });
-    if (manifest.apkUrl !== apkUrl(number) || manifest.sha256 !== read.sha256 || manifest.sizeBytes !== read.apk.bytes || manifest.versionCode !== number)
+    const manifest = yield* attempt(() => JSON.parse(readFileSync(manifestFile, "utf8")) as Partial<Offer> & { readonly schema?: string; readonly variant?: string });
+    if (manifest.schema !== "alpha-update/v1" || manifest.variant !== "launcher" || manifest.signerSha256 !== reviewedSigner() ||
+        manifest.apkUrl !== apkUrl(number) || manifest.sha256 !== read.sha256 || manifest.sizeBytes !== read.apk.bytes || manifest.versionCode !== number)
       return yield* new ReleaseRefused({ message: "the manifest does not name exactly this APK" });
     const plan = { upload: `alpha-phone-${number}.apk`, verify: apkUrl(number), then: manifestUrl() };
+    const publication = { run, port, apk, manifestFile, read: { sha256: read.sha256, apk: read.apk } };
+    if (found.on.has("reconcile")) {
+      if (found.on.has("execute")) return yield* new ReleaseRefused({ message: "choose --reconcile or --execute" });
+      return { plan, reconciled: true, state: yield* reconcilePublication(publication) };
+    }
     if (!found.on.has("execute")) return { plan, executed: false };
-    return { plan, executed: true, state: yield* publishRelease({ run, port, apk, manifestFile, read: { sha256: read.sha256, apk: read.apk } }) };
+    return { plan, executed: true, state: yield* publishRelease(publication) };
   }),
   record: (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
     const [file = "", manifestFile = ""] = yield* attempt(() => flags(argv, ["run", "manifest"]).need("run", "manifest"));

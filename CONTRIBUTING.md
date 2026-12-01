@@ -163,7 +163,15 @@ credential-free inputs for their downloadable APKs.
    24 hours of signed delivery.
 3. Dispatch `operation=publish` on `main` with `delivery-run` and `qualification`.
    Approve the protected `release` environment. Verify the anonymous APK and manifest readback and the release ledger. If readback
-   is unsettled, inspect the live manifest and ledger before retrying. Commit the
+   is unsettled after the bounded retry, keep the original protected publish run ID,
+   attempt, and `release-ledger` artifact. Once the public channel serves the
+   candidate, the release CLI can reconcile a copy of that artifact using the
+   original signed delivery. From `apps/app`, run
+   `pnpm -s release publish --run "$run" --apk "$apk" --manifest "$manifest" --reconcile`
+   with the archived `run.json` and `alpha-update-stable.json`. This checks the
+   run history, retained versions, public APK and manifest and the GitHub asset
+   digest without writing to the channel. Run `pnpm -s release status`, then
+   `pnpm -s release record --run "$run" --manifest "$manifest"`. Commit the
    resulting release floor in `apps/app/aosp/signing/release-signer.json` in a reviewed
    pull request.
 
