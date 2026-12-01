@@ -240,6 +240,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
 
   const signIn = currentSignIn(sesState);
   const isMember = planState.standing === "Member";
+  const personalCompute = shelf.subscription?.complimentaryCompute && (isMember || planState.standing === "Funded");
   const localAiActive = shelf.aiMode === "local" && !aiOn(planState);
   const otherTier = planState.tier === "Pro" ? "Plus" : "Pro";
   const billingBusy = billState.visit.open || billState.unsettled || billState.confirm.outcome === "Sent";
@@ -274,9 +275,10 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
             showLabel
           />
         </div>
-        {!localAiActive ? (
+        {!localAiActive && (!personalCompute || isMember) ? (
           <p className="text-sm text-muted-foreground">{standingLabels[planState.standing]}</p>
         ) : null}
+        {personalCompute ? <p className="text-sm text-muted-foreground">Unlimited cloud chat and speech · Free for life</p> : null}
         {planState.standing === "Grace" && planState.kept.until > 0 ? (
           <p className="text-caption text-muted-foreground">Grace until {formatDate(planState.kept.until)}</p>
         ) : null}

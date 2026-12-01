@@ -226,6 +226,25 @@ describe("Account", () => {
     await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
     await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
 
+    // spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((machine) => machine.get())));
+    const refresh = () => runtime.runPromise(Plan.Machine.use((machine) => machine.send({ type: "checkNow", signIn })));
+    const free = makeSnapshot({ nowMs: scene.now, planKey: "free", source: "free", balanceUsdMicros: 0 });
+    const grant = { complimentaryCompute: { priceMicros: 0, effectiveUntil: null }, sponsoredInference: true } as const;
+    scene.snapshot = { ...free, ...grant };
+    await refresh();
+    await waitFor(runtime, Plan.Machine, (plan) => plan.standing === "Funded" && Plan.aiOn(plan));
+    await waitFor(runtime, Binding.Machine, (binding) => binding.status === "Bound" && binding.cloud);
+    const funded = await runtime.runPromise(AccountShelf.use((shelf) => Effect.sync(() => shelf.snapshot().subscription)));
+    expect([funded?.planKey, funded?.credit.kind, funded?.complimentaryCompute]).toEqual(["free", "zero", grant.complimentaryCompute]);
+    scene.snapshot = free;
+    await refresh();
+    await waitFor(runtime, Binding.Machine, (binding) => binding.status === "Bound" && !binding.cloud);
+    scene.snapshot = { ...makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly", source: "subscription" }), ...grant };
+    await refresh();
+    await waitFor(runtime, Plan.Machine, (plan) => plan.standing === "Member" && plan.tier === "Pro");
+    await waitFor(runtime, Binding.Machine, (binding) => binding.status === "Bound" && binding.cloud);
+
     // spec/app/account/session.md, "Story: Sign out"
     await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "askSignOut" })));
     await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "confirmSignOut", busy: false, now: untimed })));

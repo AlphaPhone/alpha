@@ -1,7 +1,7 @@
 // spec/cloud/rollout.md, "Story: Serve one reviewed profile from the API Worker"; spec/cloud/rollout.md, "The API Worker serves only while its bundled profile matches the pinned digest, and otherwise asks the caller to retry"
 import { isTelegramApplicationId } from "@repo/deployment"
 import { parseProfile } from "@elizaos/cloud"
-import { cloudWorker, observeIdentity, storeLayer, type CloudBindings, type WorkerExecution, type Store } from "@elizaos/cloud-worker"
+import { readOnlyCloudWorker, observeIdentity, storeLayer, type CloudBindings, type WorkerExecution, type Store } from "@elizaos/cloud-worker"
 import { dispatchSlackEvents, slackNotifications, slackRelay, type SlackBindings } from "./slack-events.vibe"
 import { pruneSlackMailbox } from "./slack-mailbox.vibe"
 import { EdgeHeaders, EdgeRequest, EdgeResponse, isSlackBrowserReturn } from "./edge-platform.ts"
@@ -17,7 +17,7 @@ export type AlphaCloudBindings = Omit<CloudBindings, "CLOUD_PROFILE" | "ASSETS">
   readonly ASSETS: AssetFetcher
 }
 
-const upstream = cloudWorker<CloudBindings>()
+const upstream = readOnlyCloudWorker<CloudBindings>()
 effect function acceptsChatProfile(text: string) {
   const raw = try Effect.try(() => JSON.parse(text) as unknown)
   const { environments } = try parseProfile(raw)

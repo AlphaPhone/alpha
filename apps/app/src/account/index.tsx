@@ -50,10 +50,14 @@ function AccountPlan({ plan }: { plan: NonNullable<Extract<Profile, { tag: "Read
       </div>
       <div>
         <dt className="text-muted-foreground">Plan</dt>
-        <dd className="text-base font-semibold">{plan.name}
+        <dd className="text-base font-semibold">{plan.complimentaryCompute && plan.name === "No plan" ? "No subscription" : plan.name}
           {plan.paymentDue ? <span className="block text-sm font-normal text-muted-foreground">Payment due</span> : null}
         </dd>
       </div>
+      {plan.complimentaryCompute ? <div className="col-span-2">
+        <dt className="text-muted-foreground">Cloud chat and speech</dt>
+        <dd>Unlimited · Free for life</dd>
+      </div> : null}
       {plan.allowance ? <div className="col-span-2">
         <dt className="text-muted-foreground">Usage</dt>
         <dd>{credits(plan.allowance.availableMicros)} remaining · Resets {planDate.format(plan.allowance.resetsAt)}</dd>
