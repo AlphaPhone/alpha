@@ -3,12 +3,14 @@ import { createHash, createPublicKey } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { verifyDeviceSource } from "@elizaos/os";
 import { Cause, Effect, Exit } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
+import { pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osArchiveUrl, osBuildOf,
   osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
@@ -37,6 +39,52 @@ const descriptor = (overrides: Record<string, unknown>) => ({
 
 describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alpha into an image\")", () => {
   const stage = (...argv: string[]) => run("stage", "--apk", "launcher.apk", "--aosp-source", "aosp", "--output", "staged", ...argv);
+
+  it("verifies the selected Pixel inventory, factory and board/vendor API through the SDK", async () => {
+    const directory = scratch();
+    const sourceRoot = join(directory, "aosp");
+    const put = (root: string, name: string, bytes: string) => {
+      const path = join(root, name);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, bytes);
+      return { path: name, sizeBytes: Buffer.byteLength(bytes), sha256: digest(bytes) };
+    };
+    const commit = (root: string) => {
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Alpha", "-c", "user.email=alpha@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", root, ...args], { encoding: "utf8" }).trim();
+      git("init", "--quiet");
+      git("add", ".");
+      git("commit", "--quiet", "-m", "Pin source fixture");
+      return git("rev-parse", "HEAD");
+    };
+    const board = "build/release/flag_values/cp2a/RELEASE_BOARD_API_LEVEL.textproto";
+    const vendor = "vendor/google_devices/stallion/vintf/vendor/manifest.xml";
+    put(sourceRoot, ".repo/manifests/default.xml", "<manifest/>");
+    put(sourceRoot, board, 'name: "RELEASE_BOARD_API_LEVEL"\nvalue: { string_value: "202604" }\n');
+    const manifest = { commit: commit(join(sourceRoot, ".repo/manifests")), tag: "android-17", tagObject: "1".repeat(40),
+      configuration: [put(sourceRoot, ".repo/manifest.xml", "<manifest/>"), put(sourceRoot, ".repo/project.list", "build/release\n")] };
+    const device = { codename: "stallion", androidRelease: "17" };
+    const vendorFile = put(sourceRoot, vendor, "<manifest><sepolicy><version>202604</version></sepolicy></manifest>");
+    const factory = put(directory, "factory.zip", "fixture factory");
+    const inventory = write(directory, "inventory.json", { schema: 1, target: "pixel10a", device, manifest,
+      factory: { filename: factory.path, ...factory }, projects: [{ path: "build/release", commit: commit(join(sourceRoot, "build/release")) }],
+      developmentOnly: false, releaseQualified: false, overrides: [], ignoredInputs: [], generated: { root: "vendor/google_devices/stallion", files: [vendorFile] } });
+    const inventorySha256 = digestOf(readFileSync(inventory));
+    const catalog = write(directory, "aosp.lock.json", { schemaVersion: 1, profiles: { pixel10a: { kind: "physical", manifest, targets: ["pixel10a"],
+      sourceInventory: { path: "inventory.json", sha256: inventorySha256 }, device: { ...device, sourceTarget: "pixel10a", vendorApiLevel: "202604" } } } });
+    const review = { catalog, catalogSha256: digestOf(readFileSync(catalog)), inventorySha256, releaseConfig: "cp2a", codename: "stallion" };
+    const inputs = { sourceRoot, factory: join(directory, factory.path), patches: [] };
+    const request = pixelSourceRequest(inputs, review);
+    const checked = await Effect.runPromise(verifyDeviceSource(request));
+    expect([checked.reference.sha256, checked.state.lock.digest, checked.state.verdict, checked.problems]).toEqual([review.catalogSha256, inventorySha256, "Match", []]);
+    expect(() => pixelSourceRequest(inputs, { ...review, inventorySha256: review.catalogSha256 })).toThrow("inventory");
+    expect(() => pixelSourceRequest(inputs, { ...review, catalog: inventory })).toThrow("catalog");
+    put(sourceRoot, board, 'name: "RELEASE_BOARD_API_LEVEL"\nvalue: { string_value: "202504" }\n');
+    put(sourceRoot, vendor, "<manifest><sepolicy><version>202504</version></sepolicy></manifest>");
+    expect((await Effect.runPromise(verifyDeviceSource(request))).problems).toEqual(expect.arrayContaining(["BoardApiDiffers", "VintfApiDiffers"]));
+    const production = await run("source-request", "--aosp-source", sourceRoot, "--factory-image", inputs.factory);
+    expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
+      boardConfiguration: board, vendorManifest: vendor, patches: [{ name: "soong-app-native" }] } });
+  });
 
   it("refuses an unreviewed or half-configured stage, naming every problem, before it reads any APK or source", async () => {
     // spec/app/image/index.md, "A production stage, and every listener image, needs a reviewed launcher descriptor and a product with no field unset": the Cuttlefish product's host packages are still UNSET.
