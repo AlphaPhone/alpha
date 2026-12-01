@@ -219,7 +219,8 @@ done
 **For each release**, promote the reviewed source to `main` and use the
 [launcher release procedure](../CONTRIBUTING.md#releasing).
 
-1. Review the unsigned candidate and the SHA-256 of its signing plan. Dispatch the
+1. Approve the queued `prepare` run on the main push, then review its unsigned receipt
+   and the SHA-256 of its signing plan. Dispatch the
    launcher workflow's `deliver` operation on `main`, then approve its protected job.
    Obtain the signed APK through the private storage receipt at its exact generation.
 2. On a phone, voice-qualify those exact bytes. Record the APK SHA-256 and every required
