@@ -16,6 +16,7 @@ import { at } from "../src/areas.ts";
 import alertOverlayArea from "../src/clock/alertOverlay.tsx";
 import clockCardsArea from "../src/clock/cards.tsx";
 import { WORLD_CITIES } from "../src/clock/cities.ts";
+import { deleteAlarmWithUndo } from "../src/clock/alarms.vibe";
 import clockArea from "../src/clock/index.tsx";
 import { createClockRecords } from "../src/clock/records.ts";
 import { activeClockRecords, activeClockTicks } from "../src/clock/shelf.vibe";
@@ -900,5 +901,37 @@ describe("Clock journeys", () => {
     const afterSecond = await session.runtime.runPromise(Alarms.Machine.use((m) => m.get()));
     expect(afterSecond.items).toHaveLength(0);
     expect(afterSecond.hasHidden).toBe(true);
+  });
+
+  it('Never leaves a stale Undo toast when two alarms are deleted concurrently or expire (spec/app/clock/alarms.md, "Deleting an alarm holds it for a five-second Undo window before committing removal")', async () => {
+    const when = Date.UTC(2026, 10, 24, 9, 30);
+    const session = await mountClock(when, emptyRemote(when));
+
+    for (const [count, label] of [[1, "Early alarm"], [2, "Late alarm"]] as const) {
+      await press("Add alarm");
+      await fill("Alarm label", label);
+      await pressOnTop("Save");
+      await session.waitFor(Alarms.Machine, (s) => s.items.length === count);
+    }
+
+    const [firstId, secondId] = (await session.runtime.runPromise(Alarms.Machine.use((m) => m.get()))).items.map((a) => a.id);
+    expect([firstId, secondId].every((id) => id !== undefined)).toBe(true);
+
+    await drawn(() => session.runtime.runPromise(Effect.all([
+      deleteAlarmWithUndo(firstId),
+      deleteAlarmWithUndo(secondId),
+    ], { concurrency: "unbounded" })));
+
+    const alarmsAfter = await session.runtime.runPromise(Alarms.Machine.use((m) => m.get()));
+    expect(alarmsAfter.items).toHaveLength(0);
+    expect(alarmsAfter.hasHidden).toBe(true);
+
+    await session.waitFor(Toasts.Machine, (t) => t.showing && t.current.undo && t.current.about === alarmsAfter.hidden.id && t.undos.length === 0);
+    const toastsWhileHidden = await session.runtime.runPromise(Toasts.Machine.use((m) => m.get()));
+    expect([toastsWhileHidden.current.about, toastsWhileHidden.undos.length]).toEqual([alarmsAfter.hidden.id, 0]);
+
+    await session.advance(5_000);
+    await session.waitFor(Alarms.Machine, (s) => !s.hasHidden);
+    await session.waitFor(Toasts.Machine, (t) => !t.showing && t.undos.length === 0);
   });
 });
