@@ -175,6 +175,7 @@ export interface PlannerMessage {
   readonly content: string;
   readonly name?: string;
   readonly toolCallId?: string;
+  readonly toolCalls?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly argumentsJSON: string }>;
 }
 
 /** Canonical JSON Schema tool specification exposed to both Local GGUF and Apple FoundationModels. */
@@ -282,6 +283,80 @@ export interface ElizaLocalLlmPlugin {
   ): Promise<{ remove(): Promise<void> }>;
 }
 
+/** Supported Direct-Key (BYOK) LLM provider presets on iOS. */
+export type ElizaDirectLlmProvider = "cerebras" | "openai" | "openrouter" | "anthropic" | "custom";
+
+/** Keychain-backed Direct-Key LLM configuration returned by `ElizaDirectLlm.getConfig()`. */
+export interface ElizaDirectLlmConfig {
+  readonly enabled: boolean;
+  readonly configured: boolean;
+  readonly provider: ElizaDirectLlmProvider;
+  readonly baseUrl: string;
+  readonly model: string;
+  readonly maskedKey: string;
+}
+
+/** Native iOS Direct-Key (BYOK) Keychain & URLSession streaming Capacitor bridge (`ElizaDirectLlm`). */
+export interface ElizaDirectLlmPlugin {
+  getConfig(): Promise<ElizaDirectLlmConfig>;
+  saveConfig(options: {
+    readonly enabled?: boolean;
+    readonly provider?: string;
+    readonly baseUrl?: string;
+    readonly model?: string;
+    readonly apiKey?: string;
+    readonly clearKey?: boolean;
+  }): Promise<{ readonly ok: boolean; readonly config: ElizaDirectLlmConfig; readonly error?: string }>;
+  clearConfig(): Promise<{ readonly ok: boolean; readonly config: ElizaDirectLlmConfig }>;
+  testConnection(options?: {
+    readonly provider?: string;
+    readonly baseUrl?: string;
+    readonly model?: string;
+    readonly apiKey?: string;
+  }): Promise<{ readonly ok: boolean; readonly latencyMs?: number; readonly models?: readonly string[]; readonly error?: string }>;
+  generateStream(options: {
+    readonly streamId: string;
+    readonly messages: ReadonlyArray<{
+      readonly role: string;
+      readonly content: string;
+      readonly name?: string;
+      readonly toolCallId?: string;
+      readonly toolCalls?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly argumentsJSON: string }>;
+    }>;
+    readonly systemPrompt?: string;
+    readonly tools?: ReadonlyArray<Record<string, unknown>>;
+    readonly maxTokens?: number;
+    readonly temperature?: number;
+  }): Promise<{ readonly streamId?: string; readonly started: boolean }>;
+  abort(options: { readonly streamId: string }): Promise<{ readonly aborted: boolean }>;
+  addListener(
+    eventName: "streamDelta" | "streamDone" | "streamError",
+    listener: (payload: Record<string, unknown>) => void,
+  ): Promise<{ remove(): Promise<void> }>;
+}
+
+/** Keychain-backed Direct-Key Cartesia neural TTS configuration returned by `ElizaDirectVoice.getVoiceConfig()`. */
+export interface ElizaDirectVoiceConfig {
+  readonly enabled: boolean;
+  readonly configured: boolean;
+  readonly provider: "cartesia" | "apple";
+  readonly modelId: string;
+  readonly voiceId: string;
+  readonly maskedKey: string;
+}
+
+/** Native iOS Direct-Key Cartesia Voice Keychain Capacitor bridge (`ElizaDirectVoice`). */
+export interface ElizaDirectVoicePlugin {
+  getVoiceConfig(): Promise<ElizaDirectVoiceConfig>;
+  saveVoiceConfig(options: {
+    readonly enabled?: boolean;
+    readonly apiKey?: string;
+    readonly clearKey?: boolean;
+    readonly modelId?: string;
+    readonly voiceId?: string;
+  }): Promise<{ readonly ok: boolean; readonly config: ElizaDirectVoiceConfig; readonly error?: string }>;
+}
+
 /** Optional native iOS QR code scanner Capacitor bridge (`ElizaQrScanner`). */
 export interface ElizaQrScannerPlugin {
   isAvailable?(): Promise<{ readonly available: boolean }>;
@@ -303,6 +378,7 @@ export type AlphaPairingParseResult =
 
 /** Injectable native bridges for deterministic unit testing and iOS Capacitor execution. */
 export interface IosAgentRuntimeDeps {
+  readonly directLlm?: ElizaDirectLlmPlugin;
   readonly foundationModel?: AppleFoundationModelPlugin;
   readonly localLlm?: ElizaLocalLlmPlugin;
   readonly photoGraph?: NativePhotoGraphBridge;
@@ -519,6 +595,42 @@ export function parseAlphaPairingUri(raw: string): AlphaPairingParseResult {
   };
 }
 
+/** Returns true when the native iOS `ElizaDirectLlm` Capacitor bridge is registered. */
+export function hasIosDirectLlmBridge(): boolean {
+  return isNativePluginAvailable("ElizaDirectLlm");
+}
+
+/** Returns the native iOS `ElizaDirectLlm` Capacitor plugin proxy when available. */
+export function getIosDirectLlmBridge(): ElizaDirectLlmPlugin | undefined {
+  if (!hasIosDirectLlmBridge()) return undefined;
+  return capacitorPlugin<ElizaDirectLlmPlugin>("ElizaDirectLlm");
+}
+
+/** Returns true when the native iOS `ElizaDirectVoice` Capacitor bridge is registered. */
+export function hasIosDirectVoiceBridge(): boolean {
+  return isNativePluginAvailable("ElizaDirectVoice");
+}
+
+/** Returns the native iOS `ElizaDirectVoice` Capacitor plugin proxy when available. */
+export function getIosDirectVoiceBridge(): ElizaDirectVoicePlugin | undefined {
+  if (!hasIosDirectVoiceBridge()) return undefined;
+  return capacitorPlugin<ElizaDirectVoicePlugin>("ElizaDirectVoice");
+}
+
+/** Format a clean display label for an active Direct-Key LLM provider and model. */
+export function formatDirectLlmEngineLabel(config: Pick<ElizaDirectLlmConfig, "provider" | "model">): string {
+  const providerNames: Readonly<Record<ElizaDirectLlmProvider, string>> = {
+    cerebras: "Cerebras",
+    openai: "OpenAI",
+    openrouter: "OpenRouter",
+    anthropic: "Anthropic",
+    custom: "Custom API",
+  };
+  const providerTitle = providerNames[config.provider] ?? "Direct API";
+  const model = config.model.trim();
+  return model !== "" ? `${providerTitle} (${model} · Direct Key)` : `${providerTitle} (Direct Key)`;
+}
+
 /** Returns true when the native iOS `ElizaLocalLlm` Capacitor bridge is registered. */
 export function hasIosLocalLlmBridge(): boolean {
   return isNativePluginAvailable("ElizaLocalLlm");
@@ -550,6 +662,10 @@ export async function scanAlphaPairingQr(): Promise<{
   } catch (cause) {
     return { ok: false, cancelled: false, error: cause instanceof Error ? cause.message : String(cause) };
   }
+}
+
+function resolveDefaultDirectLlm(): ElizaDirectLlmPlugin | undefined {
+  return getIosDirectLlmBridge();
 }
 
 function resolveDefaultFoundationModel(): AppleFoundationModelPlugin | undefined {
@@ -782,16 +898,23 @@ function parseStructuredToolCalls(raw: unknown): readonly ElizaLocalLlmToolCall[
   const calls: ElizaLocalLlmToolCall[] = [];
   for (const item of raw) {
     const rec = asRecord(item);
-    const name = asString(rec.name);
+    const fn = asRecord(rec.function);
+    const name = asString(rec.name) ?? asString(fn.name);
     if (!name) continue;
     const id = asString(rec.id) ?? `call_local_${calls.length + 1}`;
-    const argsObj = typeof rec.arguments === "object" && rec.arguments !== null && !Array.isArray(rec.arguments)
-      ? (rec.arguments as Record<string, unknown>)
-      : typeof rec.argumentsJSON === "string"
-        ? parseJsonRecord(rec.argumentsJSON)
-        : undefined;
-    const argumentsJSON = typeof rec.argumentsJSON === "string"
+    const rawArgs = rec.arguments ?? fn.arguments;
+    const rawArgsJson = typeof rec.argumentsJSON === "string"
       ? rec.argumentsJSON
+      : typeof rawArgs === "string"
+        ? rawArgs
+        : undefined;
+    const argsObj = typeof rawArgs === "object" && rawArgs !== null && !Array.isArray(rawArgs)
+      ? (rawArgs as Record<string, unknown>)
+      : rawArgsJson !== undefined
+        ? parseJsonRecord(rawArgsJson)
+        : undefined;
+    const argumentsJSON = rawArgsJson !== undefined
+      ? rawArgsJson
       : argsObj
         ? JSON.stringify(argsObj)
         : "{}";
@@ -867,28 +990,25 @@ function buildDynamicSystemPrompt(options: {
   readonly activeModelLabel: string;
   readonly nowDate: Date;
   readonly availableViews: readonly string[];
+  readonly isDirectKey?: boolean;
 }): string {
-  const nowIso = options.nowDate.toISOString();
+  const isoDate = options.nowDate.toISOString().slice(0, 10);
   const localNow = options.nowDate.toLocaleString("en-US", {
-    weekday: "long",
+    weekday: "short",
     year: "numeric",
-    month: "long",
+    month: "short",
     day: "numeric",
     hour: "numeric",
     minute: "2-digit",
   });
-  const viewsList = options.availableViews.length > 0 ? options.availableViews.join(", ") : DEFAULT_AVAILABLE_VIEWS.join(", ");
+  const viewsList = options.availableViews.length > 0 ? options.availableViews.join(",") : DEFAULT_AVAILABLE_VIEWS.join(",");
+  const identityLine = options.isDirectKey
+    ? `You are Alpha, a personal ElizaOS assistant on iPhone powered by ${options.activeModelLabel}. If asked your model, name ${options.activeModelLabel}.`
+    : `You are Alpha, a private on-device ElizaOS assistant on iPhone running ${options.activeModelLabel}. Never claim to be GPT, ChatGPT, OpenAI, or Claude; if asked your model, name ${options.activeModelLabel}.`;
   return [
-    `You are Alpha, an on-device ElizaOS (@elizaos/core) personal assistant running privately on this iPhone using ${options.activeModelLabel}.`,
-    `When asked what model or engine you are running on, state honestly that you are running on ${options.activeModelLabel}.`,
-    "Never claim to be GPT, GPT-4, GPT-5, ChatGPT, OpenAI, or Claude.",
-    `Current local date/time: ${localNow} (ISO: ${nowIso}).`,
-    `Available AlphaPhone views for the VIEWS tool: ${viewsList}.`,
-    "Tool-calling rules:",
-    "- Call tools whenever the user wants to open a view, or inspect/create/update/delete Notes, Clock timers or alarms, Reminders, Calendar events, Photo Memory Graph items, or Safari Co-Pilot tabs/pages.",
-    "- You may chain multiple tools across steps in one turn (for example, search Photo Memory Graph, then create a reminder and open the Reminders view).",
-    "- Never invent or fabricate tool results, counts, IDs, or user data; always call the relevant read tool first.",
-    "- After tools run, reply concisely in natural voice-friendly sentences with no raw markup or JSON.",
+    identityLine,
+    `Now: ${localNow} (${isoDate}). Views: ${viewsList}.`,
+    "Use tools to open views or read/edit Notes, Clock, Reminders, Calendar, Photos, and Safari; chain tools when needed. Never fabricate tool data. Reply concisely in plain text with no JSON or markup.",
   ].join("\n");
 }
 
@@ -907,14 +1027,20 @@ function formatAppleToolPromptSupplement(tools: readonly PlannerToolSpec[]): str
 function formatMessagesForPrompt(messages: readonly PlannerMessage[]): string {
   return messages
     .map((msg) => {
-      if (msg.role === "assistant") return `Alpha: ${msg.content}`;
+      if (msg.role === "assistant") {
+        const text = msg.content || (msg.toolCalls && msg.toolCalls.length > 0 ? formatAssistantToolCallsContent("", msg.toolCalls) : "");
+        return `Alpha: ${text}`;
+      }
       if (msg.role === "tool") return `Tool Result (${msg.name ?? "tool"}): ${msg.content}`;
       return `User: ${msg.content}`;
     })
     .join("\n");
 }
 
-function formatAssistantToolCallsContent(text: string, calls: readonly ElizaLocalLlmToolCall[]): string {
+function formatAssistantToolCallsContent(
+  text: string,
+  calls: ReadonlyArray<{ readonly name: string; readonly argumentsJSON: string; readonly arguments?: Record<string, unknown> }>,
+): string {
   if (text.trim() !== "") return text.trim();
   const payload = calls.map((call) => ({
     name: call.name,
@@ -1024,15 +1150,21 @@ function extractModelParams(params: unknown): {
     const row = asRecord(item);
     const roleRaw = typeof row.role === "string" ? row.role.toLowerCase() : "user";
     const content = typeof row.content === "string" ? row.content : "";
-    if (!content) continue;
+    const parsedToolCalls = parseStructuredToolCalls(row.toolCalls).map((tc) => ({
+      id: tc.id,
+      name: tc.name,
+      argumentsJSON: tc.argumentsJSON,
+    }));
+    if (!content && parsedToolCalls.length === 0) continue;
     if (roleRaw === "system") {
-      system = system ? `${system}\n${content}` : content;
+      if (content) system = system ? `${system}\n${content}` : content;
     } else if (roleRaw === "assistant" || roleRaw === "tool" || roleRaw === "user") {
       normalizedMessages.push({
         role: roleRaw,
         content,
         ...(asString(row.name) ? { name: asString(row.name) } : {}),
         ...(asString(row.toolCallId) ? { toolCallId: asString(row.toolCallId) } : {}),
+        ...(parsedToolCalls.length > 0 ? { toolCalls: parsedToolCalls } : {}),
       });
     }
   }
@@ -1081,7 +1213,9 @@ async function runLocalLlmStream(
   const chatMessages = input.messages.length > 0
     ? input.messages.map((m) => ({
         role: m.role,
-        content: m.content,
+        content: m.content === "" && m.role === "assistant" && m.toolCalls && m.toolCalls.length > 0
+          ? formatAssistantToolCallsContent("", m.toolCalls)
+          : m.content,
         ...(m.name ? { name: m.name } : {}),
         ...(m.toolCallId ? { toolCallId: m.toolCallId } : {}),
       }))
@@ -1164,6 +1298,125 @@ async function runLocalLlmStream(
           maxTokens: input.maxTokens,
           temperature: input.temperature,
           ...(toolPayloads.length > 0 ? { tools: toolPayloads } : {}),
+        });
+        if (settled || input.signal?.aborted) {
+          sendAbort();
+          finish(accumulated, [], false, "aborted");
+          return;
+        }
+        if (!started.started) {
+          finish("", [], true, "error");
+        }
+      } catch {
+        finish(accumulated, [], accumulated === "", "error");
+      }
+    })();
+  });
+}
+
+async function runDirectLlmStream(
+  bridge: ElizaDirectLlmPlugin,
+  input: {
+    readonly prompt: string;
+    readonly system: string;
+    readonly messages: readonly PlannerMessage[];
+    readonly tools: readonly PlannerToolSpec[];
+    readonly maxTokens?: number;
+    readonly temperature?: number;
+    readonly signal?: AbortSignal;
+    readonly onStreamChunk?: (chunk: string) => Promise<void> | void;
+  },
+): Promise<{ readonly text: string; readonly toolCalls: readonly ElizaLocalLlmToolCall[]; readonly failed: boolean; readonly finishReason: string }> {
+  if (input.signal?.aborted) {
+    return { text: "", toolCalls: [], failed: false, finishReason: "aborted" };
+  }
+  const streamId = `direct-${makeUuid().slice(0, 12)}`;
+  const chatMessages = input.messages.length > 0
+    ? input.messages.map((m) => ({
+        role: m.role,
+        content: m.content,
+        ...(m.name ? { name: m.name } : {}),
+        ...(m.toolCallId ? { toolCallId: m.toolCallId } : {}),
+        ...(m.toolCalls && m.toolCalls.length > 0 ? { toolCalls: m.toolCalls } : {}),
+      }))
+    : [{ role: "user", content: input.prompt }];
+  const toolPayloads: ReadonlyArray<Record<string, unknown>> = input.tools.map((t) => ({
+    name: t.name,
+    description: t.description,
+    parameters: t.parameters,
+  }));
+  return new Promise((resolve) => {
+    let settled = false;
+    let abortSent = false;
+    let accumulated = "";
+    let deltaHandle: { remove(): Promise<void> } | undefined;
+    let doneHandle: { remove(): Promise<void> } | undefined;
+    let errorHandle: { remove(): Promise<void> } | undefined;
+    const matchesStream = (payload: Record<string, unknown>) =>
+      payload.streamId === streamId || payload.id === streamId;
+    const sendAbort = () => {
+      if (abortSent) return;
+      abortSent = true;
+      void bridge.abort({ streamId }).catch(() => undefined);
+    };
+    const finish = (text: string, toolCalls: readonly ElizaLocalLlmToolCall[], failed: boolean, finishReason: string) => {
+      if (settled) return;
+      settled = true;
+      input.signal?.removeEventListener("abort", onAbort);
+      void deltaHandle?.remove().catch(() => undefined);
+      void doneHandle?.remove().catch(() => undefined);
+      void errorHandle?.remove().catch(() => undefined);
+      resolve({ text, toolCalls, failed, finishReason });
+    };
+    const onAbort = () => {
+      sendAbort();
+      finish(accumulated, [], false, "aborted");
+    };
+    input.signal?.addEventListener("abort", onAbort, { once: true });
+    if (input.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    void (async () => {
+      try {
+        deltaHandle = await bridge.addListener("streamDelta", (payload) => {
+          if (!matchesStream(payload) || settled || input.signal?.aborted) return;
+          const delta = typeof payload.delta === "string" ? payload.delta : "";
+          if (delta) {
+            accumulated += delta;
+            void input.onStreamChunk?.(delta);
+          }
+        });
+        if (settled) {
+          void deltaHandle.remove().catch(() => undefined);
+          return;
+        }
+        doneHandle = await bridge.addListener("streamDone", (payload) => {
+          if (!matchesStream(payload) || settled) return;
+          const finalText = typeof payload.text === "string" && payload.text !== "" ? payload.text : accumulated;
+          const toolCalls = parseStructuredToolCalls(payload.toolCalls);
+          const finishReason = asString(payload.finishReason) ?? (toolCalls.length > 0 ? "tool_calls" : "stop");
+          finish(finalText, toolCalls, false, finishReason);
+        });
+        if (settled) {
+          void doneHandle.remove().catch(() => undefined);
+          return;
+        }
+        errorHandle = await bridge.addListener("streamError", (payload) => {
+          if (!matchesStream(payload) || settled) return;
+          finish(accumulated, [], accumulated === "", "error");
+        });
+        if (settled || input.signal?.aborted) {
+          onAbort();
+          return;
+        }
+        const started = await bridge.generateStream({
+          streamId,
+          messages: chatMessages,
+          systemPrompt: input.system,
+          ...(toolPayloads.length > 0 ? { tools: toolPayloads } : {}),
+          ...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
+          ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
         });
         if (settled || input.signal?.aborted) {
           sendAbort();
@@ -1403,8 +1656,21 @@ function isPhotoMemoryQuestion(text: string): boolean {
   return /\b(photo|photos|picture|pictures|pic|pics|image|images|screenshot|screenshots|receipt|receipts|spend|spent|spending|deadline|deadlines|expir|return\s+by|restaurant|cafe|coffee|spot|spots|place|places|saved|memory\s+graph|memories|trip|flight|ticket|tickets|boarding|hotel|airbnb|parking|wifi|password|invoice|order|bought|purchased)\b/i.test(text);
 }
 
+const GENERIC_GREETING_ONLY_RE =
+  /^(?:hi|hello|hey|greetings|good\s+(?:morning|afternoon|evening))(?:\s+there)?[!.,\s]*(?:(?:how\s+(?:can|may)\s+i\s+(?:help|assist)\s+you|what\s+can\s+i\s+(?:help\s+you\s+with|do\s+for\s+you))(?:\s+today)?[?!.\s]*)?$/i;
+
+function isGenericGreetingOnly(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed === "" || trimmed.length > 90) return false;
+  return GENERIC_GREETING_ONLY_RE.test(trimmed);
+}
+
 function isPoisonedFallbackMessage(text: string): boolean {
-  return text.startsWith("Running on-device ElizaOS Core");
+  return (
+    text.startsWith("Running on-device ElizaOS Core") ||
+    text.startsWith("I couldn't answer that directly on-device") ||
+    text.startsWith("Apple FoundationModels isn't available on this device/simulator.")
+  );
 }
 
 function readActionParams(options: unknown): Record<string, unknown> {
@@ -1500,7 +1766,7 @@ function buildAlphaViewsPlugin(): Plugin {
       const available = Array.isArray(meta.availableViews)
         ? meta.availableViews.filter((v): v is string => typeof v === "string")
         : undefined;
-      const requested = asString(params.viewId) ?? asString(params.view) ?? "";
+      const requested = asString(params.viewId) ?? asString(params.view) ?? asString(params.target) ?? asString(params.app) ?? "";
       const target = resolveViewByIdOrAlias(requested, available);
       if (!target) {
         return Promise.resolve({
@@ -2305,12 +2571,13 @@ function sanitizeReminderItemPatch(body: Record<string, unknown>): Partial<Remin
   return patch;
 }
 
-/** Real in-process `@elizaos/core` agent host with multi-step tool-calling planner for Local GGUF and Apple FoundationModels. */
+/** Real in-process `@elizaos/core` agent host with multi-step tool-calling planner for Direct-Key, Local GGUF, and Apple FoundationModels. */
 export class IosElizaAgentHost {
   readonly notes: IosNotesStore;
   readonly clock: IosClockStore;
   readonly reminders: IosRemindersStore;
   readonly conversations: IosConversationStore;
+  private readonly directLlm: ElizaDirectLlmPlugin | undefined;
   private readonly foundationModel: AppleFoundationModelPlugin | undefined;
   private readonly localLlm: ElizaLocalLlmPlugin | undefined;
   private readonly photoGraph: NativePhotoGraphBridge | undefined;
@@ -2326,6 +2593,7 @@ export class IosElizaAgentHost {
   private readonly inflightTurns = new Map<string, Promise<TurnExecutionResult>>();
   private readonly turnActionResults = new Map<string, ReadonlyArray<Record<string, unknown>>>();
   private activeModelSignal: AbortSignal | undefined;
+  private activeDirectLlmConfig: ElizaDirectLlmConfig | undefined;
   private activeLocalModelId: string | undefined;
   private lastModelStep: ModelStepOutcome = { text: "", toolCalls: [], engine: "", finishReason: "" };
   private modelStatusCache: { readonly available: boolean; readonly engine: string; readonly modelId: string } = {
@@ -2340,6 +2608,7 @@ export class IosElizaAgentHost {
     this.clock = deps.clock ?? new IosClockStore(this.nativeStore);
     this.reminders = deps.reminders ?? new IosRemindersStore(this.nativeStore);
     this.conversations = deps.conversations ?? new IosConversationStore(this.nativeStore);
+    this.directLlm = deps.directLlm ?? resolveDefaultDirectLlm();
     this.foundationModel = deps.foundationModel ?? resolveDefaultFoundationModel();
     this.localLlm = deps.localLlm ?? resolveDefaultLocalLlm();
     this.photoGraph = deps.photoGraph ?? resolveDefaultPhotoGraph();
@@ -2389,13 +2658,22 @@ export class IosElizaAgentHost {
   }> {
     const rt = await this.ensureRuntime();
     await this.refreshModelAvailability();
-    const usingLocalGguf = Boolean(this.activeLocalModelId);
+    const directConfig = this.activeDirectLlmConfig;
+    const usingLocalGguf = !directConfig && Boolean(this.activeLocalModelId);
     return {
       runtimeKind: "elizaos-core-in-process",
       agentId: rt.agentId,
-      modelProvider: usingLocalGguf ? "eliza-local-llm" : "apple-foundation-models",
-      modelAvailable: usingLocalGguf ? true : this.modelStatusCache.available,
-      modelEngine: usingLocalGguf ? `Local GGUF (${this.activeLocalModelId})` : this.modelStatusCache.engine,
+      modelProvider: directConfig
+        ? `eliza-direct-${directConfig.provider}`
+        : usingLocalGguf
+          ? "eliza-local-llm"
+          : "apple-foundation-models",
+      modelAvailable: directConfig || usingLocalGguf ? true : this.modelStatusCache.available,
+      modelEngine: directConfig
+        ? formatDirectLlmEngineLabel(directConfig)
+        : usingLocalGguf
+          ? `Local GGUF (${this.activeLocalModelId})`
+          : this.modelStatusCache.engine,
       plugins: rt.plugins.map((p) => p.name),
       actions: rt.actions.map((a) => a.name),
       providers: rt.providers.map((p) => p.name),
@@ -2416,9 +2694,11 @@ export class IosElizaAgentHost {
     }
     if (pathname === "/api/status") {
       await this.refreshModelAvailability();
-      const activeEngine = this.activeLocalModelId
-        ? `Local GGUF (${this.activeLocalModelId})`
-        : this.modelStatusCache.engine;
+      const activeEngine = this.activeDirectLlmConfig
+        ? formatDirectLlmEngineLabel(this.activeDirectLlmConfig)
+        : this.activeLocalModelId
+          ? `Local GGUF (${this.activeLocalModelId})`
+          : this.modelStatusCache.engine;
       return {
         status: 200,
         data: {
@@ -2429,6 +2709,14 @@ export class IosElizaAgentHost {
           agentName: ALPHA_CHARACTER.name,
           engine: activeEngine,
           runtime: "elizaos-core",
+          ...(this.activeDirectLlmConfig
+            ? {
+                directKey: {
+                  provider: this.activeDirectLlmConfig.provider,
+                  model: this.activeDirectLlmConfig.model,
+                },
+              }
+            : {}),
         },
       };
     }
@@ -2590,6 +2878,53 @@ export class IosElizaAgentHost {
     const allowedToolNames = extracted.tools.length > 0 ? new Set(extracted.tools.map((t) => t.name)) : undefined;
     this.lastModelStep = { text: "", toolCalls: [], engine: "", finishReason: "" };
 
+    if (this.directLlm) {
+      const directConfig = await this.directLlm.getConfig().catch(() => undefined);
+      if (directConfig && directConfig.enabled && directConfig.configured) {
+        this.activeDirectLlmConfig = directConfig;
+        const directLabel = formatDirectLlmEngineLabel(directConfig);
+        const effectiveSystem = extracted.system || buildDynamicSystemPrompt({
+          activeModelLabel: directLabel,
+          nowDate: new Date(),
+          availableViews: DEFAULT_AVAILABLE_VIEWS,
+          isDirectKey: true,
+        });
+        const directResult = await runDirectLlmStream(this.directLlm, {
+          prompt: extracted.prompt,
+          system: effectiveSystem,
+          messages: extracted.messages,
+          tools: extracted.tools,
+          maxTokens: extracted.maxTokens,
+          temperature: extracted.temperature,
+          signal: effectiveSignal,
+          onStreamChunk: extracted.onStreamChunk
+            ? (delta) => extracted.onStreamChunk?.(delta)
+            : undefined,
+        });
+        if (!directResult.failed || directResult.text !== "" || directResult.toolCalls.length > 0 || effectiveSignal?.aborted) {
+          const parsed = parsePlannerToolCallsFromText(directResult.text, allowedToolNames);
+          const mergedCalls = mergeStepToolCalls(directResult.toolCalls, parsed.toolCalls);
+          this.lastModelStep = {
+            text: parsed.visibleText,
+            toolCalls: mergedCalls,
+            engine: directLabel,
+            finishReason: mergedCalls.length > 0 ? "tool_calls" : directResult.finishReason,
+          };
+          return parsed.visibleText;
+        }
+        this.lastModelStep = {
+          text: "",
+          toolCalls: [],
+          engine: directLabel,
+          finishReason: directResult.finishReason || "error",
+        };
+      } else {
+        this.activeDirectLlmConfig = undefined;
+      }
+    } else {
+      this.activeDirectLlmConfig = undefined;
+    }
+
     if (this.localLlm) {
       const localStatus = await this.localLlm.getStatus().catch(() => undefined);
       const activeId = typeof localStatus?.activeModelId === "string" ? localStatus.activeModelId.trim() : "";
@@ -2623,6 +2958,12 @@ export class IosElizaAgentHost {
           };
           return parsed.visibleText;
         }
+        this.lastModelStep = {
+          text: "",
+          toolCalls: [],
+          engine: formatActiveEngineDisplayName(activeId),
+          finishReason: localResult.finishReason || "error",
+        };
       } else {
         this.activeLocalModelId = undefined;
       }
@@ -2694,6 +3035,14 @@ export class IosElizaAgentHost {
   }
 
   private async refreshModelAvailability(): Promise<void> {
+    if (this.directLlm) {
+      const directConfig = await this.directLlm.getConfig().catch(() => undefined);
+      this.activeDirectLlmConfig = directConfig && directConfig.enabled && directConfig.configured
+        ? directConfig
+        : undefined;
+    } else {
+      this.activeDirectLlmConfig = undefined;
+    }
     if (this.localLlm) {
       const localStatus = await this.localLlm.getStatus().catch(() => undefined);
       const activeId = typeof localStatus?.activeModelId === "string" ? localStatus.activeModelId.trim() : "";
@@ -2848,13 +3197,14 @@ export class IosElizaAgentHost {
 
       const state: State = await rt.composeState(incomingMemory);
       await this.refreshModelAvailability();
+      const directActive = Boolean(this.activeDirectLlmConfig);
       const localActive = Boolean(this.activeLocalModelId);
       const foundationAvailable = Boolean(this.foundationModel && this.modelStatusCache.available);
 
-      const planned = localActive || foundationAvailable
+      const planned = directActive || localActive || foundationAvailable
         ? await this.planTurn({
             rt,
-            history: conv.messages.slice(-8),
+            history: conv.messages.slice(-12),
             userText,
             incomingMemory,
             state,
@@ -2920,25 +3270,36 @@ export class IosElizaAgentHost {
   }): Promise<{ readonly text: string; readonly engine?: string; readonly actionResults: ReadonlyArray<Record<string, unknown>> }> {
     const toolSpecs = buildPlannerToolSpecs(input.rt.actions, input.availableViews);
     const actionMap = new Map<string, Action>(input.rt.actions.map((a) => [a.name, a]));
+    const usingDirectKey = Boolean(this.activeDirectLlmConfig);
+    const usingLocalGguf = !usingDirectKey && Boolean(this.activeLocalModelId);
+    const hasLargeContext = usingDirectKey || usingLocalGguf;
+    const maxHistoryTurns = hasLargeContext ? 8 : 4;
+    const maxHistoryChars = hasLargeContext ? 400 : 240;
     const cleanHistory = input.history
       .filter((m) => m.text.trim() !== "" && !isPoisonedFallbackMessage(m.text))
-      .slice(-6);
+      .slice(-maxHistoryTurns);
+    const currentUserMessage: PlannerMessage = { role: "user", content: input.userText };
     const messages: PlannerMessage[] = [
       ...cleanHistory.map((m): PlannerMessage => ({
         role: m.role === "assistant" ? "assistant" : "user",
-        content: m.text.slice(0, 400),
+        content: m.text.slice(0, maxHistoryChars),
       })),
-      { role: "user", content: input.userText },
+      currentUserMessage,
     ];
-    const activeLabel = formatActiveEngineDisplayName(this.activeLocalModelId, this.modelStatusCache.engine);
+    let turnStartIdx = messages.length - 1;
+    const activeLabel = this.activeDirectLlmConfig
+      ? formatDirectLlmEngineLabel(this.activeDirectLlmConfig)
+      : formatActiveEngineDisplayName(this.activeLocalModelId, this.modelStatusCache.engine);
     const systemPrompt = buildDynamicSystemPrompt({
       activeModelLabel: activeLabel,
       nowDate: new Date(),
       availableViews: input.availableViews,
+      isDirectKey: usingDirectKey,
     });
 
     const actionResults: Record<string, unknown>[] = [];
     const executedSummaries: string[] = [];
+    let hasReadToolExecuted = false;
     let usedEngine: string | undefined;
     let finalReply = "";
     let reachedNaturalStop = false;
@@ -2951,15 +3312,16 @@ export class IosElizaAgentHost {
         if (input.signal?.aborted) {
           return { text: finalReply, engine: usedEngine, actionResults };
         }
+        const deferMutationReplyStream = step > 0 && executedSummaries.length > 0 && !hasReadToolExecuted;
         const gate = new ToolSafeStreamGate(input.onToken, input.signal);
-        const stepOutcome = await this.invokePlannerModelStep({
+        let stepOutcome = await this.invokePlannerModelStep({
           rt: input.rt,
           systemPrompt,
           messages,
           tools: toolSpecs,
           temperature: 0,
           stream: input.onToken !== undefined,
-          onDelta: (delta) => gate.push(delta),
+          onDelta: deferMutationReplyStream ? () => undefined : (delta) => gate.push(delta),
           signal: input.signal,
         });
         if (stepOutcome.engine) usedEngine = stepOutcome.engine;
@@ -2967,21 +3329,70 @@ export class IosElizaAgentHost {
           return { text: gate.streamed.trim() || stepOutcome.text, engine: usedEngine, actionResults };
         }
 
-        if (stepOutcome.toolCalls.length === 0) {
-          if (stepOutcome.text !== "") {
-            gate.flushFinal(stepOutcome.text);
-            finalReply = stepOutcome.text;
-            reachedNaturalStop = true;
-            break;
-          }
-          if (step === 0) {
+        if (stepOutcome.toolCalls.length === 0 && stepOutcome.text === "" && step === 0) {
+          if (stepOutcome.finishReason === "guardrail") {
             const recovered = await this.runGuardrailCleanRetry(input.rt, systemPrompt, input.userText, input.onToken, input.signal);
             if (recovered.text !== "") {
               finalReply = recovered.text;
               usedEngine = recovered.engine || usedEngine;
               reachedNaturalStop = true;
+            }
+            break;
+          }
+          const compactGate = new ToolSafeStreamGate(input.onToken, input.signal);
+          const compactOutcome = await this.invokePlannerModelStep({
+            rt: input.rt,
+            systemPrompt,
+            messages: [currentUserMessage],
+            tools: toolSpecs,
+            temperature: 0,
+            stream: input.onToken !== undefined,
+            onDelta: (delta) => compactGate.push(delta),
+            signal: input.signal,
+          });
+          if (compactOutcome.engine) usedEngine = compactOutcome.engine;
+          if (input.signal?.aborted) {
+            return { text: compactGate.streamed.trim() || compactOutcome.text, engine: usedEngine, actionResults };
+          }
+          messages.splice(0, messages.length, currentUserMessage);
+          turnStartIdx = 0;
+          if (compactOutcome.toolCalls.length > 0) {
+            stepOutcome = compactOutcome;
+          } else if (compactOutcome.text !== "") {
+            compactGate.flushFinal(compactOutcome.text);
+            finalReply = compactOutcome.text;
+            reachedNaturalStop = true;
+            break;
+          } else if (compactOutcome.finishReason === "guardrail") {
+            const recovered = await this.runGuardrailCleanRetry(input.rt, systemPrompt, input.userText, input.onToken, input.signal);
+            if (recovered.text !== "") {
+              finalReply = recovered.text;
+              usedEngine = recovered.engine || usedEngine;
+              reachedNaturalStop = true;
+            }
+            break;
+          } else {
+            break;
+          }
+        }
+
+        if (stepOutcome.toolCalls.length === 0) {
+          if (stepOutcome.text !== "") {
+            if (deferMutationReplyStream && isGenericGreetingOnly(stepOutcome.text)) {
+              finalReply = executedSummaries.join(" ");
+              input.onToken?.(finalReply);
+              reachedNaturalStop = true;
               break;
             }
+            gate.flushFinal(stepOutcome.text);
+            finalReply = stepOutcome.text;
+            reachedNaturalStop = true;
+            break;
+          }
+          if (step > 0 && executedSummaries.length > 0 && !hasReadToolExecuted) {
+            finalReply = executedSummaries.join(" ");
+            input.onToken?.(finalReply);
+            reachedNaturalStop = true;
           }
           break;
         }
@@ -2994,7 +3405,8 @@ export class IosElizaAgentHost {
         prevStepCallSignature = stepSignature;
         messages.push({
           role: "assistant",
-          content: formatAssistantToolCallsContent(stepOutcome.text, dedupedCalls),
+          content: usingDirectKey ? stepOutcome.text.trim() : formatAssistantToolCallsContent(stepOutcome.text, dedupedCalls),
+          toolCalls: dedupedCalls.map((call) => ({ id: call.id, name: call.name, argumentsJSON: call.argumentsJSON })),
         });
 
         const batchResults = await this.executeToolBatch({
@@ -3007,6 +3419,7 @@ export class IosElizaAgentHost {
         });
         for (const entry of batchResults) {
           actionResults.push(entry.recorded);
+          if (READ_ONLY_TOOL_NAMES.has(entry.toolName)) hasReadToolExecuted = true;
           if (entry.summaryText) executedSummaries.push(entry.summaryText);
           messages.push({
             role: "tool",
@@ -3015,13 +3428,30 @@ export class IosElizaAgentHost {
             content: entry.toolContent,
           });
         }
+
+        if (
+          !hasLargeContext &&
+          step === 0 &&
+          batchResults.length === 1 &&
+          batchResults[0]?.toolName === "VIEWS" &&
+          batchResults[0].success &&
+          batchResults[0].summaryText !== ""
+        ) {
+          finalReply = batchResults[0].summaryText;
+          input.onToken?.(finalReply);
+          reachedNaturalStop = true;
+          break;
+        }
       }
 
       if (!reachedNaturalStop && !input.signal?.aborted && actionResults.length > 0) {
+        const turnMessages = messages.slice(turnStartIdx);
+        const summaryContext = hasLargeContext ? messages : turnMessages;
         const summaryMessages: PlannerMessage[] = [
-          ...messages,
+          ...summaryContext,
           { role: "user", content: "Summarize the completed actions and findings above concisely for the user." },
         ];
+        const deferSummaryStream = executedSummaries.length > 0 && !hasReadToolExecuted;
         const summaryGate = new ToolSafeStreamGate(input.onToken, input.signal);
         const summaryStep = await this.invokePlannerModelStep({
           rt: input.rt,
@@ -3030,14 +3460,14 @@ export class IosElizaAgentHost {
           tools: [],
           temperature: 0.2,
           stream: input.onToken !== undefined,
-          onDelta: (delta) => summaryGate.push(delta),
+          onDelta: deferSummaryStream ? () => undefined : (delta) => summaryGate.push(delta),
           signal: input.signal,
         });
         if (summaryStep.engine) usedEngine = summaryStep.engine;
-        if (summaryStep.text !== "") {
+        if (summaryStep.text !== "" && !(deferSummaryStream && isGenericGreetingOnly(summaryStep.text))) {
           summaryGate.flushFinal(summaryStep.text);
           finalReply = summaryStep.text;
-        } else {
+        } else if (executedSummaries.length > 0) {
           finalReply = executedSummaries.join(" ");
           input.onToken?.(finalReply);
         }
@@ -3078,6 +3508,15 @@ export class IosElizaAgentHost {
           content: m.content,
           ...(m.name ? { name: m.name } : {}),
           ...(m.toolCallId ? { toolCallId: m.toolCallId } : {}),
+          ...(m.toolCalls && m.toolCalls.length > 0
+            ? {
+                toolCalls: m.toolCalls.map((tc) => ({
+                  id: tc.id,
+                  name: tc.name,
+                  arguments: tc.argumentsJSON,
+                })),
+              }
+            : {}),
         })),
         system: input.systemPrompt,
         tools: input.tools.map((t) => ({
@@ -3140,6 +3579,7 @@ export class IosElizaAgentHost {
     readonly toolContent: string;
     readonly recorded: Record<string, unknown>;
     readonly summaryText: string;
+    readonly success: boolean;
   }>> {
     const results: Array<{
       readonly toolName: string;
@@ -3147,6 +3587,7 @@ export class IosElizaAgentHost {
       readonly toolContent: string;
       readonly recorded: Record<string, unknown>;
       readonly summaryText: string;
+      readonly success: boolean;
     }> = [];
     let idx = 0;
     while (idx < input.calls.length) {
@@ -3186,6 +3627,7 @@ export class IosElizaAgentHost {
     readonly toolContent: string;
     readonly recorded: Record<string, unknown>;
     readonly summaryText: string;
+    readonly success: boolean;
   }> {
     const parsedArgs = call.arguments ?? parseJsonRecord(call.argumentsJSON) ?? {};
     const action = actionMap.get(call.name);
@@ -3206,6 +3648,7 @@ export class IosElizaAgentHost {
           },
         },
         summaryText: "",
+        success: false,
       };
     }
 
@@ -3235,6 +3678,7 @@ export class IosElizaAgentHost {
         },
       },
       summaryText: actionResult.success && actionResult.text ? actionResult.text : "",
+      success: actionResult.success,
     };
   }
 

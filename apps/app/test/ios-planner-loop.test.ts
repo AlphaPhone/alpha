@@ -1,5 +1,6 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
 import { describe, expect, it } from "vitest";
+import { delivery, preparedIn } from "../src/assistant/views.vibe";
 import {
   IosClockStore,
   IosConversationStore,
@@ -9,6 +10,8 @@ import {
   hydrateFromNativeStore,
   parsePlannerToolCallsFromText,
   type AppleFoundationModelPlugin,
+  type ElizaDirectLlmConfig,
+  type ElizaDirectLlmPlugin,
   type ElizaLocalLlmPlugin,
   type ElizaNativeCalendarPlugin,
   type ElizaNativeNotificationsPlugin,
@@ -671,5 +674,507 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
 
     const calHttp = await host.request({ method: "GET", path: "/api/calendar/events" });
     expect(calHttp.data).toEqual({ available: false, events: [] });
+  });
+
+  it("retries context_limit on Step 0 WITH tools intact and trimmed history, and satisfies assistant.vibe VIEWS navigationBinding", async () => {
+    const toolStepRequests: Array<{
+      readonly systemPrompt?: string;
+      readonly messages: ReadonlyArray<{ readonly role: string; readonly content: string; readonly name?: string }>;
+      readonly tools: ReadonlyArray<{ readonly name: string }>;
+    }> = [];
+    let generateFallbackCalls = 0;
+
+    const contextLimitRecoveringModel: AppleFoundationModelPlugin = {
+      isAvailable: () => Promise.resolve({
+        available: true,
+        engine: "Apple FoundationModels (On-Device)",
+        modelId: "apple-foundation-models",
+      }),
+      generate: () => {
+        generateFallbackCalls += 1;
+        return Promise.resolve({
+          text: "Should not strip tools on context_limit.",
+          engine: "Apple FoundationModels (On-Device)",
+          available: true,
+          finishReason: "stop",
+        });
+      },
+      generateWithTools: (options) => {
+        toolStepRequests.push({
+          systemPrompt: options.systemPrompt,
+          messages: options.messages,
+          tools: options.tools,
+        });
+        if (toolStepRequests.length === 1) {
+          return Promise.resolve({
+            text: "",
+            toolCalls: [],
+            engine: "Apple FoundationModels (On-Device)",
+            available: true,
+            finishReason: "context_limit",
+          });
+        }
+        return Promise.resolve({
+          text: "",
+          toolCalls: [{ id: "afm-nav-home", name: "VIEWS", argumentsJSON: JSON.stringify({ viewId: "home" }) }],
+          engine: "Apple FoundationModels (On-Device)",
+          available: true,
+          finishReason: "tool_calls",
+        });
+      },
+      generateStream: () => Promise.resolve({ id: "unused", started: false }),
+      abort: () => Promise.resolve({ aborted: true }),
+      embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
+      addListener: () => Promise.resolve({ remove: () => Promise.resolve() }),
+    };
+
+    const conversations = new IosConversationStore();
+    const longFiller = "x".repeat(360);
+    conversations.append(
+      "conv-ctx-limit",
+      [
+        { id: "h1", role: "user", text: "Old turn 1", timestamp: 1000 },
+        { id: "h2", role: "assistant", text: "Old reply 1", timestamp: 1001 },
+        { id: "h3", role: "user", text: `Long turn ${longFiller}`, timestamp: 1002 },
+        { id: "h4", role: "assistant", text: "I couldn't answer that directly on-device — try rephrasing.", timestamp: 1003 },
+        { id: "h5", role: "user", text: "Turn 3", timestamp: 1004 },
+        { id: "h6", role: "assistant", text: "Reply 3", timestamp: 1005 },
+        { id: "h7", role: "user", text: "Turn 4", timestamp: 1006 },
+        { id: "h8", role: "assistant", text: "Reply 4", timestamp: 1007 },
+      ],
+      "Old turn 1",
+    );
+
+    const host = new IosElizaAgentHost({
+      foundationModel: contextLimitRecoveringModel,
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations,
+    });
+
+    const viewsMetadata = delivery("renderer-assistant-vibe", ["home", "notes", "reminders"]);
+    const sseChunks: string[] = [];
+    await host.stream(
+      {
+        method: "POST",
+        path: "/api/conversations/conv-ctx-limit/messages/stream",
+        body: { text: "Go home", metadata: viewsMetadata },
+      },
+      (chunk) => sseChunks.push(chunk),
+    );
+
+    expect(generateFallbackCalls).toBe(0);
+    expect(toolStepRequests).toHaveLength(2);
+    expect((toolStepRequests[0]?.systemPrompt ?? "").length).toBeLessThanOrEqual(650);
+    expect(toolStepRequests[0]?.messages).toHaveLength(5);
+    expect(toolStepRequests[0]?.messages.slice(0, 4).every((m) => m.content.length <= 240)).toBe(true);
+    expect(toolStepRequests[0]?.messages.some((m) => m.content.includes("I couldn't answer that"))).toBe(false);
+    expect(toolStepRequests[0]?.tools.some((t) => t.name === "VIEWS")).toBe(true);
+
+    expect(toolStepRequests[1]?.messages).toEqual([{ role: "user", content: "Go home" }]);
+    expect(toolStepRequests[1]?.tools.length).toBe(toolStepRequests[0]?.tools.length);
+    expect(toolStepRequests[1]?.tools.some((t) => t.name === "VIEWS")).toBe(true);
+
+    const events = sseChunks
+      .map((line) => line.replace(/^data:\s*/, "").trim())
+      .filter(Boolean)
+      .map((json) => JSON.parse(json) as Record<string, unknown>);
+    const done = events.find((e) => e.type === "done") as {
+      readonly fullText: string;
+      readonly actionResults: ReadonlyArray<{ readonly action: string; readonly data: unknown }>;
+    };
+    expect(done.fullText).toBe("Going Home.");
+
+    const handoff = preparedIn(done.actionResults, "renderer-assistant-vibe");
+    expect(handoff).toBeDefined();
+    expect(handoff?.navigationBinding).toMatchObject({
+      clientId: "renderer-assistant-vibe",
+      viewId: "home",
+      viewType: "gui",
+      installationId: "alpha-ios-1",
+    });
+    expect(handoff?.navigationBinding.requestId).toMatch(/^ios-nav-/);
+    expect(preparedIn(done.actionResults, "other-renderer")).toBeUndefined();
+  });
+
+  it("performs clean guardrail retry without tools only when Step 0 finishes with guardrail", async () => {
+    const toolCalls: number[] = [];
+    const plainPrompts: Array<{ readonly systemPrompt?: string; readonly prompt: string }> = [];
+
+    const guardrailModel: AppleFoundationModelPlugin = {
+      isAvailable: () => Promise.resolve({
+        available: true,
+        engine: "Apple FoundationModels (On-Device)",
+        modelId: "apple-foundation-models",
+      }),
+      generate: (options) => {
+        plainPrompts.push({ systemPrompt: options.systemPrompt, prompt: options.prompt });
+        return Promise.resolve({
+          text: "Clean guardrail recovery reply.",
+          engine: "Apple FoundationModels (On-Device)",
+          available: true,
+          finishReason: "stop",
+        });
+      },
+      generateWithTools: (options) => {
+        toolCalls.push(options.tools.length);
+        return Promise.resolve({
+          text: "",
+          toolCalls: [],
+          engine: "Apple FoundationModels (On-Device)",
+          available: true,
+          finishReason: "guardrail",
+        });
+      },
+      generateStream: () => Promise.resolve({ id: "unused", started: false }),
+      abort: () => Promise.resolve({ aborted: true }),
+      embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
+      addListener: () => Promise.resolve({ remove: () => Promise.resolve() }),
+    };
+
+    const host = new IosElizaAgentHost({
+      foundationModel: guardrailModel,
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+
+    const res = await host.request({
+      method: "POST",
+      path: "/api/conversations/conv-guardrail-tool-retry/messages",
+      body: { text: "Tell me a fun fact" },
+    });
+    const data = res.data as { readonly text: string };
+    expect(data.text).toBe("Clean guardrail recovery reply.");
+    expect(toolCalls).toHaveLength(1);
+    expect(toolCalls[0]).toBeGreaterThan(0);
+    expect(plainPrompts).toHaveLength(1);
+    expect(plainPrompts[0]?.prompt).toBe("Tell me a fun fact");
+    expect(plainPrompts[0]?.systemPrompt).not.toContain("Available tools:");
+  });
+
+  it("falls back to executed action summaries when Step 1 returns greeting-only or empty after mutations, while preserving read-tool synthesis", async () => {
+    const step1Replies: ReadonlyArray<{ readonly text: string; readonly finishReason: string }> = [
+      { text: "Hi! How can I help you?", finishReason: "stop" },
+      { text: "", finishReason: "error" },
+    ];
+    let mutationTurn = 0;
+
+    const foundationMutationModel: AppleFoundationModelPlugin = {
+      isAvailable: () => Promise.resolve({
+        available: true,
+        engine: "Apple FoundationModels (On-Device)",
+        modelId: "apple-foundation-models",
+      }),
+      generate: () => Promise.resolve({
+        text: "",
+        engine: "Apple FoundationModels (On-Device)",
+        available: true,
+        finishReason: "error",
+      }),
+      generateWithTools: (options) => {
+        const hasToolMsg = options.messages.some((m) => m.role === "tool");
+        if (!hasToolMsg) {
+          const userMsg = options.messages[options.messages.length - 1]?.content ?? "";
+          if (userMsg.includes("Milk")) {
+            return Promise.resolve({
+              text: "",
+              toolCalls: [{ id: "m-note", name: "NOTES_CREATE", argumentsJSON: JSON.stringify({ title: "Milk", body: "Oat milk" }) }],
+              engine: "Apple FoundationModels (On-Device)",
+              available: true,
+              finishReason: "tool_calls",
+            });
+          }
+          if (userMsg.includes("package")) {
+            return Promise.resolve({
+              text: "",
+              toolCalls: [{ id: "m-rem", name: "REMINDERS_CREATE", argumentsJSON: JSON.stringify({ title: "Pick up package" }) }],
+              engine: "Apple FoundationModels (On-Device)",
+              available: true,
+              finishReason: "tool_calls",
+            });
+          }
+          return Promise.resolve({
+            text: "",
+            toolCalls: [{ id: "m-search", name: "MEMORY_GRAPH_SEARCH", argumentsJSON: JSON.stringify({ query: "Zara" }) }],
+            engine: "Apple FoundationModels (On-Device)",
+            available: true,
+            finishReason: "tool_calls",
+          });
+        }
+        if (options.messages.some((m) => m.role === "tool" && m.name === "MEMORY_GRAPH_SEARCH")) {
+          if (!options.messages.some((m) => m.role === "tool" && m.name === "REMINDERS_CREATE")) {
+            return Promise.resolve({
+              text: "",
+              toolCalls: [
+                { id: "m-chain-rem", name: "REMINDERS_CREATE", argumentsJSON: JSON.stringify({ title: "Return Zara receipt" }) },
+                { id: "m-chain-view", name: "VIEWS", argumentsJSON: JSON.stringify({ viewId: "reminders" }) },
+              ],
+              engine: "Apple FoundationModels (On-Device)",
+              available: true,
+              finishReason: "tool_calls",
+            });
+          }
+          return Promise.resolve({
+            text: "Found your Zara receipt, created the return reminder, and opened Reminders.",
+            toolCalls: [],
+            engine: "Apple FoundationModels (On-Device)",
+            available: true,
+            finishReason: "stop",
+          });
+        }
+        const reply = step1Replies[mutationTurn] ?? { text: "", finishReason: "error" };
+        mutationTurn += 1;
+        return Promise.resolve({
+          text: reply.text,
+          toolCalls: [],
+          engine: "Apple FoundationModels (On-Device)",
+          available: true,
+          finishReason: reply.finishReason,
+        });
+      },
+      generateStream: () => Promise.resolve({ id: "unused", started: false }),
+      abort: () => Promise.resolve({ aborted: true }),
+      embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
+      addListener: () => Promise.resolve({ remove: () => Promise.resolve() }),
+    };
+
+    const host = new IosElizaAgentHost({
+      foundationModel: foundationMutationModel,
+      photoGraph: {
+        searchMemory: () => Promise.resolve({ records: [{ id: "r1", title: "Zara Receipt", amountText: "$89" }] }),
+        getInsights: () => Promise.resolve({ totalCount: 1 }),
+        askMemory: () => Promise.resolve({ answer: "$89" }),
+      },
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+
+    const greetingStreamChunks: string[] = [];
+    await host.stream(
+      {
+        method: "POST",
+        path: "/api/conversations/conv-greeting-guard/messages/stream",
+        body: { text: "Create a note called Milk with Oat milk" },
+      },
+      (chunk) => greetingStreamChunks.push(chunk),
+    );
+    const greetingEvents = greetingStreamChunks
+      .map((line) => line.replace(/^data:\s*/, "").trim())
+      .filter(Boolean)
+      .map((json) => JSON.parse(json) as Record<string, unknown>);
+    expect(greetingEvents.some((e) => typeof e.text === "string" && e.text.includes("How can I help"))).toBe(false);
+    const greetingDone = greetingEvents.find((e) => e.type === "done") as { readonly fullText: string };
+    expect(greetingDone.fullText).toContain("Milk");
+
+    const emptyStep1Res = await host.request({
+      method: "POST",
+      path: "/api/conversations/conv-empty-step1/messages",
+      body: { text: "Remind me to pick up package" },
+    });
+    const emptyStep1Text = (emptyStep1Res.data as { readonly text: string }).text;
+    expect(emptyStep1Text).toBe('Added reminder: "Pick up package".');
+    expect(emptyStep1Text).not.toContain("couldn't answer");
+
+    const chainRes = await host.request({
+      method: "POST",
+      path: "/api/conversations/conv-chain-afm/messages",
+      body: {
+        text: "Find my Zara receipt, add a reminder, and open reminders",
+        metadata: delivery("renderer-chain-afm", ["home", "reminders", "photos"]),
+      },
+    });
+    const chainData = chainRes.data as {
+      readonly text: string;
+      readonly actionResults: ReadonlyArray<{ readonly action: string; readonly data: unknown }>;
+    };
+    expect(chainData.text).toBe("Found your Zara receipt, created the return reminder, and opened Reminders.");
+    expect(chainData.actionResults.map((r) => r.action)).toEqual([
+      "MEMORY_GRAPH_SEARCH",
+      "REMINDERS_CREATE",
+      "VIEWS",
+    ]);
+    expect(preparedIn(chainData.actionResults, "renderer-chain-afm")?.navigationBinding.viewId).toBe("reminders");
+  });
+
+  it("chains Direct-Key multi-step tool calls (MEMORY_GRAPH_SEARCH -> NOTES_CREATE + VIEWS) preserving assistant toolCalls, toolCallId, and 8-turn/400-char history", async () => {
+    interface CapturedDirectRequest {
+      readonly systemPrompt?: string;
+      readonly messages: ReadonlyArray<{
+        readonly role: string;
+        readonly content: string;
+        readonly name?: string;
+        readonly toolCallId?: string;
+        readonly toolCalls?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly argumentsJSON: string }>;
+      }>;
+      readonly tools?: ReadonlyArray<Record<string, unknown>>;
+    }
+
+    const captured: CapturedDirectRequest[] = [];
+    const listeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
+    const emit = (event: string, payload: Record<string, unknown>) => {
+      for (const fn of listeners.get(event) ?? []) fn(payload);
+    };
+    const config: ElizaDirectLlmConfig = {
+      enabled: true,
+      configured: true,
+      provider: "cerebras",
+      baseUrl: "https://api.cerebras.ai/v1",
+      model: "qwen-3.8-27b",
+      maskedKey: "csk-...7777",
+    };
+
+    let step = 0;
+    const directLlm: ElizaDirectLlmPlugin = {
+      getConfig: () => Promise.resolve(config),
+      saveConfig: () => Promise.resolve({ ok: true, config }),
+      clearConfig: () => Promise.resolve({ ok: true, config: { ...config, enabled: false, configured: false, maskedKey: "" } }),
+      testConnection: () => Promise.resolve({ ok: true, latencyMs: 38, models: ["qwen-3.8-27b"] }),
+      generateStream: (req) => {
+        captured.push({
+          systemPrompt: req.systemPrompt,
+          messages: req.messages,
+          tools: req.tools,
+        });
+        step += 1;
+        if (step === 1) {
+          emit("streamDone", {
+            streamId: req.streamId,
+            text: "",
+            toolCalls: [
+              { id: "call_mem_1", name: "MEMORY_GRAPH_SEARCH", argumentsJSON: JSON.stringify({ query: "Tokyo flight", limit: 3 }) },
+            ],
+            finishReason: "tool_calls",
+          });
+          return Promise.resolve({ streamId: req.streamId, started: true });
+        }
+        if (step === 2) {
+          emit("streamDone", {
+            streamId: req.streamId,
+            text: '<tool_call>{"name":"VIEWS","arguments":{"viewId":"notes"}}</tool_call>',
+            toolCalls: [
+              {
+                id: "call_note_2",
+                name: "NOTES_CREATE",
+                argumentsJSON: JSON.stringify({ title: "Tokyo Flight", body: "JL001 departs 11:45 AM from SFO", color: "green" }),
+              },
+            ],
+            finishReason: "tool_calls",
+          });
+          return Promise.resolve({ streamId: req.streamId, started: true });
+        }
+        emit("streamDelta", { streamId: req.streamId, delta: "Saved your Tokyo Flight note ", text: "Saved your Tokyo Flight note " });
+        emit("streamDelta", { streamId: req.streamId, delta: "and opened Notes.", text: "Saved your Tokyo Flight note and opened Notes." });
+        emit("streamDone", {
+          streamId: req.streamId,
+          text: "Saved your Tokyo Flight note and opened Notes.",
+          toolCalls: [],
+          finishReason: "stop",
+        });
+        return Promise.resolve({ streamId: req.streamId, started: true });
+      },
+      abort: () => Promise.resolve({ aborted: true }),
+      addListener: (eventName, listener) => {
+        const set = listeners.get(eventName) ?? new Set();
+        set.add(listener);
+        listeners.set(eventName, set);
+        return Promise.resolve({
+          remove: () => {
+            set.delete(listener);
+            return Promise.resolve();
+          },
+        });
+      },
+    };
+
+    const conversations = new IosConversationStore();
+    const longMsg = "a".repeat(320);
+    conversations.append(
+      "conv-direct-chain",
+      [
+        { id: "d1", role: "user", text: `History 1 ${longMsg}`, timestamp: 1001 },
+        { id: "d2", role: "assistant", text: "Reply 1", timestamp: 1002 },
+        { id: "d3", role: "user", text: "History 2", timestamp: 1003 },
+        { id: "d4", role: "assistant", text: "Reply 2", timestamp: 1004 },
+        { id: "d5", role: "user", text: "History 3", timestamp: 1005 },
+        { id: "d6", role: "assistant", text: "Reply 3", timestamp: 1006 },
+        { id: "d7", role: "user", text: "History 4", timestamp: 1007 },
+        { id: "d8", role: "assistant", text: "Reply 4", timestamp: 1008 },
+      ],
+      "History 1",
+    );
+
+    const host = new IosElizaAgentHost({
+      directLlm,
+      photoGraph: {
+        searchMemory: () => Promise.resolve({
+          records: [{ id: "rec-jl001", kind: "ticket", title: "JL001 SFO to HND", summary: "Departs 11:45 AM from SFO" }],
+        }),
+        getInsights: () => Promise.resolve({ totalCount: 12 }),
+        askMemory: () => Promise.resolve({ answer: "JL001 departs 11:45 AM" }),
+      },
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations,
+    });
+
+    const sseChunks: string[] = [];
+    await host.stream(
+      {
+        method: "POST",
+        path: "/api/conversations/conv-direct-chain/messages/stream",
+        body: {
+          text: "Find my Tokyo flight, save a note with the details, and open Notes",
+          metadata: delivery("renderer-direct", ["home", "notes", "photos"]),
+        },
+      },
+      (chunk) => sseChunks.push(chunk),
+    );
+
+    expect(captured).toHaveLength(3);
+    expect(captured[0]?.systemPrompt).toContain("Cerebras (qwen-3.8-27b · Direct Key)");
+    expect(captured[0]?.tools?.length).toBeGreaterThanOrEqual(19);
+    expect(captured[0]?.messages).toHaveLength(9);
+    expect(captured[0]?.messages[0]?.content.length).toBeGreaterThan(240);
+    expect(captured[0]?.messages[0]?.content.length).toBeLessThanOrEqual(400);
+
+    const step2Assistant = captured[1]?.messages.find((m) => m.role === "assistant" && Array.isArray(m.toolCalls));
+    expect(step2Assistant?.toolCalls).toEqual([
+      { id: "call_mem_1", name: "MEMORY_GRAPH_SEARCH", argumentsJSON: JSON.stringify({ query: "Tokyo flight", limit: 3 }) },
+    ]);
+    const step2Tool = captured[1]?.messages.find((m) => m.role === "tool" && m.toolCallId === "call_mem_1");
+    expect(step2Tool?.name).toBe("MEMORY_GRAPH_SEARCH");
+    expect(step2Tool?.content).toContain("JL001");
+
+    const step3ToolCalls = captured[2]?.messages
+      .filter((m) => m.role === "assistant" && Array.isArray(m.toolCalls))
+      .flatMap((m) => m.toolCalls ?? []);
+    expect(step3ToolCalls.map((tc) => tc.name)).toEqual(["MEMORY_GRAPH_SEARCH", "NOTES_CREATE", "VIEWS"]);
+
+    const events = sseChunks
+      .map((line) => line.replace(/^data:\s*/, "").trim())
+      .filter(Boolean)
+      .map((json) => JSON.parse(json) as Record<string, unknown>);
+    const tokenEvents = events.filter((e) => e.type === "token");
+    expect(tokenEvents.map((e) => e.text).join("")).toBe("Saved your Tokyo Flight note and opened Notes.");
+    expect(tokenEvents.some((e) => String(e.text).includes("<tool_call>"))).toBe(false);
+
+    const done = events.find((e) => e.type === "done") as {
+      readonly fullText: string;
+      readonly actionResults: ReadonlyArray<{ readonly action: string; readonly data: unknown }>;
+    };
+    expect(done.fullText).toBe("Saved your Tokyo Flight note and opened Notes.");
+    expect(done.actionResults.map((r) => r.action)).toEqual([
+      "MEMORY_GRAPH_SEARCH",
+      "NOTES_CREATE",
+      "VIEWS",
+    ]);
+    expect(preparedIn(done.actionResults, "renderer-direct")?.navigationBinding.viewId).toBe("notes");
+    expect(host.notes.snapshot().notes.some((n) => n.title === "Tokyo Flight" && n.color === "green")).toBe(true);
   });
 });

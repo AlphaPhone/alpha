@@ -1,5 +1,259 @@
 import Combine
 import Foundation
+import Security
+
+/// Resolved Direct-Key (`own-key`) provider configuration passed to `alpha/apps/agent` via
+/// `launch.macos.json` (`model.backend = "own-key"`) and stdin `LaunchFrame.credential`.
+public struct DirectKeyLaunchConfig: Equatable, Sendable {
+    public let apiKey: String
+    public let baseUrl: String
+    public let smallModel: String
+    public let largeModel: String
+
+    public static let defaultCerebrasBaseUrl = "https://api.cerebras.ai/v1"
+    public static let defaultCerebrasModel = "qwen-3.8-27b"
+    public static let keychainService = "ai.eliza.alpha.mac.direct-key"
+    public static let keychainAccount = "cerebras-api-key"
+
+    public init(
+        apiKey: String,
+        baseUrl: String = DirectKeyLaunchConfig.defaultCerebrasBaseUrl,
+        smallModel: String = DirectKeyLaunchConfig.defaultCerebrasModel,
+        largeModel: String = DirectKeyLaunchConfig.defaultCerebrasModel
+    ) {
+        self.apiKey = apiKey
+        self.baseUrl = baseUrl
+        self.smallModel = smallModel
+        self.largeModel = largeModel
+    }
+
+    /// Default path for optional user-configured Direct-Key metadata (`~/.alpha/direct-key.json`).
+    public static func defaultConfigFileURL() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".alpha", isDirectory: true)
+            .appendingPathComponent("direct-key.json", isDirectory: false)
+    }
+
+    /// Matches upstream `launch.schema.vibe` / `binding.vibe` bearer key constraints (printable ASCII, 8..1024 units).
+    public static func isValidBearerKey(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 8, trimmed.count <= 1024 else { return false }
+        return trimmed.unicodeScalars.allSatisfy { scalar in
+            scalar.value >= 0x21 && scalar.value <= 0x7E
+        }
+    }
+
+    /// Matches upstream `launch.schema.vibe` `HttpsUrl` (`^https://[^\s?#@]+$`).
+    public static func isValidOwnKeyBaseUrl(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("https://"),
+              !trimmed.contains("?"),
+              !trimmed.contains("#"),
+              !trimmed.contains("@"),
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let url = URL(string: trimmed),
+              let host = url.host,
+              !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    /// Read an optional Direct-Key API key stored in the user's macOS Keychain.
+    public static func readApiKeyFromKeychain(
+        service: String = DirectKeyLaunchConfig.keychainService,
+        account: String = DirectKeyLaunchConfig.keychainAccount
+    ) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess,
+              let data = result as? Data,
+              let value = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Persist a Direct-Key API key into the user's macOS Keychain (replacing any prior value).
+    public static func saveApiKeyToKeychain(
+        _ apiKey: String,
+        service: String = DirectKeyLaunchConfig.keychainService,
+        account: String = DirectKeyLaunchConfig.keychainAccount
+    ) throws {
+        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidBearerKey(trimmed) else {
+            throw NSError(
+                domain: "AlphaMac",
+                code: 1002,
+                userInfo: [NSLocalizedDescriptionKey: "Invalid Direct-Key API key format."]
+            )
+        }
+        let encoded = Data(trimmed.utf8)
+        let matchQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(matchQuery as CFDictionary)
+        var addQuery = matchQuery
+        addQuery[kSecValueData as String] = encoded
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(addQuery as CFDictionary, nil)
+        guard status == errSecSuccess else {
+            throw NSError(
+                domain: NSOSStatusErrorDomain,
+                code: Int(status),
+                userInfo: [NSLocalizedDescriptionKey: "Failed to save Direct-Key API key in macOS Keychain (OSStatus \(status))."]
+            )
+        }
+    }
+
+    /// Delete any Direct-Key API key stored in the user's macOS Keychain.
+    public static func deleteApiKeyFromKeychain(
+        service: String = DirectKeyLaunchConfig.keychainService,
+        account: String = DirectKeyLaunchConfig.keychainAccount
+    ) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
+    /// Resolve optional Direct-Key launch config from explicit override, environment (`CEREBRAS_API_KEY`),
+    /// macOS Keychain, and/or `~/.alpha/direct-key.json`. Returns `nil` when unconfigured or invalid.
+    public static func resolve(
+        override: DirectKeyLaunchConfig? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        configFileURL: URL? = nil,
+        includeKeychain: Bool = true
+    ) -> DirectKeyLaunchConfig? {
+        if let override {
+            return validated(
+                apiKey: override.apiKey,
+                baseUrl: override.baseUrl,
+                smallModel: override.smallModel,
+                largeModel: override.largeModel
+            )
+        }
+
+        if let envKey = nonEmpty(environment["CEREBRAS_API_KEY"]) ?? nonEmpty(environment["ALPHA_OWN_KEY_API_KEY"]) {
+            let baseUrl = nonEmpty(environment["ALPHA_OWN_KEY_BASE_URL"])
+                ?? nonEmpty(environment["CEREBRAS_BASE_URL"])
+                ?? defaultCerebrasBaseUrl
+            let fallbackModel = nonEmpty(environment["CEREBRAS_MODEL"])
+                ?? nonEmpty(environment["ALPHA_OWN_KEY_MODEL"])
+                ?? defaultCerebrasModel
+            let smallModel = nonEmpty(environment["ALPHA_OWN_KEY_SMALL_MODEL"])
+                ?? nonEmpty(environment["CEREBRAS_SMALL_MODEL"])
+                ?? fallbackModel
+            let largeModel = nonEmpty(environment["ALPHA_OWN_KEY_LARGE_MODEL"])
+                ?? nonEmpty(environment["CEREBRAS_LARGE_MODEL"])
+                ?? fallbackModel
+            return validated(apiKey: envKey, baseUrl: baseUrl, smallModel: smallModel, largeModel: largeModel)
+        }
+
+        let fileURL = configFileURL ?? defaultConfigFileURL()
+        let filePayload = readConfigFile(at: fileURL)
+        if let enabled = filePayload?["enabled"] as? Bool, !enabled {
+            return nil
+        }
+
+        let provider = nonEmpty(filePayload?["provider"] as? String)?.lowercased() ?? "cerebras"
+        let defaultBase = defaultBaseUrl(for: provider)
+        let defaultModel = defaultModelName(for: provider)
+
+        let baseUrl = nonEmpty(filePayload?["baseUrl"] as? String)
+            ?? nonEmpty(filePayload?["ownKeyBaseUrl"] as? String)
+            ?? defaultBase
+        let modelFallback = nonEmpty(filePayload?["model"] as? String) ?? defaultModel
+        let smallModel = nonEmpty(filePayload?["smallModel"] as? String)
+            ?? nonEmpty(filePayload?["ownKeySmall"] as? String)
+            ?? modelFallback
+        let largeModel = nonEmpty(filePayload?["largeModel"] as? String)
+            ?? nonEmpty(filePayload?["ownKeyLarge"] as? String)
+            ?? modelFallback
+
+        let keychainKey = includeKeychain ? readApiKeyFromKeychain() : nil
+        let fileKey = nonEmpty(filePayload?["apiKey"] as? String)
+        guard let resolvedKey = keychainKey ?? fileKey else {
+            return nil
+        }
+        return validated(apiKey: resolvedKey, baseUrl: baseUrl, smallModel: smallModel, largeModel: largeModel)
+    }
+
+    private static func validated(
+        apiKey: String,
+        baseUrl: String,
+        smallModel: String,
+        largeModel: String
+    ) -> DirectKeyLaunchConfig? {
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedUrl = trimTrailingSlashes(baseUrl.trimmingCharacters(in: .whitespacesAndNewlines))
+        let trimmedSmall = smallModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLarge = largeModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidBearerKey(trimmedKey),
+              isValidOwnKeyBaseUrl(normalizedUrl),
+              !trimmedSmall.isEmpty,
+              !trimmedLarge.isEmpty else {
+            return nil
+        }
+        return DirectKeyLaunchConfig(
+            apiKey: trimmedKey,
+            baseUrl: normalizedUrl,
+            smallModel: trimmedSmall,
+            largeModel: trimmedLarge
+        )
+    }
+
+    private static func readConfigFile(at url: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: url),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return json
+    }
+
+    private static func defaultBaseUrl(for provider: String) -> String {
+        switch provider {
+        case "openai": return "https://api.openai.com/v1"
+        case "openrouter": return "https://openrouter.ai/api/v1"
+        default: return defaultCerebrasBaseUrl
+        }
+    }
+
+    private static func defaultModelName(for provider: String) -> String {
+        switch provider {
+        case "openai": return "gpt-4o-mini"
+        case "openrouter": return "openai/gpt-4o-mini"
+        default: return defaultCerebrasModel
+        }
+    }
+
+    private static func nonEmpty(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func trimTrailingSlashes(_ value: String) -> String {
+        var result = value
+        while result.hasSuffix("/") {
+            result.removeLast()
+        }
+        return result
+    }
+}
 
 /// Lifecycle state of the local supervised `alpha/apps/agent` daemon.
 public enum AgentDaemonState: Equatable, Sendable {
@@ -52,6 +306,9 @@ public struct AgentDaemonConfiguration: Sendable {
     public let stateDirectory: URL
     public let nodeExecutable: URL?
     public let maxLogEntries: Int
+    public let directKeyConfigFile: URL?
+    public let directKeyOverride: DirectKeyLaunchConfig?
+    public let useKeychainForDirectKey: Bool
 
     public init(
         port: UInt16 = 18420,
@@ -59,7 +316,10 @@ public struct AgentDaemonConfiguration: Sendable {
         policyPath: URL? = nil,
         stateDirectory: URL = AgentDaemonConfiguration.defaultStateDirectory(),
         nodeExecutable: URL? = nil,
-        maxLogEntries: Int = 500
+        maxLogEntries: Int = 500,
+        directKeyConfigFile: URL? = nil,
+        directKeyOverride: DirectKeyLaunchConfig? = nil,
+        useKeychainForDirectKey: Bool = true
     ) {
         self.port = port
         self.agentDirectory = agentDirectory
@@ -67,6 +327,9 @@ public struct AgentDaemonConfiguration: Sendable {
         self.stateDirectory = stateDirectory
         self.nodeExecutable = nodeExecutable
         self.maxLogEntries = max(maxLogEntries, 50)
+        self.directKeyConfigFile = directKeyConfigFile
+        self.directKeyOverride = directKeyOverride
+        self.useKeychainForDirectKey = useKeychainForDirectKey
     }
 
     public static func defaultStateDirectory() -> URL {
@@ -86,6 +349,7 @@ public final class AgentDaemonManager: ObservableObject {
     @Published public private(set) var resolvedNodePath: String?
     @Published public private(set) var resolvedPolicyPath: String?
     @Published public private(set) var lastHealthCheckAt: Date?
+    @Published public private(set) var activeDirectKeyModel: String?
 
     public let configuration: AgentDaemonConfiguration
     public private(set) var internalBearerToken: String
@@ -244,8 +508,23 @@ public final class AgentDaemonManager: ObservableObject {
 
         do {
             try FileManager.default.createDirectory(at: configuration.stateDirectory, withIntermediateDirectories: true)
-            let launchFile = try writeLaunchDocument(agentDir: agentDir, policyURL: policyURL)
-            try launchProcess(nodeURL: nodeURL, bundleEntry: bundleEntry, launchFile: launchFile, agentDir: agentDir)
+            let directKey = DirectKeyLaunchConfig.resolve(
+                override: configuration.directKeyOverride,
+                configFileURL: configuration.directKeyConfigFile,
+                includeKeychain: configuration.useKeychainForDirectKey
+            )
+            activeDirectKeyModel = directKey?.largeModel
+            if let directKey {
+                appendLog(.system, "Direct-Key own-key backend configured (\(directKey.baseUrl), model \(directKey.largeModel)).")
+            }
+            let launchFile = try writeLaunchDocument(agentDir: agentDir, policyURL: policyURL, directKey: directKey)
+            try launchProcess(
+                nodeURL: nodeURL,
+                bundleEntry: bundleEntry,
+                launchFile: launchFile,
+                agentDir: agentDir,
+                directKey: directKey
+            )
         } catch {
             let msg = "Failed to launch agent daemon: \(error.localizedDescription)"
             appendLog(.system, msg)
@@ -394,10 +673,15 @@ public final class AgentDaemonManager: ObservableObject {
         }
     }
 
-    // MARK: - Private Launch & Health Helpers
-
-    private func writeLaunchDocument(agentDir: URL, policyURL: URL) throws -> URL {
-        let policyData = try Data(contentsOf: policyURL)
+    /// Build a schema-valid `LaunchDocument` dictionary for `alpha/apps/agent`, writing
+    /// `model: { backend: "own-key", ownKeyBaseUrl, ownKeySmall, ownKeyLarge }` when Direct-Key
+    /// is configured and falling back to `model: { backend: "none" }` otherwise. Never embeds API keys.
+    nonisolated public static func buildLaunchDocument(
+        policyData: Data,
+        agentDir: URL,
+        desktopPolicyPath: String? = nil,
+        directKey: DirectKeyLaunchConfig? = nil
+    ) throws -> [String: Any] {
         guard let rawPolicy = try JSONSerialization.jsonObject(with: policyData) as? [String: Any],
               let actionsObj = rawPolicy["actions"] as? [String: Any],
               let allowedActions = actionsObj["allowed"] as? [String],
@@ -437,23 +721,72 @@ public final class AgentDaemonManager: ObservableObject {
         var environment: [String: String] = [
             "COMPUTER_USE_ENABLED": "1",
             "ALPHA_MAC_HOST": "1",
-            "ALPHA_AI_MODE": "local",
+            "ALPHA_AI_MODE": directKey != nil ? "own-key" : "local",
         ]
-        if let desktopPolicyPath = resolvedPolicyPath {
+        if let desktopPolicyPath {
             environment["ALPHA_MAC_POLICY_PATH"] = desktopPolicyPath
         }
 
-        let launchDoc: [String: Any] = [
+        let modelPayload: [String: Any]
+        if let directKey {
+            modelPayload = [
+                "backend": "own-key",
+                "ownKeyBaseUrl": directKey.baseUrl,
+                "ownKeySmall": directKey.smallModel,
+                "ownKeyLarge": directKey.largeModel,
+            ]
+        } else {
+            modelPayload = ["backend": "none"]
+        }
+
+        return [
             "schema": 1,
             "character": characterPayload,
             "policy": policyPayload,
-            "model": ["backend": "none"],
+            "model": modelPayload,
             "embeddings": "none",
             "persistMemory": true,
             "callerRole": "owner",
             "hostContextRevision": 1,
             "environment": environment,
         ]
+    }
+
+    /// Build the single-line stdin `LaunchFrame` dictionary matching `launch.schema.vibe`,
+    /// attaching `credential: { version: 1, value: apiKey }` when Direct-Key is configured.
+    nonisolated public static func buildLaunchFrame(
+        token: String,
+        epoch: Int = 1,
+        directKey: DirectKeyLaunchConfig? = nil
+    ) -> [String: Any] {
+        var frameObj: [String: Any] = [
+            "version": 1,
+            "token": token,
+            "epoch": max(epoch, 1),
+        ]
+        if let directKey {
+            frameObj["credential"] = [
+                "version": 1,
+                "value": directKey.apiKey,
+            ]
+        }
+        return frameObj
+    }
+
+    // MARK: - Private Launch & Health Helpers
+
+    private func writeLaunchDocument(
+        agentDir: URL,
+        policyURL: URL,
+        directKey: DirectKeyLaunchConfig?
+    ) throws -> URL {
+        let policyData = try Data(contentsOf: policyURL)
+        let launchDoc = try Self.buildLaunchDocument(
+            policyData: policyData,
+            agentDir: agentDir,
+            desktopPolicyPath: resolvedPolicyPath,
+            directKey: directKey
+        )
 
         let launchURL = configuration.stateDirectory.appendingPathComponent("launch.macos.json")
         let encoded = try JSONSerialization.data(withJSONObject: launchDoc, options: [.prettyPrinted, .sortedKeys])
@@ -462,7 +795,13 @@ public final class AgentDaemonManager: ObservableObject {
         return launchURL
     }
 
-    private func launchProcess(nodeURL: URL, bundleEntry: URL, launchFile: URL, agentDir: URL) throws {
+    private func launchProcess(
+        nodeURL: URL,
+        bundleEntry: URL,
+        launchFile: URL,
+        agentDir: URL,
+        directKey: DirectKeyLaunchConfig?
+    ) throws {
         internalBearerToken = TokenGenerator.generateBearerToken()
 
         let proc = Process()
@@ -537,11 +876,11 @@ public final class AgentDaemonManager: ObservableObject {
         self.process = proc
 
         // Write single-line LaunchFrame to stdin and close write end so agent-host `readLaunch()` completes.
-        let frameObj: [String: Any] = [
-            "version": 1,
-            "token": internalBearerToken,
-            "epoch": 1,
-        ]
+        let frameObj = Self.buildLaunchFrame(
+            token: internalBearerToken,
+            epoch: 1,
+            directKey: directKey
+        )
         if let frameData = try? JSONSerialization.data(withJSONObject: frameObj) {
             var line = frameData
             line.append(0x0A)
@@ -604,7 +943,7 @@ public final class AgentDaemonManager: ObservableObject {
         }
     }
 
-    private static func readBundledPackages(agentDir: URL) -> Set<String> {
+    nonisolated private static func readBundledPackages(agentDir: URL) -> Set<String> {
         let manifestURL = agentDir.appendingPathComponent("dist/bundle/manifest.json")
         guard let data = try? Data(contentsOf: manifestURL),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -614,7 +953,7 @@ public final class AgentDaemonManager: ObservableObject {
         return Set(packages.compactMap { $0["name"] as? String })
     }
 
-    private static func readCharacter(agentDir: URL) -> [String: Any] {
+    nonisolated private static func readCharacter(agentDir: URL) -> [String: Any] {
         let charURL = agentDir.appendingPathComponent("host/character.json")
         if let data = try? Data(contentsOf: charURL),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {

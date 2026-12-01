@@ -567,6 +567,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
     private var localLlmDownloads: [String: LocalDownloadTrack] = [:]
     private var localLlmDownloadTasks: [String: Task<Void, Never>] = [:]
     private var localLlmStreamTasks: [String: Task<Void, Never>] = [:]
+    private var directLlmStreamTasks: [String: Task<Void, Never>] = [:]
     private var localLlmLoadingModelId: String?
     private var localLlmLoadingEmbeddingModelId: String?
     private var localLlmLoadingProgress: Double = 0
@@ -714,6 +715,26 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 "embed",
             ],
             supportsListeners: true
+        ),
+        PluginDescriptor(
+            name: "ElizaDirectLlm",
+            promiseMethods: [
+                "getConfig",
+                "saveConfig",
+                "clearConfig",
+                "testConnection",
+                "generateStream",
+                "abort",
+            ],
+            supportsListeners: true
+        ),
+        PluginDescriptor(
+            name: "ElizaDirectVoice",
+            promiseMethods: [
+                "getVoiceConfig",
+                "saveVoiceConfig",
+            ],
+            supportsListeners: false
         ),
         PluginDescriptor(
             name: "ElizaNativeNotifications",
@@ -998,6 +1019,11 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             Task { await LocalInferenceCoordinator.shared.abort(streamId: streamId) }
         }
         localLlmStreamTasks.removeAll()
+        for (streamId, task) in directLlmStreamTasks {
+            task.cancel()
+            Task { _ = await DirectLlmCoordinator.shared.abort(streamId: streamId) }
+        }
+        directLlmStreamTasks.removeAll()
         listeners.removeAll()
         webView.reload()
     }
@@ -1869,6 +1895,65 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             }
         }
         localLlmStreamTasks[streamId] = task
+    }
+
+    private func startDirectLlmStream(streamId: String, options: [String: Any]) {
+        if let existingTask = directLlmStreamTasks.removeValue(forKey: streamId) {
+            existingTask.cancel()
+        }
+        var messages = DirectLlmMessage.fromDictionaries((options["messages"] as? [[String: Any]]) ?? [])
+        if messages.isEmpty,
+           let directPrompt = options["prompt"] as? String,
+           !directPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            messages.append(DirectLlmMessage(role: "user", content: directPrompt))
+        }
+        let systemPrompt = options["systemPrompt"] as? String
+        let tools = DirectLlmToolSpec.fromDictionaries((options["tools"] as? [[String: Any]]) ?? [])
+        let maxTokens = Self.intOption(options, key: "maxTokens")
+        let temperature = Self.doubleOption(options, key: "temperature")
+
+        let task = Task { [weak self] in
+            do {
+                let completion = try await DirectLlmCoordinator.shared.generateStream(
+                    streamId: streamId,
+                    messages: messages,
+                    systemPrompt: systemPrompt,
+                    tools: tools,
+                    maxTokens: maxTokens,
+                    temperature: temperature,
+                    onDelta: { [weak self] delta, accumulated in
+                        await MainActor.run { [weak self] in
+                            self?.emitEvent(plugin: "ElizaDirectLlm", event: "streamDelta", payload: [
+                                "streamId": streamId,
+                                "id": streamId,
+                                "delta": delta,
+                                "text": accumulated,
+                            ])
+                        }
+                    }
+                )
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.directLlmStreamTasks.removeValue(forKey: streamId)
+                    self.emitEvent(
+                        plugin: "ElizaDirectLlm",
+                        event: "streamDone",
+                        payload: completion.toDictionary(streamId: streamId)
+                    )
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.directLlmStreamTasks.removeValue(forKey: streamId)
+                    self.emitEvent(plugin: "ElizaDirectLlm", event: "streamError", payload: [
+                        "streamId": streamId,
+                        "id": streamId,
+                        "error": error.localizedDescription,
+                    ])
+                }
+            }
+        }
+        directLlmStreamTasks[streamId] = task
     }
 
     private func scanQrCode() async -> [String: Any] {
@@ -2845,6 +2930,123 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             let vector = try await LocalInferenceCoordinator.shared.embed(text: text)
             syncSemanticVectorEmbedderRegistration()
             return ["vector": vector.map { Double($0) }]
+
+        case ("ElizaDirectLlm", "getConfig"):
+            let snapshot = await DirectLlmCoordinator.shared.getConfig()
+            return snapshot.toDictionary()
+        case ("ElizaDirectLlm", "saveConfig"):
+            let rawProvider = (options["provider"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            var parsedProvider: DirectLlmProvider?
+            if let rawProvider, !rawProvider.isEmpty {
+                guard let validProvider = DirectLlmProvider.parse(rawProvider) else {
+                    let current = await DirectLlmCoordinator.shared.getConfig()
+                    return [
+                        "ok": false,
+                        "config": current.toDictionary(),
+                        "error": "Unsupported provider: \(rawProvider)",
+                    ]
+                }
+                parsedProvider = validProvider
+            }
+            let enabled = options["enabled"] as? Bool
+            let baseUrl = options["baseUrl"] as? String
+            let model = options["model"] as? String
+            let apiKey = options["apiKey"] as? String
+            let clearKey = (options["clearKey"] as? Bool) ?? false
+            do {
+                let snapshot = try await DirectLlmCoordinator.shared.saveConfig(
+                    enabled: enabled,
+                    provider: parsedProvider,
+                    baseUrl: baseUrl,
+                    model: model,
+                    apiKey: apiKey,
+                    clearKey: clearKey
+                )
+                return [
+                    "ok": true,
+                    "config": snapshot.toDictionary(),
+                ]
+            } catch {
+                let current = await DirectLlmCoordinator.shared.getConfig()
+                return [
+                    "ok": false,
+                    "config": current.toDictionary(),
+                    "error": error.localizedDescription,
+                ]
+            }
+        case ("ElizaDirectLlm", "clearConfig"):
+            let snapshot = await DirectLlmCoordinator.shared.clearConfig()
+            return [
+                "ok": true,
+                "config": snapshot.toDictionary(),
+            ]
+        case ("ElizaDirectLlm", "testConnection"):
+            let rawProvider = (options["provider"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            var parsedProvider: DirectLlmProvider?
+            if let rawProvider, !rawProvider.isEmpty {
+                guard let validProvider = DirectLlmProvider.parse(rawProvider) else {
+                    return [
+                        "ok": false,
+                        "latencyMs": 0,
+                        "models": [String](),
+                        "error": "Unsupported provider: \(rawProvider)",
+                    ]
+                }
+                parsedProvider = validProvider
+            }
+            let baseUrl = options["baseUrl"] as? String
+            let model = options["model"] as? String
+            let apiKey = options["apiKey"] as? String
+            let result = await DirectLlmCoordinator.shared.testConnection(
+                provider: parsedProvider,
+                baseUrl: baseUrl,
+                model: model,
+                apiKey: apiKey
+            )
+            return result.toDictionary()
+        case ("ElizaDirectLlm", "generateStream"):
+            let streamId = (options["streamId"] as? String) ?? (options["id"] as? String) ?? UUID().uuidString
+            startDirectLlmStream(streamId: streamId, options: options)
+            return ["streamId": streamId, "id": streamId, "started": true]
+        case ("ElizaDirectLlm", "abort"):
+            let streamId = (options["streamId"] as? String) ?? (options["id"] as? String) ?? ""
+            var aborted = false
+            if !streamId.isEmpty {
+                let coordinatorAborted = await DirectLlmCoordinator.shared.abort(streamId: streamId)
+                let task = directLlmStreamTasks.removeValue(forKey: streamId)
+                task?.cancel()
+                aborted = coordinatorAborted || task != nil
+            }
+            return ["aborted": aborted, "streamId": streamId]
+
+        case ("ElizaDirectVoice", "getVoiceConfig"):
+            return OnDeviceVoiceEngine.shared.getVoiceConfig().toDictionary()
+        case ("ElizaDirectVoice", "saveVoiceConfig"):
+            let enabled = options["enabled"] as? Bool
+            let apiKey = options["apiKey"] as? String
+            let clearKey = (options["clearKey"] as? Bool) ?? false
+            let modelId = options["modelId"] as? String
+            let voiceId = options["voiceId"] as? String
+            do {
+                let snapshot = try OnDeviceVoiceEngine.shared.saveVoiceConfig(
+                    enabled: enabled,
+                    apiKey: apiKey,
+                    clearKey: clearKey,
+                    modelId: modelId,
+                    voiceId: voiceId
+                )
+                return [
+                    "ok": true,
+                    "config": snapshot.toDictionary(),
+                ]
+            } catch {
+                let current = OnDeviceVoiceEngine.shared.getVoiceConfig()
+                return [
+                    "ok": false,
+                    "config": current.toDictionary(),
+                    "error": error.localizedDescription,
+                ]
+            }
 
         case ("ElizaNativeNotifications", "requestPermission"):
             let granted = await NativeNotificationScheduler.shared.requestPermission()

@@ -6,11 +6,14 @@ import {
   IosElizaAgentHost,
   IosNotesStore,
   IosRemindersStore,
+  formatDirectLlmEngineLabel,
   loadIosPairedMacName,
   localStreamFrames,
   parseAlphaPairingUri,
   saveIosPairedMacName,
   type AppleFoundationModelPlugin,
+  type ElizaDirectLlmConfig,
+  type ElizaDirectLlmPlugin,
   type ElizaLocalLlmPlugin,
   type ElizaLocalLlmStatusResponse,
 } from "../src/platform/index.vibe";
@@ -505,5 +508,308 @@ describe("parseAlphaPairingUri and AlphaMac pairing helpers", () => {
     expect(loadIosPairedMacName()).toBe("Studio MacBook Pro");
     saveIosPairedMacName("");
     expect(loadIosPairedMacName()).toBe("");
+  });
+});
+
+function createFakeDirectLlm(options: {
+  readonly config: ElizaDirectLlmConfig;
+  readonly calls: string[];
+  readonly capturedSystems?: string[];
+  readonly abortedStreamIds?: string[];
+  readonly emitError?: boolean;
+  readonly hangUntilAbort?: { onStart?: (streamId: string) => void };
+}): ElizaDirectLlmPlugin {
+  const listeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
+  const emit = (event: string, payload: Record<string, unknown>) => {
+    for (const fn of listeners.get(event) ?? []) fn(payload);
+  };
+  return {
+    getConfig: () => Promise.resolve(options.config),
+    saveConfig: () => Promise.resolve({ ok: true, config: options.config }),
+    clearConfig: () => Promise.resolve({
+      ok: true,
+      config: { ...options.config, enabled: false, configured: false, maskedKey: "" },
+    }),
+    testConnection: () => Promise.resolve({ ok: true, latencyMs: 42, models: [options.config.model] }),
+    generateStream: (req) => {
+      options.calls.push(`direct.stream:${req.streamId}`);
+      if (req.systemPrompt) options.capturedSystems?.push(req.systemPrompt);
+      if (options.hangUntilAbort) {
+        emit("streamDelta", { streamId: req.streamId, delta: "Cerebras partial ", text: "Cerebras partial " });
+        options.hangUntilAbort.onStart?.(req.streamId);
+        return Promise.resolve({ streamId: req.streamId, started: true });
+      }
+      if (options.emitError) {
+        emit("streamError", { streamId: req.streamId, error: "Upstream 429 rate limited" });
+        return Promise.resolve({ streamId: req.streamId, started: true });
+      }
+      emit("streamDelta", { streamId: req.streamId, delta: "Cerebras ", text: "Cerebras " });
+      emit("streamDelta", { streamId: req.streamId, delta: "fast reply.", text: "Cerebras fast reply." });
+      emit("streamDone", {
+        streamId: req.streamId,
+        text: "Cerebras fast reply.",
+        toolCalls: [],
+        finishReason: "stop",
+      });
+      return Promise.resolve({ streamId: req.streamId, started: true });
+    },
+    abort: ({ streamId }) => {
+      options.abortedStreamIds?.push(streamId);
+      return Promise.resolve({ aborted: true });
+    },
+    addListener: (eventName, listener) => {
+      const set = listeners.get(eventName) ?? new Set();
+      set.add(listener);
+      listeners.set(eventName, set);
+      return Promise.resolve({
+        remove: () => {
+          set.delete(listener);
+          return Promise.resolve();
+        },
+      });
+    },
+  };
+}
+
+describe("iOS Direct-Key LLM priority, abort propagation, and fallback", () => {
+  it("prioritizes ElizaDirectLlm over Metal GGUF and Apple FoundationModels when enabled and configured", async () => {
+    expect(formatDirectLlmEngineLabel({ provider: "cerebras", model: "qwen-3.8-27b" })).toBe("Cerebras (qwen-3.8-27b · Direct Key)");
+    expect(formatDirectLlmEngineLabel({ provider: "openai", model: "gpt-4o-mini" })).toBe("OpenAI (gpt-4o-mini · Direct Key)");
+    expect(formatDirectLlmEngineLabel({ provider: "anthropic", model: "claude-sonnet-4-5" })).toBe("Anthropic (claude-sonnet-4-5 · Direct Key)");
+
+    const calls: string[] = [];
+    const capturedSystems: string[] = [];
+    const directLlm = createFakeDirectLlm({
+      config: {
+        enabled: true,
+        configured: true,
+        provider: "cerebras",
+        baseUrl: "https://api.cerebras.ai/v1",
+        model: "qwen-3.8-27b",
+        maskedKey: "csk-...abcd",
+      },
+      calls,
+      capturedSystems,
+    });
+    const localLlm = createFakeLocalLlm({
+      status: {
+        engineAvailable: true,
+        activeModelId: "qwen3.5-4b-q4",
+        state: "ready",
+        loadingProgress: 1,
+        error: null,
+      },
+      calls,
+    });
+    const host = new IosElizaAgentHost({
+      directLlm,
+      localLlm,
+      foundationModel: createFakeFoundationModel(calls),
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+
+    const diag = await host.diagnostics();
+    expect(diag.modelProvider).toBe("eliza-direct-cerebras");
+    expect(diag.modelAvailable).toBe(true);
+    expect(diag.modelEngine).toBe("Cerebras (qwen-3.8-27b · Direct Key)");
+
+    const statusRes = await host.request({ method: "GET", path: "/api/status" });
+    expect((statusRes.data as { readonly engine: string }).engine).toBe("Cerebras (qwen-3.8-27b · Direct Key)");
+
+    const chunks: string[] = [];
+    await host.stream(
+      {
+        method: "POST",
+        path: "/api/conversations/conv-direct-prio/messages/stream",
+        body: { text: "Say hello from Direct Key" },
+      },
+      (chunk) => chunks.push(chunk),
+    );
+
+    expect(calls.some((entry) => entry.startsWith("direct.stream:"))).toBe(true);
+    expect(calls.some((entry) => entry.startsWith("gguf.stream:"))).toBe(false);
+    expect(calls.some((entry) => entry.startsWith("afm."))).toBe(false);
+    expect(capturedSystems[0]).toContain("Cerebras (qwen-3.8-27b · Direct Key)");
+    expect(chunks.some((c) => c.includes("Cerebras fast reply."))).toBe(true);
+  });
+
+  it("propagates AbortSignal to ElizaDirectLlm.abort during active Direct-Key streaming", async () => {
+    const calls: string[] = [];
+    const abortedStreamIds: string[] = [];
+    let startedStreamId: string | undefined;
+    let resolveStarted: (() => void) | undefined;
+    const streamStarted = new Promise<void>((resolve) => { resolveStarted = resolve; });
+
+    const directLlm = createFakeDirectLlm({
+      config: {
+        enabled: true,
+        configured: true,
+        provider: "anthropic",
+        baseUrl: "https://api.anthropic.com/v1",
+        model: "claude-sonnet-4-5",
+        maskedKey: "sk-ant-...1234",
+      },
+      calls,
+      abortedStreamIds,
+      hangUntilAbort: {
+        onStart: (streamId) => {
+          startedStreamId = streamId;
+          resolveStarted?.();
+        },
+      },
+    });
+    const host = new IosElizaAgentHost({
+      directLlm,
+      localLlm: createFakeLocalLlm({
+        status: {
+          engineAvailable: true,
+          activeModelId: "qwen3.5-4b-q4",
+          state: "ready",
+          loadingProgress: 1,
+          error: null,
+        },
+        calls,
+      }),
+      foundationModel: createFakeFoundationModel(calls),
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+
+    const controller = new AbortController();
+    const frames: Array<{ readonly kind: string }> = [];
+    const iterable = localStreamFrames(
+      host,
+      {
+        method: "POST",
+        path: "/api/conversations/conv-direct-abort/messages/stream",
+        body: { text: "Write an essay" },
+      },
+      controller.signal,
+    );
+
+    const consume = (async () => {
+      for await (const frame of iterable) {
+        frames.push({ kind: frame.kind });
+      }
+    })();
+
+    await streamStarted;
+    controller.abort();
+    await consume;
+
+    expect(startedStreamId).toMatch(/^direct-/);
+    expect(abortedStreamIds).toEqual([startedStreamId]);
+    expect(frames[0]?.kind).toBe("head");
+    expect(frames[frames.length - 1]?.kind).toBe("end");
+    expect(calls.some((entry) => entry.startsWith("gguf.stream:"))).toBe(false);
+    expect(calls.some((entry) => entry.startsWith("afm."))).toBe(false);
+  });
+
+  it("falls back seamlessly to Metal GGUF and Apple FoundationModels when Direct-Key is disabled, unconfigured, or errors", async () => {
+    const callsDisabled: string[] = [];
+    const hostDisabled = new IosElizaAgentHost({
+      directLlm: createFakeDirectLlm({
+        config: {
+          enabled: false,
+          configured: true,
+          provider: "cerebras",
+          baseUrl: "https://api.cerebras.ai/v1",
+          model: "qwen-3.8-27b",
+          maskedKey: "csk-...abcd",
+        },
+        calls: callsDisabled,
+      }),
+      localLlm: createFakeLocalLlm({
+        status: {
+          engineAvailable: true,
+          activeModelId: "qwen3.5-4b-q4",
+          state: "ready",
+          loadingProgress: 1,
+          error: null,
+        },
+        calls: callsDisabled,
+      }),
+      foundationModel: createFakeFoundationModel(callsDisabled),
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+
+    const diagDisabled = await hostDisabled.diagnostics();
+    expect(diagDisabled.modelProvider).toBe("eliza-local-llm");
+    const replyDisabled = await hostDisabled.request({
+      method: "POST",
+      path: "/api/conversations/conv-direct-disabled/messages",
+      body: { text: "Hello" },
+    });
+    expect((replyDisabled.data as { readonly text: string }).text).toBe("Qwen on Metal.");
+    expect(callsDisabled.some((entry) => entry.startsWith("direct.stream:"))).toBe(false);
+    expect(callsDisabled.some((entry) => entry.startsWith("gguf.stream:"))).toBe(true);
+
+    const callsUnconfigured: string[] = [];
+    const hostUnconfigured = new IosElizaAgentHost({
+      directLlm: createFakeDirectLlm({
+        config: {
+          enabled: true,
+          configured: false,
+          provider: "openai",
+          baseUrl: "https://api.openai.com/v1",
+          model: "gpt-4o-mini",
+          maskedKey: "",
+        },
+        calls: callsUnconfigured,
+      }),
+      foundationModel: createFakeFoundationModel(callsUnconfigured),
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+
+    const diagUnconfigured = await hostUnconfigured.diagnostics();
+    expect(diagUnconfigured.modelProvider).toBe("apple-foundation-models");
+    const replyUnconfigured = await hostUnconfigured.request({
+      method: "POST",
+      path: "/api/conversations/conv-direct-unconf/messages",
+      body: { text: "Hello" },
+    });
+    expect((replyUnconfigured.data as { readonly text: string }).text).toBe("Fallback reply from Apple FoundationModels.");
+    expect(callsUnconfigured.some((entry) => entry.startsWith("direct.stream:"))).toBe(false);
+
+    const callsError: string[] = [];
+    const hostError = new IosElizaAgentHost({
+      directLlm: createFakeDirectLlm({
+        config: {
+          enabled: true,
+          configured: true,
+          provider: "cerebras",
+          baseUrl: "https://api.cerebras.ai/v1",
+          model: "qwen-3.8-27b",
+          maskedKey: "csk-...abcd",
+        },
+        calls: callsError,
+        emitError: true,
+      }),
+      foundationModel: createFakeFoundationModel(callsError),
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+
+    const replyAfterError = await hostError.request({
+      method: "POST",
+      path: "/api/conversations/conv-direct-error/messages",
+      body: { text: "Fallback after direct error" },
+    });
+    expect((replyAfterError.data as { readonly text: string }).text).toBe("Fallback reply from Apple FoundationModels.");
+    expect(callsError.some((entry) => entry.startsWith("direct.stream:"))).toBe(true);
+    expect(callsError.some((entry) => entry.startsWith("afm.generate:"))).toBe(true);
   });
 });
