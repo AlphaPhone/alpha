@@ -50,6 +50,7 @@ const tones: Record<HomeCardTone, string> = {
 export function HomeCard({ id, icon, count = 0, countMore = false, variant = "row", className, children, ...props }: HomeCardProps) {
   const generatedId = useId();
   const cardId = id ?? generatedId;
+  const iconId = `${cardId}-icon`;
   const textId = `${cardId}-details`;
   const agenda = variant === "agenda";
   return (
@@ -66,8 +67,9 @@ export function HomeCard({ id, icon, count = 0, countMore = false, variant = "ro
         className,
       )}
     >
-      <button id={cardId} type="button" aria-labelledby={`${cardId} ${textId}`} {...props} data-home-card={variant}>
+      <button id={cardId} type="button" aria-labelledby={`${cardId} ${iconId} ${textId}`} {...props} data-home-card={variant}>
         <span
+          id={iconId}
           aria-hidden
           className={cn(
             "relative row-start-1 flex size-9 items-center justify-center rounded-full [&_svg:not([class*='size-'])]:size-4.5",
@@ -80,7 +82,7 @@ export function HomeCard({ id, icon, count = 0, countMore = false, variant = "ro
               {badgeOf(count, countMore)}
             </span>
           ) : null}
-        </span>
+        </span>{" "}
         <span id={textId} className="contents">{children}</span>
       </button>
     </Card>
