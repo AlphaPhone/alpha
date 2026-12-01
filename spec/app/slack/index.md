@@ -56,6 +56,21 @@ type SlackReturnAnswer = SlackCode | SlackDenial | InvalidSlackAnswer
 type SlackBrowserPending = { awaiting: bool, surface: SlackBrowserSurface, browser: SlackConsentBrowser, nonce: str }
 type SlackBrowserReturn = { surface: SlackBrowserSurface, nonce: str, singleState: bool, answer: SlackReturnAnswer }
 
+pure val pendingValues = Set(
+  { awaiting: true, surface: SlackLauncher, browser: SlackAuthTab, nonce: "launcher" },
+  { awaiting: true, surface: SlackStandalone, browser: SlackSystemBrowser, nonce: "standalone" },
+  { awaiting: false, surface: SlackLauncher, browser: SlackAuthTab, nonce: "launcher" },
+)
+
+pure val responseValues = Set(
+  { surface: SlackLauncher, nonce: "launcher", singleState: true, answer: SlackCode },
+  { surface: SlackLauncher, nonce: "launcher", singleState: false, answer: SlackCode },
+  { surface: SlackLauncher, nonce: "retired", singleState: true, answer: SlackCode },
+  { surface: SlackStandalone, nonce: "standalone", singleState: true, answer: SlackDenial },
+  { surface: SlackStandalone, nonce: "standalone", singleState: true, answer: InvalidSlackAnswer },
+  { surface: UnknownSlackSurface, nonce: "launcher", singleState: true, answer: SlackCode },
+)
+
 pure def slackBrowserTakes(pending: SlackBrowserPending, response: SlackBrowserReturn): bool =
   pending.awaiting and pending.surface != UnknownSlackSurface and pending.surface == response.surface
     and pending.nonce != "" and response.singleState and pending.nonce == response.nonce
