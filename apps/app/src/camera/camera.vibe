@@ -545,17 +545,29 @@ export effect function requestCapture(lens?: "front" | "back", offer?: CapturedP
     return { result: "Blocked", cause: "Busy" }
   }
   const request = asked.state.agent.request
-  const settled = Stream.filter(machine.changes, (next) => next.agent.request >= request && next.agent.stage === "Over")
-  const answered = ensuring(
-    timeout(Stream.runHead(settled), waitMs),
-    effect {
-      const current = try machine.get()
-      if (current.agent.request === request && Camera.canAgentExpired(current, "Phone")) try tell({ type: "agentExpired" })
-    },
-  ) catch () => Option.none<Camera.Camera>()
-  if (Option.isNone(answered)) return { result: "Expired", cause: "NoCause" }
-  const ended = answered.value
-  if (ended.agent.request !== request) return { result: "Uncertain", cause: "NoCause" }
+  const ended = try ensuring(effect {
+    let current = asked.state
+    while (current.agent.request === request && current.agent.stage !== "Over") {
+      const { stage, approval } = current.agent
+      const changed = Stream.runHead(Stream.filter(machine.changes, (next) =>
+        next.agent.request !== request || next.agent.stage !== stage || next.agent.approval.revision !== approval.revision || next.agent.approval.showing !== approval.showing))
+      if (stage === "Asked") {
+        const notice = timeout(changed, waitMs) catch () => Option.none<Camera.Camera>()
+        if (Option.isSome(notice)) current = notice.value
+        else {
+          try Effect.ignore(machine.send({ type: "agentExpired" }, "Phone", (now) =>
+            now.agent.request === request && now.agent.approval.revision === approval.revision && now.agent.approval.showing === approval.showing))
+          current = try machine.get()
+        }
+      } else {
+        const notice = try changed
+        if (Option.isNone(notice)) return undefined
+        current = notice.value
+      }
+    }
+    return current
+  }, Effect.ignore(machine.send({ type: "agentWithdraw" }, "Agent", (now) => now.agent.request === request)))
+  if (ended === undefined || ended.agent.request !== request) return { result: "Uncertain", cause: "NoCause" }
   const assets = try CameraAssets
   const photo = ended.agent.photo
   const media = try assets.read(photo)

@@ -10,6 +10,7 @@ export interface CameraScene {
   preview: CameraPreviewOptions | undefined;
   startGate: Promise<unknown>;
   recordingGate?: Promise<void>;
+  photoGate?: Promise<void>;
   galleryVolume?: string;
   volumeShutter: boolean;
   readonly photos: PhotoCaptureOptions[];
@@ -94,12 +95,13 @@ export function elizaCamera(world: CameraScene): Faked {
       world.modes.push(mode);
       return Promise.resolve();
     },
-    capturePhoto: (options = {}) => {
+    capturePhoto: async (options = {}) => {
       if (world.preview === undefined) return Promise.reject(rejection("No live view", "PREVIEW_STOPPED"));
       if (options.thumbnailOnly && (!options.saveToGallery || options.quality !== undefined || options.width !== undefined || options.height !== undefined)) {
         return Promise.reject(rejection("Incompatible thumbnail options", "INVALID_OPTIONS"));
       }
       world.photos.push(options);
+      await world.photoGate;
       if (!options.saveToGallery) return Promise.resolve({ base64: boardingPass, format: "jpeg", width: options.width ?? 3000, height: options.height ?? 4000 });
       const row = world.photos.length;
       const id = world.galleryVolume === undefined ? `image-${row}` : `m:${world.galleryVolume}:i:${row}`;

@@ -31,14 +31,14 @@ export interface Turn {
   readonly maneuver?: string
 }
 
-/** A route beyond its ticket: its length, time, line and turns. */
-export interface Way {
+type CloudRoute = Awaited<ReturnType<CloudClient["mapsRoutes"]>>["routes"][number]
+
+/** A route beyond its ticket: what its provider returned for that alternative. */
+export interface Way extends Pick<CloudRoute, "mode" | "providerId" | "attribution" | "traffic"> {
   readonly meters: number
   readonly seconds: number
   readonly line: readonly Point[]
   readonly turns: readonly Turn[]
-  /** Whether the provider timed the route with live traffic. */
-  readonly live?: boolean
 }
 
 /** Where the phone was last seen, and whether the fix was only approximate. */
