@@ -739,26 +739,28 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     return join(directory, `${name}.zip`);
   };
 
-  it("refuses Pixel archives that select an executable tool, bring a hook or target user data before signing", () => {
+  it("refuses Pixel archives that select an executable tool, bring a hook or target user data before signing", async () => {
     // spec/release/os.md, "The build keeps its own APK signers and verified-boot keys, replaces no data or trust-state partition, and brings no signing hook of its own"
     const directory = scratch();
     const misc = "ab_update=true\navb_avbtool=avbtool\ntool_extensions=vendor/google_devices/stallion/../common\n";
     const admitted = {
       "META/misc_info.txt": misc, "META/ab_partitions.txt": "system\nvendor\n", "META/liblz4.so": "incremental library",
-      "SYSTEM/build.prop": "ro.system.build.type=user\n",
+      "SYSTEM/build.prop": "ro.system.build.type=user\n", "SYSTEM/bin/[": "tool", "SYSTEM/framework/arm64/boot@app.oat": "code",
     };
-    expect(() => admitPixelTargetFiles(zipped(directory, "pixel-user", admitted))).not.toThrow();
+    await Effect.runPromise(admitPixelTargetFiles(zipped(directory, "pixel-user", admitted)));
     for (const [name, updates] of [
       ["tool", { "META/misc_info.txt": misc.replace("avb_avbtool=avbtool", "avb_avbtool=/unreviewed/avbtool") }],
       ["helper", { "META/misc_info.txt": `${misc}avb_boot_add_hash_footer_args=--signing_"helper" helper\n` }],
       ["extension", { "META/misc_info.txt": misc.replace("vendor/google_devices/stallion/../common", "other") }],
       ["hook", { "META/releasetools.pyc": "unreviewed" }],
+      ["ambiguous-name", { "SYSTEM/bin/a\tb": "ambiguous" }],
       ["library", { "META/custom/liblz4.so": "unreviewed" }],
       ["incremental-library", { "META/misc_info.txt": `${misc}enable_lz4diff=true\n` }],
       ["data", { "META/ab_partitions.txt": "system\nuserdata\n" }],
       ["debug", { "SYSTEM/build.prop": "ro.build.type=userdebug\n" }],
     ] as const) {
-      expect(() => admitPixelTargetFiles(zipped(directory, name, { ...admitted, ...updates }))).toThrow(ReleaseRefused);
+      const exit = await Effect.runPromiseExit(admitPixelTargetFiles(zipped(directory, name, { ...admitted, ...updates })));
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(ReleaseRefused);
     }
   });
 
