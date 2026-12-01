@@ -549,12 +549,23 @@ describe("Reminders full journeys", () => {
     await ended("Refused");
     expect({ shown: shown(), said: said("Reminders couldn't save the change") }).toEqual({ shown: [], said: true });
 
+    const baseList = recorder.snapshot.lists[0];
+    const lists = [baseList, ...Array.from({ length: 30 }, (_, order) => ({ ...baseList, id: `list-${order}`, name: `List ${order}`, isDefault: false, order: order + 1 }))];
+    recorder.snapshot = { ...recorder.snapshot, lists };
+    recorder.readsOffline = false;
+    await drawn(() => runtime.runPromise(syncRemindersNow()));
+    await until(alpha, runtime, RemindersMachine.Machine, (state) => state.lists.length === lists.length && state.sync.status !== "Loading");
+    recorder.readsOffline = true;
     await drawn(() => runtime.runPromise(createReminderList("Groceries", "green", "shopping")));
     await ended("Refused");
-    expect(storeView().snapshot.lists.map((list) => list.id)).toEqual([DEFAULT_LIST_ID]);
+    expect(storeView().snapshot.lists.map((list) => list.id)).toEqual(lists.map((list) => list.id));
 
-    recorder.readsOffline = false;
     recorder.refuseWrites = undefined;
+    const retried = await runtime.runPromise(createReminderList("Groceries", "green", "shopping"));
+    expect(retried?.name).toBe("Groceries");
+    await ended("Confirmed");
+    expect(recorder.snapshot.lists.at(-1)?.id).toBe(retried?.id);
+    recorder.readsOffline = false;
     const milk = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Buy milk" }));
     await ended("Confirmed");
     recorder.refuseWrites = 409;

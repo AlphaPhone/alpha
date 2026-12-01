@@ -259,20 +259,25 @@ effect function holdWhatTheAgentHolds(): void!!(Reminders.Machine | RemindersShe
   }
 }
 
-effect function syncMachineFromSnapshot(
-  snapshot: RemindersSnapshot,
-  nowMs: number,
-): void!!(Reminders.Machine | Alerts.Machine | AlertBannerShelf | RemindersShelf | RemindersNowShelf | KeyValueStore.KeyValueStore | PhoneReminders | RemindersLedger) {
-  ;(try RemindersNowShelf).shelf.set(nowMs)
+effect function applyShownView(view: RemindersStoreView, nowMs: number) {
   const machine = try Reminders.Machine
   const before = try machine.get()
-  const view = try persistAndBroadcast(snapshot, nowMs, before.nextListId, before.nextItemId)
   const syncArgs = buildMachineSyncArgs(view, before.nextListId, before.nextItemId, nowMs)
   if (Reminders.canApplySync(before, syncArgs.syncedLists, syncArgs.nextListId, syncArgs.syncedItems, syncArgs.nextItemId)) {
     try contained(machine.send({ type: "applySync", ...syncArgs }), "hydrating reminders machine from snapshot")
   } else {
     try holdWhatTheAgentHolds()
   }
+}
+
+effect function syncMachineFromSnapshot(
+  snapshot: RemindersSnapshot,
+  nowMs: number,
+): void!!(Reminders.Machine | Alerts.Machine | AlertBannerShelf | RemindersShelf | RemindersNowShelf | KeyValueStore.KeyValueStore | PhoneReminders | RemindersLedger) {
+  ;(try RemindersNowShelf).shelf.set(nowMs)
+  const before = try (try Reminders.Machine).get()
+  const view = try persistAndBroadcast(snapshot, nowMs, before.nextListId, before.nextItemId)
+  try applyShownView(view, nowMs)
 }
 
 /** A typed read of the owner’s current resident reminders without changing the Reminders screen. */
@@ -283,6 +288,7 @@ effect function fetchSnapshot(
 ): Event!!(Agent | KeyValueStore.KeyValueStore | Alerts.Machine | AlertBannerShelf | RemindersShelf | RemindersNowShelf | Time | Reminders.Machine | PhoneReminders | RemindersLedger) {
   const now = try (try Time).now()
   const store = (try RemindersShelf).store
+  if ((try (try Reminders.Machine).get()).write.outcome === "Refused") try applyShownView(store.snapshot(), now)
   return effect {
     const raw = try readReminders()
     const normalized = normalizeSnapshot(raw)
