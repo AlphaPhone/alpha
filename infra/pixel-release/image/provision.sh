@@ -70,6 +70,7 @@ import { createHash } from "node:crypto";
 import { Effect } from "effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { verifyDeviceSource } from "@elizaos/os";
+import { pixelSourceRequest, soongNativePatch } from "./scripts/pixel-source.ts";
 const files = "/srv/eliza/packages/os/aosp";
 const profile = JSON.parse(readFileSync("aosp/pixel10a-release.json")).sourceLock;
 const lock = files + "/sources/pixel10a-stallion.json";
@@ -78,18 +79,16 @@ if (digest(lock) !== profile.sha256) throw new Error("SDK source inventory pin m
 const { factory } = JSON.parse(readFileSync(lock));
 const target = "/srv/factory/" + factory.filename;
 execFileSync("curl", ["-fSL", "--retry", "4", "--proto", "=https", "-o", target, factory.url], {stdio:"inherit"});
-const patch = files + "/patches/soong-app-native";
-const manifestFile = patch + "/manifest.json";
-const patchFile = patch + "/soong-app-native.patch";
+const patch = soongNativePatch();
+const {manifestFile, patchFile} = patch;
 const manifest = JSON.parse(readFileSync(manifestFile));
 if (digest(patchFile) !== manifest.patchSha256) throw new Error("Soong patch digest mismatch");
 if (manifest.files.every(row => digest("/srv/aosp/build/soong/" + row.path) === row.beforeSha256)) {
   execFileSync("git", ["-C", "/srv/aosp/build/soong", "apply", patchFile]);
 }
-const checked = await Effect.runPromise(verifyDeviceSource({
-  profile:{name:"pixel10a", file:lock, sha256:profile.sha256}, sourceRoot:"/srv/aosp", factory:target,
-  patches:[{name:"soong-app-native", manifestFile, patchFile, manifestSha256:digest(manifestFile)}]
-}).pipe(Effect.provide(NodeServices.layer)));
+const checked = await Effect.runPromise(verifyDeviceSource(pixelSourceRequest({
+  sourceRoot: "/srv/aosp", factory: target, patches: [patch],
+})).pipe(Effect.provide(NodeServices.layer)));
 if (checked.state.verdict !== "Match" || checked.problems.length !== 0) {
   throw new Error(`Pixel source lock refused the input snapshot: ${JSON.stringify(checked.problems)}`);
 }

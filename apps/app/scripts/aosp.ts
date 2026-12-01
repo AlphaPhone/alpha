@@ -18,6 +18,7 @@ import {
   readsSourceLock, signerRecordAdmitted, stageProblems, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
+import { pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
 import { ReleaseRefused, dispatch, ledger, osKept, runCli } from "./release.ts";
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -104,7 +105,6 @@ const PATCHES: Readonly<Record<string, { readonly patch: Patch; readonly manifes
   "soong-memory": { patch: "SoongMemory", manifest: "aosp/build-host/manifest.json", file: "aosp/build-host/soong-memory.patch" },
   "sense-policy": { patch: "SensePolicy", manifest: "aosp/branding/sense-policy/manifest.json", file: "aosp/branding/sense-policy/alpha-sense-policy.patch" },
 };
-const SOONG_APP_NATIVE = { manifest: "@elizaos/os/aosp/patches/soong-app-native/manifest.json", file: "@elizaos/os/aosp/patches/soong-app-native/soong-app-native.patch" };
 
 const OTA_COMMANDS: Readonly<Record<string, OtaCommand>> = {
   "check": "Check", "apply": "Apply", "status": "Status", "fallback": "Fallback", "stock-archive": "StockArchive", "verify-stock": "VerifyStock", "retain-known-good": "RetainKnownGood",
@@ -112,6 +112,7 @@ const OTA_COMMANDS: Readonly<Record<string, OtaCommand>> = {
 
 const USAGE = [
   "pnpm aosp stage --target cuttlefish|pixel10a --apk FILE --aosp-source DIR --output NEW_DIR [--development [--owner-telephony]] [--descriptor FILE] [--factory-image FILE (pixel10a)] [--listener-apk FILE --listener-descriptor FILE [--listener-qualification FILE --listener-voice-host FILE --listener-voice-host-sha256 SHA256 --listener-models FILE --listener-models-sha256 SHA256]] [--patch chip|ops|assist|protected-power|soong-memory|sense-policy ...] [--aapt PATH] [--apksigner PATH]",
+  "pnpm aosp source-request --aosp-source DIR --factory-image FILE",
   "pnpm aosp descriptor --apk-sha256 SHA256 --certificate-sha256 SHA256 --output NEW_FILE",
   "pnpm aosp ota check|apply|status|fallback|stock-archive|verify-stock|retain-known-good [eliza's operator options]",
   "pnpm aosp verify --target pixel10a|cuttlefish --serial SERIAL --user N --expected FILE [--adb PATH] [--out NEW_FILE]",
@@ -253,18 +254,26 @@ const productionDescriptor = (argv: readonly string[]) => Effect.gen(function* (
   return { descriptor: output, packageName: reviewed.packageName };
 });
 
+const pixelSource = (argv: readonly string[]) => attempt(() => {
+  const found = flags(argv, { valued: ["aosp-source", "factory-image"] });
+  const [sourceRoot = "", factory = ""] = required(found, "aosp-source", "factory-image");
+  return pixelSourceRequest({ sourceRoot, factory });
+});
+
 const stage = (argv: readonly string[]) => Effect.gen(function* () {
   const { found, stage, apk, source, output, speech } = yield* attempt(() => stageRequest(argv));
   const aapt = found.values.aapt ?? "aapt";
   const apksigner = found.values.apksigner ?? "apksigner";
   const { descriptor, launcher } = yield* launcherDescriptor(found, stage, apk, apksigner);
   const production = stage.mode === "Production" || listenerImage(stage);
-  const lockFile = place(stage.target === "Pixel10a" ? STOCK_SOURCE_LOCK : SHARED_SOURCE_LOCK);
-  const profile = { name: stage.target === "Pixel10a" ? "pixel10a" : "cuttlefish", file: lockFile, sha256: yield* attempt(() => sha256File(lockFile)) };
-  const patches = yield* attempt(() => [patchReference("soong-app-native", SOONG_APP_NATIVE.manifest, SOONG_APP_NATIVE.file),
+  const patches = yield* attempt(() => [soongNativePatch(),
     ...(found.repeated.patch ?? []).flatMap((name) => { const known = PATCHES[name]; return known === undefined ? [] : [patchReference(known.patch === "ProtectedPower" ? "power" : name, known.manifest, known.file)]; })]);
   const factory = found.values["factory-image"];
-  const sourceOptions = { profile, sourceRoot: source, ...(factory === undefined ? {} : { factory }), patches };
+  const sourceOptions = yield* attempt(() => {
+    if (factory !== undefined) return pixelSourceRequest({ sourceRoot: source, factory, patches });
+    const file = place(SHARED_SOURCE_LOCK);
+    return { profile: { name: "cuttlefish", file, sha256: sha256File(file) }, sourceRoot: source, patches };
+  });
   yield* (stage.target === "Pixel10a" ? verifyDeviceSource(sourceOptions) : verifySource(sourceOptions));
   const provisioning = {
     assistant: listenerImage(stage) ? { tag: "ListenerAssistant" as const, power: true } : { tag: "NoAssistant" as const },
@@ -1642,7 +1651,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
   }
 });
 
-const commands = { stage, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, os, suite } as const;
+const commands = { stage, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, os, suite } as const;
 
 /** One `pnpm aosp` command, as an effect over Node's services. */
 export const aosp = (argv: readonly string[]) => dispatch(commands, argv, (message) => new UsageError({ message }));
