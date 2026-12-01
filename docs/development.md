@@ -219,10 +219,11 @@ done
 **For each release**, promote the reviewed source to `main` and use the
 [launcher release procedure](../CONTRIBUTING.md#releasing).
 
-1. Approve the queued `prepare` run on the main push, then review its unsigned receipt
-   and the SHA-256 of its signing plan. Dispatch the
-   launcher workflow's `deliver` operation on `main`, then approve its protected job.
-   Obtain the signed APK through the private storage receipt at its exact generation.
+1. The push to `main` queues a protected `prepare` run for that commit. The release owner
+   approves `prepare`, then reviews its private unsigned candidate receipt and signing plan.
+   Dispatch `deliver` on `main` with the reviewed prepare run, attempt, and plan SHA-256,
+   then approve its protected job. Obtain the signed APK through the private storage receipt
+   at its exact generation.
 2. On a phone, voice-qualify those exact bytes. Record the APK SHA-256 and every required
    Cartesia check in the HTTPS qualification record. Run `publish` on `main` with the
    delivery run ID and evidence URL, approve it, and read back the public launcher manifest.
