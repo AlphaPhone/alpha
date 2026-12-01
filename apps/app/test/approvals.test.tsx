@@ -217,8 +217,7 @@ describe("approvals", () => {
     expect([unheardRuns, harness2.claimCalls, harness2.toldCalls.filter((told) => told === "change-42")]).toEqual([1, ["change-41"], ["change-42"]]);
   });
 
-  // spec/app/approvals/proposal.md, "Story: Decide"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
-  it("the approval sheet has one close button, and it declines the proposal", async () => {
+  it('declines the proposal from the single header Close button (spec/app/approvals/proposal.md, "Story: Decide"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
     const { alpha, world } = await openApprovals();
 
     await alpha.runtime.runPromise(submitProposal({
@@ -235,6 +234,7 @@ describe("approvals", () => {
     expect(dialog).not.toBeNull();
     const closeButtons = dialog?.querySelectorAll<HTMLButtonElement>('button[aria-label="Close approval"]');
     expect(closeButtons?.length).toBe(1);
+    expect(dialog?.firstElementChild?.contains(closeButtons?.[0] ?? null)).toBe(true);
 
     await pressOnTop("Close approval");
     await until(alpha, alpha.runtime, Approvals, (s) => entry(s, 51).stage === "Declined" && !entry(s, 51).review.showing);

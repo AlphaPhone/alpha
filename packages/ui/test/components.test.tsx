@@ -62,6 +62,7 @@ vi.mock("maplibre-gl", () => {
 import { AssistantDeviceReceipt } from "../src/components/assistant/AssistantDeviceReceipt.tsx";
 import { AssistantGrabber, type AssistantRelease } from "../src/components/assistant/AssistantGrabber.tsx";
 import { AssistantMessage } from "../src/components/assistant/AssistantMessage.tsx";
+import { AssistantSearchSheet } from "../src/components/assistant/AssistantSearchSheet.tsx";
 import { BrowserMenu } from "../src/components/browser/BrowserMenu.tsx";
 import { BrowserTabs } from "../src/components/browser/BrowserTabs.tsx";
 import { CalendarEventMenu, CalendarEventPage } from "../src/components/calendar/CalendarEventPage.tsx";
@@ -463,6 +464,17 @@ describe("UI component contracts", () => {
     expect(dialog).not.toBeNull();
     expect(dialog?.className).toContain("max-h-[min(85dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(35)))]");
     const closeButtons = dialog?.querySelectorAll<HTMLButtonElement>('button[aria-label="Close Example sheet"]');
+    expect(closeButtons?.length).toBe(1);
+    act(() => { closeButtons?.[0]?.click(); });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  // spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
+  it("closes AssistantSearchSheet from its single header close button", () => {
+    const onOpenChange = vi.fn();
+    render(<AssistantSearchSheet open onOpenChange={onOpenChange} search={{ words: "", hits: [], onWordsChange: vi.fn() }} />);
+    const header = document.querySelector<HTMLElement>('[role="dialog"]')?.firstElementChild;
+    const closeButtons = header?.querySelectorAll<HTMLButtonElement>('button[aria-label="Close search"]');
     expect(closeButtons?.length).toBe(1);
     act(() => { closeButtons?.[0]?.click(); });
     expect(onOpenChange).toHaveBeenCalledWith(false);
