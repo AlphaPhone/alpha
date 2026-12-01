@@ -429,13 +429,16 @@ gh run download "$PIXEL_RUN" --repo AlphaPhone/alpha \
    on this spare. To exercise supersession, offer a reviewed, strictly newer signed
    C on the isolated feed while B is held. Use the next approved release if a
    suitable C has not been cut yet.
-5. If B is withdrawn after apply and before reboot, the phone holds automatic
-   reboot for a release-owner recovery decision. If C supersedes B, the owner can
-   authorize finishing the exact applied B. Record the applied digest, update engine
-   state, active and next-boot slot, ordinary reboot outcome and recovery result.
-   Keep device-bound challenges private. Record redacted evidence in
-   [cache retention](https://github.com/AlphaPhone/alpha/issues/890) and
-   [applied-candidate recovery](https://github.com/AlphaPhone/alpha/issues/891).
+5. Exercise withdrawal of applied B and supersession by C separately on the spare.
+   For each, record B's digest, the update engine state, the active and next-boot
+   slots, whether automatic reboot stayed on hold, and the fingerprint after an
+   ordinary reboot. Keep device-bound challenges private. Defer the two signed
+   decisions until Alpha pins the native owner-decision support and provides a
+   reviewed way for the release owner to sign a challenge. Then record whether
+   recovery kept the source slot after withdrawal and whether the spare finished
+   the exact applied B after supersession. [SDK dependency](https://github.com/elizaOS/eliza/pull/40964) ·
+   [Cache evidence](https://github.com/AlphaPhone/alpha/issues/890) ·
+   [Recovery evidence](https://github.com/AlphaPhone/alpha/issues/891)
 
 To stage a target on the lab's static HTTPS server, set `LAB_ROOT` to its document
 root and `RECEIPT_DIR` to the directory holding the downloaded target receipt.

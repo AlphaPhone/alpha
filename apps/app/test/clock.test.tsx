@@ -660,7 +660,7 @@ describe("Clock journeys", () => {
     expect(document.querySelector("[role=alertdialog][aria-label='Ringing alarm']")).toBeNull();
   });
 
-  it('Travel keeps a waiting alarm at its wall time (spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone\'s new time zone")', async () => {
+  it(`Travel keeps a waiting alarm at its wall time (spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone")`, async () => {
     const homeZone = process.env.TZ;
     process.env.TZ = "America/New_York";
     try {
