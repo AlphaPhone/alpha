@@ -877,5 +877,30 @@ describe("Slack user-account client over live HTTP provider", () => {
     });
     await waitFor(app.runtime, Effect.map(ComposerMachine, (m) => m.changes), (s) => s.slot.author === "Nobody");
     expect(app.host.textContent).not.toContain("Draft for engineering only.");
+
+    await leaveChannel(app);
+    await composeIn(app, alphaWs, generalNum);
+    await underAct(() => findButton(app.host, "2 replies").click());
+    const thread = await waitFor(app.runtime, Effect.map(ConversationMachine, (m) => m.changes), (s) => s.threadTs > 0 && s.threadLoaded);
+    await waitFor(app.runtime, Effect.map(ComposerMachine, (m) => m.changes), (s) => s.active.threadTs === thread.threadTs);
+    await underAct(async () => {
+      const staged = await app.runtime.runPromise(executeSlackAgentRequest({
+        type: "SlackDraftMessage", turn: 4, workspace: alphaWs, channel: generalNum,
+        threadTs: thread.threadTs, text: "Only this thread sees my reply.", broadcast: true,
+      }));
+      expect(staged).toMatchObject({ ok: true, kind: "draft-staged", broadcast: true });
+    });
+    await waitFor(app.runtime, Effect.map(ComposerMachine, (m) => m.changes), (s) => s.slot.author === "AlphaWrote");
+    const review = await vi.waitFor(() => {
+      const card = app.host.querySelector<HTMLElement>('[role="region"][aria-label="Alpha draft review"]');
+      if (!card) throw new Error("The staged reply is missing");
+      return card;
+    });
+    expect(app.host.querySelector('[role="checkbox"]')?.getAttribute("aria-checked")).toBe("false");
+    await underAct(() => findButton(review, "Send").click());
+    await waitFor(app.runtime, Effect.map(ComposerMachine, (m) => m.changes), (s) => s.sendOp.outcome === "Confirmed");
+    const reply = (await controlRequests("/api/chat.postMessage")).at(-1)?.body;
+    expect(reply).toMatchObject({ channel: "C01GENERAL", text: "Only this thread sees my reply.", thread_ts: expect.any(String) });
+    expect(reply).not.toHaveProperty("reply_broadcast", true);
   });
 });

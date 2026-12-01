@@ -346,7 +346,8 @@ function SlackChannelView({
     : ledger.channelMessagesOf(convState.workspace, convState.channel);
   const target = compState.active;
   const isAlphaBar = compState.barTarget === "AlphaTarget";
-  const stagedText = compState.slot.author === "AlphaWrote" ? ledger.stagedAlphaDraft(target) : undefined;
+  const staged = compState.slot.author === "AlphaWrote" ? ledger.stagedAlphaDraft(target) : undefined;
+  const stagedText = staged?.text;
   const composerValue = editing ? editing.draft : isAlphaBar ? ledger.alphaRequestText(target) : ledger.draftText(target);
   const sendingNow = compState.sendOp.outcome === "Recorded" || compState.sendOp.outcome === "Sent";
 
@@ -431,6 +432,7 @@ function SlackChannelView({
         context={editing ? { kind: "edit", excerpt: editing.original } : undefined}
         onCancelContext={editing ? () => setEditing(undefined) : undefined}
         broadcast={isThread ? compState.replyBroadcast : undefined}
+        {...(staged?.broadcast ? { broadcastLabel: "Also send to channel (suggested by Alpha)" } : {})}
         onBroadcastChange={isThread && composer.can({ type: "toggleBroadcast", on: !compState.replyBroadcast }, "Owner")
           ? (checked) => void composer.send({ type: "toggleBroadcast", on: checked }, "Owner")
           : undefined}
@@ -441,13 +443,13 @@ function SlackChannelView({
           onEdit: composer.can({ type: "typeDraft", empty: false }, "Owner")
             ? () => {
                 ledger.setDraftText(target, stagedText);
-                ledger.setStagedAlphaDraft(target, undefined);
+                ledger.clearStagedAlphaDraft(target);
                 void composer.send({ type: "typeDraft", empty: false }, "Owner");
               }
             : undefined,
           onUndo: composer.can({ type: "undoAlphaDraft", now: untimed }, "Owner")
             ? () => {
-                ledger.setStagedAlphaDraft(target, undefined);
+                ledger.clearStagedAlphaDraft(target);
                 void composer.send({ type: "undoAlphaDraft", now: untimed }, "Owner");
               }
             : undefined,
