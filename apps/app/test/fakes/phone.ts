@@ -366,7 +366,7 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: U
     const id = options.callbackId ?? String(++listeners);
     if (method === "addListener" && name === unavailable?.plugin && options.eventName === unavailable.event) {
       if (unavailable.reason === "not-dispatched") return null;
-      queueMicrotask(() => hear?.(null, { message: "Native listener unavailable" }));
+      void Promise.resolve().then(() => hear?.(null, { message: "Native listener unavailable" }));
       return id;
     }
     if (method === "addListener" && hear) heard(name, options.eventName ?? "").set(id, hear);
