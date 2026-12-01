@@ -1,15 +1,15 @@
-// spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
+// spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"; spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone's new time zone"
 import type { ClockSound } from "@repo/launcher-records"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Alarms from "../../gen/app__clock__alarms.effect.vibe"
 import type { Alarm, Event } from "../../gen/app__clock__alarms.effect.vibe"
 import type * as Toasts from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, offer, withdraw } from "../notices/index.vibe"
-import { clockRecordId } from "../platform/index.vibe"
+import { Device, clockRecordId } from "../platform/index.vibe"
 import { contained, due, reacting, started, together, untimed } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { activeClockRecords, activeSyncCoordinator, metaStoreKey } from "./shelf.vibe"
-import { nextAlarmFireAt } from "./time.ts"
+import { nextAlarmFireAt, ringsAtItsWallTime } from "./time.ts"
 
 const undoArea = "clock-alarms"
 
@@ -280,6 +280,22 @@ const rescheduleUnarmed = started(effect {
   })
 }, "rescheduling repeating alarms after reopen")
 
+const followZone = started(effect {
+  const machine = try Alarms.Machine
+  const time = try Time
+  const device = try Device
+  const looks = Stream.merge(Stream.as(machine.changes, undefined), Stream.as(Stream.filter(device.visible, (shown) => shown), undefined))
+  try Stream.runForEach(looks, effect () => {
+    const now = try time.now()
+    for (const item of (try machine.get()).items) {
+      if (!item.enabled || item.phase !== "Idle" || item.fireAt <= now || ringsAtItsWallTime(item.hour, item.minute, item.daysMask, item.fireAt)) continue
+      const fireAt = nextAlarmFireAt(item.hour, item.minute, item.daysMask, now)
+      if (fireAt === item.fireAt) continue
+      try contained(machine.send({ type: "rezone", id: item.id, fireAt, now: untimed }), `moving alarm ${item.id} to the phone's time zone`)
+    }
+  })
+}, "keeping waiting alarms at their wall time in the phone's time zone")
+
 const withdrawCommitted = started(effect {
   const machine = try Alarms.Machine
   let hiddenId = 0
@@ -302,5 +318,5 @@ const keptAlarms = reacting(Alarms, {
   timers: alarmTimers,
 })
 
-/** Resident alarms machine with persistent state, deadline timers, auto-silence, reopen rescheduling, and Undo toast cleanup. */
-export const alarms = together(keptAlarms, autoSilenceWatch, rescheduleUnarmed, withdrawCommitted)
+/** Resident alarms machine with persistent state, deadline timers, auto-silence, reopen rescheduling, time zone changes, and Undo toast cleanup. */
+export const alarms = together(keptAlarms, autoSilenceWatch, rescheduleUnarmed, followZone, withdrawCommitted)

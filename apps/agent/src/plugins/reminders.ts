@@ -1,6 +1,7 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { ReminderItemRecord, ReminderSubtaskRecord } from "@repo/launcher-records";
 import { randomUUID } from "node:crypto";
+import { taskSteps } from "../../gen/agent.ts";
 import { type ScheduledTasksApi, type VerbRequest, readTurnContext, scheduledTasksServiceType, showsApp } from "@elizaos/agent-host";
 import {
   type AlphaAppsStore, DEFAULT_LIST_ID, addCivilDays, civilToEpochMs, normalizeListColor,
@@ -43,17 +44,6 @@ function dueInstant(item: ReminderItemRecord | undefined, timeZone: string): num
 }
 
 const unkeyed = { tag: "Unkeyed" } as const;
-
-type TaskStep = "MakeTask" | "DismissTask" | "CompleteTask" | "ReopenTask" | "MoveTask";
-
-// spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
-function taskSteps(kept: boolean, dated: boolean, completed: boolean, wasCompleted: boolean, retimed: boolean, hasTask: boolean): readonly TaskStep[] {
-  if (!hasTask) return kept && dated && !completed ? ["MakeTask"] : [];
-  if (!kept || !dated) return ["DismissTask"];
-  if (completed) return wasCompleted ? [] : ["CompleteTask"];
-  if (wasCompleted) return ["ReopenTask", "MoveTask"];
-  return retimed ? ["MoveTask"] : [];
-}
 
 /** Whether a reminder's change took effect: its task now follows it, so the next reconcile keeps what was done. */
 interface Followed {

@@ -2,53 +2,10 @@
 import type {
   AndroidReminderBoundOperation, AndroidReminderCancelInput, AndroidReminderRecord, AndroidReminderScheduleInput,
 } from "@elizaos/os-bridges";
-import type { ReminderCompletion } from "@repo/launcher-records";
+import type { ReminderItemRecord, ReminderListRecord, ReminderSubtaskRecord } from "@repo/launcher-records";
 import { completeReminderOccurrence } from "../../src/reminders/store.ts";
 import type { Faked } from "./phone.ts";
 import { type Route, readJsonBody } from "./routes.ts";
-
-/** Reminder list record shape exchanged on `/api/alpha/reminders/*`. */
-export interface FakeReminderList {
-  id: string;
-  name: string;
-  color: "accent" | "blue" | "green" | "amber" | "rose" | "violet";
-  icon: "list" | "home" | "work" | "shopping" | "heart" | "star" | "bookmark" | "bolt";
-  isDefault: boolean;
-  order: number;
-  createdAtMs: number;
-  updatedAtMs: number;
-}
-
-/** Reminder subtask record shape. */
-export interface FakeReminderSubtask {
-  id: string;
-  title: string;
-  done: boolean;
-}
-
-/** Reminder item record shape exchanged on `/api/alpha/reminders/*`. */
-export interface FakeReminderItem {
-  id: string;
-  listId: string;
-  title: string;
-  notes: string;
-  dueDate: string | null;
-  dueMinute: number | null;
-  alertMinutes: number | null;
-  recurrence: "none" | "daily" | "weekdays" | "weekly" | "monthly" | "yearly";
-  priority: "none" | "low" | "medium" | "high";
-  flagged: boolean;
-  subtasks: FakeReminderSubtask[];
-  completed: boolean;
-  completedAtMs: number | null;
-  history?: readonly ReminderCompletion[];
-  snoozedUntilMs: number | null;
-  notifiedAtMs: number | null;
-  agentTaskId: string | null;
-  revision: number;
-  createdAtMs: number;
-  updatedAtMs: number;
-}
 
 /** Fake agent notification row returned by `GET /api/notifications`. */
 export interface FakeNotification {
@@ -64,9 +21,9 @@ export interface FakeNotification {
 export interface RemindersScene {
   version: number;
   updatedAtMs: number;
-  lists: FakeReminderList[];
-  items: FakeReminderItem[];
-  deleted: Map<string, FakeReminderItem>;
+  lists: ReminderListRecord[];
+  items: ReminderItemRecord[];
+  deleted: Map<string, ReminderItemRecord>;
   notifications: FakeNotification[];
   scheduled: Map<string, AndroidReminderRecord>;
   pendingTap: { token: string; reminderId: string; occurrenceId: string } | null;
@@ -104,7 +61,7 @@ const snapshotOf = (scene: RemindersScene) => ({
 export function remindersRoutes(scene: RemindersScene, now: () => number): Route[] {
   const errOf = () =>
     scene.failStatus === undefined ? undefined : Response.json({ error: "reminders_unavailable" }, { status: scene.failStatus });
-  const commitItem = (index: number, updated: FakeReminderItem, ts: number) => {
+  const commitItem = (index: number, updated: ReminderItemRecord, ts: number) => {
     scene.items[index] = updated;
     scene.version += 1;
     scene.updatedAtMs = ts;
@@ -135,11 +92,11 @@ export function remindersRoutes(scene: RemindersScene, now: () => number): Route
         if (err !== undefined) return err;
         return readJsonBody(request).then((body) => {
           const ts = now();
-          const list: FakeReminderList = {
+          const list: ReminderListRecord = {
             id: typeof body.id === "string" && body.id !== "" ? body.id : `list-${scene.nextId++}`,
             name: typeof body.name === "string" ? body.name : "List",
-            color: (typeof body.color === "string" ? body.color : "accent") as FakeReminderList["color"],
-            icon: (typeof body.icon === "string" ? body.icon : "list") as FakeReminderList["icon"],
+            color: (typeof body.color === "string" ? body.color : "accent") as ReminderListRecord["color"],
+            icon: (typeof body.icon === "string" ? body.icon : "list") as ReminderListRecord["icon"],
             isDefault: false,
             order: scene.lists.length,
             createdAtMs: ts,
@@ -163,7 +120,7 @@ export function remindersRoutes(scene: RemindersScene, now: () => number): Route
       if (request.method === "PATCH") {
         return readJsonBody(request).then((body) => {
           const ts = now();
-          const updated: FakeReminderList = { ...existing, ...(body as Partial<FakeReminderList>), id: existing.id, isDefault: existing.isDefault, updatedAtMs: ts };
+          const updated: ReminderListRecord = { ...existing, ...(body as Partial<ReminderListRecord>), id: existing.id, isDefault: existing.isDefault, updatedAtMs: ts };
           scene.lists[index] = updated;
           scene.version += 1;
           scene.updatedAtMs = ts;
@@ -189,7 +146,7 @@ export function remindersRoutes(scene: RemindersScene, now: () => number): Route
         if (err !== undefined) return err;
         return readJsonBody(request).then((body) => {
           const ts = now();
-          const item: FakeReminderItem = {
+          const item: ReminderItemRecord = {
             id: typeof body.id === "string" && body.id !== "" ? body.id : `rem-${scene.nextId++}`,
             listId: typeof body.listId === "string" && scene.lists.some((l) => l.id === body.listId) ? body.listId : "default",
             title: typeof body.title === "string" ? body.title : "Reminder",
@@ -197,10 +154,10 @@ export function remindersRoutes(scene: RemindersScene, now: () => number): Route
             dueDate: typeof body.dueDate === "string" ? body.dueDate : null,
             dueMinute: typeof body.dueMinute === "number" ? body.dueMinute : null,
             alertMinutes: typeof body.alertMinutes === "number" ? body.alertMinutes : null,
-            recurrence: (typeof body.recurrence === "string" ? body.recurrence : "none") as FakeReminderItem["recurrence"],
-            priority: (typeof body.priority === "string" ? body.priority : "none") as FakeReminderItem["priority"],
+            recurrence: (typeof body.recurrence === "string" ? body.recurrence : "none") as ReminderItemRecord["recurrence"],
+            priority: (typeof body.priority === "string" ? body.priority : "none") as ReminderItemRecord["priority"],
             flagged: typeof body.flagged === "boolean" ? body.flagged : false,
-            subtasks: Array.isArray(body.subtasks) ? (body.subtasks as FakeReminderSubtask[]) : [],
+            subtasks: Array.isArray(body.subtasks) ? (body.subtasks as ReminderSubtaskRecord[]) : [],
             completed: false,
             completedAtMs: null,
             snoozedUntilMs: null,
@@ -225,11 +182,11 @@ export function remindersRoutes(scene: RemindersScene, now: () => number): Route
       const sub = hit[2];
       if (request.method === "POST" && sub === "restore") {
         return readJsonBody(request).then((body) => {
-          const prior = scene.deleted.get(id) ?? (typeof body.item === "object" && body.item !== null ? (body.item as FakeReminderItem) : undefined);
+          const prior = scene.deleted.get(id) ?? (typeof body.item === "object" && body.item !== null ? (body.item as ReminderItemRecord) : undefined);
           if (prior === undefined) return Response.json({ error: "reminder_not_found" }, { status: 404 });
           scene.deleted.delete(id);
           const ts = now();
-          const restored: FakeReminderItem = { ...prior, revision: prior.revision + 1, updatedAtMs: ts };
+          const restored: ReminderItemRecord = { ...prior, revision: prior.revision + 1, updatedAtMs: ts };
           scene.items = scene.items.some((e) => e.id === id)
             ? scene.items.map((e) => (e.id === id ? restored : e))
             : [...scene.items, restored];
@@ -258,7 +215,7 @@ export function remindersRoutes(scene: RemindersScene, now: () => number): Route
           const reschedule = body.rescheduleCompleted === true;
           if (reschedule && !existing.completed) return Response.json({ error: "reminder_revision_changed" }, { status: 409 });
           const reopened = reschedule ? { completed: false, completedAtMs: null, agentTaskId: null } : {};
-          return commitItem(index, { ...existing, ...(body as Partial<FakeReminderItem>), ...reopened, id: existing.id, revision: existing.revision + 1, updatedAtMs: ts }, ts);
+          return commitItem(index, { ...existing, ...(body as Partial<ReminderItemRecord>), ...reopened, id: existing.id, revision: existing.revision + 1, updatedAtMs: ts }, ts);
         });
       }
       if (request.method === "POST" && sub === "complete") {
@@ -267,7 +224,7 @@ export function remindersRoutes(scene: RemindersScene, now: () => number): Route
         const updated = completeReminderOccurrence(existing, ts);
         if (updated === undefined) return Response.json({ error: "reminder_changed" }, { status: 409 });
         scene.deleted.set(id, existing);
-        const saved: FakeReminderItem = { ...updated, subtasks: [...updated.subtasks] };
+        const saved: ReminderItemRecord = { ...updated, subtasks: [...updated.subtasks] };
         scene.items[index] = saved;
         scene.version += 1;
         scene.updatedAtMs = ts;
