@@ -561,6 +561,14 @@ describe("Calendar without a connected account", () => {
     await until(alpha, runtime, Editor, (state) => state.shown && state.write.outcome === "Refused");
     expect(remindersOf(alpha).findItem(selected.id)).toMatchObject({ notes: "The first draft is inside.", dueMinute: 570, revision: selected.revision });
     world.platform.agentCredentialMissing = false;
+    world.reminders.failStatus = 503;
+    await press("Save event");
+    await until(alpha, runtime, Editor, (state) => state.write.outcome === "Unknown" || state.write.outcome === "Confirmed");
+    const unconfirmed = await runtime.runPromise(Editor.use((editor) => editor.get()));
+    expect({ shown: unconfirmed.shown, outcome: unconfirmed.write.outcome, notes: remindersOf(alpha).findItem(selected.id)?.notes })
+      .toEqual({ shown: true, outcome: "Unknown", notes: "The first draft is inside." });
+    world.reminders.failStatus = undefined;
+    world.reminders.loseNextItemReply = true;
     await press("Save event");
     await until(alpha, runtime, Editor, (state) => !state.shown && state.write.outcome === "Confirmed");
     expect(remindersOf(alpha).findItem(selected.id)).toMatchObject({ notes: "Take the earlier draft.", dueMinute: 615, revision: selected.revision + 1 });

@@ -64,6 +64,7 @@ const labelled = (name: string) => {
 interface AgentRecorder {
   snapshot: RemindersSnapshot;
   refuseWrites?: number;
+  readsOffline?: boolean;
   readonly calls: { readonly method: string; readonly path: string; readonly query: string; readonly key: string | undefined; readonly body: Record<string, unknown> }[];
 }
 
@@ -91,6 +92,7 @@ function makeFakeAgentReminders(initialNowMs: number, held: readonly ReminderIte
         return HttpClientResponse.fromWeb(request, Response.json({ error: "reminders_unavailable" }, { status: recorder.refuseWrites }));
       }
       if (path === "/api/alpha/reminders" && method === "GET") {
+        if (recorder.readsOffline) return HttpClientResponse.fromWeb(request, Response.json({ error: "offline" }, { status: 503 }));
         return HttpClientResponse.fromWeb(request, new Response(JSON.stringify(recorder.snapshot), { status: 200, headers: { "content-type": "application/json" } }));
       }
       if (path === "/api/alpha/reminders/lists" && method === "POST") {
@@ -357,7 +359,7 @@ describe("Reminders full journeys", () => {
     expect(tiles).toMatchObject({ Overdue: 2, Today: 3, Scheduled: 3, All: 3 });
     await press(/^\d+Overdue$/);
     expect(document.body.textContent).toContain("Call the bank");
-    await press("All lists");
+    await press("Back");
 
     // spec/app/reminders/index.md, "Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid": live search across notes and subtasks
     await fill("Search reminders", "Dafny");
@@ -495,7 +497,7 @@ describe("Reminders full journeys", () => {
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Held" && s.undoData.kind === "UndoDelete");
     expect({ completed: recorder.snapshot.items.filter((item) => item.id === cat!.id || item.id === letter!.id).map((item) => item.completed), hidden: [...storeView().hiddenIds] })
       .toEqual({ completed: [true, true], hidden: [bin!.id] });
-    await press("All lists");
+    await press("Back");
 
     // spec/app/reminders/index.md, "A reminder the agent holds is one the owner can complete, delete and undo, wherever it was made": three fast changes run in turn, each with its own write
     const gone = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Old list" }));
@@ -542,11 +544,28 @@ describe("Reminders full journeys", () => {
     const said = (text: string) => document.body.textContent?.includes(text) ?? false;
     const ended = (outcome: string) => until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === outcome && s.sync.status !== "Loading");
     recorder.refuseWrites = 409;
+    recorder.readsOffline = true;
     await drawn(() => runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Buy milk" })));
     await ended("Refused");
     expect({ shown: shown(), said: said("Reminders couldn't save the change") }).toEqual({ shown: [], said: true });
 
+    const baseList = recorder.snapshot.lists[0];
+    const lists = [baseList, ...Array.from({ length: 30 }, (_, order) => ({ ...baseList, id: `list-${order}`, name: `List ${order}`, isDefault: false, order: order + 1 }))];
+    recorder.snapshot = { ...recorder.snapshot, lists };
+    recorder.readsOffline = false;
+    await drawn(() => runtime.runPromise(syncRemindersNow()));
+    await until(alpha, runtime, RemindersMachine.Machine, (state) => state.lists.length === lists.length && state.sync.status !== "Loading");
+    recorder.readsOffline = true;
+    await drawn(() => runtime.runPromise(createReminderList("Groceries", "green", "shopping")));
+    await ended("Refused");
+    expect(storeView().snapshot.lists.map((list) => list.id)).toEqual(lists.map((list) => list.id));
+
     recorder.refuseWrites = undefined;
+    const retried = await runtime.runPromise(createReminderList("Groceries", "green", "shopping"));
+    expect(retried?.name).toBe("Groceries");
+    await ended("Confirmed");
+    expect(recorder.snapshot.lists.at(-1)?.id).toBe(retried?.id);
+    recorder.readsOffline = false;
     const milk = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Buy milk" }));
     await ended("Confirmed");
     recorder.refuseWrites = 409;

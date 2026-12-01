@@ -30,6 +30,7 @@ export interface RemindersScene {
   mirrorDatedItems?: boolean;
   nextId: number;
   failStatus: number | undefined;
+  loseNextItemReply?: boolean;
 }
 
 /** Fresh Reminders scene seeded with the default `"Reminders"` list. */
@@ -107,6 +108,10 @@ export function remindersRoutes(scene: RemindersScene, now: () => number): Route
     scene.items[index] = updated;
     scene.version += 1;
     scene.updatedAtMs = ts;
+    if (scene.loseNextItemReply) {
+      scene.loseNextItemReply = false;
+      return Response.json({ error: "reply_lost" }, { status: 503 });
+    }
     return Response.json({ item: updated, snapshot: snapshotOf(scene) });
   };
 
