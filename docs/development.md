@@ -35,7 +35,7 @@ Run `pnpm test:browser` locally before finalising a PR. Production flag-off bund
 
 ```sh
 pnpm --filter @repo/app android web
-pnpm --filter @repo/app android audit dist
+pnpm --filter @repo/app android audit
 ```
 
 Mocks, fixtures, and developer surfaces require `ELIZA_DEV_ALLOW_TEST_MOCKS=1` (`__ALPHA_TEST_MOCKS__`).
@@ -410,5 +410,5 @@ See `apps/app/licenses/README.md` for licence inventory inputs and policy.
 ## Generated files
 
 - `gen/` and `apps/app/gen/` are generated from `spec/` by `pnpm gen`.
-- `apps/app/dist/` is the production web bundle audited by `apps/app/scripts/android.ts audit`.
+- `apps/app/.cache/android-web/` is the Android web bundle audited by `apps/app/scripts/android.ts audit`.
 - `apps/app/artifacts/` holds built APKs, R8 mappings, `apk-manifest.json`, and CycloneDX SBOMs.
