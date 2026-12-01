@@ -1,6 +1,7 @@
 // spec/app/platform/index.md, "Story: Reach the phone's native capabilities"
 export * from "./adoption.vibe"
 export * from "./agent.vibe"
+export * from "./agentNotices.vibe"
 export * from "./agentRoutes.vibe"
 export * from "./browser-library.ts"
 export * from "./browserAlertStorage.ts"
