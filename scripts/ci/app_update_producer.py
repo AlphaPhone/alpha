@@ -254,16 +254,20 @@ def download_github_archive(plan, destination):
                 "Downloaded GitHub producer archive differs from reviewed bytes")
 
 
-def launcher_run(run_id, attempt, event, api=gh_json):
-    require(positive_id(run_id) and positive_id(attempt), "Invalid launcher workflow run or attempt")
-    run = api(f"repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}")
-    require(run["id"] == int(run_id) and run["run_attempt"] == int(attempt)
-            and run["event"] == event and run["path"] == ".github/workflows/release.yml"
+def release_producer(run, run_id, event):
+    require(run["id"] == int(run_id) and run["event"] == event and run["path"] == ".github/workflows/release.yml"
             and run["head_branch"] == "main" and matches(COMMIT, run["head_sha"])
             and run["status"] == "completed" and run["conclusion"] == "success"
             and all(run[key]["id"] == REPOSITORY_ID for key in ("repository", "head_repository")),
             "Expected a successful main release workflow run from this repository")
     return run
+
+
+def launcher_run(run_id, attempt, event):
+    require(positive_id(run_id) and positive_id(attempt), "Invalid launcher workflow run or attempt")
+    run = gh_json(f"repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}")
+    require(run["run_attempt"] == int(attempt), "Different launcher run attempt")
+    return release_producer(run, run_id, event)
 
 
 def launcher_source(run_id, attempt):
@@ -341,16 +345,43 @@ def mirror_launcher(directory, source, build_run, build_attempt):
     (directory / "unsigned-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
 
 
-def fetch_launcher(directory, build_run, build_attempt, reviewed):
-    launcher_run(build_run, build_attempt, "workflow_dispatch")
-    receipt = decode((directory / "unsigned-receipt.json").read_bytes())
+def private_launcher_source(receipt, build_run, build_attempt):
+    prepare = launcher_run(build_run, build_attempt, "workflow_dispatch")
     source = launcher_source(receipt["pushRun"], receipt["pushAttempt"])
-    plan_hash, digest = stored_launcher_plan(directory, source, build_attempt)
+    if prepare["head_sha"] != source["sourceSha"]:
+        comparison = gh_json(f"repos/{REPOSITORY}/compare/{source['sourceSha']}...{prepare['head_sha']}?per_page=1&page=2")
+        require(comparison["merge_base_commit"]["sha"] == source["sourceSha"] and comparison["status"] == "ahead",
+                "Source push is outside the protected build's main history")
     obj = launcher_object(source, build_run, build_attempt)
     expected = {**source, "prepareRun": build_run, "prepareAttempt": build_attempt, "bucket": PRIVATE_APK_BUCKET,
                 "object": obj, "generation": receipt["generation"], "bytes": receipt["bytes"],
-                "sha256": digest, "planSha256": plan_hash}
-    require(receipt == expected and reviewed == plan_hash, "Private candidate differs from the reviewed plan and source")
+                "sha256": receipt["sha256"], "planSha256": receipt["planSha256"]}
+    require(receipt == expected and matches(SHA, receipt["sha256"]) and matches(SHA, receipt["planSha256"])
+            and type(receipt["bytes"]) is int and 0 < receipt["bytes"] <= MAX_ARCHIVE_BYTES
+            and matches(re.compile(r"[1-9][0-9]{0,24}"), receipt["generation"]),
+            "Private candidate differs from its protected build and source")
+    return source
+
+
+def delivery_source(delivery):
+    run_id = str(delivery["candidateRunId"])
+    require(positive_id(run_id), "Invalid delivered launcher producer")
+    if "unsignedCandidate" not in delivery:
+        run = gh_json(f"repos/{REPOSITORY}/actions/runs/{run_id}")
+        return release_producer(run, run_id, "push")["head_sha"]
+    receipt = delivery["unsignedCandidate"]
+    source = private_launcher_source(receipt, run_id, receipt["prepareAttempt"])
+    require(source["version"] == delivery["number"], "Signed and unsigned launcher versions differ")
+    return source["sourceSha"]
+
+
+def fetch_launcher(directory, build_run, build_attempt, reviewed):
+    receipt = decode((directory / "unsigned-receipt.json").read_bytes())
+    source = private_launcher_source(receipt, build_run, build_attempt)
+    plan_hash, digest = stored_launcher_plan(directory, source, build_attempt)
+    require(receipt["planSha256"] == reviewed == plan_hash and receipt["sha256"] == digest,
+            "Private candidate differs from the reviewed signing plan")
+    obj = receipt["object"]
     target = directory / Path(obj).name
     with target.open("xb") as output:
         try:
@@ -361,6 +392,9 @@ def fetch_launcher(directory, build_run, build_attempt, reviewed):
 
 
 def launcher_command(argv):
+    if argv[0] == "launcher-delivery-source" and len(argv) == 2:
+        print(delivery_source(decode(Path(argv[1]).read_bytes())))
+        return
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("launcher-source", "launcher-store", "launcher-fetch"))
     parser.add_argument("run")
@@ -371,7 +405,7 @@ def launcher_command(argv):
     if args.operation == "launcher-source":
         print(json.dumps(launcher_source(args.run, args.attempt)))
     elif args.operation == "launcher-store":
-        source = decode((args.directory / "source.json").read_bytes())
+        source = launcher_source(os.environ["SOURCE_RUN"], os.environ["SOURCE_ATTEMPT"])
         mirror_launcher(args.directory, source, args.run, args.attempt)
     else:
         fetch_launcher(args.directory, args.run, args.attempt, args.review)

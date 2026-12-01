@@ -232,6 +232,21 @@ describe("Qualify and publish a release", () => {
       "try: p.verify_github_candidate(plan, api('other/alpha'))",
       "except ValueError: bad = True",
       "assert bad",
+      "import json, subprocess",
+      "from unittest.mock import patch",
+      "source = {'pushRun': '100', 'pushAttempt': '2', 'sourceSha': commit, 'version': 1125}",
+      "def github(args, **options):",
+      "  run_id, *rest = args[-1].split('/runs/')[1].split('/')",
+      "  row = api('AlphaPhone/alpha')('/attempts/fixture')",
+      "  row.update(id=int(run_id), run_attempt=int(rest[-1]) if rest else 1, event='push' if run_id == '100' else 'workflow_dispatch', path='.github/workflows/release.yml')",
+      "  return subprocess.CompletedProcess(args, 0, stdout=json.dumps(row).encode())",
+      "unsigned = {**source, 'prepareRun': '101', 'prepareAttempt': '3', 'bucket': p.PRIVATE_APK_BUCKET, 'object': p.launcher_object(source, '101', '3'), 'generation': '12', 'bytes': 100, 'sha256': sha, 'planSha256': sha}",
+      "with patch('subprocess.run', side_effect=github):",
+      "  assert p.delivery_source({'candidateRunId': 100}) == commit",
+      "  assert p.delivery_source({'candidateRunId': 101, 'number': 1125, 'unsignedCandidate': unsigned}) == commit",
+      "  try: p.delivery_source({'candidateRunId': 101})",
+      "  except ValueError: pass",
+      "  else: raise AssertionError('a prepare run was admitted as a legacy source push')",
     ].join("\n")], { cwd: place("../.."), encoding: "utf8" });
     expect(checkProducer).toBe("");
   });
