@@ -153,6 +153,15 @@ async function composeIn(app: MountedSlack, ws: number, channel: number) {
   await waitFor(app.runtime, Effect.map(ComposerMachine, (m) => m.changes), (s) => s.active.workspace === ws && s.active.channel === channel && s.active.threadTs === 0);
 }
 
+/** Tap Back to leave the open Slack channel and wait for both Conversation and Composer to clear. */
+async function leaveChannel(app: MountedSlack) {
+  await underAct(() => {
+    findButton(app.host, "Back to conversations").click();
+  });
+  await waitFor(app.runtime, Effect.map(ConversationMachine, (m) => m.changes), (s) => s.channel === 0);
+  await waitFor(app.runtime, Effect.map(ComposerMachine, (m) => m.changes), (s) => s.active.channel === 0);
+}
+
 /** Mute `channel`. */
 const muteChannel = (app: MountedSlack, channel: number) => underAct(async () => {
   await app.runtime.runPromise(Effect.flatMap(WorkspacesMachine, (m) => m.send({ type: "toggleMute", channel, muted: true })));
@@ -785,5 +794,88 @@ describe("Slack user-account client over live HTTP provider", () => {
     const finalWs = await app.runtime.runPromise(Effect.flatMap(WorkspacesMachine, (m) => m.get()));
     expect(attention(finalWs).standing).toBe("SignedOut");
     expect(app.host.textContent).toContain("Connect Slack");
+  });
+
+  // spec/app/slack/composer.md, "Opening or closing a `(workspace, channel, threadTs)` target restores its exact draft without losing unsaved edits"; spec/app/slack/composer.md, "Owner typing, optimistic draft saving, conflict resolution and Alpha draft with 1-step Undo"
+  it("keeps Composer synced with Conversation when Alpha stages drafts off-screen and never overwrites an owner draft", async () => {
+    const app = await mountSlack(provider.origin);
+    const alphaWs = await connectWorkspaceViaPkce(app, "T01ALPHA");
+    const generalNum = await channelNum(app, alphaWs, "C01GENERAL");
+    const engNum = await channelNum(app, alphaWs, "C02ENG");
+
+    await underAct(async () => {
+      const staged = await app.runtime.runPromise(executeSlackAgentRequest({
+        type: "SlackDraftMessage",
+        turn: 1,
+        workspace: alphaWs,
+        channel: engNum,
+        text: "Queued draft while on list.",
+      }));
+      expect(staged).toMatchObject({ ok: true, kind: "draft-staged" });
+    });
+    const compOnList = await app.runtime.runPromise(ComposerMachine.use((m) => m.get()));
+    expect(compOnList.active).toEqual({ workspace: 0, channel: 0, threadTs: 0 });
+
+    await composeIn(app, alphaWs, engNum);
+    await waitFor(app.runtime, Effect.map(ComposerMachine, (m) => m.changes), (s) => s.active.channel === engNum && s.slot.author === "AlphaWrote");
+    expect(app.host.textContent).toContain("Queued draft while on list.");
+    await leaveChannel(app);
+
+    await composeIn(app, alphaWs, generalNum);
+    await underAct(async () => {
+      const staged = await app.runtime.runPromise(executeSlackAgentRequest({
+        type: "SlackDraftMessage",
+        turn: 2,
+        workspace: alphaWs,
+        channel: engNum,
+        text: "Draft for engineering only.",
+      }));
+      expect(staged).toMatchObject({ ok: true, kind: "draft-staged" });
+    });
+    const [convGeneral, compGeneral] = await app.runtime.runPromise(Effect.all([
+      ConversationMachine.use((m) => m.get()),
+      ComposerMachine.use((m) => m.get()),
+    ]));
+    expect({ workspace: convGeneral.workspace, channel: convGeneral.channel, threadTs: convGeneral.threadTs })
+      .toEqual({ workspace: alphaWs, channel: generalNum, threadTs: 0 });
+    expect(compGeneral.active).toEqual({ workspace: alphaWs, channel: generalNum, threadTs: 0 });
+    expect(app.host.textContent).not.toContain("Draft for engineering only.");
+
+    const generalTarget = { workspace: alphaWs, channel: generalNum, threadTs: 0 };
+    await underAct(async () => {
+      await app.runtime.runPromise(SlackLedger.use((l) => Effect.sync(() => l.setDraftText(generalTarget, "Owner typed draft."))));
+      await app.runtime.runPromise(ComposerMachine.use((m) => m.send({ type: "typeDraft", empty: false }, "Owner")));
+    });
+    await waitFor(app.runtime, Effect.map(ComposerMachine, (m) => m.changes), (s) => s.slot.author === "OwnerWrote");
+    await underAct(async () => {
+      const staged = await app.runtime.runPromise(executeSlackAgentRequest({
+        type: "SlackDraftMessage",
+        turn: 3,
+        workspace: alphaWs,
+        channel: generalNum,
+        text: "Alpha must not overwrite this.",
+      }));
+      expect(staged).toMatchObject({ ok: true, kind: "draft-staged" });
+    });
+    const compAfterAttempt = await app.runtime.runPromise(ComposerMachine.use((m) => m.get()));
+    const stagedOnGeneral = await app.runtime.runPromise(SlackLedger.use((l) => Effect.sync(() => l.stagedAlphaDraft(generalTarget))));
+    expect(compAfterAttempt.slot.author).toBe("OwnerWrote");
+    expect(stagedOnGeneral).toBeUndefined();
+    await underAct(async () => {
+      await app.runtime.runPromise(ComposerMachine.use((m) => m.send({ type: "send" }, "Owner")));
+    });
+    await waitFor(app.runtime, Effect.map(ComposerMachine, (m) => m.changes), (s) => s.sendOp.outcome === "Confirmed");
+    const postReqs = await controlRequests("/api/chat.postMessage");
+    expect(postReqs.at(-1)?.body).toMatchObject({ channel: "C01GENERAL", text: "Owner typed draft." });
+
+    await leaveChannel(app);
+    await composeIn(app, alphaWs, engNum);
+    await waitFor(app.runtime, Effect.map(ComposerMachine, (m) => m.changes), (s) => s.active.channel === engNum && s.slot.author === "AlphaWrote" && s.alphaUndo.holding === "Held");
+    expect(app.host.textContent).toContain("Draft for engineering only.");
+    await underAct(() => {
+      findButton(app.host, "Undo").click();
+    });
+    await waitFor(app.runtime, Effect.map(ComposerMachine, (m) => m.changes), (s) => s.slot.author === "Nobody");
+    expect(app.host.textContent).not.toContain("Draft for engineering only.");
   });
 });
