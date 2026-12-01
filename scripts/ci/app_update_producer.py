@@ -1,10 +1,15 @@
 """Admit the reviewed producer route and the immutable GitHub candidate archive."""
 import argparse
+from contextlib import contextmanager
 import hashlib
+import http.client
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+from urllib.parse import quote, urlencode
 
 REPOSITORY = "AlphaPhone/alpha"
 ALLOWED_REPOSITORIES = frozenset({
@@ -249,7 +254,135 @@ def download_github_archive(plan, destination):
                 "Downloaded GitHub producer archive differs from reviewed bytes")
 
 
-if __name__ == "__main__":
+def launcher_run(run_id, attempt, event, api=gh_json):
+    require(positive_id(run_id) and positive_id(attempt), "Invalid launcher workflow run or attempt")
+    run = api(f"repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}")
+    require(run["id"] == int(run_id) and run["run_attempt"] == int(attempt)
+            and run["event"] == event and run["path"] == ".github/workflows/release.yml"
+            and run["head_branch"] == "main" and matches(COMMIT, run["head_sha"])
+            and run["status"] == "completed" and run["conclusion"] == "success"
+            and all(run[key]["id"] == REPOSITORY_ID for key in ("repository", "head_repository")),
+            "Expected a successful main release workflow run from this repository")
+    return run
+
+
+def launcher_source(run_id, attempt):
+    run = launcher_run(run_id, attempt, "push")
+    version = 1000 + run["run_number"]
+    require(1000 < version <= 2100000000, "Launcher version exceeds Android's limit")
+    return {"pushRun": run_id, "pushAttempt": attempt, "sourceSha": run["head_sha"], "version": version}
+
+
+def launcher_object(source, build_run, build_attempt):
+    require(positive_id(build_run) and positive_id(build_attempt), "Invalid protected build identity")
+    return (f"unsigned/launcher/{source['pushRun']}-{source['pushAttempt']}/{build_run}-{build_attempt}/"
+            f"alpha-phone-{source['version']}-unsigned.apk")
+
+
+@contextmanager
+def storage_request(method, path, payload=None):
+    connection = http.client.HTTPSConnection("storage.googleapis.com", timeout=420)
+    headers = {"Authorization": "Bearer " + os.environ["TOKEN"]}
+    if payload is not None:
+        headers.update({"Content-Type": "application/vnd.android.package-archive",
+                        "Content-Length": str(os.fstat(payload.fileno()).st_size)})
+    try:
+        connection.request(method, path, payload, headers)
+        with connection.getresponse() as response:
+            yield response
+    finally:
+        connection.close()
+
+
+def stored_launcher_plan(directory, source, build_attempt):
+    raw = (directory / "plan.json").read_bytes()
+    plan = decode(raw)
+    require(plan["number"] == source["version"] and plan["attempt"] == int(build_attempt)
+            and plan["packageName"] == CANDIDATE_PACKAGE and matches(SHA, plan["unsignedSha256"]),
+            "Signing plan does not match the candidate")
+    return hashlib.sha256(raw).hexdigest(), plan["unsignedSha256"]
+
+
+def launcher_media(obj, generation):
+    require(matches(re.compile(r"[1-9][0-9]{0,24}"), generation), "Invalid private object generation")
+    return f"/storage/v1/b/{PRIVATE_APK_BUCKET}/o/{quote(obj, safe='')}?generation={generation}&alt=media"
+
+
+def read_launcher(obj, generation, size, digest, destination=None):
+    require(type(size) is int and 0 < size <= MAX_ARCHIVE_BYTES, "Invalid launcher byte count")
+    with storage_request("GET", launcher_media(obj, generation)) as response:
+        require(response.status == 200, "Could not read the exact private launcher generation")
+        copy_verified(response, size, digest, "Private launcher size or digest differs from its signing plan", destination)
+
+
+def mirror_launcher(directory, source, build_run, build_attempt):
+    obj = launcher_object(source, build_run, build_attempt)
+    plan_hash, digest = stored_launcher_plan(directory, source, build_attempt)
+    apk = directory / Path(obj).name
+    size = apk.stat().st_size
+    require(0 < size <= MAX_ARCHIVE_BYTES, "Invalid launcher byte count")
+    with apk.open("rb") as payload:
+        copy_verified(payload, size, digest, "The unsigned APK differs from the signing plan")
+    query = urlencode({"uploadType": "media", "name": obj, "ifGenerationMatch": 0})
+    with apk.open("rb") as payload, storage_request("POST", f"/upload/storage/v1/b/{PRIVATE_APK_BUCKET}/o?{query}", payload) as response:
+        status = response.status
+        require(status in (200, 201, 412), "Private create-only launcher upload failed")
+        metadata = decode(response.read(65536)) if status != 412 else None
+    if metadata is None:
+        with storage_request("GET", f"/storage/v1/b/{PRIVATE_APK_BUCKET}/o/{quote(obj, safe='')}") as response:
+            require(response.status == 200, "Private launcher metadata is unavailable")
+            metadata = decode(response.read(65536))
+    require(metadata["bucket"] == PRIVATE_APK_BUCKET and metadata["name"] == obj and metadata["size"] == str(size),
+            "Private storage returned a different launcher")
+    generation = metadata["generation"]
+    read_launcher(obj, generation, size, digest)
+    receipt = {**source, "prepareRun": build_run, "prepareAttempt": build_attempt, "bucket": PRIVATE_APK_BUCKET,
+               "object": obj, "generation": generation, "bytes": size, "sha256": digest, "planSha256": plan_hash}
+    (directory / "unsigned-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+
+
+def fetch_launcher(directory, build_run, build_attempt, reviewed):
+    launcher_run(build_run, build_attempt, "workflow_dispatch")
+    receipt = decode((directory / "unsigned-receipt.json").read_bytes())
+    source = launcher_source(receipt["pushRun"], receipt["pushAttempt"])
+    plan_hash, digest = stored_launcher_plan(directory, source, build_attempt)
+    obj = launcher_object(source, build_run, build_attempt)
+    expected = {**source, "prepareRun": build_run, "prepareAttempt": build_attempt, "bucket": PRIVATE_APK_BUCKET,
+                "object": obj, "generation": receipt["generation"], "bytes": receipt["bytes"],
+                "sha256": digest, "planSha256": plan_hash}
+    require(receipt == expected and reviewed == plan_hash, "Private candidate differs from the reviewed plan and source")
+    target = directory / Path(obj).name
+    with target.open("xb") as output:
+        try:
+            read_launcher(obj, receipt["generation"], receipt["bytes"], digest, output)
+        except BaseException:
+            target.unlink()
+            raise
+
+
+def launcher_command(argv):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("operation", choices=("launcher-source", "launcher-store", "launcher-fetch"))
+    parser.add_argument("run")
+    parser.add_argument("attempt")
+    parser.add_argument("directory", type=Path, nargs="?")
+    parser.add_argument("review", nargs="?")
+    args = parser.parse_args(argv)
+    if args.operation == "launcher-source":
+        print(json.dumps(launcher_source(args.run, args.attempt)))
+    elif args.operation == "launcher-store":
+        source = decode((args.directory / "source.json").read_bytes())
+        mirror_launcher(args.directory, source, args.run, args.attempt)
+    else:
+        fetch_launcher(args.directory, args.run, args.attempt, args.review)
+
+
+if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1].startswith("launcher-"):
+    try:
+        launcher_command(sys.argv[1:])
+    except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException, subprocess.SubprocessError):
+        sys.exit("Private launcher admission or storage verification failed.")
+elif __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("kind", "github", "download", "signer-record"))
     parser.add_argument("plan", type=Path)
