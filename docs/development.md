@@ -180,7 +180,7 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
    uses a separate 32-vCPU VM with a fresh disk from the same identified image.
 3. Apply the release [Terraform module](../infra/pixel-release/main.tf) from either
    computer using the existing private, versioned bucket `alpha-aosp-lab-20261024-pixel-tfstate`.
-   The module stores shared state under `alpha/pixel-release`. After initialization, check
+   The default Terraform workspace stores shared state under `alpha/pixel-release`. After initialization, check
    that the state lists the release network and service accounts. Review the plan before
    applying it. The module configures the APIs, private network,
    OS Login over IAP, main-workflow identity federation and dedicated Google identities.
@@ -234,7 +234,8 @@ bash infra/pixel-release/image/bake.sh "$(git rev-parse HEAD)" \
   "$UBUNTU_IMAGE" "$UBUNTU_IMAGE_ID" "$SOURCE_SNAPSHOT" "$SOURCE_SNAPSHOT_ID" \
   "$OTATOOLS_SHA256" "$BAKE_SUBNET" "$NEW_IMAGE_NAME"
 
-terraform -chdir=infra/pixel-release init -backend-config=bucket=alpha-aosp-lab-20261024-pixel-tfstate
+export TF_WORKSPACE=default
+terraform -chdir=infra/pixel-release init -reconfigure -backend-config=bucket=alpha-aosp-lab-20261024-pixel-tfstate
 terraform -chdir=infra/pixel-release state list
 terraform -chdir=infra/pixel-release plan -var="image_name=$NEW_IMAGE_NAME" -out=pixel.tfplan
 terraform -chdir=infra/pixel-release apply pixel.tfplan
