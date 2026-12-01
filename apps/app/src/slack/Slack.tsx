@@ -32,7 +32,7 @@ import type { SlackConversationView, SlackDraftView, SlackMessageView, SlackScre
 import type { ManagedRuntime } from "effect";
 import { Bell, BellOff, Hash, LogOut, MessageSquare, Plus, SquarePen } from "lucide-react";
 import { useMemo, useState, useSyncExternalStore } from "react";
-import { backButton } from "../messaging/back.tsx";
+import { backButton, messagingComposerClearance } from "../messaging/back.tsx";
 import { SlackDesk, type SlackShown, sectionCounts } from "./desk.vibe";
 
 /** The runtime the Slack screen reads: the Slack desk Alpha keeps from launch. */
@@ -234,7 +234,7 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
   const closing: SlackScreenEvent = isThread ? { type: "closeThread" } : { type: "closeConversation" };
   const sendable = draft.trim() !== "" && (editing !== undefined || desk.can({ type: "send" }));
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
+    <div data-alpha-slack-conversation className="flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground">
       <AppHeader
         title={isThread ? `Thread · ${title}` : title}
         leading={desk.can(closing) ? backButton(() => { setEditing(undefined); run(runtime, (d) => d.act(closing)); }, isThread ? "Back to channel" : "Back to conversations") : undefined}
@@ -270,7 +270,7 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
         )}
       </main>
       <ChatComposer
-        className="pb-24"
+        className={messagingComposerClearance}
         targetAvatar={{ name: title }}
         value={draft}
         placeholder={isThread ? "Reply…" : `Message ${title}`}

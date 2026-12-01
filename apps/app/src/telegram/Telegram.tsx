@@ -35,7 +35,7 @@ import type { ManagedRuntime } from "effect";
 import { Bell, BellOff, LogOut, MessageSquare, MoreVertical, SquarePen } from "lucide-react";
 import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
-import { backButton } from "../messaging/back.tsx";
+import { backButton, messagingComposerClearance } from "../messaging/back.tsx";
 import { TelegramDesk, type TelegramShown } from "./desk.vibe";
 
 /** The runtime the Telegram screen reads: the Telegram desk Alpha keeps from launch. */
@@ -389,7 +389,7 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
   const sending = editing !== undefined ? { type: "edit", msg: editing.id, text } as const : { type: "send", text } as const;
   const told = conversation.told;
   return (
-    <div data-alpha-telegram-conversation className="flex h-full min-h-0 flex-col bg-background pt-[env(safe-area-inset-top)] text-foreground">
+    <div data-alpha-telegram-conversation className="flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground">
       <AppHeader
         title={title}
         leading={desk.chatCan({ type: "closeChat" }) ? backButton(() => run(runtime, (d) => d.chat({ type: "closeChat" })), "Back to chats") : undefined}
@@ -430,7 +430,7 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
       </main>
       {ConversationMachine.composable(state) ? (
         <ChatComposer
-          className="pb-24"
+          className={messagingComposerClearance}
           targetAvatar={{ name: title }}
           value={draft}
           onValueChange={setDraft}
