@@ -11,7 +11,7 @@ import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualif
 import { inventory, licences } from "../scripts/licences.ts";
 import {
   type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osArchiveUrl, osBuildOf,
-  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, readBack, release, withPixelSigningKeys,
+  osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
 
@@ -173,6 +173,7 @@ function channelAt(
   const uploads: string[] = [];
   const port: ChannelPort = {
     listed: Effect.sync(() => Object.keys(assets)),
+    assetDigest: (name) => Effect.sync(() => assets[name] === undefined ? undefined : digestOf(assets[name])),
     upload: (file, name, clobber) => Effect.suspend(() => {
       if (Object.hasOwn(assets, name) && !clobber) return Effect.fail(new ReleaseRefused({ message: `${name} already exists` }));
       assets[name] = readFileSync(file);
@@ -267,17 +268,23 @@ describe("Qualify and publish a release", () => {
     const now = Math.floor(Date.now() / 3_600_000);
     const qualified = (number: number, age = 0) => {
       const file = join(directory, `run-${number}.json`);
-      const state: Channel.Channel = { ...Channel.initial, stage: "Qualified", number, attempt: 1, lastNumber: number, plan: 1, reviewed: true, signers: 1, deliveredAt: now - age, qualifiedAt: now - age };
-      write(directory, `run-${number}.json`, { state, taken: [] });
+      const run = ledger<Channel.Channel, Channel.Event>(Channel, file);
+      run.take({ type: "build", number, attempt: 1, blockers: Channel.clear });
+      run.take({ type: "mirror", existing: false, sameBytes: false });
+      run.take({ type: "makePlan", attempt: 1 });
+      run.take({ type: "review" });
+      run.take({ type: "sign", guarded: true, signers: 1, rotation: false });
+      run.take({ type: "deliver", now: now - age });
+      run.take({ type: "qualify", now: now - age, passed: true });
       const apk = join(directory, `alpha-phone-${number}.apk`);
       writeFileSync(apk, `alpha ${number} signed`);
       const bytes = readFileSync(apk);
       const manifestFile = write(directory, `manifest-${number}.json`, { schema: "alpha-update/v1", versionCode: number, apkUrl: apkUrl(number), sha256: digestOf(bytes), sizeBytes: bytes.length });
       const read = { sha256: digestOf(bytes), apk: { launcher: true, signer: true, version: number, debuggable: false, bytes: bytes.length, entries: true } };
-      return { run: ledger<Channel.Channel, Channel.Event>(Channel, file), file, apk, manifestFile, read };
+      return { run, file, apk, manifestFile, read };
     };
-    const published = async (release: ReturnType<typeof qualified>, port: ChannelPort = channel.port) => {
-      const exit = await Effect.runPromiseExit(publishRelease({ ...release, port }));
+    const published = async (release: ReturnType<typeof qualified>, port: ChannelPort = channel.port, delays: readonly number[] = []) => {
+      const exit = await Effect.runPromiseExit(publishRelease({ ...release, port }, delays));
       return Exit.isSuccess(exit) ? { ok: true as const, state: exit.value } : { ok: false as const, said: String(Cause.squash(exit.cause)) };
     };
     // spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "Reading the manifest back settles it: naming this release confirms it, naming an older one sends the same candidate back to repair it, and naming a newer one means another release overtook this one"
@@ -308,11 +315,69 @@ describe("Qualify and publish a release", () => {
     // spec/release/index.md, "A manifest that did not take can be repaired by the same candidate": a manifest that still names the older release sends the candidate back, and moving it again settles it.
     const stuck = { ...channel.port, upload: (file: string, name: string, clobber: boolean) => name === "alpha-update-stable.json" ? Effect.void : channel.port.upload(file, name, clobber) };
     const repaired = qualified(126);
-    expect(await published(repaired, stuck)).toMatchObject({ ok: true, state: { stage: "Verified", pointer: 122 } });
+    expect(await published(repaired, stuck)).toMatchObject({ ok: false });
+    expect(repaired.run.state).toMatchObject({ stage: "Verified", pointer: 122 });
     expect(await published(repaired)).toMatchObject({ ok: true, state: { stage: "Published", pointer: 126, pointerRead: true } });
     // spec/release/index.md, "Another release can overtake this one"
     const overtaking = { ...channel.port, upload: (file: string, name: string, clobber: boolean) => name === "alpha-update-stable.json" ? Effect.sync(() => { channel.assets[name] = json({ versionCode: 140 }); }) : channel.port.upload(file, name, clobber) };
-    expect(await published(qualified(127), overtaking)).toMatchObject({ ok: true, state: { stage: "Abandoned", pointer: 140, floor: 140 } });
+    const overtaken = qualified(127);
+    expect(await published(overtaken, overtaking)).toMatchObject({ ok: false });
+    expect(overtaken.run.state).toMatchObject({ stage: "Abandoned", pointer: 140, floor: 140 });
+    // spec/release/index.md, "A previously moved launcher manifest can be confirmed without writing it again once the exact public manifest and retained APK are read back"
+    const delayed = qualified(141);
+    const previous = channel.assets["alpha-update-stable.json"];
+    let staleReads = 1;
+    const lagging = { ...channel.port, read: (url: string, bound: number) =>
+      url === manifestUrl() && channel.assets["alpha-update-stable.json"] !== previous && staleReads-- > 0
+        ? Effect.succeed({ size: previous.length, sha256: digestOf(previous), bytes: previous }) : channel.port.read(url, bound) };
+    const writes = channel.uploads.length;
+    expect(await published(delayed, lagging, [0])).toMatchObject({ ok: true, state: { stage: "Published", pointer: 141, pointerRead: true } });
+    expect(channel.uploads.slice(writes)).toEqual(["alpha-phone-141.apk", "alpha-update-stable.json"]);
+    const archived = qualified(142);
+    const staleChannel = { ...channel.port, read: (url: string, bound: number) =>
+      url === manifestUrl() && channel.assets["alpha-phone-142.apk"] && archived.run.state.stage === "Published"
+        ? Effect.succeed({ size: previous.length, sha256: digestOf(previous), bytes: previous }) : channel.port.read(url, bound) };
+    expect(await published(archived, staleChannel)).toMatchObject({ ok: false });
+    expect(archived.run.state).toMatchObject({ stage: "Verified", pointerRead: false });
+    const writesAfterPublication = [...channel.uploads];
+    const exactManifest = channel.assets["alpha-update-stable.json"];
+    const exactApk = channel.assets["alpha-phone-142.apk"];
+    const reconcile = () => Effect.runPromiseExit(reconcilePublication({ ...archived, port: channel.port }));
+    channel.assets["alpha-update-stable.json"] = json({ versionCode: 142 });
+    expect(Exit.isFailure(await reconcile())).toBe(true);
+    channel.assets["alpha-update-stable.json"] = exactManifest;
+    channel.assets["alpha-phone-142.apk"] = json("different bytes");
+    expect(Exit.isFailure(await reconcile())).toBe(true);
+    channel.assets["alpha-phone-142.apk"] = exactApk;
+    const replacedAtOrigin = { ...channel.port, assetDigest: (name: string) => name === "alpha-phone-142.apk" ? Effect.succeed(digest("replaced origin APK")) : channel.port.assetDigest(name) };
+    expect(Exit.isFailure(await Effect.runPromiseExit(reconcilePublication({ ...archived, port: replacedAtOrigin })))).toBe(true);
+    channel.assets["alpha-phone-1000000000.apk"] = json("next candidate");
+    expect(Exit.isFailure(await reconcile())).toBe(true);
+    delete channel.assets["alpha-phone-1000000000.apk"];
+    const resumed = await reconcile();
+    expect(Exit.isSuccess(resumed) && resumed.value).toMatchObject({ stage: "Published", pointer: 142, pointerRead: true });
+    expect(Exit.isSuccess(await reconcile())).toBe(true);
+    expect(channel.uploads).toEqual(writesAfterPublication);
+    const untouched = qualified(144);
+    expect(Exit.isFailure(await Effect.runPromiseExit(reconcilePublication({ ...untouched, port: channel.port })))).toBe(true);
+    const ambiguous = qualified(145);
+    const lostResponse = { ...channel.port, upload: (file: string, name: string, clobber: boolean) => Effect.gen(function* () {
+      yield* channel.port.upload(file, name, clobber);
+      if (name === "alpha-update-stable.json") return yield* new ReleaseRefused({ message: "upload response disconnected" });
+    }) };
+    expect(await published(ambiguous, lostResponse)).toMatchObject({ ok: false });
+    expect(ambiguous.run.history.at(-1)).toMatchObject({ type: "beginPointerMove" });
+    const recoveredIntent = await Effect.runPromiseExit(reconcilePublication({ ...ambiguous, port: channel.port }));
+    expect(Exit.isSuccess(recoveredIntent) && recoveredIntent.value).toMatchObject({ stage: "Published", pointer: 145, pointerRead: true });
+    const recordIntent = () => releasedOver(channel.port)("record", "--run", ambiguous.file, "--manifest", ambiguous.manifestFile);
+    const savedSigner = readFileSync(recordFile, "utf8");
+    write(directory, "release-signer.json", { ...JSON.parse(savedSigner) as object, lastRelease: { versionCode: 146 } });
+    expect(await recordIntent()).toMatchObject({ ok: false });
+    writeFileSync(recordFile, savedSigner);
+    expect(await recordIntent()).toMatchObject({ ok: true, value: { lastRelease: { versionCode: 145 }, state: { stage: "Recorded" } } });
+    writeFileSync(recordFile, savedSigner);
+    expect(await recordIntent()).toMatchObject({ ok: true, value: { lastRelease: { versionCode: 145 }, state: { stage: "Recorded" } } });
+    expect((JSON.parse(readFileSync(ambiguous.file, "utf8")) as { taken: Channel.Event[] }).taken.filter((event) => event.type === "record")).toHaveLength(1);
   });
 
   // spec/release/index.md, "A manifest names the release by a version name of 1 to 64 characters with no control character, and by notes of at most 500, as phones show them"
