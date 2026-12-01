@@ -1,7 +1,7 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, openAsBlob } from "node:fs";
+import { createWriteStream, openAsBlob } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -140,7 +140,7 @@ function runCommand(program: string, args: readonly string[], cwd: string, extra
 
 async function digest(file: string): Promise<string> {
   const hash = createHash("sha256");
-  for await (const data of createReadStream(file)) hash.update(data);
+  for await (const data of (await openAsBlob(file)).stream()) hash.update(data);
   return hash.digest("hex");
 }
 
