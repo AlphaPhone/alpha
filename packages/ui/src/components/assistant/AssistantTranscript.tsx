@@ -53,6 +53,7 @@ type TranscriptScroll = {
   follows: boolean;
   seen: { height: number; view: number };
   top: number;
+  drawnTop?: number;
   paging?: { id: string; offset: number };
   sendId?: number;
 };
@@ -72,9 +73,16 @@ function topIn(viewport: HTMLElement, row: HTMLElement) {
  * left the conversation shorter for a moment, as a finished reply put in place of its streamed words, drew it earlier.
  */
 function followEnd(viewport: HTMLElement, reading: TranscriptScroll) {
+  const top = viewport.scrollTop;
+  const limit = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+  if (top < Math.min(reading.drawnTop ?? top, limit) && (!reading.follows || (!atSeenEnd(reading, top) && !atCurrentEnd(viewport)))) {
+    reading.follows = false;
+    reading.top = top;
+  }
   const selection = viewport.ownerDocument.getSelection();
   if (reading.follows && !(selection?.anchorNode && !selection.isCollapsed && viewport.contains(selection.anchorNode))) viewport.scrollTop = viewport.scrollHeight;
   else if (!reading.follows && viewport.scrollTop < reading.top) viewport.scrollTop = reading.top;
+  reading.drawnTop = viewport.scrollTop;
   if (reading.follows || viewport.scrollHeight - viewport.clientHeight >= reading.top) {
     reading.seen = { height: viewport.scrollHeight, view: viewport.clientHeight };
   }
@@ -120,9 +128,11 @@ export function AssistantTranscript({ messages, messagesAfterLater, sendId, hold
         reading.top = viewport.scrollTop;
         reading.paging = undefined;
       }
+      reading.drawnTop = viewport.scrollTop;
       reading.initialized = true;
     } else if (!hasLater && sendId !== undefined && sendId !== reading.sendId) {
       reading.follows = true;
+      reading.drawnTop = viewport.scrollTop;
     }
     reading.sendId = sendId;
     const follow = () => followEnd(viewport, reading);
@@ -172,6 +182,7 @@ export function AssistantTranscript({ messages, messagesAfterLater, sendId, hold
           if (reading.follows || maxScroll >= reading.top || viewport.scrollTop < maxScroll - 1) {
             reading.follows = atSeenEnd(reading, viewport.scrollTop) || atCurrentEnd(viewport);
             reading.top = viewport.scrollTop;
+            reading.drawnTop = viewport.scrollTop;
           }
         }
         onScroll?.(event);
