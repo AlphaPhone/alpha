@@ -1,12 +1,13 @@
 #!/bin/bash
 set -euo pipefail
-if [[ $# != 9 ]]; then
-  echo 'Usage: bake.sh ALPHA_MAIN_SHA UBUNTU_IMAGE_NAME UBUNTU_IMAGE_ID SOURCE_SNAPSHOT SOURCE_SNAPSHOT_ID OTATOOLS_SHA256 KEY_MAPPING_SHA256 BAKE_SUBNET NEW_IMAGE_NAME' >&2
+if [[ $# != 8 ]]; then
+  echo 'Usage: bake.sh ALPHA_MAIN_SHA UBUNTU_IMAGE_NAME UBUNTU_IMAGE_ID SOURCE_SNAPSHOT SOURCE_SNAPSHOT_ID OTATOOLS_SHA256 BAKE_SUBNET NEW_IMAGE_NAME' >&2
   exit 2
 fi
-commit=$1 ubuntu=$2 ubuntu_id=$3 snapshot=$4 snapshot_id=$5 tools=$6 mapping=$7 subnet=$8 image=$9
-[[ "$commit" =~ ^[0-9a-f]{40}$ && "$tools" =~ ^[0-9a-f]{64}$ && "$mapping" =~ ^[0-9a-f]{64}$ ]]
+commit=$1 ubuntu=$2 ubuntu_id=$3 snapshot=$4 snapshot_id=$5 tools=$6 subnet=$7 image=$8
+[[ "$commit" =~ ^[0-9a-f]{40}$ && "$tools" =~ ^[0-9a-f]{64}$ ]]
 [[ "$ubuntu_id" =~ ^[1-9][0-9]*$ && "$snapshot_id" =~ ^[1-9][0-9]*$ && "$image" =~ ^alpha-pixel-[a-z0-9-]{1,40}[a-z0-9]$ ]]
+[[ "$ubuntu" =~ ^ubuntu-2404-[a-z0-9-]+$ && "$snapshot" =~ ^[a-z][a-z0-9-]+$ && "$subnet" =~ ^[a-z][a-z0-9-]+$ ]]
 project=alpha-aosp-lab-20261024
 zone=us-east1-b
 where=(--project="$project" --zone="$zone")
@@ -16,7 +17,8 @@ guest="$(cd "$(dirname "$0")" && pwd)/provision.sh"
 test "$(git rev-parse HEAD)" = "$commit"
 git diff --quiet "$commit" -- infra/pixel-release/image
 test "$(gcloud projects describe "$project" --format='value(projectNumber)')" = 484320254111
-test "$(gcloud compute images describe "$ubuntu" --project=ubuntu-os-cloud --format='value(id)')" = "$ubuntu_id"
+gcloud compute images describe "$ubuntu" --project=ubuntu-os-cloud --format=json |
+  jq -e --arg id "$ubuntu_id" '.id == $id and .family == "ubuntu-2404-lts-amd64" and .architecture == "X86_64" and .status == "READY"' >/dev/null
 test "$(gcloud compute snapshots describe "$snapshot" --project="$project" --format='value(id)')" = "$snapshot_id"
 gcloud compute disks create "$input" "${where[@]}" --source-snapshot="$snapshot" --type=pd-balanced
 created=false
@@ -31,7 +33,7 @@ gcloud compute instances create "$name" "${where[@]}" --machine-type=n2-highmem-
   --disk="name=$input,device-name=pixel-input,mode=ro,auto-delete=yes" \
   --subnet="$subnet" --no-service-account --no-scopes --shielded-secure-boot \
   --no-restart-on-failure --max-run-duration=12h --instance-termination-action=DELETE \
-  --metadata="block-project-ssh-keys=TRUE,enable-oslogin=TRUE,enable-guest-attributes=TRUE,alpha-commit=$commit,alpha-tools-sha=$tools,alpha-mapping-sha=$mapping" \
+  --metadata="block-project-ssh-keys=TRUE,enable-oslogin=TRUE,enable-guest-attributes=TRUE,alpha-commit=$commit,alpha-tools-sha=$tools" \
   --metadata-from-file="startup-script=$guest"
 created=true
 test "$(gcloud compute disks describe "$name" "${where[@]}" --format='value(sourceImageId)')" = "$ubuntu_id"
@@ -44,5 +46,5 @@ done
 test "$state" = ready
 gcloud compute instances stop "$name" "${where[@]}" --quiet
 gcloud compute images create "$image" --project="$project" --source-disk="$name" --source-disk-zone="$zone" --family=alpha-pixel-release \
-  --description="Pixel release host: Alpha $commit, source snapshot $snapshot_id, OTA tools $tools, key map $mapping"
+  --description="Pixel release host: Alpha $commit, source snapshot $snapshot_id, OTA tools $tools"
 gcloud compute images describe "$image" --project="$project" --format='json(selfLink,id)'

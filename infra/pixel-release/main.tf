@@ -19,6 +19,19 @@ variable "image_name" {
   }
 }
 
+variable "qa_readers" {
+  type        = set(string)
+  description = "Google IAM user or group members allowed to fetch named APK and signed Pixel QA objects."
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for member in var.qa_readers : can(regex("^(user|group):[^@[:space:]]+@[^@[:space:]]+$", member))
+    ])
+    error_message = "Name each QA reader as user:email or group:email."
+  }
+}
+
 locals {
   project         = "alpha-aosp-lab-20261024"
   project_number  = "484320254111"

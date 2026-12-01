@@ -10,13 +10,11 @@ export ALPHA_ELIZA_DIR=/srv/eliza
 export npm_config_store_dir=/srv/pnpm-store
 sha=$(read_input alpha-commit)
 tools_sha=$(read_input alpha-tools-sha)
-mapping_sha=$(read_input alpha-mapping-sha)
-[[ "$sha" =~ ^[0-9a-f]{40}$ && "$tools_sha" =~ ^[0-9a-f]{64}$ && "$mapping_sha" =~ ^[0-9a-f]{64}$ ]]
+[[ "$sha" =~ ^[0-9a-f]{40}$ && "$tools_sha" =~ ^[0-9a-f]{64}$ ]]
 apt-get update -q
 apt-get install -y bc bison build-essential ca-certificates curl file flex fontconfig git git-lfs jq \
   lib32z1-dev libc6-dev-i386 libgl1-mesa-dev liblz4-tool libncurses-dev libssl-dev libx11-dev \
   libxml2-utils lzop openjdk-21-jdk-headless python3 rsync unzip x11proto-dev xsltproc zip zlib1g-dev zstd
-command -v gcloud
 dpkg-query -W google-compute-engine-oslogin
 install -d -m 755 /srv/aosp /srv/factory /srv/releasetools /srv/pnpm-store /mnt/pixel-source
 mount -t ext4 -o ro,noload,nosuid,nodev,noexec /dev/disk/by-id/google-pixel-input /mnt/pixel-source
@@ -25,11 +23,8 @@ test ! -e /mnt/pixel-source/aosp/vendor/alphaphone
 test ! -e /mnt/pixel-source/aosp/out
 rsync -aH --numeric-ids --chown=root:root /mnt/pixel-source/aosp/ /srv/aosp/
 install -m 644 /mnt/pixel-source/otatools.zip /srv/releasetools/otatools.zip
-install -m 644 /mnt/pixel-source/key-mapping.json /srv/releasetools/key-mapping.json
 printf '%s  %s\n' "$tools_sha" /srv/releasetools/otatools.zip | sha256sum -c -
-printf '%s  %s\n' "$mapping_sha" /srv/releasetools/key-mapping.json | sha256sum -c -
 printf '%s\n' "$tools_sha" > /srv/releasetools/otatools.sha256
-jq -e '(.keyMap | type == "object" and length > 0) and (.apexKeys | type == "object" and length > 0)' /srv/releasetools/key-mapping.json
 umount /mnt/pixel-source
 
 stage=$(mktemp -d /opt/alpha-image-XXXXXXXX)
@@ -56,6 +51,8 @@ for name in aapt apksigner; do
   test -x "$tool"
   ln -s "$tool" "/usr/local/bin/$name"
 done
+aapt version
+apksigner version
 cd repo
 pnpm install --frozen-lockfile --ignore-scripts
 pnpm eliza
@@ -84,10 +81,13 @@ if (digest(patchFile) !== manifest.patchSha256) throw new Error("Soong patch dig
 if (manifest.files.every(row => digest("/srv/aosp/build/soong/" + row.path) === row.beforeSha256)) {
   execFileSync("git", ["-C", "/srv/aosp/build/soong", "apply", patchFile]);
 }
-await Effect.runPromise(verifyDeviceSource({
+const checked = await Effect.runPromise(verifyDeviceSource({
   profile:{name:"pixel10a", file:lock, sha256:profile.sha256}, sourceRoot:"/srv/aosp", factory:target,
   patches:[{name:"soong-app-native", manifestFile, patchFile, manifestSha256:digest(manifestFile)}]
 }).pipe(Effect.provide(NodeServices.layer)));
+if (checked.state.verdict !== "Match" || checked.problems.length !== 0) {
+  throw new Error(`Pixel source lock refused the input snapshot: ${JSON.stringify(checked.problems)}`);
+}
 JS
 cd /
 rm -rf "$stage"

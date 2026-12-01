@@ -65,7 +65,7 @@ jobs:
           candidate=$(jq -er '.candidateRunId | numbers | tostring | select(test("^[1-9][0-9]*$"))' private-storage-receipt.json)
           source=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate" | jq -er '
             select(.head_repository.id == 1396333361 and .path == ".github/workflows/release.yml" and
-            .event == "push" and .conclusion == "success" and (.head_branch == "main" or .head_branch == "develop"))
+            .event == "push" and .conclusion == "success")
             | .head_sha | select(test("^[0-9a-f]{40}$"))')
           gh api "repos/$GITHUB_REPOSITORY/compare/$source...$GITHUB_SHA" |
             jq -e --arg source "$source" '.merge_base_commit.sha == $source and (.status == "ahead" or .status == "identical")'

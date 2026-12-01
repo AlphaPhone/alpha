@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
+import { pixelReleaseMapping, pixelReleaseMappingSha256 } from "../src/commands/pixel-release-mapping.ts";
 import {
   REQUIRED_CORE_COMPONENTS,
   WALKTHROUGH_VIEWS,
@@ -240,6 +241,47 @@ describe("project CLI", () => {
         })).toBe(1);
         expect(parseJson(result.out())).toMatchObject({ ok: false, error: testCase.message });
       }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('Pixel release maps the packaged APK and APEX keys (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key")', () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-mapping-"));
+    try {
+      fs.mkdirSync(path.join(directory, "META"));
+      fs.mkdirSync(path.join(directory, "PRODUCT"));
+      fs.mkdirSync(path.join(directory, "SYSTEM"));
+      for (const name of ["PRODUCT/AlphaPhone.apk", "SYSTEM/Settings.apk", "SYSTEM/com.android.foo.capex"]) {
+        fs.writeFileSync(path.join(directory, name), "");
+      }
+      const platform = "build/make/target/product/security/platform";
+      const inputs = {
+        apk: 'name="AlphaPhone.apk" certificate="PRESIGNED" private_key=""\n' +
+          `name="Settings.apk" certificate="${platform}.x509.pem" private_key="${platform}.pk8"\n` +
+          'name="Unpackaged.apk" certificate="unmapped.x509.pem" private_key="unmapped.pk8"\n',
+        apex: 'name="com.android.foo.apex" public_key="apex/foo.avbpubkey" private_key="apex/foo.pem" container_certificate="apex/foo.x509.pem" container_private_key="apex/foo.pk8"\n',
+      };
+      const archive = (name: string, apk: string, apex: string) => {
+        fs.writeFileSync(path.join(directory, "META/apkcerts.txt"), apk);
+        fs.writeFileSync(path.join(directory, "META/apexkeys.txt"), apex);
+        const file = path.join(directory, `${name}.zip`);
+        execFileSync("zip", ["-q", "-r", file, "META", "PRODUCT", "SYSTEM"], { cwd: directory });
+        return file;
+      };
+      const mapping = pixelReleaseMapping(archive("reviewed", inputs.apk, inputs.apex));
+      expect(mapping).toEqual({
+        keyMap: { [platform]: "platform" },
+        apexKeys: { "com.android.foo.apex": { container: "apex", payload: "apex_payload" } },
+      });
+      expect(pixelReleaseMappingSha256(mapping)).toBe(pixelReleaseMappingSha256({
+        apexKeys: { "com.android.foo.apex": { payload: "apex_payload", container: "apex" } },
+        keyMap: { [platform]: "platform" },
+      }));
+      expect(() => pixelReleaseMapping(archive("unknown-apk", inputs.apk.replaceAll(platform, "vendor/other/platform"), inputs.apex)))
+        .toThrow(/unreviewed source certificate/);
+      expect(() => pixelReleaseMapping(archive("partial-apex", inputs.apk, inputs.apex.replace("apex/foo.pk8", "PRESIGNED"))))
+        .toThrow(/partly presigned/);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }

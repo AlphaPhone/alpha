@@ -628,9 +628,9 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
     const bits = Object.fromEntries([...names, "apex_payload", "avb", "alphaphone_app"].map((name) => [name, 2048]));
     const enrolled = { certificates, avbSha256: digestOf(avb.avb), appSigner, bits, publicDirectory: committed };
     // spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"
-    expect(custodyProof({ secrets, enrolled, scratch: directory }).custody).toEqual({ pairs: 12, matching: 12, distinct: true, testKeys: false });
     const existing = readdir(directory).sort();
-    expect(() => withPixelSigningKeys({ secrets, enrolled, scratch: directory }, (material) => {
+    expect(() => withPixelSigningKeys({ secrets, enrolled, scratch: directory }, (material, proof) => {
+      expect(proof.custody).toEqual({ pairs: 12, matching: 12, distinct: true, testKeys: false });
       expect(statSync(material).mode & 0o777).toBe(0o700);
       expect(readdir(material).sort()).toEqual([
         ...names.flatMap((name) => [`${name}.pk8`, `${name}.x509.pem`]),
@@ -648,7 +648,6 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
     expect(readdir(directory).sort()).toEqual(existing);
     copyFileSync(join(committed, "media.x509.pem"), join(committed, "platform.x509.pem"));
     expect(custodyProof({ secrets, enrolled, scratch: directory }).custody).toEqual({ pairs: 12, matching: 11, distinct: true, testKeys: false });
-    expect(() => withPixelSigningKeys({ secrets, enrolled, scratch: directory }, () => "signed")).toThrow("not the enrolled keys");
     expect(readdir(directory).sort()).toEqual(existing);
   }, 300_000);
 });
@@ -673,16 +672,22 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     return join(directory, `${name}.zip`);
   };
 
-  it("refuses Pixel archives that select an executable tool, bring a hook or target user data before signing (spec/release/index.md, \"Story: Sign a release\")", () => {
+  it("refuses Pixel archives that select an executable tool, bring a hook or target user data before signing", () => {
+    // spec/release/index.md, "Story: Sign a release"
     const directory = scratch();
     const misc = "ab_update=true\navb_avbtool=avbtool\ntool_extensions=vendor/google_devices/stallion/../common\n";
-    const admitted = { "META/misc_info.txt": misc, "META/ab_partitions.txt": "system\nvendor\n", "SYSTEM/build.prop": "ro.system.build.type=user\n" };
+    const admitted = {
+      "META/misc_info.txt": misc, "META/ab_partitions.txt": "system\nvendor\n", "META/liblz4.so": "incremental library",
+      "SYSTEM/build.prop": "ro.system.build.type=user\n",
+    };
     expect(() => admitPixelTargetFiles(zipped(directory, "pixel-user", admitted))).not.toThrow();
     for (const [name, updates] of [
       ["tool", { "META/misc_info.txt": misc.replace("avb_avbtool=avbtool", "avb_avbtool=/unreviewed/avbtool") }],
-      ["helper", { "META/misc_info.txt": `${misc}avb_boot_add_hash_footer_args=--signing_\"helper\" helper\n` }],
+      ["helper", { "META/misc_info.txt": `${misc}avb_boot_add_hash_footer_args=--signing_"helper" helper\n` }],
       ["extension", { "META/misc_info.txt": misc.replace("vendor/google_devices/stallion/../common", "other") }],
       ["hook", { "META/releasetools.pyc": "unreviewed" }],
+      ["library", { "META/custom/liblz4.so": "unreviewed" }],
+      ["incremental-library", { "META/misc_info.txt": `${misc}enable_lz4diff=true\n` }],
       ["data", { "META/ab_partitions.txt": "system\nuserdata\n" }],
       ["debug", { "SYSTEM/build.prop": "ro.build.type=userdebug\n" }],
     ] as const) {

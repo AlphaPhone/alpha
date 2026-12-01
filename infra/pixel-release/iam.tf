@@ -15,7 +15,7 @@ locals {
       join(" || ", [for file in files : "resource.name.endsWith('/${lane}/${file}')"]),
     )
   }
-  delivered_objects = "resource.name.startsWith('${local.object_path}/delivered/')"
+  delivered_objects = "resource.name.startsWith('${local.object_path}/delivered/') && resource.name.endsWith('.apk')"
   ota_objects       = "resource.name.startsWith('${local.ota_path}') && resource.name.endsWith('/ota.zip')"
   guest_read_objects = {
     build = [local.delivered_objects, local.guest_objects.build]
@@ -203,5 +203,19 @@ resource "google_storage_bucket_iam_member" "guest_create_objects" {
     title       = "alpha_pixel_${each.key}_create_objects"
     description = "Create release artifacts in the paths owned by this VM."
     expression  = "resource.type == 'storage.googleapis.com/Object' && ((${join(") || (", each.value)}))"
+  }
+}
+
+resource "google_storage_bucket_iam_member" "qa_read_objects" {
+  for_each = var.qa_readers
+
+  bucket = local.artifact_bucket
+  role   = google_project_iam_custom_role.read_object.name
+  member = each.value
+
+  condition {
+    title       = "alpha_pixel_qa_read_objects"
+    description = "Read named launcher APKs and signed Pixel hardware qualification artifacts."
+    expression  = "resource.type == 'storage.googleapis.com/Object' && ((${join(") || (", [local.delivered_objects, local.guest_objects.sign, local.ota_objects])}))"
   }
 }
