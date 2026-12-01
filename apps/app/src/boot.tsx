@@ -310,6 +310,7 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
       return root.dispose();
     },
   };
+  void import("./account/index.tsx").then((account) => account.accountRuntime(alpha).runPromiseExit(Effect.void), () => undefined);
   if (requireNativeSignIn) alpha.taking("startup/sign-in", () => root.runtime.runPromise(StartupSignIn.use((signIn) => Effect.gen(function* () {
     if (yield* signIn.active()) {
       yield* signIn.back();

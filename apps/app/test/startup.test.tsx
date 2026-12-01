@@ -296,14 +296,17 @@ describe("startup", () => {
     expect(document.querySelector("[data-alpha-connection-notice]")).toBeNull();
     await closeSignIn();
 
+    const stopped = accountScene({ signedIn: true, agentState: "stopped" });
     const unreachablePlatform = Layer.provideMerge(
       Layer.effect(Agent, Effect.map(Agent, (base) => ({
         ...base,
         runtime: { ...base.runtime, request: () => Promise.reject(new Error("agent offline")) },
       }))),
-      accountPlatform(accountScene({ signedIn: true })),
+      accountPlatform(stopped),
     );
     const { alpha: disabledAlpha } = await openOver(unreachablePlatform, startupMounts(), { requireNativeSignIn: false });
+    // spec/app/account/index.md, "The first start is made by itself when Alpha opens": at launch, with no Account or Wallet screen opened.
+    await vi.waitFor(() => expect(stopped.agentState).toBe("running"), { timeout: 10_000 });
     const disabledRuntime = startupArea.runtime(disabledAlpha);
     await until(disabledAlpha, disabledRuntime, Startup, (s) => s.known && s.connection === "Unreachable");
     await vi.waitFor(() => {
