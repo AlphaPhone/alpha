@@ -49,7 +49,6 @@ export type AssistantTranscriptProps = Omit<ComponentProps<"div">, "children"> &
  */
 type TranscriptScroll = {
   page?: string;
-  initialized?: boolean;
   follows: boolean;
   seen: { height: number; view: number };
   top: number;
@@ -98,7 +97,7 @@ const MessageRows = memo(function MessageRows({ messages, hold }: { messages: re
  * @model spec/app/assistant/chats.md
  */
 export function AssistantTranscript({ messages, messagesAfterLater, sendId, holdMessage, briefing, liveMessages, standing, interim, position, visible = true, status = "loaded", turn, onRetry, onEarlier, onLater, onReturnToOriginal, className, onScroll, ...props }: AssistantTranscriptProps) {
-  const scrollRef = useRef<TranscriptScroll>({ follows: true, seen: { height: 0, view: 0 }, top: 0 });
+  const scrollRef = useRef<TranscriptScroll>({ follows: true, seen: { height: 0, view: 0 }, top: 0, sendId });
   const contentRef = useRef<HTMLDivElement | null>(null);
   const page = position?.page;
   const around = position?.around;
@@ -108,19 +107,16 @@ export function AssistantTranscript({ messages, messagesAfterLater, sendId, hold
     const viewport = content?.parentElement;
     if (!content || !viewport || !visible || status !== "loaded") return;
     const reading = scrollRef.current;
-    if (!reading.initialized || reading.page !== page) {
-      if (reading.page !== page) {
-        const row = around === undefined ? undefined : messageRow(content, around);
-        if (row && around !== undefined) {
-          const offset = reading.paging?.id === around ? reading.paging.offset : (viewport.clientHeight - row.offsetHeight) / 2;
-          viewport.scrollTop += topIn(viewport, row) - offset;
-        }
-        reading.page = page;
-        reading.follows = !row;
-        reading.top = viewport.scrollTop;
-        reading.paging = undefined;
+    if (reading.page !== page) {
+      const row = around === undefined ? undefined : messageRow(content, around);
+      if (row && around !== undefined) {
+        const offset = reading.paging?.id === around ? reading.paging.offset : (viewport.clientHeight - row.offsetHeight) / 2;
+        viewport.scrollTop += topIn(viewport, row) - offset;
       }
-      reading.initialized = true;
+      reading.page = page;
+      reading.follows = !row;
+      reading.top = viewport.scrollTop;
+      reading.paging = undefined;
     } else if (!hasLater && sendId !== undefined && sendId !== reading.sendId) {
       reading.follows = true;
     }
