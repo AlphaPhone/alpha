@@ -1,8 +1,4 @@
-// spec/app/slack/auth.md, "OAuth callback verifies the state nonce and exchanges the secret code and PKCE verifier; only user tokens (`UserToken`) are admitted"
-import { deliverSlackReturn } from "./platform/slack-return.vibe";
+// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"
+import { createRoot } from "react-dom/client";
 
-deliverSlackReturn();
-if (!window.closed) {
-  const { createRoot } = await import("react-dom/client");
-  createRoot(document.getElementById("root")!).render(<main>Return to Alpha to finish connecting Slack.</main>);
-}
+createRoot(document.getElementById("root")!).render(<main className="p-6">Return to Alpha on your phone.</main>);

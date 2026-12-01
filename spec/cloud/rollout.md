@@ -192,26 +192,23 @@ pure def renderAccepted(problems: List[RenderProblem], namesElizaCloud: bool): b
 > operator reviewed, and to ask a phone to try again rather than serve
 > another.
 
-A phone built with Alpha’s own Telegram application registration verifies its numeric
-API ID (1 through 2,147,483,647) at `GET /.well-known/alpha-telegram` before starting an MTProto sign-in.
-The Android build takes `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from its release
-configuration. The Cloud deployment takes only `TELEGRAM_API_ID` and returns 503
-until it is configured. The phone sends login codes and two-factor proofs directly to Telegram.
-The signed-in Alpha owner’s exported MTProto session stays in the phone’s secure store.
+The owner's Telegram account is held by the agent on the phone, which speaks
+to Telegram as Alpha’s own Telegram application: the agent pack's build takes
+`TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from its release configuration
+(`spec/agent/index.md`). `GET /.well-known/alpha-telegram` publishes the numeric
+API ID (1 through 2,147,483,647); the Cloud deployment takes only `TELEGRAM_API_ID`
+and returns 503 until it is configured. The agent sends login codes and two-factor
+proofs directly to Telegram, and keeps the signed-in session under its own state.
 
 With a verified profile, `GET /.well-known/alpha-slack` publishes the deployment's
-registered public Slack client ID. Its operator supplies `SLACK_CLIENT_ID`
-from the Alpha Slack app with PKCE enabled. Register
-`alphaphone://slack/oauth/callback` for the launcher and
-`alphaphone://slack/oauth/standalone` for the standalone Slack app. For browser
-access, also register `/alpha-slack-return` on the deployment’s `WEB_ORIGIN`,
-for example `https://cloud.alphaphone.dev/alpha-slack-return` in production.
-The owner opens `/slack` on that same web origin. The opener keeps the verifier
-and Slack user grant in memory for its tab. A separate return document removes
-the code from browser history and sends it to the waiting tab on its own
-origin. The API Worker serves these two documents and their bundled assets
-from the reviewed deployment. Native callbacks continue to use the registered
-launcher and standalone app addresses.
+registered public Slack client ID, which the agent on the phone reads to sign the
+owner in. Its operator supplies `SLACK_CLIENT_ID` from the Alpha Slack app with
+PKCE enabled. Register `alphaphone://slack/oauth/callback` for the launcher, whose
+browser returns the code to the agent, and `alphaphone://slack/oauth/standalone`
+for the standalone Slack app. The `/slack` page and the `/alpha-slack-return`
+document on the deployment’s `WEB_ORIGIN` now only say that Slack is on the
+owner's phone; the API Worker still serves them and their bundled assets from
+the reviewed deployment.
 An absent or malformed ID yields a retryable 503. For live workspace
 notices, the operator enables token rotation and the Slack Events API, subscribes
 on behalf of users to `message.channels`, `message.groups`, `message.im` and
@@ -226,9 +223,10 @@ once its message reference is saved. Background dispatch continues across
 pagination, rate limits and Worker restarts to resolve the individual
 installations entitled to the event. It
 queues up to 128 message references per recipient for an hour. A connected phone
-uses its own enrolled grant. The Worker rereads each message at Slack with that
-grant before returning it. A phone can connect directly to Slack when live
-notices have not been configured.
+uses its own enrolled grant: the agent asks the mailbox with the workspace's
+grant. The Worker rereads each message at Slack with that grant before returning
+it. The agent exchanges each code and refresh through this Worker, so a
+workspace connects only once these bindings are present.
 
 ### The API Worker serves only while its bundled profile matches the pinned digest, and otherwise asks the caller to retry
 

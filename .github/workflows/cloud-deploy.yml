@@ -11,8 +11,12 @@ run-name: Alpha Cloud ${{ github.event_name == 'push' && 'staging then productio
 #   secret ALPHA_CLOUD_PROFILE    the operator's completed apps/cloud/profile/candidate.example.json
 #   secrets INFERENCE_CACHE_URL and INFERENCE_CACHE_TOKEN  environment-specific Redis REST binding
 #   secret ALPHA_CLOUD_DB_CA      the dedicated PostgreSQL server CA certificate for this environment
-#   secrets SLACK_CLIENT_ID, SLACK_APP_ID, SLACK_APP_TOKEN, SLACK_SIGNING_SECRET, TELEGRAM_API_ID
+#   secrets SLACK_CLIENT_ID, SLACK_APP_ID, SLACK_APP_TOKEN, SLACK_SIGNING_SECRET, TELEGRAM_API_ID,
+#           GOOGLE_CLIENT_SECRET, GOOGLE_CONNECT_CLIENT_SECRET
 #                                 optional; each one set replaces the same line of ALPHA_CLOUD_ENV
+#   secrets GOOGLE_CLIENT_ID, GOOGLE_CONNECT_CLIENT_ID
+#                                 optional; when set, override environments[E].google.clientId and
+#                                 environments[E].google.serverClientId in ALPHA_CLOUD_PROFILE
 # Account and resource ids come from the committed apps/cloud/resources.json.
 on:
   push:
@@ -83,10 +87,45 @@ jobs:
       - name: Write the private profile
         env:
           ALPHA_CLOUD_PROFILE: ${{ secrets.ALPHA_CLOUD_PROFILE }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CONNECT_CLIENT_ID: ${{ secrets.GOOGLE_CONNECT_CLIENT_ID }}
         run: |
           umask 077
-          test -n "$ALPHA_CLOUD_PROFILE" || { echo "ALPHA_CLOUD_PROFILE is empty: store the completed operator profile" >&2; exit 1; }
-          printf '%s\n' "$ALPHA_CLOUD_PROFILE" > "$RUNNER_TEMP/alpha-cloud-profile.json"
+          node --input-type=module <<'JS'
+          import { writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+
+          const reject = (message) => {
+            console.error(message);
+            process.exit(1);
+          };
+          const raw = process.env.ALPHA_CLOUD_PROFILE;
+          if (!raw) reject('ALPHA_CLOUD_PROFILE is empty: store the completed operator profile');
+          const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
+          const connectClientId = process.env.GOOGLE_CONNECT_CLIENT_ID?.trim();
+          const outPath = join(process.env.RUNNER_TEMP, 'alpha-cloud-profile.json');
+          if (!clientId && !connectClientId) {
+            writeFileSync(outPath, `${raw}\n`, { mode: 0o600 });
+            process.exit(0);
+          }
+          if (/[\r\n]/.test(clientId ?? '') || /[\r\n]/.test(connectClientId ?? '')) {
+            reject('GOOGLE_CLIENT_ID and GOOGLE_CONNECT_CLIENT_ID must be single-line values');
+          }
+          let profile;
+          try {
+            profile = JSON.parse(raw);
+          } catch {
+            reject('ALPHA_CLOUD_PROFILE must contain valid JSON');
+          }
+          const envName = process.env.E;
+          const google = profile?.environments?.[envName]?.google;
+          if (!google || typeof google !== 'object' || Array.isArray(google)) {
+            reject(`ALPHA_CLOUD_PROFILE is missing environments.${envName}.google`);
+          }
+          if (clientId) google.clientId = clientId;
+          if (connectClientId) google.serverClientId = connectClientId;
+          writeFileSync(outPath, `${JSON.stringify(profile, null, 2)}\n`, { mode: 0o600 });
+          JS
       - name: Render and bundle (dry run)
         run: pnpm cloud bundle --environment "$E" --profile "$RUNNER_TEMP/alpha-cloud-profile.json" --out "$RUNNER_TEMP/rendered"
       - name: Prepare the deployment and PostgreSQL inputs
@@ -101,6 +140,8 @@ jobs:
           SLACK_APP_TOKEN: ${{ secrets.SLACK_APP_TOKEN }}
           SLACK_SIGNING_SECRET: ${{ secrets.SLACK_SIGNING_SECRET }}
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_CONNECT_CLIENT_SECRET: ${{ secrets.GOOGLE_CONNECT_CLIENT_SECRET }}
         run: |
           node --input-type=module <<'JS'
           import { X509Certificate } from 'node:crypto';
@@ -115,11 +156,24 @@ jobs:
           const file = process.env.ALPHA_CLOUD_ENV;
           const ca = process.env.ALPHA_CLOUD_DB_CA?.trim();
           if (!file) reject('ALPHA_CLOUD_ENV is empty: store the completed file of pnpm cloud secrets');
-          const messaging = ['SLACK_CLIENT_ID', 'SLACK_APP_ID', 'SLACK_APP_TOKEN', 'SLACK_SIGNING_SECRET', 'TELEGRAM_API_ID']
-            .filter((name) => process.env[name]?.trim());
+          const overrides = [
+            'SLACK_CLIENT_ID',
+            'SLACK_APP_ID',
+            'SLACK_APP_TOKEN',
+            'SLACK_SIGNING_SECRET',
+            'TELEGRAM_API_ID',
+            'GOOGLE_CLIENT_SECRET',
+            'GOOGLE_CONNECT_CLIENT_SECRET',
+          ].filter((name) => process.env[name]?.trim());
+          for (const name of overrides) {
+            const value = process.env[name].trim();
+            if (/[\r\n]/.test(value)) reject(`${name} must be a single-line value`);
+            const masked = value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+            process.stdout.write(`::add-mask::${masked}\n`);
+          }
           const source = [
-            ...file.split(/\r?\n/).filter((line) => !messaging.some((name) => new RegExp(`^\\s*${name}\\s*=`).test(line))),
-            ...messaging.map((name) => `${name}=${process.env[name].trim()}`),
+            ...file.split(/\r?\n/).filter((line) => !overrides.some((name) => new RegExp(`^\\s*${name}\\s*=`).test(line))),
+            ...overrides.map((name) => `${name}=${process.env[name].trim()}`),
           ].join('\n');
           if (!ca) reject('ALPHA_CLOUD_DB_CA is empty: store the dedicated PostgreSQL CA certificate');
           try {

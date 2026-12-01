@@ -8,7 +8,8 @@ import { packWorkerDir, packagedWorkflowWorker, pinnedCheckout, pinnedPack } fro
 import {
   type Environment, type Manifest, browserNotesCleanup, browserNotesTranscription, browserNotesTranscriptionLimit, bundledPlugins, calendarEdits, characterAdmitted, cloudModel, controlLeaseLimit, controlLeasePath, controlStopLimit, controlStopPath, corePlugins, entryCarried, gmailChanges, googleAdmitted,
   hostedPlugins, inputAdmitted, localEmbeddings, localLlmActivatePath, localLlmControlLimit, localLlmDeletePath, localLlmModePath, nativeControlInterrupt, nativeControlInterruptLimit, nativeControlObserve, nativeControlObserveLimit, nativeControlReceipt, nativeControlReceiptLimit, nativeDigestAck, nativeDigestAckLimit, nativeDigestQueries, nativeDigestScope, nativeNotesCleanup, nativeNotesCleanupLimit, nativeRoutes, nativeRoutesAdmitted, nativeSpeechRoutes, notesTrashDays, packAdmitted, packEntry, packedFor, packedPlugins, pageQueries, persistMemory, personalDetailSwap,
-  launchViews, policyAdmitted, privacyAdmitted, productPluginName, proposalsAdmitted, refusedActions, routeListAdmitted, secretSwap, viewPlugins, viewsAdmitted, walletGetsKey, walletSettings,
+  launchViews, policyAdmitted, privacyAdmitted, productPluginName, proposalsAdmitted, refusedActions, routeListAdmitted, secretSwap, slackBrokerPath, slackRedirectUri, slackRegistrationPath,
+  telegramIdentityGiven, viewPlugins, viewsAdmitted, walletGetsKey, walletSettings,
 } from "../gen/agent.effect.vibe"
 
 module node {
@@ -32,6 +33,11 @@ module node {
     }
   }
 
+  /** What the build's environment names `name`, or nothing. @throws {never} */
+  export function built(name: string): string {
+    return process.env[name]?.trim() ?? ""
+  }
+
   /** The words after the script on the command line. @throws {never} */
   export function words(): string[] {
     return process.argv.slice(2)
@@ -48,7 +54,7 @@ module node {
     return import(pathToFileURL(`${dir}/packages/agent-host/dist/src/bundle/build.js`).href) as Promise<{ buildAgentBundle: typeof buildAgentBundle }>
   }
 }
-import { builderOf, isCli, root, sameRules, words } from node
+import { builderOf, built, isCli, root, sameRules, words } from node
 
 /** What makes the pack unfit to ship, in words a maker can act on. */
 export error Refused { message: string }
@@ -85,6 +91,33 @@ const hostedExports: Readonly<Record<string, string>> = {
   "@elizaos/plugin-notes": "notesModuleWith",
   [walletModuleName]: "walletModule",
   [localSpeechModule]: "localInferenceModule",
+  "@elizaos/plugin-slack": "slackModule",
+  "@elizaos/plugin-telegram": "telegramAccountModule",
+}
+
+/**
+ * A setting the entry gives a hosted module's runtime before it builds the module, and whether it is a secret. A module
+ * given settings is loaded under its package's name: Telegram's account module names itself after its subpath.
+ */
+interface HeldSetting { readonly setting: string; readonly held: string; readonly secret: boolean }
+
+/**
+ * Slack's sign-in against the cloud at `cloud`, and Telegram's application from the build's environment, where it names
+ * both its id and its hash (spec/agent/index.md, "Slack signs the owner in through the phone's browser and Alpha Cloud,
+ * and Telegram speaks as the app the build names").
+ */
+function accountSettings(cloud: string): Readonly<Record<string, readonly HeldSetting[]>> {
+  const [id, hash] = [built("TELEGRAM_API_ID"), built("TELEGRAM_API_HASH")]
+  return {
+    "@elizaos/plugin-slack": [
+      { setting: "SLACK_REDIRECT_URI", held: slackRedirectUri, secret: false },
+      { setting: "SLACK_REGISTRATION_URL", held: `${cloud}${slackRegistrationPath}`, secret: false },
+      { setting: "SLACK_OAUTH_BROKER_URL", held: `${cloud}${slackBrokerPath}`, secret: false },
+    ],
+    "@elizaos/plugin-telegram": telegramIdentityGiven(id, hash)
+      ? [{ setting: "TELEGRAM_API_ID", held: id, secret: false }, { setting: "TELEGRAM_API_HASH", held: hash, secret: true }]
+      : [],
+  }
 }
 
 /** Alpha's own packages: only the pack entry and the Alpha product plugin may be carried. */
@@ -222,7 +255,7 @@ const hostServices = [
  * builder, which would carry Vite into the bundle. Take the Android inference export from its owning module for the
  * same reason: the OS root includes build tooling. The entry sits at `.alpha/pack-entry-<worktree>/entry.js` inside the pack's clone.
  */
-export function entrySource(bundled: readonly string[], hosted: readonly { name: string; module: string }[], product: { name: string; module: string }): string {
+export function entrySource(bundled: readonly string[], hosted: readonly { name: string; module: string }[], product: { name: string; module: string }, held: Readonly<Record<string, readonly HeldSetting[]>> = {}): string {
   const allHosted = [...hosted, product]
   const includesSpeech = hosted.some(({ name }) => name === localSpeechModule)
   const localScope = nativeSpeechRoutes.find(({ method }) => method === "Get")?.path ?? ""
@@ -293,6 +326,11 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
         const settings = JSON.stringify(walletSettings.map(({ setting, held }) => [setting, held]))
         const keyed = walletGetsKey(true) ? "context" : "{ ...context, storageKey: undefined }"
         factory = `(context) => { for (const [setting, held] of ${settings}) context.runtime.setSetting(setting, held); return host${index}(${keyed}); }`
+      }
+      const given = held[name]
+      if (given !== undefined) {
+        const settings = JSON.stringify(given.map(({ setting, held: value, secret }) => [setting, value, secret]))
+        factory = `(context) => { for (const [setting, value, secret] of ${settings}) context.runtime.setSetting(setting, value, secret); return Effect.map(host${index}(context), (module) => ({ ...module, name: ${JSON.stringify(name)} })); }`
       }
       if (name === localSpeechModule) {
         const named = JSON.stringify(localSpeechModule)
@@ -466,7 +504,7 @@ effect function build(name: string) {
   const unbuilt = hosted.filter(({ module }) => module === "")
   if (unbuilt.length > 0) throw new Refused({ message: `no module export is known for ${unbuilt.map(({ name }) => name).join(", ")}` })
   const product = { name: productPluginName, module: "alphaAppsModuleWith" }
-  const pack = pinnedPack(packedPlugins, entrySource(bundledPlugins, hosted, product), { name: productPluginName, dir: `${at.app}/dist/src/plugins` }) catch effect (cause) => {
+  const pack = pinnedPack(packedPlugins, entrySource(bundledPlugins, hosted, product, accountSettings(where.cloud)), { name: productPluginName, dir: `${at.app}/dist/src/plugins` }) catch effect (cause) => {
     throw new Refused({ message: `the pack's clone of the pinned eliza could not be prepared: ${cause.reason}` })
   }
   const builder = try tryPromise({ try: () => builderOf(pack.dir), catch: () => new Refused({ message: `${pack.dir} holds no built bundle builder` }) })

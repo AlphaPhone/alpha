@@ -21,9 +21,9 @@ then `check`).
 
 > As the owner, I want the agent on my phone to be Alpha, to answer me
 > through my cloud account, to do what the old phone's agent did with my
-> calendar, mail, notes, files, workflows, maps and browser, to remember our
-> conversation when it restarts, and to be reachable from the page only
-> where the page needs it.
+> calendar, mail, notes, files, workflows, maps and browser, to hold my own
+> Slack and Telegram accounts, to remember our conversation when it
+> restarts, and to be reachable from the page only where the page needs it.
 
 ### The agent is Alpha, made by Alpha Compute, with a system prompt
 
@@ -94,16 +94,28 @@ Eliza's hosted local inference module for speech. On Android it uses the
 bundled speech models through the app's peer-checked local socket. Browser
 and pack smoke launches with no socket load no speech model. Text replies
 still use the launch's Cloud text backend and embeddings remain off.
+The owner's own Slack accounts are held by the agent too: eliza's
+`@elizaos/plugin-slack` is in the core group, hosted as the module it
+exports for the owner's accounts (`slackModule`), which keeps their
+sign-ins under the agent's state directory and publishes what changed for
+the page. Telegram's (`telegramAccountModule` of `@elizaos/plugin-telegram`)
+is not in the pack yet: at the pin, eliza's bundle refuses that package,
+because its bot transport's `node-fetch` leaves the optional `encoding`
+import unresolved (`pnpm --filter @repo/agent build` ends with
+`BundleRefused`, refused input `__vite-optional-peer-dep:encoding:node-fetch`).
+Until a pin's bundle admits it, the route list names none of Telegram's
+routes, so the agent answers each as a route it does not have, and offers
+none of Telegram's actions.
 
 ```quint
-pure val corePlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet")
+pure val corePlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack")
 pure val viewPlugins: List[str] = List("@elizaos/plugin-maps", "@elizaos/plugin-browser")
-pure val hostedPlugins: List[str] = List("@elizaos/plugin-notes", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet")
+pure val hostedPlugins: List[str] = List("@elizaos/plugin-notes", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack")
 pure val notesTrashDays = 3
-pure val packedPlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet")
+pure val packedPlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack")
 pure val bundledPlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser")
 pure val agentModules: List[str] = List("@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications", "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface")
-pure val loadList: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications", "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface")
+pure val loadList: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications", "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface")
 pure def lawPackListsAreConsistent(p: str): bool =
   (packedPlugins.includes(p) iff (corePlugins.includes(p) or viewPlugins.includes(p)))
     and (bundledPlugins.includes(p) iff (packedPlugins.includes(p) and not(hostedPlugins.includes(p))))
@@ -145,7 +157,36 @@ pure def lawTheWalletRequiresTheLaunchKey(launchKey: bool): bool =
   walletGetsKey(launchKey) iff launchKey
 ```
 
-### The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, and every other action the bundle registers is listed as refused with its reason
+### Slack signs the owner in through the phone's browser and Alpha Cloud, and Telegram would speak as the app the build names
+
+Slack's module reads its sign-in from the agent's settings, and the entry
+sets them before it builds the module: Slack returns the owner to the
+phone at `alphaphone://slack/oauth/callback`, which the phone's
+`AlphaSlackOAuth` consent hop hands back to the agent; the Slack app's
+client id comes from Alpha Cloud's registration at
+`/.well-known/alpha-slack`, and the code and each refresh are exchanged
+through Alpha Cloud's broker at `/api/slack/oauth`, both on the cloud of
+the environment the pack is built for. Where that registration says
+Alpha Cloud relays Slack's events, the module reads them from the same
+cloud's mailbox, as eliza's module derives it from the broker; otherwise
+it reads Slack itself. The module seals the accounts it keeps with the
+launch's storage key, which the entry passes on as the launch gives it.
+Telegram's module, once the pack carries it, speaks to Telegram as the
+application the build names: the entry gives it `TELEGRAM_API_ID`, and
+`TELEGRAM_API_HASH` as a secret, from the build's environment, as the
+phone's build reads them; a build that has not both, as a pull request's
+has not, gives neither, and the module then offers no sign-in. Neither
+value is ever written in the repository.
+
+```quint
+pure val slackRedirectUri: str = "alphaphone://slack/oauth/callback"
+pure val slackRegistrationPath: str = "/.well-known/alpha-slack"
+pure val slackBrokerPath: str = "/api/slack/oauth"
+pure def telegramIdentityGiven(id: str, hash: str): bool = id != "" and hash != ""
+pure def lawTelegramNeedsBoth(id: str, hash: str): bool = telegramIdentityGiven(id, hash) implies (id != "" and hash != "")
+```
+
+### The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack actions, and every other action the bundle registers is listed as refused with its reason
 
 The old agent had no allowlist: every action its plugins registered could
 run. The pack's plugins register those same actions under the pinned
@@ -160,6 +201,10 @@ an owner-approved third-party app within the lease and screen-safety rules
 of `spec/app/control/index.md`. Eliza's
 wallet module registers `WALLET`, which reads the wallet and asks for a
 transfer and can approve none.
+Slack's module registers `SLACK_LIST_CONVERSATIONS`, `SLACK_READ_MESSAGES`,
+`SLACK_SEARCH_MESSAGES` and `SLACK_SEND_MESSAGE`, which it offers only
+while the owner is signed in to a workspace; a send waits for the owner's
+approval of the exact text before it is posted.
 `BROWSER_OPEN` hands a web page the owner asks for to the screen they asked
 from, where no enrolled phone takes the open as a proposed step; the screen
 shows it for the owner to open, as the old phone did. The
@@ -186,7 +231,8 @@ pure val allowedActions: List[str] = List(
   "NOTES_LIST", "NOTES_GET", "NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_RESTORE", "NOTES_MOVE",
   "PROPOSE_DEVICE_ACTION", "VIEWS",
   "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL",
-  "WALLET"
+  "WALLET",
+  "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE"
 )
 pure def lawCoreActionsAreAlwaysAllowed(a: str): bool = coreActions.includes(a) implies allowedActions.includes(a)
 pure def sameNames(a: List[str], b: List[str]): bool =
@@ -373,7 +419,19 @@ for the exact owner turn after the agent acknowledges its device receipt.
 Wallet reads the wallet module's status, holdings, waiting requests and
 activity, makes and switches the wallet, asks for a transfer, and opens and
 decides its review. Settings reads and updates Alpha's on-device local LLM
-status, pinned model catalog, AI routing mode, active model, and model removal. A route an area
+status, pinned model catalog, AI routing mode, active model, and model removal.
+Slack (`apps/app/src/slack/desk.vibe`) reads the owner's workspaces and
+whether sign-in is offered, starts a sign-in and hands back what the
+phone's consent hop returned, signs a workspace out, lists a section's
+conversations or a search of them, reads a conversation's history, details
+and thread replies, marks it read, mutes it, says which conversation is in
+front, finds people and opens a direct message with one, sends, edits,
+deletes and reacts to the owner's own messages, searches messages, reads
+the agent's drafts and revises, approves or declines one, and asks what
+changed since the last event it saw. Telegram's routes are not listed
+while the pack does not carry its module: the Telegram area
+(`apps/app/src/telegram/desk.vibe`) asks for them, and an agent without
+them answers each as a route it does not have. A route an area
 fakes for want of an agent plugin is not listed: none does today. Each line
 of `apps/agent/host/routes.jsonl` is one route; the pack is refused unless
 that list is this one, and eliza's route gate admits each of its routes.
@@ -531,8 +589,33 @@ pure val localLlmModePath = "/api/alpha/local-llm/mode"
 pure val localLlmActivatePath = "/api/alpha/local-llm/activate"
 pure val localLlmDeletePath = "/api/alpha/local-llm/delete"
 pure val localLlmControlLimit = 1024
+pure val pageRoutesMessaging: List[Route] = List(
+  { method: Get, path: "/api/slack/accounts", stream: false },
+  { method: Post, path: "/api/slack/oauth/start", stream: false },
+  { method: Post, path: "/api/slack/oauth/complete", stream: false },
+  { method: Post, path: "/api/slack/accounts/{accountId}/sign-out", stream: false },
+  { method: Get, path: "/api/slack/accounts/{accountId}/conversations", stream: false },
+  { method: Get, path: "/api/slack/accounts/{accountId}/conversations/{channel}/history", stream: false },
+  { method: Get, path: "/api/slack/accounts/{accountId}/conversations/{channel}/info", stream: false },
+  { method: Get, path: "/api/slack/accounts/{accountId}/conversations/{channel}/replies", stream: false },
+  { method: Post, path: "/api/slack/accounts/{accountId}/conversations/{channel}/mark", stream: false },
+  { method: Post, path: "/api/slack/accounts/{accountId}/conversations/{channel}/mute", stream: false },
+  { method: Post, path: "/api/slack/front", stream: false },
+  { method: Get, path: "/api/slack/accounts/{accountId}/users", stream: false },
+  { method: Post, path: "/api/slack/accounts/{accountId}/direct", stream: false },
+  { method: Post, path: "/api/slack/accounts/{accountId}/messages", stream: false },
+  { method: Post, path: "/api/slack/accounts/{accountId}/messages/edit", stream: false },
+  { method: Post, path: "/api/slack/accounts/{accountId}/messages/delete", stream: false },
+  { method: Post, path: "/api/slack/accounts/{accountId}/reactions", stream: false },
+  { method: Get, path: "/api/slack/accounts/{accountId}/search", stream: false },
+  { method: Get, path: "/api/slack/drafts", stream: false },
+  { method: Post, path: "/api/slack/drafts/{draftId}/revise", stream: false },
+  { method: Post, path: "/api/slack/drafts/{draftId}/approve", stream: false },
+  { method: Post, path: "/api/slack/drafts/{draftId}/decline", stream: false },
+  { method: Get, path: "/api/slack/activity", stream: false },
+)
 pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
-pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet))
+pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), pageRoutesMessaging)
 pure def admitted(listed: List[Route], r: Route): bool = listed.includes(r)
 pure def routeListAdmitted(listed: List[Route]): bool =
   listed.length() == pageRoutes.length() and listed.every(r => pageRoutes.includes(r)) and pageRoutes.every(r => listed.includes(r))
@@ -693,7 +776,13 @@ with optional UUID `nativeEpoch` and nonnegative decimal `limit`, `afterSequence
 and `throughSequence`), reads a result page for its
 client, and supplies the exact reviewed revision when removing a trigger.
 Reminders says, when it deletes a custom list, whether the list's reminders
-move to the default list or go with it.
+move to the default list or go with it. Slack names a section of
+conversations, a search of them, and the cursor of the next page; a
+conversation's history names its cursor, and a thread's replies the
+thread's timestamp and their cursor; finding people and searching messages
+send their words, and a search its page from 1 to 999; asking what changed
+sends the last event's sequence, and the workspace and conversation in
+front.
 
 ```quint
 type QueryKind = AnyQuery | PatternQuery | FixedQuery
@@ -731,6 +820,18 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/workflow/hosted/results", key: "clientId", kind: PatternQuery, value: "[A-Za-z0-9][A-Za-z0-9_-]{0,127}", example: "build-probe" },
   { method: Delete, path: "/api/triggers/{id}", key: "expectedRevision", kind: PatternQuery, value: "[1-9][0-9]{0,15}", example: "1" },
   { method: Delete, path: "/api/alpha/reminders/lists/{id}", key: "mode", kind: PatternQuery, value: "reassign|cascade", example: "reassign" },
+  { method: Get, path: "/api/slack/accounts/{accountId}/conversations", key: "section", kind: PatternQuery, value: "all|unread|mentions|channels|direct", example: "unread" },
+  { method: Get, path: "/api/slack/accounts/{accountId}/conversations", key: "query", kind: AnyQuery, value: "", example: "design review" },
+  { method: Get, path: "/api/slack/accounts/{accountId}/conversations", key: "cursor", kind: AnyQuery, value: "", example: "dXNlcjpVMDYxTkZUVDI=" },
+  { method: Get, path: "/api/slack/accounts/{accountId}/conversations/{channel}/history", key: "cursor", kind: AnyQuery, value: "", example: "bmV4dF90czoxNzAw" },
+  { method: Get, path: "/api/slack/accounts/{accountId}/conversations/{channel}/replies", key: "thread", kind: PatternQuery, value: "[0-9]{1,16}[.][0-9]{1,8}", example: "1795478400.000100" },
+  { method: Get, path: "/api/slack/accounts/{accountId}/conversations/{channel}/replies", key: "cursor", kind: AnyQuery, value: "", example: "bmV4dF90czoxNzAw" },
+  { method: Get, path: "/api/slack/accounts/{accountId}/users", key: "query", kind: AnyQuery, value: "", example: "ana" },
+  { method: Get, path: "/api/slack/accounts/{accountId}/search", key: "query", kind: AnyQuery, value: "", example: "budget in:#finance" },
+  { method: Get, path: "/api/slack/accounts/{accountId}/search", key: "page", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "2" },
+  { method: Get, path: "/api/slack/activity", key: "after", kind: PatternQuery, value: "0|[1-9][0-9]{0,14}", example: "0" },
+  { method: Get, path: "/api/slack/activity", key: "account", kind: AnyQuery, value: "", example: "T0123ABCD" },
+  { method: Get, path: "/api/slack/activity", key: "channel", kind: AnyQuery, value: "", example: "C0123ABCD" },
 )
 pure val nativeDigestQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/workflow/hosted/results", key: "clientId", kind: PatternQuery, value: "[A-Za-z0-9][A-Za-z0-9_-]{0,127}", example: "build-probe" },

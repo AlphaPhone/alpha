@@ -49,6 +49,19 @@ variable "qualification_readers" {
   }
 }
 
+variable "resolution_operators" {
+  type        = set(string)
+  description = "Named users or groups allowed to submit private, device-bound recovery challenges and retrieve reviewed signatures."
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for member in var.resolution_operators : can(regex("^(user|group):[^@[:space:]]+@[^@[:space:]]+$", member))
+    ])
+    error_message = "Name each recovery operator as user:email or group:email."
+  }
+}
+
 locals {
   project         = "alpha-aosp-lab-20261024"
   project_number  = "484320254111"

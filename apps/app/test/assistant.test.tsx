@@ -1109,7 +1109,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
   });
 
   // spec/app/assistant/context.md, "Story: Let my agent see the Telegram or Slack chat I have open"; spec/app/assistant/context.md, "A turn carries bounded Telegram or Slack context only while that app is in front, authenticated, non-sensitive, allowed by Settings' privacy share, and taken by the peer"
-  it("Carries bounded Telegram or Slack context only when authenticated, non-sensitive and allowed, and stages drafts for explicit Send (spec/app/assistant/context.md, \"Story: Let my agent see the Telegram or Slack chat I have open\")", async () => {
+  it("Carries bounded Telegram or Slack context only when authenticated, non-sensitive and allowed (spec/app/assistant/context.md, \"Story: Let my agent see the Telegram or Slack chat I have open\")", async () => {
     const world = { ...scene(), phone };
     const { alpha } = await open(world, mounts);
     const runtime = assistant.runtime(alpha);
@@ -1169,33 +1169,6 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
     expect(world.ask.metadata?.at(-1)).toMatchObject({ observation: { view: "telegram", sensitive: true } });
     expect((world.ask.metadata?.at(-1) as Record<string, unknown> | undefined)?.messagingContext).toBeUndefined();
-
-    const sentBodies: string[] = [];
-    bridge.registerHandler("Slack", {
-      sendDraft: (draft) => Effect.sync(() => {
-        sentBodies.push(draft.body);
-        return { status: "sent" as const };
-      }),
-      openTarget: () => Effect.void,
-    });
-    await drawn(() => {
-      bridge.stageDraft({
-        id: "d1",
-        platform: "Slack",
-        target: "Acme · #design",
-        targetId: "C1",
-        workspaceId: "T1",
-        body: "Joining in 5",
-        revision: 1,
-        status: "draft",
-      });
-    });
-    expect(sentBodies).toEqual([]);
-    const cardSend = [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Ask Alpha'] [role=log] button")]
-      .find((btn) => btn.textContent === "Send");
-    expect(cardSend).toBeDefined();
-    await drawn(() => { cardSend?.click(); });
-    expect(sentBodies).toEqual(["Joining in 5"]);
   });
 
   // spec/app/assistant/index.md, "A sensitive screen is never sent, and no reply is awaited over one"

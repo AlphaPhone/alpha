@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { Cause, Effect, Exit } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification } from "../scripts/aosp.ts";
@@ -698,6 +698,30 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
     expect(custodyProof({ secrets, enrolled, scratch: directory }).custody).toEqual({ pairs: 12, matching: 11, distinct: true, testKeys: false });
     expect(readdir(directory).sort()).toEqual(existing);
   }, 300_000);
+});
+
+it('binds an owner decision to the applied build and preserves an existing signature (spec/release/os.md, "Story: Recover an image")', async () => {
+  const directory = scratch();
+  const challenge = place("../../.eliza/packages/os/test/fixtures/system-updater/owner-resolution-finish.txt");
+  const out = join(directory, "owner.sig");
+  const args = ["pixel-resolve", "--challenge", challenge, "--challenge-sha256", digestOf(readFileSync(challenge)), "--out", out];
+  const applied = "b".repeat(64);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1_796_000_000_000);
+  try {
+    for (const [action, sha] of [["recover-withdrawn", applied], ["finish-superseded", "a".repeat(64)]] as const) {
+      expect(await released(...args, "--action", action, "--applied-sha256", sha)).toMatchObject({
+        ok: false, tag: "ReleaseRefused", said: "the owner resolution challenge does not match the reviewed Alpha action and build",
+      });
+    }
+    expect(existsSync(out)).toBe(false);
+    writeFileSync(out, "previous signature");
+    expect(await released(...args, "--action", "finish-superseded", "--applied-sha256", applied)).toMatchObject({
+      ok: false, tag: "ReleaseRefused", said: "release custody: the owner resolution signature already exists",
+    });
+    expect(readFileSync(out, "utf8")).toBe("previous signature");
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it(`admits production enrollment and the separate disabled-device ledger for the spare (spec/release/os.md, "The updater is enabled only when every gate has passed"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A private Pixel qualification image requires every disabled-device drill and an applied published release")`, async () => {

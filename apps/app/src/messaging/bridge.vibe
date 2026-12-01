@@ -58,43 +58,10 @@ export interface MessagingHomeCardSnapshot {
   readonly current: boolean
 }
 
-/** Honest delivery outcome of a staged Ask Alpha message draft. */
-export type MessagingDraftStatus = "draft" | "sending" | "sent" | "failed" | "unknown"
-
-/** Staged Telegram or Slack draft proposal rendered by `AssistantMessageDraftCard`. */
-export interface MessagingDraftProposal {
-  readonly id: string
-  readonly platform: MessagingPlatform
-  readonly target: string
-  readonly targetId: string
-  readonly workspaceId?: string
-  readonly threadTs?: string
-  readonly replyToMessageId?: string
-  readonly replyContext?: string
-  readonly body: string
-  readonly revision: number
-  readonly status: MessagingDraftStatus
-  readonly error?: string
-  readonly settled?: boolean
-}
-
-/** Honest result returned by a platform handler after attempting to send a staged draft. */
-export interface MessagingSendOutcome {
-  readonly status: "sent" | "failed" | "unknown"
-  readonly error?: string
-}
-
-/** Platform-owned send and navigation callbacks registered by Telegram and Slack resident layers. */
-export interface MessagingPlatformHandler {
-  readonly sendDraft: (draft: MessagingDraftProposal) => MessagingSendOutcome!unknown
-  readonly openTarget: (draft: MessagingDraftProposal) => void!unknown
-}
-
 /** Combined external-store state exposed by `MessagingBridge`. */
 export interface MessagingBridgeSnapshot {
   readonly cards: Readonly<Record<MessagingPlatform, MessagingHomeCardSnapshot>>
   readonly contexts: Readonly<Record<MessagingPlatform, MessagingContextSnapshot | undefined>>
-  readonly drafts: ReadonlyArray<MessagingDraftProposal>
 }
 
 /** Empty disconnected Home card snapshot matching `quietMessaging` in `spec/app/home/cards.md`. */
@@ -165,7 +132,7 @@ export function boundedMessagingContext(snapshot: MessagingContextSnapshot | und
   }
 }
 
-/** Runtime bridge decoupling `home/`, `assistant/`, and `notices/` from `telegram/` and `slack/`. */
+/** What Telegram and Slack tell Home's cards and Ask Alpha, without either reading the other's area. */
 export service MessagingBridge {
   snapshot(): MessagingBridgeSnapshot
   subscribe(listener: () => void): () => void
@@ -173,23 +140,14 @@ export service MessagingBridge {
   publishHomeCard(platform: MessagingPlatform, card: MessagingHomeCardSnapshot): void
   publishContext(platform: MessagingPlatform, context: MessagingContextSnapshot | undefined): void
   contextOf(platform: MessagingPlatform): MessagingContextSnapshot | undefined
-  stageDraft(draft: MessagingDraftProposal): void
-  editDraft(id: string, body: string): void
-  declineDraft(id: string): void
-  clearDrafts(platform: MessagingPlatform): void
-  sendDraft(id: string): void!!
-  openDraftInApp(id: string): void!!
-  registerHandler(platform: MessagingPlatform, handler: MessagingPlatformHandler): () => void
 }
 
 /** Creates an isolated in-memory `MessagingBridge` instance for resident runtimes and tests. */
 export function createMessagingBridge() {
   const listeners = new Set<() => void>()
-  const handlers = new Map<MessagingPlatform, MessagingPlatformHandler>()
   let state: MessagingBridgeSnapshot = {
     cards: { Telegram: quietMessagingCard, Slack: quietMessagingCard },
     contexts: { Telegram: undefined, Slack: undefined },
-    drafts: [],
   }
   const emit = (next: MessagingBridgeSnapshot) => {
     state = next
@@ -198,10 +156,6 @@ export function createMessagingBridge() {
   const subscribe = (listener: () => void) => {
     listeners.add(listener)
     return () => { listeners.delete(listener) }
-  }
-  const updateDraft = (id: string, patch: (draft: MessagingDraftProposal) => MessagingDraftProposal) => {
-    const next = state.drafts.map((draft) => (draft.id === id ? patch(draft) : draft))
-    emit({ ...state, drafts: next })
   }
   const changes = Stream.callback<MessagingBridgeSnapshot>((queue) => effect {
     Queue.offerUnsafe(queue, state)
@@ -226,55 +180,6 @@ export function createMessagingBridge() {
       emit({ ...state, contexts: { ...state.contexts, [platform]: context } })
     },
     contextOf: (platform: MessagingPlatform) => state.contexts[platform],
-    stageDraft: (draft: MessagingDraftProposal) => {
-      const exists = state.drafts.some((one) => one.id === draft.id)
-      const drafts = exists
-        ? state.drafts.map((one) => (one.id === draft.id ? draft : one))
-        : [...state.drafts, draft]
-      emit({ ...state, drafts })
-    },
-    editDraft: (id: string, body: string) => {
-      updateDraft(id, (draft) => {
-        if (draft.settled || (draft.status !== "draft" && draft.status !== "failed")) return draft
-        return { ...draft, body, revision: draft.revision + 1, status: "draft", error: undefined }
-      })
-    },
-    clearDrafts: (platform: MessagingPlatform) => emit({ ...state, drafts: state.drafts.filter((draft) => draft.platform !== platform) }),
-    declineDraft: (id: string) => {
-      const target = state.drafts.find((one) => one.id === id)
-      if (target === undefined || target.status === "sent") return
-      emit({ ...state, drafts: state.drafts.filter((one) => one.id !== id) })
-    },
-    sendDraft: (id: string) => effect {
-      const found = state.drafts.find((one) => one.id === id)
-      if (found === undefined || found.settled || (found.status !== "draft" && found.status !== "failed") || found.body.trim() === "") return
-      const sending: MessagingDraftProposal = { ...found, status: "sending", error: undefined }
-      updateDraft(id, () => sending)
-      const handler = handlers.get(sending.platform)
-      if (handler === undefined) {
-        updateDraft(id, (draft) => ({ ...draft, status: "failed", error: `${sending.platform} is not connected` }))
-        return
-      }
-      const outcome = handler.sendDraft(sending) catch () => ({ status: "unknown" as const, error: `Delivery unconfirmed — check ${sending.platform} before sending again` })
-      updateDraft(id, (draft) => draft !== sending ? draft : ({
-        ...draft,
-        status: outcome.status,
-        error: outcome.error,
-        settled: outcome.status === "sent",
-      }))
-    },
-    openDraftInApp: (id: string) => effect {
-      const found = state.drafts.find((one) => one.id === id)
-      if (found === undefined) return
-      const handler = handlers.get(found.platform)
-      if (handler !== undefined) handler.openTarget(found) catch () => undefined
-    },
-    registerHandler: (platform: MessagingPlatform, handler: MessagingPlatformHandler) => {
-      handlers.set(platform, handler)
-      return () => {
-        if (handlers.get(platform) === handler) handlers.delete(platform)
-      }
-    },
   }
 }
 

@@ -46,6 +46,9 @@ const filled = (route: string, conversation: ConversationRecord, taskId: string,
     .replace("{iteration}", "0")
     .replace("{mutationId}", conversation.id)
     .replace("{submissionId}", conversation.id)
+    .replace("{accountId}", "T0NOSUCHTEAM")
+    .replace("{channel}", "C0NOSUCHCHANNEL")
+    .replace("{draftId}", "no-such-draft")
   return path === "/api/scheduled-tasks" ? `${path}?ownerVisibleOnly=1` : path
 }
 
@@ -97,7 +100,7 @@ describe("Build the pack only from the pinned eliza", () => {
   // spec/agent/index.md, "A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action"
   // spec/agent/index.md, "Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin"
   // spec/agent/index.md, "Only Android's native speech transport can call the resident recognizer"
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, and every other action the bundle registers is listed as refused with its reason"
+  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack actions, and every other action the bundle registers is listed as refused with its reason"
   // spec/agent/index.md, "The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had"
   // spec/agent/index.md, "A proposed device step goes through eliza's device-action module, and the phone says which steps it takes"
   // spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"

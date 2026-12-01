@@ -24,7 +24,7 @@ public final class AlphaApplication extends Application {
   if (main) AlphaEarlier.retireWork(this);
   if (main) LauncherUpdateScheduler.ensureScheduled(this);
   if (main) AlphaLegacyAgentArchive.putBack(this);
-  if (main) LegacyMessagingGrants.migrate(this);
+  if (main) LegacyMessagingGrants.erase(this);
   AlphaAgentCredentials credentials = new AlphaAgentCredentials(this);
   AgentService.useCredentials(DeviceCustody.agentCredentials(this, BuildConfig.CLOUD_API_ORIGIN));
   if (main) AgentService.useGoogleBroker(DeviceCustody.googleBroker(this, BuildConfig.CLOUD_API_ORIGIN));
