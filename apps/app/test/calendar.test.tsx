@@ -2704,7 +2704,7 @@ describe("the agent on a phone", () => {
     expect(button("Dismiss calendar notice")).toBeUndefined();
   });
 
-  it('Refreshes Calendar immediately after direct Ask Alpha calendar writes only when no form is open (spec/app/calendar/index.md, "A committed Calendar change in a reply reads the day again once, in front or not"; spec/app/calendar/editor.md, "Story: Write an event")', async () => {
+  it('Refreshes Calendar immediately after direct Ask Alpha calendar writes, a form open or not (spec/app/calendar/index.md, "A committed Calendar change in a reply reads the day again once, in front or not"; spec/app/calendar/editor.md, "Story: Write an event")', async () => {
     const world = morning(false);
     const { alpha, runtime } = await mountCalendar(world, only("assistant", "view:Calendar", "notice"), (state) => state.front && state.googleRows === 2);
     const ask = assistant.runtime(alpha);
@@ -2746,8 +2746,9 @@ describe("the agent on a phone", () => {
     await until(alpha, runtime, Editor, (state) => state.shown);
     await until(alpha, runtime, View, (state) => state.form === "NewFormShown");
     const ticketWithForm = (await readView()).google.ticket;
+    world.calendar.events.splice(world.calendar.events.indexOf(coffee), 1);
     await askCalendar("Delete Coffee", "Deleted Coffee.", [{ action: "CALENDAR", data: { subaction: "delete_event", deleted: true, requestId: "req-del" } }]);
-    expect((await readView()).google.ticket).toBe(ticketWithForm);
+    await until(alpha, runtime, View, (state) => state.google.ticket > ticketWithForm && state.google.status === "Loaded");
     expect((await runtime.runPromise(Effect.flatMap(Editor, (machine) => machine.get()))).shown).toBe(true);
   });
 });

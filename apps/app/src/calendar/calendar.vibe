@@ -225,11 +225,11 @@ export effect function openColumn(id: number, day: number, columns: number): voi
 }
 
 // spec/app/calendar/index.md, "A committed Calendar change in a reply reads the day again once, in front or not"
-/** Refresh Calendar now after a direct Ask Alpha Calendar mutation, without disturbing an open create/edit form or delete review. */
+/** Read the day again after a direct Ask Alpha Calendar write, in front or not. */
 export effect function syncCalendarNow(): void!!View.Machine {
   const view = try View.Machine
   const state = try view.get()
-  if (state.form === "NoFormShown" && !state.review && View.canChangeCommitted(state)) {
+  if (View.canChangeCommitted(state)) {
     try contained(view.send({ type: "changeCommitted" }), "refreshing Calendar after agent change")
   }
 }
