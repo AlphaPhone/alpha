@@ -46,6 +46,7 @@ export interface AccountScene {
   checkoutStatusCode: number;
   portalStatus: number;
   holdPortal?: Promise<void>;
+  holdConfirmation?: Promise<void>;
   holdSnapshot?: Promise<void>;
   confirmCheckoutStatus: "open" | "completed" | "expired";
   planChangeOutcome: "succeeded" | "awaiting_payment" | "rejected";
@@ -216,6 +217,10 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
 const toBase64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (one) => String.fromCharCode(one)).join(""));
 
 function accountCloudRoutes(scene: AccountScene): Route[] {
+  let visit = 0;
+  const stripePage = () => ({
+    commandId: `cmd-chk-${visit}`, sessionId: `cs_${visit}`, expiresAt: scene.now + 3_600_000,
+  });
   return [
     (req, url) => (req.method === "GET" && url.pathname === "/api/v1/user"
       ? Response.json({
@@ -244,28 +249,34 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/checkout") return undefined;
       if (scene.checkoutStatusCode !== 200) return Response.json({ error: { code: "checkout_unavailable" } }, { status: scene.checkoutStatusCode });
+      visit += 1;
+      const page = stripePage();
       if (scene.checkoutStatus === "open") {
-        return Response.json({ status: "open", commandId: "cmd-chk-1", checkoutUrl: "https://checkout.stripe.test/session/cs_1", sessionId: "cs_1", expiresAt: scene.now + 3_600_000 });
+        return Response.json({ status: "open", ...page, checkoutUrl: `https://checkout.stripe.test/session/${page.sessionId}` });
       }
       if (scene.checkoutStatus === "embedded") {
         return Response.json({
-          status: "open", commandId: "cmd-chk-1", sessionId: "cs_1", uiMode: "embedded",
+          status: "open", ...page, uiMode: "embedded",
           clientSecret: "fixture-client-secret", publishableKey: "fixture-publishable-key",
-          amountDueCents: 6000, currency: "usd", interval: "month", expiresAt: scene.now + 3_600_000,
+          amountDueCents: 6000, currency: "usd", interval: "month",
         });
       }
       if (scene.checkoutStatus === "completed") {
         scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly", source: "subscription" });
       }
-      return Response.json({ status: scene.checkoutStatus, commandId: "cmd-chk-1" });
+      return Response.json({ status: scene.checkoutStatus, commandId: page.commandId });
     },
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/checkout/confirm") return undefined;
+      const page = stripePage();
       if (scene.confirmCheckoutStatus === "completed") {
         scene.snapshot = makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly", source: "subscription" });
-        return Response.json({ status: "completed", commandId: "cmd-chk-1" });
+        const response = Response.json({ status: "completed", commandId: page.commandId });
+        const held = scene.holdConfirmation;
+        scene.holdConfirmation = undefined;
+        return held === undefined ? response : held.then(() => response);
       }
-      return Response.json({ status: scene.confirmCheckoutStatus, commandId: "cmd-chk-1", checkoutUrl: "https://checkout.stripe.test/session/cs_1", sessionId: "cs_1", expiresAt: scene.now + 3_600_000 });
+      return Response.json({ status: scene.confirmCheckoutStatus, ...page, checkoutUrl: `https://checkout.stripe.test/session/${page.sessionId}` });
     },
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/subscriptions/portal") return undefined;

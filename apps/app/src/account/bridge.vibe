@@ -190,8 +190,6 @@ export service AccountShelf {
   clearNativeAttempt(attempt: number): void!!
   latestNativeAttempt(): (SignInAttempt | undefined)!!
   setLatestNativeAttempt(nativeId: SignInAttempt | undefined): void!!
-  checkoutSession(): (string | undefined)!!
-  setCheckoutSession(sessionId: string | undefined): void!!
   invoiceUrl(): (string | undefined)!!
   setInvoiceUrl(url: string | undefined): void!!
   nextQuoteNumber(): number!!
@@ -236,7 +234,6 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   let pending: PendingSignIn | undefined
   const attempts = new Map<number, SignInAttempt>()
   let latestAttempt: SignInAttempt | undefined
-  let checkoutSessionId: string | undefined
   let paymentUrl: string | undefined
   let quoteCounter = 0
   let recoveryToken: string | undefined
@@ -375,8 +372,6 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     clearNativeAttempt: (attempt: number) => sync(() => { attempts.delete(attempt) }),
     latestNativeAttempt: () => sync(() => latestAttempt),
     setLatestNativeAttempt: (nativeId: SignInAttempt | undefined) => sync(() => { latestAttempt = nativeId }),
-    checkoutSession: () => sync(() => checkoutSessionId),
-    setCheckoutSession: (sessionId: string | undefined) => sync(() => { checkoutSessionId = sessionId }),
     invoiceUrl: () => sync(() => paymentUrl),
     setInvoiceUrl: (url: string | undefined) => sync(() => { paymentUrl = url }),
     nextQuoteNumber: () => sync(() => { quoteCounter += 1; return quoteCounter }),

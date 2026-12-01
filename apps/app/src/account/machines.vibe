@@ -185,7 +185,6 @@ effect function openBillingUrl(visit: number, signIn: number, session: string, t
 
 effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!BillingPorts {
   const cloud = try Cloud
-  const shelf = try AccountShelf
   const billing = try Billing.Machine
   const owner = try Session.Machine
   const signIn = Session.currentSignIn(try owner.get())
@@ -216,7 +215,6 @@ effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!Billing
     now: untimed,
   }), "keeping checkout")
   if (!kept || !Billing.canReturned(try billing.get(), visit, signIn, session, 0)) return
-  try shelf.setCheckoutSession(session)
   try openBillingUrl(visit, signIn, session, "checkoutUrl" in startedCheckout ? startedCheckout.checkoutUrl : undefined, "leaving unopened checkout")
 }
 
@@ -238,18 +236,16 @@ export effect function openInvoiceLink(url: string): void!!(AccountShelf | Billi
   try contained((try Billing.Machine).send({ type: "linkUnopened" }), "invoice page unopened")
 }
 
-effect function confirmCheckoutAttempt(attempt: number): Billing.Event!!(Cloud | AccountShelf | Billing.Machine) {
+effect function confirmCheckoutAttempt(attempt: number): Billing.Event!!(Cloud | Billing.Machine) {
   const cloud = try Cloud
-  const shelf = try AccountShelf
-  const { signIn, command, session } = (try (try Billing.Machine).get()).checkout
-  if (session !== (try shelf.checkoutSession())) return { type: "checkoutConfirmed", attempt, signIn, command, result: "NotKnown" }
+  const current = try (try Billing.Machine).get()
+  const { signIn, command, session } = current.checkout
+  if (!Billing.canCheckoutConfirmed(current, attempt, signIn, command)) return { type: "checkoutConfirmed", attempt, signIn, command, result: "NotKnown" }
   const answered = effect {
     const body = try cloud.call(HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/v1/subscriptions/checkout/confirm"), { sessionId: session }))
     return try checkoutFromResponse(body)
   } catch () => undefined
-  const result = paidOf(answered, command, session)
-  if (result === "Settled") try shelf.setCheckoutSession(undefined)
-  return { type: "checkoutConfirmed", attempt, signIn, command, result }
+  return { type: "checkoutConfirmed", attempt, signIn, command, result: paidOf(answered, command, session) }
 }
 
 effect function requestPlanCheck(): void!!(Session.Machine | Plan.Machine) {
@@ -287,19 +283,17 @@ function billingTimers(state: Billing.Billing) {
 const resumeBillingVisit = started(effect {
   const device = try Device
   const billing = try Billing.Machine
-  const shelf = try AccountShelf
   const triggers = Stream.merge(Stream.filter(device.visible, (shown) => shown), billReturned)
   try Stream.runForEach(triggers, effect () => {
     const current = try billing.get()
     if (!current.visit.open && !current.visit.orphan) return
-    if (current.visit.open && current.goal === "Subscribe" && current.checkout.session !== (try shelf.checkoutSession())) return
+    if (current.visit.open && current.goal === "Subscribe" && current.checkout.session === "") return
     const returned = try takeBillingReturn()
     if (returned !== null && current.visit.orphan && Billing.canReturnedCold(current, current.visit.number)) {
       try contained(billing.send({ type: "returnedCold", visit: current.visit.number }), "billing visit returned cold")
       return
     }
     if (returned !== null && current.visit.open && Billing.canReturned(current, current.visit.number, current.checkout.signIn, returned, 0)) {
-      try shelf.setCheckoutSession(returned)
       try contained(billing.send({ type: "returned", visit: current.visit.number, signIn: current.checkout.signIn, session: returned, now: untimed }), "billing visit returned")
       return
     }
