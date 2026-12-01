@@ -2548,8 +2548,13 @@ describe("the agent on a phone", () => {
     world.calendar.lostWithoutInsert = false;
     await press("Check if events were saved");
     await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.draft.sync !== "Saving");
+    world.calendar.granted = false;
     await press("Stop checking");
-    await until(alpha, runtime, Editor, (e) => !e.unknownCreate);
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.receipts.status === "Failed");
+    expect([...world.calendar.creations.entries()].filter(([id, status]) => status === "unknown" && !world.calendar.acknowledgedCreations.has(id))).toHaveLength(1);
+    world.calendar.granted = true;
+    await press("Stop checking");
+    await until(alpha, runtime, Editor, (e) => !e.unknownCreate && e.receipts.status === "Loaded");
     const dismissedId = [...world.calendar.creations.entries()].find(([, status]) => status === "dismissed")?.[0];
     expect(dismissedId).toBeDefined();
     expect(world.calendar.acknowledgedCreations.has(dismissedId ?? "")).toBe(true);
@@ -2558,6 +2563,23 @@ describe("the agent on a phone", () => {
     await until(alpha, runtime, Editor, (e) => e.form === "NoForm" && e.write.outcome === "Confirmed");
     await until(alpha, runtime, View, (s) => s.phoneRows === 4);
     expect(world.calendar.phoneEvents.map((e) => e.title)).toEqual(["Gym", "Phone Event One", "Phone Event Two", "Blocked Event"]);
+
+    await openPhoneForm("Saved during recovery");
+    world.calendar.lostWithoutInsert = true;
+    await press("Save event");
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.write.outcome === "Unknown");
+    await press("Check if events were saved");
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.draft.sync === "Edited");
+    const late = [...world.calendar.creations.entries()].find(([, status]) => status === "unknown")?.[0];
+    if (!late) throw new Error("The phone has no pending creation");
+    const saved = world.calendar.phoneEvents.at(-1);
+    if (!saved) throw new Error("The phone has no event to recover");
+    world.calendar.phoneEvents.push({ ...saved, id: "p-late", title: "Saved during recovery" });
+    world.calendar.creations.set(late, "saved");
+    world.calendar.lostWithoutInsert = false;
+    await press("Stop checking");
+    await until(alpha, runtime, Editor, (e) => !e.unknownCreate && e.form === "NoForm");
+    expect(world.calendar.phoneEvents.filter((event) => event.title === "Saved during recovery")).toHaveLength(1);
   });
 
   // spec/app/calendar/agent.md, "A read back that fails leaves a confirmed deletion deleted by its receipt, and any other change sent but unverified"; spec/app/calendar/agent.md, "The agent is told once, when its change ends"
