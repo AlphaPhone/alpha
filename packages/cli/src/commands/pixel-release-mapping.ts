@@ -22,6 +22,8 @@ const sourceKeys = new Map(["build/make/target/product/security", "build/target/
   Object.entries(developmentKeys).map(([source, key]) => [`${directory}/${source}`, key]),
 ));
 const apexReleaseKeys = { container: "apex", payload: "apex_payload" };
+const signingPathCharacters = /^[A-Za-z0-9._+/-]+$/;
+const archivePathCharacters = /^[A-Za-z0-9._+@[\]/-]+$/;
 
 function archiveText(archive: string, option: "-Z1" | "-p", maxBuffer: number, member?: string): string {
   return execFileSync("unzip", member === undefined ? [option, archive] : [option, archive, member], {
@@ -29,8 +31,8 @@ function archiveText(archive: string, option: "-Z1" | "-p", maxBuffer: number, m
   });
 }
 
-function relativePath(name: string): boolean {
-  return /^[A-Za-z0-9._+/-]+$/.test(name) && name.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+function relativePath(name: string, allowed: RegExp): boolean {
+  return allowed.test(name) && name.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
 function packageRows(archive: string, member: string) {
@@ -71,7 +73,7 @@ function apexKey(name: string, row: Readonly<Record<string, string>>) {
     [row.container_certificate, ".x509.pem"], [row.container_private_key, ".pk8"],
   ] as const;
   if (fields.every(([file]) => file === "PRESIGNED")) return undefined;
-  if (!fields.every(([file, suffix]) => file !== undefined && relativePath(file) && file.endsWith(suffix))) {
+  if (!fields.every(([file, suffix]) => file !== undefined && relativePath(file, signingPathCharacters) && file.endsWith(suffix))) {
     throw new Error(`APEX ${name} has invalid or partly presigned key declarations`);
   }
   return apexReleaseKeys;
@@ -81,7 +83,7 @@ export function pixelReleaseMapping(targetFiles: string): PixelReleaseMapping {
   const archive = realpathSync(targetFiles);
   const entries = archiveText(archive, "-Z1", 16 * 1024 * 1024).split(/\r?\n/).filter(Boolean);
   const listed = new Set(entries);
-  if (listed.size !== entries.length || !entries.every((name) => relativePath(name.replace(/\/$/, "")))) {
+  if (listed.size !== entries.length || !entries.every((name) => relativePath(name.replace(/\/$/, ""), archivePathCharacters))) {
     throw new Error("Pixel target-files has duplicate or unsafe ZIP paths");
   }
   const apk = packageRows(archive, "META/apkcerts.txt");
