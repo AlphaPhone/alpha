@@ -17,6 +17,8 @@ whenever the sign-in changes.
 
 The Account sheet reads a separate, authenticated Cloud snapshot while it is
 open to show the account's plan, credit balance and any current allowance.
+When Cloud confirms a personal complimentary compute grant, the sheet also
+shows that chat and speech are unlimited and free for life.
 The same Cloud subject and organization must answer before and after the
 snapshot, and on a phone the same held credential must name that account
 both times. Leaving the sheet or hiding the app retires the reading. If
@@ -25,11 +27,11 @@ snapshot neither admits AI nor writes the record used offline.
 
 ## Story: Know my plan
 
-> As the owner, I want to see whether I have Plus or Pro, credits, no
-> plan, or that Cloud could not say, and never to be shown a plan that
-> has already run out.
+> As the owner, I want to see my plan, credits and any personal grant for
+> free chat and speech. I want to know when I have no plan or Cloud could
+> not say, and never to be shown a plan that has already run out.
 
-### The plan is checking, a member's, funded by credits, unfunded, kept offline, lapsed, unavailable, refused with the sign-in, or declined for billing
+### The plan is checking, a member's, funded, unfunded, kept offline, lapsed, unavailable, refused with the sign-in, or declined for billing
 
 It holds Cloud's last verified answer with the tier, when that answer
 stops being valid, whether the plan ends at the end of its period and the
@@ -71,10 +73,12 @@ pure val weight_checked = 30
 pure val weight_recheck = 10
 ```
 
-### AI runs on Cloud only for a member, an account with credits, or a plan kept from its record
+### Cloud AI runs only for a member, an account funded by credits or personal sponsorship, or a plan kept from its record
 
-With no plan, "AI off" is shown. The owner's own provider key is not a
-plan and is decided by the AI provider.
+With no plan or funding, "AI off" is shown. An active, verified personal
+compute grant funds chat and speech even with a zero balance. The ordinary
+plan, credit balance and allowances keep their own values. The AI provider
+decides whether the owner's own key can run.
 
 ```quint
 pure def aiOn(p: Plan): bool = p.standing == Member or p.standing == Funded or p.standing == Grace
@@ -151,15 +155,15 @@ pure def stepANewSignInStartsFromNothing(before: Plan, via: str, after: Plan): b
 ### Cloud's verified answer makes the plan a member's, funded, unfunded or refused; an answer already out of date counts as none
 
 A member's record is kept for a week, never past the end of the paid
-period; credits keep one for a week. An unfunded account or a refused
-sign-in loses its record, and Cloud refusing the sign-in ends it
+period. Credits and personal sponsorship keep one for a week. An unfunded
+account or a refused sign-in loses its record, and Cloud refusing the sign-in ends it
 ([Session](./session.md)). An answer that admits the account closes the
 funding sheet. Every answer Cloud gave is told to [Billing](./billing.md),
 [Plan changes](./change.md) and [Codes](./codes.md), which wait for one
 after an outcome they could not confirm.
 
 ```quint
-type Kind = Signed | Credits | NoPlan | SignInRefused
+type Kind = Signed | Credits | Sponsored | NoPlan | SignInRefused
 type Verified = { kind: Kind, tier: Tier, until: int, paidTo: int, ending: bool, revision: int, usage: int }
 
 pure val graceWindow = 604800000
@@ -168,11 +172,12 @@ pure val answerValues = Set(
   { kind: Signed, tier: Pro, until: 600000, paidTo: 5000000000, ending: true, revision: 2, usage: 40 },
   { kind: Signed, tier: Plus, until: 50000, paidTo: 100000, ending: false, revision: 1, usage: -1 },
   { kind: Credits, tier: Plus, until: 600000, paidTo: 0, ending: false, revision: 1, usage: 40 },
+  { kind: Sponsored, tier: Plus, until: 600000, paidTo: 0, ending: false, revision: 1, usage: -1 },
   { kind: NoPlan, tier: Plus, until: 0, paidTo: 0, ending: false, revision: 1, usage: -1 },
   { kind: SignInRefused, tier: Plus, until: 0, paidTo: 0, ending: false, revision: 1, usage: -1 },
 )
 
-pure def admits(answer: Verified): bool = answer.kind == Signed or answer.kind == Credits
+pure def admits(answer: Verified): bool = answer.kind == Signed or answer.kind == Credits or answer.kind == Sponsored
 
 pure def canChecked(p: Plan, ticket: int, signIn: int): bool = R::canAnswer(p.check, ticket) and signIn > 0
 
@@ -183,7 +188,7 @@ pure def checked(p: Plan, ticket: int, answer: Verified, signIn: int, now: int):
   if (admits(answer) and answer.until > t)
     { state: noted(if (answer.kind == Signed) Member else Funded, { ...ok, tier: answer.tier, until: answer.until,
         ending: answer.ending, revision: answer.revision,
-        kept: if (answer.kind == Credits) { signIn: signIn, until: t + graceWindow }
+        kept: if (answer.kind != Signed) { signIn: signIn, until: t + graceWindow }
           else if (answer.paidTo > t) { signIn: signIn, until: earliest(t + graceWindow, answer.paidTo) } else nobody }),
       out: List(Answered) }
   else if (answer.kind == NoPlan) { state: noted(Unfunded, { ...ok, kept: nobody, funding: q.funding }), out: List(Answered) }

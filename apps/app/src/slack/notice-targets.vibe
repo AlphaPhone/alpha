@@ -2,7 +2,6 @@
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Workspaces from "../../gen/app__slack.effect.vibe"
 import { Machine as SlackAuth } from "../../gen/app__slack__auth.effect.vibe"
-import * as Composer from "../../gen/app__slack__composer.effect.vibe"
 import * as Conversation from "../../gen/app__slack__conversation.effect.vibe"
 import { Machine as NoticeTray, canNotifyPermissionChanged, type Target } from "../../gen/app__slack__notices.effect.vibe"
 import { Device, MessagingNotices, MessagingSessions, noticeScope, type MessagingNoticeTarget } from "../platform/index.vibe"
@@ -78,10 +77,6 @@ export effect function openSlackNotice(target: SlackTarget) {
     if (threadTs === 0 && Conversation.canCloseThread(view)) try contained(conv.send({ type: "closeThread" }), "opening the notified Slack channel")
     else if (Conversation.canOpenThread(view, threadTs)) try contained(conv.send({ type: "openThread", threadTs }), "opening the notified Slack thread")
     else return "pending" as const
-  }
-  const composer = try Composer.Machine
-  if (Composer.canOpenTarget(try composer.get(), meta.num, channel, threadTs, "Owner")) {
-    try contained(composer.send({ type: "openTarget", workspace: meta.num, channel, threadTs }, "Owner"), "opening the Slack reply target")
   }
   const opened = try conv.get()
   return opened.workspace === meta.num && opened.channel === channel && opened.threadTs === threadTs ? "opened" as const : "pending" as const

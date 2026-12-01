@@ -111,6 +111,6 @@ export default defineConfig(({ mode }) => ({
       : {}),
     "import.meta.env.VITE_SLACK_CLIENT_ID": JSON.stringify(process.env.SLACK_CLIENT_ID ?? ""),
     "import.meta.env.VITE_TELEGRAM_API_ID": JSON.stringify(process.env.TELEGRAM_API_ID ?? ""),
-    "import.meta.env.VITE_TELEGRAM_API_HASH": JSON.stringify(process.env.TELEGRAM_API_HASH ?? ""),
+    "import.meta.env.VITE_TELEGRAM_API_HASH": JSON.stringify(mode === "android" ? process.env.TELEGRAM_API_HASH ?? "" : ""),
   },
 }));

@@ -24,7 +24,7 @@ export const views = {
 } satisfies Record<View, { label: string; icon: LucideIcon }>;
 
 const commsViews = new Set<View>(["Phone", "Messages", "Contacts"]);
-const ownHeader = new Set<View>(["Browser", "Calendar", "Camera", "Inbox", "Photos", "Files", "Maps", "Notes", "Settings", "Workflows", "Telegram", "Slack", ...commsViews]);
+const ownHeader = new Set<View>(["Browser", "Calendar", "Camera", "Inbox", "Photos", "Files", "Maps", "Notes", "Reminders", "Settings", "Workflows", "Telegram", "Slack", ...commsViews]);
 
 /** Whether the app shares the conversation stage with Ask Alpha. */
 export const isCommsView = (view: View | undefined) => view !== undefined && commsViews.has(view);

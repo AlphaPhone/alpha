@@ -1,10 +1,10 @@
 {
   "key": "alpha/app/telegram/composer@1",
   "spec": "spec/app/telegram/composer.md",
-  "shape": "d996bc987f8ac590",
+  "shape": "082c7c916f7913fd",
   "sealed": {
-    "shape": "d996bc987f8ac590",
-    "state": "b0880b4bd326e61a"
+    "shape": "082c7c916f7913fd",
+    "state": "d531e9c3749742b9"
   },
   "state": {
     "authenticated": true,
@@ -36,6 +36,7 @@
       "status": "Idle",
       "ticket": 0
     },
+    "askOwner": false,
     "barTarget": "ChatTarget",
     "sheet": "SheetClosed",
     "alphaRequests": [
@@ -44,5 +45,50 @@
         "text": "Tell Sam I will call after six"
       }
     ]
-  }
+  },
+  "earlier": [
+    {
+      "from": "78b5229bb",
+      "until": "583daabb8 (#2003)",
+      "state": {
+        "authenticated": true,
+        "chat": 5,
+        "canPost": true,
+        "slot": {
+          "author": "Nobody",
+          "draft": {
+            "sync": "Kept",
+            "edits": 0,
+            "carried": 0,
+            "base": 0
+          }
+        },
+        "saved": {
+          "5": "OwnerWrote"
+        },
+        "alphaUndo": {
+          "holding": "Free",
+          "until": 0
+        },
+        "clock": 0,
+        "sendChat": 0,
+        "sendOp": {
+          "id": 0,
+          "outcome": "Planned"
+        },
+        "readback": {
+          "status": "Idle",
+          "ticket": 0
+        },
+        "barTarget": "ChatTarget",
+        "sheet": "SheetClosed",
+        "alphaRequests": [
+          {
+            "chat": 5,
+            "text": "Tell Sam I will call after six"
+          }
+        ]
+      }
+    }
+  ]
 }

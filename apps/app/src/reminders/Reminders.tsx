@@ -1,6 +1,7 @@
 // spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"; spec/app/reminders/index.md, "Story: Create, update, flag, move, complete and delete reminders with Undo"
 import type { ReminderItemRecord, ReminderListColor, ReminderListIcon, ReminderListRecord, RemindersSnapshot } from "@repo/launcher-records";
 import {
+  AppHeader,
   Button,
   Chip,
   ConfirmDialog,
@@ -38,10 +39,11 @@ import {
 } from "lucide-react";
 import { Effect } from "effect";
 import { useState, useSyncExternalStore } from "react";
-import type { DeleteMode, Priority, SmartView, SortKey } from "../../gen/app__reminders.ts";
+import { type DeleteMode, offersDeleteItem, offersToggleComplete, type Priority, type SmartView, type SortKey } from "../../gen/app__reminders.ts";
 import { useMachine as useRemindersMachine } from "../../gen/app__reminders.react.ts";
-import type { Resident, Shown } from "../runtime/ui.tsx";
+import type { Alpha, Resident, Shown } from "../runtime/ui.tsx";
 import { useTimed } from "../runtime/ui.tsx";
+import { AppBack, launcherFirstHeader, launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { beginEditReminder, beginNewReminder } from "./editor.vibe";
 import { DeleteListDialog, ListEditorDialog } from "./ListEditorDialog.tsx";
 import { advanceDueDate, civilDayFromString, civilDayNumber, formatRelativeDue, quickDatePresets } from "./recurrence.ts";
@@ -244,7 +246,7 @@ function QuickAddBar({
   readonly nowMs: number;
   readonly defaultDate: string | null;
   readonly canCreate: boolean;
-  readonly onAdd: (title: string, dueDate: string | null) => void;
+  readonly onAdd: (title: string, dueDate: string | null) => Promise<boolean>;
 }) {
   const [title, setTitle] = useState("");
   const [preset, setPreset] = useState<"default" | "today" | "tomorrow">("default");
@@ -253,12 +255,13 @@ function QuickAddBar({
   const tomorrowStr = presets.tomorrow;
   const resolvedDue = preset === "today" ? todayStr : preset === "tomorrow" ? tomorrowStr : defaultDate;
 
-  function submit() {
+  async function submit() {
     const trimmed = title.trim();
     if (!canCreate || trimmed === "") return;
-    onAdd(trimmed, resolvedDue);
-    setTitle("");
-    setPreset("default");
+    if (await onAdd(trimmed, resolvedDue)) {
+      setTitle("");
+      setPreset("default");
+    }
   }
 
   return (
@@ -270,9 +273,9 @@ function QuickAddBar({
           value={title}
           placeholder="New reminder…"
           onChange={(event) => setTitle(event.target.value)}
-          onKeyDown={(event) => { if (event.key === "Enter") submit(); }}
+          onKeyDown={(event) => { if (event.key === "Enter") void submit(); }}
         />
-        <Button type="button" size="sm" className="min-h-11" disabled={!canCreate || title.trim() === ""} onClick={submit}>
+        <Button type="button" size="sm" className="min-h-11" disabled={!canCreate || title.trim() === ""} onClick={() => { void submit(); }}>
           Add
         </Button>
       </div>
@@ -478,7 +481,7 @@ function RemindersDetail({
   readonly canFlagItem: (item: ReminderItemRecord) => boolean;
   readonly canRenameActive: boolean;
   readonly canDeleteActive: boolean;
-  readonly onQuickAdd: (title: string, dueDate: string | null) => void;
+  readonly onQuickAdd: (title: string, dueDate: string | null) => Promise<boolean>;
   readonly onClearCompleted: () => void;
   readonly onNewReminder: () => void;
   readonly onToggleComplete: (id: string) => void;
@@ -640,10 +643,10 @@ function SortFilterMenu({
 }
 
 function RemindersHeader({
+  alpha,
   drilledIn,
   searching,
   activeTitle,
-  searchQuery,
   canLeave,
   canCreateItem,
   canClearCompleted,
@@ -652,7 +655,6 @@ function RemindersHeader({
   flaggedOnly,
   priorityFilter,
   onLeave,
-  onSearchChange,
   onSelectSort,
   onToggleCompleted,
   onToggleFlagged,
@@ -660,10 +662,10 @@ function RemindersHeader({
   onClearCompleted,
   onNewReminder,
 }: {
+  readonly alpha: Alpha;
   readonly drilledIn: boolean;
   readonly searching: boolean;
   readonly activeTitle: string;
-  readonly searchQuery: string;
   readonly canLeave: boolean;
   readonly canCreateItem: boolean;
   readonly canClearCompleted: boolean;
@@ -672,7 +674,6 @@ function RemindersHeader({
   readonly flaggedOnly: boolean;
   readonly priorityFilter: Priority;
   readonly onLeave: () => void;
-  readonly onSearchChange: (value: string) => void;
   readonly onSelectSort: (key: SortKey) => void;
   readonly onToggleCompleted: () => void;
   readonly onToggleFlagged: () => void;
@@ -680,45 +681,54 @@ function RemindersHeader({
   readonly onClearCompleted: () => void;
   readonly onNewReminder: () => void;
 }) {
-  return (
-    <div className="flex items-center justify-between gap-2">
-      {drilledIn && !searching ? (
-        <div className="flex min-w-0 items-center gap-2">
-          <Button type="button" variant="ghost" size="icon" aria-label="All lists" disabled={!canLeave} onClick={onLeave}>
+  if (drilledIn && !searching) {
+    return (
+      <AppHeader
+        detail
+        title={activeTitle}
+        className={cn("shrink-0", launcherInnerHeader)}
+        leading={(
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Back"
+            className="rounded-lg"
+            disabled={!canLeave}
+            onClick={onLeave}
+          >
             <ChevronLeft />
           </Button>
-          <h2 className="truncate text-lg font-semibold text-foreground">{activeTitle}</h2>
-        </div>
-      ) : (
-        <div className="min-w-0 flex-1">
-          <SearchField
-            aria-label="Search reminders"
-            placeholder="Search reminders"
-            value={searchQuery}
-            onValueChange={onSearchChange}
-          />
-        </div>
-      )}
-      <div className="flex shrink-0 items-center gap-1">
-        {drilledIn && !searching ? (
-          <SortFilterMenu
-            sort={sort}
-            showCompleted={showCompleted}
-            flaggedOnly={flaggedOnly}
-            priorityFilter={priorityFilter}
-            canClearCompleted={canClearCompleted}
-            onSelectSort={onSelectSort}
-            onToggleCompleted={onToggleCompleted}
-            onToggleFlagged={onToggleFlagged}
-            onSelectPriority={onSelectPriority}
-            onClearCompleted={onClearCompleted}
-          />
-        ) : null}
+        )}
+      >
+        <SortFilterMenu
+          sort={sort}
+          showCompleted={showCompleted}
+          flaggedOnly={flaggedOnly}
+          priorityFilter={priorityFilter}
+          canClearCompleted={canClearCompleted}
+          onSelectSort={onSelectSort}
+          onToggleCompleted={onToggleCompleted}
+          onToggleFlagged={onToggleFlagged}
+          onSelectPriority={onSelectPriority}
+          onClearCompleted={onClearCompleted}
+        />
         <Button type="button" variant="ghost" size="icon" aria-label="New reminder" disabled={!canCreateItem} onClick={onNewReminder}>
           <Plus />
         </Button>
-      </div>
-    </div>
+      </AppHeader>
+    );
+  }
+  return (
+    <AppHeader
+      title="Reminders"
+      className={cn("shrink-0", launcherFirstHeader)}
+      leading={<AppBack alpha={alpha} firstPage />}
+    >
+      <Button type="button" variant="ghost" size="icon" aria-label="New reminder" disabled={!canCreateItem} onClick={onNewReminder}>
+        <Plus />
+      </Button>
+    </AppHeader>
   );
 }
 
@@ -729,6 +739,7 @@ function RemindersModals({
   completedCount,
   canDeleteSelected,
   listDialog,
+  canSubmitList,
   deletingList,
   confirmClear,
   onSaveDraft,
@@ -746,12 +757,13 @@ function RemindersModals({
   readonly completedCount: number;
   readonly canDeleteSelected: boolean;
   readonly listDialog: { readonly open: boolean; readonly editing: ReminderListRecord | null };
+  readonly canSubmitList: boolean;
   readonly deletingList: ReminderListRecord | null;
   readonly confirmClear: boolean;
   readonly onSaveDraft: () => void;
-  readonly onDeleteItem: (id: string) => void;
+  readonly onDeleteItem: (id: string) => Promise<void>;
   readonly onCloseListDialog: () => void;
-  readonly onSubmitList: (name: string, color: ReminderListColor, icon: ReminderListIcon) => void;
+  readonly onSubmitList: (name: string, color: ReminderListColor, icon: ReminderListIcon) => Promise<boolean>;
   readonly onCloseDeleteList: () => void;
   readonly onDeleteList: (listId: string, mode: DeleteMode) => void;
   readonly onConfirmClear: () => void;
@@ -761,7 +773,7 @@ function RemindersModals({
     <>
       <ReminderEditorSheet runtime={runtime} lists={snapshot.lists} canDelete={canDeleteSelected} onSave={onSaveDraft} onDelete={onDeleteItem} />
       {listDialog.open ? (
-        <ListEditorDialog key={listDialog.editing?.id ?? "new"} open initial={listDialog.editing} onClose={onCloseListDialog} onSubmit={onSubmitList} />
+        <ListEditorDialog key={listDialog.editing?.id ?? "new"} open initial={listDialog.editing} canSubmit={canSubmitList} onClose={onCloseListDialog} onSubmit={onSubmitList} />
       ) : null}
       <DeleteListDialog
         list={deletingList}
@@ -777,7 +789,7 @@ function RemindersModals({
 }
 
 /** Main Reminders screen: Smart Lists overview, Custom Lists, live search, quick add, sort/filter, editor sheet and due-time alert banner. */
-export function Reminders({ runtime }: Shown<Resident | RemindersMachines>) {
+export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines>) {
   const { state, can, send } = useTimed(runtime, useRemindersMachine);
   const store = runtime.runSync(Effect.map(RemindersShelf, (service) => service.store));
   const nowShelf = runtime.runSync(Effect.map(RemindersNowShelf, (service) => service.shelf));
@@ -788,7 +800,11 @@ export function Reminders({ runtime }: Shown<Resident | RemindersMachines>) {
   const [deletingList, setDeletingList] = useState<ReminderListRecord | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
 
-  if (!state) return null;
+  if (!state) return (
+    <section aria-label="Reminders" aria-busy className={cn("flex min-h-0 flex-1 flex-col", launcherTop)}>
+      <AppHeader title="Reminders" className={cn("shrink-0", launcherFirstHeader)} leading={<AppBack alpha={alpha} firstPage />} />
+    </section>
+  );
   const { snapshot, hiddenIds, syncError } = storeView;
   const activeView = state.view;
   const drilledIn = activeView.tag !== "Overview";
@@ -827,13 +843,14 @@ export function Reminders({ runtime }: Shown<Resident | RemindersMachines>) {
     const recurring = !item.completed && item.recurrence !== "none" && item.dueDate !== null;
     const nextDueDate = recurring && item.dueDate !== null ? advanceDueDate(item.dueDate, item.recurrence) : item.dueDate;
     const nextDueDay = civilDayFromString(nextDueDate) ?? (civilDayFromString(item.dueDate) ?? civilDayNumber(nowMs)) + 1;
-    return can({ type: "toggleComplete", itemId: specId, nextDueDay, at: nowMs });
+    return offersToggleComplete(state, specId, nextDueDay);
   };
   const canFlagItem = (item: ReminderItemRecord): boolean => {
     const specId = store.specIdForItem(item.id);
     return specId > 0 && can({ type: "toggleFlag", itemId: specId });
   };
 
+  const runVoid = (work: Effect.Effect<unknown, unknown, Resident | RemindersMachines>) => { void runtime.runPromise(work); };
   const openSmart = (view: SmartView) => { if (can({ type: "selectSmartView", view })) void send({ type: "selectSmartView", view }); };
   const openCustomList = (list: ReminderListRecord) => {
     const specId = store.specIdForList(list.id);
@@ -844,25 +861,27 @@ export function Reminders({ runtime }: Shown<Resident | RemindersMachines>) {
     if (!canCreateItem) return;
     const presetDue = activeView.tag === "Smart" && (activeView.view === "TodayView" || activeView.view === "ScheduledView") ? todayStr : null;
     const presetFlag = activeView.tag === "Smart" && activeView.view === "FlaggedView";
-    void runtime.runPromise(beginNewReminder(activeListId, { dueDate: presetDue, flagged: presetFlag }));
+    runVoid(beginNewReminder(activeListId, { dueDate: presetDue, flagged: presetFlag }));
   };
   const openEditEditor = (item: ReminderItemRecord) => {
     const specId = store.specIdForItem(item.id);
     if (specId > 0 && can({ type: "openItem", itemId: specId })) void send({ type: "openItem", itemId: specId });
-    void runtime.runPromise(beginEditReminder(item));
+    runVoid(beginEditReminder(item));
   };
-  const handleSaveDraft = () => { void runtime.runPromise(saveReminderDraft()); };
-  const handleToggleComplete = (id: string) => { void runtime.runPromise(toggleReminderComplete(id, store.findItem(id)?.revision)); };
-  const handleToggleFlag = (id: string) => { void runtime.runPromise(toggleReminderFlag(id)); };
-  const handleDeleteItem = (id: string) => { void runtime.runPromise(deleteReminderItem(id, store.findItem(id)?.revision)); };
-  const handleQuickAdd = (title: string, dueDate: string | null) => {
+  const handleSaveDraft = () => { runVoid(saveReminderDraft()); };
+  const handleToggleComplete = (id: string) => { runVoid(toggleReminderComplete(id, store.findItem(id)?.revision)); };
+  const handleToggleFlag = (id: string) => { runVoid(toggleReminderFlag(id)); };
+  const handleDeleteItem = (id: string): Promise<void> =>
+    runtime.runPromise(deleteReminderItem(id, store.findItem(id)?.revision)).then(() => undefined, () => undefined);
+  const handleQuickAdd = (title: string, dueDate: string | null): Promise<boolean> => {
     const flagged = activeView.tag === "Smart" && activeView.view === "FlaggedView";
-    void runtime.runPromise(createReminderItem({ listId: activeListId, title, dueDate, flagged }));
+    return runtime.runPromise(createReminderItem({ listId: activeListId, title, dueDate, flagged }))
+      .then((created) => created !== undefined, () => false);
   };
-  const handleListSubmit = (name: string, color: ReminderListColor, icon: ReminderListIcon) => {
-    void runtime.runPromise(listDialog.editing ? updateReminderList(listDialog.editing.id, name, color, icon) : createReminderList(name, color, icon));
-  };
-  const handleDeleteList = (listId: string, mode: DeleteMode) => { void runtime.runPromise(deleteReminderList(listId, mode)); };
+  const handleListSubmit = (name: string, color: ReminderListColor, icon: ReminderListIcon): Promise<boolean> =>
+    runtime.runPromise(listDialog.editing ? updateReminderList(listDialog.editing.id, name, color, icon) : createReminderList(name, color, icon))
+      .then((saved) => saved !== undefined, () => false);
+  const handleDeleteList = (listId: string, mode: DeleteMode) => { runVoid(deleteReminderList(listId, mode)); };
 
   const wireFilter = {
     showCompleted: state.filter.showCompleted,
@@ -888,12 +907,12 @@ export function Reminders({ runtime }: Shown<Resident | RemindersMachines>) {
 
   return (
     <>
-      <div className={cn("flex flex-1 flex-col gap-3.5 px-4 pt-2", dockClearance)}>
+      <section aria-label="Reminders" className={cn("flex min-h-0 flex-1 flex-col", launcherTop)}>
         <RemindersHeader
+          alpha={alpha}
           drilledIn={drilledIn}
           searching={searching}
           activeTitle={activeTitle}
-          searchQuery={searchQuery}
           canLeave={can({ type: "showLists" })}
           canCreateItem={canCreateItem}
           canClearCompleted={state.view.tag === "Smart" && state.view.view === "CompletedView" && counts.CompletedView > 0 && canClearCompleted}
@@ -902,11 +921,6 @@ export function Reminders({ runtime }: Shown<Resident | RemindersMachines>) {
           flaggedOnly={state.filter.flaggedOnly}
           priorityFilter={state.filter.priority}
           onLeave={showLists}
-          onSearchChange={(value) => {
-            setSearchQuery(value);
-            const open = value.trim() !== "";
-            if (can({ type: "setSearchOpen", open })) void send({ type: "setSearchOpen", open });
-          }}
           onSelectSort={(key) => { if (can({ type: "setSort", sort: key })) void send({ type: "setSort", sort: key }); }}
           onToggleCompleted={() => {
             const next = { ...state.filter, showCompleted: !state.filter.showCompleted };
@@ -924,83 +938,99 @@ export function Reminders({ runtime }: Shown<Resident | RemindersMachines>) {
           onNewReminder={openNewEditor}
         />
 
-        {syncError ? (
-          <div role="status" className="flex items-center gap-2 self-start rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-muted-foreground">
-            <StatusDot status="warn" label={syncError} />
-            <span>{syncError}</span>
-          </div>
-        ) : null}
+        <div className={cn("flex flex-1 flex-col gap-3.5 px-4 pt-2", dockClearance)}>
+          {!drilledIn || searching ? (
+            <SearchField
+              aria-label="Search reminders"
+              placeholder="Search reminders"
+              value={searchQuery}
+              onValueChange={(value) => {
+                setSearchQuery(value);
+                const open = value.trim() !== "";
+                if (can({ type: "setSearchOpen", open })) void send({ type: "setSearchOpen", open });
+              }}
+            />
+          ) : null}
 
-        {searching ? (
-          searchMatches.length > 0 ? (
-            <ReminderItemsCard
-              heading={`${searchMatches.length} ${searchMatches.length === 1 ? "match" : "matches"}`}
-              items={searchMatches}
+          {syncError ? (
+            <div role="status" className="flex items-center gap-2 self-start rounded-full bg-secondary px-3 py-1.5 text-xs font-medium text-muted-foreground">
+              <StatusDot status="warn" label={syncError} />
+              <span>{syncError}</span>
+            </div>
+          ) : null}
+
+          {searching ? (
+            searchMatches.length > 0 ? (
+              <ReminderItemsCard
+                heading={`${searchMatches.length} ${searchMatches.length === 1 ? "match" : "matches"}`}
+                items={searchMatches}
+                listNames={listNames}
+                showListBadge
+                nowMs={nowMs}
+                canCompleteItem={canCompleteItem}
+                canFlagItem={canFlagItem}
+                onToggleComplete={handleToggleComplete}
+                onToggleFlag={handleToggleFlag}
+                onEdit={openEditEditor}
+              />
+            ) : (
+              <EmptyState icon={<Search aria-hidden />} title="No matches" />
+            )
+          ) : activeView.tag === "Overview" ? (
+            <RemindersOverview
+              counts={counts}
+              lists={snapshot.lists}
+              snapshot={snapshot}
+              hiddenIds={hiddenIds}
+              canCreateList={canCreateList}
+              canRenameList={canRenameListRecord}
+              canDeleteList={canDeleteListRecord}
+              canCreateItem={canCreateItem}
+              onOpenSmart={openSmart}
+              onOpenCustomList={openCustomList}
+              onNewList={() => setListDialog({ open: true, editing: null })}
+              onRenameList={(list) => setListDialog({ open: true, editing: list })}
+              onDeleteList={setDeletingList}
+              onNewReminder={openNewEditor}
+            />
+          ) : (
+            <RemindersDetail
+              viewTag={activeView.tag}
+              smartView={activeView.tag === "Smart" ? activeView.view : null}
+              activeList={activeList}
+              detailItems={detailItems}
+              lists={snapshot.lists}
               listNames={listNames}
-              showListBadge
+              completedCount={counts.CompletedView}
+              defaultQuickDue={defaultQuickDue}
               nowMs={nowMs}
+              canCreateItem={canCreateItem}
+              canClearCompleted={canClearCompleted}
               canCompleteItem={canCompleteItem}
               canFlagItem={canFlagItem}
+              canRenameActive={activeList ? canRenameListRecord(activeList) : false}
+              canDeleteActive={activeList ? canDeleteListRecord(activeList) : false}
+              onQuickAdd={handleQuickAdd}
+              onClearCompleted={() => setConfirmClear(true)}
+              onNewReminder={openNewEditor}
               onToggleComplete={handleToggleComplete}
               onToggleFlag={handleToggleFlag}
               onEdit={openEditEditor}
+              onRenameList={(list) => setListDialog({ open: true, editing: list })}
+              onDeleteList={setDeletingList}
             />
-          ) : (
-            <EmptyState icon={<Search aria-hidden />} title="No matches" />
-          )
-        ) : activeView.tag === "Overview" ? (
-          <RemindersOverview
-            counts={counts}
-            lists={snapshot.lists}
-            snapshot={snapshot}
-            hiddenIds={hiddenIds}
-            canCreateList={canCreateList}
-            canRenameList={canRenameListRecord}
-            canDeleteList={canDeleteListRecord}
-            canCreateItem={canCreateItem}
-            onOpenSmart={openSmart}
-            onOpenCustomList={openCustomList}
-            onNewList={() => setListDialog({ open: true, editing: null })}
-            onRenameList={(list) => setListDialog({ open: true, editing: list })}
-            onDeleteList={setDeletingList}
-            onNewReminder={openNewEditor}
-          />
-        ) : (
-          <RemindersDetail
-            viewTag={activeView.tag}
-            smartView={activeView.tag === "Smart" ? activeView.view : null}
-            activeList={activeList}
-            detailItems={detailItems}
-            lists={snapshot.lists}
-            listNames={listNames}
-            completedCount={counts.CompletedView}
-            defaultQuickDue={defaultQuickDue}
-            nowMs={nowMs}
-            canCreateItem={canCreateItem}
-            canClearCompleted={canClearCompleted}
-            canCompleteItem={canCompleteItem}
-            canFlagItem={canFlagItem}
-            canRenameActive={activeList ? canRenameListRecord(activeList) : false}
-            canDeleteActive={activeList ? canDeleteListRecord(activeList) : false}
-            onQuickAdd={handleQuickAdd}
-            onClearCompleted={() => setConfirmClear(true)}
-            onNewReminder={openNewEditor}
-            onToggleComplete={handleToggleComplete}
-            onToggleFlag={handleToggleFlag}
-            onEdit={openEditEditor}
-            onRenameList={(list) => setListDialog({ open: true, editing: list })}
-            onDeleteList={setDeletingList}
-          />
-        )}
-      </div>
+          )}
+        </div>
+      </section>
 
       <RemindersModals
         runtime={runtime}
         snapshot={snapshot}
         hiddenIds={hiddenIds}
         completedCount={counts.CompletedView}
-        canDeleteSelected={state.selectedId > 0 ? can({ type: "deleteItem", itemId: state.selectedId, at: nowMs }) : state.undo.holding !== "Held" && state.write.outcome !== "Sent"}
+        canDeleteSelected={state.selectedId === 0 || offersDeleteItem(state, state.selectedId)}
         listDialog={listDialog}
+        canSubmitList={listDialog.editing ? canRenameListRecord(listDialog.editing) : canCreateList}
         deletingList={deletingList}
         confirmClear={confirmClear}
         onSaveDraft={handleSaveDraft}
@@ -1011,7 +1041,7 @@ export function Reminders({ runtime }: Shown<Resident | RemindersMachines>) {
         onDeleteList={handleDeleteList}
         onConfirmClear={() => {
           setConfirmClear(false);
-          void runtime.runPromise(clearCompletedReminders());
+          runVoid(clearCompletedReminders());
         }}
         onCancelClear={() => setConfirmClear(false)}
       />

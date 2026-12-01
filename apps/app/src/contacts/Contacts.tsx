@@ -180,7 +180,8 @@ function Card({ runtime, safe, route }: ContactsProps & { safe: boolean; route: 
   return (
     <div data-alpha-contact-detail="" data-alpha-compact={compact} className="flex flex-1 flex-col">
       <div data-host-chrome="" className="mt-[var(--alpha-safe-top)] flex min-h-11 items-center gap-1 px-2">
-        {can({ type: "closeContact" }) && <Button variant="ghost" size="icon" aria-label="Back to contacts" onClick={() => void send({ type: "closeContact" })}><ChevronLeft /></Button>}
+        {can({ type: "returnBrought" }) ? <Button variant="ghost" size="icon" aria-label="Back to messages" onClick={() => void send({ type: "returnBrought" })}><ChevronLeft /></Button>
+          : can({ type: "closeContact" }) && <Button variant="ghost" size="icon" aria-label="Back to contacts" onClick={() => void send({ type: "closeContact" })}><ChevronLeft /></Button>}
         {compact && showing && <>
           <span aria-hidden className="mr-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-secondary font-display text-sm">{initials}</span>
           <h1 className="min-w-0 flex-1 truncate font-display text-xl font-light">{card.displayName}</h1>
@@ -318,7 +319,8 @@ function Editor({ runtime }: ContactsProps) {
         if (canSave) void send({ type: "save", clear: safe });
       }}>
         <div data-host-chrome="" className="flex shrink-0 items-center px-2 pb-3">
-          <Button type="button" variant="ghost" size="icon" aria-label="Cancel" disabled={!can({ type: "discard" })} onClick={() => void send({ type: "discard" })}><X /></Button>
+          <Button type="button" variant="ghost" size="icon" aria-label="Cancel" disabled={!can({ type: "discard" })}
+            onClick={() => void send(can({ type: "returnBrought" }) ? { type: "returnBrought" } : { type: "discard" })}><X /></Button>
           <h1 className="sr-only">{title}</h1>
           <span className="flex-1" />
           <Button type="submit" aria-label="Save" className="mr-2 h-11 w-16 min-w-16 px-0" disabled={!canSave}><Check /></Button>

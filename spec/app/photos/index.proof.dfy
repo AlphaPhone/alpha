@@ -62,6 +62,7 @@ lemma sendNext_ensures(s: Photos, items: seq<int>, by_: app__photos__actor_Actor
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> alwaysVideosNeedTheirAccess(sendNext(s, items, by_).state))
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> alwaysOnlyOwnWithoutAccess(sendNext(s, items, by_).state))
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> alwaysTheAlbumShowingIsListed(sendNext(s, items, by_).state))
+  ensures (inv(s) ==> canSendNext(s, items, by_) ==> alwaysTheOwnersAlbumsAreListed(sendNext(s, items, by_).state))
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> alwaysNothingShownWhileHidden(sendNext(s, items, by_).state))
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> alwaysTheLockScreenListsOnlyItsSession(sendNext(s, items, by_).state))
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> alwaysSelectionIsListed(sendNext(s, items, by_).state))
@@ -73,7 +74,6 @@ lemma sendNext_ensures(s: Photos, items: seq<int>, by_: app__photos__actor_Actor
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> stepChangesAreTheOwners(s, "sendNext", sendNext(s, items, by_).state, sendNext(s, items, by_).out))
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> stepAFavouriteToggles(s, "sendNext", sendNext(s, items, by_).state))
   ensures (inv(s) ==> canSendNext(s, items, by_) ==> stepAlbumChangesCarryTheSelection(s, "sendNext", sendNext(s, items, by_).state, sendNext(s, items, by_).out))
-
 {
   if inv(s) && canSendNext(s, items, by_) {
     SentBatch(s.job, items);
@@ -86,6 +86,7 @@ lemma AccessRevoked(s: Photos, grant: kit__permission_Grant, videos: bool, by_: 
   ensures alwaysVideosNeedTheirAccess(accessIs(s, grant, videos, by_).state)
   ensures alwaysOnlyOwnWithoutAccess(accessIs(s, grant, videos, by_).state)
   ensures alwaysTheAlbumShowingIsListed(accessIs(s, grant, videos, by_).state)
+  ensures alwaysTheOwnersAlbumsAreListed(accessIs(s, grant, videos, by_).state)
   ensures alwaysNothingShownWhileHidden(accessIs(s, grant, videos, by_).state)
   ensures alwaysTheLockScreenListsOnlyItsSession(accessIs(s, grant, videos, by_).state)
   ensures alwaysSelectionIsListed(accessIs(s, grant, videos, by_).state)
@@ -108,7 +109,7 @@ lemma AccessRevoked(s: Photos, grant: kit__permission_Grant, videos: bool, by_: 
 
 lemma ListingKeeps(out: seq<Effect>, t: Photos)
   ensures listing(out, t).state.rows == t.rows && listing(out, t).state.mine == t.mine && listing(out, t).state.starred == t.starred && listing(out, t).state.only == t.only
-  ensures listing(out, t).state.albums == t.albums && listing(out, t).state.album == t.album && listing(out, t).state.tab == t.tab
+  ensures listing(out, t).state.made == t.made && listing(out, t).state.albums == t.albums && listing(out, t).state.album == t.album && listing(out, t).state.tab == t.tab
   ensures listing(out, t).state.selecting == t.selecting && listing(out, t).state.selected == t.selected && listing(out, t).state.job == t.job
   ensures listing(out, t).state.visible == t.visible && listing(out, t).state.secure == t.secure
   ensures listing(out, t).state.access == t.access && listing(out, t).state.videos == t.videos && listing(out, t).state.filter == t.filter
@@ -122,7 +123,7 @@ lemma AccessAllowedShape(s: Photos, grant: kit__permission_Grant, videos: bool, 
   requires inv(s) && canAccessIs(s, by_)
   requires kit__permission_allows(kit__permission_observe(s.access, grant))
   ensures accessIs(s, grant, videos, by_).state.rows == s.rows && accessIs(s, grant, videos, by_).state.mine == s.mine && accessIs(s, grant, videos, by_).state.starred == s.starred && accessIs(s, grant, videos, by_).state.only == s.only
-  ensures accessIs(s, grant, videos, by_).state.albums == s.albums && accessIs(s, grant, videos, by_).state.album == s.album && accessIs(s, grant, videos, by_).state.tab == s.tab
+  ensures accessIs(s, grant, videos, by_).state.made == s.made && accessIs(s, grant, videos, by_).state.albums == s.albums && accessIs(s, grant, videos, by_).state.album == s.album && accessIs(s, grant, videos, by_).state.tab == s.tab
   ensures accessIs(s, grant, videos, by_).state.selecting == s.selecting && accessIs(s, grant, videos, by_).state.selected == s.selected && accessIs(s, grant, videos, by_).state.job == s.job
   ensures accessIs(s, grant, videos, by_).state.visible == s.visible && accessIs(s, grant, videos, by_).state.secure == s.secure
   ensures accessIs(s, grant, videos, by_).state.access == kit__permission_observe(s.access, grant)
@@ -148,7 +149,7 @@ lemma AccessAllowedShape(s: Photos, grant: kit__permission_Grant, videos: bool, 
 lemma AccessAllowedKeeps(s: Photos, after: Photos, out: seq<Effect>)
   requires inv(s)
   requires after.rows == s.rows && after.mine == s.mine && after.starred == s.starred && after.only == s.only
-  requires after.albums == s.albums && after.album == s.album && after.tab == s.tab
+  requires after.made == s.made && after.albums == s.albums && after.album == s.album && after.tab == s.tab
   requires after.selecting == s.selecting && after.selected == s.selected && after.job == s.job
   requires after.visible == s.visible && after.secure == s.secure
   requires kit__permission_allows(after.access)
@@ -159,6 +160,7 @@ lemma AccessAllowedKeeps(s: Photos, after: Photos, out: seq<Effect>)
   ensures alwaysVideosNeedTheirAccess(after)
   ensures alwaysOnlyOwnWithoutAccess(after)
   ensures alwaysTheAlbumShowingIsListed(after)
+  ensures alwaysTheOwnersAlbumsAreListed(after)
   ensures alwaysNothingShownWhileHidden(after)
   ensures alwaysTheLockScreenListsOnlyItsSession(after)
   ensures alwaysSelectionIsListed(after)
@@ -180,6 +182,7 @@ lemma AccessAllowed(s: Photos, grant: kit__permission_Grant, videos: bool, by_: 
   ensures alwaysVideosNeedTheirAccess(accessIs(s, grant, videos, by_).state)
   ensures alwaysOnlyOwnWithoutAccess(accessIs(s, grant, videos, by_).state)
   ensures alwaysTheAlbumShowingIsListed(accessIs(s, grant, videos, by_).state)
+  ensures alwaysTheOwnersAlbumsAreListed(accessIs(s, grant, videos, by_).state)
   ensures alwaysNothingShownWhileHidden(accessIs(s, grant, videos, by_).state)
   ensures alwaysTheLockScreenListsOnlyItsSession(accessIs(s, grant, videos, by_).state)
   ensures alwaysSelectionIsListed(accessIs(s, grant, videos, by_).state)
@@ -201,6 +204,7 @@ lemma accessIs_ensures(s: Photos, grant: kit__permission_Grant, videos: bool, by
   ensures (inv(s) ==> canAccessIs(s, by_) ==> alwaysVideosNeedTheirAccess(accessIs(s, grant, videos, by_).state))
   ensures (inv(s) ==> canAccessIs(s, by_) ==> alwaysOnlyOwnWithoutAccess(accessIs(s, grant, videos, by_).state))
   ensures (inv(s) ==> canAccessIs(s, by_) ==> alwaysTheAlbumShowingIsListed(accessIs(s, grant, videos, by_).state))
+  ensures (inv(s) ==> canAccessIs(s, by_) ==> alwaysTheOwnersAlbumsAreListed(accessIs(s, grant, videos, by_).state))
   ensures (inv(s) ==> canAccessIs(s, by_) ==> alwaysNothingShownWhileHidden(accessIs(s, grant, videos, by_).state))
   ensures (inv(s) ==> canAccessIs(s, by_) ==> alwaysTheLockScreenListsOnlyItsSession(accessIs(s, grant, videos, by_).state))
   ensures (inv(s) ==> canAccessIs(s, by_) ==> alwaysSelectionIsListed(accessIs(s, grant, videos, by_).state))
@@ -212,7 +216,6 @@ lemma accessIs_ensures(s: Photos, grant: kit__permission_Grant, videos: bool, by
   ensures (inv(s) ==> canAccessIs(s, by_) ==> stepChangesAreTheOwners(s, "accessIs", accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out))
   ensures (inv(s) ==> canAccessIs(s, by_) ==> stepAFavouriteToggles(s, "accessIs", accessIs(s, grant, videos, by_).state))
   ensures (inv(s) ==> canAccessIs(s, by_) ==> stepAlbumChangesCarryTheSelection(s, "accessIs", accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out))
-
 {
   if inv(s) && canAccessIs(s, by_) {
     if !kit__permission_allows(kit__permission_observe(s.access, grant)) {
@@ -227,6 +230,7 @@ lemma toggle_ensures(s: Photos, photo: int, by_: app__photos__actor_Actor)
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> alwaysVideosNeedTheirAccess(toggle(s, photo, by_)))
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> alwaysOnlyOwnWithoutAccess(toggle(s, photo, by_)))
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> alwaysTheAlbumShowingIsListed(toggle(s, photo, by_)))
+  ensures (inv(s) ==> canToggle(s, photo, by_) ==> alwaysTheOwnersAlbumsAreListed(toggle(s, photo, by_)))
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> alwaysNothingShownWhileHidden(toggle(s, photo, by_)))
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> alwaysTheLockScreenListsOnlyItsSession(toggle(s, photo, by_)))
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> alwaysSelectionIsListed(toggle(s, photo, by_)))
@@ -238,7 +242,6 @@ lemma toggle_ensures(s: Photos, photo: int, by_: app__photos__actor_Actor)
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> stepChangesAreTheOwners(s, "toggle", toggle(s, photo, by_), []))
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> stepAFavouriteToggles(s, "toggle", toggle(s, photo, by_)))
   ensures (inv(s) ==> canToggle(s, photo, by_) ==> stepAlbumChangesCarryTheSelection(s, "toggle", toggle(s, photo, by_), []))
-
 {
   if inv(s) && canToggle(s, photo, by_) {
     var after := toggle(s, photo, by_);
@@ -257,69 +260,72 @@ lemma PageStep(before: Photos, via: string, after: Photos)
 {
 }
 
-lemma ListedFailed(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: seq<int>, starred: seq<int>, cameraItem: int, revision: int, more: bool, by_: app__photos__actor_Actor)
+lemma ListedFailed(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: seq<int>, starred: seq<int>, cameraItem: int, revision: int, more: bool, made: seq<int>, by_: app__photos__actor_Actor)
   requires inv(s) && canListed(s, ticket, by_) && !ok
-  ensures alwaysVideosNeedTheirAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysOnlyOwnWithoutAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysTheAlbumShowingIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysNothingShownWhileHidden(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysTheLockScreenListsOnlyItsSession(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysSelectionIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysRunsAreTheOwners(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysDialogNamesItsSubject(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out)
-  ensures stepNothingChangesWithoutAccess(s, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out)
-  ensures stepAPageKeepsWhatWasListed(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures stepChangesAreTheOwners(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out)
-  ensures stepAFavouriteToggles(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures stepAlbumChangesCarryTheSelection(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out)
+  ensures alwaysVideosNeedTheirAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysOnlyOwnWithoutAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysTheAlbumShowingIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysTheOwnersAlbumsAreListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysNothingShownWhileHidden(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysTheLockScreenListsOnlyItsSession(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysSelectionIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysRunsAreTheOwners(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysDialogNamesItsSubject(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
+  ensures stepNothingChangesWithoutAccess(s, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
+  ensures stepAPageKeepsWhatWasListed(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures stepChangesAreTheOwners(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
+  ensures stepAFavouriteToggles(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures stepAlbumChangesCarryTheSelection(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
 {
   assert s.cameraAlbum == 0;
-  var d := listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_);
+  var d := listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_);
   assert forall e :: e in d.out ==> e.DropCamera?;
 }
 
-lemma ListedRestarted(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: seq<int>, starred: seq<int>, cameraItem: int, revision: int, more: bool, by_: app__photos__actor_Actor)
+lemma ListedRestarted(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: seq<int>, starred: seq<int>, cameraItem: int, revision: int, more: bool, made: seq<int>, by_: app__photos__actor_Actor)
   requires inv(s) && canListed(s, ticket, by_) && ok && s.paging && ((revision != s.revision) || !(allOlder(rows, s.rows)))
-  ensures alwaysVideosNeedTheirAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysOnlyOwnWithoutAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysTheAlbumShowingIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysNothingShownWhileHidden(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysTheLockScreenListsOnlyItsSession(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysSelectionIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysRunsAreTheOwners(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysDialogNamesItsSubject(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out)
-  ensures stepNothingChangesWithoutAccess(s, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out)
-  ensures stepAPageKeepsWhatWasListed(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures stepChangesAreTheOwners(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out)
-  ensures stepAFavouriteToggles(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures stepAlbumChangesCarryTheSelection(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out)
+  ensures alwaysVideosNeedTheirAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysOnlyOwnWithoutAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysTheAlbumShowingIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysTheOwnersAlbumsAreListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysNothingShownWhileHidden(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysTheLockScreenListsOnlyItsSession(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysSelectionIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysRunsAreTheOwners(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysDialogNamesItsSubject(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
+  ensures stepNothingChangesWithoutAccess(s, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
+  ensures stepAPageKeepsWhatWasListed(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures stepChangesAreTheOwners(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
+  ensures stepAFavouriteToggles(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures stepAlbumChangesCarryTheSelection(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
 {
   assert s.cameraAlbum == 0;
-  var d := listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_);
+  var d := listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_);
   assert forall e :: e in d.out ==> e.Fetch? || e.DropCamera?;
 }
 
-lemma ListedLoaded(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: seq<int>, starred: seq<int>, cameraItem: int, revision: int, more: bool, by_: app__photos__actor_Actor)
+lemma ListedLoaded(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: seq<int>, starred: seq<int>, cameraItem: int, revision: int, more: bool, made: seq<int>, by_: app__photos__actor_Actor)
   requires inv(s) && canListed(s, ticket, by_) && ok && !(s.paging && ((revision != s.revision) || !(allOlder(rows, s.rows))))
-  ensures alwaysVideosNeedTheirAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysOnlyOwnWithoutAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysTheAlbumShowingIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysNothingShownWhileHidden(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysTheLockScreenListsOnlyItsSession(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysSelectionIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysRunsAreTheOwners(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures alwaysDialogNamesItsSubject(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out)
-  ensures stepNothingChangesWithoutAccess(s, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out)
-  ensures stepAPageKeepsWhatWasListed(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures stepChangesAreTheOwners(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out)
-  ensures stepAFavouriteToggles(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state)
-  ensures stepAlbumChangesCarryTheSelection(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out)
+  ensures alwaysVideosNeedTheirAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysOnlyOwnWithoutAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysTheAlbumShowingIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysTheOwnersAlbumsAreListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysNothingShownWhileHidden(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysTheLockScreenListsOnlyItsSession(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysSelectionIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysRunsAreTheOwners(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures alwaysDialogNamesItsSubject(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
+  ensures stepNothingChangesWithoutAccess(s, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
+  ensures stepAPageKeepsWhatWasListed(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures stepChangesAreTheOwners(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
+  ensures stepAFavouriteToggles(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state)
+  ensures stepAlbumChangesCarryTheSelection(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out)
 {
   assert s.cameraAlbum == 0;
-  var d := listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_);
+  var d := listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_);
   var after := d.state;
   assert forall e :: e in d.out ==> e.DropCamera?;
   var sess := if s.secure then ProofLib.Filter((set_x: int) => (set_x in s.only), rows) else rows;
@@ -330,6 +336,7 @@ lemma ListedLoaded(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: seq<
   assert after.mine == ProofLib.Filter((set_x: int) => (set_x in whole), ownedAll);
   Kept(rows, s.only);
   Kept(sess, owned);
+  Kept(made, shown);
   Joined(s.rows, shown);
   Joined(s.mine, owned);
   Kept(ownedAll, whole);
@@ -357,52 +364,54 @@ lemma ListedLoaded(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: seq<
   }
 }
 
-lemma listed_ensures(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: seq<int>, starred: seq<int>, cameraItem: int, revision: int, more: bool, by_: app__photos__actor_Actor)
-  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysVideosNeedTheirAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state))
-  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysOnlyOwnWithoutAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state))
-  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysTheAlbumShowingIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state))
-  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysNothingShownWhileHidden(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state))
-  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysTheLockScreenListsOnlyItsSession(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state))
-  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysSelectionIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state))
-  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysRunsAreTheOwners(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state))
-  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysDialogNamesItsSubject(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state))
-  ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepLosingAccessClosesWhatShowsTheLibrary(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out))
-  ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepNothingChangesWithoutAccess(s, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out))
-  ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepAPageKeepsWhatWasListed(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state))
-  ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepChangesAreTheOwners(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out))
-  ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepAFavouriteToggles(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state))
-  ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepAlbumChangesCarryTheSelection(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_).out))
-
+lemma listed_ensures(s: Photos, ticket: int, ok: bool, rows: seq<int>, owned: seq<int>, starred: seq<int>, cameraItem: int, revision: int, more: bool, made: seq<int>, by_: app__photos__actor_Actor)
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysVideosNeedTheirAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysOnlyOwnWithoutAccess(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysTheAlbumShowingIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysTheOwnersAlbumsAreListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysNothingShownWhileHidden(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysTheLockScreenListsOnlyItsSession(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysSelectionIsListed(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysRunsAreTheOwners(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> alwaysDialogNamesItsSubject(listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepLosingAccessClosesWhatShowsTheLibrary(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepNothingChangesWithoutAccess(s, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepAPageKeepsWhatWasListed(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepChangesAreTheOwners(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepAFavouriteToggles(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state))
+  ensures (inv(s) ==> canListed(s, ticket, by_) ==> stepAlbumChangesCarryTheSelection(s, "listed", listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).state, listed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_).out))
 {
   if inv(s) && canListed(s, ticket, by_) {
     if !ok {
-      ListedFailed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_);
+      ListedFailed(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_);
     } else if s.paging && ((revision != s.revision) || !(allOlder(rows, s.rows))) {
-      ListedRestarted(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_);
+      ListedRestarted(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_);
     } else {
-      ListedLoaded(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, by_);
+      ListedLoaded(s, ticket, ok, rows, owned, starred, cameraItem, revision, more, made, by_);
     }
   }
 }
 
-lemma cameraAlbumsLoaded_ensures(s: Photos, photo: int, ticket: int, choices: seq<int>, by_: app__photos__actor_Actor)
-  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysVideosNeedTheirAccess(cameraAlbumsLoaded(s, photo, ticket, choices, by_)))
-  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysOnlyOwnWithoutAccess(cameraAlbumsLoaded(s, photo, ticket, choices, by_)))
-  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysTheAlbumShowingIsListed(cameraAlbumsLoaded(s, photo, ticket, choices, by_)))
-  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysNothingShownWhileHidden(cameraAlbumsLoaded(s, photo, ticket, choices, by_)))
-  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysTheLockScreenListsOnlyItsSession(cameraAlbumsLoaded(s, photo, ticket, choices, by_)))
-  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysSelectionIsListed(cameraAlbumsLoaded(s, photo, ticket, choices, by_)))
-  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysRunsAreTheOwners(cameraAlbumsLoaded(s, photo, ticket, choices, by_)))
-  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysDialogNamesItsSubject(cameraAlbumsLoaded(s, photo, ticket, choices, by_)))
-  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepLosingAccessClosesWhatShowsTheLibrary(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, by_), []))
-  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepNothingChangesWithoutAccess(s, cameraAlbumsLoaded(s, photo, ticket, choices, by_), []))
-  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepAPageKeepsWhatWasListed(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, by_)))
-  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepChangesAreTheOwners(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, by_), []))
-  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepAFavouriteToggles(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, by_)))
-  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepAlbumChangesCarryTheSelection(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, by_), []))
+lemma cameraAlbumsLoaded_ensures(s: Photos, photo: int, ticket: int, choices: seq<int>, made: seq<int>, by_: app__photos__actor_Actor)
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysVideosNeedTheirAccess(cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysOnlyOwnWithoutAccess(cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysTheAlbumShowingIsListed(cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysTheOwnersAlbumsAreListed(cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysNothingShownWhileHidden(cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysTheLockScreenListsOnlyItsSession(cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysSelectionIsListed(cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysRunsAreTheOwners(cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> alwaysDialogNamesItsSubject(cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepLosingAccessClosesWhatShowsTheLibrary(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, made, by_), []))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepNothingChangesWithoutAccess(s, cameraAlbumsLoaded(s, photo, ticket, choices, made, by_), []))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepAPageKeepsWhatWasListed(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepChangesAreTheOwners(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, made, by_), []))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepAFavouriteToggles(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, made, by_)))
+  ensures (inv(s) ==> canCameraAlbumsLoaded(s, photo, ticket, by_) ==> stepAlbumChangesCarryTheSelection(s, "cameraAlbumsLoaded", cameraAlbumsLoaded(s, photo, ticket, choices, made, by_), []))
 {
   if inv(s) && canCameraAlbumsLoaded(s, photo, ticket, by_) {
-    var after := cameraAlbumsLoaded(s, photo, ticket, choices, by_);
+    var after := cameraAlbumsLoaded(s, photo, ticket, choices, made, by_);
+    Kept(made, choices);
     if s.album != 0 {
       assert after.albums == choices + ProofLib.Filter((set_x: int) => !((set_x in choices)), [s.album]);
       Joined(choices, [s.album]);
@@ -415,6 +424,7 @@ lemma changed_ensures(s: Photos, attempt: int, done: seq<int>, stale: seq<int>, 
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> alwaysVideosNeedTheirAccess(changed(s, attempt, done, stale, declined, known, by_).state))
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> alwaysOnlyOwnWithoutAccess(changed(s, attempt, done, stale, declined, known, by_).state))
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> alwaysTheAlbumShowingIsListed(changed(s, attempt, done, stale, declined, known, by_).state))
+  ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> alwaysTheOwnersAlbumsAreListed(changed(s, attempt, done, stale, declined, known, by_).state))
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> alwaysNothingShownWhileHidden(changed(s, attempt, done, stale, declined, known, by_).state))
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> alwaysTheLockScreenListsOnlyItsSession(changed(s, attempt, done, stale, declined, known, by_).state))
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> alwaysSelectionIsListed(changed(s, attempt, done, stale, declined, known, by_).state))
@@ -426,7 +436,6 @@ lemma changed_ensures(s: Photos, attempt: int, done: seq<int>, stale: seq<int>, 
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> stepChangesAreTheOwners(s, "changed", changed(s, attempt, done, stale, declined, known, by_).state, changed(s, attempt, done, stale, declined, known, by_).out))
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> stepAFavouriteToggles(s, "changed", changed(s, attempt, done, stale, declined, known, by_).state))
   ensures (inv(s) ==> canChanged(s, attempt, done, stale, by_) ==> stepAlbumChangesCarryTheSelection(s, "changed", changed(s, attempt, done, stale, declined, known, by_).state, changed(s, attempt, done, stale, declined, known, by_).out))
-
 {
   if inv(s) && canChanged(s, attempt, done, stale, by_) {
     ChangedShape(s, attempt, done, stale, declined, known, by_);
@@ -438,7 +447,7 @@ lemma changed_ensures(s: Photos, attempt: int, done: seq<int>, stale: seq<int>, 
 lemma ChangedShape(s: Photos, attempt: int, done: seq<int>, stale: seq<int>, declined: bool, known: bool, by_: app__photos__actor_Actor)
   requires inv(s) && canChanged(s, attempt, done, stale, by_)
   ensures changed(s, attempt, done, stale, declined, known, by_).state.rows == s.rows && changed(s, attempt, done, stale, declined, known, by_).state.mine == s.mine && changed(s, attempt, done, stale, declined, known, by_).state.starred == s.starred && changed(s, attempt, done, stale, declined, known, by_).state.only == s.only
-  ensures changed(s, attempt, done, stale, declined, known, by_).state.albums == s.albums && changed(s, attempt, done, stale, declined, known, by_).state.album == s.album && changed(s, attempt, done, stale, declined, known, by_).state.tab == s.tab
+  ensures changed(s, attempt, done, stale, declined, known, by_).state.made == s.made && changed(s, attempt, done, stale, declined, known, by_).state.albums == s.albums && changed(s, attempt, done, stale, declined, known, by_).state.album == s.album && changed(s, attempt, done, stale, declined, known, by_).state.tab == s.tab
   ensures changed(s, attempt, done, stale, declined, known, by_).state.selecting == s.selecting && changed(s, attempt, done, stale, declined, known, by_).state.selected == s.selected
   ensures changed(s, attempt, done, stale, declined, known, by_).state.visible == s.visible && changed(s, attempt, done, stale, declined, known, by_).state.secure == s.secure
   ensures changed(s, attempt, done, stale, declined, known, by_).state.access == s.access && changed(s, attempt, done, stale, declined, known, by_).state.videos == s.videos && changed(s, attempt, done, stale, declined, known, by_).state.filter == s.filter
@@ -466,7 +475,7 @@ lemma ChangedShape(s: Photos, attempt: int, done: seq<int>, stale: seq<int>, dec
 lemma ChangedKeeps(s: Photos, after: Photos, out: seq<Effect>)
   requires inv(s)
   requires after.rows == s.rows && after.mine == s.mine && after.starred == s.starred && after.only == s.only
-  requires after.albums == s.albums && after.album == s.album && after.tab == s.tab
+  requires after.made == s.made && after.albums == s.albums && after.album == s.album && after.tab == s.tab
   requires after.selecting == s.selecting && after.selected == s.selected
   requires after.visible == s.visible && after.secure == s.secure
   requires after.access == s.access && after.videos == s.videos && after.filter == s.filter
@@ -478,6 +487,7 @@ lemma ChangedKeeps(s: Photos, after: Photos, out: seq<Effect>)
   ensures alwaysVideosNeedTheirAccess(after)
   ensures alwaysOnlyOwnWithoutAccess(after)
   ensures alwaysTheAlbumShowingIsListed(after)
+  ensures alwaysTheOwnersAlbumsAreListed(after)
   ensures alwaysNothingShownWhileHidden(after)
   ensures alwaysTheLockScreenListsOnlyItsSession(after)
   ensures alwaysSelectionIsListed(after)

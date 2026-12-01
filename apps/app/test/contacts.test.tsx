@@ -21,6 +21,7 @@ import assistant from "../src/assistant/index.tsx";
 import home from "../src/home/index.tsx";
 import { untimed } from "../src/runtime/reactor.vibe";
 import { placeOf } from "../src/voice/voice.vibe";
+import type { Alpha } from "../src/runtime/area.tsx";
 import { button, chatAction, closeAll, drawn, fill, filledPhoneKeypad, hardware, later, only, open as openAlpha, press, underAct, until } from "./alpha.tsx";
 import { prepared } from "./fakes/notes.ts";
 import { alphaImage as image, type Scene } from "./fakes/scene.ts";
@@ -46,11 +47,24 @@ async function mountedContacts(world: Scene) {
   return alpha;
 }
 
-const launch = (name: "Contacts" | "Messages") => drawn(() => {
+const launch = (name: "Phone" | "Messages") => drawn(() => {
   const tile = document.querySelector<HTMLButtonElement>(`button[data-home-tile='view:${name}']`);
   if (!tile) throw new Error(`no ${name} tile on Home`);
   tile.click();
 });
+
+/** Contacts has no Home tile: it opens from Phone's Contacts tab. */
+async function contactsTab(alpha: Alpha) {
+  await launch("Phone");
+  await until(alpha, alpha.runtime, Phone, (state) => state.front);
+  await drawn(() => {
+    const tab = document.querySelector<HTMLElement>("[data-alpha-phone-tab='contacts']");
+    if (!tab) throw new Error("no Contacts tab in Phone");
+    tab.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    tab.click();
+  });
+  await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Phone,Contacts");
+}
 
 const enabled = (name: string | RegExp) => vi.waitFor(async () => {
   await drawn(() => undefined);
@@ -65,27 +79,27 @@ async function pressEnabled(name: string | RegExp) {
 async function openContacts(world: Scene) {
   const running = await open(world);
   await until(running.alpha, running.alpha.runtime, Shell, (s) => s.contacts);
-  await launch("Contacts");
+  await contactsTab(running.alpha);
   return running;
 }
 
 describe("Contacts on an Alpha image", () => {
-  it("Retries a contact's New message in the same Ask stage and keeps an addressed draft", async () => {
+  it("Retries a contact's New message in the same Ask stage, and a later contact's opens New to them", async () => {
     const world = image();
     const slot = "sms-draft:v2:new";
     world.secrets.set(slot, "unreadable draft");
     const alpha = await mountedContacts(world);
     const show = async (name: string) => {
-      await launch("Contacts");
+      await contactsTab(alpha);
       await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.list.status === "Loaded");
       await press(name);
       await until(alpha, alpha.runtime, Contacts, (state) => state.opened && state.card.status === "Loaded");
     };
-    const to = () => document.querySelector<HTMLInputElement>('input[aria-label="To"]')?.value;
+    const to = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[aria-label='Recipients'] button[value]"), (tag) => tag.value).join(", ");
     /** Return to Contacts on the Ask Alpha stage, and wait until it reads Maya's card again. */
     const returnToCard = async () => {
       await pressEnabled("Return to Contacts");
-      await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Contacts" && state.assistant === "Sheet");
+      await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Phone,Contacts" && state.assistant === "Sheet");
       await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.opened && state.contact === "7" && state.card.status === "Loaded");
     };
 
@@ -94,7 +108,7 @@ describe("Contacts on an Alpha image", () => {
     await pressEnabled("Open Alpha");
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
     await pressEnabled("Message +14155550100");
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Contacts,Messages" && state.assistant === "Sheet");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Phone,Contacts,Messages" && state.assistant === "Sheet");
     await until(alpha, alpha.runtime, Messages, (state) => state.front && state.pane === "Threads");
     const retryDraft = await vi.waitFor(async () => {
       await drawn(() => undefined);
@@ -121,7 +135,7 @@ describe("Contacts on an Alpha image", () => {
     expect(document.querySelector("[data-alpha-shell-page]")?.hasAttribute("inert")).toBe(true);
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Current view"]')?.textContent).toContain("Maya Chen · Messages"), { timeout: 12_000 });
     await hardware("back");
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Contacts,Messages" && state.assistant === "Sheet");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Phone,Contacts,Messages" && state.assistant === "Sheet");
     await enabled("Return to Contacts");
     expect(button("Return to Contacts")?.closest('section[aria-label="Ask Alpha"]')).toBeInstanceOf(HTMLElement);
     // spec/app/contacts/index.md, "Leaving Contacts forgets the rows and the open contact, and keeps a form the owner was filling in"
@@ -130,7 +144,7 @@ describe("Contacts on an Alpha image", () => {
 
     // spec/app/phone/index.md, "A number handed to Phone opens the keypad with it filled in, and never dials"; spec/app/shell/index.md, "Opening another communications app from the stage keeps Ask Alpha open"
     await pressEnabled("Call +14155550100");
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Contacts,Phone" && state.assistant === "Sheet");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Phone,Contacts,Phone" && state.assistant === "Sheet");
     await filledPhoneKeypad(alpha, 12);
     expect(document.querySelector<HTMLInputElement>("[data-alpha-phone-number]")?.value).toBe("+14155550100");
     expect([world.telephony.placed, world.telephony.dialed]).toEqual([[], []]);
@@ -144,8 +158,8 @@ describe("Contacts on an Alpha image", () => {
     await show("Ben Ortiz");
     await pressEnabled("Message +14155550122");
     await until(alpha, alpha.runtime, Messages, (state) => state.pane === "New" && state.newDraft.recipient > 0);
-    expect(to()).toBe("+14155550100");
-    expect(world.secrets.get(slot)).toBe(saved);
+    // spec/app/messages/index.md, "New message reads the contacts that have a number and brings back the owner's unsent New draft": Maya's draft held recipients alone, so New is Ben's
+    await vi.waitFor(() => expect(to()).toBe("+14155550122"));
     expect(world.telephony.sent).toEqual([]);
   });
 
@@ -157,7 +171,7 @@ describe("Contacts on an Alpha image", () => {
     await until(alpha, runtime, Conversation, (state) => state.ready);
 
     const showContact = async () => {
-      await launch("Contacts");
+      await contactsTab(alpha);
       await until(alpha, alpha.runtime, Contacts, (state) => state.list.status === "Loaded");
       await press("Maya Chen");
       await until(alpha, alpha.runtime, Contacts, (state) => state.card.status === "Loaded");
@@ -260,7 +274,7 @@ describe("Contacts on an Alpha image", () => {
     onTestFinished(() => { vi.unstubAllEnvs(); });
     const world = image();
     const alpha = await mountedContacts(world);
-    const to = () => document.querySelector<HTMLInputElement>('input[aria-label="To"]')?.value;
+    const to = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[aria-label='Recipients'] button[value]"), (tag) => tag.value).join(", ");
     const text = () => document.querySelector<HTMLTextAreaElement>('[data-alpha-messages-composer] textarea');
 
     await launch("Messages");
@@ -272,7 +286,7 @@ describe("Contacts on an Alpha image", () => {
     await hardware("home");
 
     const composeFor = async (name: string, address: string, expected: string) => {
-      await launch("Contacts");
+      await contactsTab(alpha);
       await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.list.status === "Loaded");
       await press(name);
       await until(alpha, alpha.runtime, Contacts, (state) => state.card.status === "Loaded");
@@ -524,7 +538,7 @@ describe("Contacts on an Alpha image", () => {
     if (!maya) throw new Error("missing Maya fixture");
     const { alpha } = await open(world);
     await until(alpha, alpha.runtime, Shell, (s) => s.image && s.contacts);
-    await launch("Contacts");
+    await contactsTab(alpha);
     await until(alpha, alpha.runtime, Contacts, (s) => s.front && s.list.status === "Loaded" && s.rows === 2);
     await press("Maya Chen");
     await until(alpha, alpha.runtime, Contacts, (s) => s.opened && s.card.status === "Loaded");

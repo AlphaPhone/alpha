@@ -601,7 +601,7 @@ export function osManifestFacts(
     redirects,
     sha256Valid: typeof manifest.sha256 === "string" && HEX.test(manifest.sha256),
     bytes,
-    fingerprintValid: typeof manifest.buildFingerprint === "string" && OS_FINGERPRINT.test(manifest.buildFingerprint),
+    fingerprintValid: typeof manifest.buildFingerprint === "string" && OS_FINGERPRINT.test(manifest.buildFingerprint) && !qualificationBuild.test(manifest.buildFingerprint),
     timestamp,
     signedByEnrolled,
     wipes,
@@ -609,13 +609,18 @@ export function osManifestFacts(
   };
 }
 
-/** Reads metadata, size, SHA-256 and whole-file signer from a signed OS OTA zip. */
+const qualificationBuild = /(?:^|[|,/])alpha\.qual\./;
+
+/** Reads the authenticated OTA identity for the public channel and excludes private qualification images. */
 export function inspectOsOtaArchive(file: string, expectedCert: string = Os.pinned.certificate) {
   const scratch = mkdtempSync(join(tmpdir(), "alpha-os-verify-"));
   try {
     const metadata = fieldsOf(unzipText(file, "META-INF/com/android/metadata"));
     const signer = wholeFileSigner(file, scratch);
     const postBuild = metadata["post-build"] ?? "";
+    if (qualificationBuild.test(postBuild) || qualificationBuild.test(metadata["post-build-incremental"] ?? "")) {
+      throw new ReleaseRefused({ message: "A private Pixel qualification image cannot enter the public OS channel" });
+    }
     const rawTime = metadata["post-timestamp"] ?? "";
     const postTimestamp = /^[1-9][0-9]{0,18}$/.test(rawTime) ? Number(rawTime) : 0;
     const wipes = Object.hasOwn(metadata, "ota-wipe");

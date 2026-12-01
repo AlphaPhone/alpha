@@ -92,6 +92,11 @@ describe("Maps on a phone", () => {
     await press("Retry map");
     await until(alpha, runtime, Screen, (s) => s.link.plane > 2 && s.link.surface === "Broken");
 
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works": the field's Search icon opens the search with the keyboard on its field
+    await press("Search");
+    await until(alpha, runtime, Screen, (s) => s.searching);
+    expect(document.activeElement).toBe(document.querySelector("input[aria-label='Search Maps']"));
+
     // spec/app/maps/index.md, "Only the newest search's answer is shown: results, none, or a failure"
     await typeMapSearch("harbour");
     await enter("Search Maps");
@@ -110,6 +115,13 @@ describe("Maps on a phone", () => {
     await press("Directions");
     await until(alpha, runtime, Screen, (s) => s.trip.route !== 0 && s.trip.origin === "MyLocation" && s.link.locator === "Nobody");
     expect(world.maps.asked.at(-1)?.body).toMatchObject({ from: start, to: harbour.coordinate, mode: "drive" });
+    // spec/app/maps/index.md, "While Maps is in front the agent is told what it shows, a place, a route or a search, by a handle that names it on this phone only": a route from where the phone is is told as its destination alone
+    const fromThePhone = await runtime.runPromise(mapsSelected());
+    expect(fromThePhone?.kind).toBe("map-place");
+    // spec/app/maps/index.md, "No place reaches the agent without the owner's approval of that place": the approved read of that route names its destination, never where the phone is
+    const toldPlace = fromThePhone && await runtime.runPromise(readSelected({ type: "maps_read_selected", target: { kind: fromThePhone.kind, id: fromThePhone.id, revision: fromThePhone.revision } }, () => Promise.resolve(true)));
+    expect(toldPlace).toMatchObject({ kind: "applied", result: { fields: { kind: "map-place", coordinate: harbour.coordinate } } });
+    expect(JSON.stringify(toldPlace)).not.toContain("\"from\"");
     // spec/app/maps/index.md, "Maps opens without the disclosure, and the owner's tap for their location shows it": no Recenter floats over directions, as v119 live hid it; "Use my location" on the card stays
     expect([button("Recenter"), Boolean(button("Use my location"))]).toEqual([undefined, true]);
 
@@ -462,6 +474,17 @@ describe("Maps in a browser", () => {
     // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card": a start found by search, swapped onto the card, offers no Rename, as v119 offered none on an unsaved place it found
     await pickDirectionsOrigin(alpha, runtime, "cafe", "From Harbour Cafe");
     await until(alpha, runtime, Screen, (s) => s.trip.route !== 0 && s.startPlace !== 0);
+    // spec/app/maps/index.md, "While Maps is in front the agent is told what it shows, a place, a route or a search, by a handle that names it on this phone only": a route from another place is told as a route
+    const route = await runtime.runPromise(mapsSelected());
+    expect(route?.kind).toBe("map-route");
+    // spec/app/maps/index.md, "Approving hands the agent the place shown, as a read sent once under its question's number, or starts guidance on the route shown": the route from a place is read as that route
+    const available = world.maps.routes;
+    world.maps.routes = [];
+    await press("Walk");
+    await until(alpha, runtime, Screen, (s) => s.trip.travel === "Walk" && s.trip.plan.status === "Failed");
+    world.maps.routes = available;
+    const toldRoute = route && await runtime.runPromise(readSelected({ type: "maps_read_selected", target: { kind: route.kind, id: route.id, revision: route.revision } }, () => Promise.resolve(true)));
+    expect(toldRoute).toMatchObject({ kind: "applied", result: { fields: { kind: "map-route", mode: "drive" } } });
     await press("Swap starting point and destination");
     await until(alpha, runtime, Screen, (s) => s.place !== pin && s.startPlace === pin && s.trip.route !== 0);
     await hardware("back");
@@ -955,16 +978,35 @@ describe("Maps in a browser", () => {
 
   it("A Calendar event hands Maps its place's words, and Back goes back to the event (spec/app/maps/index.md, \"Story: Come from a Calendar event\")", async () => {
     const world = scene();
+    localStorage.setItem("alpha.maps.saved-places.v1", JSON.stringify({ version: 1, items: [
+      { id: "s1", label: "Studio", coordinate: { latitude: 43.73, longitude: 7.42 }, savedAt: 1 },
+    ] }));
     const { alpha } = await open(world, only("home", "view:Maps", "view:Calendar"));
     await showMaps(alpha);
     const runtime = maps.runtime(alpha);
-    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0);
+    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.saved.length === 1);
+    const openEventSearch = async () => {
+      await act(async () => { await runtime.runPromise(handedOver("harbour", 7)); });
+      await until(alpha, runtime, Screen, (s) => s.searching && s.fromEvent === 7 && s.search.status === "Loaded" && s.results === 2);
+    };
+    // spec/app/maps/index.md, "Saved places open from the map or the search"
+    await press("Studio");
+    await until(alpha, runtime, Screen, (s) => s.place !== 0 && s.place === s.saved[0]?.place);
+    await hardware("back");
+    await until(alpha, runtime, Screen, (s) => s.place === 0 && !s.searching);
     // spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"
-    await act(async () => { await runtime.runPromise(handedOver("harbour", 7)); });
-    await until(alpha, runtime, Screen, (s) => s.searching && s.fromEvent === 7 && s.search.status === "Loaded" && s.results === 2);
+    await openEventSearch();
     // spec/app/maps/index.md, "Back leaves one mode: navigation to its directions, directions to the place, the place to the search, the search to the map"
     await hardware("back");
     await until(alpha, runtime, Screen, (s) => !s.searching && s.fromEvent === 0);
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Calendar");
+
+    // spec/app/maps/index.md, "Back to the event opens the event Maps came from, once, and not while navigating"
+    await showMaps(alpha);
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Maps");
+    await openEventSearch();
+    await press("Back to event");
+    await until(alpha, runtime, Screen, (s) => s.fromEvent === 0);
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Calendar");
   });
 

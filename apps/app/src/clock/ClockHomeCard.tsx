@@ -19,7 +19,7 @@ export interface ClockHomeCardProps {
   runtime: ManagedRuntime.ManagedRuntime<ClockResident | ClockViewMachine | ShellMachine, unknown>;
 }
 
-/** Compact Home card surfacing a live running/ringing timer or the next upcoming alarm. */
+/** Home's one-line Clock card: a running or ringing timer with its progress as a ring, or else the next alarm. */
 export function ClockHomeCard({ runtime }: ClockHomeCardProps) {
   const alarmsState = useAlarms(runtime).state;
   const timersState = useTimers(runtime).state;
@@ -49,7 +49,7 @@ export function ClockHomeCard({ runtime }: ClockHomeCardProps) {
       <Card
         asChild
         className={cn(
-          "min-w-60 max-w-80 shrink-0 snap-start gap-2.5 rounded-home-card border-0 px-4 py-3.5 transition-colors duration-fast ease-standard",
+          "max-w-80 min-w-50 shrink-0 snap-start flex-row items-center gap-2.5 rounded-home-card border-0 py-2 pr-4.5 pl-2 transition-colors duration-fast ease-standard",
           ringing ? "bg-destructive text-destructive-foreground active:bg-destructive/90" : "bg-secondary text-foreground active:bg-accent",
         )}
       >
@@ -59,22 +59,17 @@ export function ClockHomeCard({ runtime }: ClockHomeCardProps) {
           aria-label={`Clock timer: ${title} ${summary}`}
           onClick={() => openClockTab("Timers")}
         >
-          <span className="flex w-full items-center gap-3">
-            <span
-              aria-hidden
-              className={cn(
-                "flex size-9 shrink-0 items-center justify-center rounded-full",
-                ringing ? "bg-destructive-foreground/20 text-destructive-foreground" : "bg-primary/12 text-primary",
-              )}
-            >
-              <Timer className="size-4.5" />
+          {ringing ? (
+            <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-full bg-destructive-foreground/20">
+              <Timer className="size-4" />
             </span>
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className={cn("truncate text-xs font-medium", ringing ? "text-destructive-foreground/85" : "text-muted-foreground")}>{title}</span>
-              <span className="font-mono text-xl font-semibold tracking-tight tabular-nums">{summary}</span>
-            </span>
-          </span>
-          {!ringing ? <Progress value={elapsed} max={effectiveMax} className="h-1" aria-label={`${title} progress`} /> : null}
+          ) : (
+            <Progress shape="ring" value={elapsed} max={effectiveMax} aria-label={`${title} progress`} className="shrink-0 text-primary">
+              <Timer aria-hidden className="size-4" />
+            </Progress>
+          )}
+          <span className="min-w-0 flex-1 truncate text-base font-semibold">{title}</span>
+          <span className="font-mono text-lg font-semibold tracking-tight tabular-nums">{summary}</span>
         </button>
       </Card>
     );
@@ -89,26 +84,22 @@ export function ClockHomeCard({ runtime }: ClockHomeCardProps) {
   const countdown = now > 0 ? formatAlarmCountdown(upcoming.at, now) : "";
 
   return (
-    <Card asChild className="min-w-56 max-w-80 shrink-0 snap-start gap-0 rounded-home-card border-0 bg-secondary px-4 py-3.5 text-foreground transition-colors duration-fast ease-standard active:bg-accent">
+    <Card asChild className="max-w-80 min-w-50 shrink-0 snap-start flex-row items-center gap-2.5 rounded-home-card border-0 bg-secondary py-2 pr-4.5 pl-2 text-foreground transition-colors duration-fast ease-standard active:bg-accent">
       <button
         type="button"
         className={cn(focusRing, "text-left")}
         aria-label={`Clock alarm: ${timeText}`}
         onClick={() => openClockTab("Alarms")}
       >
-        <span className="flex w-full items-center gap-3">
-          <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/12 text-primary">
-            <AlarmClock className="size-4.5" />
-          </span>
-          <span className="flex min-w-0 flex-1 flex-col">
-            <span className="flex items-baseline gap-1.5">
-              <span className="text-xl font-semibold tracking-tight tabular-nums">{display.time}</span>
-              {display.period ? <span className="text-xs font-medium text-muted-foreground">{display.period}</span> : null}
-            </span>
-            <span className="truncate text-xs text-muted-foreground">
-              {[label, countdown].filter(Boolean).join(" · ") || "Alarm"}
-            </span>
-          </span>
+        <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/12 text-primary">
+          <AlarmClock className="size-4" />
+        </span>
+        <span className="flex shrink-0 items-baseline gap-1">
+          <span className="text-lg font-semibold tracking-tight tabular-nums">{display.time}</span>
+          {display.period ? <span className="text-xs font-medium text-muted-foreground">{display.period}</span> : null}
+        </span>
+        <span className="min-w-0 flex-1 truncate text-right text-xs text-muted-foreground">
+          {[label, countdown].filter(Boolean).join(" · ") || "Alarm"}
         </span>
       </button>
     </Card>

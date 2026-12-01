@@ -3,7 +3,7 @@ import { Button, cn, focusRing } from "@repo/ui";
 import { Camera as CameraIcon, ChevronLeft, MicOff, SwitchCamera, Video, Zap, ZapOff } from "lucide-react";
 import { useCallback, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
 import type { Camera as Visit, Event, Mode, Said } from "../../gen/app__camera.ts";
-import { chosenLens, ready, recording } from "../../gen/app__camera.ts";
+import { chosenLens, maxZoom, minZoom, oneTime, ready, recording } from "../../gen/app__camera.ts";
 import { useMachine } from "../../gen/app__camera.react.ts";
 import type { Clock as Reading, Film } from "../../gen/app__camera__recording.ts";
 import { nearLimit, remaining, timer as elapsedClock } from "../../gen/app__camera__recording.ts";
@@ -275,8 +275,8 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const sheet = shell.state?.assistant === "Sheet";
   const band = bands(sheet);
   const currentZoom = (level: number) => {
-    const low = Math.max(5, lens?.minimum ?? 10);
-    const high = Math.min(100, lens?.maximum ?? 10);
+    const low = Math.max(minZoom, lens?.minimum ?? oneTime);
+    const high = Math.min(maxZoom, lens?.maximum ?? oneTime);
     const next = Math.min(high, Math.max(low, level));
     if (next !== state.zoom) fire({ type: "zoomTo", level: next });
   };

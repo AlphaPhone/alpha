@@ -1,6 +1,7 @@
 // spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/timers.md, "Story: Run multiple countdown timers"
 import type { ClockSound } from "@repo/launcher-records";
 import { Option, Schema } from "effect";
+import { remembered } from "../../gen/kit__merge.ts";
 import { createShelf } from "../runtime/store.ts";
 
 const ClockSoundSchema = Schema.Literals(["radar", "chime", "pulse", "gentle", "classic"]);
@@ -50,6 +51,8 @@ export interface ClockMetaState {
   readonly timers: ReadonlyMap<number, TimerMeta>;
   readonly deletedAlarmIds: ReadonlyArray<string>;
   readonly deletedTimerIds: ReadonlyArray<string>;
+  readonly pendingAlarmIds: ReadonlyArray<string>;
+  readonly pendingTimerIds: ReadonlyArray<string>;
   readonly version: number;
   readonly hour24: boolean;
   readonly dirty: boolean;
@@ -61,6 +64,8 @@ interface PersistedMeta {
   readonly timers: ReadonlyArray<readonly [number, TimerMeta]>;
   readonly deletedAlarmIds: ReadonlyArray<string>;
   readonly deletedTimerIds: ReadonlyArray<string>;
+  readonly pendingAlarmIds: ReadonlyArray<string>;
+  readonly pendingTimerIds: ReadonlyArray<string>;
   readonly version: number;
   readonly dirty: boolean;
 }
@@ -90,6 +95,8 @@ const PersistedMetaSchema = Schema.fromJsonString(
     timers: Schema.optionalKey(Schema.Array(PersistedTimerEntrySchema)),
     deletedAlarmIds: Schema.optionalKey(Schema.Array(Schema.String)),
     deletedTimerIds: Schema.optionalKey(Schema.Array(Schema.String)),
+    pendingAlarmIds: Schema.optionalKey(Schema.Array(Schema.String)),
+    pendingTimerIds: Schema.optionalKey(Schema.Array(Schema.String)),
     version: Schema.optionalKey(Schema.Finite),
     dirty: Schema.optionalKey(Schema.Boolean),
   }),
@@ -142,6 +149,8 @@ export function emptyClockMeta(hour24 = false): ClockMetaState {
     timers: new Map(),
     deletedAlarmIds: [],
     deletedTimerIds: [],
+    pendingAlarmIds: [],
+    pendingTimerIds: [],
     version: 0,
     hour24,
     dirty: false,
@@ -182,14 +191,14 @@ export interface ClockRecordsStore {
   /** @throws {never} */
   readonly markDirty: () => number;
   /** @throws {never} */
-  readonly clearDirty: (seq: number) => void;
+  readonly acknowledge: (seq: number, alarmIds: readonly string[], timerIds: readonly string[], held: string | undefined) => void;
   /** @throws {never} */
   readonly localSeq: () => number;
   /** @throws {never} */
   readonly setVersion: (version: number) => void;
   /** @throws {never} */
   readonly replaceAll: (
-    next: Pick<ClockMetaState, "alarms" | "timers" | "deletedAlarmIds" | "deletedTimerIds" | "version"> & { readonly dirty?: boolean },
+    next: Pick<ClockMetaState, "alarms" | "timers" | "deletedAlarmIds" | "deletedTimerIds" | "pendingAlarmIds" | "pendingTimerIds" | "version"> & { readonly dirty?: boolean },
   ) => void;
   /** @throws {never} */
   readonly serialize: () => string;
@@ -239,15 +248,20 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
     markAlarmDeleted: (id: number): void => {
       const state = shelf.get();
       const remoteId = state.alarms.get(id)?.remoteId ?? `alarm-${id}`;
-      const deletedAlarmIds = state.deletedAlarmIds.includes(remoteId)
-        ? state.deletedAlarmIds
-        : [...state.deletedAlarmIds, remoteId];
-      shelf.set({ ...state, deletedAlarmIds });
+      shelf.set({
+        ...state,
+        deletedAlarmIds: remembered([...state.deletedAlarmIds], [remoteId]),
+        pendingAlarmIds: remembered([...state.pendingAlarmIds], [remoteId]),
+      });
     },
     unmarkAlarmDeleted: (id: number): void => {
       const state = shelf.get();
       const remoteId = state.alarms.get(id)?.remoteId ?? `alarm-${id}`;
-      shelf.set({ ...state, deletedAlarmIds: state.deletedAlarmIds.filter((item) => item !== remoteId) });
+      shelf.set({
+        ...state,
+        deletedAlarmIds: state.deletedAlarmIds.filter((item) => item !== remoteId),
+        pendingAlarmIds: state.pendingAlarmIds.filter((item) => item !== remoteId),
+      });
     },
     setTimer: (id: number, patch: Partial<TimerMeta>): void => {
       const state = shelf.get();
@@ -273,15 +287,21 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
       const remoteId = state.timers.get(id)?.remoteId ?? `timer-${id}`;
       const nextTimers = new Map(state.timers);
       nextTimers.delete(id);
-      const deletedTimerIds = state.deletedTimerIds.includes(remoteId)
-        ? state.deletedTimerIds
-        : [...state.deletedTimerIds, remoteId];
-      shelf.set({ ...state, timers: nextTimers, deletedTimerIds });
+      shelf.set({
+        ...state,
+        timers: nextTimers,
+        deletedTimerIds: remembered([...state.deletedTimerIds], [remoteId]),
+        pendingTimerIds: remembered([...state.pendingTimerIds], [remoteId]),
+      });
     },
     unmarkTimerDeleted: (id: number): void => {
       const state = shelf.get();
       const remoteId = state.timers.get(id)?.remoteId ?? `timer-${id}`;
-      shelf.set({ ...state, deletedTimerIds: state.deletedTimerIds.filter((item) => item !== remoteId) });
+      shelf.set({
+        ...state,
+        deletedTimerIds: state.deletedTimerIds.filter((item) => item !== remoteId),
+        pendingTimerIds: state.pendingTimerIds.filter((item) => item !== remoteId),
+      });
     },
     markDirty: (): number => {
       const state = shelf.get();
@@ -289,10 +309,13 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
       shelf.set({ ...state, dirty: true, localSeq });
       return localSeq;
     },
-    clearDirty: (seq: number): void => {
+    acknowledge: (seq, alarmIds, timerIds, held): void => {
       const state = shelf.get();
-      if (!state.dirty || state.localSeq !== seq) return;
-      shelf.set({ ...state, dirty: false });
+      if (state.localSeq !== seq) return;
+      const pendingAlarmIds = state.pendingAlarmIds.filter((id) => id === held || !alarmIds.includes(id));
+      const pendingTimerIds = state.pendingTimerIds.filter((id) => !timerIds.includes(id));
+      const dirty = held !== undefined || pendingAlarmIds.length > 0 || pendingTimerIds.length > 0;
+      shelf.set({ ...state, pendingAlarmIds, pendingTimerIds, dirty });
     },
     localSeq: (): number => shelf.get().localSeq,
     setVersion: (version: number): void => {
@@ -308,6 +331,8 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
         timers: next.timers,
         deletedAlarmIds: next.deletedAlarmIds,
         deletedTimerIds: next.deletedTimerIds,
+        pendingAlarmIds: next.pendingAlarmIds,
+        pendingTimerIds: next.pendingTimerIds,
         version: next.version,
         dirty: next.dirty ?? state.dirty,
       });
@@ -318,7 +343,9 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
         alarms: [...state.alarms.entries()],
         timers: [...state.timers.entries()],
         deletedAlarmIds: state.deletedAlarmIds,
+        pendingAlarmIds: state.pendingAlarmIds,
         deletedTimerIds: state.deletedTimerIds,
+        pendingTimerIds: state.pendingTimerIds,
         version: state.version,
         dirty: state.dirty,
       };
@@ -352,8 +379,10 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
         ...state,
         alarms,
         timers,
-        deletedAlarmIds: [...new Set(parsed.deletedAlarmIds ?? [])],
-        deletedTimerIds: [...new Set(parsed.deletedTimerIds ?? [])],
+        deletedAlarmIds: remembered([...(parsed.deletedAlarmIds ?? [])], []),
+        pendingAlarmIds: remembered([...(parsed.pendingAlarmIds ?? (parsed.dirty ? parsed.deletedAlarmIds : []) ?? [])], []),
+        deletedTimerIds: remembered([...(parsed.deletedTimerIds ?? [])], []),
+        pendingTimerIds: remembered([...(parsed.pendingTimerIds ?? (parsed.dirty ? parsed.deletedTimerIds : []) ?? [])], []),
         version: parsed.version !== undefined && parsed.version >= 0 ? Math.floor(parsed.version) : 0,
         dirty: parsed.dirty ?? false,
       });

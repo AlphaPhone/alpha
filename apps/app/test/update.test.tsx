@@ -314,7 +314,7 @@ describe("Updates", () => {
     world.update.state = { activationId: "a9", bridgeId: "b9", outcome: "canceled", resume: true, idle: true };
     tell(world.update, "alphaUpdateSettled");
     await until(alpha, alpha.runtime, Page.Machine, (s) => s.activation === 0 && !s.frozen);
-    // spec/app/update/index.md, "A check is due fifteen minutes after one that was answered, a minute after one that failed, and at once before the first or when the clock went back"
+    // spec/app/update/index.md, "A check is due fifteen minutes after one that was answered, a minute after one that failed, and at once before the first or when the clock went back"; spec/app/update/index.md, "When the install ends, is put off, or finds its offer changed or withdrawn, Alpha is free again": the release Android took waits for the next check.
     await later(alpha, 600_000);
     expect([world.update.checks.length, world.update.installs.length]).toEqual([1, 1]);
     await later(alpha, 300_000);
@@ -375,6 +375,8 @@ describe("An open page during an update (spec/app/update/page.md, \"Story: Save 
     await later(alpha, 1_000);
     await until(alpha, alpha.runtime, Page.Machine, (s) => s.canContinue);
     expect(document.body.textContent).toContain("Updating Alpha…");
+    // spec/app/account/index.md, "A sign-in or key change, or an update, holds the agent: a running agent is stopped first, and the holder is told once it is down"
+    await until(alpha, accountRuntime(alpha), Resident.Machine, (s) => s.forUpdate && s.phase === "Down");
     // spec/app/update/page.md, "Continue update is sent once per tap, never while the last one is still going"
     await press("Continue update");
     await until(alpha, alpha.runtime, Page.Machine, (s) => !s.continuing);
@@ -395,6 +397,8 @@ describe("An open page during an update (spec/app/update/page.md, \"Story: Save 
     // spec/app/update/page.md, "A page reconnects only after a cancelled update it was ready for"
     await until(alpha, alpha.runtime, Page.Machine, (s) => s.activation === 0 && !s.frozen);
     await until(alpha, alpha.runtime, Layers, (s) => s.holds.length === 0);
+    // spec/app/account/index.md, "The change ends when its holder lets go, and an agent stopped for it is then started on the new sign-in or key"
+    await until(alpha, accountRuntime(alpha), Resident.Machine, (s) => !s.forUpdate && s.phase === "Up");
     await later(alpha, 0);
     expect(world.update.health.length).toBeGreaterThan(reconnects);
     expect(document.body.textContent).not.toContain("Updating Alpha…");

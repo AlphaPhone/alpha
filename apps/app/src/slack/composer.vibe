@@ -1,6 +1,7 @@
 // spec/app/slack/composer.md, "Story: Draft and send Slack messages and thread replies safely"
 import type * as Auth from "../../gen/app__slack__auth.effect.vibe"
 import * as Composer from "../../gen/app__slack__composer.effect.vibe"
+import * as Conversation from "../../gen/app__slack__conversation.effect.vibe"
 import type { Actor, Effect as Out, Event, TargetKey } from "../../gen/app__slack__composer.effect.vibe"
 import type { MessagingSessions } from "../platform/index.vibe"
 import { Unreachable } from "../platform/index.vibe"
@@ -11,7 +12,7 @@ import { SlackLedger, handleSlackFailure, withWorkspaceToken } from "./ledger.vi
 
 effect function recordSend(id: number, target: TargetKey): Event!!SlackLedger {
   const ledger = try SlackLedger
-  const text = (ledger.stagedAlphaDraft(target) ?? ledger.draftText(target)).trim()
+  const text = (ledger.stagedAlphaDraft(target)?.text ?? ledger.draftText(target)).trim()
   if (text === "") return { type: "sendRecorded", id, ok: false }
   ledger.recordSendPayload(id, target, text)
   return { type: "sendRecorded", id, ok: true }
@@ -50,7 +51,7 @@ effect function dispatchSend(
   ledger.setRateLimitNotice(undefined)
   ledger.upsertMessage(target.workspace, channelId, resp.message, false)
   ledger.setDraftText(target, "")
-  ledger.setStagedAlphaDraft(target, undefined)
+  ledger.clearStagedAlphaDraft(target)
   ledger.clearSendPayload(id)
   return { type: "sendAnswered", id, confirmed: true, known: true }
 }
@@ -80,7 +81,7 @@ effect function readBackSend(
   const wasSent = page.messages.some((msg) => msg.user === ownerId && msg.text === recorded.text)
   if (wasSent) {
     ledger.setDraftText(target, "")
-    ledger.setStagedAlphaDraft(target, undefined)
+    ledger.clearStagedAlphaDraft(target)
     ledger.clearSendPayload(id)
   }
   return { type: "readBackAnswered", ticket, ok: true, wasSent }
@@ -96,7 +97,7 @@ function carry(
       run("slack-drop-draft", effect {
         const ledger = try SlackLedger
         ledger.setDraftText(target, "")
-        ledger.setStagedAlphaDraft(target, undefined)
+        ledger.clearStagedAlphaDraft(target)
       }, "Device");
     when { tag: "RecordSend", let id, let target }:
       answer(`slack-record-${id}`, recordSend(id, target), { type: "sendRecorded", id, ok: false }, "Device");
@@ -116,6 +117,22 @@ const draftSaver = started(effect {
   })
 }, "Slack draft saver")
 
+const targetSync = started(effect {
+  const conv = try Conversation.Machine
+  const composer = try Composer.Machine
+  try Stream.runForEach(Stream.zipLatest(conv.changes, composer.changes), effect ([shown, comp]) => {
+    const desired: TargetKey = { workspace: shown.workspace, channel: shown.channel, threadTs: shown.threadTs }
+    if (desired.workspace === comp.active.workspace && desired.channel === comp.active.channel && desired.threadTs === comp.active.threadTs) return
+    if (desired.channel > 0) {
+      if (Composer.canOpenTarget(comp, desired.workspace, desired.channel, desired.threadTs, "Device")) {
+        try contained(composer.send({ type: "openTarget", ...desired }, "Device"), "Slack composer open target")
+      }
+    } else if (Composer.canCloseTarget(comp, "Device")) {
+      try contained(composer.send({ type: "closeTarget" }, "Device"), "Slack composer close target")
+    }
+  })
+}, "Slack composer target sync")
+
 /** Slack per-`(workspace, channel, threadTs)` composer machine layer with 1-step Alpha undo and idempotent sends. */
 export const slackComposer = together(
   reacting(Composer, {
@@ -125,4 +142,5 @@ export const slackComposer = together(
       : []),
   }),
   draftSaver,
+  targetSync,
 )

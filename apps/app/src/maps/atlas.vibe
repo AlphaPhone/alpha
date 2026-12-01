@@ -31,14 +31,14 @@ export interface Turn {
   readonly maneuver?: string
 }
 
-/** A route beyond its ticket: its length, time, line and turns. */
-export interface Way {
+type CloudRoute = Awaited<ReturnType<CloudClient["mapsRoutes"]>>["routes"][number]
+
+/** A route beyond its ticket: what its provider returned for that alternative. */
+export interface Way extends Pick<CloudRoute, "mode" | "providerId" | "attribution" | "traffic"> {
   readonly meters: number
   readonly seconds: number
   readonly line: readonly Point[]
   readonly turns: readonly Turn[]
-  /** Whether the provider timed the route with live traffic. */
-  readonly live?: boolean
 }
 
 /** Where the phone was last seen, and whether the fix was only approximate. */
@@ -280,41 +280,9 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
   }
 }
 
-let active: AtlasStore = createAtlas()
-
-/** The currently mounted runtime's atlas, for callers outside a scoped `Atlas` context. */
-export const atlas: AtlasStore = {
-  snapshot: () => active.snapshot(),
-  subscribe: (listener) => active.subscribe(listener),
-  numberOf: (spot) => active.numberOf(spot),
-  numberAll: (spots) => active.numberAll(spots),
-  spot: (place) => active.spot(place),
-  found: (places) => active.found(places),
-  originsFound: (places) => active.originsFound(places),
-  routed: (ticket, ways) => active.routed(ticket, ways),
-  way: (ticket, chosen) => active.way(ticket, chosen),
-  located: (here) => active.located(here),
-  showMe: () => active.showMe(),
-  covered: (ticket, coverage) => active.covered(ticket, coverage),
-  coverage: (ticket) => active.coverage(ticket),
-  setInsufficientCredits: (needed) => active.setInsufficientCredits(needed),
-  putTile: (key, bytes) => active.putTile(key, bytes),
-  takeTile: (key) => active.takeTile(key),
-  viewed: (view) => active.viewed(view),
-  creditedFor: (credited) => active.creditedFor(credited),
-  accountOf: (id) => active.accountOf(id),
-  handleOf: (place) => active.handleOf(place),
-  forgetDetails: () => active.forgetDetails(),
-  forget: () => active.forget(),
-}
-
 /** Provides a fresh scoped `Atlas` per runtime and clears it when the runtime scope closes. */
 export const atlasLayer = Layer.effect(Atlas, effect {
   const store = createAtlas()
-  active = store
-  try Effect.addFinalizer(() => sync(() => {
-    store.reset()
-    if (active === store) active = createAtlas()
-  }))
+  try Effect.addFinalizer(() => sync(() => store.reset()))
   return store
 })

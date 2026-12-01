@@ -10,9 +10,13 @@ import * as Network from "../gen/app__settings__network.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import * as Reset from "../gen/app__settings__reset.effect.vibe";
 import * as Pages from "../gen/app__settings.effect.vibe";
+import * as Access from "../gen/app__account__access.effect.vibe";
+import * as Session from "../gen/app__account__session.effect.vibe";
+import * as Journal from "../gen/app__startup__journal.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
+import { accountRuntime } from "../src/account/index.tsx";
 import home from "../src/home/index.tsx";
 import { reportOf } from "../src/settings/about.vibe";
 import settings from "../src/settings/index.tsx";
@@ -317,12 +321,15 @@ describe("Settings", () => {
   it('Reviews the price and confirms only the exact Stripe checkout (spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async () => {
     const checkout: CheckoutScene = { starts: [], confirmations: [], opened: [], returned: null, paid: false };
     const world = { ...scene(), phone: true, checkout };
-    await settingsOpen(world);
+    const { alpha } = await settingsOpen(world);
+    const reviewPlus = async () => {
+      await vi.waitFor(() => expect(document.querySelector('[aria-label="Cloud plan"]')?.textContent).toContain("No plan"));
+      await drawn(() => document.querySelector<HTMLElement>('[role="dialog"] summary')?.click());
+      await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
+      await press("Review Plus subscription");
+    };
     await tap("Account");
-    await vi.waitFor(() => expect(document.querySelector('[aria-label="Cloud plan"]')?.textContent).toContain("No plan"));
-    await drawn(() => document.querySelector<HTMLElement>('[role="dialog"] summary')?.click());
-    await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
-    await press("Review Plus subscription");
+    await reviewPlus();
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Review subscription"]')?.textContent).toContain("$19.50"));
     expect(checkout.starts).toEqual([]);
     await press("Not now");
@@ -332,7 +339,13 @@ describe("Settings", () => {
     await press("Continue to Stripe");
     await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
     expect(checkout.starts).toEqual([]);
-    await press("Review Plus subscription");
+    // spec/app/account/session.md, "The store's answer is the account signed in: the same native credential keeps its sign-in number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again"; spec/app/account/billing.md, "A new sign-in, or signing out, ends the visit and the checkout waiting, and leaves nothing under way or to tell"; spec/app/account/access.md, "A new sign-in, or signing out, shows both switches off until they are read again for it"; spec/app/account/billing.md, "The plans and their prices are read from Cloud, and only the newest reading is taken": back in Alpha, the new credential is a new sign-in told to every account machine, and Plans, retired on leaving, are read again for it before the next checkout opens
+    const asked = (await accountRuntime(alpha).runPromise(Access.Machine.use((access) => access.get()))).read.ticket;
+    await seen(false);
+    await seen(true);
+    await until(alpha, accountRuntime(alpha), Session.Machine, (state) => state.authority.includes("cred-new"));
+    await until(alpha, accountRuntime(alpha), Access.Machine, (state) => state.read.ticket > asked);
+    await reviewPlus();
     await press("Continue to Stripe");
     await vi.waitFor(() => expect(checkout.opened).toEqual([checkoutUrl]));
     expect(checkout.starts).toHaveLength(1);
@@ -379,8 +392,12 @@ describe("Settings", () => {
         emailed.push("email" in options ? options.email : "");
         return Promise.resolve({ request: 1, attempt: 1, verdict: "code-on-its-way", expiresAt: world.now + 60_000, resendAt: world.now + 10_000 });
       },
-      verify: ({ code }) => {
-        if (code !== "123456") return Promise.reject(new Error("Wrong confirmation"));
+      sendFactorCode: ({ attempt }) => Promise.resolve({ attempt }),
+      verify: ({ code, method }) => {
+        if (code === "123456" && method === undefined) {
+          return Promise.resolve({ request: 1, attempt: 1, verdict: "factor-asked", factors: ["totp", "sms"], expiresAt: world.now + 60_000 });
+        }
+        if (code !== "654321" || method !== "sms") return Promise.reject(new Error("Wrong confirmation"));
         world.voice.billingVerified = world.voice.credentialId;
         return Promise.resolve({ request: 1, attempt: 1, verdict: "account-confirmed" });
       },
@@ -402,6 +419,11 @@ describe("Settings", () => {
     await available("Verify code");
     await fill("Confirmation code", "123456");
     await press("Verify code");
+    await available("Text me a code");
+    await press("Text me a code");
+    await available("Verify text message code");
+    await fill("Confirmation code", "654321");
+    await drawn(() => document.querySelector<HTMLInputElement>('[aria-label="Confirmation code"]')?.form?.requestSubmit());
     await available("Cancel plan");
     expect(emailed).toEqual([account.email]);
     expect(change.commands).toEqual([]);
@@ -863,14 +885,20 @@ describe("Settings", () => {
   });
 
   it("Read the problem log (spec/app/settings/developer.md, \"Story: Read the problem log\")", async () => {
-    const world = { ...scene(), phone: true };
-    world.settings.crashes = [{ at: Date.now() - 2000, source: "uncaught", errorClass: "java.lang.IllegalStateException" }, { at: Date.now() - 1000, source: "renderer", kind: "render", errorClass: "TypeError" }];
+    const world = { ...scene(), phone: true, now: Date.now() };
+    world.settings.crashes = [{ at: world.now - 2000, source: "uncaught", errorClass: "java.lang.IllegalStateException" }, { at: world.now - 1000, source: "renderer", kind: "render", errorClass: "TypeError" }];
     const row = (session: number, stage: string, elapsedMs: number) => ({ session, stage, elapsedMs, clock: "monotonic-observed", sentFrames: 0, sentBytes: 0, receivedFrames: 0, receivedBytes: 0 });
     world.voice.streamTiming = {
       format: "alpha-cloud-stream-timing-v1",
       records: [row(4, "start", 0), row(4, "capture-open", 41), row(4, "consent-retry", 300), row(4, "stt-connected", 812), row(4, "first-frame-sent", 815), row(5, "start", 0), row(5, "stt-connected", 390)],
     };
+    // spec/app/startup/journal.md, "Each exit Android reports is recorded once, at the time it happened": the next start reads the same log and records none of it again.
+    const first = await open(world);
+    await until(first.alpha, first.alpha.runtime, Journal.Machine, (s) => s.seen === world.now - 1000);
+    await first.close();
     const { alpha, machines } = await settingsOpen(world);
+    const again = await alpha.runtime.runPromise(Journal.Machine.use((journal) => journal.get()));
+    expect([again.entries, again.seen]).toEqual([[{ at: world.now - 2000, kind: "Crashed" }, { at: world.now - 1000, kind: "Crashed" }], world.now - 1000]);
     await press("Developer");
     await press("Problem log");
     await until(alpha, machines, Developer.Machine, (s) => s.log.read.status === "Loaded" && s.problems === 2);

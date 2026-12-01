@@ -30,7 +30,7 @@ const nodeLicence = "assets/agent/notices/node/LICENSE";
 const nodeLicenceBySource = new Map([
   ["a7f6204ff63b6a2cd274d48903285abb86ed53a99070e532d4c2fd787457d9e6", "8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c"],
 ]);
-const mockSwitches = ["ELIZA_DEV_ALLOW_TEST_MOCKS", "VITE_ELIZA_DEV_ALLOW_TEST_MOCKS", "ALPHA_FAKES"];
+const mockSwitches = ["ELIZA_DEV_ALLOW_TEST_MOCKS", "VITE_ELIZA_DEV_ALLOW_TEST_MOCKS", "ALPHA_FAKES", "ALPHA_PHONE", "SPEC_TESTS"];
 const surfaceOverrides = ["VITE_ALPHA_SURFACE", "VITE_ALPHA_VIEW"];
 const signingNames = ["ELIZAOS_KEYSTORE_PATH", "ELIZAOS_KEYSTORE_PASSWORD", "ELIZAOS_KEY_ALIAS", "ELIZAOS_KEY_PASSWORD"];
 const usage = "Usage: node scripts/android.ts <pin|inputs|pack|stage|web|host|build [--release] [--flavor launcher|core]|verify [--debug-only|--release-only] [--flavor launcher|core]|audit DIR>";
@@ -335,7 +335,9 @@ export function keepGzipAssets(assets: string) {
 
 /** The page, built with the test mocks off, and the record that says so. */
 export function buildWeb() {
-  run(process.execPath, [join(root, "vibestack/spec.ts"), "tasks", "@repo/app#build"], { cwd: root });
+  run("pnpm", ["run", "build", "--mode", "android", "--outDir", androidPaths.web, "--emptyOutDir"], {
+    env: { ...environment(), NODE_ENV: "production" },
+  });
   writeJson(join(app, androidPaths.web, "build-flags.json"), { testMocks: false });
 }
 

@@ -101,16 +101,17 @@ showing, from the lock screen with the captures it may show; the read of
 what it shows, whether the phone said its library is locked, whether a
 further page was asked for and whether there is one, and the revision
 answered; the tab, filter, search and album; the items listed,
-those of them Alpha's camera took, those that are favourites, and the albums
-listed; the selection; the albums' dialog and change; and the run of
-changes. None of it is kept through a restart: the phone holds the library.
+those of them Alpha's camera took, those that are favourites, the albums
+listed and those of them the owner made; the selection; the albums' dialog
+and change; and the run of changes. None of it is kept through a restart:
+the phone holds the library.
 
 ```quint
 type Photos = {
   access: P::Permission, videos: bool, visible: bool, secure: bool, only: Set[int],
   library: R::Read, locked: bool, paging: bool, more: bool, revision: int,
   tab: Tab, filter: Filter, query: str, album: int, density: Density,
-  rows: Set[int], mine: Set[int], starred: Set[int], albums: Set[int], cameraItem: int,
+  rows: Set[int], mine: Set[int], starred: Set[int], albums: Set[int], made: Set[int], cameraItem: int,
   selecting: bool, selected: Set[int], cameraAlbum: int, cameraAlbumTicket: int, choosingImage: bool, imageChoice: int,
   shelf: AL::Shelf, job: C::Run,
 }
@@ -121,7 +122,7 @@ pure val initial: Photos = {
   access: P::unasked, videos: false, visible: true, secure: false, only: Set(),
   library: R::unread, locked: false, paging: false, more: false, revision: 0,
   tab: Library, filter: Everything, query: "", album: 0, density: Regular,
-  rows: Set(), mine: Set(), starred: Set(), albums: Set(), cameraItem: 0,
+  rows: Set(), mine: Set(), starred: Set(), albums: Set(), made: Set(), cameraItem: 0,
   selecting: false, selected: Set(), cameraAlbum: 0, cameraAlbumTicket: 0, choosingImage: false, imageChoice: 0,
   shelf: AL::initial, job: C::initial,
 }
@@ -164,6 +165,7 @@ pure val choicesValues = Set(Set(), Set(1), Set(1, 2))
 pure val choiceValues = Set(0, 1, 2, 3)
 pure val rowsValues = Set(Set(), Set(1), Set(1, 2), Set(2, 3))
 pure val ownedValues = Set(Set(), Set(1), Set(3))
+pure val madeValues = Set(Set(), Set(2))
 pure val starredValues = Set(Set(), Set(1), Set(1, 2))
 pure val itemsValues = Set(Set(1), Set(1, 2), Set(3))
 pure val doneValues = Set(Set(), Set(1))
@@ -213,6 +215,20 @@ pure def canCloseImageChoice(s: Photos, choice: int, by: Actor): bool =
   by == Owner and s.visible and not(s.secure) and s.choosingImage and choice == s.imageChoice
 
 pure def closeImageChoice(s: Photos, choice: int, by: Actor): Photos = { ...s, choosingImage: false }
+```
+
+### The chooser takes only a JPEG, PNG or WebP of at most 16 MB
+
+A file of another type, an empty one or a larger one is refused with what
+the chooser takes, and nothing of it is prepared.
+
+```quint
+pure val chooserTypes: Set[str] = Set("image/jpeg", "image/png", "image/webp")
+
+pure val chooserMaxBytes = 16777216
+
+pure def chooserTakes(mime: str, bytes: int): bool =
+  chooserTypes.contains(mime) and bytes > 0 and bytes <= chooserMaxBytes
 ```
 
 ## Story: Give Photos access
@@ -276,7 +292,8 @@ pure def forgetting(albums: bool, s: Photos): Photos =
   {
     ...s, rows: Set(), mine: Set(), starred: Set(), more: false, cameraItem: 0, cameraAlbum: 0, selecting: false, selected: Set(), choosingImage: false,
     shelf: AL::closeDialog(s.shelf), job: C::cancel(s.job),
-    albums: if (albums) Set() else s.albums, album: if (albums) 0 else s.album, tab: if (albums) Library else s.tab,
+    albums: if (albums) Set() else s.albums, made: if (albums) Set() else s.made,
+    album: if (albums) 0 else s.album, tab: if (albums) Library else s.tab,
   }
 
 pure def canAccessIs(s: Photos, by: Actor): bool = by == Phone
@@ -398,7 +415,7 @@ pure def canListed(s: Photos, ticket: int, by: Actor): bool = by == Phone and s.
 
 pure def allOlder(rows: Set[int], than: Set[int]): bool = rows.forall(r => than.forall(o => r < o))
 
-pure def listed(s: Photos, ticket: int, ok: bool, rows: Set[int], owned: Set[int], starred: Set[int], cameraItem: int, revision: int, more: bool, by: Actor): Done =
+pure def listed(s: Photos, ticket: int, ok: bool, rows: Set[int], owned: Set[int], starred: Set[int], cameraItem: int, revision: int, more: bool, made: Set[int], by: Actor): Done =
   val answered = { ...s, library: R::answer(s.library, ok), locked: false }
   val session = if (s.secure) rows.intersect(s.only) else rows
   val shown = if (P::allows(s.access)) session else session.intersect(owned)
@@ -413,6 +430,7 @@ pure def listed(s: Photos, ticket: int, ok: bool, rows: Set[int], owned: Set[int
   else if (s.paging and (revision != s.revision or not(allOlder(rows, s.rows)))) listing(List(), answered)
   else emit(expired, {
     ...answered, rows: whole, mine: own, starred: stars, cameraItem: capture, albums: if (items) s.albums else shown,
+    made: if (items) s.made else made.intersect(shown),
     more: more and items, revision: revision, selected: kept, selecting: s.selecting and items,
     shelf: if (s.shelf.dialog == AL::ChooseAlbum and kept.size() == 0 and s.cameraAlbum == 0) AL::closeDialog(s.shelf) else s.shelf,
   })
@@ -442,13 +460,16 @@ pure def sometimesLocked(s: Photos): bool = s.locked and s.visible
 
 ### The owner scrolls on to the next page while there is one, and tries a failed read again
 
+A library the phone said is locked is not tried again: the owner reopens
+Photos once the phone is unlocked.
+
 ```quint
 pure def canLoadMore(s: Photos, by: Actor): bool =
   by == Owner and s.visible and showsItems(s) and s.more and s.library.status == R::Loaded
 
 pure def loadMore(s: Photos, by: Actor): Done = fetching(true, List(), s)
 
-pure def canRetry(s: Photos, by: Actor): bool = by == Owner and s.visible and s.library.status == R::Failed
+pure def canRetry(s: Photos, by: Actor): bool = by == Owner and s.visible and s.library.status == R::Failed and not(s.locked)
 
 pure def retry(s: Photos, by: Actor): Done = listing(List(), s)
 ```
@@ -519,6 +540,16 @@ pure def alwaysTheAlbumShowingIsListed(s: Photos): bool =
   (s.album != 0 implies (s.albums.contains(s.album) and s.tab == Albums)) and (not(showsItems(s)) implies s.rows.size() == 0)
 ```
 
+### The albums the owner made are among the albums listed
+
+Favorites, Videos, Camera and Screenshots are the phone's own albums: they
+are listed beside the owner's and never count toward the albums the owner
+keeps.
+
+```quint
+pure def alwaysTheOwnersAlbumsAreListed(s: Photos): bool = s.made.subseteq(s.albums)
+```
+
 ### Hiding Photos keeps nothing of the library on screen, and showing it reads again
 
 Leaving Photos, the phone locking or Alpha going to the background hide it;
@@ -573,9 +604,9 @@ pure def sometimesPaged(s: Photos): bool = s.paging and s.library.status == R::L
 pure val eval_witness_sometimesPaged = (
   ("accessIs", P::Granted, false, Phone),
   ("showView", false, Set(), Phone),
-  ("listed", 1, true, Set(1), Set(1), Set(), 0, 1, true, Phone),
+  ("listed", 1, true, Set(1), Set(1), Set(), 0, 1, true, Set(), Phone),
   ("loadMore", Owner),
-  ("listed", 2, true, Set(2), Set(2), Set(), 0, 1, false, Phone),
+  ("listed", 2, true, Set(2), Set(2), Set(), 0, 1, false, Set(), Phone),
 )
 ```
 
@@ -735,7 +766,7 @@ pure def undoTrash(s: Photos, by: Actor): Photos = { ...s, job: C::undoTrash(s.j
 
 pure val eval_witness_canUndoTrash = (
   ("accessIs", P::Granted, true, Phone),
-  ("listed", 1, true, Set(1), Set(1), Set(), 0, 1, false, Phone),
+  ("listed", 1, true, Set(1), Set(1), Set(), 0, 1, false, Set(), Phone),
   ("requested", C::Trash, 1, 1, Owner), ("sendNext", Set(1), Phone),
   ("changed", 1, Set(1), Set(), false, true, Phone), ("undoTrash", Owner))
 
@@ -745,7 +776,7 @@ pure def undoLapsed(s: Photos, by: Actor): Photos = { ...s, job: C::lapse(s.job,
 
 pure val eval_witness_canUndoLapsed = (
   ("accessIs", P::Granted, true, Phone),
-  ("listed", 1, true, Set(1), Set(1), Set(), 0, 1, false, Phone),
+  ("listed", 1, true, Set(1), Set(1), Set(), 0, 1, false, Set(), Phone),
   ("requested", C::Trash, 1, 1, Owner), ("sendNext", Set(1), Phone),
   ("changed", 1, Set(1), Set(), false, true, Phone), ("undoLapsed", Phone))
 ```
@@ -855,8 +886,8 @@ pure def canCameraAlbumsLoaded(s: Photos, photo: int, ticket: int, by: Actor): b
     and (photo > 0 or s.selecting)
     and (s.shelf.dialog == AL::ChooseAlbum or s.shelf.dialog == AL::NewAlbum)
 
-pure def cameraAlbumsLoaded(s: Photos, photo: int, ticket: int, choices: Set[int], by: Actor): Photos =
-  { ...s, albums: if (s.album == 0) choices else choices.union(Set(s.album)) }
+pure def cameraAlbumsLoaded(s: Photos, photo: int, ticket: int, choices: Set[int], made: Set[int], by: Actor): Photos =
+  { ...s, albums: if (s.album == 0) choices else choices.union(Set(s.album)), made: made.intersect(choices) }
 
 pure def sometimesCameraAlbum(s: Photos): bool = s.cameraAlbum > 0 and s.shelf.dialog == AL::ChooseAlbum
 ```
@@ -879,18 +910,19 @@ pure def alwaysDialogNamesItsSubject(s: Photos): bool =
 
 Each names its album, the revision of the albums listed and who decided it;
 the phone refuses it if the album changed since. A new album made from "Add
-to album" takes the selection with it.
+to album" takes the selection with it. The albums kept, against the limit
+on new ones, are those the owner made.
 
 ```quint
 pure def writing(change: AL::AlbumChange, album: int, name: str, letters: int, items: Set[int], proposed: bool, by: Actor, s: Photos): Done =
-  val w = AL::write(s.shelf, change, album, name, letters, items.size() > 0, proposed, s.albums.size())
+  val w = AL::write(s.shelf, change, album, name, letters, items.size() > 0, proposed, s.made.size())
   emit(List(WriteAlbum({ attempt: w.write.id, change: change, album: album, name: name, items: items, basis: s.revision, by: by })),
     { ...s, shelf: w })
 
 pure def canSaveAlbum(s: Photos, name: str, letters: int, by: Actor): bool =
   by == Owner and unlocked(s) and fresh(s)
-    and ((s.shelf.dialog == AL::NewAlbum and AL::canWrite(s.shelf, AL::Create, 0, name, letters, albumItems(s).size() > 0, false, s.albums.size()))
-      or (s.shelf.dialog == AL::RenameAlbum and AL::canWrite(s.shelf, AL::Rename, s.shelf.target, name, letters, false, false, s.albums.size())))
+    and ((s.shelf.dialog == AL::NewAlbum and AL::canWrite(s.shelf, AL::Create, 0, name, letters, albumItems(s).size() > 0, false, s.made.size()))
+      or (s.shelf.dialog == AL::RenameAlbum and AL::canWrite(s.shelf, AL::Rename, s.shelf.target, name, letters, false, false, s.made.size())))
 
 pure def saveAlbum(s: Photos, name: str, letters: int, by: Actor): Done =
   if (s.shelf.dialog == AL::NewAlbum) writing(AL::Create, 0, name, letters, albumItems(s), false, by, s)
@@ -898,25 +930,25 @@ pure def saveAlbum(s: Photos, name: str, letters: int, by: Actor): Done =
 
 pure def canAddTo(s: Photos, album: int, by: Actor): bool =
   by == Owner and unlocked(s) and fresh(s) and (s.selecting or s.cameraAlbum != 0) and s.albums.contains(album)
-    and AL::canWrite(s.shelf, AL::Add, album, "", 0, albumItems(s).size() > 0, false, s.albums.size())
+    and AL::canWrite(s.shelf, AL::Add, album, "", 0, albumItems(s).size() > 0, false, s.made.size())
 
 pure def addTo(s: Photos, album: int, by: Actor): Done = writing(AL::Add, album, "", 0, albumItems(s), false, by, s)
 
 pure def canConfirmDelete(s: Photos, by: Actor): bool =
-  by == Owner and unlocked(s) and fresh(s) and AL::canWrite(s.shelf, AL::Delete, s.shelf.target, "", 0, false, false, s.albums.size())
+  by == Owner and unlocked(s) and fresh(s) and AL::canWrite(s.shelf, AL::Delete, s.shelf.target, "", 0, false, false, s.made.size())
 
 pure def confirmDelete(s: Photos, by: Actor): Done = writing(AL::Delete, s.shelf.target, "", 0, Set(), false, by, s)
 
 pure def canRemoveSelected(s: Photos, by: Actor): bool =
   by == Owner and unlocked(s) and fresh(s) and s.album != 0 and s.selecting
-    and AL::canWrite(s.shelf, AL::Remove, s.album, "", 0, s.selected.size() > 0, false, s.albums.size())
+    and AL::canWrite(s.shelf, AL::Remove, s.album, "", 0, s.selected.size() > 0, false, s.made.size())
 
 pure def removeSelected(s: Photos, by: Actor): Done = writing(AL::Remove, s.album, "", 0, s.selected, false, by, s)
 
 pure val eval_witness_canRemoveSelected = (
   ("accessIs", P::Granted, true, Phone), ("showTab", Albums, Owner),
-  ("listed", 2, true, Set(1), Set(), Set(), 0, 1, false, Phone),
-  ("openAlbum", 1, Owner), ("listed", 3, true, Set(1), Set(1), Set(), 0, 1, false, Phone),
+  ("listed", 2, true, Set(1), Set(), Set(), 0, 1, false, Set(), Phone),
+  ("openAlbum", 1, Owner), ("listed", 3, true, Set(1), Set(1), Set(), 0, 1, false, Set(), Phone),
   ("startSelect", Owner), ("toggle", 1, Owner), ("removeSelected", Owner))
 ```
 
@@ -960,8 +992,8 @@ pure def sometimesAddingToAlbum(s: Photos): bool = s.shelf.write.outcome == A::S
 
 pure val eval_witness_sometimesAddingToAlbum = (
   ("accessIs", P::Granted, true, Phone), ("showTab", Albums, Owner),
-  ("listed", 2, true, Set(1), Set(), Set(), 0, 1, false, Phone),
-  ("showTab", Library, Owner), ("listed", 3, true, Set(1), Set(1), Set(), 0, 1, false, Phone),
+  ("listed", 2, true, Set(1), Set(), Set(), 0, 1, false, Set(), Phone),
+  ("showTab", Library, Owner), ("listed", 3, true, Set(1), Set(1), Set(), 0, 1, false, Set(), Phone),
   ("startSelect", Owner), ("toggle", 1, Owner), ("chooseAlbum", Owner), ("addTo", 1, Owner))
 
 pure def sometimesAlbumDeleted(s: Photos): bool =
@@ -969,7 +1001,7 @@ pure def sometimesAlbumDeleted(s: Photos): bool =
 
 pure val eval_witness_sometimesAlbumDeleted = (
   ("accessIs", P::Granted, true, Phone), ("showTab", Albums, Owner),
-  ("listed", 2, true, Set(1), Set(), Set(), 0, 1, false, Phone),
+  ("listed", 2, true, Set(1), Set(), Set(), 0, 1, false, Set(), Phone),
   ("openAlbum", 1, Owner), ("deleteAlbum", Owner), ("confirmDelete", Owner),
   ("albumWritten", 1, true, true, Phone))
 ```
@@ -998,7 +1030,7 @@ pure def confirmProposal(s: Photos, change: C::Change, items: Set[int], basis: i
 ```quint
 pure def canConfirmAlbum(s: Photos, name: str, letters: int, items: Set[int], basis: int, by: Actor): bool =
   by == Owner and unlocked(s) and still(s) and items.size() > 0 and items.subseteq(s.rows) and basis == s.revision
-    and AL::canWrite(s.shelf, AL::Create, 0, name, letters, true, true, s.albums.size())
+    and AL::canWrite(s.shelf, AL::Create, 0, name, letters, true, true, s.made.size())
 
 pure def confirmAlbum(s: Photos, name: str, letters: int, items: Set[int], basis: int, by: Actor): Done =
   writing(AL::Create, 0, name, letters, items, true, by, s)
@@ -1011,7 +1043,7 @@ pure def sometimesProposalRunning(s: Photos): bool = C::running(s.job) and s.job
 
 pure val eval_witness_sometimesProposalRunning = (
   ("accessIs", P::Granted, true, Phone),
-  ("listed", 1, true, Set(1), Set(1), Set(), 0, 1, false, Phone),
+  ("listed", 1, true, Set(1), Set(1), Set(), 0, 1, false, Set(), Phone),
   ("confirmProposal", C::Share, Set(1), 1, Owner), ("sendNext", Set(1), Phone))
 
 pure def sometimesProposedAlbum(s: Photos): bool = s.shelf.proposed and s.shelf.write.outcome == A::Confirmed

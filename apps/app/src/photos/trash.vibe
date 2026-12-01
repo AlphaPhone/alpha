@@ -138,7 +138,7 @@ function carry(fx: Trash.Effect): Job<Trash.Event, Needs, [Actor]> {
   return match (fx) {
     when { tag: "Fetch", let ticket, let page }: answer("trash", fetched(ticket, page), fail(ticket), "Phone");
     when { tag: "Recover", let attempt, let items }: answer(`recovery ${attempt}`, effect {
-      const result = try changedItems("Restore", items)
+      const result = try changedItems("Restore", items, try targets(items))
       if (result.done.length > 0) try (try Catalog).changed()
       return { type: "recovered", attempt, ...result } satisfies Trash.Event
     }, { type: "recovered", attempt, known: false, declined: false, done: [], stale: [] }, "Phone");

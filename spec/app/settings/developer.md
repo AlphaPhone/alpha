@@ -2,9 +2,9 @@
 
 The Developer page and its Problem log, in a development build only
 ([Settings](./index.md)): the problems Alpha recorded, Clear and Export,
-Export diagnostics, Try mock mode, and recovering saved data that cannot be
-read. The crash journal itself is the startup area's: this page reads it
-and asks for it to be cleared. The calendar's backups are the calendar
+Export diagnostics, and recovering saved data that cannot be read. The
+crash journal itself is the startup area's: this page reads it and asks
+for it to be cleared. The calendar's backups are the calendar
 area's, and the agent's restart details the account area's. Agent activity
 offers the same Export diagnostics while the agent is recovering.
 
@@ -30,7 +30,7 @@ type Store = DevicePreferences | DeviceRoles | NotificationData | AlertSounds
 
 type Developer = { log: T::Timed, problems: int, failed: bool, needs: List[Store], clearing: T::Timed, exporting: T::Timed }
 
-type Effect = ReadLog({ reading: int }) | ClearLog({ clearing: int }) | ExportDiagnostics({ exporting: int }) | TryMockMode | RecoverStore({ store: Store })
+type Effect = ReadLog({ reading: int }) | ClearLog({ clearing: int }) | ExportDiagnostics({ exporting: int }) | RecoverStore({ store: Store })
 type Asked = { state: Developer, out: List[Effect] }
 
 pure val initial: Developer = { log: T::unasked, problems: 0, failed: false, needs: List(), clearing: T::unasked, exporting: T::unasked }
@@ -204,16 +204,6 @@ pure val fair_giveUpOnClearing = "weak"
 pure val fair_giveUpOnExport = "weak"
 ```
 
-### Try mock mode exists only in a build that allows test mocks
-
-The build says whether it does.
-
-```quint
-pure def canTryMocks(s: Developer, mocks: bool): bool = mocks
-
-pure def tryMocks(s: Developer, mocks: bool): Asked = { state: s, out: List(TryMockMode) }
-```
-
 ### Saved data that cannot be read is listed, and each such store is handed to its owner to recover
 
 Device preferences are recovered in [Preferences](./preferences.md);
@@ -226,10 +216,10 @@ pure def canRecoverStore(s: Developer, store: Store): bool = s.log.read.status =
 pure def recoverStore(s: Developer, store: Store): Asked = { state: s, out: List(RecoverStore({ store: store })) }
 ```
 
-### Trying mock mode and handing a store over to recover change nothing here
+### Handing a store over to recover changes nothing here
 
 ```quint
-pure def isHandOver(e: Effect): bool = match e { | TryMockMode => true | RecoverStore(r) => true | _ => false }
+pure def isHandOver(e: Effect): bool = match e { | RecoverStore(r) => true | _ => false }
 
 pure def stepHandingOverKeepsTheLog(before: Developer, after: Developer, out: List[Effect]): bool =
   out.some(e => isHandOver(e)) implies (after == before and out.length() == 1)

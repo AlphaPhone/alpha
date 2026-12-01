@@ -69,7 +69,7 @@ export const GLOBAL_ACTIONS = ["back", "home", "recents", "notifications", "dism
 /** Global action union. */
 export type GlobalActionKind = (typeof GLOBAL_ACTIONS)[number];
 
-/** Packages hard-blocked from agent observation actuation to prevent self-approval and security tampering. */
+/** Packages hard-blocked from agent observation and actuation to prevent self-approval and security tampering: Android's permission, installer, system UI and settings screens, wallets, password managers, authenticators, and Alpha's core and every Alpha app that reaches the owner's approvals. */
 export const BLOCKED_PACKAGES: ReadonlySet<string> = new Set([
   "com.android.permissioncontroller",
   "com.google.android.permissioncontroller",
@@ -86,9 +86,10 @@ export const BLOCKED_PACKAGES: ReadonlySet<string> = new Set([
   "com.google.android.apps.authenticator2",
   "com.authy.authy",
   "ai.alphacompute.alphaphone",
-  "ai.alphacompute.settings",
+  "ai.alphacompute.calendar",
+  "ai.alphacompute.workflows",
   "ai.alphacompute.wallet",
-  "ai.alphacompute.passwords",
+  "ai.alphacompute.settings",
 ]);
 
 /** Sensitive activity substrings blocked within otherwise installable packages such as Play Store and GMS. */
@@ -548,6 +549,7 @@ function opSnapshotId(op: ControlOpPayload, currentSnapId: number): number {
 
 /** Control effect emitted by coordinator transitions, matching spec/app/control/index.md. */
 export type CoordinatorEffect =
+  | { readonly tag: "DispatchOp"; readonly pending: PendingControlOp }
   | { readonly tag: "HaltBridge"; readonly reason: string }
   | { readonly tag: "ClearOverlay" };
 
@@ -666,7 +668,7 @@ export class AlphaControlCoordinator {
 
   /** Apply an owner-approved bounded lease for one non-blocked target package. */
   grantLease(
-    input: { readonly leaseId?: number; readonly packageName: string; readonly maxOps: number; readonly durationMs: number },
+    input: { readonly leaseId?: number; readonly packageName: string; readonly requestedAt?: number; readonly maxOps: number; readonly durationMs: number },
     nowMs: number,
   ): { readonly ok: true; readonly lease: ActiveControlLease } | { readonly ok: false; readonly code: string; readonly status: number } {
     if (this.tier === "TierNone") return { ok: false, code: "CONTROL_TIER_UNAVAILABLE", status: 409 };
@@ -681,6 +683,9 @@ export class AlphaControlCoordinator {
     }
     if (!Number.isSafeInteger(input.durationMs) || input.durationMs < MIN_LEASE_DURATION_MS || input.durationMs > MAX_LEASE_DURATION_MS) {
       return { ok: false, code: "INVALID_DURATION", status: 400 };
+    }
+    if (input.requestedAt !== undefined && (this.leaseRequest?.packageName !== input.packageName || this.leaseRequest.requestedAt !== input.requestedAt)) {
+      return { ok: false, code: "LEASE_REQUEST_CHANGED", status: 409 };
     }
     if (input.leaseId !== undefined && (!Number.isSafeInteger(input.leaseId) || input.leaseId <= this.lease.leaseId)) {
       return { ok: false, code: "INVALID_LEASE_ID", status: 409 };
@@ -699,7 +704,7 @@ export class AlphaControlCoordinator {
   }
 
   /** Engage the kill-switch immediately, revoking any active lease and preempting in-flight work. */
-  stop(reason: string, nowMs: number): ControlCoordinatorState {
+  stop(reason: string, nowMs: number): { readonly state: ControlCoordinatorState; readonly effects: readonly CoordinatorEffect[] } {
     if (this.lease.status === "LeaseActive") {
       this.lease = { ...this.lease, status: "LeaseRevoked" };
     }
@@ -708,7 +713,7 @@ export class AlphaControlCoordinator {
     }
     this.leaseRequest = null;
     this.killed = true;
-    return this.readState();
+    return { state: this.readState(), effects: [{ tag: "HaltBridge", reason: reason || "kill_switch" }, { tag: "ClearOverlay" }] };
   }
 
   /** Record a fresh native observation from AlphaAccessibilityService. */
@@ -805,10 +810,9 @@ export class AlphaControlCoordinator {
     nowMs: number,
     overrides?: { readonly opId?: number; readonly snapshotId?: number; readonly expectedPackage?: string },
   ):
-    | { readonly ok: true; readonly pending: PendingControlOp }
+    | { readonly ok: true; readonly pending: PendingControlOp; readonly effects: readonly CoordinatorEffect[] }
     | { readonly ok: false; readonly code: string; readonly status: number } {
     if (this.tier === "TierNone") return { ok: false, code: "CONTROL_TIER_UNAVAILABLE", status: 409 };
-    if (this.killed) return { ok: false, code: "KILL_SWITCH_ACTIVE", status: 409 };
     if (this.pending !== null) return { ok: false, code: "OPERATION_IN_FLIGHT", status: 409 };
     if (this.foreground.protection !== "ScreenClear") return { ok: false, code: "PROTECTED_SCREEN", status: 409 };
     if (this.foreground.targetKind === "BlockedApp") return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
@@ -824,6 +828,7 @@ export class AlphaControlCoordinator {
       this.leaseRequest = { packageName: targetPackage, requestedOp: op.type, requestedAt: nowMs };
       return { ok: false, code: "LEASE_REQUIRED", status: 403 };
     }
+    if (this.killed) return { ok: false, code: "KILL_SWITCH_ACTIVE", status: 409 };
     if (this.lease.usedOps >= this.lease.maxOps || nowMs >= this.lease.expiresAtMs) {
       return { ok: false, code: "LEASE_EXHAUSTED", status: 403 };
     }
@@ -858,7 +863,7 @@ export class AlphaControlCoordinator {
       createdAtMs: nowMs,
     };
     this.pending = pending;
-    return { ok: true, pending };
+    return { ok: true, pending, effects: [{ tag: "DispatchOp", pending }] };
   }
 
   /** Return the current pending operation for the native executor, or null if idle/expired. */
@@ -1151,7 +1156,11 @@ export function controlRoutes(
         const packageName = readString(rec, "packageName") ?? "";
         const maxOps = readNumber(rec, "maxOps") ?? 0;
         const durationMs = readNumber(rec, "durationMs") ?? 0;
-        const result = coordinator.grantLease({ packageName, maxOps, durationMs }, now());
+        const requestedAt = rec.requestedAt;
+        if (requestedAt !== undefined && (typeof requestedAt !== "number" || !Number.isSafeInteger(requestedAt))) {
+          return Promise.resolve({ status: 400, body: { error: "INVALID_REQUEST_TIME" } });
+        }
+        const result = coordinator.grantLease({ packageName, maxOps, durationMs, ...(requestedAt === undefined ? {} : { requestedAt }) }, now());
         if (!result.ok) return Promise.resolve({ status: result.status, body: { error: result.code } });
         return Promise.resolve({ status: 200, body: { lease: result.lease } });
       },
@@ -1163,7 +1172,7 @@ export function controlRoutes(
       handler: ({ body }) => {
         const rec = asRecord(body);
         const reason = readString(rec, "reason") ?? "kill_switch";
-        return Promise.resolve({ status: 200, body: { ...coordinator.stop(reason, now()) } });
+        return Promise.resolve({ status: 200, body: { ...coordinator.stop(reason, now()).state } });
       },
     },
     {

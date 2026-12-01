@@ -75,6 +75,12 @@ pure def canApplySync(s: WorldClock, synced: List[int]): bool =
 pure def applySync(s: WorldClock, synced: List[int]): WorldClock = { cities: synced }
 ```
 
+### Reopening after a restart keeps the pinned cities as they were
+
+```quint
+pure def reopen(s: WorldClock): WorldClock = s
+```
+
 ### Cities stay positive, unique, and bounded, and multiple cities and reordering are reachable
 
 ```quint

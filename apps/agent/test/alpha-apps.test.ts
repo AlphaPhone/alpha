@@ -6,6 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { defineRoutes } from "@elizaos/agent";
+import { validateToolArgs } from "@elizaos/core";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
@@ -13,6 +14,7 @@ import {
   AlphaAppsStore, AlphaControlCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS, alphaAppsModule, alphaAppsPluginName,
   createAlphaAppsPlugin, isBlockedTarget, notesTranscriptionRoutes, parseControlOp,
 } from "../src/plugins/index.ts";
+import { BLOCKED_PACKAGES } from "../src/plugins/control.ts";
 import {
   AlphaLocalLlmController, DEFAULT_LOCAL_MAX_TOKENS, MAX_LOCAL_PROMPT_CHARS,
   compactLocalPromptText, compactLocalUdsMessages,
@@ -796,6 +798,70 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect({ sound: syncedAlarm?.sound, label: syncedAlarm?.label, status: syncedTimer?.status, remainingMs: syncedTimer?.remainingMs })
       .toEqual({ sound: "radar", label: "", status: "ready", remainingMs: 60_000 });
   });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("alerts a dated reminder from chat at its due time unless the model says no alert, and lets a new time fire afresh", async () => {
+    const nowMs = Date.UTC(2026, 10, 24, 15, 0, 0);
+    const { store, runtime, action, routes } = createRemindersTestHarness(nowMs, []);
+    const run = async (parameters: Record<string, unknown>) => {
+      const checked = validateToolArgs(action, parameters);
+      expect(checked.errors).toEqual([]);
+      const result = await action.handler(runtime, emptyMessage(""), emptyState, { parameters: checked.args as never });
+      return (result?.data as { item: ReminderItemRecord }).item;
+    };
+
+    expect(action.parameters?.find((p) => p.name === "alertMinutes")?.schema)
+      .toEqual({ anyOf: [{ type: "integer", minimum: 0, maximum: 1440 }, { type: "null" }] });
+
+    const dated = await run({ op: "create", title: "Pay rent", dueDate: "2026-11-24", dueMinute: 18 * 60 });
+    const early = await run({ op: "create", title: "Standup", dueDate: "2026-11-24", dueMinute: 19 * 60, alertMinutes: 15 });
+    const silent = await run({ op: "create", title: "Silent task", dueDate: "2026-11-24", dueMinute: 20 * 60, alertMinutes: null });
+    const undated = await run({ op: "create", title: "Read book" });
+    const scheduledUndated = await run({ op: "update", id: undated.id, dueDate: "2026-11-25", dueMinute: 10 * 60 });
+    const silenced = await run({ op: "update", id: early.id, alertMinutes: null });
+    expect([dated, early, silent, undated, scheduledUndated, silenced].map((item) => item.alertMinutes)).toEqual([0, 15, null, null, 0, null]);
+
+    store.updateItem(dated.id, { snoozedUntilMs: nowMs + 600_000, notifiedAtMs: nowMs - 60_000 });
+    expect(await run({ op: "update", id: dated.id, dueDate: "2026-11-25", dueMinute: 18 * 60 })).toMatchObject({ snoozedUntilMs: null, notifiedAtMs: null });
+
+    store.updateItem(dated.id, { snoozedUntilMs: nowMs + 600_000, notifiedAtMs: nowMs - 60_000 });
+    const rescheduledViaPatch = await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", {
+      params: { id: dated.id },
+      body: { dueMinute: 19 * 60 },
+    });
+    expect(rescheduledViaPatch.status).toBe(200);
+    expect(rescheduledViaPatch.body.item).toMatchObject({ snoozedUntilMs: null, notifiedAtMs: null });
+  });
+
+  it("acts on a reminder only when the model names which one, preferring an exact title, then open reminders, and completed ones to reopen (spec/agent/index.md, \"Story: Run Alpha's agent on the phone\")", async () => {
+    const { store, runtime, action } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15, 0, 0), []);
+    const run = (parameters: Record<string, unknown>) => action.handler(runtime, emptyMessage(""), emptyState, { parameters: parameters as never });
+    const doneMilk = store.createItem({ title: "Buy milk" });
+    store.completeItem(doneMilk.id, "UTC");
+    const openMilk = store.createItem({ title: "Buy milk" });
+    const milk = () => Object.fromEntries(store.getReminders().items.map(({ id, flagged, completed }) => [id, { flagged, completed }]));
+
+    expect((await run({ op: "flag", title: "Buy milk", flagged: true }))?.success).toBe(true);
+    expect(milk()).toEqual({ [doneMilk.id]: { flagged: false, completed: true }, [openMilk.id]: { flagged: true, completed: false } });
+
+    expect((await run({ op: "reopen", title: "Buy milk" }))?.success).toBe(true);
+    const bothOpen = { [doneMilk.id]: { flagged: false, completed: false }, [openMilk.id]: { flagged: true, completed: false } };
+    expect(milk()).toEqual(bothOpen);
+
+    expect((await run({ op: "complete", title: "Buy milk" }))?.success).toBe(false);
+    expect(milk()).toEqual(bothOpen);
+
+    const bread = store.createItem({ title: "Buy oat bread" });
+    expect((await run({ op: "delete", title: "Buy" }))?.success).toBe(false);
+    expect(Object.keys(milk())).toEqual(expect.arrayContaining([doneMilk.id, openMilk.id, bread.id]));
+
+    const finished = store.createItem({ title: "Water basil" });
+    store.completeItem(finished.id, "UTC");
+    const upcoming = store.createItem({ title: "Water basil tomorrow" });
+    expect((await run({ op: "delete", title: "Water basil" }))?.success).toBe(true);
+    expect(Object.keys(milk())).toEqual(expect.arrayContaining([upcoming.id]));
+    expect(Object.keys(milk())).not.toContain(finished.id);
+  });
 });
 
 describe("Notes transcription for the local browser", () => {
@@ -856,11 +922,23 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(isBlockedTarget("com.google.android.packageinstaller")).toBe(true);
     expect(isBlockedTarget("com.android.settings")).toBe(true);
     expect(isBlockedTarget("proton.android.pass")).toBe(true);
-    expect(isBlockedTarget("ai.alphacompute.alphaphone")).toBe(true);
-    expect(isBlockedTarget("ai.alphacompute.wallet")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.PurchaseActivity")).toBe(true);
     expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity")).toBe(false);
     expect(isBlockedTarget("org.mozilla.firefox", "org.mozilla.fenix.HomeActivity")).toBe(false);
+
+    const androidRoot = path.join(import.meta.dirname, "../../app/android");
+    const suite = JSON.parse(fs.readFileSync(path.join(androidRoot, "suite/apps.json"), "utf8")) as {
+      readonly apps: readonly { readonly applicationId: string; readonly allowedAgentRoutePrefixes: readonly string[] }[];
+    };
+    const reachesApprovals = suite.apps.map(({ applicationId, allowedAgentRoutePrefixes }) => ({
+      applicationId,
+      blocked: allowedAgentRoutePrefixes.includes("*") || allowedAgentRoutePrefixes.includes("/api/approvals"),
+    }));
+    expect(suite.apps.map(({ applicationId }) => ({ applicationId, blocked: isBlockedTarget(applicationId) }))).toEqual(reachesApprovals);
+
+    const javaPolicy = fs.readFileSync(path.join(androidRoot, "alpha-control/src/main/java/ai/alphacompute/control/AlphaControlPolicy.java"), "utf8");
+    const javaBlocked = [...javaPolicy.matchAll(/blocked\.add\("([^"]+)"\);/g)].map((match) => match[1]);
+    expect(new Set(javaBlocked)).toEqual(BLOCKED_PACKAGES);
   });
 
   // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active lease on a clear unblocked screen, binding the exact live snapshot for every UI operation"
@@ -1029,12 +1107,26 @@ describe("Bounded external app control in the Alpha product plugin", () => {
       parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", direction: "down" } },
     });
     expect(afterStop?.success).toBe(false);
-    expect((afterStop?.data as { code: string }).code).toBe("KILL_SWITCH_ACTIVE");
+    expect(afterStop?.data).toMatchObject({ code: "LEASE_REQUIRED", leaseRequest: { packageName: "org.mozilla.firefox", requestedOp: "ui_scroll" } });
+    expect(coordinator.nextPending(clock)).toBeNull();
 
     const overBudget = coordinator.grantLease({ packageName: "org.mozilla.firefox", maxOps: MAX_LEASE_OPS + 1, durationMs: 30_000 }, clock);
     expect(overBudget.ok).toBe(false);
     const expiredCheck = coordinator.snapshot(clock + 1_000);
     expect(expiredCheck.killed).toBe(true);
+
+    const requestAt = expiredCheck.leaseRequest!.requestedAt;
+    const request = { packageName: "org.mozilla.firefox", requestedAt: requestAt, maxOps: 2, durationMs: 60_000 };
+    const staleApproval = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, requestedAt: requestAt - 1 } });
+    expect(staleApproval).toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
+    const changedApp = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, packageName: "com.android.chrome" } });
+    expect(changedApp).toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
+    const approvedAgain = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: request });
+    expect(approvedAgain.status).toBe(200);
+    const scrollAgain = await action.handler(runtime, emptyMessage("Scroll after approving again"), emptyState, {
+      parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", direction: "down" } },
+    });
+    expect(scrollAgain?.success).toBe(true);
     const stateRoute = await callRoute(routes, "GET", "/api/alpha/control/state");
     expect(stateRoute.status).toBe(200);
   });

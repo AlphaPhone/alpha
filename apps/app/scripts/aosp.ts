@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Keep the phone and messages on Alpha's phone"; spec/app/image/index.md, "Story: Let a handed-over phone update its launcher on its own"; spec/app/image/index.md, "Story: Update an Alpha Pixel by cable, and get back"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"; spec/release/os.md, "Story: Update an image by hand"; spec/release/os.md, "Story: Recover an image"; spec/release/os.md, "Story: Run the drills"; spec/release/os.md, "Enrolment is staged only with exactly the pinned profile, and staged disabled"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A drill's result is recorded by the release owner only once that drill has been run, and a failed drill takes back physical recovery and turns the updater off"
+// spec/release/os.md, "A private Pixel qualification image requires every disabled-device drill and an applied published release"
 import { createHash } from "node:crypto";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -117,8 +118,9 @@ const USAGE = [
   "pnpm aosp sign --request FILE [--dry-run]",
   "pnpm aosp record --request FILE",
   "pnpm aosp keys generate --output NEW_DIR --passphrase-file FILE [--organization NAME] [--only a,b] | keys decrypt --input DIR --output NEW_DIR --passphrase-file FILE [--only a,b]",
-  "pnpm aosp enroll --checkout DIR --certificate PEM --product-makefile-sha256 HEX --receipt NEW_FILE [--execute]",
+  "pnpm aosp enroll --checkout DIR --certificate PEM --product-makefile-sha256 HEX --receipt NEW_FILE [--purpose qualification] [--execute]",
   "pnpm aosp enrollment-check",
+  "pnpm aosp qualification-check",
   "pnpm aosp os --ledger FILE stage | pass --gate GATE | enable | check --from RECORD|stock --to RECORD | start | interrupt | resume | finish | retain-known-good | fallback --to stock --image FILE | fallback --to known-good | drill --drill DRILL --passed|--failed",
   "pnpm aosp suite validate [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play]",
   "pnpm aosp suite stage --target cuttlefish|pixel10a --output NEW_DIR [--registry FILE] [--apks-dir DIR] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play]",
@@ -388,8 +390,18 @@ const keys = (argv: readonly string[]) => Effect.gen(function* () {
 });
 
 const enroll = (argv: readonly string[]) => Effect.gen(function* () {
-  const found = yield* attempt(() => flags(argv, { valued: ["checkout", "certificate", "product-makefile-sha256", "receipt"], switches: ["execute"] }));
+  const found = yield* attempt(() => flags(argv, { valued: ["checkout", "certificate", "product-makefile-sha256", "receipt", "purpose"], switches: ["execute"] }));
   const [checkout = "", certificate = "", productMakefileSha256 = "", receipt = ""] = yield* attempt(() => required(found, "checkout", "certificate", "product-makefile-sha256", "receipt"));
+  if (found.values.purpose === "qualification") {
+    const reviewed = yield* attempt(() => reviewedPixelQualification(app));
+    if (productMakefileSha256 !== reviewed.productMakefileSha256) {
+      return yield* new UsageError({ message: "The Pixel qualification applies to a different staged product makefile" });
+    }
+    const channel = { manifestUrl: reviewed.manifestUrl, hosts: [new URL(reviewed.manifestUrl).hostname], product: Os.pinned.product,
+      device: Os.pinned.device, otaCertificateSha256: reviewed.certificateSha256 };
+    return yield* enrollUpdater({ checkout, descriptor: place(PRODUCTS.Pixel10a), channel, certificate, productMakefileSha256, receipt, execute: found.switches.has("execute") });
+  }
+  if (found.values.purpose !== undefined) return yield* new UsageError({ message: "--purpose accepts qualification" });
   const profile = yield* attempt(() => enrolledProfile());
   if (!Os.isPinned(profile)) {
     return yield* new UsageError({ message: `${ENROLLMENT} does not match the OS spec's pinned profile` });
@@ -448,28 +460,57 @@ function imageRecord(file: string): Os.ImageRecord {
 }
 
 const REVIEWED_ENROLLMENT = "aosp/pixel10a-enrollment.json";
+const REVIEWED_QUALIFICATION = "aosp/pixel10a-qualification.json";
 const reviewDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const reviewFile = Schema.Struct({
   file: Schema.String.check(Schema.isPattern(/^aosp\/release-evidence\/[A-Za-z0-9][A-Za-z0-9_.-]*\.json$/)),
   sha256: reviewDigest,
 });
 const executionId = Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,24}$/));
-const readEnrollmentApproval = Schema.decodeUnknownSync(Schema.Struct({
+const approvalFields = {
   schema: Schema.Literal(1), ledger: reviewFile, knownGood: reviewFile, manifest: reviewFile,
   sourceLockSha256: reviewDigest, productMakefileSha256: reviewDigest,
   publication: Schema.Struct({ run: executionId, attempt: executionId, commit: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)) }),
   evidence: Schema.Record(Schema.String, reviewFile),
+};
+const readEnrollmentApproval = Schema.decodeUnknownSync(Schema.Struct(approvalFields), { onExcessProperty: "error" });
+const readQualificationApproval = Schema.decodeUnknownSync(Schema.Struct({
+  ...approvalFields, manifestUrl: Schema.String, publishedRelease: Schema.optionalKey(reviewFile),
 }), { onExcessProperty: "error" });
+const readDrillEvidence = Schema.decodeUnknownSync(Schema.Struct({
+  schema: Schema.Literal(1), drill: Schema.String, result: Schema.Literal("passed"),
+}));
+const readReleaseIdentity = Schema.decodeUnknownSync(Schema.Struct({
+  build: Schema.Struct({ fingerprint: Schema.String }), artifacts: Schema.Struct({ ota: Schema.Struct({ sha256: reviewDigest }) }),
+}));
 
-/** Replays the reviewed operator ledger and binds its hardware receipts to the enrolled production release. */
-export function reviewedPixelEnrollment(root: string) {
-  const approvedFile = join(root, REVIEWED_ENROLLMENT);
+function privateQualificationManifest(value: string): string {
+  const url = URL.parse(value);
+  if (url === null || url.href !== value || url.protocol !== "https:" || url.port !== "" || url.username !== "" || url.password !== ""
+    || url.search !== "" || url.hash !== "" || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/.test(url.hostname)
+    || Os.pinned.hosts.split(" ").some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`))
+    || /(?:^|\.)(?:github\.com|githubusercontent\.com|github\.io|githubassets\.com)$/.test(url.hostname)
+    || !/^\/(?:[A-Za-z0-9][A-Za-z0-9._-]*\/)*[A-Za-z0-9][A-Za-z0-9._-]*\.json$/.test(url.pathname)) {
+    throw new UsageError({ message: "The Pixel qualification needs a reviewed private HTTPS JSON manifest without credentials" });
+  }
+  return value;
+}
+
+const publicProductionFingerprint = (value: string) =>
+  /^Alpha\/alpha_stallion_phone\/stallion:17\/\S+:user\/release-keys$/.test(value) && !value.includes("/alpha.qual.");
+
+function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") {
+  const approvedFile = join(root, purpose === "qualification" ? REVIEWED_QUALIFICATION : REVIEWED_ENROLLMENT);
   const bytes = readFileSync(approvedFile);
-  const approval = readEnrollmentApproval(JSON.parse(bytes.toString("utf8")));
+  const raw: unknown = JSON.parse(bytes.toString("utf8"));
+  const qualification = purpose === "qualification" ? readQualificationApproval(raw) : undefined;
+  const approval = qualification ?? readEnrollmentApproval(raw);
+  const manifestUrl = qualification === undefined ? Os.pinned.manifest : privateQualificationManifest(qualification.manifestUrl);
   const evidenceNames = Object.keys(approval.evidence);
-  const requiredEvidence = [...Object.keys(GATES), ...Object.keys(DRILLS)];
+  const requiredEvidence = qualification === undefined ? [...Object.keys(GATES), ...Object.keys(DRILLS)] : Object.keys(DRILLS);
   if (evidenceNames.length !== requiredEvidence.length || !requiredEvidence.every((name) => Object.hasOwn(approval.evidence, name))) {
-    throw new UsageError({ message: "The Pixel enrollment must link each gate and every physical drill to reviewed evidence" });
+    throw new UsageError({ message: qualification === undefined ? "The Pixel enrollment must link each gate and every physical drill to reviewed evidence"
+      : "The private Pixel qualification must link all four physical drills to reviewed evidence" });
   }
   const reviewed = (reference: typeof approval.ledger) => {
     const file = join(root, reference.file);
@@ -480,18 +521,25 @@ export function reviewedPixelEnrollment(root: string) {
   const releaseFile = reviewed(approval.knownGood);
   const manifestFile = reviewed(approval.manifest);
   const load = (file: string): unknown => JSON.parse(readFileSync(file, "utf8"));
-  for (const reference of Object.values(approval.evidence)) Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(load(reviewed(reference)));
+  for (const [name, reference] of Object.entries(approval.evidence)) {
+    const evidence = load(reviewed(reference));
+    if (qualification === undefined) Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(evidence);
+    else if (readDrillEvidence(evidence).drill !== name) {
+      throw new UsageError({ message: `The reviewed private qualification evidence does not name the ${name} drill` });
+    }
+  }
   const { taken } = Schema.decodeUnknownSync(Schema.Struct({ taken: Schema.Array(Schema.Unknown) }))(load(ledgerFile));
   let state = Os.initial;
   for (const input of taken) {
     const event = Os.parseEvent(input);
     if (event === undefined || !Os.enabled(state, event)) throw new UsageError({ message: "The reviewed OS enrollment ledger cannot be replayed" });
+    if (qualification !== undefined && event.type === "enable") {
+      throw new UsageError({ message: "The private qualification ledger must keep the updater disabled while the four drills are run" });
+    }
     state = Os.step(state, event);
   }
   const baseline = imageRecord(releaseFile);
-  const release = Schema.decodeUnknownSync(Schema.Struct({
-    build: Schema.Struct({ fingerprint: Schema.String }), artifacts: Schema.Struct({ ota: Schema.Struct({ sha256: reviewDigest }) }),
-  }))(load(releaseFile));
+  const release = readReleaseIdentity(load(releaseFile));
   const channel = Schema.decodeUnknownSync(Schema.Struct({
     recovery: Schema.Struct({ knownGoodRelease: Schema.Struct({ buildFingerprint: Schema.String, otaSha256: reviewDigest, recordFile: Schema.String }) }),
     drills: Schema.Record(Schema.String, Schema.Literal("passed")),
@@ -500,9 +548,8 @@ export function reviewedPixelEnrollment(root: string) {
     schema: Schema.Literal(1), product: Schema.String, device: Schema.String, url: Schema.String,
     buildFingerprint: Schema.String, buildTimestamp: Schema.Number, sizeBytes: Schema.Number, sha256: reviewDigest,
   }))(load(manifestFile));
-  const productionFingerprint = /^Alpha\/alpha_stallion_phone\/stallion:17\/\S+:user\/release-keys$/;
   const knownGood = channel.recovery.knownGoodRelease;
-  if (!productionFingerprint.test(release.build.fingerprint) || knownGood.buildFingerprint !== release.build.fingerprint
+  if (!publicProductionFingerprint(release.build.fingerprint) || knownGood.buildFingerprint !== release.build.fingerprint
     || knownGood.otaSha256 !== release.artifacts.ota.sha256 || knownGood.recordFile !== approval.knownGood.file
     || Object.keys(channel.drills).sort().join() !== Object.keys(Os.initial.drills).sort().join()) {
     throw new UsageError({ message: "The channel does not name the reviewed known-good production image with every drill passed" });
@@ -510,24 +557,52 @@ export function reviewedPixelEnrollment(root: string) {
   const asset = manifest.url.split("/").at(-1) ?? "";
   if (manifest.product !== Os.pinned.product || manifest.device !== Os.pinned.device || !osKept(manifest.url, asset)
     || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/.test(asset) || !Number.isSafeInteger(manifest.sizeBytes) || manifest.sizeBytes <= 0 || manifest.sizeBytes > Os.maxOsBytes
-    || !productionFingerprint.test(manifest.buildFingerprint)) {
+    || !Number.isSafeInteger(manifest.buildTimestamp) || manifest.buildTimestamp <= 0 || !publicProductionFingerprint(manifest.buildFingerprint)) {
     throw new UsageError({ message: "The reviewed OS publication does not name a production OTA of Alpha's channel" });
   }
-  if (!Os.qualifiedForEnrollment(state, baseline, manifest.buildTimestamp)) {
+  if (qualification !== undefined) {
+    if (!Os.qualifiedForPrivateQualification(state, baseline, manifest.buildTimestamp)) {
+      throw new UsageError({ message: "The replayed private qualification does not show four disabled-device drills and an applied public release" });
+    }
+    const publishesBaseline = manifest.buildTimestamp === baseline.build;
+    const appliedEvidence = qualification.publishedRelease;
+    if (publishesBaseline && (release.build.fingerprint !== manifest.buildFingerprint || release.artifacts.ota.sha256 !== manifest.sha256)) {
+      throw new UsageError({ message: "The public baseline publication differs from the retained known-good record" });
+    }
+    const publishedFile = appliedEvidence === undefined ? (publishesBaseline ? releaseFile : undefined) : reviewed(appliedEvidence);
+    if (publishedFile === undefined) throw new UsageError({ message: "The newer public release needs a reviewed applied release record" });
+    const published = readReleaseIdentity(load(publishedFile));
+    const applied = imageRecord(publishedFile);
+    if (published.build.fingerprint !== manifest.buildFingerprint || published.artifacts.ota.sha256 !== manifest.sha256
+      || applied.build !== manifest.buildTimestamp || applied.product !== Os.pinned.product || applied.device !== Os.pinned.device
+      || applied.certificate !== Os.pinned.certificate || applied.avb !== Os.pinned.avb || applied.wipe) {
+      throw new UsageError({ message: "The applied release record differs from the reviewed public production publication" });
+    }
+  } else if (!Os.qualifiedForEnrollment(state, baseline, manifest.buildTimestamp)) {
     throw new UsageError({ message: "The replayed enrollment does not qualify the known-good image and the OTA applied during qualification" });
   }
   const sourceLock = Schema.decodeUnknownSync(Schema.Struct({ sourceLock: Schema.Struct({ sha256: reviewDigest }) }))(load(join(root, RELEASE)));
   if (sourceLock.sourceLock.sha256 !== approval.sourceLockSha256) throw new UsageError({ message: "The Pixel enrollment applies to a different source lock" });
   return {
     qualificationSha256: createHash("sha256").update(bytes).digest("hex"), productMakefileSha256: approval.productMakefileSha256,
-    manifestFile, manifestUrl: Os.pinned.manifest, certificateSha256: Os.pinned.certificate,
+    manifestFile, manifestUrl, certificateSha256: Os.pinned.certificate,
     publishRun: approval.publication.run, publishAttempt: approval.publication.attempt, publishCommit: approval.publication.commit,
   };
 }
 
+/** Replays the full reviewed fleet enrollment ledger and its evidence. */
+export const reviewedPixelEnrollment = (root: string) => reviewedPixelRelease(root, "fleet");
+/** Replays the disabled-device drills and their reviewed private qualification approval. */
+export const reviewedPixelQualification = (root: string) => reviewedPixelRelease(root, "qualification");
+
 const enrollmentCheck = (argv: readonly string[]) => attempt(() => {
   flags(argv, { valued: [] });
   return reviewedPixelEnrollment(app);
+});
+
+const qualificationCheck = (argv: readonly string[]) => attempt(() => {
+  flags(argv, { valued: [] });
+  return reviewedPixelQualification(app);
 });
 
 /** The OS event a command line names, read before the ledger is opened. */
@@ -1567,7 +1642,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
   }
 });
 
-const commands = { stage, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, os, suite } as const;
+const commands = { stage, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, os, suite } as const;
 
 /** One `pnpm aosp` command, as an effect over Node's services. */
 export const aosp = (argv: readonly string[]) => dispatch(commands, argv, (message) => new UsageError({ message }));

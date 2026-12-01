@@ -198,9 +198,10 @@ effect function reached(app: Voicemail.Reach): void!!(Voicemails | PhoneMachine 
 
 export type MessageSource = { readonly view: "Contacts" | "Phone"; readonly route: number }
 
-/** Where a number handed out of Phone goes to be written to: Messages, which says how. */
+/** Where a number handed out of Phone goes to be written to, and where a person Messages handed to Contacts comes back: Messages, which says how. */
 export service Callers {
   message(number: string, owner?: MessageSource): void!!
+  returned(route: number): void!!
 }
 
 function carry(fx: Out): Job<Event, Telephony | Voicemails | PhoneMachine | Voicemail.Machine | Callers | Shell | Time, []> {

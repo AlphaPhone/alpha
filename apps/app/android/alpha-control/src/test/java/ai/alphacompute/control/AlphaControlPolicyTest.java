@@ -27,6 +27,9 @@ public final class AlphaControlPolicyTest {
         check(AlphaControlPolicy.isBlockedTarget("proton.android.pass", null), "password managers must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("ai.alphacompute.alphaphone", null), "Alpha approval host must be blocked");
         check(AlphaControlPolicy.isBlockedTarget("ai.alphacompute.wallet", null), "Alpha wallet must be blocked");
+        check(AlphaControlPolicy.isBlockedTarget("ai.alphacompute.calendar", null), "Alpha apps that reach approvals must be blocked");
+        check(AlphaControlPolicy.isBlockedTarget("ai.alphacompute.workflows", null), "Alpha apps that reach approvals must be blocked");
+        check(!AlphaControlPolicy.isBlockedTarget("ai.alphacompute.notes", null), "Alpha apps without approvals allowed");
         check(AlphaControlPolicy.isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.PurchaseActivity"), "Play billing must be blocked");
         check(!AlphaControlPolicy.isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity"), "Play browse allowed");
         check(!AlphaControlPolicy.isBlockedTarget("org.mozilla.firefox", "org.mozilla.fenix.HomeActivity"), "Firefox allowed");

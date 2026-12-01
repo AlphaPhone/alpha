@@ -53,7 +53,7 @@ it("On the launcher the photo viewer's header floats below the status bar and th
   await until(alpha, runtime, Viewer, (state) => state.editing);
   const editor = () => document.querySelector("[data-alpha-subview=photos-editor]");
   await drawn(() => expect(editor()).not.toBeNull());
-  expect([has(header()?.parentElement, "contents"), has(header()?.parentElement, launcherTop), has(editor(), dockClearance)]).toEqual([true, false, true]);
+  expect([has(header()?.parentElement, "contents"), has(header()?.parentElement, launcherTop), has(editor(), dockClearance), has(editor(), launcherTop)]).toEqual([true, false, true, true]);
   await press("Cancel edit");
   await until(alpha, runtime, Viewer, (state) => !state.editing);
 });

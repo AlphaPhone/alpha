@@ -15,12 +15,24 @@ locals {
       join(" || ", [for file in files : "resource.name.endsWith('/${lane}/${file}')"]),
     )
   }
+  qualification_files = {
+    build = local.guest_files.build
+    sign  = concat(local.guest_files.sign, ["ota.zip", "qualification-manifest.json"])
+  }
+  qualification_objects = {
+    for lane, files in local.qualification_files : lane => format(
+      "resource.name.startsWith('%s') && (%s)",
+      "projects/_/buckets/${google_storage_bucket.qualification.name}/objects/pixel-qualification/",
+      join(" || ", [for file in files : "resource.name.endsWith('/${lane}/${file}')"]),
+    )
+  }
   delivered_objects = "resource.name.startsWith('${local.object_path}/delivered/') && resource.name.endsWith('.apk')"
   staged_product    = "resource.name.startsWith('${local.build_path}') && resource.name.endsWith('/build/physical-product.json')"
   ota_objects       = "resource.name.startsWith('${local.ota_path}') && resource.name.endsWith('/ota.zip')"
   guest_read_objects = {
-    build = [local.delivered_objects, local.guest_objects.build]
-    sign  = [local.guest_objects.build, local.guest_objects.sign, local.ota_objects]
+    qa-build = [local.delivered_objects]
+    build    = [local.delivered_objects, local.guest_objects.build]
+    sign     = [local.guest_objects.build, local.guest_objects.sign, local.ota_objects]
   }
   guest_write_objects = {
     build = [local.guest_objects.build]
@@ -36,7 +48,7 @@ resource "google_service_account" "dispatch" {
 }
 
 resource "google_service_account" "guest" {
-  for_each = local.guest_ips
+  for_each = toset(["build", "sign", "qa-build", "qa-sign"])
 
   project      = local.project
   account_id   = "alpha-pixel-${each.key}"
@@ -229,5 +241,59 @@ resource "google_storage_bucket_iam_member" "qa_read_objects" {
     title       = "alpha_pixel_qa_read_objects"
     description = "Read named launcher APKs, staging records and signed Pixel hardware qualification artifacts."
     expression  = "resource.type == 'storage.googleapis.com/Object' && ((${join(") || (", [local.delivered_objects, local.staged_product, local.guest_objects.sign, local.ota_objects])}))"
+  }
+}
+
+resource "google_storage_bucket" "qualification" {
+  project                     = local.project
+  name                        = "${local.project}-pixel-qualification"
+  location                    = local.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+
+  versioning {
+    enabled = true
+  }
+}
+
+resource "google_storage_bucket_iam_member" "qualification_create" {
+  for_each = local.qualification_objects
+
+  bucket = google_storage_bucket.qualification.name
+  role   = google_project_iam_custom_role.create_object.name
+  member = google_service_account.guest["qa-${each.key}"].member
+
+  condition {
+    title      = "create_qualification_${each.key}_outputs"
+    expression = "resource.type == 'storage.googleapis.com/Object' && (${each.value})"
+  }
+}
+
+resource "google_storage_bucket_iam_member" "qualification_read" {
+  for_each = {
+    build = [local.qualification_objects.build]
+    sign  = [local.qualification_objects.build, local.qualification_objects.sign]
+  }
+
+  bucket = google_storage_bucket.qualification.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = google_service_account.guest["qa-${each.key}"].member
+
+  condition {
+    title      = "read_qualification_${each.key}_inputs"
+    expression = "resource.type == 'storage.googleapis.com/Object' && ((${join(") || (", each.value)}))"
+  }
+}
+
+resource "google_storage_bucket_iam_member" "qualification_operator" {
+  for_each = var.qualification_readers
+
+  bucket = google_storage_bucket.qualification.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = each.value
+
+  condition {
+    title      = "read_signed_spare_qualification_objects"
+    expression = "resource.type == 'storage.googleapis.com/Object' && (${local.qualification_objects.sign})"
   }
 }

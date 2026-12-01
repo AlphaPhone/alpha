@@ -46,6 +46,7 @@ import { Attempts, createShelf, fresh } from "../runtime/index.vibe"
 import { currentSurface, parseView } from "../surface.ts"
 import { CommsPrompts, commsViewOf } from "../comms/index.vibe"
 import { MailQuestions, reviewedMail, type MailQuestion } from "../inbox/mail-context.vibe"
+import { emailDraftIn, type EmailDraftHandoff } from "../inbox/handoff.vibe"
 import { MessagingBridge, type MessagingBridgeApi, type MessagingPlatform, boundedMessagingContext } from "../messaging/bridge.vibe"
 import { type Job, answer, applying, asides, contained, filledStore, following, reacting, run, started, stream, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
@@ -551,6 +552,17 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
   }
 }
 
+const maxEmailDraftOffers = 20
+
+function recordEmailDraft(board: Board, seat: DraftSeat, conversation: number, conversationId: string, message: string, draft: EmailDraftHandoff | undefined): void {
+  if (draft === undefined || board.draftSeat !== seat) return
+  const existing = board.snapshot().emailDrafts
+  const id = draft.requestMessageId
+  if (existing.some((one) => one.id === id)) return
+  const next = [...existing, { id, conversation, conversationId, message, draft, status: "pending" as const }].slice(-maxEmailDraftOffers)
+  board.change({ emailDrafts: next })
+}
+
 effect function settleSpoken(board: Board, seat: DraftSeat, selected: number, record: ConversationRecord, result: Extract<TurnResult, { kind: "Replied" }>, spoken: string, resent: boolean, current: boolean!!): void!!(Agent | Chats.Machine) {
   const untold = try untoldReplied(record.id, result.reply, resent)
   if (!(try ownsSeat(board, seat)) || !(try current)) return
@@ -561,6 +573,9 @@ effect function settleSpoken(board: Board, seat: DraftSeat, selected: number, re
     || bound?.id !== record.id || bound?.roomId !== record.roomId) return
   const page = live.page.ticket
   const { userMessageId, messageId, text, failureKind, cloudCode } = result.reply
+  if (failureKind === undefined) {
+    recordEmailDraft(board, seat, selected, record.id, messageId, emailDraftIn(result.reply.actionResults, userMessageId))
+  }
   const lines: Line[] = []
   if (userMessageId !== undefined && userMessageId !== "") lines.push({ id: userMessageId, mine: true, text: spoken })
   if (messageId !== "" && messageId !== userMessageId) {
@@ -658,6 +673,9 @@ effect function settleReplied(input: {
     ? undefined : try offerRecordingSummary({ source: transcript.offered, seat, conversation: chosen,
       conversationId, message: result.reply.messageId }, result.reply.text)
   if (board.draftSeat === seat) board.change({ recordingSummary })
+  if (result.reply.failureKind === undefined) {
+    recordEmailDraft(board, seat, chosen, conversationId, result.reply.messageId, emailDraftIn(result.reply.actionResults, result.reply.userMessageId))
+  }
   fork.detached syncAlphaApps(result.reply.actionResults, { conversation: chosen, message: result.reply.messageId })
   if (enrolled !== undefined && result.reply.userMessageId !== undefined) {
     const replied = streamed(result.clientMessageId)

@@ -140,6 +140,7 @@ export * from "./components/messaging/ConversationRow.tsx";
 export * from "./components/messaging/MessageItem.tsx";
 export * from "./components/messaging/MessagePictureChip.tsx";
 export * from "./components/messaging/ReactionBar.tsx";
+export * from "./components/messaging/RecipientField.tsx";
 export * from "./components/messaging/SmsReviewCard.tsx";
 export * from "./components/settings/SettingsAboutPage.tsx";
 export * from "./components/settings/SettingsAccessRow.tsx";

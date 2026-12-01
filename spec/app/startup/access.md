@@ -113,24 +113,34 @@ pure def busy(s: Access): bool =
   not(s.stalled) and (s.prompting or (s.acted.contains(shownKey(s)) and readOf(s, shownKey(s)).status == R::Loading))
 ```
 
-### Alpha starts, or starts again, with the choices last saved and every asking Android showed, and reads every access again
+### Each time Alpha starts, the walkthrough waits for Startup, with the choices last saved and nothing in flight
 
-Startup says which accesses are offered and whether the image grants them
-ahead. Every reading in flight is dropped, since no answer can cross a
-restart, and so is an asking whose save had not landed. Only once this
-restart is kept can Alpha set up or review access. The account area says
-again whether the owner is set up.
+No answer can cross a restart, so every reading and save in flight is
+dropped, and so is an asking whose save had not landed. The previous
+surface's offered accesses and pending checks are cleared. Startup says
+which accesses to offer when it begins again.
 
 ```quint
+pure def restart(s: Access): Access =
+  { ...initial, grants: s.grants, choices: s.kept, kept: s.kept, ahead: s.ahead, finish: F::restarted(s.finish) }
+```
+
+### Alpha starts, or starts again, with the choices last saved and every asking Android showed, and reads every access again
+
+Startup begins the walkthrough once each time Alpha starts, and says which
+accesses are offered and whether the image grants them ahead. Every
+reading in flight is dropped, since no answer can cross a restart, and so
+is an asking whose save had not landed. Only once this restart is kept can
+Alpha set up or review access. The account area says again whether the
+owner is set up.
+
+```quint
+pure def canBegin(s: Access): bool = not(s.begun)
+
 pure def begin(s: Access, phone: bool, pregrants: bool, now: int): Moved =
   val steps = S::everyKey.filter(key => S::offeredOn(phone, key))
-  val restarted = {
-    ...s, begun: true, steps: steps, pregrants: pregrants, choices: s.kept,
-    reads: Map(), store: R::unread, known: Set(), promptless: Set(), off: Set(), stale: steps,
-    acted: Set(), prompting: false, since: now, stalled: false, notice: Quiet, covered: false,
-    finish: F::restarted(s.finish), look: NotLooking,
-  }
-  { state: restarted, out: List(AccessStarted) }
+  val ready = { ...restart(s), begun: true, steps: steps, pregrants: pregrants, stale: steps, since: now }
+  { state: ready, out: List(AccessStarted) }
 ```
 
 ### A walkthrough an earlier version of Alpha finished counts the accesses it covered as passed, as continued
@@ -248,11 +258,11 @@ pure def alwaysAStepStillReadStalls(s: Access): bool =
     and not(s.stalled) and flow(s, nextKey(s)) == S::Checking) implies canTick(s, s.since + 20000)
 ```
 
-### Nothing is passed, set up or shown before Startup has begun the walkthrough
+### Nothing is set up or shown, and nothing passed but what was saved, before Startup has begun the walkthrough
 
 ```quint
 pure def alwaysNothingShowsBeforeAlphaKnowsWhereItRuns(s: Access): bool =
-  not(s.begun) implies (S::everyKey.forall(key => not(passed(s, key))) and not(setUp(s)) and panel(s) == Hidden)
+  not(s.begun) implies (s.choices == s.kept and not(setUp(s)) and panel(s) == Hidden)
 ```
 
 ### Only choices made are saved
@@ -271,7 +281,7 @@ covered at once.
 
 ```quint
 pure def stepTheWalkthroughNeverGoesBack(before: Access, via: str, after: Access): bool =
-  if (via == "begin") after.choices == before.kept
+  if (via == "begin" or via == "restart") after.choices == before.kept
   else S::everyKey.forall(key =>
     (passed(before, key) implies (passed(after, key) and choiceOf(after, key) == choiceOf(before, key)))
       and ((passed(after, key) and not(passed(before, key))) implies

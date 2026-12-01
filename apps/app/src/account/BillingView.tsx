@@ -16,7 +16,8 @@ import { untimed } from "../runtime/index.vibe";
 import type { PlanOffer } from "@elizaos/cloud";
 import type { InvoiceEntry } from "./bridge.vibe";
 import { formatDate, formatUsdAmount, formatUsdCents, formatUsdMicros } from "./phone.ts";
-import { type AccountRuntime, dismissAccountPortalNotice, openAccountExternal, useAccountShelf, useAccountTimed } from "./useAccount.ts";
+import { openInvoiceLink } from "./machines.vibe";
+import { type AccountRuntime, useAccountShelf, useAccountTimed } from "./useAccount.ts";
 
 const standingLabels: Record<Standing, string> = {
   Checking: "Checking…",
@@ -36,6 +37,7 @@ const billingNotices: Partial<Record<BillingNotice, string>> = {
   CheckoutExpired: "Checkout expired",
   ConfirmUnknown: "Rechecking plan…",
   CheckoutUnavailable: "Checkout unavailable",
+  BrowserUnopened: "Could not open Stripe billing. Try again.",
 };
 
 const changeNotices: Partial<Record<ChangeNotice, string>> = {
@@ -69,11 +71,22 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
   const [referralInput, setReferralInput] = useState("");
   const codeState = codes.state;
   if (!codeState) return null;
+  const redeem = { type: "redeem", code: redeemInput.trim(), signIn, origin: "ByOwner", elsewhere } as const;
+  const applyReferral = { type: "applyReferral", code: referralInput.trim(), signIn, origin: "ByOwner", elsewhere } as const;
 
   return (
     <Card className="space-y-3 p-4">
       <CardTitle>Gift & referral codes</CardTitle>
-      <div className="flex items-end gap-2">
+      <form
+        noValidate
+        className="flex items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!codes.can(redeem)) return;
+          setRedeemInput("");
+          void codes.send(redeem);
+        }}
+      >
         <div className="flex-1 space-y-1">
           <Label htmlFor="account-redeem-code">Redeem code</Label>
           <Input
@@ -84,20 +97,25 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
           />
         </div>
         <Button
+          type="submit"
           size="sm"
           loading={codeState.redeem.outcome === "Sent"}
-          disabled={!codes.can({ type: "redeem", code: redeemInput.trim(), signIn, origin: "ByOwner", elsewhere })}
-          onClick={() => {
-            const value = redeemInput.trim();
-            setRedeemInput("");
-            void codes.send({ type: "redeem", code: value, signIn, origin: "ByOwner", elsewhere });
-          }}
+          disabled={!codes.can(redeem)}
         >
           Redeem
         </Button>
-      </div>
+      </form>
 
-      <div className="flex items-end gap-2">
+      <form
+        noValidate
+        className="flex items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!codes.can(applyReferral)) return;
+          setReferralInput("");
+          void codes.send(applyReferral);
+        }}
+      >
         <div className="flex-1 space-y-1">
           <Label htmlFor="account-referral-code">Friend’s referral code</Label>
           <Input
@@ -108,19 +126,15 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
           />
         </div>
         <Button
+          type="submit"
           size="sm"
           variant="secondary"
           loading={codeState.apply.outcome === "Sent"}
-          disabled={!codes.can({ type: "applyReferral", code: referralInput.trim(), signIn, origin: "ByOwner", elsewhere })}
-          onClick={() => {
-            const value = referralInput.trim();
-            setReferralInput("");
-            void codes.send({ type: "applyReferral", code: value, signIn, origin: "ByOwner", elsewhere });
-          }}
+          disabled={!codes.can(applyReferral)}
         >
           Apply referral
         </Button>
-      </div>
+      </form>
 
       {shelf.referral ? (
         <div className="flex items-center justify-between gap-2 text-sm">
@@ -205,7 +219,7 @@ function OffersAndInvoices({
                       aria-label={`Open invoice ${inv.number ?? inv.id}`}
                       onClick={() => {
                         const url = inv.hostedInvoiceUrl;
-                        if (url) void openAccountExternal(runtime, url);
+                        if (url) runtime.runFork(openInvoiceLink(url));
                       }}
                     >
                       <ExternalLink aria-hidden className="size-3.5" />
@@ -240,12 +254,14 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
 
   const signIn = currentSignIn(sesState);
   const isMember = planState.standing === "Member";
+  const personalCompute = shelf.subscription?.complimentaryCompute && (isMember || planState.standing === "Funded");
   const localAiActive = shelf.aiMode === "local" && !aiOn(planState);
   const otherTier = planState.tier === "Pro" ? "Plus" : "Pro";
   const billingBusy = billState.visit.open || billState.unsettled || billState.confirm.outcome === "Sent";
   const changeBusy = chgState.step !== "Idle" || chgState.unsettled || chgState.leave.showing;
   const codesBusy = codeState.redeem.outcome === "Sent" || codeState.apply.outcome === "Sent" || codeState.unsettled;
-  const parsedFunds = Math.round(Number(fundsAmount));
+  const addFunds = { type: "addFunds", amount: Math.round(Number(fundsAmount)), signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, now: untimed } as const;
+  const canAddFunds = Number.isFinite(addFunds.amount) && billing.can(addFunds);
   const review = billState.review.tag === "PurchaseReview" ? billState.review : undefined;
   const reviewedOffer = review
     ? shelf.offers.find((offer) => (offer.key === "pro_monthly" ? "Pro" : "Plus") === review.tier)
@@ -274,9 +290,10 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
             showLabel
           />
         </div>
-        {!localAiActive ? (
+        {!localAiActive && (!personalCompute || isMember) ? (
           <p className="text-sm text-muted-foreground">{standingLabels[planState.standing]}</p>
         ) : null}
+        {personalCompute ? <p className="text-sm text-muted-foreground">Unlimited cloud chat and speech · Free for life</p> : null}
         {planState.standing === "Grace" && planState.kept.until > 0 ? (
           <p className="text-caption text-muted-foreground">Grace until {formatDate(planState.kept.until)}</p>
         ) : null}
@@ -355,15 +372,6 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         </Banner>
       ) : null}
 
-      {shelf.portalNotice ? (
-        <Banner
-          variant="warn"
-          action={<Button size="sm" variant="ghost" onClick={() => { void dismissAccountPortalNotice(runtime); }}>Dismiss</Button>}
-        >
-          {shelf.portalNotice}
-        </Banner>
-      ) : null}
-
       {changeNotices[chgState.notice] ? (
         <Banner
           variant={chgState.notice === "Changed" || chgState.notice === "Continues" || chgState.notice === "ChangesAtRenewal" || chgState.notice === "Ending" ? "info" : "warn"}
@@ -425,7 +433,14 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
 
       <Card className="space-y-3 p-4">
         <CardTitle>Add credits</CardTitle>
-        <div className="flex items-end gap-2">
+        <form
+          noValidate
+          className="flex items-end gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (canAddFunds) void billing.send(addFunds);
+          }}
+        >
           <div className="flex-1 space-y-1">
             <Label htmlFor="account-funds-amount">Amount ($5 - $1000)</Label>
             <Input
@@ -436,13 +451,13 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
             />
           </div>
           <Button
+            type="submit"
             size="sm"
-            disabled={!Number.isFinite(parsedFunds) || !billing.can({ type: "addFunds", amount: parsedFunds, signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, now: untimed })}
-            onClick={() => { void billing.send({ type: "addFunds", amount: parsedFunds, signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, now: untimed }); }}
+            disabled={!canAddFunds}
           >
             Add funds
           </Button>
-        </div>
+        </form>
       </Card>
 
       <CodesCard runtime={runtime} signIn={signIn} elsewhere={billingBusy || changeBusy} />
