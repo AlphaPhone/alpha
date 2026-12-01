@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "actions": {
+    "allowed": [
+      "REPLY", "IGNORE", "NONE",
+      "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
+      "CALENDAR",
+      "INBOX_READ", "INBOX_COMPOSE_EMAIL",
+      "WORKFLOW",
+      "MAPS_PLACE", "MAPS_WHERE_AM_I", "MAPS_ROUTE", "MAPS_NAVIGATION_START", "MAPS_NAVIGATION_REROUTE", "MAPS_NAVIGATION_STOP",
+      "MAPS_SELECT", "MAPS_SAVE", "MAPS_SHARE", "MAPS_COVERAGE", "MAPS_SAVED",
+      "BROWSER", "BROWSER_BACK", "BROWSER_FORWARD", "BROWSER_RELOAD", "BROWSER_OPEN",
+      "NOTES_LIST", "NOTES_GET", "NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_RESTORE", "NOTES_MOVE",
+      "PROPOSE_DEVICE_ACTION", "VIEWS",
+      "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT",
+      "WALLET",
+      "COMPUTER_USE", "WINDOW", "CLIPBOARD", "COMPUTER_USE_AGENT",
+      "READ", "WRITE", "EDIT", "FILE", "SHELL", "WORKTREE", "WEB_FETCH", "WEB_SEARCH",
+      "PTY_SESSION"
+    ],
+    "refused": {
+      "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action."
+    }
+  },
+  "plugins": {
+    "load": [
+      "@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes",
+      "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser",
+      "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-computeruse",
+      "@elizaos/plugin-coding-tools", "@elizaos/plugin-pty",
+      "@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications",
+      "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface"
+    ],
+    "product": "alpha-apps"
+  }
+}
