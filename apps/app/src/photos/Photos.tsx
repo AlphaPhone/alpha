@@ -1,4 +1,4 @@
-// spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/index.md, "Story: Select photos"; spec/app/photos/index.md, "Story: Change albums from what I am looking at"; spec/app/photos/albums.md, "Story: Keep albums"; spec/app/photos/changes.md, "Story: Change many photos at once"
+// spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/index.md, "Story: Select photos"; spec/app/photos/index.md, "Story: Change albums from what I am looking at"; spec/app/photos/albums.md, "Story: Keep albums"; spec/app/photos/changes.md, "Story: Change many photos at once"; spec/app/photos/index.md, "The chooser takes only a JPEG, PNG or WebP of at most 16 MB"
 import { Effect } from "effect";
 import { Camera, ChevronLeft, ChevronRight, Ellipsis, Folder, Heart, Image, Images, ListChecks, Pencil, Plus, Search, Share2, Trash2, Video, X } from "lucide-react";
 import { useCallback, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -8,7 +8,7 @@ import { useMachine as useTrash } from "../../gen/app__photos__trash.react.ts";
 import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import type { Event, Filter } from "../../gen/app__photos.ts";
+import { chooserTakes, chooserTypes, type Event, type Filter } from "../../gen/app__photos.ts";
 import type { Shelf } from "../../gen/app__photos__albums.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
 import type { Shown, Resident } from "../runtime/ui.tsx";
@@ -50,7 +50,7 @@ function ToolBar({ tools }: { tools: readonly Tool[] }) {
 
 type PhotosProps = Shown<PhotosRuntime>;
 
-const imageTypes = "image/jpeg,image/png,image/webp";
+const imageTypes = chooserTypes.join(",");
 
 const dialogChange = { NoDialog: "Remove", NewAlbum: "Create", RenameAlbum: "Rename", DeleteAlbum: "Delete", ChooseAlbum: "Add" } as const;
 
@@ -105,7 +105,7 @@ function ImageChoice({ runtime, choice, canScan, close, focusTools }: ImageChoic
     const reading = new AbortController();
     readingRef.current = reading;
     setPicture(undefined);
-    if (!imageTypes.split(",").includes(source.type) || source.size === 0 || source.size > 16 * 1024 * 1024) {
+    if (!chooserTakes(source.type, source.size)) {
       setChecking(false);
       setStatus("JPEG, PNG, or WebP · 16 MB max");
       return;

@@ -217,6 +217,20 @@ pure def canCloseImageChoice(s: Photos, choice: int, by: Actor): bool =
 pure def closeImageChoice(s: Photos, choice: int, by: Actor): Photos = { ...s, choosingImage: false }
 ```
 
+### The chooser takes only a JPEG, PNG or WebP of at most 16 MB
+
+A file of another type, an empty one or a larger one is refused with what
+the chooser takes, and nothing of it is prepared.
+
+```quint
+pure val chooserTypes: Set[str] = Set("image/jpeg", "image/png", "image/webp")
+
+pure val chooserMaxBytes = 16777216
+
+pure def chooserTakes(mime: str, bytes: int): bool =
+  chooserTypes.contains(mime) and bytes > 0 and bytes <= chooserMaxBytes
+```
+
 ## Story: Give Photos access
 
 > As the owner, I want Photos to ask for access to my photos once, let me
