@@ -92,6 +92,11 @@ describe("Maps on a phone", () => {
     await press("Retry map");
     await until(alpha, runtime, Screen, (s) => s.link.plane > 2 && s.link.surface === "Broken");
 
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works": the field's Search icon opens the search with the keyboard on its field
+    await press("Search");
+    await until(alpha, runtime, Screen, (s) => s.searching);
+    expect(document.activeElement).toBe(document.querySelector("input[aria-label='Search Maps']"));
+
     // spec/app/maps/index.md, "Only the newest search's answer is shown: results, none, or a failure"
     await typeMapSearch("harbour");
     await enter("Search Maps");
@@ -955,16 +960,33 @@ describe("Maps in a browser", () => {
 
   it("A Calendar event hands Maps its place's words, and Back goes back to the event (spec/app/maps/index.md, \"Story: Come from a Calendar event\")", async () => {
     const world = scene();
+    localStorage.setItem("alpha.maps.saved-places.v1", JSON.stringify({ version: 1, items: [
+      { id: "s1", label: "Studio", coordinate: { latitude: 43.73, longitude: 7.42 }, savedAt: 1 },
+    ] }));
     const { alpha } = await open(world, only("home", "view:Maps", "view:Calendar"));
     await showMaps(alpha);
     const runtime = maps.runtime(alpha);
-    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0);
+    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.saved.length === 1);
+    // spec/app/maps/index.md, "Saved places open from the map or the search"
+    await press("Studio");
+    await until(alpha, runtime, Screen, (s) => s.place !== 0 && s.place === s.saved[0]?.place);
+    await hardware("back");
+    await until(alpha, runtime, Screen, (s) => s.place === 0 && !s.searching);
     // spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"
     await act(async () => { await runtime.runPromise(handedOver("harbour", 7)); });
     await until(alpha, runtime, Screen, (s) => s.searching && s.fromEvent === 7 && s.search.status === "Loaded" && s.results === 2);
     // spec/app/maps/index.md, "Back leaves one mode: navigation to its directions, directions to the place, the place to the search, the search to the map"
     await hardware("back");
     await until(alpha, runtime, Screen, (s) => !s.searching && s.fromEvent === 0);
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Calendar");
+
+    // spec/app/maps/index.md, "Back to the event opens the event Maps came from, once, and not while navigating"
+    await showMaps(alpha);
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Maps");
+    await act(async () => { await runtime.runPromise(handedOver("harbour", 7)); });
+    await until(alpha, runtime, Screen, (s) => s.searching && s.fromEvent === 7 && s.search.status === "Loaded" && s.results === 2);
+    await press("Back to event");
+    await until(alpha, runtime, Screen, (s) => s.fromEvent === 0);
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Calendar");
   });
 
