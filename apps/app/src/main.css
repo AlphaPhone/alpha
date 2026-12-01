@@ -37,7 +37,17 @@ html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
 
 [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page],
 [data-alpha-surface="app"] [role="dialog"] {
-  padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(84px + var(--alpha-safe-bottom, env(safe-area-inset-bottom, 0px)));
+}
+
+:is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered]) [data-alpha-surface="app"] {
+  --alpha-dock-overlap: 0px !important;
+  --alpha-dock-clearance: 0px !important;
+}
+
+:is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered]) [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page],
+:is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered]) [data-alpha-surface="app"] [role="dialog"] {
+  padding-bottom: 0;
 }
 
 body:has([data-alpha-desktop-preview]) {
