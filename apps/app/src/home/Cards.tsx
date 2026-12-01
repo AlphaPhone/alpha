@@ -134,10 +134,6 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
           key="agenda"
           mark={first.overdue ? { kind: "Overdue", count: overdueCount } : dayMark(first.begin)}
           origin={first.overdue ? undefined : where[first.origin]}
-          aria-label={first.overdue
-            ? `Open overdue reminder: ${lead.title}, ${lead.when}${overdueCount > 1 ? `, ${overdueCount} overdue reminders` : ""}`
-            : `Open calendar event: ${lead.title}, ${day(first.begin)}, ${lead.when}`}
-          aria-description={readLine}
           item={lead}
           next={next && following(next, now)}
           readLine={readLine}
@@ -146,7 +142,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
       );
     },
     MessagesCard: () => (
-      <HomeCallsCard key="messages" app="Messages" aria-label={`Open Messages, ${given.waiting.messages || told.messages.length} unread`}
+      <HomeCallsCard key="messages" app="Messages"
         count={given.waiting.messages || told.messages.length} status={given.waiting.messagesAt > 0 ? shortWhen(given.waiting.messagesAt, latest) : ""}
         lines={told.messages} disabled={open("MessagesCard").disabled} onClick={beside ? undefined : () => {
           if (!can({ type: "openCard", kind: "MessagesCard", now })) return;
@@ -154,7 +150,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
         }} />
     ),
     PhoneCard: () => (
-      <HomeCallsCard key="phone" app="Phone" aria-label={given.waiting.phoneSaid ? `Open Phone, ${given.waiting.phoneSaid}` : "Open Phone"}
+      <HomeCallsCard key="phone" app="Phone" said={given.waiting.phoneSaid}
         count={given.waiting.phone || told.phone.length} status={given.waiting.phoneAt > 0 ? shortWhen(given.waiting.phoneAt, latest) : ""}
         lines={told.phone} disabled={open("PhoneCard").disabled} onClick={beside ? undefined : () => {
           if (!can({ type: "openCard", kind: "PhoneCard", now })) return;
@@ -164,7 +160,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
     MailCard: () => {
       const { meta, foot, said } = mailShown(given.mailStatus, Cards.mailCard(told.mail) === "NotUpdated");
       return (
-        <HomeMailCard key="mail" aria-label={`Open Inbox, ${told.mail.unread}${given.mailMore ? "+" : ""} unread`} aria-description={said || undefined}
+        <HomeMailCard key="mail" aria-description={said || undefined}
           unread={told.mail.unread} more={given.mailMore} lines={told.mail.rows} meta={meta} foot={foot} {...open("MailCard")} />
       );
     },
