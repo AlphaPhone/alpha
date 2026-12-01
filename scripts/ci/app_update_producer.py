@@ -347,13 +347,17 @@ def mirror_launcher(directory, source, build_run, build_attempt):
     (directory / "unsigned-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
 
 
+def release_ancestor(older, newer):
+    require(matches(COMMIT, older) and matches(COMMIT, newer), "Invalid release commit")
+    if older != newer:
+        result = gh_json(f"repos/{REPOSITORY}/compare/{older}...{newer}?per_page=1&page=2")
+        require(result["merge_base_commit"]["sha"] == older and result["status"] == "ahead", "Release is outside main history")
+
+
 def private_launcher_source(receipt, build_run, build_attempt):
     prepare = launcher_run(build_run, build_attempt, "workflow_dispatch")
     source = launcher_source(receipt["pushRun"], receipt["pushAttempt"])
-    if prepare["head_sha"] != source["sourceSha"]:
-        comparison = gh_json(f"repos/{REPOSITORY}/compare/{source['sourceSha']}...{prepare['head_sha']}?per_page=1&page=2")
-        require(comparison["merge_base_commit"]["sha"] == source["sourceSha"] and comparison["status"] == "ahead",
-                "Source push is outside the protected build's main history")
+    release_ancestor(source["sourceSha"], prepare["head_sha"])
     obj = launcher_object(source, build_run, build_attempt)
     expected = {**source, "prepareRun": build_run, "prepareAttempt": build_attempt, "bucket": PRIVATE_APK_BUCKET,
                 "object": obj, "generation": receipt["generation"], "bytes": receipt["bytes"],
@@ -398,13 +402,6 @@ def release_job(run, name, conclusion):
     found = [job for job in jobs["jobs"] if job["name"] == name and job["conclusion"] == conclusion]
     require(len(found) == 1 and jobs["total_count"] == len(jobs["jobs"]), f"Expected one {name} job with {conclusion}")
     return found[0]
-
-
-def release_ancestor(older, newer):
-    require(matches(COMMIT, older) and matches(COMMIT, newer), "Invalid release commit")
-    if older != newer:
-        result = gh_json(f"repos/{REPOSITORY}/compare/{older}...{newer}?per_page=1&page=2")
-        require(result["merge_base_commit"]["sha"] == older and result["status"] == "ahead", "Release is outside main history")
 
 
 def release_artifact(run, artifact_id, name, members, expected_digest=None):
