@@ -475,6 +475,48 @@ pure def lawASecondWordOfTheSameIsNoNews(showing: bool): bool = not(news(showing
 pure def lawAReturnIsHeardOnlyFromHidden(wasShowing: bool): bool = news(wasShowing, true) iff not(wasShowing)
 ```
 
+## Story: Hear what my agent tells me on my phone
+
+> As the owner, I want what my agent tells me, such as a new Slack or
+> Telegram message or a draft waiting for my approval, to reach my phone's
+> notifications for the account I am signed in with, and tapping one to
+> open what it is about.
+
+### The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's
+
+The phone mounts eliza's projection of the agent's notices
+(`AgentNotices`) for the account signed in, under a fingerprint of that
+account. Signing out, or another account signing in, retires it: every
+notice it showed comes down, and the next account's notices are shown
+only once that is done. With no account signed in, nothing is shown.
+
+```quint
+pure def agentNoticesShownFor(shown: int, signedIn: int, retired: bool): int =
+  if (signedIn == shown) shown else if (retired) signedIn else 0
+
+pure def lawAgentNoticesShowOnlyTheAccountSignedIn(shown: int, signedIn: int, retired: bool): bool =
+  agentNoticesShownFor(shown, signedIn, retired) == 0 or agentNoticesShownFor(shown, signedIn, retired) == signedIn
+
+pure def lawAnotherAccountWaitsForTheRetirement(shown: int, signedIn: int): bool =
+  signedIn != shown implies agentNoticesShownFor(shown, signedIn, false) == 0
+```
+
+### A tap opens what its notice is about only when the phone showed that notice for the account signed in now
+
+eliza checks the tap before Alpha reads it: a notice the phone showed for
+another account, or one whose tap was already spent, opens nothing. A tap
+that passes names the app's view, and that app decides what it opens
+([Slack](../slack/index.md), "Story: Open Slack from its notice";
+[Telegram](../telegram/index.md), "Story: Open Telegram from its
+notice"). Alpha keeps only the newest tap until its app takes it.
+
+```quint
+pure def agentNoticeTapOpens(postedFor: int, signedIn: int, unspent: bool): bool = signedIn > 0 and postedFor == signedIn and unspent
+
+pure def lawATapOpensOnlyForTheAccountSignedIn(postedFor: int, signedIn: int, unspent: bool): bool =
+  agentNoticeTapOpens(postedFor, signedIn, unspent) implies (postedFor == signedIn and signedIn > 0)
+```
+
 ## Story: Keep my phone's state across restarts
 
 > As the owner, I want what each screen kept to be there after a restart,
