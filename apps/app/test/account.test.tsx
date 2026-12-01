@@ -1082,4 +1082,31 @@ describe("Account", () => {
     await waitFor(runtime, Google.Machine, (g) => g.note === "Disconnected" && g.links.length === 0);
     expect(scene.disconnectedGrantIds).toEqual(["conn-1"]);
   });
+
+  // spec/app/account/provider.md, "Story: See where my requests go"
+  it("keeps AccountPanel at a stable viewport height across tabs so tapping AI never jumps content or triggers Alpha Cloud", async () => {
+    const { alpha, runtime } = await bootFreeAccount();
+
+    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
+
+    const panel = document.querySelector<HTMLElement>("[data-alpha-account-panel]");
+    expect(panel).not.toBeNull();
+    expect(panel?.className).toContain("min-h-[min(65dvh");
+    expect(panel?.className).toContain("overflow-y-auto");
+    const modeBefore = runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode;
+
+    const aiTab = Array.from(document.querySelectorAll('[role="tab"]')).find((el) => el.textContent === "AI") as HTMLElement | undefined;
+    expect(aiTab).toBeDefined();
+    await drawn(() => {
+      aiTab?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "touch", isPrimary: true }));
+      aiTab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+      aiTab?.click();
+    });
+
+    expect(document.body.textContent).toContain("Language Model");
+    expect(document.body.textContent).toContain("Voice");
+    expect(document.body.textContent).not.toContain("Switch to Alpha Cloud?");
+    expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode).toBe(modeBefore);
+  });
 });

@@ -9,6 +9,7 @@ import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe
 import { Machine as Dock } from "../gen/app__assistant__dock.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
+import { openDockSheet, restTyping } from "../src/assistant/assistant.vibe";
 import { AttachmentSources } from "../src/assistant/AttachmentSources.tsx";
 import type { Tab } from "../gen/app__assistant__attachments.ts";
 import type { Dock as DockState } from "../gen/app__assistant__dock.ts";
@@ -373,6 +374,21 @@ describe("Ask Alpha dock and shell navigation", () => {
     await on(scrim(), "pointermove", 260);
     expect((await shell()).assistant).toBe("Sheet");
     await on(scrim(), "pointerup", 260);
+    await lowered();
+
+    await raise();
+    const scrimEl = scrim();
+    expect(scrimEl).not.toBeNull();
+    const touchStart = new Event("touchstart", { bubbles: true, cancelable: true });
+    const touchEnd = new Event("touchend", { bubbles: true, cancelable: true });
+    await underAct(() => {
+      scrimEl?.dispatchEvent(touchStart);
+      scrimEl?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: 40, clientY: 120, pointerId: 12, pointerType: "touch", isPrimary: true }));
+      scrimEl?.dispatchEvent(touchEnd);
+      scrimEl?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: 40, clientY: 120, pointerId: 12, pointerType: "touch", isPrimary: true }));
+    });
+    expect(touchStart.defaultPrevented).toBe(true);
+    expect(touchEnd.defaultPrevented).toBe(true);
     await lowered();
   });
 
@@ -836,4 +852,110 @@ describe("Ask Alpha dock and shell navigation", () => {
     await openConversationSheet(runtime);
     await offersAttachAndSearch();
   });
+
+  // spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"
+  it.each(["Home", "Notes"] as const)("touch tap on Send from %s Typing detent blurs textarea with relatedTarget=null without collapsing before click, sends, and opens Sheet", async (view) => {
+    const world = scene();
+    world.ask.nextReplyChunks = ["Got it."];
+    const { runtime } = await mountDock({ view, over: world, flush: underAct });
+    const shellState = () => runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()));
+    const field = document.querySelector<HTMLTextAreaElement>("textarea[data-alpha-composer]");
+    expect(field).not.toBeNull();
+
+    if (view === "Notes") {
+      const typeBtn = document.querySelector<HTMLButtonElement>("[data-alpha-compact-dock] button[aria-label='Type']");
+      expect(typeBtn).not.toBeNull();
+      await act(async () => {
+        typeBtn?.click();
+        expect(field?.hidden).toBe(false);
+        expect(document.activeElement).toBe(field);
+        await resting(runtime, "Typing");
+      });
+    } else {
+      await act(async () => {
+        field?.focus();
+        await resting(runtime, "Typing");
+      });
+    }
+
+    await typeDraftInComposer(runtime, "hello from small chat");
+
+    const sendBtn = named<HTMLButtonElement>("Send");
+    expect(sendBtn).not.toBeNull();
+    expect(sendBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      sendBtn?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 71, pointerType: "touch", isPrimary: true }));
+      field?.dispatchEvent(new FocusEvent("blur", { bubbles: false, relatedTarget: null }));
+      field?.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+      await runtime.runPromise(Effect.void);
+    });
+
+    expect((await shellState()).assistant).toBe("Typing");
+    expect(named<HTMLButtonElement>("Send")).not.toBeNull();
+
+    await act(async () => {
+      named<HTMLButtonElement>("Send")?.click();
+      await resting(runtime, "Sheet");
+    });
+
+    expect((await shellState()).assistant).toBe("Sheet");
+    expect(detent()).toBe("sheet");
+    await expect.poll(() => world.ask.said).toContain("hello from small chat");
+  });
+
+  // spec/app/assistant/dock.md, "A keyboard closed while typing puts Ask Alpha back on the bar"
+  it("pressing Send and dragging off without clicking disarms the control-press guard so the next outside blur rests Ask Alpha", async () => {
+    const { runtime, field, shellState } = await typingOnHome();
+    await typeDraftInComposer(runtime, "draft text");
+
+    const sendBtn = named<HTMLButtonElement>("Send");
+    expect(sendBtn).not.toBeNull();
+    await underAct(() => {
+      sendBtn?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 72, pointerType: "touch", isPrimary: true }));
+      document.body.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, pointerId: 72, pointerType: "touch", isPrimary: true }));
+    });
+
+    await act(async () => {
+      field?.blur();
+      await resting(runtime, "Bar");
+    });
+    expect((await shellState()).assistant).toBe("Bar");
+  });
+
+  // spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"
+  it("openDockSheet serialized with concurrent restTyping settles on Sheet and never lowers Sheet back to Bar", async () => {
+    const { runtime, shellState } = await typingOnHome();
+
+    await act(async () => {
+      await Promise.all([
+        runtime.runPromise(openDockSheet),
+        runtime.runPromise(restTyping),
+      ]);
+    });
+    expect((await shellState()).assistant).toBe("Sheet");
+
+    await act(async () => {
+      await runtime.runPromise(restTyping);
+    });
+    expect((await shellState()).assistant).toBe("Sheet");
+  });
 });
+
+async function typeDraftInComposer(runtime: DockRuntime, text: string) {
+  await fill("Message Alpha", text);
+  await act(async () => {
+    await runtime.runPromise(Effect.flatMap(Composer, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.editor.text))));
+  });
+}
+
+async function typingOnHome() {
+  const { runtime } = await mountDock({ view: "Home", flush: underAct });
+  const shellState = () => runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()));
+  const field = document.querySelector<HTMLTextAreaElement>("textarea[data-alpha-composer]");
+  await act(async () => {
+    field?.focus();
+    await resting(runtime, "Typing");
+  });
+  return { runtime, field, shellState };
+}
