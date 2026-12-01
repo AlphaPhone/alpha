@@ -1,5 +1,5 @@
 // spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
-import { Exit, type ManagedRuntime } from "effect";
+import { Effect, Exit, type ManagedRuntime } from "effect";
 import { useMemo, useState } from "react";
 import type { Machine as InboxMachine } from "../../gen/app__inbox.effect.vibe";
 import { useMachine as useInbox } from "../../gen/app__inbox.react.ts";
@@ -64,7 +64,7 @@ export function EmailDraftReview({ runtime, board, offer }: EmailDraftReviewProp
   const ready = availability === "ready";
   const selectedAccount = inbox?.selected.account ?? 0;
   const liveFrom = selectedAccount > 0 && inbox?.signedIn && mail.ownerConfirmed() ? mail.email(selectedAccount) : "";
-  const from = liveFrom !== "" ? liveFrom : (offer.from ?? "");
+  const from = offer.status === "pending" ? liveFrom : (offer.from ?? "");
 
   if (offer.status === "opened" || offer.status === "dismissed") {
     const statusText = offer.status === "opened" ? "Opened in Inbox." : "Not sent.";
@@ -85,11 +85,11 @@ export function EmailDraftReview({ runtime, board, offer }: EmailDraftReviewProp
     );
   }
 
-  const settle = (status: "opened" | "dismissed") => {
+  const settle = (status: "opened" | "dismissed", sender: string) => {
     const current = board.snapshot().emailDrafts;
     board.change({
-      emailDrafts: current.map((item) => item.id === offer.id
-        ? { ...item, status, ...(from !== "" ? { from } : {}) }
+      emailDrafts: current.map((item) => item.id === offer.id && item.status === "pending"
+        ? { ...item, status, ...(sender !== "" ? { from: sender } : {}) }
         : item),
     });
   };
@@ -97,9 +97,9 @@ export function EmailDraftReview({ runtime, board, offer }: EmailDraftReviewProp
   const handleOpen = () => {
     if (opening) return;
     setOpening(true);
-    const work = ready ? openEmailDraft(offer.draft) : showInbox();
+    const work = ready ? openEmailDraft(offer.draft, selectedAccount) : Effect.as(showInbox(), undefined);
     void runtime.runPromiseExit(work).then((exit) => {
-      if (Exit.isSuccess(exit) && ready && exit.value) settle("opened");
+      if (Exit.isSuccess(exit) && exit.value !== undefined) settle("opened", exit.value);
     }).finally(() => {
       setOpening(false);
     });
@@ -146,7 +146,7 @@ export function EmailDraftReview({ runtime, board, offer }: EmailDraftReviewProp
           data-alpha-email-decline=""
           disabled={opening}
           className={`${actionClass} bg-accent text-foreground`}
-          onClick={() => settle("dismissed")}
+          onClick={() => settle("dismissed", from)}
         >
           Decline
         </button>

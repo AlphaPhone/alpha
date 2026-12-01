@@ -58,6 +58,8 @@ export interface AccountScene {
   googleDisconnectReauthRequired: boolean;
   googleConnectStatus: number;
   googleStartFails: boolean;
+  /** Whether the phone's own sign-in plugin is there: a plain browser page has none. */
+  phoneSignIn: boolean;
   googleReauthOutcome: "confirmed" | "cancelled" | "failed";
   googleReauthCalls: Array<{ readonly method: string; readonly email?: string }>;
   openExternalFails: boolean;
@@ -193,6 +195,7 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     googleDisconnectReauthRequired: false,
     googleConnectStatus: 200,
     googleStartFails: false,
+    phoneSignIn: true,
     googleReauthOutcome: "confirmed",
     googleReauthCalls: [],
     openExternalFails: false,
@@ -360,7 +363,11 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   const activeAttempts = new Map<number, { secondFactorPending: boolean; reauth: boolean }>();
 
   const elizaSignInFake = plugin<ElizaSignInPlugin, { signInSettled: unknown }>((emit) => {
-    scene.emitSignInSettled = (receipt) => emit("signInSettled", receipt);
+    const googleStarts: ((receipt: unknown) => void)[] = [];
+    scene.emitSignInSettled = (receipt) => {
+      emit("signInSettled", receipt);
+      for (const answer of googleStarts.splice(0)) answer(receipt);
+    };
     const currentAccount = () => scene.signedIn
       ? { signedIn: true, userId: scene.userId, organizationId: scene.organizationId, credentialId: scene.credentialId, keyExpiresAt: scene.keyExpiresAt }
       : { signedIn: false };
@@ -390,7 +397,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         }
         return startCode();
       },
-      startGoogle: () => (scene.googleStartFails ? Promise.reject(rejection("browser-unavailable")) : startCode()),
+      startGoogle: () => (scene.googleStartFails ? Promise.reject(rejection("browser-unavailable")) : new Promise((answer) => googleStarts.push(answer))),
       upgradeMailLease: () => Promise.resolve({ request: ++requestCounter, attempt: ++attemptCounter, verdict: "account-confirmed" }),
       cancelMailLeaseUpgrade: () => Promise.resolve({ cancelled: true }),
       reauthenticate: (options) => {
@@ -466,6 +473,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
 
   const elizaCloudFake = plugin<ElizaCloudPlugin>(() => ({
     async request({ method, target, headers, body }: NativeCloudRequest) {
+      if (target.startsWith("/api/v1/api-keys/")) throw rejection("not-listed");
       if (!scene.signedIn) throw rejection("sign-in-required");
       if (method === "GET" && target.startsWith("/api/v1/billing/invoices?")) {
         throw rejection("not-listed");
@@ -576,7 +584,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
   });
 
   return {
-    ElizaSignIn: elizaSignInFake,
+    ...(scene.phoneSignIn ? { ElizaSignIn: elizaSignInFake } : {}),
     ElizaCloud: elizaCloudFake,
     ElizaAgent: elizaAgentFake,
     AlphaDevice: alphaDeviceFake,

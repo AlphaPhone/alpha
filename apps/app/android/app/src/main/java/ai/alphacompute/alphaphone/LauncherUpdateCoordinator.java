@@ -550,7 +550,7 @@ final class LauncherUpdateCoordinator {
     call.resolve(new JSObject().put("status", "permission-required"));
     return;
    }
-   bridge.openInstallSourceSettings(call, null);
+   bridge.openInstallSourceSettings(call, new JSObject().put("status", "permission-required"));
    return;
   }
   final String manifestSha256 = call.getString("manifestSha256");

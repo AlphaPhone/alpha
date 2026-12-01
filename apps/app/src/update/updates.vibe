@@ -252,31 +252,12 @@ function nextWake(state: Updates.Updates, now: number): Option.Option<number> {
 const schedule = started(effect {
   const updates = try Updates.Machine
   const time = try Time
-  let handed: { readonly version: number; readonly manifest: number; readonly ticket: number } | undefined
   for (;;) {
     const state = try updates.get()
     const now = try time.now()
-    if (
-      (!state.installing && state.deferrals > 0)
-      || state.offer.release.version !== handed?.version
-      || state.offer.manifest !== handed?.manifest
-      || state.check.ticket !== handed?.ticket
-    ) {
-      handed = undefined
-    }
-    const alreadyHanded = handed !== undefined
-      && state.offer.release.version === handed.version
-      && state.offer.manifest === handed.manifest
-      && state.check.ticket === handed.ticket
-    const due: Event | undefined = !alreadyHanded && Updates.canStartAutomatically(state, now) ? { type: "startAutomatically", now: untimed }
+    const due: Event | undefined = Updates.canStartAutomatically(state, now) ? { type: "startAutomatically", now: untimed }
       : Updates.canPoll(state, now) ? { type: "poll", now: untimed } : undefined
-    const taken = due !== undefined && (try contained(updates.send(due), "the update schedule"))
-    if (taken) {
-      if (due?.type === "startAutomatically") {
-        handed = { version: state.offer.release.version, manifest: state.offer.manifest, ticket: state.check.ticket }
-      }
-      continue
-    }
+    if (due !== undefined && (try contained(updates.send(due), "the update schedule"))) continue
     const next = nextWake(state, now)
     const changed = Stream.runHead(Stream.drop(updates.changes, 1))
     if (Option.isSome(next)) try race(Effect.asVoid(changed), time.until(next.value))

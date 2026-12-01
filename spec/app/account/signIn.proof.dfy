@@ -66,28 +66,6 @@ lemma checkCode_ensures(s: SignIn, code: string, now: int, online: bool)
   assert after.out[0] in after.out;
 }
 
-lemma usePasskey_ensures(s: SignIn, now: int, online: bool)
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> alwaysTheRequestFitsTheStep(usePasskey(s, now, online).state))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> alwaysOnlyARequiredPageWaits(usePasskey(s, now, online).state))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> alwaysWrongCodesAreBounded(usePasskey(s, now, online).state))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> alwaysASpentCodeIsNeverChecked(usePasskey(s, now, online).state))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> alwaysTheCodeStepsNameAnAttempt(usePasskey(s, now, online).state))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> alwaysACodeHasAnAddress(usePasskey(s, now, online).state))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> stepEveryRequestTakesTheNextNumber(s, usePasskey(s, now, online).state, usePasskey(s, now, online).out))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> stepAFailedSendKeepsTheAttempt(s, "usePasskey", usePasskey(s, now, online).state))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> stepAskingForAnotherCodeKeepsTheOneInHand(s, "usePasskey", usePasskey(s, now, online).state))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> stepAnAttemptBeginsOnlyWhenACodeWentOut(s, "usePasskey", usePasskey(s, now, online).state))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> stepOnlyAVerifiedAnswerHandsOver(s, "usePasskey", usePasskey(s, now, online).state, usePasskey(s, now, online).out))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> stepOnlyAWrongCodeIsCounted(s, "usePasskey", usePasskey(s, now, online).state))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> stepABrowserReturnIsUsedOnce(s, "usePasskey", usePasskey(s, now, online).state, usePasskey(s, now, online).out))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> stepBackWithdrawsWhatIsInFlight(s, "usePasskey", usePasskey(s, now, online).state, usePasskey(s, now, online).out))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> stepOnlyBackAbandonsAnAttempt(s, "usePasskey", usePasskey(s, now, online).state, usePasskey(s, now, online).out))
-  ensures (inv(s) ==> canUsePasskey(s, now, online) ==> stepErasingLeavesNoAddress(s, "usePasskey", usePasskey(s, now, online).state))
-{
-  var after := usePasskey(s, now, online);
-  assert after.out[0] in after.out;
-}
-
 lemma cancel_ensures(s: SignIn)
   ensures (inv(s) ==> canCancel(s) ==> alwaysTheRequestFitsTheStep(cancel(s).state))
   ensures (inv(s) ==> canCancel(s) ==> alwaysOnlyARequiredPageWaits(cancel(s).state))

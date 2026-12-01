@@ -139,6 +139,8 @@ export service SystemSettings {
   askStartupAccess(access: Access): Option.Option<StartupAccessReading>!!
   /** Whether this verified Alpha image grants its startup permissions ahead. */
   startupPermissionDefaults(): boolean!!
+  /** The phone's locale and whether its clock is set to 24 hours, or none where it could not be read. */
+  localeInfo(): Option.Option<{ readonly locale: string; readonly hour24: boolean }>!!
   /** Whether Android on this phone provides a system updater settings screen. */
   systemUpdaterAvailable(): boolean!!
   /** Android's dialog for the Home role; returns when it closes. Whether Alpha holds the role is read again, never taken from the dialog. */
@@ -468,6 +470,7 @@ export const phoneSystemSettings = Layer.succeed(SystemSettings, {
   startupAccess: (access) => observedStartupAccess(access, false),
   askStartupAccess: askedStartupAccess,
   startupPermissionDefaults: () => Effect.map(hostFacts(), (facts) => Option.getOrUndefined(facts)?.startupPermissionDefaults === true),
+  localeInfo: () => settled(async () => (await systemOf()).getLocaleInfo()),
   systemUpdaterAvailable: () => Effect.map(hostFacts(), (facts) => Option.getOrUndefined(facts)?.systemUpdaterAvailable === true),
   requestHome: () => ignore(tryPromise(async () => (await systemOf()).requestRole({ role: "home" }))),
   open: opening,
@@ -486,6 +489,7 @@ export const browserSystemSettings = Layer.succeed(SystemSettings, {
   startupAccess: (access) => Effect.map(browserAccess(access), Option.map((read) => ({ ...read, requestable: false }))),
   askStartupAccess: () => succeed(Option.none<StartupAccessReading>()),
   startupPermissionDefaults: () => succeed(false),
+  localeInfo: () => succeed(Option.none<{ readonly locale: string; readonly hour24: boolean }>()),
   systemUpdaterAvailable: () => succeed(false),
   requestHome: () => Effect.void,
   open: () => succeed<Opened>("NotAtAll"),

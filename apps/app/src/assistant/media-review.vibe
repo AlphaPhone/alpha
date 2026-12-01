@@ -1509,7 +1509,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
       const chats = try Chats
       try lock.withPermits(1)(effect {
         const chosen = (try chats.get()).chosen
-        const waiting = board.snapshot().media.filter((card) => card.notice !== undefined && card.decision === undefined && card.conversation === chosen)
+        const waiting = board.snapshot().media.filter((card) => card.notice === openFilesNotice && card.decision === undefined && card.conversation === chosen)
         const { context } = try view.get()
         if (waiting.length === 0 || context.sensitive || context.showing.tag !== "App" || context.showing.view !== "Files") return
         const opened = try session()

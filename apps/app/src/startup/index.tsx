@@ -3,23 +3,8 @@ import { Layer } from "effect";
 import { type Resident, type Shown, area } from "../runtime/ui.tsx";
 import { StartupOverlay } from "./Startup.tsx";
 
-export { StartupJournalView, StartupOverlay } from "./Startup.tsx";
-export {
-  StartupDesk,
-  closeAssistant,
-  exitMockMode,
-  resolveConnection,
-  retryAgentConnection,
-  summonAssistant,
-  takeAssistantCall,
-} from "./boot.vibe";
-export {
-  InstanceDesk,
-  answerHandOff,
-  ownerGone,
-  ownerToFront,
-  startInstance,
-} from "./instance.vibe";
+export { StartupJournalView } from "./Startup.tsx";
+export { StartupDesk } from "./boot.vibe";
 export {
   clearJournal,
   harvestExit,
@@ -27,21 +12,11 @@ export {
   recordFailure,
 } from "./journal.vibe";
 export {
-  RecoveryDesk,
-  markPageDrawn,
-  reportPageFailure,
   reportPageLost,
   reportUnbuildable,
   requestReload,
-  requestReloadAnyway,
   requestSwitchHome,
 } from "./recovery.vibe";
-export {
-  AccessDesk,
-  beginWalkthrough,
-  reportFinishTrouble,
-  welcomeOwner,
-} from "./settingsAccess.vibe";
 
 function Screen({ runtime }: Shown<Resident>) {
   return <StartupOverlay runtime={runtime} />;

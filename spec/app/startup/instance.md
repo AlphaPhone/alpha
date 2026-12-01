@@ -5,7 +5,9 @@ icon, a notification, the return from sign-in. There is one page that keeps
 Alpha's state, and a start that lands elsewhere hands itself to that page
 instead of building another. A page is known by its task: Android's Home
 task or an ordinary one, which is fixed for the task's life, so a task
-that is finished and started again is a new one.
+that is finished and started again is a new one. Android decides where a
+start lands before any page runs, so Alpha's Android activity keeps this
+machine itself; no page of Alpha holds it.
 
 ## Story: Stay one Home
 

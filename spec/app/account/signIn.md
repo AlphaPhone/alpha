@@ -33,7 +33,7 @@ import session as S from "./session"
 
 type Entry = OwnerOpened | Required
 type Ended = NotEnded | HandedOver | OwnKeyInstead
-type Factor = Totp | Sms | Passkey
+type Factor = Totp | Sms
 type Step = Closed | Choose | Browser | Code | Second
 type Work = Resting | Sending | Resending | Verifying | Cancelling
 type Verdict = Passed | Created | NeedsSecond | Wrong | Lapsed | Unreachable | Refused
@@ -77,7 +77,7 @@ and the way it was made.
 type SecretCode = str
 type Effect =
   CheckMethods({ check: int }) | OpenBrowser({ tab: int }) | SendCode({ ticket: int, method: S::Method, address: str, keeps: int })
-  | Verify({ ticket: int, attempt: int, code: SecretCode }) | AskPasskey({ ticket: int, attempt: int })
+  | Verify({ ticket: int, attempt: int, code: SecretCode })
   | Withdraw({ ticket: int, tab: int }) | Abandon({ attempt: int }) | DropSignIn
   | Admit({ account: int, method: S::Method, created: bool })
 type Moved = { state: SignIn, out: List[Effect] }
@@ -140,14 +140,13 @@ pure def lawOfflineOffersNothingThatNeedsCloud(method: S::Method, address: str, 
 ```quint
 pure def ticketed(out: List[Effect]): bool =
   out.some(e => match e {
-    | SendCode(x) => true | Verify(x) => true | AskPasskey(x) => true | Withdraw(x) => true | _ => false
+    | SendCode(x) => true | Verify(x) => true | Withdraw(x) => true | _ => false
   })
 
 pure def stepEveryRequestTakesTheNextNumber(before: SignIn, after: SignIn, out: List[Effect]): bool =
   out.every(e => match e {
     | SendCode(x) => x.ticket == after.ticket and after.ticket == before.ticket + 1
     | Verify(x) => x.ticket == after.ticket and after.ticket == before.ticket + 1
-    | AskPasskey(x) => x.ticket == after.ticket and after.ticket == before.ticket + 1
     | Withdraw(x) => x.ticket == after.ticket and after.ticket == before.ticket + 1
     | _ => true
   }) and (ticketed(out) or after.ticket == before.ticket)
@@ -375,7 +374,7 @@ pure def stepAnAttemptBeginsOnlyWhenACodeWentOut(before: SignIn, via: str, after
 
 ```quint
 pure def canCheckCode(s: SignIn, now: int, online: bool): bool =
-  (s.step == Code or (s.step == Second and s.factor != Passkey)) and s.work == Resting and online and not(s.spent) and now < s.expiresAt
+  (s.step == Code or s.step == Second) and s.work == Resting and online and not(s.spent) and now < s.expiresAt
 
 pure def checkCode(s: SignIn, code: SecretCode, now: int, online: bool): Moved =
   { state: { ...s, work: Verifying, ticket: s.ticket + 1, trouble: Fine },
@@ -611,8 +610,8 @@ pure def sometimesTheBrowserTimedOut(s: SignIn): bool = s.trouble == TabExpired 
 ## Story: Pass a second check
 
 > As the owner of an account with a second check, I want to give my
-> authenticator code, a texted code or my passkey, and never to be left
-> on a step I cannot leave.
+> authenticator code or a texted code, and never to be left on a step I
+> cannot leave.
 
 ### A second check has its own ten minutes, however much the code before it had left
 
@@ -624,25 +623,12 @@ pure def lawASecondCheckHasItsOwnTenMinutes(now: int): bool =
   verified(checking, 1, NeedsSecond, 0, Totp, true, now).state.expiresAt == now + secondLife
 ```
 
-### A passkey is asked of the phone, with no code to type
-
-```quint
-pure def canUsePasskey(s: SignIn, now: int, online: bool): bool =
-  s.step == Second and s.factor == Passkey and s.work == Resting and online and now < s.expiresAt
-
-pure def usePasskey(s: SignIn, now: int, online: bool): Moved =
-  { state: { ...s, work: Verifying, ticket: s.ticket + 1, trouble: Fine },
-    out: List(AskPasskey({ ticket: s.ticket + 1, attempt: s.attempt })) }
-```
-
-### A second check can ask for an authenticator code, a texted code or a passkey
+### A second check can ask for an authenticator code or a texted code
 
 ```quint
 pure def sometimesAnAuthenticatorCodeIsAsked(s: SignIn): bool = s.step == Second and s.factor == Totp and s.address != ""
 
 pure def sometimesATextedCodeIsAsked(s: SignIn): bool = s.step == Second and s.factor == Sms
-
-pure def sometimesAPasskeyIsAsked(s: SignIn): bool = s.step == Second and s.factor == Passkey and s.method == S::Google
 ```
 
 ### A second check that ran out returns to the choice

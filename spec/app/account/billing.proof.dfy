@@ -14,6 +14,20 @@ lemma returned_ensures(b: Billing, visit: int, signIn: int, session: string, now
   }
 }
 
+lemma unopened_ensures(b: Billing, visit: int, signIn: int, session: string, now: int)
+  ensures (inv(b) ==> canUnopened(b, visit, signIn, session, now) ==> alwaysTheVisitIsWellFormed(unopened(b, visit, signIn, session, now).state))
+  ensures (inv(b) ==> canUnopened(b, visit, signIn, session, now) ==> stepAReturnIsCheckedNotTrusted(b, "unopened", unopened(b, visit, signIn, session, now).state, unopened(b, visit, signIn, session, now).out))
+  ensures (inv(b) ==> canUnopened(b, visit, signIn, session, now) ==> stepACheckoutIsConfirmedOnceForEachReturn(b, "unopened", unopened(b, visit, signIn, session, now).state, unopened(b, visit, signIn, session, now).out))
+  ensures (inv(b) ==> canUnopened(b, visit, signIn, session, now) ==> stepNothingIsBoughtWhileAnOutcomeIsUnknown(b, unopened(b, visit, signIn, session, now).state, unopened(b, visit, signIn, session, now).out))
+  ensures (inv(b) ==> canUnopened(b, visit, signIn, session, now) ==> stepOnlyCloudSaysACheckoutWasPaid(b, "unopened", unopened(b, visit, signIn, session, now).state))
+  ensures (inv(b) ==> canUnopened(b, visit, signIn, session, now) ==> stepANewSignInLeavesNothingUnderWay(b, "unopened", unopened(b, visit, signIn, session, now).state))
+{
+  if inv(b) && canUnopened(b, visit, signIn, session, now) {
+    var after := unopened(b, visit, signIn, session, now);
+    CheckedNotTrusted(now, b.(visit := app__account__outside_back(b.visit)));
+  }
+}
+
 lemma stopWaiting_ensures(b: Billing, now: int)
   ensures (inv(b) ==> canStopWaiting(b, now) ==> alwaysTheVisitIsWellFormed(stopWaiting(b, now).state))
   ensures (inv(b) ==> canStopWaiting(b, now) ==> stepAReturnIsCheckedNotTrusted(b, "stopWaiting", stopWaiting(b, now).state, stopWaiting(b, now).out))
