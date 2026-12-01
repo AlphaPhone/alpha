@@ -323,12 +323,23 @@ describe("Account", () => {
     await waitFor(runtime, Binding.Machine, (b) => b.ticket > bound.ticket && b.status === "Unbound");
     scene.credentialId = credential;
 
+    // spec/app/account/plan.md, "A new sign-in, or signing out, starts the plan from nothing, and a sign-in is checked at once"
+    const beforeExit = Promise.withResolvers<void>();
+    scene.holdSnapshot = beforeExit.promise;
+    const exitingSignIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "checkNow", signIn: exitingSignIn })));
+    await vi.waitFor(() => expect(scene.holdSnapshot).toBeUndefined());
+
     // spec/app/account/session.md, "Story: Sign out"
     await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "askSignOut" })));
     await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "confirmSignOut", busy: false, now: untimed })));
     await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "SignedOut" && s.work === "Resting");
     await waitFor(runtime, Binding.Machine, (b) => b.status === "Unbound" && !b.cloud && b.signIn === 0);
     await waitFor(runtime, Google.Machine, (g) => g.links.length === 0);
+    beforeExit.resolve();
+    await drawn(() => runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 5 })));
+    const signedOut = await runtime.runPromise(AccountShelf.use((shelf) => Effect.sync(() => shelf.snapshot())));
+    expect([signedOut.snapshot, signedOut.subscription]).toEqual([undefined, undefined]);
     expect(scene.signOutCalls).toBe(1);
   });
 

@@ -33,7 +33,7 @@ const InvoicePageSchema = Schema.Struct({
   nextCursor: Schema.NullOr(Schema.String),
 })
 
-type PlanPorts = Cloud | AccountShelf | Time | Session.Machine | Billing.Machine | Change.Machine | Codes.Machine
+type PlanPorts = Cloud | AccountShelf | Time | Session.Machine | Plan.Machine | Billing.Machine | Change.Machine | Codes.Machine
 
 function usagePercentOf(granted: number, available: number): number {
   if (granted <= 0) return -1
@@ -59,6 +59,9 @@ effect function checkCloudPlan(ticket: number): Plan.Event!!PlanPorts {
       try: () => cloud.client.snapshot(),
       catch: (cause) => cause instanceof CloudError ? cause : networkError(cause),
     }), "10 seconds")
+    if (Session.currentSignIn(try session.get()) !== signIn || !Plan.canChecked(try (try Plan.Machine).get(), ticket, signIn)) {
+      return { type: "unanswered", ticket, online, signIn, now: untimed } satisfies Plan.Event
+    }
     const view = subscriptionView(snap, nowMs)
     const sponsored = view.complimentaryCompute !== undefined && view.usable
     try shelf.update((now) => ({ ...now, snapshot: snap, subscription: view }))
