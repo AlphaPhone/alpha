@@ -98,8 +98,10 @@ public class AlphaSlackOAuthPluginTest {
    var plugin = new AlphaSlackOAuthPlugin();
    var call = new TestCall();
    plugin.launchConsent(call, activity, authorization(STATE), STANDALONE);
-   assertNull(Shadows.shadowOf(activity).getNextStartedActivityForResult());
-   assertNotNull(Shadows.shadowOf(activity).getNextStartedActivity());
+   var opened = Shadows.shadowOf(activity).getNextStartedActivityForResult();
+   assertNotNull(opened);
+   assertEquals(Intent.ACTION_VIEW, opened.intent.getAction());
+   assertEquals(-1, opened.requestCode);
 
    for (Intent invalid : new Intent[] {
        returned(LAUNCHER, STATE, "code=sample"), returned(STANDALONE, AGENT_STATE, "code=sample"),
