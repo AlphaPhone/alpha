@@ -26,7 +26,7 @@ export type MapCamera =
   | { kind: "keep" }
   | { kind: "follow"; key: string; at: MapPoint }
   | { kind: "centre"; key: string; at: MapPoint; zoom: number; lift?: number }
-  | { kind: "fit"; key: string; points: readonly MapPoint[]; maxZoom: number }
+  | { kind: "fit"; key: string; points: readonly MapPoint[]; maxZoom: number; bottom?: number }
   | { kind: "northUp"; key: string };
 
 /** What the map draws: a vector style by its address, or the provider's raster tiles, fetched by `tile`. */
@@ -261,7 +261,13 @@ function paint(map: MapLibre, painted: Painted, props: MapViewProps, onPin: (key
   else if (camera.kind === "northUp") map.easeTo({ bearing: 0, pitch: 0, duration: motion(350) });
   else if (camera.points.length > 0) {
     const bounds = camera.points.reduce((b, p) => b.extend([p.lng, p.lat]), new maplibregl.LngLatBounds());
-    map.fitBounds(bounds, { padding: props.fitPadding ?? 48, maxZoom: camera.maxZoom, duration: motion(350) });
+    const pad = props.fitPadding ?? 48;
+    const height = map.getContainer().clientHeight;
+    const maxBottom = height > 0 ? Math.max(pad, height - pad - 120) : pad;
+    const padding = camera.bottom === undefined
+      ? pad
+      : { top: pad, left: pad, right: pad, bottom: Math.min(maxBottom, Math.max(pad, camera.bottom)) };
+    map.fitBounds(bounds, { padding, maxZoom: camera.maxZoom, duration: motion(350) });
   }
 }
 
@@ -303,10 +309,13 @@ export function MapView(props: MapViewProps) {
     try {
       maplibregl.setWorkerUrl(mapWorkerUrl);
       maplibregl.setWorkerCount(1);
+      const fillZoom = node.clientHeight > 0 ? Math.max(0, Math.log2(node.clientHeight / 512)) : 0;
+      const minZoom = Math.max(chosen.kind === "raster" ? chosen.minZoom : 0, fillZoom);
       instance = new maplibregl.Map({
         container: node, style: styleOf(chosen, protocol, mapLand(node)), attributionControl: false,
-        center: opening === undefined ? [0, 20] : [opening.at.lng, opening.at.lat], zoom: opening?.zoom ?? 1.5,
-        ...(chosen.kind === "raster" ? { minZoom: chosen.minZoom, maxZoom: chosen.maxZoom } : {}),
+        center: opening === undefined ? [0, 20] : [opening.at.lng, opening.at.lat], zoom: Math.max(minZoom, opening?.zoom ?? 1.5),
+        minZoom,
+        ...(chosen.kind === "raster" ? { maxZoom: chosen.maxZoom } : {}),
       });
     } catch {
       if (chosen.kind === "raster") maplibregl.removeProtocol(protocol);

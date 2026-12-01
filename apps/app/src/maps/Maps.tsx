@@ -2,7 +2,7 @@
 import { Alert, cn, dockClearance, focusRing, Input, type MapCamera, MapsChip, MapsPillButton, MapsPlaceRow, MapsRoundButton, MapsSearchBar, MapsSheet, MapsStatusCard, type MapStyle, MapView, Spinner, Toast, ToastRegion } from "@repo/ui";
 import { Effect } from "effect";
 import { ArrowUpDown, Bike, Bus, Car, Check, ChevronLeft, Clock, Coffee, Dumbbell, ExternalLink, Footprints, Fuel, Globe, Info, Link, LocateFixed, Lock, type LucideIcon, Mail, MapPin, Navigation, Phone, RotateCw, Search, Settings, Share2, ShoppingCart, SquarePlus, Star, Utensils, X } from "lucide-react";
-import { type ReactNode, useRef, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, type ReactNode, useRef, useState, useSyncExternalStore } from "react";
 import { Time } from "../runtime/index.vibe";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -159,11 +159,11 @@ function cameraOf(state: State, seen: Seen, store: AtlasStore, following: boolea
   const results = state.place === 0 && state.search.status === "Loaded" ? seen.results.slice(0, state.results) : [];
   const aim = cameraAim(following, way !== undefined, true, spot !== undefined, true, true, results.length);
   if (aim === "FollowPhone" && seen.here !== undefined) return { kind: "follow", key: `here:${seen.here.at.lat}:${seen.here.at.lng}:${recentered}`, at: degreesOf(seen.here.at) };
-  if (aim === "FitRoute" && way !== undefined) return { kind: "fit", key: `route:${state.trip.route}:${state.chosen}`, points: way.line.map(degreesOf), maxZoom: routeMaxZoom };
+  if (aim === "FitRoute" && way !== undefined) return { kind: "fit", key: `route:${state.trip.route}:${state.chosen}`, points: way.line.map(degreesOf), maxZoom: routeMaxZoom, bottom };
   if (aim === "CenterOnPlace" && spot !== undefined) return { kind: "centre", key: `place:${state.place}`, at: degreesOf(spot.at), zoom: placeZoom, lift: liftOver(bottom, launcher) };
   if (aim === "FitResults") {
     const points = results.flatMap((place) => store.spot(place)?.at ?? []).map(degreesOf);
-    return { kind: "fit", key: `results:${state.search.ticket}`, points, maxZoom: resultsMaxZoom };
+    return { kind: "fit", key: `results:${state.search.ticket}`, points, maxZoom: resultsMaxZoom, bottom };
   }
   if (aim === "KeepCamera" && way === undefined && spot === undefined && seen.here !== undefined && seen.showings > 0) {
     return { kind: "centre", key: `me:${seen.showings}`, at: degreesOf(seen.here.at), zoom: placeZoom };
@@ -410,18 +410,22 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
         <div data-host-chrome="" className={cn("absolute top-[var(--alpha-safe-top)] left-3 z-10 in-data-[alpha-launcher]:hidden [&_button]:size-11", now === "Navigating" && "[&_button]:rounded-full [&_button]:bg-background")}><AppBack alpha={alpha} /></div>
       )}
 
-      {now === "Browse" && saved.length > 0 && (
-        <nav aria-label="Saved places" className="absolute inset-x-0 top-[calc(var(--alpha-safe-top)+--spacing(18))] z-10 flex touch-pan-x gap-2 overflow-x-auto px-3 pb-2.5 [scrollbar-width:none] in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(18))]">
-          {saved.map((entry) => (
-            <MapsChip key={entry.place} label={shown(entry.name)} icon={<MapPin />} disabled={!can({ type: "pickSaved", place: entry.place })} onClick={offer(screen, { type: "pickSaved", place: entry.place })} />
-          ))}
-        </nav>
-      )}
-      {(now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" }) && (
-        <button type="button" aria-label="Back to event" onClick={() => void send({ type: "returnToEvent" })}
-          className={cn(focusRing, "absolute top-[calc(var(--alpha-safe-top)+--spacing(17.5))] left-3 z-10 flex h-10 items-center gap-1 rounded-full bg-background pr-3.5 pl-2 text-sm font-semibold shadow-float ring-1 ring-border active:bg-accent dark:shadow-float-dark in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(17.5))] [&_svg]:size-4.5")}>
-          <ChevronLeft aria-hidden />Event
-        </button>
+      {((now === "Browse" && saved.length > 0) || ((now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" }))) && (
+        <div className="pointer-events-none absolute inset-x-0 top-[calc(var(--alpha-safe-top)+--spacing(17.5))] z-10 flex items-start gap-2 px-3 in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(17.5))]">
+          {(now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" }) && (
+            <button type="button" aria-label="Back to event" onClick={() => void send({ type: "returnToEvent" })}
+              className={cn(focusRing, "pointer-events-auto flex h-10 shrink-0 items-center gap-1 rounded-full bg-background pr-3.5 pl-2 text-sm font-semibold shadow-float ring-1 ring-border active:bg-accent dark:shadow-float-dark [&_svg]:size-4.5")}>
+              <ChevronLeft aria-hidden />Event
+            </button>
+          )}
+          {now === "Browse" && saved.length > 0 && (
+            <nav aria-label="Saved places" className="pointer-events-auto flex min-w-0 flex-1 touch-pan-x gap-2 overflow-x-auto pb-2.5 [scrollbar-width:none]">
+              {saved.map((entry) => (
+                <MapsChip key={entry.place} label={shown(entry.name)} icon={<MapPin />} disabled={!can({ type: "pickSaved", place: entry.place })} onClick={offer(screen, { type: "pickSaved", place: entry.place })} />
+              ))}
+            </nav>
+          )}
+        </div>
       )}
 
       {now === "Directions" && spot !== undefined && <DirectionsCard key={`${state.link.account}:${state.place}:${state.startPlace}`} screen={screen} state={state} seen={seen} store={store} spot={spot} kept={kept} saved={saved} coverage={coverage} back={back} locate={myLocation} />}
@@ -446,7 +450,10 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
         <MapsRoundButton tone="night" size="xl" aria-label="Recenter" className="absolute right-4 bottom-34 z-10" onClick={() => { setRecentered((n) => n + 1); void send({ type: "recenter" }); }}><LocateFixed /></MapsRoundButton>
       )}
       {now !== "Navigating" && !hideFloatingForFullSheet && (
-        <div className="absolute right-19 left-4 z-10 flex items-center gap-2 text-xs leading-normal text-foreground transition-[bottom] duration-slow ease-standard motion-reduce:transition-none" style={{ bottom: floatBottom }}>
+        <div
+          className="absolute right-19 bottom-[min(var(--maps-float-bottom),calc(100%_-_176px))] left-4 z-10 flex items-center gap-2 text-xs leading-normal text-foreground transition-[bottom] duration-slow ease-standard motion-reduce:transition-none"
+          style={{ "--maps-float-bottom": `${floatBottom}px` } as CSSProperties}
+        >
           {badgeOnly(state.link)
             ? credits.can({ type: "openInfo" }) && <button type="button" aria-label="Google Maps" className={cn(focusRing, "inline-flex min-h-11 items-center rounded-full bg-background/90 px-3 shadow-sm")} onClick={() => void credits.send({ type: "openInfo" })}><img src={googleMaps} alt="Google Maps" width={98} height={18} className="dark:invert" /></button>
             : (

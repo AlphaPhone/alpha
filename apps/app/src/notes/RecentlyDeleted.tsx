@@ -1,5 +1,5 @@
 // spec/app/notes/trash.md, "Story: Delete a note and get it back"; spec/app/notes/trash.md, "Story: Erase for good"; spec/app/notes/trash.md, "Story: Leave Recently deleted"
-import { Alert, AppHeader, Button, cn, dockClearance, NoteRow, Sheet, SheetContent, Spinner } from "@repo/ui";
+import { Alert, AppHeader, Button, cn, dockClearance, EmptyState, NoteRow, Sheet, SheetContent, Spinner } from "@repo/ui";
 import { ChevronLeft, Trash2 } from "lucide-react";
 import type * as Trash from "../../gen/app__notes__trash.ts";
 import { useMachine as useTrash } from "../../gen/app__notes__trash.react.ts";
@@ -72,18 +72,22 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
           <span>Recording deletion needs review</span>
           <Button variant="ghost" size="sm" onClick={() => void recovery.send(showRecording, "Owner")}>Review</Button>
         </Alert>}
-        <ul aria-label="Recently deleted notes">
-          {state.entries.map((entry) => {
-            const note = noteAt(entry.id);
-            if (note === undefined) return null;
-            const view = { type: "openEntry", id: entry.id } as const;
-            const description = deletionDate(entry.at);
-            return <li key={entry.id}>
-              <NoteRow title={titleOf(note)} date="" preview={description} aside="" aria-label={titleOf(note)} aria-description={description}
-                disabled={!can(view)} onClick={() => send(view)} />
-            </li>;
-          })}
-        </ul>
+        {state.read.status === "Loaded" && state.entries.length === 0 && !recordingNeedsReview ? (
+          <EmptyState icon={<Trash2 />} title="No recently deleted notes" />
+        ) : (
+          <ul aria-label="Recently deleted notes">
+            {state.entries.map((entry) => {
+              const note = noteAt(entry.id);
+              if (note === undefined) return null;
+              const view = { type: "openEntry", id: entry.id } as const;
+              const description = deletionDate(entry.at);
+              return <li key={entry.id}>
+                <NoteRow title={titleOf(note)} date="" preview={description} aside="" aria-label={titleOf(note)} aria-description={description}
+                  disabled={!can(view)} onClick={() => send(view)} />
+              </li>;
+            })}
+          </ul>
+        )}
       </div>
     </section>}
     <Sheet open={reviewing || selected !== undefined} onOpenChange={(open) => { if (!open && can(back)) send(back); }}>

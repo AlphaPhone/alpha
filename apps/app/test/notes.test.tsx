@@ -1210,4 +1210,55 @@ describe("Notes", () => {
     await drawn(() => emptyNewNote()?.click());
     await until(alpha, runtime, Editor, (state) => state.showing && state.fresh);
   });
+
+  // spec/app/notes/editor.md, "Story: Write a note"; spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land, as v119's did"; spec/app/notes/trash.md, "A note can be in Recently deleted, can be recovered, and Recently deleted can be empty or unavailable"
+  it("preserves pending checklist text on Turn into text and Done, closes unbound menu after Share, avoids double editor dock padding, and shows empty Recently deleted state", async () => {
+    const world = scene();
+    const { alpha, runtime } = await openLoadedNotes(world);
+
+    await chooseNotesOption("Notes options", "Recently deleted");
+    await until(alpha, runtime, Trash, (state) => state.showing && state.read.status === "Loaded");
+    await rendered(() => expect(document.body.textContent).toContain("No recently deleted notes"));
+    await press("Back to notes");
+    await until(alpha, runtime, Trash, (state) => !state.showing);
+
+    await control("New note");
+    await press("New note");
+    await until(alpha, runtime, Editor, (state) => state.showing && state.fresh);
+    const editorSection = document.querySelector<HTMLElement>("section[data-alpha-subview='notes-editor']");
+    expect(editorSection?.className).not.toContain("pb-[calc(6.25rem+var(--alpha-safe-bottom))]");
+
+    await fill("Title", "Errands");
+    await press("Turn into checklist");
+    await fill("New item", "Oat milk");
+    await press("Turn into text");
+    expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Note']")?.value).toBe("Oat milk");
+
+    await press("Turn into checklist");
+    await fill("New item", "Lemons");
+    await press("Done");
+    await until(alpha, runtime, Editor, (state) => !state.showing && !waiting(state));
+    const saved = world.notes.notes.find((row) => row.title === "Errands");
+    const savedItems = Array.isArray(saved?.format?.data.items)
+      ? saved.format.data.items.map((item) => (typeof item === "object" && item !== null && "t" in item && typeof item.t === "string" ? item.t : ""))
+      : [];
+    expect(savedItems).toEqual(["Oat milk", "Lemons"]);
+
+    await until(alpha, runtime, List, (state) => state.read.status === "Loaded");
+    await control("Open Errands");
+    await press("Open Errands");
+    await until(alpha, runtime, Editor, (state) => state.showing && !state.fresh && !waiting(state));
+    await fill("New item", "Bread");
+    await press("Add item");
+    await until(alpha, runtime, Editor, (state) => waiting(state));
+
+    await drawn(() => button("More")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+    await later(alpha, 800);
+    await until(alpha, runtime, Editor, (state) => !waiting(state));
+    await drawn(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((row) => row.textContent?.trim() === "Share")?.click());
+    await rendered(() => expect(button("Close share")).toBeDefined());
+    await pressOnTop("Close share");
+    await hardware("back");
+    await rendered(() => expect(document.querySelector('[role=menu][aria-label="Note actions"]')).toBeNull());
+  });
 });

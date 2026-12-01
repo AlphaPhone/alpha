@@ -1014,4 +1014,43 @@ describe("Maps in a browser", () => {
     expect([world.platform.network.asked.length, store.snapshot().here]).toEqual([1, { at: { lat: 51_500_000, lng: -120_000 }, accuracy: 40, approximate: true }]);
     expect(document.body.textContent).not.toContain("No location fix");
   });
+
+  // spec/app/maps/index.md, "Story: Come from a Calendar event"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/maps/credits.md, "Story: See the map for what I am looking at"
+  it("keeps Back to event in the shared chip row, focuses Search Maps on icon tap, clamps credits bottom, and avoids nested sheet scrollers", async () => {
+    const world = scene();
+    localStorage.setItem("alpha.maps.saved-places.v1", JSON.stringify({
+      version: 1,
+      items: [{ label: "Studio", coordinate: { latitude: 43.73, longitude: 7.42 } }],
+    }));
+    const { alpha, runtime } = await openMaps(world, (s) => s.link.provider !== 0 && s.saved.length === 1);
+
+    const savedNav = document.querySelector<HTMLElement>("nav[aria-label='Saved places']");
+    expect(savedNav?.parentElement?.className).toContain("flex");
+
+    const creditsRow = document.querySelector<HTMLElement>("section[aria-label='Maps'] > div.right-19");
+    expect(creditsRow?.className).toContain("bottom-[min(var(--maps-float-bottom),calc(100%_-_176px))]");
+    expect(creditsRow?.style.getPropertyValue("--maps-float-bottom")).toBe("124px");
+
+    await press("Search");
+    await until(alpha, runtime, Screen, (s) => s.searching);
+    expect(document.activeElement).toBe(document.querySelector("input[aria-label='Search Maps']"));
+
+    await fill("Search Maps", "gallery");
+    await enter("Search Maps");
+    await until(alpha, runtime, Screen, (s) => s.search.status === "Loaded" && s.results === 1);
+    await press("Harbour Gallery");
+    await until(alpha, runtime, Screen, (s) => s.place !== 0);
+    const placeSheet = document.querySelector<HTMLElement>("section[aria-label='Harbour Gallery']");
+    expect(placeSheet?.className).not.toContain("overflow-y-auto");
+    expect(placeSheet?.className).not.toContain("pb-[calc(--spacing(29)");
+
+    const current = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    await act(async () => {
+      await runtime.runPromise(Effect.ignore(Effect.flatMap(Screen, (screen) => screen.send({ type: "enterFromEvent", meeting: 7, place: current.place }))));
+    });
+    await until(alpha, runtime, Screen, (s) => s.fromEvent === 7);
+    const backEvent = button("Back to event");
+    expect(backEvent?.parentElement?.className).toContain("flex");
+    expect(backEvent?.className).toContain("shrink-0");
+  });
 });

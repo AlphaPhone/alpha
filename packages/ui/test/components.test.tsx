@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mapState = vi.hoisted(() => ({
   markers: [] as { element: HTMLElement; removed: boolean }[],
+  fitBounds: [] as unknown[],
+  containerHeight: 0,
 }));
 
 vi.mock("maplibre-gl", () => {
@@ -32,13 +34,13 @@ vi.mock("maplibre-gl", () => {
     addLayer() {}
     getSource() { return { setData() {} }; }
     easeTo() {}
-    fitBounds() {}
+    fitBounds(_bounds: unknown, options?: unknown) { mapState.fitBounds.push(options); }
     getZoom() { return 14; }
     getBearing() { return 0; }
     getPitch() { return 0; }
     getBounds() { return { getNorth: () => 1, getSouth: () => 0, getEast: () => 1, getWest: () => 0 }; }
     getCanvas() { return { focus() {} }; }
-    getContainer() { return document.body; }
+    getContainer() { return { clientHeight: mapState.containerHeight }; }
     zoomIn() {}
     zoomOut() {}
     remove() {}
@@ -406,5 +408,43 @@ describe("UI component contracts", () => {
     expect([shape(receipt), chip?.parentElement === receipt, chip?.previousElementSibling === receipt?.firstElementChild, chip?.className.includes("flex-1"), chip?.textContent])
       .toEqual([shape(reply), true, true, true, "Latest incoming SMS sender ends in 0132."]);
     expect(shape(reply).slice(0, 2)).toEqual([true, true]);
+  });
+
+  // spec/app/maps/credits.md, "The camera goes to what the owner picked, on every map"
+  it("applies clamped asymmetric bottom padding to fitBounds when fitting map points above a bottom sheet", () => {
+    mapState.fitBounds.length = 0;
+    mapState.containerHeight = 915;
+    const baseProps = {
+      label: "Map",
+      surface: 1,
+      style: { kind: "vector" as const, url: "https://tiles.openfreemap.org/styles/bright" },
+      pins: [],
+      compass: () => false,
+      fitPadding: 48,
+      onReady: noop,
+      onTrouble: noop,
+      onPin: noop,
+      onPress: noop,
+      onPressMove: noop,
+      onPressEnd: noop,
+      onSettled: noop,
+    };
+    render(
+      <MapView
+        {...baseProps}
+        camera={{ kind: "fit", key: "results:1", points: [{ lat: 43.73, lng: 7.42 }], maxZoom: 15, bottom: 534 }}
+      />,
+    );
+    expect(mapState.fitBounds.at(-1)).toMatchObject({ padding: { top: 48, left: 48, right: 48, bottom: 534 }, maxZoom: 15 });
+
+    mapState.containerHeight = 400;
+    render(
+      <MapView
+        {...baseProps}
+        camera={{ kind: "fit", key: "results:2", points: [{ lat: 43.73, lng: 7.42 }], maxZoom: 15, bottom: 534 }}
+      />,
+    );
+    expect(mapState.fitBounds.at(-1)).toMatchObject({ padding: { top: 48, left: 48, right: 48, bottom: 232 }, maxZoom: 15 });
+    mapState.containerHeight = 0;
   });
 });
