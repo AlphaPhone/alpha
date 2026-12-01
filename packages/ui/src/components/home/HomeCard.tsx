@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, type ReactNode, useId } from "react";
 import { cn, launcherRing } from "../../lib/cn.ts";
 import { Card } from "../Card.tsx";
 
@@ -47,7 +47,10 @@ const tones: Record<HomeCardTone, string> = {
  * A card in Home's row: one press opens the app it comes from. The icon, with its count as a badge, sits beside the
  * first of the card's lines; every later line lines up under the first.
  */
-export function HomeCard({ icon, count = 0, countMore = false, variant = "row", className, children, ...props }: HomeCardProps) {
+export function HomeCard({ id, icon, count = 0, countMore = false, variant = "row", className, children, ...props }: HomeCardProps) {
+  const generatedId = useId();
+  const cardId = id ?? generatedId;
+  const textId = `${cardId}-details`;
   const agenda = variant === "agenda";
   return (
     <Card
@@ -63,7 +66,7 @@ export function HomeCard({ icon, count = 0, countMore = false, variant = "row", 
         className,
       )}
     >
-      <button type="button" {...props} data-home-card={variant}>
+      <button id={cardId} type="button" aria-labelledby={`${cardId} ${textId}`} {...props} data-home-card={variant}>
         <span
           aria-hidden
           className={cn(
@@ -78,7 +81,7 @@ export function HomeCard({ icon, count = 0, countMore = false, variant = "row", 
             </span>
           ) : null}
         </span>
-        {children}
+        <span id={textId} className="contents">{children}</span>
       </button>
     </Card>
   );
