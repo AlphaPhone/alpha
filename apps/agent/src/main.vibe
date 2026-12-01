@@ -9,7 +9,7 @@ import {
   type Environment, type Manifest, browserNotesCleanup, browserNotesTranscription, browserNotesTranscriptionLimit, bundledPlugins, calendarEdits, characterAdmitted, cloudModel, controlLeaseLimit, controlLeasePath, controlStopLimit, controlStopPath, corePlugins, entryCarried, gmailChanges, googleAdmitted,
   hostedPlugins, inputAdmitted, localEmbeddings, localLlmActivatePath, localLlmControlLimit, localLlmDeletePath, localLlmModePath, nativeControlInterrupt, nativeControlInterruptLimit, nativeControlObserve, nativeControlObserveLimit, nativeControlReceipt, nativeControlReceiptLimit, nativeDigestAck, nativeDigestAckLimit, nativeDigestQueries, nativeDigestScope, nativeNotesCleanup, nativeNotesCleanupLimit, nativeRoutes, nativeRoutesAdmitted, nativeSpeechRoutes, notesTrashDays, packAdmitted, packEntry, packedFor, packedPlugins, pageQueries, persistMemory, personalDetailSwap,
   launchViews, policyAdmitted, privacyAdmitted, productPluginName, proposalsAdmitted, refusedActions, routeListAdmitted, secretSwap, slackBrokerPath, slackRedirectUri, slackRegistrationPath,
-  telegramIdentityGiven, viewPlugins, viewsAdmitted, walletGetsKey, walletSettings,
+  telegramIdentityGiven, telegramPageBodyLimits, viewPlugins, viewsAdmitted, walletGetsKey, walletSettings,
 } from "../gen/agent.effect.vibe"
 
 module node {
@@ -401,7 +401,7 @@ function routeBodyLimit(route: RouteLine, native: boolean): number | undefined {
     if (route.path === controlLeasePath) return controlLeaseLimit
     if (route.path === controlStopPath) return controlStopLimit
     if (route.path === localLlmModePath || route.path === localLlmActivatePath || route.path === localLlmDeletePath) return localLlmControlLimit
-    return route.path === browserNotesCleanup ? nativeNotesCleanupLimit : undefined
+    return route.path === browserNotesCleanup ? nativeNotesCleanupLimit : telegramPageBodyLimits.find(({ path }) => path === route.path)?.bytes
   }
   if (route.path === nativeDigestAck) return nativeDigestAckLimit
   if (route.path === nativeControlObserve) return nativeControlObserveLimit

@@ -435,8 +435,9 @@ changed since the last event it saw. Telegram (`apps/app/src/telegram/desk.vibe`
 reads the account's status and takes each sign-in step, signs out, lists
 chats by filter, folder and search, reads a chat's history, searches
 messages, sends, edits, deletes, reacts, marks read, mutes, says which chat
-is in front, finds a person by name, reads contacts, and reads and approves
-or declines the agent's proposal. A route an area
+is in front, finds a person by name, and reads and approves or declines
+the agent's proposals. Before an account write reaches Telegram's module,
+the phone applies the module's request body limit in bytes. A route an area
 fakes for want of an agent plugin is not listed: none does today. Each line
 of `apps/agent/host/routes.jsonl` is one route; the pack is refused unless
 that list is this one, and eliza's route gate admits each of its routes.
@@ -638,11 +639,29 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Post, path: "/api/telegram/account/read", stream: false },
   { method: Post, path: "/api/telegram/account/mute", stream: false },
   { method: Get, path: "/api/telegram/account/resolve", stream: false },
-  { method: Get, path: "/api/telegram/account/contacts", stream: false },
   { method: Post, path: "/api/telegram/account/front", stream: false },
   { method: Get, path: "/api/telegram/account/proposals", stream: false },
   { method: Post, path: "/api/telegram/account/proposals/approve", stream: false },
   { method: Post, path: "/api/telegram/account/proposals/decline", stream: false },
+)
+type RequestBodyLimit = { path: str, bytes: int }
+pure val telegramPageBodyLimits: List[RequestBodyLimit] = List(
+  { path: "/api/telegram/account/sign-in/phone", bytes: 1024 },
+  { path: "/api/telegram/account/sign-in/resend", bytes: 1024 },
+  { path: "/api/telegram/account/sign-in/code", bytes: 1024 },
+  { path: "/api/telegram/account/sign-in/password", bytes: 1024 },
+  { path: "/api/telegram/account/sign-in/qr", bytes: 1024 },
+  { path: "/api/telegram/account/sign-in/back", bytes: 1024 },
+  { path: "/api/telegram/account/sign-out", bytes: 64 },
+  { path: "/api/telegram/account/send", bytes: 16384 },
+  { path: "/api/telegram/account/edit", bytes: 16384 },
+  { path: "/api/telegram/account/delete", bytes: 4096 },
+  { path: "/api/telegram/account/react", bytes: 1024 },
+  { path: "/api/telegram/account/read", bytes: 1024 },
+  { path: "/api/telegram/account/mute", bytes: 1024 },
+  { path: "/api/telegram/account/front", bytes: 256 },
+  { path: "/api/telegram/account/proposals/approve", bytes: 256 },
+  { path: "/api/telegram/account/proposals/decline", bytes: 256 }
 )
 pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
 pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), concatRoutes(pageRoutesMessaging, pageRoutesTelegram))
