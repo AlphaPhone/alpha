@@ -1,0 +1,42 @@
+{
+  "key": "alpha/app/account/session@1",
+  "spec": "spec/app/account/session.md",
+  "shape": "065b61bf3ef04c97",
+  "sealed": {
+    "shape": "065b61bf3ef04c97",
+    "state": "dbec15a73ce3f208"
+  },
+  "state": {
+    "account": 913957304,
+    "signIn": 1,
+    "how": "Email",
+    "restored": true,
+    "endsAt": 4102444800000,
+    "created": false,
+    "known": true,
+    "store": {
+      "status": "Loaded",
+      "ticket": 1
+    },
+    "work": "Resting",
+    "deferred": false,
+    "since": 0,
+    "pending": 0,
+    "pendingHow": "Email",
+    "pendingCreated": false,
+    "ending": "ByOwner",
+    "ticket": 0,
+    "leave": {
+      "showing": false,
+      "revision": 1,
+      "shown": 0
+    },
+    "notice": "Quiet",
+    "devices": false,
+    "trouble": "Fine"
+  },
+  "kept": [
+    "account",
+    "signIn"
+  ]
+}
