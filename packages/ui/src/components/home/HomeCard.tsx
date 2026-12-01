@@ -1,4 +1,4 @@
-import { type ComponentProps, type ReactNode, useId } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { cn, launcherRing } from "../../lib/cn.ts";
 import { Card } from "../Card.tsx";
 
@@ -47,11 +47,7 @@ const tones: Record<HomeCardTone, string> = {
  * A card in Home's row: one press opens the app it comes from. The icon, with its count as a badge, sits beside the
  * first of the card's lines; every later line lines up under the first.
  */
-export function HomeCard({ id, icon, iconLabel, count = 0, countMore = false, variant = "row", className, children, ...props }: HomeCardProps) {
-  const generatedId = useId();
-  const cardId = id ?? generatedId;
-  const iconId = `${cardId}-icon`;
-  const textId = `${cardId}-details`;
+export function HomeCard({ iconLabel, icon, count = 0, countMore = false, variant = "row", className, children, ...props }: HomeCardProps) {
   const agenda = variant === "agenda";
   return (
     <Card
@@ -67,10 +63,10 @@ export function HomeCard({ id, icon, iconLabel, count = 0, countMore = false, va
         className,
       )}
     >
-      <button id={cardId} type="button" aria-label={iconLabel} aria-labelledby={`${cardId} ${iconId} ${textId}`} {...props} data-home-card={variant}>
+      <button type="button" {...props} data-home-card={variant}>
         <span
-          id={iconId}
-          aria-hidden
+          role="img"
+          aria-label={iconLabel}
           className={cn(
             "relative row-start-1 flex size-9 items-center justify-center rounded-full [&_svg:not([class*='size-'])]:size-4.5",
             agenda ? "bg-alpha-foreground/16 text-alpha-foreground" : "bg-primary/12 text-primary",
@@ -79,11 +75,11 @@ export function HomeCard({ id, icon, iconLabel, count = 0, countMore = false, va
           {icon}
           {count > 0 ? (
             <span className={cn("absolute -top-1.25 -right-2 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-destructive px-1.25 text-badge leading-none font-bold text-destructive-foreground tabular-nums ring-2", agenda ? "ring-alpha" : "ring-secondary")}>
-              {badgeOf(count, countMore)}{" "}
+              {badgeOf(count, countMore)}
             </span>
           ) : null}
         </span>
-        <span id={textId} className="contents">{children}</span>
+        {children}
       </button>
     </Card>
   );

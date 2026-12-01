@@ -11,16 +11,18 @@ export type HomeCallsCardProps = Omit<ComponentProps<"button">, "children" | "ti
   count: number;
   /** When the newest of them came, beside the first row. */
   status?: string;
+  /** What waits there in words, such as "2 missed calls, 1 voicemail", heard on the icon in place of the count. */
+  said?: string;
 };
 
 const icons = { Messages: <MessageSquare />, Phone: <Phone /> };
 
-const waiting = { Messages: "unread", Phone: "waiting" };
+const nouns = { Messages: "unread", Phone: "waiting" };
 
 /** The Messages or Phone card, on an Alpha image: what waits there; a press opens the app. */
-export function HomeCallsCard({ app, lines, count, status = "", ...props }: HomeCallsCardProps) {
+export function HomeCallsCard({ app, lines, count, status = "", said, ...props }: HomeCallsCardProps) {
   return (
-    <HomeCard iconLabel={`${app}, ${count} ${waiting[app]}`} icon={icons[app]} count={count} {...props}>
+    <HomeCard iconLabel={`${app}, ${said || `${count} ${nouns[app]}`}`} icon={icons[app]} count={count} {...props}>
       <HomeCardLines lines={lines} meta={status ? { text: status, tone: "quiet" } : undefined} />
     </HomeCard>
   );
