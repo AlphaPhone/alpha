@@ -700,7 +700,7 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
   }, 300_000);
 });
 
-it("admits production enrollment and the separate disabled-device ledger for the spare (spec/release/os.md, \"The updater is enabled only when every gate has passed\"; spec/release/os.md, \"A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release\"; spec/release/os.md, \"A private Pixel qualification image requires every disabled-device drill and an applied published release\")", async () => {
+it(`admits production enrollment and the separate disabled-device ledger for the spare (spec/release/os.md, "The updater is enabled only when every gate has passed"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A private Pixel qualification image requires every disabled-device drill and an applied published release")`, async () => {
   const directory = scratch();
   mkdirSync(join(directory, "aosp/release-evidence"), { recursive: true });
   const evidenceFile = (name: string, contents: unknown) => {

@@ -325,12 +325,12 @@ describe("Ask Alpha dock", () => {
     expect(closing.every((height, at) => at === 0 || height <= (closing[at - 1] ?? height) + 1)).toBe(true);
   });
 
-  it("Put the sheet away over its app column in landscape (spec/app/assistant/dock.md, \"Story: Drag Ask Alpha where I want it\")", async () => {
+  it(`Put the sheet away over its app column in landscape (spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it")`, async () => {
     const { open, closing } = await minimizedInPlace(844, 390);
     expect([(open[0] ?? 0) > 400, closing]).toEqual([true, open]);
   });
 
-  it("Put the sheet away where it was drawn in portrait (spec/app/assistant/dock.md, \"Story: Drag Ask Alpha where I want it\")", async () => {
+  it(`Put the sheet away where it was drawn in portrait (spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it")`, async () => {
     const { open, closing } = await minimizedInPlace(390, 844);
     expect(closing).toEqual(open);
   });
@@ -588,7 +588,7 @@ describe("Ask Alpha dock", () => {
     await assertDockOnFrame(555);
   });
 
-  it("Message actions fit a 390-point phone (spec/app/assistant/chats.md, \"Story: Reuse words from a message\")", async () => {
+  it(`Message actions fit a 390-point phone (spec/app/assistant/chats.md, "Story: Reuse words from a message")`, async () => {
     await openPhoneChat([
       { id: "m1", role: "user", text: "What is on my schedule?" },
       { id: "m2", role: "assistant", text: "You have lunch with Ana at 12:30." },
