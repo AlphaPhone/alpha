@@ -587,11 +587,11 @@ effect function volumesOf(): string[]!!Files {
 /** What the Trash of every volume holds. */
 effect function trashed(): Bin.Entry[]!FilesFailed!(Files | Handles | TrashFacts) {
   const numbered = try Handles
-  const read: { volume: string; item: TrashEntry }[] = []
+  const read: { volume: string; item: Extract<TrashEntry, { readonly unreadable?: undefined }> }[] = []
   for (const volume of try volumesOf()) {
     const reply = try called("storageTrashList", (plugin) => plugin.storageTrashList({ volume }))
     if (reply.status !== "ready") throw new FilesFailed({ method: "storageTrashList", cause: reply.status })
-    for (const item of reply.items ?? []) read.push({ volume, item })
+    for (const item of reply.items ?? []) if (item.unreadable !== true) read.push({ volume, item })
   }
   read.sort((a, b) => b.item.deletedAt - a.item.deletedAt)
   const handles = try numbered.many(read.flatMap(({ volume, item }) => [
