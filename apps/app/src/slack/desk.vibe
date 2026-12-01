@@ -150,10 +150,10 @@ function signInOpenings() {
   return {
     begin: advance,
     activeTicket: () => latest.ticket,
-    effect stop() {
-      const retired = latest
+    retire() {
+      const state = latest.browserState
       advance()
-      if (retired.browserState !== undefined) cancelSlackAuthorization(retired.browserState) catch () => undefined
+      return state
     },
   }
 }
@@ -370,8 +370,10 @@ const made = effect {
     accountShown: shownAccount,
     connect,
     effect stopJoining() {
-      try signIns.stop()
+      if (!shown.get().joining) return
+      const state = signIns.retire()
       try show({ joining: false })
+      if (state !== undefined) cancelSlackAuthorization(state) catch () => undefined
     },
     effect signOut(accountId) {
       client.signOut(accountId) catch () => false

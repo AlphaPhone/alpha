@@ -12,6 +12,7 @@ export interface SlackScene {
   signIn: "available" | "unconfigured";
   /** Whether the owner approves Slack's consent, or leaves the browser without answering, which Android never reports. */
   consent: "approves" | "leaves";
+  holdConsentCancel?: Promise<void>;
   /** Approve the open browser request after the owner returns to it. */
   resumeConsent: (() => void) | undefined;
   accountReads: number;
@@ -74,6 +75,9 @@ export function slackConsent(scene: SlackScene, answer: (state: string) => { sta
       const canceled = waiting;
       clear();
       canceled.reject(new Error("Slack authorization canceled"));
+      const held = scene.holdConsentCancel;
+      scene.holdConsentCancel = undefined;
+      await held;
     },
   }));
 }

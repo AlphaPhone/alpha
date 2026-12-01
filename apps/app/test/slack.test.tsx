@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import type { SlackConversationView, SlackMessageView } from "@elizaos/plugin-slack-client";
 import { Effect } from "effect";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
@@ -51,6 +51,9 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(shownText()).toContain("Waiting for Slack"));
     await vi.waitFor(() => expect(world.slack.resumeConsent).toBeDefined());
     const lateBrowserReturn = world.slack.resumeConsent;
+    const cancellation = Promise.withResolvers<void>();
+    world.slack.holdConsentCancel = cancellation.promise;
+    onTestFinished(() => cancellation.resolve());
     // spec/app/slack/index.md, "Android brings the owner back to the Slack surface that opened consent"
     await press("Cancel");
     await vi.waitFor(() => expect(world.slack.resumeConsent).toBeUndefined());
@@ -60,8 +63,11 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     expect({ pending: [...world.slack.started], accounts: world.slack.accounts, reads: world.slack.accountReads })
       .toEqual({ pending: abandoned, accounts: [], reads: accountReads });
     expect(shownText()).toContain("Connect Slack");
-    world.slack.consent = "approves";
     await press("Connect workspace");
+    await vi.waitFor(() => expect(world.slack.resumeConsent).toBeDefined());
+    await drawn(() => cancellation.resolve());
+    expect(shownText()).toContain("Waiting for Slack");
+    await drawn(() => world.slack.resumeConsent?.());
     await vi.waitFor(() => expect(shownText()).toContain("Acme"));
     expect(world.slack.accounts.map((account) => account.teamName)).toEqual(["Acme"]);
     // spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"

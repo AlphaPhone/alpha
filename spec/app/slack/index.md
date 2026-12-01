@@ -44,9 +44,11 @@ without consent settles the attempt that opened it. Other browsers open
 consent in a regular browser tab. Their return link brings the initiating
 Alpha app to the foreground once the pending attempt accepts it. The
 launcher and standalone app have separate return paths. Canceling from
-Alpha retires the native request for that sign-in's state. Both delivery
-channels require the pending route, one matching state and either one code
-or one provider error. A matching return consumes the pending attempt.
+Alpha retires the screen's attempt and sends that same state to retire the
+native request. A delayed acknowledgment leaves any new attempt alone.
+Both delivery channels require the pending route, one matching state and
+either one code or one provider error. A matching return consumes the
+pending attempt.
 A duplicate, an unrelated Android intent or a dismissal from an older tab
 cannot settle another attempt.
 
