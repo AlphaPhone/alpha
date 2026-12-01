@@ -21,7 +21,6 @@ h1[tabindex="-1"]:focus-visible,
   outline: none;
 }
 
-/* Programmatic focus targets (screen titles and regions with tabindex="-1") must not draw a focus ring during touch or pointer navigation. */
 html:not([data-alpha-keyboard]) [tabindex="-1"]:focus,
 html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
   outline: none;

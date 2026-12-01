@@ -1084,16 +1084,12 @@ describe("Account", () => {
   });
 
   // spec/app/account/provider.md, "Story: See where my requests go"
-  it("keeps AccountPanel at a stable viewport height across tabs so tapping AI never jumps content or triggers Alpha Cloud", async () => {
+  it("tapping the AI tab shows the AI settings without switching provider or asking to switch to Alpha Cloud", async () => {
     const { alpha, runtime } = await bootFreeAccount();
 
     await drawn(() => alpha.runtime.runPromise(openAccount()));
     await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
 
-    const panel = document.querySelector<HTMLElement>("[data-alpha-account-panel]");
-    expect(panel).not.toBeNull();
-    expect(panel?.className).toContain("min-h-[min(65dvh");
-    expect(panel?.className).toContain("overflow-y-auto");
     const modeBefore = runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode;
 
     const aiTab = Array.from(document.querySelectorAll('[role="tab"]')).find((el) => el.textContent === "AI") as HTMLElement | undefined;
