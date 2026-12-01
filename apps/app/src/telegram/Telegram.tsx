@@ -32,9 +32,10 @@ import {
 } from "@repo/ui";
 import { ConversationMachine, type ChatKind, type Status, type TelegramChat, type TelegramMessage } from "@elizaos/plugin-telegram-client";
 import type { ManagedRuntime } from "effect";
-import { ArrowLeft, Bell, BellOff, LogOut, MessageSquare, MoreVertical, SquarePen } from "lucide-react";
+import { Bell, BellOff, LogOut, MessageSquare, MoreVertical, SquarePen } from "lucide-react";
 import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
+import { backButton } from "../messaging/back.tsx";
 import { TelegramDesk, type TelegramShown } from "./desk.vibe";
 
 /** The runtime the Telegram screen reads: the Telegram desk Alpha keeps from launch. */
@@ -85,10 +86,6 @@ function useDesk(runtime: TelegramRuntime): { desk: Desk; shown: TelegramShown }
 
 function run(runtime: TelegramRuntime, work: (desk: Desk) => ReturnType<Desk["look"]>): void {
   void runtime.runPromise(work(runtime.runSync(TelegramDesk)));
-}
-
-function backButton(onBack: (() => void) | undefined, label = "Back") {
-  return onBack ? <Button variant="ghost" size="icon" aria-label={label} onClick={onBack}><ArrowLeft /></Button> : undefined;
 }
 
 function Field({ id, label, children }: { id: string; label: string; children: ReactNode }) {

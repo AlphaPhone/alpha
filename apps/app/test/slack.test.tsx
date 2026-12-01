@@ -6,7 +6,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { SlackDesk } from "../src/slack/desk.vibe";
-import { button, closeAll, drawn, fill, only, open, press, pressOnTop, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { slackChanged } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
 
@@ -19,13 +19,6 @@ const conversation = (id: string, patch: Partial<SlackConversationView>): SlackC
 const message = (ts: string, text: string, patch: Partial<SlackMessageView> = {}): SlackMessageView => ({
   ts, user: "U2", userName: "ana", text, replyCount: 0, reactions: [], edited: false, own: false, ...patch,
 });
-const shownText = () => document.body.textContent ?? "";
-
-/** Choose `item` from the menu `trigger` opens, as a keyboard user does. */
-const choose = async (trigger: string, item: string) => {
-  await drawn(() => button(trigger)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
-  await drawn(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => one.textContent === item)?.click());
-};
 
 describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it")', () => {
   it("erases the phone's own sign-in, connects through the phone's browser, reads, writes, approves the agent's draft and signs out", async () => {

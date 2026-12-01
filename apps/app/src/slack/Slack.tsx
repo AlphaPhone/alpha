@@ -30,8 +30,9 @@ import {
 } from "@repo/ui";
 import type { SlackConversationView, SlackDraftView, SlackMessageView, SlackScreenEvent, SlackSection } from "@elizaos/plugin-slack-client";
 import type { ManagedRuntime } from "effect";
-import { ArrowLeft, Bell, BellOff, Hash, LogOut, MessageSquare, Plus, SquarePen } from "lucide-react";
+import { Bell, BellOff, Hash, LogOut, MessageSquare, Plus, SquarePen } from "lucide-react";
 import { useMemo, useState, useSyncExternalStore } from "react";
+import { backButton } from "../messaging/back.tsx";
 import { SlackDesk, type SlackShown } from "./desk.vibe";
 
 /** The runtime the Slack screen reads: the Slack desk Alpha keeps from launch. */
@@ -78,10 +79,6 @@ function useDesk(runtime: SlackRuntime): { desk: Desk; shown: SlackShown } {
 
 function run(runtime: SlackRuntime, work: (desk: Desk) => ReturnType<Desk["look"]>): void {
   void runtime.runPromise(work(runtime.runSync(SlackDesk)));
-}
-
-function backButton(onBack: (() => void) | undefined, label = "Back") {
-  return onBack ? <Button variant="ghost" size="icon" aria-label={label} onClick={onBack}><ArrowLeft /></Button> : undefined;
 }
 
 function Connect({ runtime, shown, onBack }: { runtime: SlackRuntime; shown: SlackShown; onBack?: (() => void) | undefined }) {

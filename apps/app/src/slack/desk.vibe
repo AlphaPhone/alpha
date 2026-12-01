@@ -9,7 +9,7 @@ import { retiredSlackSignIn, slackHandsBack, slackSeenThrough } from "../../gen/
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, type MessagingHomeCardSnapshot } from "../messaging/bridge.vibe"
 import { Agent, Device, type MessagingSlot, Vault, agentHttp, agentOrigin, authorizeSlack } from "../platform/index.vibe"
-import { type Shelf, createShelf, started, together } from "../runtime/index.vibe"
+import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 
 /** What the Slack screen shows: eliza's screen machine, and what the agent answered for it. */
 export interface SlackShown {
@@ -393,12 +393,7 @@ const watching = started(effect {
 const telling = started(effect {
   const desk = try SlackDesk
   const bridge = try MessagingBridge
-  const changes = Stream.callback<SlackShown>((queue) => effect {
-    Queue.offerUnsafe(queue, desk.shown.get())
-    const stop = desk.shown.subscribe(() => { Queue.offerUnsafe(queue, desk.shown.get()) })
-    try addFinalizer(() => sync(stop))
-  })
-  try Stream.runForEach(changes, (now) => sync(() => {
+  try Stream.runForEach(shelfChanges(desk.shown), (now) => sync(() => {
     bridge.publishContext("Slack", contextOf(now, desk.accountShown()))
     bridge.publishHomeCard("Slack", now.card)
     waiting.tell("Slack", now.card.connected && now.card.unread > 0 ? `${now.card.unread} unread` : undefined)
