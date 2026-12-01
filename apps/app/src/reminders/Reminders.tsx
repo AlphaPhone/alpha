@@ -850,7 +850,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     return specId > 0 && can({ type: "toggleFlag", itemId: specId });
   };
 
-  const runVoid = (work: Effect.Effect<unknown, unknown, Resident | RemindersMachines>) => { void runtime.runPromise(work).catch(() => undefined); };
+  const runVoid = (work: Effect.Effect<unknown, unknown, Resident | RemindersMachines>) => { void runtime.runPromise(work); };
   const openSmart = (view: SmartView) => { if (can({ type: "selectSmartView", view })) void send({ type: "selectSmartView", view }); };
   const openCustomList = (list: ReminderListRecord) => {
     const specId = store.specIdForList(list.id);

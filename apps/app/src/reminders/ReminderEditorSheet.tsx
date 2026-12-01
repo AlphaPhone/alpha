@@ -203,12 +203,12 @@ export function ReminderEditorSheet({
 
   function patch(next: Partial<ReminderEditorFields>) {
     if (!canEdit) return;
-    void runtime.runPromise(updateEditorDraft(next)).catch(() => undefined);
+    void runtime.runPromise(updateEditorDraft(next));
   }
 
   function closeEditor(): Promise<boolean> {
     if (!canClose) return Promise.resolve(false);
-    return runtime.runPromise(closeReminderEditor()).catch(() => false);
+    return runtime.runPromise(closeReminderEditor());
   }
 
   async function handleDelete() {
@@ -270,7 +270,7 @@ export function ReminderEditorSheet({
                       type="button"
                       size="sm"
                       className="min-h-11 rounded-full px-4"
-                      onClick={() => { void runtime.runPromise(keepMineReminderDraft()).catch(() => undefined); }}
+                      onClick={() => void runtime.runPromise(keepMineReminderDraft())}
                     >
                       Keep mine
                     </Button>
@@ -281,7 +281,7 @@ export function ReminderEditorSheet({
                       variant="secondary"
                       size="sm"
                       className="min-h-11 rounded-full px-4"
-                      onClick={() => { void runtime.runPromise(takeSavedReminderDraft()).catch(() => undefined); }}
+                      onClick={() => void runtime.runPromise(takeSavedReminderDraft())}
                     >
                       Use saved
                     </Button>
