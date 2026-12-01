@@ -33,7 +33,7 @@ import { rooted, storeKey, together, untimed, whole } from "../src/runtime/index
 import { SignIn as StartupSignInView, useFirstRun } from "../src/startup/SignIn.tsx";
 import { StartupSignIn, checkSignIn, signInClock, signInShelf, startupSignIn } from "../src/startup/signIn.vibe";
 import { engagements } from "../src/update/activity.vibe";
-import { button, closeAll, drawn, fill, press, seen, underAct } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, press, seen, typeInto, underAct } from "./alpha.tsx";
 import { type AccountScene, accountPlatform, accountScene, makeSnapshot } from "./fakes/account.ts";
 
 underAct();
@@ -975,5 +975,99 @@ describe("Account", () => {
     await press("Verify code");
     await waitFor(runtime, Google.Machine, (g) => g.note === "Disconnected" && g.links.length === 0);
     expect(scene.disconnectedGrantIds).toEqual(["conn-1"]);
+  });
+
+  // spec/app/account/provider.md, "Story: See where my requests go"
+  // spec/app/account/provider.md, "Story: Use my own key"
+  // spec/app/account/codes.md, "Story: Redeem a code"
+  // spec/app/account/billing.md, "Story: Pay in the browser"
+  // spec/app/account/signIn.md, "Story: Sign in with a code"
+  it("confirms before deleting a downloaded on-device GGUF model and submits Account forms on Enter", async () => {
+    const deletedModels: string[] = [];
+    let installed = true;
+    const submitInput = async (selector: string, value: string) => {
+      const field = document.querySelector<HTMLInputElement>(selector);
+      expect(field).not.toBeNull();
+      expect(field?.form).not.toBeNull();
+      await drawn(() => { if (field) typeInto(field, value); });
+      await drawn(() => { field?.form?.requestSubmit(); });
+    };
+
+    const { alpha, runtime } = await bootAccount({
+      now: 1_700_000_000_000,
+      signedIn: true,
+      snapshot: makeSnapshot({ nowMs: 1_700_000_000_000, planKey: "free", source: "free", balanceUsdMicros: 0 }),
+      localLlm: () => ({
+        status: () => Promise.resolve({
+          mode: "local",
+          activeModelId: DEFAULT_LOCAL_MODEL_ID,
+          loaded: false,
+          engineAvailable: true,
+          deviceRamMb: 8192,
+          freeDiskMb: 12288,
+          models: [{
+            id: DEFAULT_LOCAL_MODEL_ID,
+            displayName: "Gemma 4 E2B IT (Q4_0)",
+            sizeBytes: 2_841_481_184,
+            installed,
+            active: false,
+            installPhase: installed ? "installed" : "absent",
+          }],
+        }),
+        delete: ({ modelId }: { readonly modelId: string }) => {
+          deletedModels.push(modelId);
+          installed = false;
+          return Promise.resolve({ ok: true });
+        },
+      }),
+    });
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0);
+    await waitFor(runtime, Plan.Machine, (p) => p.standing === "Unfunded");
+    await openAccountTab(alpha, "AI");
+    await vi.waitFor(() => expect(button("Delete")).toBeDefined());
+
+    await press("Delete");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Delete Gemma 4 E2B IT (Q4_0)?"));
+    expect(deletedModels).toEqual([]);
+    await press("Cancel");
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Delete Gemma 4 E2B IT (Q4_0)?"));
+    expect(deletedModels).toEqual([]);
+
+    await press("Delete");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Delete Gemma 4 E2B IT (Q4_0)?"));
+    await press("Delete model");
+    await vi.waitFor(() => expect(deletedModels).toEqual([DEFAULT_LOCAL_MODEL_ID]));
+
+    await press("Add key");
+    await vi.waitFor(() => expect(document.querySelector("#account-provider-key")).not.toBeNull());
+    await submitInput("#account-provider-key", "csk-enter-submit");
+    await waitFor(runtime, Provider.Machine, (p) => p.trouble === "KeyUnchecked" && p.work === "Resting");
+
+    await selectAccountTab("Billing");
+    await waitFor(runtime, Billing.Machine, (b) => b.offers.status === "Loaded");
+    await submitInput("#account-redeem-code", "GIFT-ENTER-1");
+    await waitFor(runtime, Codes.Machine, (c) => c.notice === "Redeemed");
+
+    await submitInput("#account-referral-code", "FRIEND-ENTER-1");
+    await waitFor(runtime, Codes.Machine, (c) => c.notice === "ReferralApplied");
+
+    await submitInput("#account-funds-amount", "25");
+    await waitFor(runtime, Billing.Machine, (b) => b.visit.open && b.goal === "Fund");
+
+    for (const dispose of disposers.splice(0)) await dispose();
+    await closeAll();
+
+    const signedOut = await bootAccount({ signedIn: false });
+    await waitFor(signedOut.runtime, Session.Machine, (s) => s.known && s.account === 0);
+    await drawn(() => signedOut.alpha.runtime.runPromise(openAccount()));
+    await waitFor(signedOut.alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
+    await signedOut.runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
+    await waitFor(signedOut.runtime, SignIn.Machine, (s) => s.step === "Choose" && s.readiness.status === "Loaded");
+
+    await submitInput("#account-signin-address", "enter@alpha.test");
+    await waitFor(signedOut.runtime, SignIn.Machine, (s) => s.step === "Code");
+
+    await submitInput("#account-signin-code", "123456");
+    await waitFor(signedOut.runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
   });
 });

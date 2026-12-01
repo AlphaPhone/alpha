@@ -75,7 +75,18 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
   return (
     <Card className="space-y-3 p-4">
       <CardTitle>Gift & referral codes</CardTitle>
-      <div className="flex items-end gap-2">
+      <form
+        noValidate
+        className="flex items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const value = redeemInput.trim();
+          const next = { type: "redeem", code: value, signIn, origin: "ByOwner", elsewhere } as const;
+          if (!codes.can(next)) return;
+          setRedeemInput("");
+          void codes.send(next);
+        }}
+      >
         <div className="flex-1 space-y-1">
           <Label htmlFor="account-redeem-code">Redeem code</Label>
           <Input
@@ -86,20 +97,27 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
           />
         </div>
         <Button
+          type="submit"
           size="sm"
           loading={codeState.redeem.outcome === "Sent"}
           disabled={!codes.can({ type: "redeem", code: redeemInput.trim(), signIn, origin: "ByOwner", elsewhere })}
-          onClick={() => {
-            const value = redeemInput.trim();
-            setRedeemInput("");
-            void codes.send({ type: "redeem", code: value, signIn, origin: "ByOwner", elsewhere });
-          }}
         >
           Redeem
         </Button>
-      </div>
+      </form>
 
-      <div className="flex items-end gap-2">
+      <form
+        noValidate
+        className="flex items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const value = referralInput.trim();
+          const next = { type: "applyReferral", code: value, signIn, origin: "ByOwner", elsewhere } as const;
+          if (!codes.can(next)) return;
+          setReferralInput("");
+          void codes.send(next);
+        }}
+      >
         <div className="flex-1 space-y-1">
           <Label htmlFor="account-referral-code">Friend’s referral code</Label>
           <Input
@@ -110,19 +128,15 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
           />
         </div>
         <Button
+          type="submit"
           size="sm"
           variant="secondary"
           loading={codeState.apply.outcome === "Sent"}
           disabled={!codes.can({ type: "applyReferral", code: referralInput.trim(), signIn, origin: "ByOwner", elsewhere })}
-          onClick={() => {
-            const value = referralInput.trim();
-            setReferralInput("");
-            void codes.send({ type: "applyReferral", code: value, signIn, origin: "ByOwner", elsewhere });
-          }}
         >
           Apply referral
         </Button>
-      </div>
+      </form>
 
       {shelf.referral ? (
         <div className="flex items-center justify-between gap-2 text-sm">
@@ -418,7 +432,17 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
 
       <Card className="space-y-3 p-4">
         <CardTitle>Add credits</CardTitle>
-        <div className="flex items-end gap-2">
+        <form
+          noValidate
+          className="flex items-end gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!Number.isFinite(parsedFunds)) return;
+            const next = { type: "addFunds", amount: parsedFunds, signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, now: untimed } as const;
+            if (!billing.can(next)) return;
+            void billing.send(next);
+          }}
+        >
           <div className="flex-1 space-y-1">
             <Label htmlFor="account-funds-amount">Amount ($5 - $1000)</Label>
             <Input
@@ -429,13 +453,13 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
             />
           </div>
           <Button
+            type="submit"
             size="sm"
             disabled={!Number.isFinite(parsedFunds) || !billing.can({ type: "addFunds", amount: parsedFunds, signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, now: untimed })}
-            onClick={() => { void billing.send({ type: "addFunds", amount: parsedFunds, signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, now: untimed }); }}
           >
             Add funds
           </Button>
-        </div>
+        </form>
       </Card>
 
       <CodesCard runtime={runtime} signIn={signIn} elsewhere={billingBusy || changeBusy} />
