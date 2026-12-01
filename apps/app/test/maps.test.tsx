@@ -985,14 +985,17 @@ describe("Maps in a browser", () => {
     await showMaps(alpha);
     const runtime = maps.runtime(alpha);
     await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.saved.length === 1);
+    const openEventSearch = async () => {
+      await act(async () => { await runtime.runPromise(handedOver("harbour", 7)); });
+      await until(alpha, runtime, Screen, (s) => s.searching && s.fromEvent === 7 && s.search.status === "Loaded" && s.results === 2);
+    };
     // spec/app/maps/index.md, "Saved places open from the map or the search"
     await press("Studio");
     await until(alpha, runtime, Screen, (s) => s.place !== 0 && s.place === s.saved[0]?.place);
     await hardware("back");
     await until(alpha, runtime, Screen, (s) => s.place === 0 && !s.searching);
     // spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"
-    await act(async () => { await runtime.runPromise(handedOver("harbour", 7)); });
-    await until(alpha, runtime, Screen, (s) => s.searching && s.fromEvent === 7 && s.search.status === "Loaded" && s.results === 2);
+    await openEventSearch();
     // spec/app/maps/index.md, "Back leaves one mode: navigation to its directions, directions to the place, the place to the search, the search to the map"
     await hardware("back");
     await until(alpha, runtime, Screen, (s) => !s.searching && s.fromEvent === 0);
@@ -1001,8 +1004,7 @@ describe("Maps in a browser", () => {
     // spec/app/maps/index.md, "Back to the event opens the event Maps came from, once, and not while navigating"
     await showMaps(alpha);
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Maps");
-    await act(async () => { await runtime.runPromise(handedOver("harbour", 7)); });
-    await until(alpha, runtime, Screen, (s) => s.searching && s.fromEvent === 7 && s.search.status === "Loaded" && s.results === 2);
+    await openEventSearch();
     await press("Back to event");
     await until(alpha, runtime, Screen, (s) => s.fromEvent === 0);
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Calendar");
