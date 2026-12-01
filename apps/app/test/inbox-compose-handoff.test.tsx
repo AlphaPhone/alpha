@@ -10,6 +10,7 @@ import { Machine as Drafts } from "../gen/app__inbox__drafts.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { Mail } from "../src/inbox/gmail.vibe";
 import { Letters } from "../src/inbox/composer.vibe";
 import { emailDraftIn } from "../src/inbox/handoff.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
@@ -115,6 +116,9 @@ describe("emailDraftIn payload validation", () => {
     expect(direct?.to).toEqual(["carol@example.com"]);
     expect(direct?.subject).toBe("");
 
+    for (const address of ["alice@localhost", "a,b@example.com"]) {
+      expect(emailDraftIn([composeActionResult("m1u", { to: [address], subject: "", body: "Hi" })], "m1u")).toBeUndefined();
+    }
     expect(emailDraftIn([composeActionResult("m9u", { to: ["a@b.co"], subject: "S", body: "B" })], "m1u")).toBeUndefined();
     expect(emailDraftIn([composeActionResult("m1u", { to: ["a@b.co"], subject: "Bad\r\nBcc: x@y.co", body: "B" })], "m1u")).toBeUndefined();
     expect(emailDraftIn([composeActionResult("m1u", { to: ["a@b.co\n"], subject: "Ok", body: "B" })], "m1u")).toBeUndefined();
@@ -156,7 +160,21 @@ describe("Ask Alpha inline email draft card", () => {
     expect(recipientItems).toEqual(["alice@example.com", "bob@example.com"]);
     expect(world.inbox.changes).toEqual([]);
 
+    if (askFirst) {
+      await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => Effect.gen(function* () {
+        yield* shell.send({ type: "admit", image: true, contacts: true });
+        yield* shell.send({ type: "openTextAsk", ticket: 1 });
+      }))));
+      await press("Open email draft");
+      await vi.waitFor(() => expect(document.querySelector<HTMLButtonElement>("[data-alpha-email-open='draft']")?.disabled).toBe(false));
+      await expectNoDraftOrSend(alpha, world);
+      await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => Effect.gen(function* () {
+        yield* shell.send({ type: "closeTextAsk", ticket: 1 });
+        yield* shell.send({ type: "textAskClosed", ticket: 1, closed: true });
+      }))));
+    }
     await press("Open email draft");
+    await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.stored && !state.pending);
     await until(alpha, alpha.runtime, Shell, (state) => showing(state, "Inbox") && state.assistant === "Bar");
     const draftState = await alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()));
     expect(draftState.open).toBe(true);
@@ -166,6 +184,25 @@ describe("Ask Alpha inline email draft card", () => {
     expect(words.to).toEqual(["alice@example.com", "bob@example.com"]);
     expect(words.subject).toBe("Project sync");
     expect(words.text).toBe("Hi both,\n\nAre we still on for 3 PM?");
+    expect(world.inbox.changes).toEqual([]);
+  });
+
+  it("keeps the offer pending when the phone cannot save the opened draft (spec/app/inbox/drafts.md, \"Story: Keep my draft on the phone\")", async () => {
+    const world = scene();
+    const { alpha } = await askForEmailDraft(world, true, "Draft an email", "Here is your draft.", { to: ["lena@ruiz.example"], subject: "Lunch", body: "See you soon." });
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-email-open='draft']")).not.toBeNull());
+    const setItem = localStorage.setItem.bind(localStorage);
+    const full = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+      if (key.startsWith("alpha/inbox/letter/")) throw new DOMException("full", "QuotaExceededError");
+      setItem(key, value);
+    });
+    try {
+      await press("Open email draft");
+      await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.unkept && state.full);
+    } finally {
+      full.mockRestore();
+    }
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-email-review='pending'] [data-alpha-email-open='inbox']")).not.toBeNull());
     expect(world.inbox.changes).toEqual([]);
   });
 
@@ -197,12 +234,16 @@ describe("Ask Alpha inline email draft card", () => {
     await expectNoDraftOrSend(alpha, world);
 
     await close();
-    await reopenSheet(world);
+    world.inbox.google = { email: "next@gmail.example", connection: "next-grant", capabilities: ["google.basic_identity", "google.gmail.triage", "google.gmail.send"] };
+    const reopened = await reopenSheet(world);
+    const mail = await reopened.runtime.runPromise(Mail);
+    await until(reopened, reopened.runtime, Inbox, (state) => state.selected.account > 0 && mail.email(state.selected.account) === "next@gmail.example");
 
     await vi.waitFor(() => {
       const restored = document.querySelector("[data-alpha-email-review='dismissed']");
       expect(restored).not.toBeNull();
       expect(restored?.textContent).toContain("Not sent.");
+      expect(restored?.textContent).toContain("From: you@gmail.example");
       expect(restored?.textContent).toContain("lena@ruiz.example");
       expect(restored?.textContent).toContain("Count me in!");
     }, { timeout: 10_000 });
