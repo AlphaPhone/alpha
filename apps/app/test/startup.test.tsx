@@ -322,6 +322,11 @@ describe("startup", () => {
       if (opening === "split") {
         kept.set(key, later);
         localStorage.setItem(key, earlier);
+        kept.delete("alpha.preferences");
+        localStorage.setItem("alpha.browser.device.v1", JSON.stringify({
+          askBeforeAgentActions: true, autoLoadMailImages: false, agentLocationEnabled: false,
+          agentBrowserPageEnabled: true, agentGmailChanges: false, agentCalendarEdits: false,
+        }));
       }
       if (opening === "damaged") {
         kept.delete("alpha.preferences");
@@ -332,8 +337,10 @@ describe("startup", () => {
       const guarded = opening === "uncommitted" || opening === "damaged";
       await until(alpha, alpha.runtime, Preferences, (state) => state.document.read.status === (guarded ? "Failed" : "Loaded"));
       const prefs = await alpha.runtime.runPromise(Preferences.use((service) => service.get()));
+      const shares = opening === "split" ? ["BrowserPage", "TelegramContext", "SlackContext"] : choices.shares;
       expect([prefs.document.read.status, prefs.askFirst, prefs.images, prefs.shares], opening)
-        .toEqual([guarded ? "Failed" : "Loaded", true, false, guarded ? [] : choices.shares]);
+        .toEqual([guarded ? "Failed" : "Loaded", true, false, guarded ? [] : shares]);
+      if (opening === "split") expect(localStorage.getItem("alpha.browser.device.v1")).toBeNull();
       if (canCommit) {
         const install = await alpha.runtime.runPromise(Install);
         const expected = opening === "direct" ? earlier : later;
