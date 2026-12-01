@@ -1318,13 +1318,14 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
   if (bound !== undefined && request?.id !== bound) return null;
   if (a.stage === "Idle") {
     const label = results[a.result];
-    const reportedInSession = reqStore.lastResult(a.filing) === a.result;
-    if (label === undefined || !reportedInSession || (bound === undefined && reqStore.isResultDismissed(a.filing, a.result))) return null;
+    if (label === undefined) return null;
+    // spec/app/calendar/agent.md, "How a change ended shows until the owner dismisses it or the agent proposes the next; a restart keeps it"
+    const dismiss = { type: "dismissResult" } as const;
     return (
       <CalendarNotice
         className={className}
-        actions={bound === undefined ? (
-          <CalendarNoticeAction aria-label="Dismiss calendar notice" onClick={() => reqStore.dismissResult(a.filing, a.result)}>
+        actions={agent.can(dismiss, "Owner") ? (
+          <CalendarNoticeAction aria-label="Dismiss calendar notice" onClick={() => void agent.send(dismiss, "Owner")}>
             <X aria-hidden />
           </CalendarNoticeAction>
         ) : undefined}
