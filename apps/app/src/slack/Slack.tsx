@@ -243,7 +243,6 @@ function SlackMessageTimeline({
   ledger,
   conv,
   onStartEdit,
-  onOpenThread,
 }: {
   messages: ReadonlyArray<SlackMessage>;
   users: ReadonlyMap<string, SlackUser>;
@@ -254,7 +253,6 @@ function SlackMessageTimeline({
   ledger: SlackLedgerStore;
   conv: ReturnType<typeof useConversation>;
   onStartEdit: (ts: number, body: string) => void;
-  onOpenThread: (threadTs: number) => void;
 }) {
   return (
     <div className="flex flex-col divide-y divide-border/40">
@@ -277,7 +275,7 @@ function SlackMessageTimeline({
             time={formatSlackTs(msg.ts)}
             body={msg.text}
             edited={Boolean(msg.edited)}
-            onReply={!isThread && conv.can({ type: "openThread", threadTs: tsNum }) ? () => onOpenThread(tsNum) : undefined}
+            onReply={!isThread && conv.can({ type: "openThread", threadTs: tsNum }) ? () => void conv.send({ type: "openThread", threadTs: tsNum }) : undefined}
             onReact={conv.can({ type: "toggleReact", ts: tsNum, emoji: "thumbsup", add: !reactedThumbs })
               ? () => void conv.send({ type: "toggleReact", ts: tsNum, emoji: "thumbsup", add: !reactedThumbs })
               : undefined}
@@ -287,7 +285,7 @@ function SlackMessageTimeline({
               ? {
                   replyCount,
                   lastReplyTime: msg.latest_reply ? formatSlackTs(msg.latest_reply) : undefined,
-                  onOpen: () => onOpenThread(tsNum),
+                  onOpen: () => void conv.send({ type: "openThread", threadTs: tsNum }),
                 }
               : undefined}
             reactions={reactions.length > 0 ? (
@@ -320,9 +318,6 @@ function SlackChannelView({
   rateNotice,
   liveNotices,
   noticeControls,
-  onOpenThread,
-  onCloseThread,
-  onCloseChannel,
 }: {
   workspaces: ReturnType<typeof useWorkspaces>;
   conv: ReturnType<typeof useConversation>;
@@ -333,9 +328,6 @@ function SlackChannelView({
   rateNotice: string | undefined;
   liveNotices: boolean;
   noticeControls: React.ReactNode;
-  onOpenThread: (threadTs: number) => void;
-  onCloseThread: () => void;
-  onCloseChannel: () => void;
 }) {
   const [editing, setEditing] = useState<{ readonly ts: number; readonly original: string; readonly draft: string } | undefined>(undefined);
   const wsState = workspaces.state;
@@ -348,13 +340,14 @@ function SlackChannelView({
   const channelLabel = channelSummary
     ? (channelSummary.is_im || channelSummary.is_mpim ? channelTitleOf(channelSummary, users, ownerId) : `#${channelSummary.name}`)
     : "Channel";
-  const isMuted = wsState.mutedChannels.includes(convState.channel) || Boolean(channelSummary?.is_muted);
+  const isMuted = wsState.mutedChannels.includes(convState.channel);
   const messages = isThread
     ? ledger.threadMessagesOf(convState.workspace, convState.channel, convState.threadTs)
     : ledger.channelMessagesOf(convState.workspace, convState.channel);
   const target = compState.active;
   const isAlphaBar = compState.barTarget === "AlphaTarget";
-  const stagedText = compState.slot.author === "AlphaWrote" ? ledger.stagedAlphaDraft(target) : undefined;
+  const staged = compState.slot.author === "AlphaWrote" ? ledger.stagedAlphaDraft(target) : undefined;
+  const stagedText = staged?.text;
   const composerValue = editing ? editing.draft : isAlphaBar ? ledger.alphaRequestText(target) : ledger.draftText(target);
   const sendingNow = compState.sendOp.outcome === "Recorded" || compState.sendOp.outcome === "Sent";
 
@@ -367,10 +360,10 @@ function SlackChannelView({
             variant="ghost"
             size="icon"
             aria-label={isThread ? "Back to channel" : "Back to conversations"}
+            disabled={!conv.can(isThread ? { type: "closeThread" } : { type: "closeChannel" })}
             onClick={() => {
               setEditing(undefined);
-              if (isThread) onCloseThread();
-              else onCloseChannel();
+              void conv.send(isThread ? { type: "closeThread" } : { type: "closeChannel" });
             }}
           >
             <ArrowLeft />
@@ -425,7 +418,6 @@ function SlackChannelView({
             ledger={ledger}
             conv={conv}
             onStartEdit={(ts, body) => setEditing({ ts, original: body, draft: body })}
-            onOpenThread={onOpenThread}
           />
         )}
       </main>
@@ -440,6 +432,7 @@ function SlackChannelView({
         context={editing ? { kind: "edit", excerpt: editing.original } : undefined}
         onCancelContext={editing ? () => setEditing(undefined) : undefined}
         broadcast={isThread ? compState.replyBroadcast : undefined}
+        {...(staged?.broadcast ? { broadcastLabel: "Also send to channel (suggested by Alpha)" } : {})}
         onBroadcastChange={isThread && composer.can({ type: "toggleBroadcast", on: !compState.replyBroadcast }, "Owner")
           ? (checked) => void composer.send({ type: "toggleBroadcast", on: checked }, "Owner")
           : undefined}
@@ -450,13 +443,13 @@ function SlackChannelView({
           onEdit: composer.can({ type: "typeDraft", empty: false }, "Owner")
             ? () => {
                 ledger.setDraftText(target, stagedText);
-                ledger.setStagedAlphaDraft(target, undefined);
+                ledger.clearStagedAlphaDraft(target);
                 void composer.send({ type: "typeDraft", empty: false }, "Owner");
               }
             : undefined,
           onUndo: composer.can({ type: "undoAlphaDraft", now: untimed }, "Owner")
             ? () => {
-                ledger.setStagedAlphaDraft(target, undefined);
+                ledger.clearStagedAlphaDraft(target);
                 void composer.send({ type: "undoAlphaDraft", now: untimed }, "Owner");
               }
             : undefined,
@@ -656,7 +649,7 @@ function SlackWorkspaceListView({
             const chNum = ledger.channelNum(activeWorkspace, ch.id);
             const unreadCount = ch.unread_count_display ?? ch.unread_count ?? 0;
             const hasMention = ownerId !== "" && (ch.latest?.text ?? "").includes(`<@${ownerId}>`) && unreadCount > 0;
-            const muted = wsState.mutedChannels.includes(chNum) || Boolean(ch.is_muted);
+            const muted = wsState.mutedChannels.includes(chNum);
             return (
               <ConversationRow
                 key={ch.id}
@@ -808,22 +801,6 @@ export function SlackScreen({ runtime, onBack }: SlackScreenProps) {
         rateNotice={rateNotice}
         liveNotices={liveNotices}
         noticeControls={noticeControls}
-        onOpenThread={(threadTs) => {
-          if (conv.can({ type: "openThread", threadTs })) void conv.send({ type: "openThread", threadTs });
-          if (composer.can({ type: "openTarget", workspace: convState.workspace, channel: convState.channel, threadTs }, "Owner")) {
-            void composer.send({ type: "openTarget", workspace: convState.workspace, channel: convState.channel, threadTs }, "Owner");
-          }
-        }}
-        onCloseThread={() => {
-          if (conv.can({ type: "closeThread" })) void conv.send({ type: "closeThread" });
-          if (composer.can({ type: "openTarget", workspace: convState.workspace, channel: convState.channel, threadTs: 0 }, "Owner")) {
-            void composer.send({ type: "openTarget", workspace: convState.workspace, channel: convState.channel, threadTs: 0 }, "Owner");
-          }
-        }}
-        onCloseChannel={() => {
-          if (conv.can({ type: "closeChannel" })) void conv.send({ type: "closeChannel" });
-          if (composer.can({ type: "closeTarget" }, "Owner")) void composer.send({ type: "closeTarget" }, "Owner");
-        }}
       />
     );
   }
@@ -844,9 +821,6 @@ export function SlackScreen({ runtime, onBack }: SlackScreenProps) {
         const kind = summary ? convKindOf(summary) : "PublicChannel";
         if (conv.can({ type: "openChannel", workspace, channel: channelNum, kind, front: true })) {
           void conv.send({ type: "openChannel", workspace, channel: channelNum, kind, front: true });
-        }
-        if (composer.can({ type: "openTarget", workspace, channel: channelNum, threadTs: 0 }, "Owner")) {
-          void composer.send({ type: "openTarget", workspace, channel: channelNum, threadTs: 0 }, "Owner");
         }
       }}
     />

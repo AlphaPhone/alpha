@@ -147,7 +147,7 @@ baseline.
 ```quint
 pure def qualifiedForEnrollment(s: Os, baseline: ImageRecord, published: int): bool =
   s.enabled and everyGate(s.gates) and allDrillsPassed(s) and s.apply == Steady
-    and s.knownGood == baseline.build and baseline.product == pinned.product and baseline.device == pinned.device
+    and s.knownGood > 0 and s.knownGood == baseline.build and baseline.product == pinned.product and baseline.device == pinned.device
     and baseline.certificate == pinned.certificate and baseline.avb == pinned.avb and not(baseline.wipe)
     and s.applied.contains(published) and published > baseline.build
 ```

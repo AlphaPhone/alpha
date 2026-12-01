@@ -35,6 +35,9 @@ pure def freeze(r: Rollout): Rollout = { ...r, frozen: true }
 
 ### Reading the secrets generates each missing internal secret once, except in a frozen rollout, and they are complete only when every one is there and fits its environment
 
+Each environment supplies its inference cache's HTTPS Redis REST URL and token
+as API Worker secrets. The Worker uses this cache for chat and speech admission.
+
 ```quint
 pure def canReadSecrets(r: Rollout): bool = r.vault == Unread
 

@@ -35,7 +35,7 @@ Run `pnpm test:browser` locally before finalising a PR. Production flag-off bund
 
 ```sh
 pnpm --filter @repo/app android web
-pnpm --filter @repo/app android audit dist
+pnpm --filter @repo/app android audit
 ```
 
 Mocks, fixtures, and developer surfaces require `ELIZA_DEV_ALLOW_TEST_MOCKS=1` (`__ALPHA_TEST_MOCKS__`).
@@ -195,6 +195,10 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
    or trusted tools change, bake a new version and enroll the reviewed image.
 
 ```bash
+ubuntu=$(gcloud compute images describe-from-family ubuntu-2404-lts-amd64 \
+  --project=ubuntu-os-cloud --format=json)
+UBUNTU_IMAGE=$(jq -er '.name' <<< "$ubuntu")
+UBUNTU_IMAGE_ID=$(jq -er '.id' <<< "$ubuntu")
 bash infra/pixel-release/image/bake.sh "$(git rev-parse HEAD)" \
   "$UBUNTU_IMAGE" "$UBUNTU_IMAGE_ID" "$SOURCE_SNAPSHOT" "$SOURCE_SNAPSHOT_ID" \
   "$OTATOOLS_SHA256" "$BAKE_SUBNET" "$NEW_IMAGE_NAME"
@@ -215,7 +219,8 @@ done
 **For each release**, promote the reviewed source to `main` and use the
 [launcher release procedure](../CONTRIBUTING.md#releasing).
 
-1. Review the unsigned candidate and the SHA-256 of its signing plan. Dispatch the
+1. Approve the queued `prepare` run on the main push, then review its unsigned receipt
+   and the SHA-256 of its signing plan. Dispatch the
    launcher workflow's `deliver` operation on `main`, then approve its protected job.
    Obtain the signed APK through the private storage receipt at its exact generation.
 2. On a phone, voice-qualify those exact bytes. Record the APK SHA-256 and every required
@@ -490,6 +495,21 @@ gcloud storage cp "$signature#$generation" owner-resolution.sig
 
 ### OS updater enrollment on GCP
 
+The four cable drills exercise the phone's recovery and slot transitions. The disabled
+Android updater exits before it reads its private journal or collects cached payloads.
+For [cache retention](https://github.com/AlphaPhone/alpha/issues/890), retain the pinned
+SDK test results and the spare's observed storage use under repeated offers. For
+[applied-candidate recovery](https://github.com/AlphaPhone/alpha/issues/891), record
+the release owner's withdrawal policy, the journal and slot observations for applied B
+when its offer changes, and the result of an ordinary reboot.
+
+Collect native updater evidence on an owner-approved isolated spare after all four
+drills and the initial signed production publication. This requires a qualified lab setup
+with an enabled signed baseline, a newer enabled signed target and a controlled HTTPS
+feed. Record the build identities, feed, actual engine decisions and boot outcome.
+The production workflow uses Alpha's public OS feed. Keep fleet enrollment pending
+while the private qualification setup or device evidence is outstanding.
+
 Once the owner has performed the four physical drills and verified the public production OTA,
 record the results and each of the [OS gates](../spec/release/os.md) with
 `pnpm --filter @repo/app aosp os --ledger FILE`. Record each observed result and end the ledger
@@ -522,6 +542,8 @@ After the change reaches `main`, the next qualified launcher publication starts 
 GCP workflow. The builder applies the enrollment against the reviewed makefile and stores its
 receipt. Both the build and signing steps check the compiled updater state in their archives.
 For an enrolled build they also verify the updater's channel URL and certificate digest.
+A stock or test-key phone first needs physical provisioning onto the production release-key
+baseline. A launcher update changes only the app.
 Install this first signed, enabled image once on the backed-up, release-key pilot under the
 physical operator's control. Build, sign and publish a newer compatible OS release through
 the same workflow, then verify that the enrolled pilot downloads, installs and boots that
@@ -552,5 +574,5 @@ See `apps/app/licenses/README.md` for licence inventory inputs and policy.
 ## Generated files
 
 - `gen/` and `apps/app/gen/` are generated from `spec/` by `pnpm gen`.
-- `apps/app/dist/` is the production web bundle audited by `apps/app/scripts/android.ts audit`.
+- `apps/app/.cache/android-web/` is the Android web bundle audited by `apps/app/scripts/android.ts audit`.
 - `apps/app/artifacts/` holds built APKs, R8 mappings, `apk-manifest.json`, and CycloneDX SBOMs.

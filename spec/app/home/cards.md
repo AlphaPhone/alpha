@@ -426,10 +426,11 @@ pure def sometimesAnAgendaOutlivesAFailedRead(c: Cards): bool = c.calendar.items
 
 ### The Messages and Phone cards show their waiting rows, only on an Alpha image, and are not drawn without a row
 
-As v121 drew them, each card leads with how many wait, lists the two newest
-rows (a number's new missed calls as one "Missed" or "Missed · 2" row, an
-unheard voicemail as "Voicemail · 0:42") and closes on when the newest came
-("now", "11m", "6:30 PM", "Fri"), measured against Alpha's latest time.
+Each card shows how many wait as a badge on its app's icon and lists the
+two newest rows, worded as v121 worded them (a number's new missed calls as
+one "Missed" or "Missed · 2" row, an unheard voicemail as "Voicemail ·
+0:42"), with when the newest came ("now", "11m", "6:30 PM", "Fri") beside
+the first, measured against Alpha's latest time.
 
 ```quint
 pure def callsCard(image: bool, rows: List[Row]): Card = if (image and rows.length() > 0) Current else Hidden
@@ -438,14 +439,17 @@ pure def callsCard(image: bool, rows: List[Row]): Card = if (image and rows.leng
 ### The mail card shows the unread count, senders and subjects only, never a message body; marked not up to date when Inbox's page is not, and not drawn without an account or a row
 
 What Inbox loaded is what the card shows: Home reads no mail of its own.
-As the Sunday demo build drew it (Alpha 45f6bed30,
-`apps/app/src/ui/overview/daily-overview.ts:171-198`),
-the card closes on "Open to retry · last updated 10:24 PM" only when Inbox's
-last read or account check failed, on "Updating email…" while Inbox reads
-its page, and otherwise on "Recent email" when
+The unread count is a badge on the card's icon, with "+" when Inbox's page
+did not see every message. Beside the first message the card says
+"Updating…" while Inbox reads its page, and otherwise when Inbox read it
+("10:24 PM", or "Wed, Nov 25 10:24 PM" for an earlier day), marked when it
+is not up to date. Only when Inbox's last read or account check failed does
+a line under the messages say "Open to retry · last updated 10:24 PM", as
+the Sunday demo build said it (Alpha 45f6bed30,
+`apps/app/src/ui/overview/daily-overview.ts:171-198`). The card's spoken
+description says that, or "Updating email…", or else "Recent email" when
 Inbox's page did not see every message, else the account it read, and when
-it was read ("Updated 10:24 PM", or "Updated Wed, Nov 25 10:24 PM" for an
-earlier day).
+it was read ("Updated 10:24 PM").
 
 ```quint
 pure def mailCard(m: Mail): Card =

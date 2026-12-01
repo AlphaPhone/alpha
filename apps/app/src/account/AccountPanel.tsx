@@ -7,6 +7,7 @@ import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts
 import type { AiMode } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { BillingView } from "./BillingView.tsx";
+import { openBillingOffers } from "./machines.vibe";
 import { GoogleView } from "./GoogleView.tsx";
 import type { Profile } from "./profile.vibe";
 import { ProviderView } from "./ProviderView.tsx";
@@ -119,7 +120,7 @@ export function AccountPanel({
       {sigState && sigState.step !== "Closed" ? (
         <SignInView runtime={runtime} />
       ) : (
-        <Tabs defaultValue="overview" className="space-y-3">
+        <Tabs defaultValue="overview" className="space-y-3" onValueChange={(tab) => { if (tab === "billing") runtime.runFork(openBillingOffers()); }}>
           <TabsList className="grid w-full grid-cols-4">
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="billing">Billing</TabsTrigger>

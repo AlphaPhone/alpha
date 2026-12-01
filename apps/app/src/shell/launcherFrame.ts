@@ -8,6 +8,9 @@
  */
 export const launcherTop = "pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(--spacing(11),var(--alpha-safe-top))]";
 
+/** The shell's own header over an app that draws none: as far down as `launcherTop` puts an app's own, by margin. */
+export const launcherHeaderTop = "mt-[var(--alpha-safe-top)] shrink-0 in-data-[alpha-launcher]:mt-[max(--spacing(11),var(--alpha-safe-top))]";
+
 /**
  * The header of an app's first page on the launcher: 56px high, and with no Back its title starts 20px in, as v119's
  * main header did (`template.html:2519,3019,1913`: height 56px, padding 0 8px 0 20px).

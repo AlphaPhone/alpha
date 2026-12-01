@@ -77,6 +77,9 @@ jobs:
           run-id: ${{ inputs.publish_run }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/published
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - name: Bind the published manifest, public channel, delivered bytes and source candidate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -100,16 +103,9 @@ jobs:
             actual=$(curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 "$url" | sha256sum | cut -d' ' -f1)
             test "$actual" = "$expected"
           fi
-          candidate=$(jq -er '.candidateRunId | numbers | tostring | select(test("^[1-9][0-9]*$"))' private-storage-receipt.json)
-          source=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate" | jq -er '
-            select(.head_repository.id == 1396333361 and .path == ".github/workflows/release.yml" and
-            .event == "push" and .conclusion == "success")
-            | .head_sha | select(test("^[0-9a-f]{40}$"))')
+          source=$(python3 "$GITHUB_WORKSPACE/scripts/ci/app_update_producer.py" launcher-delivery-source private-storage-receipt.json)
           gh api "repos/$GITHUB_REPOSITORY/compare/$source...$GITHUB_SHA" |
             jq -e --arg source "$source" '.merge_base_commit.sha == $source and (.status == "ahead" or .status == "identical")'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
       - name: Check the reviewed eligibility file for a private qualification
         if: inputs.purpose == 'qualification'
         run: test -s apps/app/aosp/pixel10a-qualification.json

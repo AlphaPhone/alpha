@@ -1,4 +1,4 @@
-// spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises"; spec/app/shell/gestures.md, "A swipe travels more than 46 points; a sideways one from within 30 points of a side edge, towards the middle, is Back"; spec/app/shell/gestures.md, "On the launcher a swipe up from the bottom bar goes Home; nothing else is a shell swipe"; spec/app/shell/layers.md, "The page under a layer or a hold takes no touch, and a covering layer or a hold takes none for Ask Alpha either"; spec/app/update/page.md, "A page that was not mounted mounts its editors only once no update is pending"
+// spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises"; spec/app/shell/gestures.md, "A swipe travels more than 46 points; a sideways one from within 30 points of a side edge, towards the middle, is Back"; spec/app/shell/gestures.md, "On the launcher a swipe up from the bottom bar goes Home; nothing else is a shell swipe"; spec/app/shell/layers.md, "The page under a layer or a hold takes no touch, and a covering layer or a hold takes none for Ask Alpha either"; spec/app/update/page.md, "A page that was not mounted mounts its editors only once no update is pending"; spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
 import { Alert, AppHeader, SHEET_EASE, StartupFailureScreen, StartupMark, cn } from "@repo/ui";
 import { Effect, Stream } from "effect";
 import { type MouseEvent, type PointerEvent, type ReactNode, type SyntheticEvent, type TouchEvent, useCallback, useRef, useState, useSyncExternalStore } from "react";
@@ -37,6 +37,7 @@ import type { Alpha } from "./runtime/area.tsx";
 import { versions } from "./settings/build.ts";
 import { AppBack } from "./shell/AppBack.tsx";
 import { measureChrome, watchChrome } from "./shell/chrome.vibe";
+import { launcherHeaderTop } from "./shell/launcherFrame.ts";
 import { ShellLayerHost } from "./shell/ShellLayerHost.tsx";
 import { home } from "./shell/shell.vibe";
 import { isCommsView, viewHasHeader, views } from "./shell/views.tsx";
@@ -44,7 +45,7 @@ import { type AlphaSurface, currentSurface } from "./surface.ts";
 import { canLeaveSignInStep, SignIn, useFirstRun } from "./startup/SignIn.tsx";
 import { AccessWalkthrough } from "./startup/SettingsAccess.tsx";
 import { firstFrame } from "./startup/cover.vibe";
-import { launcherBeforeMount, openHomeSettings, reloadBeforeMount } from "./startup/recovery.vibe";
+import { launcherBeforeMount, openHomeSettings, reloadPage } from "./startup/recovery.vibe";
 
 export interface AppProps {
   /** Alpha as boot.tsx opened it: the root runtime, and every screen at its place. */
@@ -288,7 +289,7 @@ function OverlaySurface({ alpha }: { readonly alpha: Alpha }) {
         <div
           data-alpha-assistant-host=""
           onClick={dismissBackdrop}
-          className="relative flex min-h-0 flex-1 flex-col justify-end [&>[data-alpha-detent]]:absolute [&>[data-alpha-detent]]:inset-x-0 [&>[data-alpha-detent]]:bottom-0 [&>[data-alpha-detent]]:max-w-none"
+          className="relative flex min-h-0 flex-1 flex-col justify-end [&>:is([data-alpha-detent],[data-alpha-ghost])]:absolute [&>:is([data-alpha-detent],[data-alpha-ghost])]:inset-x-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:bottom-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:max-w-none"
           inert={cause !== undefined || (layers !== undefined && assistantInert(layers))}
         >
           {alpha.slot("assistant")}
@@ -449,14 +450,14 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
             const root = node?.ownerDocument.documentElement;
             if (root && root.dataset.alphaCanGoBack !== canGoBack) root.dataset.alphaCanGoBack = canGoBack;
           }}
-          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-auto overscroll-contain in-[main:has([data-alpha-call-strip=over])]:[--alpha-native-inset-top:0px]"
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-auto overscroll-contain in-[main:has([data-alpha-call-strip=over])]:[--alpha-native-inset-top:0px] in-[main:has([data-alpha-call-strip=over])]:[--alpha-safe-top:0px]"
           inert={inert}
         >
           {comms && alpha.slot("phone/stage")}
           {!viewHasHeader(view) && <AppHeader
             title={views[view].label}
             leading={hasStepBack && <AppBack alpha={alpha} />}
-            className="shrink-0"
+            className={launcherHeaderTop}
           />}
           {alpha.slot(`view:${view}`)}
         </div>
@@ -545,7 +546,7 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
           version={versions().app}
           asHome={asHome}
           switchFailed={switchFailed}
-          onReload={reloadBeforeMount}
+          onReload={reloadPage}
           onSwitchHome={asHome ? () => {
             void alpha.runtime.runPromise(openHomeSettings()).then((ok) => { if (!ok) setSwitchFailed(true); }, () => setSwitchFailed(true));
           } : undefined}
@@ -624,7 +625,7 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
                   {!viewHasHeader(showing) && <AppHeader
                     title={views[showing].label}
                     leading={back && <AppBack alpha={alpha} />}
-                    className="mt-[var(--alpha-safe-top)] shrink-0 in-data-[alpha-launcher]:mt-[max(--spacing(11),var(--alpha-safe-top))]"
+                    className={launcherHeaderTop}
                   />}
                   {alpha.slot(`view:${showing}`)}
                 </div>
@@ -643,11 +644,11 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
             "in-[body:has([data-alpha-covers-assistant])]:invisible",
             comms && "shrink-0",
             sheetBeside && "[&>[data-alpha-chat-scrim]]:hidden",
-            !comms && "[&>[data-alpha-detent]]:absolute [&>[data-alpha-detent]]:inset-x-0 [&>[data-alpha-detent]]:bottom-0 [&>[data-alpha-detent]]:max-w-none",
+            !comms && "[&>:is([data-alpha-detent],[data-alpha-ghost])]:absolute [&>:is([data-alpha-detent],[data-alpha-ghost])]:inset-x-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:bottom-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:max-w-none",
             phone && canvas?.landscape && showing !== undefined && !comms && [
-              "[&&>[data-alpha-detent]]:start-auto [&>[data-alpha-detent]]:w-[min(400px,46%)]",
-              "[&&>[data-alpha-detent]:not([data-alpha-detent=bar])]:h-full [&>[data-alpha-detent]:not([data-alpha-detent=bar])]:max-h-full",
-              "[&>[data-alpha-detent]:not([data-alpha-detent=bar])]:rounded-none [&>[data-alpha-detent]:not([data-alpha-detent=bar])]:shadow-none",
+              "[&&>:is([data-alpha-detent],[data-alpha-ghost])]:start-auto [&>:is([data-alpha-detent],[data-alpha-ghost])]:w-[min(400px,46%)]",
+              "[&&>:is([data-alpha-detent],[data-alpha-ghost]):not([data-alpha-detent=bar])]:h-full [&>:is([data-alpha-detent],[data-alpha-ghost]):not([data-alpha-detent=bar])]:max-h-full",
+              "[&>:is([data-alpha-detent],[data-alpha-ghost]):not([data-alpha-detent=bar])]:rounded-none [&>:is([data-alpha-detent],[data-alpha-ghost]):not([data-alpha-detent=bar])]:shadow-none",
             ],
             inboxLandscapeBar && "[&&>[data-alpha-detent=bar]]:start-auto [&>[data-alpha-detent=bar]]:w-[min(400px,46%)]",
             side && [

@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   aaptManifestTree, apkReleaseBlockers, apkUpdateAdmission, apkUpdateReceipt, integrityQuery, listAndroidArtifactEntries, manifestFacts, qaEvidenceAdmission,
-  readApkBuildFlags, readApkSignerDigest, readbackInventory, snapshotAndroidArtifact,
+  readApkBuildFlags, readApkSignerDigest, readbackInventory, releaseArchiveEntries, snapshotAndroidArtifact,
 } from "@elizaos/os";
 import { Data, Effect } from "effect";
 import type { verify } from "./android.ts";
@@ -1007,7 +1007,10 @@ const commands = {
     const found = yield* attempt(() => flags(argv, ["request", "scratch"]));
     const [file = ""] = yield* attempt(() => found.need("request"));
     for (const name of CUSTODY_SECRETS) delete process.env[name];
-    return yield* attempt(() => signPixelRelease(file, found.values.scratch ?? "/dev/shm"));
+    const scratch = found.values.scratch ?? "/dev/shm";
+    const request = yield* attempt(() => pixelSigningRequest(file, scratch));
+    yield* admitPixelTargetFiles(request.targetFiles);
+    return yield* attempt(() => signPixelRelease(request, scratch));
   }),
   "pixel-resolve": (argv: readonly string[], _port: ChannelPort) => resolvePixelCandidate(argv),
   "os-plan": (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
@@ -1658,7 +1661,7 @@ function tail(file: string) {
 }
 
 /** A full-image release uses the source, signing maps and tools admitted for this build by the protected workflow. */
-function signPixelRelease(file: string, scratch: string) {
+function pixelSigningRequest(file: string, scratch: string) {
   if (process.platform !== "linux" || execFileSync("stat", ["-f", "-c", "%T", scratch], { encoding: "utf8" }).trim() !== "tmpfs") {
     return refuse("Pixel signing requires Linux and a memory-backed scratch directory");
   }
@@ -1676,9 +1679,14 @@ function signPixelRelease(file: string, scratch: string) {
   }
   const targetFiles = resolve(request.targetFiles);
   if (digestFile(targetFiles) !== request.targetFilesSha256) return refuse("the Pixel target-files differ from the admitted digest");
-  admitPixelTargetFiles(targetFiles);
   const out = resolve(request.out);
   if (existsSync(out)) return refuse("the Pixel release output already exists");
+  return { ...request, targetFiles, out };
+}
+
+/** Opens the signing packet after the production target has passed SDK and Alpha admission. */
+function signPixelRelease(request: ReturnType<typeof pixelSigningRequest>, scratch: string) {
+  const { out } = request;
   return withPixelSigningKeys({ secrets: pixelSigningSecrets(), enrolled: enrolledKeys(), scratch }, (keysDir) => {
     const requestFile = join(keysDir, "request.json");
     const temporary = join(keysDir, "tools");
@@ -1785,7 +1793,7 @@ export function osPlanOf(text: Uint8Array, reviewed: string, pin: ToolsPin, inpu
 }
 
 const unzipText = (zip: string, name: string) => {
-  const bytes = execFileSync("unzip", ["-p", zip, name], { maxBuffer: 1 << 20, stdio: ["ignore", "pipe", "pipe"] });
+  const bytes = execFileSync("unzip", ["-p", "-UU", zip, name], { maxBuffer: 1 << 20, stdio: ["ignore", "pipe", "pipe"] });
   return bytes.toString("utf8");
 };
 
@@ -1813,26 +1821,28 @@ const osArchiveNames = (zip: string) => execFileSync("unzip", ["-Z1", zip], {
 }).split("\n").filter((name) => name !== "");
 
 /** Admits target files for a full OTA. AOSP's fixed META/liblz4.so entry is reserved for incremental OTAs. */
-export function admitPixelTargetFiles(zip: string): void {
-  const names = osArchiveNames(zip);
-  if (new Set(names).size !== names.length || names.some((name) => unsafeName(name) || controlled(name) || /(?:^|\/)\.(?:\/|$)|\/\//.test(name))) {
-    return refuse("the Pixel archive has an ambiguous or out-of-tree entry");
-  }
-  if (names.some((name) => name !== "META/liblz4.so" && /^META\/.*\.(?:py[co]?|sh|so|jar|zip)$/i.test(name))) {
-    return refuse("the Pixel archive carries executable signing metadata");
-  }
-  const misc = fieldsOf(unzipText(zip, "META/misc_info.txt").split(/\r?\n/).map((line) => line.trim().replace(/\s*=\s*/, "=")).join("\n"));
-  const extension = misc.tool_extensions ?? "";
-  if ((extension !== "" && extension !== "vendor/google_devices/stallion/../common") || misc.avb_avbtool !== "avbtool"
-    || Object.entries(misc).some(([name, value]) => /signing[_-]helper|payload[_-]signer|extra[_-]signapk|enable[_-]lz4diff/.test(`${name}=${value}`.replace(/["'\\]/g, "")))) {
-    return refuse("the Pixel archive selects an unreviewed signing tool or hook");
-  }
-  const partitions = unzipText(zip, "META/ab_partitions.txt").trim().split(/\r?\n/);
-  if (misc.ab_update !== "true" || partitions.some((name) => TRUST_PARTITIONS.has(name) || !/^[a-z][a-z0-9_]*$/.test(name))) {
-    return refuse("the Pixel target-files must preserve data and device trust partitions");
-  }
-  const system = fieldsOf(unzipText(zip, "SYSTEM/build.prop"));
-  if ((system["ro.build.type"] ?? system["ro.system.build.type"]) !== "user") return refuse("the Pixel target-files must be a user build");
+export function admitPixelTargetFiles(zip: string) {
+  return releaseArchiveEntries(zip).pipe(
+    Effect.mapError((cause) => new ReleaseRefused({ message: cause._tag === "SigningRefused" ? cause.reason : cause.message })),
+    Effect.flatMap((names) => attempt(() => {
+      if (names.some((name) => name !== "META/liblz4.so" && /^META\/.*\.(?:py[co]?|sh|so|jar|zip)$/i.test(name))) {
+        return refuse("the Pixel archive carries executable signing metadata");
+      }
+      const misc = fieldsOf(unzipText(zip, "META/misc_info.txt").split(/\r?\n/).map((line) => line.trim().replace(/\s*=\s*/, "=")).join("\n"));
+      const extension = misc.tool_extensions ?? "";
+      if ((extension !== "" && extension !== "vendor/google_devices/stallion/../common") || misc.avb_avbtool !== "avbtool"
+        || Object.entries(misc).some(([name, value]) => /signing[_-]helper|payload[_-]signer|extra[_-]signapk|enable[_-]lz4diff/.test(`${name}=${value}`.replace(/["'\\]/g, "")))) {
+        return refuse("the Pixel archive selects an unreviewed signing tool or hook");
+      }
+      const partitions = unzipText(zip, "META/ab_partitions.txt").trim().split(/\r?\n/);
+      if (misc.ab_update !== "true" || partitions.some((name) => TRUST_PARTITIONS.has(name) || !/^[a-z][a-z0-9_]*$/.test(name))) {
+        return refuse("the Pixel target-files must preserve data and device trust partitions");
+      }
+      const system = fieldsOf(unzipText(zip, "SYSTEM/build.prop"));
+      if ((system["ro.build.type"] ?? system["ro.system.build.type"]) !== "user") return refuse("the Pixel target-files must be a user build");
+    })),
+    Effect.provide(NodeServices.layer),
+  );
 }
 
 /** What the rule reads of the unsigned build: whether it keeps its keys, replaces nothing it must not, brings no hook, and is the planned build. */

@@ -15,7 +15,7 @@ import type { Grant as Allowed } from "../../gen/kit__permission.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { type CloudClient, Cloud, Device, type LocationGrant as Grant, Location, Navigation, NetworkLocation, type Sighting } from "../platform/index.vibe"
 import { type Job, Time, answer, due, following, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
-import { Atlas, type AtlasStore, type Coverage, type Spot, type View, type Way, atlas, atlasLayer, withoutDetails } from "./atlas.vibe"
+import { Atlas, type AtlasStore, type Coverage, type Spot, type View, type Way, atlasLayer, withoutDetails } from "./atlas.vibe"
 import { type Point, coordinateOf, measured, meters, normalizeLng, pointOf } from "./geometry.ts"
 import { dropHandedQuery, handedQuery, offerHandedQuery, watchHandoff } from "./handoff.ts"
 
@@ -115,7 +115,7 @@ function isGoogle(coverage: Coverage): boolean {
 }
 
 /** The coverage of the provider the machine installed, or none. */
-export function coverageOf(state: State, store: AtlasStore = atlas): Coverage | undefined {
+export function coverageOf(state: State, store: AtlasStore): Coverage | undefined {
   return state.link.provider === 0 ? undefined : store.coverage(state.link.coverage.ticket)
 }
 
@@ -233,7 +233,8 @@ effect function planned(ticket: number, origin: Origin, travel: Travel, place: n
       .filter((route) => route.geometry.length > 0)
       .slice(0, 3)
       .map((route) => ({
-        meters: Math.round(route.distanceMeters), seconds: Math.round(route.durationSeconds), line: route.geometry.map(pointOf), live: route.traffic === "live",
+        mode: route.mode, providerId: route.providerId, attribution: route.attribution, traffic: route.traffic,
+        meters: Math.round(route.distanceMeters), seconds: Math.round(route.durationSeconds), line: route.geometry.map(pointOf),
         turns: route.steps.map((step) => ({ instruction: step.instruction, at: pointOf(step.coordinate), meters: Math.round(step.distanceMeters), ...(step.maneuver === undefined ? {} : { maneuver: step.maneuver }) })),
       }))
     const first = ways[0]
@@ -838,7 +839,7 @@ export interface Selected {
 }
 
 // spec/app/maps/index.md, "While Maps is in front the agent is told what it shows, a place, a route or a search, by a handle that names it on this phone only"
-export function selectedOf(state: State, inFront: boolean, store: AtlasStore = atlas): Selected | undefined {
+export function selectedOf(state: State, inFront: boolean, store: AtlasStore): Selected | undefined {
   const what = shown(state, inFront)
   if (!readable(what)) return undefined
   return { kind: what === "ShowsRoute" ? "map-route" : "map-place", id: store.handleOf(state.place), revision: String(state.review.revision) }

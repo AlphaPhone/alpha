@@ -19,7 +19,7 @@ import home from "../src/home/index.tsx";
 import { phoneAction } from "../src/phone/agent.vibe";
 import { phoneContactChoices, pickPhoneContact } from "../src/phone/named-review.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, closeAll, drawn, fill, filledPhoneKeypad, hardware, only, open, press, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, filledPhoneKeypad, hardware, heard, only, open, press, underAct, until } from "./alpha.tsx";
 import { alphaImage, scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 
@@ -85,7 +85,7 @@ async function openReadyRecents(alpha: Alpha, matches: (state: PhoneState) => bo
 
 const pressPhoneCard = () => drawn(() => {
   const cards = document.querySelectorAll<HTMLButtonElement>("[aria-label='Your day'] button");
-  const card = [...cards].find((item) => item.getAttribute("aria-label")?.startsWith("Open Phone"));
+  const card = [...cards].find((item) => heard(item).startsWith("Phone, "));
   if (!card) throw new Error("no call card on Home");
   card.click();
 });
@@ -276,11 +276,9 @@ describe("Phone on an Alpha image", () => {
 
     await hardware("home");
     await until(alpha, home.runtime(alpha), Home, (state) => state.tiles.load.status === "Loaded");
-    await drawn(() => {
-      const tile = document.querySelector<HTMLButtonElement>("[data-home-tile='view:Contacts']");
-      if (!tile) throw new Error("no Contacts tile on Home");
-      tile.click();
-    });
+    // spec/app/home/tiles.md, "Home's defaults use the product's Home order, and Home holds at most 4096 tiles": Contacts has no tile on Home and opens from Phone's Contacts tab.
+    expect([document.querySelector("[data-home-tile='view:Phone']") !== null, document.querySelector("[data-home-tile='view:Contacts']")]).toEqual([true, null]);
+    await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Contacts" }))));
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Contacts");
     expect(document.querySelector('[role="tablist"][aria-label="Phone"]')).toBeNull();
     await press("Back to apps");
@@ -517,7 +515,7 @@ describe("Phone on an Alpha image", () => {
     await until(alpha, alpha.runtime, Voicemail, (state) => state.open && state.audio.status === "Loaded");
 
     await press("Message");
-    const to = () => document.querySelector<HTMLInputElement>('input[aria-label="To"]')?.value;
+    const to = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[aria-label='Recipients'] button[value]"), (tag) => tag.value).join(", ");
     await vi.waitFor(() => expect(to()).toBe("+14155550100"), { timeout: 12_000 });
     expect(world.telephony.sent).toEqual([]);
   });

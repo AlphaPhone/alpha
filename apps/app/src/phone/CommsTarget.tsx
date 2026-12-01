@@ -45,7 +45,7 @@ export function CommsTarget({ runtime, placement }: {
   const dock = useCommsDock(runtime);
   const view = shell.state?.trail.at(-1);
   const newDraft = view === "Messages" && messages?.front && messages.pane === "New" ? messages.newDraft : undefined;
-  const recipient = useNewRecipientTitle(runtime, newDraft, messages?.book.grant === "Granted");
+  const recipient = useNewRecipientTitle(runtime, newDraft, messages?.book.grant === "Granted").title;
   if (view !== "Phone" && view !== "Messages" && view !== "Contacts") return null;
   const call = calls.state && barDrawn(calls.state) === "LiveBar" ? shownCall(calls.state.calls) : undefined;
   const current = view === "Messages" && messages?.pane === "Conversation"

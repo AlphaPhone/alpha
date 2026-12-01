@@ -105,17 +105,17 @@ const SnapshotJsonSchema = Schema.fromJsonString(SnapshotSchema)
 const ItemReplySchema = Schema.Struct({ item: ItemSchema })
 
 /**
- * Send `request` to the resident agent: the item it answered with, and whether the change may have been kept, as it
- * may have been where the answer was lost after it was sent.
+ * Send `request` to the resident agent: the item it answered with, whether it left Alpha, and whether the change may
+ * have been kept, as it may have been where the answer was lost after it was sent.
  */
-effect function itemAnswer(request: HttpClientRequest.HttpClientRequest): { readonly kept: boolean; readonly item: typeof ItemReplySchema.Type["item"] | undefined }!!Agent {
+effect function itemAnswer(request: HttpClientRequest.HttpClientRequest): { readonly sent: boolean; readonly kept: boolean; readonly item: typeof ItemReplySchema.Type["item"] | undefined }!!Agent {
   const agent = try Agent
   return effect {
     const decoded = Schema.decodeUnknownOption(ItemReplySchema)(try agent.call(request))
-    return { kept: true, item: Option.isSome(decoded) ? decoded.value.item : undefined }
+    return { sent: true, kept: true, item: Option.isSome(decoded) ? decoded.value.item : undefined }
   } catch (failure) => {
     const status = outcomeOf(failure)
-    return { kept: status.confirmed || !status.known || failure._tag === "Unsent", item: undefined }
+    return { sent: failure._tag !== "Unsent", kept: status.confirmed || !status.known, item: undefined }
   }
 }
 
@@ -164,20 +164,22 @@ function buildItemSpec(
   }
 }
 
-effect function commitListMutation(
+/** Send `event` for the write recorded under `nextAttempt` and show `nextSnapshot` at once: false, and nothing shown, when the rules refuse it. */
+effect function commitChange(
   nextAttempt: number,
   event: Event,
   nextSnapshot: RemindersSnapshot,
   now: number,
-): void!!RemindersEnv {
+): boolean!!RemindersEnv {
   const ledger = try RemindersLedger
   const ok = try sendChecked(event)
   if (!ok) {
     ledger.pendingWrites.delete(nextAttempt)
-    return
+    return false
   }
   const after = try (try Reminders.Machine).get()
-  try persistAndBroadcast(nextSnapshot, now, after.nextListId, after.nextItemId)
+  try showChange(nextAttempt, persistAndBroadcast(nextSnapshot, now, after.nextListId, after.nextItemId))
+  return true
 }
 
 effect function persistViewAndBroadcast(
@@ -259,11 +261,8 @@ effect function syncMachineFromSnapshot(
   const machine = try Reminders.Machine
   const before = try machine.get()
   const view = try persistAndBroadcast(snapshot, nowMs, before.nextListId, before.nextItemId)
-  const today = civilDayNumber(nowMs)
-  if (Reminders.canSetToday(before, today)) try contained(machine.send({ type: "setToday", day: today }), "advancing reminders today")
-  const afterToday = try machine.get()
-  const syncArgs = buildMachineSyncArgs(view, afterToday.nextListId, afterToday.nextItemId, nowMs)
-  if (Reminders.canApplySync(afterToday, syncArgs.syncedLists, syncArgs.nextListId, syncArgs.syncedItems, syncArgs.nextItemId)) {
+  const syncArgs = buildMachineSyncArgs(view, before.nextListId, before.nextItemId, nowMs)
+  if (Reminders.canApplySync(before, syncArgs.syncedLists, syncArgs.nextListId, syncArgs.syncedItems, syncArgs.nextItemId)) {
     try contained(machine.send({ type: "applySync", ...syncArgs }), "hydrating reminders machine from snapshot")
   } else {
     try holdWhatTheAgentHolds()
@@ -317,7 +316,7 @@ function buildWriteRequest(req: Exclude<PendingRequest, { readonly kind: "clearC
 
 effect function flushWrite(
   attemptId: number,
-): Event!!(Agent | Attempts | KeyValueStore.KeyValueStore | Alerts.Machine | AlertBannerShelf | RemindersShelf | Reminders.Machine | Time | PhoneReminders | RemindersLedger) {
+): Event!!(Agent | Attempts | KeyValueStore.KeyValueStore | Alerts.Machine | AlertBannerShelf | RemindersShelf | Reminders.Machine | Time | Toasts.Machine | Said | PhoneReminders | RemindersLedger) {
   const ledger = try RemindersLedger
   const pending = ledger.pendingWrites.get(attemptId)
   ledger.pendingWrites.delete(attemptId)
@@ -334,7 +333,7 @@ effect function flushWrite(
       if (!outcome.confirmed) allConfirmed = false
       if (!outcome.known) allKnown = false
     }
-    return { type: "writeAnswered", attemptId, confirmed: allConfirmed, known: allKnown }
+    return try concluded(attemptId, { confirmed: allConfirmed, known: allKnown })
   }
   const outcome = try attemptedWith(Agent, (key) => buildWriteRequest(pending, key), attemptId)
   if (outcome.confirmed && (pending.kind === "createItem" || pending.kind === "updateItem" || pending.kind === "completeItem")) {
@@ -351,7 +350,7 @@ effect function flushWrite(
       try persistAndBroadcast(replaceItemInSnapshot(view.snapshot, item, now), now, state.nextListId, state.nextItemId)
     }
   }
-  return { type: "writeAnswered", attemptId, confirmed: outcome.confirmed, known: outcome.known }
+  return try concluded(attemptId, outcome)
 }
 
 effect function commitDeleteWrite(
@@ -374,15 +373,15 @@ effect function commitDeleteWrite(
       items: current.items.filter((item) => item.id !== held.itemId),
     }
     const state = try (try Reminders.Machine).get()
-    try persistAndBroadcast(next, now, state.nextListId, state.nextItemId)
+    try showChange(attemptId, persistAndBroadcast(next, now, state.nextListId, state.nextItemId))
     const outcome = try attempted(Agent, HttpClientRequest.delete(`/api/alpha/reminders/items/${encodeURIComponent(held.itemId)}`), attemptId)
-    return { type: "writeAnswered", attemptId, confirmed: outcome.confirmed, known: outcome.known }
+    return try concluded(attemptId, outcome)
   }
   try Deferred.await(ledger.hydrated)
   const found = store.findItemBySpecId(itemSpecId)
   if (found === undefined) return { type: "writeAnswered", attemptId, confirmed: false, known: true }
   const outcome = try attempted(Agent, HttpClientRequest.delete(`/api/alpha/reminders/items/${encodeURIComponent(found.id)}`), attemptId)
-  return { type: "writeAnswered", attemptId, confirmed: outcome.confirmed, known: outcome.known }
+  return try concluded(attemptId, outcome)
 }
 
 function carry(
@@ -406,6 +405,36 @@ function timers(state: Reminders.Reminders) {
 effect function sendChecked(event: Event): boolean!!Reminders.Machine {
   const machine = try Reminders.Machine
   return try Effect.match(machine.send(event), { onFailure: () => false, onSuccess: () => true })
+}
+
+/** Show the change of attempt `attemptId` at once, remembering what Reminders showed before it so a refusal can put that back. */
+effect function showChange<A, E, R>(attemptId: number, show: A!E!R): A!E!(R | RemindersShelf | RemindersLedger) {
+  const store = (try RemindersShelf).store
+  const before = store.snapshot()
+  const shown = try show
+  ;(try RemindersLedger).shown.set(attemptId, { before, wrote: store.snapshot().snapshot })
+  return shown
+}
+
+// spec/app/reminders/index.md, "A write ends as the agent answered it, a completion the agent refused is put back and its Undo goes, and a write the agent did not confirm reads the agent's reminders again"
+/** How the write of attempt `attemptId` ended: a refused change is put back where Reminders still shows it, and the owner is told what was not saved or cannot be told. */
+effect function concluded(attemptId: number, outcome: { readonly confirmed: boolean; readonly known: boolean }): Event!!(KeyValueStore.KeyValueStore | Alerts.Machine | AlertBannerShelf | RemindersShelf | Reminders.Machine | Time | Toasts.Machine | Said | PhoneReminders | RemindersLedger) {
+  const ledger = try RemindersLedger
+  const shown = ledger.shown.get(attemptId)
+  ledger.shown.delete(attemptId)
+  if (outcome.confirmed) return { type: "writeAnswered", attemptId, confirmed: true, known: true }
+  if (!outcome.known) {
+    try say("Reminders couldn't confirm the change", true)
+    return { type: "writeAnswered", attemptId, confirmed: false, known: false }
+  }
+  const store = (try RemindersShelf).store
+  if (shown !== undefined && store.snapshot().snapshot === shown.wrote) {
+    const view = store.replaceWithIds(shown.before.snapshot, shown.before.listSpecIds, shown.before.itemSpecIds, store.snapshot().syncError)
+    try persistViewAndBroadcast(view, try (try Time).now())
+    try holdWhatTheAgentHolds()
+  }
+  try say("Reminders couldn't save the change", true)
+  return { type: "writeAnswered", attemptId, confirmed: false, known: true }
 }
 
 /** One change at a time per runtime: each settles the held Undo, checks and sends its write before the next begins, so each has its own write. */
@@ -465,7 +494,7 @@ effect function undoHeldAction(): void!!RemindersEnv {
     items: current.items.map((item) => (item.id === held.itemId ? { ...held.prior, updatedAtMs: now } : item)),
   }
   const after = try machine.get()
-  try persistAndBroadcast(next, now, after.nextListId, after.nextItemId)
+  try showChange(nextAttempt, persistAndBroadcast(next, now, after.nextListId, after.nextItemId))
   try say(`Restored “${held.prior.title}”`)
 }
 
@@ -570,8 +599,7 @@ effect function createReminderItemNow(input: CreateReminderInput): (ReminderItem
     updatedAtMs: now,
     items: [...current.items, item],
   }
-  const view = store.replaceWithIds(nextSnapshot, currentView.listSpecIds, nextItemSpecIds, null)
-  try persistViewAndBroadcast(view, now)
+  try showChange(nextAttempt, persistViewAndBroadcast(store.replaceWithIds(nextSnapshot, currentView.listSpecIds, nextItemSpecIds, null), now))
   return item
 }
 
@@ -682,6 +710,10 @@ effect function reopenDatedReminderNow(id: string, revision: number, dueAt: numb
     HttpClientRequest.post(`/api/alpha/reminders/items/${encodeURIComponent(id)}/reopen`),
     { expectedRevision: revision, dueDate, dueMinute, idempotencyKey: key },
   ))
+  if (!outcome.sent) {
+    try say("Couldn't reopen", true)
+    return
+  }
   const store = (try RemindersShelf).store
   const view = store.snapshot()
   const latest = view.snapshot.items.find((row) => row.id === id)
@@ -725,6 +757,10 @@ effect function updateReminderItem(id: string, patch: Partial<CreateReminderInpu
   const recurrence: ReminderRecurrence = dueDate !== null ? (patch.recurrence !== undefined ? patch.recurrence : existing.recurrence) : "none"
   const alertMinutes = dueDate !== null ? (patch.alertMinutes !== undefined ? patch.alertMinutes : existing.alertMinutes) : null
   const listId = patch.listId !== undefined && current.lists.some((l) => l.id === patch.listId) ? patch.listId : existing.listId
+  const timingChanged = existing.dueDate !== dueDate
+    || existing.dueMinute !== dueMinute
+    || existing.alertMinutes !== alertMinutes
+    || existing.recurrence !== recurrence
   const updated: ReminderItemRecord = {
     ...existing,
     listId,
@@ -734,6 +770,7 @@ effect function updateReminderItem(id: string, patch: Partial<CreateReminderInpu
     dueMinute,
     alertMinutes,
     recurrence,
+    ...(timingChanged ? { snoozedUntilMs: null, notifiedAtMs: null } : {}),
     priority: patch.priority ?? existing.priority,
     flagged: patch.flagged ?? existing.flagged,
     subtasks: patch.subtasks !== undefined ? patch.subtasks.map((sub) => ({ ...sub })) : existing.subtasks,
@@ -748,14 +785,7 @@ effect function updateReminderItem(id: string, patch: Partial<CreateReminderInpu
   if (!Reminders.canUpdateItem(state, itemSpecId, spec)) return undefined
   const nextAttempt = state.write.id + 1
   ledger.pendingWrites.set(nextAttempt, { kind: "updateItem", item: updated })
-  const ok = try sendChecked({ type: "updateItem", itemId: itemSpecId, spec })
-  if (!ok) {
-    ledger.pendingWrites.delete(nextAttempt)
-    return undefined
-  }
-  const after = try machine.get()
-  try persistAndBroadcast(replaceItemInSnapshot(current, updated, now), now, after.nextListId, after.nextItemId)
-  return updated
+  return (try commitChange(nextAttempt, { type: "updateItem", itemId: itemSpecId, spec }, replaceItemInSnapshot(current, updated, now), now)) ? updated : undefined
 }
 
 effect function saveReminderDraftNow(): (ReminderItemRecord | undefined)!!(RemindersEnv | Editor.Machine | EditorDraftShelf) {
@@ -820,16 +850,10 @@ effect function toggleReminderCompleteNow(id: string, expectedRevision?: number)
   if (!Reminders.canToggleComplete(state, itemSpecId, nextDueDay)) return
   const nextAttempt = state.write.id + 1
   ledger.pendingWrites.set(nextAttempt, completing ? { kind: "completeItem", id, item: updated } : { kind: "reopenItem", id })
-  const ok = try sendChecked({ type: "toggleComplete", itemId: itemSpecId, nextDueDay, at: now })
-  if (!ok) {
-    ledger.pendingWrites.delete(nextAttempt)
-    return
-  }
-  const after = try machine.get()
-  try persistAndBroadcast(replaceItemInSnapshot(current, updated, now), now, after.nextListId, after.nextItemId)
+  if (!(try commitChange(nextAttempt, { type: "toggleComplete", itemId: itemSpecId, nextDueDay, at: now }, replaceItemInSnapshot(current, updated, now), now))) return
   if (completing) {
     const about = ledger.nextUndoAbout()
-    ledger.setActiveUndo({ kind: "complete", itemId: id, prior: existing, about, until: after.undo.until })
+    ledger.setActiveUndo({ kind: "complete", itemId: id, prior: existing, about, until: (try machine.get()).undo.until })
     const message = recurring ? `Completed “${existing.title}” · Next ${nextDueDate}` : `Completed “${existing.title}”`
     try offer(message, "reminders", about, try captureUndo())
   }
@@ -851,13 +875,7 @@ effect function toggleReminderFlagNow(id: string): void!!RemindersEnv {
   if (!Reminders.canToggleFlag(state, itemSpecId)) return
   const nextAttempt = state.write.id + 1
   ledger.pendingWrites.set(nextAttempt, { kind: "updateItem", item: updated })
-  const ok = try sendChecked({ type: "toggleFlag", itemId: itemSpecId })
-  if (!ok) {
-    ledger.pendingWrites.delete(nextAttempt)
-    return
-  }
-  const after = try machine.get()
-  try persistAndBroadcast(replaceItemInSnapshot(current, updated, now), now, after.nextListId, after.nextItemId)
+  try commitChange(nextAttempt, { type: "toggleFlag", itemId: itemSpecId }, replaceItemInSnapshot(current, updated, now), now)
 }
 
 /** Toggle the flagged state of a reminder item. */
@@ -910,7 +928,7 @@ effect function clearCompletedRemindersNow(): void!!RemindersEnv {
   const now = try (try Time).now()
   const remaining = current.items.filter((item) => !item.completed)
   const after = try machine.get()
-  try persistAndBroadcast({ ...current, version: current.version + 1, updatedAtMs: now, items: remaining }, now, after.nextListId, after.nextItemId)
+  try showChange(nextAttempt, persistAndBroadcast({ ...current, version: current.version + 1, updatedAtMs: now, items: remaining }, now, after.nextListId, after.nextItemId))
   try say(`Cleared ${completed.length} completed ${completed.length === 1 ? "reminder" : "reminders"}`)
 }
 
@@ -919,7 +937,7 @@ export effect function clearCompletedReminders(): void!!RemindersEnv {
   return try inTurn(clearCompletedRemindersNow())
 }
 
-effect function createReminderListNow(name: string, color: ReminderListColor, icon: ReminderListIcon): (ReminderListRecord | undefined)!!RemindersEnv {
+effect function prepareListWrite(name: string) {
   const trimmed = name.trim()
   if (trimmed === "") return undefined
   try settlePendingUndoBeforeWrite()
@@ -928,9 +946,18 @@ effect function createReminderListNow(name: string, color: ReminderListColor, ic
   const ledger = try RemindersLedger
   const machine = try Reminders.Machine
   const currentView = store.snapshot()
-  const current = currentView.snapshot
   const state = try machine.get()
-  if (!Reminders.canCreateList(state)) return undefined
+  return { trimmed, now, store, ledger, currentView, current: currentView.snapshot, state }
+}
+
+effect function createReminderListNow(name: string, color: ReminderListColor, icon: ReminderListIcon): (ReminderListRecord | undefined)!!RemindersEnv {
+  const ctx = try prepareListWrite(name)
+  if (ctx === undefined) return undefined
+  const { trimmed, now, store, ledger, currentView, current, state } = ctx
+  if (!Reminders.canCreateList(state)) {
+    if (state.lists.length >= 32) try say("Reminders holds 32 lists. Delete one to add another.", true)
+    return undefined
+  }
   const assignedListSpecId = state.nextListId
   const list: ReminderListRecord = {
     id: `list_${fresh()}`,
@@ -951,13 +978,12 @@ effect function createReminderListNow(name: string, color: ReminderListColor, ic
   }
   const nextListSpecIds = new Map(currentView.listSpecIds)
   nextListSpecIds.set(list.id, assignedListSpecId)
-  const view = store.replaceWithIds(
+  try showChange(nextAttempt, persistViewAndBroadcast(store.replaceWithIds(
     { ...current, version: current.version + 1, updatedAtMs: now, lists: [...current.lists, list] },
     nextListSpecIds,
     currentView.itemSpecIds,
     null,
-  )
-  try persistViewAndBroadcast(view, now)
+  ), now))
   return list
 }
 
@@ -966,33 +992,28 @@ export effect function createReminderList(name: string, color: ReminderListColor
   return try inTurn(createReminderListNow(name, color, icon))
 }
 
-effect function updateReminderListNow(id: string, name: string, color: ReminderListColor, icon: ReminderListIcon): void!!RemindersEnv {
-  const trimmed = name.trim()
-  if (trimmed === "") return
-  try settlePendingUndoBeforeWrite()
-  const now = try (try Time).now()
-  const store = (try RemindersShelf).store
-  const ledger = try RemindersLedger
-  const machine = try Reminders.Machine
-  const current = store.snapshot().snapshot
+effect function updateReminderListNow(id: string, name: string, color: ReminderListColor, icon: ReminderListIcon): (ReminderListRecord | undefined)!!RemindersEnv {
+  const ctx = try prepareListWrite(name)
+  if (ctx === undefined) return undefined
+  const { trimmed, now, store, ledger, current, state } = ctx
   const existing = current.lists.find((list) => list.id === id)
-  if (existing === undefined) return
+  if (existing === undefined) return undefined
   const listSpecId = store.specIdForList(id)
-  const state = try machine.get()
-  if (listSpecId <= 0 || !Reminders.canRenameList(state, listSpecId)) return
+  if (listSpecId <= 0 || !Reminders.canRenameList(state, listSpecId)) return undefined
   const updated: ReminderListRecord = { ...existing, name: trimmed, color, icon, updatedAtMs: now }
   const nextAttempt = state.write.id + 1
   ledger.pendingWrites.set(nextAttempt, { kind: "updateList", list: updated })
-  try commitListMutation(
+  const ok = try commitChange(
     nextAttempt,
     { type: "renameList", listId: listSpecId },
     { ...current, version: current.version + 1, updatedAtMs: now, lists: current.lists.map((list) => (list.id === id ? updated : list)) },
     now,
   )
+  return ok ? updated : undefined
 }
 
 /** Rename or restyle an existing custom list. */
-export effect function updateReminderList(id: string, name: string, color: ReminderListColor, icon: ReminderListIcon): void!!RemindersEnv {
+export effect function updateReminderList(id: string, name: string, color: ReminderListColor, icon: ReminderListIcon): (ReminderListRecord | undefined)!!RemindersEnv {
   return try inTurn(updateReminderListNow(id, name, color, icon))
 }
 
@@ -1015,7 +1036,7 @@ effect function deleteReminderListNow(id: string, mode: DeleteMode): void!!Remin
     : current.items.map((item) => (item.listId === id ? { ...item, listId: defaultId, revision: item.revision + 1, updatedAtMs: now } : item))
   const nextAttempt = state.write.id + 1
   ledger.pendingWrites.set(nextAttempt, { kind: "deleteList", id, mode })
-  try commitListMutation(
+  try commitChange(
     nextAttempt,
     { type: "deleteList", listId: listSpecId, mode },
     { ...current, version: current.version + 1, updatedAtMs: now, lists: nextLists, items: nextItems },
@@ -1033,14 +1054,9 @@ const remindersNowTicker = started(effect {
   const device = try Device
   const shell = try Shell.Machine
   const alerts = try Alerts.Machine
-  const reminders = try Reminders.Machine
   const nowShelf = (try RemindersNowShelf).shelf
   const publishNow = effect {
-    const now = try time.now()
-    nowShelf.set(now)
-    const today = civilDayNumber(now)
-    const state = try reminders.get()
-    if (Reminders.canSetToday(state, today)) try contained(reminders.send({ type: "setToday", day: today }), "advancing reminders day")
+    nowShelf.set(try time.now())
   }
   try publishNow
   const active = Stream.changes(Stream.mergeAll(
@@ -1101,7 +1117,7 @@ effect function withdrawEndedUndo(): void!!(Reminders.Machine | RemindersLedger 
 const undoToastsEndWithTheirHold = applying(Reminders.Machine, (state) => state.undo, () => withdrawEndedUndo())
 
 const desk = reacting(Reminders, {
-  keep: 1,
+  keep: 2,
   open: [{ type: "reopen" }],
   carry,
   timers,

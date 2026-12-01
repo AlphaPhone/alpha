@@ -15,11 +15,12 @@ import { Device } from "../platform/index.vibe"
 import { ask, attemptedWith } from "../platform/index.vibe"
 import type { AndroidCalendarEditorFields } from "@elizaos/os-bridges"
 import { launchOwnerAt, sameResidentOwner } from "../platform/index.vibe"
-import { PhoneCalendar, type Written } from "../platform/index.vibe"
+import { PhoneCalendar, type Written, phoneCreationId } from "../platform/index.vibe"
 import { Attempts, fresh } from "../runtime/index.vibe"
 import { civilDateAt, formatCivilDate } from "../reminders/recurrence.ts"
 import { type DatedReminderFields, createReminderItem, editDatedReminder, needsReschedule } from "../reminders/reminders.vibe"
-import { DEFAULT_LIST_ID, remindersStore } from "../reminders/store.ts"
+import { DEFAULT_LIST_ID } from "../reminders/store.ts"
+import { RemindersShelf } from "../reminders/shelf.vibe"
 import { answer, contained, filledStore, hearing, reacting, run, started, stream, together } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { calendarInFront } from "./calendar.vibe"
@@ -79,6 +80,7 @@ function formKey(owner: number): string {
   return `alpha.calendar.form.${owner}`
 }
 const creationKey = "alpha.calendar.creation"
+const savedCreation = "saved:"
 
 const decodeFields = Schema.decodeUnknownEffect(Schema.fromJsonString(Fields))
 
@@ -196,8 +198,8 @@ export effect function startReminderEdit(selected: number, item: ReminderItemRec
   if (!Editor.canEditReminder(state, selected, item.revision)) return
   const view = try View.Machine
   const shown = try view.get()
-  const cached = remindersStore.snapshot()
-  if (!shown.front || shown.reminder !== selected || cached.hiddenIds.has(item.id) || remindersStore.findItem(item.id)?.revision !== item.revision) return
+  const store = (try RemindersShelf).store
+  if (!shown.front || shown.reminder !== selected || store.snapshot().hiddenIds.has(item.id) || store.findItem(item.id)?.revision !== item.revision) return
   const fields: Fields = {
     title: item.title, notes: item.notes, begin, end: begin + 900_000, place: "", allDay: false, people: "",
     calendar: "Reminders", reminderId: item.id, reminderSpecId: selected, reminderRevision: item.revision, reminderDateOnly: item.dueMinute === null,
@@ -250,7 +252,7 @@ export effect function saveCalendarReminder() {
   const state = try editor.get()
   if (!Editor.canSaveReminder(state)) return
   const fields = try kept(state.day, state.owner)
-  const item = fields.reminderId === undefined ? undefined : remindersStore.findItem(fields.reminderId)
+  const item = fields.reminderId === undefined ? undefined : (try RemindersShelf).store.findItem(fields.reminderId)
   if (state.form === "EditReminder" && item !== undefined && item.revision === fields.reminderRevision && needsReschedule(item, reminderFields(fields))) {
     if (!(try calendarShown())) return
     if (fields.reminderRepeat === "weekdays" && [0, 6].includes(new Date(fields.begin).getDay())) {
@@ -302,7 +304,7 @@ effect function createCalendarReminder(fields: Fields, owning: number) {
   if (fields.calendar !== "Reminders" || fields.title.trim() === "") return refused
   const id = fields.reminderId ?? `rem_${fresh()}`
   const input = reminderFields(fields)
-  const alreadySaved = remindersStore.findItem(id)
+  const alreadySaved = (try RemindersShelf).store.findItem(id)
   if (alreadySaved !== undefined) {
     if (alreadySaved.title !== input.title || alreadySaved.notes !== input.notes || alreadySaved.dueDate !== input.dueDate
       || alreadySaved.dueMinute !== input.dueMinute || alreadySaved.recurrence !== input.recurrence || alreadySaved.alertMinutes !== input.alertMinutes) return refused
@@ -501,15 +503,19 @@ effect function send(attempt: number, kind: Exclude<Write, "CreateReminder" | "U
     if (newEventTarget(view.connected, fields.calendar === "Phone") === "AgentOwnCalendar") return agentAccepts ? try createAgent(attempt, fields, owning) : refused
     const route = deviceRoute(false, fields.people.trim() !== "", hasAlert, hasVideo, fields.allDay, false, rrule !== "")
     if (route === "AndroidHandoff") return refused
-    const creation = try (try Attempts).key(attempt)
-    try ignore((try KeyValueStore.KeyValueStore).set(creationKey, creation))
+    const creation = phoneCreationId(try (try Attempts).key(attempt))
+    const store = try KeyValueStore.KeyValueStore
+    if (!((store.set(creationKey, creation) |> Effect.as(%, true)) catch () => false)) return refused
     const separate = (try (try Editor.Machine).get()).separate
     const event = fieldsOf(fields)
     if (fields.noteOrigin !== undefined && !(try keep({ ...fields, noteCreation: creation }, owning))) return refused
     const request = route === "OptionsSave" ? { kind: "Options", event: { ...event, ...providerTimes(fields), allDay: fields.allDay, rrule } } as const
       : { kind: "Timed", event } as const
     const result = try phone.create(request, creation, separate)
-    if (result.confirmed) try linkSource(fields, owning, "PhoneEvent", creation)
+    if (result.confirmed) {
+      try linkSource(fields, owning, "PhoneEvent", creation)
+      try keepSavedCreation(creation)
+    }
     return result
   }
   const shown = try Shown
@@ -544,22 +550,48 @@ effect function send(attempt: number, kind: Exclude<Write, "CreateReminder" | "U
   return try phone.dispatch(row.key)
 }
 
-// spec/app/calendar/editor.md, "While a create is in doubt its form waits; checking the phone's receipts finds it or not"; spec/app/calendar/editor.md, "Saving sends the form once, as a new numbered write built on the revision its edits began from"
-/** Whether the phone's receipts say a create was made: one in doubt, or any not yet acknowledged before a new create; a failed read holds the create. */
-effect function receipts(ticket: number) {
-  const phone = try PhoneCalendar
-  if (!phone.present) return { type: "receiptsChecked", ticket, found: false }
-  const creation = (try KeyValueStore.KeyValueStore).get(creationKey) catch () => undefined
-  if (creation === undefined) return { type: "receiptsChecked", ticket, found: false }
+effect function keepSavedCreation(id: string): boolean!!KeyValueStore.KeyValueStore {
+  const store = try KeyValueStore.KeyValueStore
   return effect {
-    const found = try phone.created(creation)
-    if (found) {
+    const kept = try store.get(creationKey)
+    if (kept === savedCreation + id) return true
+    if (kept !== id) return false
+    try store.set(creationKey, savedCreation + id)
+    return true
+  } catch () => false
+}
+
+effect function forgetSettledCreation(kept: string, receipt: number) {
+  const editor = try (try Editor.Machine).get()
+  if (editor.unknownCreate || Editor.inFlight(editor) || (receipt > 0 && (editor.receipts.ticket !== receipt || editor.receipts.status !== "Loaded"))) return
+  const store = try KeyValueStore.KeyValueStore
+  if ((store.get(creationKey) catch () => undefined) === kept) try ignore(store.remove(creationKey))
+}
+
+// spec/app/calendar/editor.md, "While a create is in doubt its form waits; checking the phone's receipts finds it or not"; spec/app/calendar/editor.md, "Letting a create's doubt go first retires its receipt on the phone; the doubt goes only once the phone says the receipt is retired"
+effect function creationReceipt(ticket: number, retire: boolean) {
+  const phone = try PhoneCalendar
+  const store = try KeyValueStore.KeyValueStore
+  const answer = (ok: boolean, saved: boolean): Event => retire ? { type: "receiptRetired", ticket, ok, saved }
+    : ok ? { type: "receiptsChecked", ticket, found: saved } : { type: "receiptsFailed", ticket }
+  return effect {
+    const kept = try store.get(creationKey)
+    if (!phone.present || kept === undefined) return Stream.succeed(answer(true, false))
+    const marked = kept.startsWith(savedCreation)
+    const id = marked ? kept.slice(savedCreation.length) : kept
+    const receipt = try phone.created(id)
+    if (!marked && !receipt.saved && !retire) return Stream.succeed(answer(true, false))
+    const outcome = marked || receipt.saved ? "saved" : try phone.dismissCreation(id)
+    if (outcome === "held") return Stream.succeed(answer(false, false))
+    if (outcome === "saved") {
+      if (!(try keepSavedCreation(id))) return Stream.succeed(answer(false, false))
       const owning = try owner()
       const draft = try readKept(owning)
-      if (Option.isSome(draft) && draft.value.noteCreation === creation) try linkSource(draft.value, owning, "PhoneEvent", creation)
+      if (Option.isSome(draft) && draft.value.noteCreation === id) try linkSource(draft.value, owning, "PhoneEvent", id)
+      if (receipt.held && !(try phone.acknowledgeSaved(id))) return Stream.succeed(answer(false, false))
     }
-    return { type: "receiptsChecked", ticket, found } as Event
-  } catch () => ({ type: "receiptsFailed", ticket })
+    return Stream.concat(Stream.succeed(answer(true, outcome === "saved")), Stream.fromEffectDrain(forgetSettledCreation(outcome === "saved" ? savedCreation + id : kept, ticket)))
+  } catch () => Stream.succeed(answer(false, false))
 }
 
 // spec/app/calendar/editor.md, "Such a form is handed to Android Calendar and closes; Alpha writes nothing of it"
@@ -616,7 +648,14 @@ effect function writeAnswers(attempt: number, kind: Write, id: number, scope: Sc
       : try send(attempt, kind, id, scope, going, base)
   if (kind !== "CreateReminder" && !changingReminder) try contained(view.send({ type: "changeCommitted" }), "reading the day again after a write")
   if (kind === "Remove") try contained((try Held.Machine).send({ type: "ended", id, done: outcome.confirmed && !("filed" in outcome), changed: "changed" in outcome }), "telling the deletions how one ended")
-  const result = Stream.succeed<Event>({ type: "written", attempt, confirmed: outcome.confirmed, known: outcome.known, filed: "filed" in outcome && outcome.filed === true })
+  const answered = Stream.succeed<Event>({ type: "written", attempt, confirmed: outcome.confirmed, known: outcome.known, filed: "filed" in outcome && outcome.filed === true })
+  const result = kind === "Create" && outcome.confirmed ? Stream.concat(answered, Stream.fromEffectDrain(effect {
+    const id = phoneCreationId(try (try Attempts).key(attempt))
+    const store = try KeyValueStore.KeyValueStore
+    if ((store.get(creationKey) catch () => undefined) !== savedCreation + id) return
+    const acknowledged = (try PhoneCalendar).acknowledgeSaved(id) catch () => false
+    if (acknowledged) try forgetSettledCreation(savedCreation + id, 0)
+  })) : answered
   if ((kind === "Create" || kind === "CreateReminder" || kind === "Update") && outcome.confirmed && !("filed" in outcome) && Option.isSome(draft)) {
     const day = civilDay(draft.value.begin)
     if (day !== anchor) return Stream.concat(result, Stream.fromEffectDrain(showSavedDay({ owner: owning, attempt, route, anchor, day })))
@@ -631,7 +670,8 @@ function carry(fx: Out) {
     when { tag: "Answer", let attempt, let id, let going, let base }:
       stream(`answer ${attempt}`, Stream.unwrap(writeAnswers(attempt, "Reply", id, "ThisOne", going, base)), { type: "written", attempt, confirmed: false, known: false, filed: false });
     when { tag: "HandOff" }: run("hand off", Effect.ignore(handOff()));
-    when { tag: "CheckReceipts", let ticket }: answer("receipts", receipts(ticket), { type: "receiptsChecked", ticket, found: false });
+    when { tag: "CheckReceipts", let ticket }: stream("receipts", Stream.unwrap(creationReceipt(ticket, false)), { type: "receiptsFailed", ticket });
+    when { tag: "RetireReceipt", let ticket }: stream("retire", Stream.unwrap(creationReceipt(ticket, true)), { type: "receiptRetired", ticket, ok: false, saved: false });
     when { tag: "ResetSlot" }:
       answer("reset", effect {
         return { type: "slotReset", ok: try resetSlot() } as Event

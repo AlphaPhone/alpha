@@ -9,7 +9,7 @@ import type * as Notices from "../../gen/app__slack__notices.effect.vibe"
 import * as Workspaces from "../../gen/app__slack.effect.vibe"
 import type { MessagingSessions } from "../platform/index.vibe"
 import type { Slack } from "../platform/index.vibe"
-import { type Job, answer, contained, reacting, run, untimed } from "../runtime/index.vibe"
+import { type Job, answer, contained, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import {
   SlackLedger,
   channelTitleOf,
@@ -117,26 +117,25 @@ effect function executeReadTool(
   }))
 }
 
-effect function stageDraftInComposer(
-  workspace: number,
-  channel: number,
-  threadTs: number,
-  broadcast: boolean,
-): void!!(Composer.Machine | SlackLedger) {
+function sameTarget(a: Composer.TargetKey, b: Composer.TargetKey): boolean {
+  return a.workspace === b.workspace && a.channel === b.channel && a.threadTs === b.threadTs
+}
+
+effect function applyPendingDraft(): void!!(Composer.Machine | SlackLedger) {
+  const ledger = try SlackLedger
   const composer = try Composer.Machine
   const state = try composer.get()
-  const sameTarget = state.active.workspace === workspace && state.active.channel === channel && state.active.threadTs === threadTs
-  if (!sameTarget && Composer.canOpenTarget(state, workspace, channel, threadTs, "Device")) {
-    try contained(composer.send({ type: "openTarget", workspace, channel, threadTs }, "Device"), "Slack open target for Alpha draft")
+  const target = state.active
+  const pending = ledger.pendingAlphaDraft(target)
+  if (pending === undefined) return
+  if (state.slot.author === "OwnerWrote") {
+    ledger.finishAlphaDraft(target, pending, false)
+    return
   }
-  const afterOpen = try composer.get()
-  if (Composer.canAgentDraft(afterOpen, untimed, "Agent")) {
-    try contained(composer.send({ type: "agentDraft", now: untimed }, "Agent"), "Slack stage Alpha draft")
-  }
-  const afterDraft = try composer.get()
-  if (broadcast && threadTs > 0 && Composer.canToggleBroadcast(afterDraft, true, "Owner")) {
-    try contained(composer.send({ type: "toggleBroadcast", on: true }, "Owner"), "Slack stage broadcast")
-  }
+  if (!Composer.canAgentDraft(state, state.clock, "Agent")) return
+  const applied = try contained(composer.send({ type: "agentDraft", now: untimed }, "Agent",
+    (current) => sameTarget(current.active, target) && ledger.pendingAlphaDraft(target) === pending), "Slack stage Alpha draft")
+  if (applied) ledger.finishAlphaDraft(target, pending, true)
 }
 
 effect function applyApprovedMutation(
@@ -145,7 +144,7 @@ effect function applyApprovedMutation(
   channel: number,
   ts: number,
   tool: MutationTool,
-): Event!!(Slack | SlackLedger | MessagingSessions | Auth.Machine | Notices.Machine) {
+): Event!!(Slack | SlackLedger | MessagingSessions | Auth.Machine | Notices.Machine | Workspaces.Machine) {
   const ledger = try SlackLedger
   const payload = ledger.pendingAgentMutation()
   const ownerId = ledger.workspaceMeta(workspace)?.ownerUserId ?? ""
@@ -175,7 +174,10 @@ effect function applyApprovedMutation(
     const out = try runChannelAction(workspace, channel, (s, t, cid) => s.markRead(t, cid, latest), (_r, _cid, st) => st.setChannelRead(workspace, channel, latest))
     return { type: "answered", attempt: turn, ...out }
   }
-  const ok = try muteSlackNotices(workspace, channel, Boolean(payload.muted))
+  const muted = Boolean(payload.muted)
+  const ok = try muteSlackNotices(workspace, channel, muted)
+  const list = try Workspaces.Machine
+  if (ok && Workspaces.canMuteHeard(try list.get(), channel, muted)) try contained(list.send({ type: "muteHeard", channel, muted }), "Slack mute approved through Alpha")
   return { type: "answered", attempt: turn, ok, known: true }
 }
 
@@ -197,12 +199,12 @@ effect function readBackMutation(
 
 function carry(
   fx: Out,
-): Job<Event, Slack | SlackLedger | MessagingSessions | Auth.Machine | Composer.Machine | Notices.Machine, [by: Actor]> {
+): Job<Event, Slack | SlackLedger | MessagingSessions | Auth.Machine | Composer.Machine | Notices.Machine | Workspaces.Machine, [by: Actor]> {
   return match (fx) {
     when { tag: "RunReadTool", let tool, let workspace, let channel, let threadTs, let limit, let query }:
       run("slack-agent-read", executeReadTool(tool, workspace, channel, threadTs, limit, query), "Device");
-    when { tag: "StageDraft", let workspace, let channel, let threadTs, let broadcast }:
-      run("slack-agent-draft", stageDraftInComposer(workspace, channel, threadTs, broadcast), "Device");
+    when { tag: "StageDraft" }:
+      run("slack-agent-draft", Effect.void, "Device");
     when { tag: "ProposeMutation" }:
       run("slack-agent-propose", Effect.void, "Device");
     when { tag: "ApplyMutation", let turn, let workspace, let channel, let ts, let tool }:
@@ -263,9 +265,11 @@ export effect function executeSlackAgentRequest(
     const threadTs = req.threadTs ?? 0
     const broadcast = Boolean(req.broadcast)
     const draftReq = { workspace: req.workspace, channel: req.channel, threadTs, broadcast }
-    if (!Agent.canStageDraft(state, req.turn, draftReq, "Agent")) return { ok: false, reason: "draft_not_allowed" }
-    ledger.setStagedAlphaDraft({ workspace: req.workspace, channel: req.channel, threadTs }, req.text)
-    try contained(agent.send({ type: "stageDraft", turn: req.turn, draftReq }, "Agent"), "Slack stage Alpha draft")
+    if (req.text.trim() === "") return { ok: false, reason: "draft_not_allowed" }
+    const accepted = agent.send({ type: "stageDraft", turn: req.turn, draftReq }, "Agent") catch () => undefined
+    const staged = accepted?.out.find((out) => out.tag === "StageDraft")
+    if (staged === undefined) return { ok: false, reason: "draft_not_allowed" }
+    ledger.queueAlphaDraft(staged, { text: req.text, broadcast: staged.broadcast })
     return { ok: true, kind: "draft-staged", workspace: req.workspace, channel: req.channel, threadTs, broadcast }
   }
   if (req.type === "SlackEditMessage" || req.type === "SlackDeleteMessage" || req.type === "SlackReact" || req.type === "SlackMarkRead" || req.type === "SlackMuteChannel") {
@@ -318,5 +322,15 @@ export effect function syncSlackAgentScreen(
   }
 }
 
+const stagedDraftSync = started(effect {
+  const composer = try Composer.Machine
+  const ledger = try SlackLedger
+  const updates = Stream.callback<void>((queue) => Effect.asVoid(acquireRelease(
+    sync(() => ledger.subscribe(() => { Queue.offerUnsafe(queue, undefined) })),
+    (unsubscribe) => sync(unsubscribe),
+  )))
+  try Stream.runForEach(Stream.merge(Stream.map(composer.changes, () => undefined), updates), () => applyPendingDraft())
+}, "Slack pending Alpha draft sync")
+
 /** Slack Ask Alpha integration machine layer. */
-export const slackAgent = reacting(Agent, { carry })
+export const slackAgent = together(reacting(Agent, { carry }), stagedDraftSync)

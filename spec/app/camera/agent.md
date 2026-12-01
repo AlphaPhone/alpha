@@ -132,7 +132,14 @@ pure def alwaysApprovedViewIsShown(s: Capture): bool =
 
 ### The agent withdraws a request not yet shot, Camera blocks one for a cause it names, and the Approvals area expires one
 
+A request expires when Camera has not shown within 90 seconds of it, or
+when the owner has not answered it within 90 seconds of its showing.
+Once the owner approves, Camera waits for the shutter’s own outcome. A
+changed view that needs the owner’s approval starts a new review.
+
 ```quint
+pure val waitMs = 90000
+
 pure def canWithdraw(s: Capture, by: Actor): bool = by == Agent and open(s)
 
 pure def withdraw(s: Capture, by: Actor): Capture = finishing(Withdrawn, s)
@@ -141,7 +148,7 @@ pure def canBlock(s: Capture, by: Actor): bool = by == Phone and open(s)
 
 pure def block(s: Capture, by: Actor): Capture = finishing(Blocked, s)
 
-pure def canExpire(s: Capture, by: Actor): bool = by == Phone and open(s)
+pure def canExpire(s: Capture, by: Actor): bool = by == Phone and s.stage == Asked
 
 pure def expire(s: Capture, by: Actor): Capture = finishing(Expired, s)
 ```

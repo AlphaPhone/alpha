@@ -3,7 +3,7 @@ import {
   Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, Button, AssistantConversation, AssistantGrabber, AssistantMessageDraftCard, AssistantNoticeCard, AssistantPhotoPreview, ConfirmDialog, Sheet, SheetContent, SmsReviewCard, Textarea,
   type AssistantAttachment, type AssistantComposerProps, type AssistantPull, type AssistantDraftNoticeProps, type AssistantMessageProps, type AssistantTranscriptProps, type AssistantTurnNoteProps,
 } from "@repo/ui";
-import { Effect, Option, type ManagedRuntime } from "effect";
+import { Effect, type ManagedRuntime } from "effect";
 import type * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { FileText, FileWarning } from "lucide-react";
 import { type FormEvent, type ReactNode, type RefObject, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -13,7 +13,7 @@ import { useMachine as useConversation } from "../../gen/app__assistant.react.ts
 import { Machine as AttachmentMachine, canOpenPicker } from "../../gen/app__assistant__attachments.effect.vibe";
 import { useMachine as useAttachments } from "../../gen/app__assistant__attachments.react.ts";
 import type { Machine as ChatsMachine } from "../../gen/app__assistant__chats.effect.vibe";
-import { loading as pageLoading } from "../../gen/app__assistant__chats.ts";
+import { loading as pageLoading, sendResumesFollowing } from "../../gen/app__assistant__chats.ts";
 import { useMachine as useCards } from "../../gen/app__assistant__cards.react.ts";
 import { offerShown } from "../../gen/app__assistant__cards.ts";
 import { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
@@ -21,7 +21,7 @@ import { type Composer as Writing, type Event as ComposerEvent, Machine as Compo
 import { enabled as composerAllows, maxFiles, textLimit } from "../../gen/app__assistant__composer.ts";
 import { useMachine as useComposer } from "../../gen/app__assistant__composer.react.ts";
 import type { Machine as DockMachine } from "../../gen/app__assistant__dock.effect.vibe";
-import { browserFieldPull, composerLift, isOpen as dockOpen, pill as dockPill, sent as dockSent, touched as dockTouched } from "../../gen/app__assistant__dock.ts";
+import { browserFieldPull, isOpen as dockOpen, pill as dockPill, sent as dockSent, touched as dockTouched } from "../../gen/app__assistant__dock.ts";
 import { useMachine as useDock } from "../../gen/app__assistant__dock.react.ts";
 import type { Machine as ReplyMachine } from "../../gen/app__assistant__reply.effect.vibe";
 import { live as replyLive, liveAddsToHistory } from "../../gen/app__assistant__reply.ts";
@@ -33,11 +33,18 @@ import { useMachine as useComms } from "../../gen/app__phone__comms.react.ts";
 import type { Machine as ContactMachine } from "../../gen/app__contacts.effect.vibe";
 import { useMachine as useContact } from "../../gen/app__contacts.react.ts";
 import { Machine as ShellMachine, showing } from "../../gen/app__shell.effect.vibe";
-import { Machine as CanvasMachine } from "../../gen/app__shell__keyboard.effect.vibe";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
+import type { Machine as CanvasMachine } from "../../gen/app__shell__keyboard.effect.vibe";
+import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { untimed } from "../runtime/index.vibe";
+import type { Machine as InboxMachine } from "../../gen/app__inbox.effect.vibe";
+import type { Machine as DraftsMachine } from "../../gen/app__inbox__drafts.effect.vibe";
 import { acceptMailReview, MailQuestions, type MailQuestion } from "../inbox/mail-context.vibe";
+import type { Letters } from "../inbox/composer.vibe";
+import type { Mail } from "../inbox/gmail.vibe";
+import type { EmailDraftOffer } from "../inbox/handoff.vibe";
+import { EmailDraftReview } from "./EmailDraftReview.tsx";
 import { MessagingBridge, type MessagingBridgeApi, type MessagingDraftProposal } from "../messaging/bridge.vibe";
 import { type Backs, home } from "../shell/index.vibe";
 import { isCommsView } from "../shell/views.tsx";
@@ -71,7 +78,7 @@ import type { MapsCard } from "@elizaos/plugin-maps-client";
 import { type DictationKeyboard, useTalkKeyboard } from "../voice/useTalkKeyboard.ts";
 
 export interface AssistantProps {
-  runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail, unknown>;
   messageActions?: MessageActions;
   speech?: Pick<AssistantComposerProps, "onTalk" | "onDictate" | "showUnavailableTalk"> & {
     voicePanel?: (onKeyboard: DictationKeyboard) => ReactNode;
@@ -387,16 +394,6 @@ function DockHandle({ dock, variant, gesture, done }: DockHandleProps) {
   );
 }
 
-function readCanvasMetrics(runtime: AssistantProps["runtime"]): { bar: number; lift: number } {
-  const held = runtime.runSyncExit(Effect.gen(function* () {
-    const found = yield* Effect.serviceOption(CanvasMachine);
-    if (Option.isNone(found)) return { bar: 0, lift: 0 };
-    const state = yield* found.value.get();
-    return { bar: state.bar, lift: state.covered ? Math.max(0, state.base.h - state.visible) : 0 };
-  }));
-  return held._tag === "Success" ? held.value : { bar: 0, lift: 0 };
-}
-
 function openLiveAttachments(
   runtime: AssistantProps["runtime"],
   attachments: ReturnType<typeof useAttachments>,
@@ -673,13 +670,25 @@ function useAssistantTranscript({ runtime, board, seen, conversation, chats, wri
   const endedUnder = filer !== undefined && drawn.some((row) => row.id === filer) ? filer : undefined;
   // spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it"
   const notes = talking.context.sensitive ? [] : seen.mediaNotes.filter((note) => note.conversation === shown.chosen);
+  const currentConversationId = board.known(shown.chosen)?.record.id;
+  const emailOffers = talking.context.sensitive ? [] : seen.emailDrafts.filter((item) =>
+    currentConversationId !== undefined ? item.conversationId === currentConversationId : shown.chosen > 0 && item.conversation === shown.chosen);
+  const emailRow = (item: EmailDraftOffer) => ({
+    id: `email draft ${item.id}`,
+    author: "alpha" as const,
+    text: "",
+    children: <EmailDraftReview runtime={runtime} board={board} offer={item} />,
+  });
+  const emailDrawn = (item: EmailDraftOffer) => drawn.some((row) => row.id === item.message);
   const offerDrawn = (note: MediaNote) => note.offer !== undefined && drawn.some((row) => row.id === note.offer?.reply);
   const receipt = (note: MediaNote) => ({ id: `media result ${note.offer?.card ?? "latest"}`, author: "alpha" as const, text: "", children: <AssistantDeviceReceipt text={note.text} /> });
   const under = (placed: typeof rows.messages) => placed.flatMap((row) => {
     const chips = notes.filter((note) => offerDrawn(note) && note.offer?.reply === row.id);
+    const emailCards = emailOffers.filter((item) => emailDrawn(item) && item.message === row.id).map(emailRow);
     const offer = chips.every((note) => note.offer === undefined || offerShown(note.offer.only, seen.media.some((card) => card.id === note.offer?.card), true));
-    return [...(offer ? [row] : []), ...chips.map(receipt), ...(row.id === endedUnder ? calendarCard : [])];
+    return [...(offer ? [row] : []), ...chips.map(receipt), ...emailCards, ...(row.id === endedUnder ? calendarCard : [])];
   });
+  const unplacedEmailDrafts = emailOffers.filter((item) => !emailDrawn(item)).map(emailRow);
   const offer = seen.recordingSummary;
   const recordingSummary = offer !== undefined && !talking.context.sensitive && offer.conversation === shown.chosen
     && lines.some((line) => !line.mine && line.id === offer.message)
@@ -692,10 +701,11 @@ function useAssistantTranscript({ runtime, board, seen, conversation, chats, wri
   const failed = failure === undefined || (readAgain && !liveAddsToHistory(failure.kind, liveFix, failure.waitMs)) ? [] : [{ id: "failure", author: "alpha", text: "", children: <ReplyFailure kind={failure.kind} fix={liveFix} waitMs={failure.waitMs} cutOff={failure.cutOff} live onRetry={retry} onSettings={settingsAction ? onSettings : undefined} /> } as const];
   return {
     ...rows,
+    send: { id: talking.turn.send.id, resumesAfter: (previous) => sendResumesFollowing(later === undefined, previous, talking.turn.send.id) },
     messages: under(rows.messages),
     messagesAfterLater: rows.messagesAfterLater && under(rows.messagesAfterLater),
     holdMessage: open ? holdMessage : undefined,
-    liveMessages: [...writingReply, ...draftCards, ...failed, ...mediaCards, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary],
+    liveMessages: [...writingReply, ...draftCards, ...failed, ...mediaCards, ...unplacedEmailDrafts, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary],
     interim: open && shown.around === 0 && !talking.context.sensitive ? interim : undefined,
     position: { page: `${shown.chosen}/${shown.page.ticket}`, around: board.messageId(shown.around), earlier, later },
     visible: open,
@@ -718,6 +728,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const search = useSearch(runtime);
   const shell = useShell(runtime);
   const dock = useDock(runtime);
+  const canvas = useCanvas(runtime).state;
   const comms = useComms(runtime);
   const contact = useContact(runtime).state;
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
@@ -742,7 +753,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
     takeFocus(element);
   }, [assistantDetent, compact, takeFocus]);
   const { drawn: live, underlay, leaving, style: sheetStyle, ref: sheetRef, gesture, done } = useSheetFollow({
-    dock, detent: assistantDetent, pill: compact, comms: onComms, voice: dock.state?.voice ?? false,
+    dock, canvas, detent: assistantDetent, pill: compact, comms: onComms, voice: dock.state?.voice ?? false,
     canLand: (detent) => detent === assistantDetent || shell.can({ type: "raise", detent }) || shell.can({ type: "goBack" }),
   });
   const [talking, shown, writing, finding] = [conversation.state, chats.state, composer.state, search.state];
@@ -819,8 +830,6 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const view = talking.context.showing.tag === "App" ? talking.context.showing.view : "Home";
   const full = assistantDetent === "Full";
   const textAsk = shell.state?.textAsk.tag === "TextAskVisit";
-  const canvasMetrics = readCanvasMetrics(runtime);
-  const lift = assistantDetent === "Typing" ? composerLift(true, canvasMetrics.lift, 0) : 0;
   const raiseAll = (asks: ReturnType<typeof dockTouched>) => {
     for (const ask of asks) if (ask.tag === "Raise" && shell.can({ type: "raise", detent: ask.detent })) void shell.send({ type: "raise", detent: ask.detent });
   };
@@ -892,7 +901,6 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
         composer={{
           ...speechProps,
           className: compact ? "[&>div]:pointer-events-auto [&>section]:pointer-events-auto" : undefined,
-          lift: lift > 0 ? lift : undefined,
           ...(live && !open ? { variant: "bar" as const } : {}),
           voice: voicePanel ?? renderVoice?.({ compactDock: compact, atBar: assistantDetent === "Bar" }),
           onDictate: onComms || inFlight(talking.turn) || !speech?.onDictate ? undefined : () => {

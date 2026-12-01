@@ -8,6 +8,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { at, mounts } from "../src/areas.ts";
+import { accountRuntime } from "../src/account/index.tsx";
 import { adopt, earlierSlot, keptAt, vaulted } from "../src/platform/adoption.vibe";
 import { Agent, type Reached, viewDiagnostic } from "../src/platform/agent.vibe";
 import { plugin as capacitorPlugin } from "../src/platform/capacitor.ts";
@@ -51,7 +52,8 @@ it("Move between Home and the apps on an Alpha image, where a screen that throws
   // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it": the phone admits them by the plugins its host registered, and the broken layer over Home took nothing away.
   await until(alpha, alpha.runtime, Shell, (s) => s.image && s.contacts);
   // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram and Slack carry a badge, only when something waits there, and no tile does while Home is being edited": a tile's name is its app's, with what waits there said after it.
-  expect(["Phone", "Messages", "Contacts"].map((name) => Boolean(button(new RegExp(`^${name}(?![A-Za-z])`))))).toEqual([true, true, true]);
+  // spec/app/home/tiles.md, "Home's defaults use the product's Home order, and Home holds at most 4096 tiles": Contacts, though admitted, has no tile.
+  expect(["Phone", "Messages", "Contacts"].map((name) => Boolean(button(new RegExp(`^${name}(?![A-Za-z])`))))).toEqual([true, true, false]);
 
   // spec/app/shell/index.md, "Opening an app shows it on top and lowers Ask Alpha to its bar"
   for (const view of ["Files", "Maps"]) {
@@ -499,11 +501,13 @@ async function keptOver(stored: ReadonlyMap<string, unknown>) {
   await drawn(() => Promise.all(runtimes.map((runtime) => runtime.runPromise(Effect.void))));
   const machines = await Promise.all(keptRecords.map(async ({ key }) => [key, (await machineOf(key)).Machine] as const));
   const states = async () => new Map(await Promise.all(machines.map(async ([key, Machine]) => {
-    for (const runtime of runtimes) {
+    const owners: readonly Running[] = key === "alpha/app/account/signIn@1" ? [accountRuntime(alpha)] : runtimes;
+    for (const runtime of owners) {
       const found = await runtime.runPromise(Effect.serviceOption(Machine));
       if (Option.isSome(found)) return [key, await runtime.runPromise(found.value.get())] as const;
     }
-    return [key, undefined] as const;
+    const persisted = localStorage.getItem(key);
+    return [key, persisted === null ? undefined : (await machineOf(key)).parseState(JSON.parse(persisted))] as const;
   })));
   let settled = await states();
   for (let turn = 0, steady = 0; turn < 50 && steady < 3; turn++) {

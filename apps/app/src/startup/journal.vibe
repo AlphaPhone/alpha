@@ -37,18 +37,16 @@ export effect function clearJournal(testBuild: boolean = testMocks()): boolean!!
 }
 
 // spec/app/startup/journal.md, "Each exit Android reports is recorded once, at the time it happened"
-/** Read Android's problem log and harvest any crash or ANR exits newer than the last recorded exit. */
+/** Read Android's problem log and harvest, oldest first, each crash or ANR exit dated after the last exit recorded; the time Android gives an exit is its place in order. */
 effect function harvestSystemProblems(): void!!(Journal.Machine | SystemSettings) {
   const found = try (try SystemSettings).problems()
   if (Option.isNone(found)) return
   const journal = try Journal.Machine
-  let exit = (try journal.get()).seen
-  for (const problem of found.value) {
-    exit += 1
+  const dated = found.value.filter((problem) => Number.isFinite(problem.at) && problem.at > untimed).toSorted((one, other) => one.at - other.at)
+  for (const problem of dated) {
     const kind: Journal.Kind = typeof problem.reason === "string" && problem.reason.toLowerCase().includes("anr") ? "StoppedAnswering" : "Crashed"
-    const at = typeof problem.at === "number" && Number.isFinite(problem.at) ? problem.at : untimed
-    if (Journal.canHarvest(try journal.get(), exit, kind)) {
-      try ignore(journal.send({ type: "harvest", exit, kind, at }))
+    if (Journal.canHarvest(try journal.get(), problem.at, kind)) {
+      try ignore(journal.send({ type: "harvest", exit: problem.at, kind, at: problem.at }))
     }
   }
 }

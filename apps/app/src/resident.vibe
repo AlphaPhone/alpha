@@ -1,4 +1,5 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"
+import { accountResident, panelCommerce, sheetCommerce } from "./account/account.vibe"
 import { accountProfile } from "./account/profile.vibe"
 import { scanEntry } from "./files/scanEntry.vibe"
 import { together, whole } from "./runtime/reactor.vibe"
@@ -109,7 +110,11 @@ const machines = together(
   nativeDigestDelivery,
   nativeApprovalOwner,
   inboxEarlier,
+  accountResident,
 )
 
 /** The resident machines, closed: each machine one of them follows or tells is among them. */
-export const resident = whole(machines)
+const panel = whole(together(machines, panelCommerce))
+const sheet = whole(together(machines, sheetCommerce))
+
+export const resident = (compactAccount: boolean): typeof panel => compactAccount ? sheet : panel

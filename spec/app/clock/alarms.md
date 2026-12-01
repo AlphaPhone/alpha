@@ -270,6 +270,28 @@ pure def reschedule(s: Alarms, id: int, nextFireAt: int, now: int): Alarms =
       else { ...a, fireAt: nextFireAt }) }
 ```
 
+### An alarm waiting to ring moves to its wall time in the phone's new time zone
+
+An alarm is set for a time of day. When the phone's time zone changes, or an
+alarm arrives with a ring time worked out in another zone, the phone works its
+next ring time out again where it now is. On a first upgrade with no previous
+time zone to compare, the phone keeps the saved deadline. After that it
+remembers its zone, including across a restart. Receiving the same schedule
+again keeps its new local deadline. A ringing or snoozed alarm
+keeps its time, and one whose time has already come rings. A time of day the clocks skip
+that night rings as much later as they skip, as Android's alarm scheduler and
+the resident agent ring it.
+
+```quint
+pure def canRezone(s: Alarms, id: int, fireAt: int, now: int): bool =
+  hasAlarm(s.items, id) and alarmOf(s.items, id).enabled and alarmOf(s.items, id).phase == Idle
+    and now >= 0 and alarmOf(s.items, id).fireAt > now and fireAt > now
+    and fireAt != alarmOf(s.items, id).fireAt
+
+pure def rezone(s: Alarms, id: int, fireAt: int, now: int): Alarms =
+  { ...s, items: s.items.listMap(a => if (a.id != id) a else { ...a, fireAt: fireAt }) }
+```
+
 ### Syncing from the resident agent admits only valid, unique, bounded alarm lists
 
 The phone waits to replace its alarm list from the resident agent while a
@@ -282,6 +304,32 @@ pure def canApplySync(s: Alarms, synced: List[Alarm], nextIssued: int): bool =
 
 pure def applySync(s: Alarms, synced: List[Alarm], nextIssued: int): Alarms =
   { issued: nextIssued, items: synced, hidden: noAlarm, hasHidden: false, undo: U::free }
+```
+
+### A deletion on either side stays deleted through a sync, and the phone remembers the newest 128 deletions as the agent does
+
+The phone merges the alarms and timers deleted on the phone with those the
+agent deleted by the kit's merge rules (`spec/kit/merge.md`), the rules the
+agent merges by, so what each sync carries stays small. The phone keeps the
+agent's newest deletions ahead of older history and reserves room for its own
+deletions that the agent has not acknowledged. An ordinary push carries only
+those outstanding deletions, so an unrelated edit cannot displace the agent's
+newer deletions with old history. If the agent sends a record the phone still
+remembers deleting, the phone sends that deletion again. If the agent has lost its snapshot, the
+phone also sends the deletions it remembers to restore it.
+
+```quint
+import merge as M from "../../kit/merge"
+
+pure def deletionsToSend(phone: List[str], pending: List[str], records: List[str]): List[str] =
+  M::remembered(phone.select(id => records.includes(id)), pending)
+
+pure def sentDeletions(restore: bool, phone: List[str], pending: List[str]): List[str] =
+  if (restore) phone else pending
+
+pure def deletedAfterSync(phone: List[str], agent: List[str], pending: List[str]): List[str] =
+  val history = phone.select(id => not(agent.includes(id))).concat(agent)
+  M::remembered(history.select(id => not(pending.includes(id))), pending)
 ```
 
 ### Safety invariants hold in every reachable state

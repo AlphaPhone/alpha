@@ -69,23 +69,23 @@ lemma lawAHoldWaitsForATurnInFlight_ensures(account: int, now: int)
   assert out[0] in out;
 }
 
-lemma signInStored_ensures(s: Session, ticket: int, ok: bool, revoked: bool, endsAt: int)
-  ensures (inv(s) ==> canSignInStored(s, ticket) ==> alwaysASignInIsNumbered(signInStored(s, ticket, ok, revoked, endsAt).state))
-  ensures (inv(s) ==> canSignInStored(s, ticket) ==> alwaysNoSignOutWhileTheStoreIsRead(signInStored(s, ticket, ok, revoked, endsAt).state))
-  ensures (inv(s) ==> canSignInStored(s, ticket) ==> alwaysAChangeNamesItsAccount(signInStored(s, ticket, ok, revoked, endsAt).state))
-  ensures (inv(s) ==> canSignInStored(s, ticket) ==> alwaysSignOutIsReviewedOnlyWhileSignedIn(signInStored(s, ticket, ok, revoked, endsAt).state))
-  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepEveryRequestTakesTheNextNumber(s, signInStored(s, ticket, ok, revoked, endsAt).state, signInStored(s, ticket, ok, revoked, endsAt).out))
-  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepSignInNumbersNeverGoBack(s, signInStored(s, ticket, ok, revoked, endsAt).state))
-  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepASignInIsStoredOrRemovedOnlyOnceTheAgentIsHeld(s, "signInStored", signInStored(s, ticket, ok, revoked, endsAt).state, signInStored(s, ticket, ok, revoked, endsAt).out))
-  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepEveryChangeHoldsTheAgentFirst(s, signInStored(s, ticket, ok, revoked, endsAt).state, signInStored(s, ticket, ok, revoked, endsAt).out))
-  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepTheAgentIsLetGoWhenAChangeEnds(s, "signInStored", signInStored(s, ticket, ok, revoked, endsAt).state, signInStored(s, ticket, ok, revoked, endsAt).out))
-  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepTheAccountChangesOnlyOnThePhonesWord(s, "signInStored", signInStored(s, ticket, ok, revoked, endsAt).state))
-  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepEveryNewSignInIsTold(s, "signInStored", signInStored(s, ticket, ok, revoked, endsAt).state, signInStored(s, ticket, ok, revoked, endsAt).out))
-  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepASignInIsRemovedOnlyWhenConfirmedOrEnded(s, "signInStored", signInStored(s, ticket, ok, revoked, endsAt).state))
-  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepCheckDevicesStaysUntilDismissed(s, "signInStored", signInStored(s, ticket, ok, revoked, endsAt).state))
-  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepErasingLeavesNoSignIn(s, "signInStored", signInStored(s, ticket, ok, revoked, endsAt).state))
+lemma signInStored_ensures(s: Session, ticket: int, ok: bool, revoked: bool, endsAt: int, authority: string)
+  ensures (inv(s) ==> canSignInStored(s, ticket) ==> alwaysASignInIsNumbered(signInStored(s, ticket, ok, revoked, endsAt, authority).state))
+  ensures (inv(s) ==> canSignInStored(s, ticket) ==> alwaysNoSignOutWhileTheStoreIsRead(signInStored(s, ticket, ok, revoked, endsAt, authority).state))
+  ensures (inv(s) ==> canSignInStored(s, ticket) ==> alwaysAChangeNamesItsAccount(signInStored(s, ticket, ok, revoked, endsAt, authority).state))
+  ensures (inv(s) ==> canSignInStored(s, ticket) ==> alwaysSignOutIsReviewedOnlyWhileSignedIn(signInStored(s, ticket, ok, revoked, endsAt, authority).state))
+  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepEveryRequestTakesTheNextNumber(s, signInStored(s, ticket, ok, revoked, endsAt, authority).state, signInStored(s, ticket, ok, revoked, endsAt, authority).out))
+  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepSignInNumbersNeverGoBack(s, signInStored(s, ticket, ok, revoked, endsAt, authority).state))
+  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepASignInIsStoredOrRemovedOnlyOnceTheAgentIsHeld(s, "signInStored", signInStored(s, ticket, ok, revoked, endsAt, authority).state, signInStored(s, ticket, ok, revoked, endsAt, authority).out))
+  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepEveryChangeHoldsTheAgentFirst(s, signInStored(s, ticket, ok, revoked, endsAt, authority).state, signInStored(s, ticket, ok, revoked, endsAt, authority).out))
+  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepTheAgentIsLetGoWhenAChangeEnds(s, "signInStored", signInStored(s, ticket, ok, revoked, endsAt, authority).state, signInStored(s, ticket, ok, revoked, endsAt, authority).out))
+  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepTheAccountChangesOnlyOnThePhonesWord(s, "signInStored", signInStored(s, ticket, ok, revoked, endsAt, authority).state))
+  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepEveryNewSignInIsTold(s, "signInStored", signInStored(s, ticket, ok, revoked, endsAt, authority).state, signInStored(s, ticket, ok, revoked, endsAt, authority).out))
+  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepASignInIsRemovedOnlyWhenConfirmedOrEnded(s, "signInStored", signInStored(s, ticket, ok, revoked, endsAt, authority).state))
+  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepCheckDevicesStaysUntilDismissed(s, "signInStored", signInStored(s, ticket, ok, revoked, endsAt, authority).state))
+  ensures (inv(s) ==> canSignInStored(s, ticket) ==> stepErasingLeavesNoSignIn(s, "signInStored", signInStored(s, ticket, ok, revoked, endsAt, authority).state))
 {
-  var after := signInStored(s, ticket, ok, revoked, endsAt);
+  var after := signInStored(s, ticket, ok, revoked, endsAt, authority);
   assert after.out[0] == Effect.ReleaseAgent; assert after.out[0] in after.out;
 }
 

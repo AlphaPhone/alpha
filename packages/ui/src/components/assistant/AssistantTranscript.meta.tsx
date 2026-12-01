@@ -95,6 +95,17 @@ export const meta: ComponentMeta<AssistantTranscriptProps> = {
       await waitFor(() => expect(scrollOf(log).below).toBeLessThan(2));
       arrive(log);
       await waitFor(() => expect(scrollOf(log).below).toBeLessThan(2));
+      await new Promise<void>((done) => {
+        const frame = new ResizeObserver(() => {
+          frame.disconnect();
+          log.scrollTop = 0;
+          arrive(log);
+          const painted = new ResizeObserver(() => { painted.disconnect(); done(); });
+          painted.observe(log.firstElementChild ?? log);
+        });
+        frame.observe(log);
+      });
+      await expect(log.scrollTop).toBe(0);
     },
     // spec/app/assistant/chats.md, "The conversation keeps its newest message in view until the owner scrolls up from it": a finished reply swapped for its stored message neither leaves the end nor moves the owner
     "A reply finishing": async ({ canvasElement }: { canvasElement: HTMLElement }) => {

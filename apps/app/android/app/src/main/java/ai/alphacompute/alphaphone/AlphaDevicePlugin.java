@@ -460,7 +460,7 @@ public final class AlphaDevicePlugin extends Plugin {
     activity.startActivity(handOff(new Intent(
      Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:" + getContext().getPackageName()))));
    } catch (RuntimeException unavailable) { call.reject("Update unavailable"); return; }
-   if (result == null) call.resolve(); else call.resolve(result);
+   call.resolve(result);
   });
  }
 

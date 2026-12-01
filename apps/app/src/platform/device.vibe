@@ -132,6 +132,8 @@ export service Device {
   mark(name: string, value: string | undefined): void!!
   readonly buttons: Stream.Stream<Button>
   readonly textAskVisits: Stream.Stream<unknown>
+  /** Each error the page throws that no code of Alpha caught. */
+  readonly uncaught: Stream.Stream<unknown>
   textAsk(): number!!
   closeTextAsk(ticket: number): boolean!!
   /** Each time the page is shown or hidden, and which: a page that was hidden may have slept. */
@@ -199,6 +201,7 @@ effect function paged() {
     mark: (name: string, value: string | undefined) => sync(() => marked(name, value)),
     buttons,
     textAskVisits: Stream.suspend(() => Stream.merge(Stream.fromEventListener(page(), "alpha-text-ask"), Stream.fromEventListener(page(), "focus"))),
+    uncaught: Stream.suspend(() => Stream.fromEventListener(page(), "error")),
     visible: heard(),
     showing: () => sync(showing),
   }

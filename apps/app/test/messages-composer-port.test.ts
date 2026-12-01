@@ -1,22 +1,22 @@
 // spec/app/messages/composer.md, "Only the owner's Send sends: a draft or a picture, with send access, a SIM where there is a choice, and never during a call that may be an emergency call"; spec/app/messages/sending.md, "Send journals a new operation, or reads the journal back when the last outcome is unknown"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { approvedSmsPlugin, composerPlugin } from "../src/platform/composerPort.vibe";
+import { injectedPort } from "./fakes/phone.ts";
 
-class Port extends EventTarget {
-  readonly posted: { requestId: string }[] = [];
-  postMessage(data: string) {
+/** The packaged composer port as the WebView injects it, holding each request the page posted. */
+function composerPort() {
+  const posted: { requestId: string }[] = [];
+  const { port, answer } = injectedPort((data) => {
     const request: unknown = JSON.parse(data);
     if (typeof request !== "object" || request === null || !("requestId" in request) || typeof request.requestId !== "string") {
       throw new Error("Expected a composer request with an ID.");
     }
-    this.posted.push({ ...request, requestId: request.requestId });
-  }
-  answer(value: object) {
-    this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(value) }));
-  }
+    posted.push({ ...request, requestId: request.requestId });
+  });
+  return Object.assign(port, { posted, answer });
 }
 
-function packagedPage(port: Port | undefined) {
+function packagedPage(port: ReturnType<typeof composerPort> | undefined) {
   const page = Object.assign(new EventTarget(), { location: { origin: "https://localhost" }, alphaMessagesComposer: port });
   vi.stubGlobal("window", Object.assign(page, { top: page }));
   vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => true }));
@@ -41,7 +41,7 @@ describe("Manual Messages transport", () => {
   });
 
   it("requires a trusted and current tap before starting a dedicated send", async () => {
-    const port = new Port();
+    const port = composerPort();
     packagedPage(port);
     const fallback = native();
     const signal = new AbortController().signal;
@@ -52,7 +52,7 @@ describe("Manual Messages transport", () => {
   });
 
   it("passes the reviewed MMS and its selected SIM through the exact request", async () => {
-    const port = new Port();
+    const port = composerPort();
     packagedPage(port);
     const fallback = native();
     const client = composerPlugin(fallback, true, new AbortController().signal, approved);
@@ -67,7 +67,7 @@ describe("Manual Messages transport", () => {
   });
 
   it("cancels only its own posted request and keeps a missing answer uncertain", async () => {
-    const port = new Port();
+    const port = composerPort();
     packagedPage(port);
     const fallback = native();
     const controller = new AbortController();
@@ -84,7 +84,7 @@ describe("Manual Messages transport", () => {
   });
 
   it("admits an approved text through the packaged port with its exact claim (spec/app/contacts/agent.md, \"Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call\")", async () => {
-    const port = new Port();
+    const port = composerPort();
     packagedPage(port);
     const fallback = native();
     const signal = new AbortController().signal;

@@ -333,7 +333,7 @@ async function main(argv: readonly string[]): Promise<number> {
       const distDir = join(APP_DIR, "dist-suite", app.id);
       await runAsyncChecked(
         viteBin,
-        ["build", "--outDir", distDir],
+        ["build", "--mode", "android", "--outDir", distDir],
         APP_DIR,
         {
           ...env,

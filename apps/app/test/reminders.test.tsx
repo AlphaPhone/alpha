@@ -13,6 +13,7 @@ import * as AlertsMachine from "../gen/app__reminders__alerts.effect.vibe";
 import * as EditorMachine from "../gen/app__reminders__editor.effect.vibe";
 import { Machine as Editor } from "../gen/app__reminders__editor.effect.vibe";
 import { Machine as Listing } from "../gen/app__workflows__list.effect.vibe";
+import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
 import { at } from "../src/areas.ts";
 import home from "../src/home/index.tsx";
 import { agentAt } from "../src/platform/agent.vibe";
@@ -43,14 +44,26 @@ import {
   defaultSnapshot,
 } from "../src/reminders/store.ts";
 import workflows from "../src/workflows/index.tsx";
-import { button, closeAll, drawn, fill, hardware, later, only, openOver, press, pressOnTop, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, input, later, only, openOver, press, pressOnTop, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { scene } from "./fakes/scene.ts";
 
 underAct();
 
+/** The buttons a person is offered under `name`, outside a Home layer that is set aside. */
+const offered = (name: string) => [...document.querySelectorAll("button")]
+  .filter((found) => !found.closest("[data-alpha-home-layer][inert]") && (found.getAttribute("aria-label") ?? found.textContent) === name && !found.disabled);
+
+/** The field a visible label names. */
+const labelled = (name: string) => {
+  const label = [...document.querySelectorAll("label")].find((found) => found.textContent === name);
+  const field = label === undefined ? null : document.getElementById(label.htmlFor);
+  return field instanceof HTMLInputElement ? field : undefined;
+};
+
 interface AgentRecorder {
   snapshot: RemindersSnapshot;
+  refuseWrites?: number;
   readonly calls: { readonly method: string; readonly path: string; readonly query: string; readonly key: string | undefined; readonly body: Record<string, unknown> }[];
 }
 
@@ -73,6 +86,9 @@ function makeFakeAgentReminders(initialNowMs: number, held: readonly ReminderIte
       }
       if (path === "/api/auth/me" && method === "GET") {
         return HttpClientResponse.fromWeb(request, Response.json({ identity: { id: "local-agent", kind: "owner" }, access: { role: "OWNER", mode: "local" } }));
+      }
+      if (recorder.refuseWrites !== undefined && method !== "GET" && path.startsWith("/api/alpha/reminders")) {
+        return HttpClientResponse.fromWeb(request, Response.json({ error: "reminders_unavailable" }, { status: recorder.refuseWrites }));
       }
       if (path === "/api/alpha/reminders" && method === "GET") {
         return HttpClientResponse.fromWeb(request, new Response(JSON.stringify(recorder.snapshot), { status: 200, headers: { "content-type": "application/json" } }));
@@ -277,9 +293,8 @@ describe("Reminders full journeys", () => {
 
     // spec/app/reminders/index.md, "Back from an open list returns to the overview before leaving Reminders, and leaving the app resets the overview"
     await press(/Today$/);
-    expect(button("All lists")).toBeDefined();
+    expect({ backs: offered("Back").length, overview: document.querySelector('section[aria-label="Smart lists"]') }).toEqual({ backs: 1, overview: null });
     await press("Back");
-    expect(button("All lists")).toBeUndefined();
     expect(document.querySelector('section[aria-label="Smart lists"]')).toBeTruthy();
 
     const today = formatCivilDate(civilDateAt(world.now));
@@ -297,7 +312,7 @@ describe("Reminders full journeys", () => {
     await waitConfirmedAfter(prev);
 
     await press(/^Deep Work/);
-    expect(button("All lists")).toBeDefined();
+    expect({ backs: offered("Back").length, overview: document.querySelector('section[aria-label="Smart lists"]') }).toEqual({ backs: 1, overview: null });
     await drawn(() => alpha.back());
     expect(document.querySelector('section[aria-label="Smart lists"]')).toBeTruthy();
 
@@ -332,6 +347,17 @@ describe("Reminders full journeys", () => {
     expect(counts.FlaggedView).toBe(1);
     expect(counts.AllView).toBe(2);
     expect(counts.CompletedView).toBe(0);
+
+    // spec/app/reminders/index.md, "Smart-list counts stay mathematically consistent across Overdue, Today, Scheduled, Flagged, All and Completed": a reminder whose time today has come is overdue on the screen
+    const at = new Date(world.now);
+    prev = await writeId();
+    await runtime.runPromise(createReminderItem({ listId: errands!.id, title: "Call the bank", dueDate: today, dueMinute: Math.max(0, at.getHours() * 60 + at.getMinutes() - 30) }));
+    await waitConfirmedAfter(prev);
+    const tiles = Object.fromEntries([...document.querySelectorAll('section[aria-label="Smart lists"] button')].map((tile) => [tile.textContent?.replace(/^\d+/, ""), Number(/^\d+/.exec(tile.textContent ?? "")?.[0])]));
+    expect(tiles).toMatchObject({ Overdue: 2, Today: 3, Scheduled: 3, All: 3 });
+    await press(/^\d+Overdue$/);
+    expect(document.body.textContent).toContain("Call the bank");
+    await press("All lists");
 
     // spec/app/reminders/index.md, "Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid": live search across notes and subtasks
     await fill("Search reminders", "Dafny");
@@ -448,6 +474,29 @@ describe("Reminders full journeys", () => {
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Released" && s.write.outcome === "Confirmed");
     expect(recorder.snapshot.items.filter((item) => item.id === first!.id || item.id === second!.id)).toEqual([]);
 
+    // spec/app/reminders/index.md, "Completing or deleting a reminder is offered while an Undo is held or a write is answered, as the change waits its turn": the owner checks off and deletes one reminder after another
+    const cat = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Feed the cat" }));
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === "Confirmed");
+    const letter = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Post the letter" }));
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === "Confirmed");
+    const bin = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Empty the bin" }));
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === "Confirmed");
+    await press(/^\d+All$/);
+    await press("Complete Feed the cat");
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Held" && s.write.outcome === "Confirmed");
+    expect(button("Complete Post the letter")?.disabled).toBe(false);
+    await press("Complete Post the letter");
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Held" && s.undoData.kind === "UndoComplete" && s.write.outcome === "Confirmed"
+      && recorder.snapshot.items.some((item) => item.id === letter!.id && item.completed));
+    await press(/^Empty the bin/);
+    await until(alpha, runtime, Editor, (s) => s.open);
+    expect(button("Delete")?.disabled).toBe(false);
+    await pressOnTop("Delete");
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Held" && s.undoData.kind === "UndoDelete");
+    expect({ completed: recorder.snapshot.items.filter((item) => item.id === cat!.id || item.id === letter!.id).map((item) => item.completed), hidden: [...storeView().hiddenIds] })
+      .toEqual({ completed: [true, true], hidden: [bin!.id] });
+    await press("All lists");
+
     // spec/app/reminders/index.md, "A reminder the agent holds is one the owner can complete, delete and undo, wherever it was made": three fast changes run in turn, each with its own write
     const gone = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Old list" }));
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === "Confirmed");
@@ -484,6 +533,33 @@ describe("Reminders full journeys", () => {
       sent: recorder.calls.some((call) => call.method === "POST" && call.path === "/api/alpha/reminders/items"),
       said: document.body.textContent?.includes("Reminders holds 200 reminders. Delete one to add another."),
     }).toEqual({ made: undefined, kept: false, sent: false, said: true });
+  });
+
+  // spec/app/reminders/index.md, "A write ends as the agent answered it, a completion the agent refused is put back and its Undo goes, and a write the agent did not confirm reads the agent's reminders again"
+  it("a change the agent refuses goes away at once and says so, and one it may have kept shows what the agent holds", async () => {
+    const { recorder, alpha, runtime, storeView } = await launchReminders(baseNow);
+    const shown = () => storeView().snapshot.items.map((item) => `${item.title}${item.completed ? " done" : ""}`);
+    const said = (text: string) => document.body.textContent?.includes(text) ?? false;
+    const ended = (outcome: string) => until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === outcome && s.sync.status !== "Loading");
+    recorder.refuseWrites = 409;
+    await drawn(() => runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Buy milk" })));
+    await ended("Refused");
+    expect({ shown: shown(), said: said("Reminders couldn't save the change") }).toEqual({ shown: [], said: true });
+
+    recorder.refuseWrites = undefined;
+    const milk = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Buy milk" }));
+    await ended("Confirmed");
+    recorder.refuseWrites = 409;
+    await drawn(() => runtime.runPromise(toggleReminderComplete(milk!.id)));
+    await ended("Refused");
+    expect({ shown: shown(), undo: button("Undo") !== undefined }).toEqual({ shown: ["Buy milk"], undo: false });
+
+    recorder.refuseWrites = 503;
+    await drawn(() => runtime.runPromise(toggleReminderComplete(milk!.id)));
+    await ended("Unknown");
+    await later(alpha, 5_000);
+    expect({ shown: shown(), agent: recorder.snapshot.items.map((item) => item.completed), said: said("Reminders couldn't confirm the change") })
+      .toEqual({ shown: ["Buy milk"], agent: [false], said: true });
   });
 
   // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
@@ -860,5 +936,103 @@ describe("Reminders full journeys", () => {
       { ...fakePhone, list: () => Effect.succeed({ notificationsEnabled: true, reminders: [] }) },
     ));
     expect(cancelled).toEqual([]);
+  });
+
+  // spec/app/reminders/alerts.md, "Scheduling arms a reminder for its due time (including already-due overdue reminders) and replaces any earlier schedule for that reminder"
+  it("clears snoozedUntilMs and notifiedAtMs when rescheduling a reminder through the editor so the new time rings", async () => {
+    const initialAt = new Date(baseNow + 10 * 60_000);
+    const rescheduledAt = new Date(baseNow + 40 * 60_000);
+    const initialDate = formatCivilDate(civilDateAt(initialAt.getTime()));
+    const rescheduledDate = formatCivilDate(civilDateAt(rescheduledAt.getTime()));
+    const snoozedItem: ReminderItemRecord = {
+      id: "rem_reschedule_1",
+      listId: DEFAULT_LIST_ID,
+      title: "Check oven",
+      notes: "",
+      dueDate: initialDate,
+      dueMinute: initialAt.getHours() * 60 + initialAt.getMinutes(),
+      alertMinutes: 0,
+      recurrence: "none",
+      priority: "none",
+      flagged: false,
+      subtasks: [],
+      completed: false,
+      completedAtMs: null,
+      snoozedUntilMs: baseNow + 15 * 60_000,
+      notifiedAtMs: baseNow + 45 * 60_000,
+      agentTaskId: null,
+      revision: 1,
+      createdAtMs: baseNow - 60_000,
+      updatedAtMs: baseNow,
+    };
+    const { alpha, runtime, storeView, writeId, waitConfirmedAfter } = await launchReminders(baseNow, [snoozedItem]);
+
+    const prev = await writeId();
+    await drawn(() => runtime.runPromise(beginEditReminder(snoozedItem)));
+    await until(alpha, runtime, EditorMachine.Machine, (e) => e.open);
+    await drawn(() => runtime.runPromise(updateEditorDraft({
+      dueDate: rescheduledDate,
+      dueMinute: rescheduledAt.getHours() * 60 + rescheduledAt.getMinutes(),
+    })));
+    await drawn(() => runtime.runPromise(saveReminderDraft()));
+    await waitConfirmedAfter(prev);
+
+    const updated = storeView().snapshot.items.find((i) => i.id === snoozedItem.id);
+    expect(updated).toMatchObject({
+      snoozedUntilMs: null,
+      notifiedAtMs: null,
+      dueDate: rescheduledDate,
+      dueMinute: rescheduledAt.getHours() * 60 + rescheduledAt.getMinutes(),
+    });
+
+    await later(alpha, 20 * 60_000);
+    expect((await runtime.runPromise(AlertsMachine.Machine.use((m) => m.get()))).bannerId).toBe(0);
+    await later(alpha, 21 * 60_000);
+    await until(alpha, runtime, AlertsMachine.Machine, (s) => s.bannerId > 0);
+    expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Check oven");
+  });
+
+  // spec/app/reminders/index.md, "Creating, updating, flagging and moving a reminder validates its list, due time and recurrence and sends one write at a time"; spec/app/reminders/index.md, "Creating, renaming and deleting custom lists protects the default Reminders list and keeps every item in a valid list"; spec/app/reminders/index.md, "Deleting a reminder hides it immediately and holds it for five seconds before committing the deletion"
+  it("keeps what was typed in Quick Add and the list editor when Reminders fills, and closes the editor before deleting", async () => {
+    const nearFullItems: ReminderItemRecord[] = Array.from({ length: 199 }, (_, n) => ({
+      id: `rem-cap-${n}`, listId: DEFAULT_LIST_ID, title: `Item ${n}`, notes: "", dueDate: null, dueMinute: null, alertMinutes: null,
+      recurrence: "none", priority: "none", flagged: false, subtasks: [], completed: false, completedAtMs: null, snoozedUntilMs: null,
+      notifiedAtMs: null, agentTaskId: null, revision: 1, createdAtMs: baseNow, updatedAtMs: baseNow,
+    }));
+    const nearFullLists: ReminderListRecord[] = Array.from({ length: 30 }, (_, n) => ({
+      id: `list-cap-${n}`, name: `List ${n}`, color: "accent", icon: "list", isDefault: false, order: n + 1, createdAtMs: baseNow, updatedAtMs: baseNow,
+    }));
+    const { alpha, runtime, storeView, writeId, waitConfirmedAfter } = await launchReminders(baseNow, {
+      seed: (snap) => ({ ...snap, version: 2, lists: [...snap.lists, ...nearFullLists], items: nearFullItems }),
+    });
+
+    await press("New list");
+    await drawn(() => {
+      const nameField = labelled("Name");
+      if (!nameField) throw new Error("no field Name");
+      typeInto(nameField, "Keep list name");
+    });
+    const prevListWrite = await writeId();
+    await drawn(() => runtime.runPromise(createReminderList("List 30", "green", "work")));
+    await waitConfirmedAfter(prevListWrite);
+    expect({ name: labelled("Name")?.value, create: offered("Create list").length }).toEqual({ name: "Keep list name", create: 0 });
+    await pressOnTop("Cancel");
+
+    await press(/All$/);
+    await fill("Quick add reminder", "Keep my typed draft");
+    await drawn(async () => {
+      const filler = runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Item 199" }));
+      button("Add")?.click();
+      await filler;
+    });
+    await until(alpha, alpha.runtime, Toasts, (t) => t.showing);
+    expect(input("Quick add reminder")?.value).toBe("Keep my typed draft");
+
+    await drawn(() => runtime.runPromise(beginEditReminder(nearFullItems[0])));
+    await until(alpha, runtime, EditorMachine.Machine, (e) => e.open);
+    await pressOnTop("Delete");
+    await until(alpha, runtime, EditorMachine.Machine, (e) => !e.open);
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Held");
+    expect(storeView().hiddenIds.has(nearFullItems[0].id)).toBe(true);
   });
 });

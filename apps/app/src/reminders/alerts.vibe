@@ -13,14 +13,13 @@ import { attemptedWith, outcomeOf } from "../platform/index.vibe"
 import { Attempts } from "../runtime/index.vibe"
 import { type Job, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
-import { alertInstantMs, civilDayFromString, civilDayNumber, dueInstantMs, snoozeTargetMs } from "./recurrence.ts"
+import { alertInstantMs, dueInstantMs, snoozeTargetMs } from "./recurrence.ts"
 import { AlertBannerShelf, RemindersLedger, RemindersShelf } from "./shelf.vibe"
 import { persistReminderSnapshot } from "./snapshot.vibe"
 import {
+  type RemindersStoreApi,
   completeReminderOccurrence,
-  priorityToSpec,
-  recurrenceToSpec,
-  remindersStore,
+  itemEntryOf,
 } from "./store.ts"
 
 effect function syncBannerFromMachine(): void!!(Alerts.Machine | AlertBannerShelf | RemindersShelf) {
@@ -67,8 +66,9 @@ module binding {
 }
 import { hash } from binding
 
-effect function snoozeNative(id: number, at: number, itemRevision: number, attemptId: number): void!!(PhoneReminders | Attempts) {
-  const item = alertedItem(id, itemRevision)
+effect function snoozeNative(id: number, at: number, itemRevision: number, attemptId: number): void!!(PhoneReminders | Attempts | RemindersShelf) {
+  const store = (try RemindersShelf).store
+  const item = alertedItem(store, id, itemRevision)
   const phone = try PhoneReminders
   if (item === undefined || item.snoozedUntilMs !== at || !phone.present) return
   const dueAt = dueInstantMs(item.dueDate, item.dueMinute)
@@ -79,7 +79,7 @@ effect function snoozeNative(id: number, at: number, itemRevision: number, attem
   const operation: AndroidReminderOperation = { type: "reminder_snooze", target: alarm.target }
   const operationId = try (try Attempts).key(attemptId)
   const bindingHash = tryPromise(() => hash(operation)) catch () => undefined
-  if (bindingHash === undefined || alertedItem(id, itemRevision)?.snoozedUntilMs !== at) return
+  if (bindingHash === undefined || alertedItem(store, id, itemRevision)?.snoozedUntilMs !== at) return
   try ignore(phone.operate({ operationId, bindingHash, operation }))
 }
 
@@ -124,26 +124,7 @@ export function buildMachineSyncArgs(
     const specId = view.itemSpecIds.get(item.id) ?? 0
     if (specId <= 0) return []
     const rawListSpec = Math.max(1, view.listSpecIds.get(item.listId) ?? 1)
-    const listId = validListSpecIds.has(rawListSpec) ? rawListSpec : 1
-    const hasDue = item.dueDate !== null
-    const dueDay = hasDue ? (civilDayFromString(item.dueDate) ?? civilDayNumber(nowMs)) : 0
-    const hasDueTime = hasDue && item.dueMinute !== null && item.dueMinute >= 0 && item.dueMinute < 1440
-    const dueMinute = hasDueTime ? (item.dueMinute ?? 0) : 0
-    const repeat = hasDue ? recurrenceToSpec(item.recurrence) : "NoRepeat"
-    return [{
-      id: specId,
-      listId,
-      hasDue,
-      dueDay,
-      hasDueTime,
-      dueMinute,
-      repeat,
-      priority: priorityToSpec(item.priority),
-      flagged: item.flagged,
-      completed: item.completed,
-      snoozedUntil: item.snoozedUntilMs ?? 0,
-      revision: Math.max(1, item.revision),
-    }]
+    return [itemEntryOf(item, { id: specId, listId: validListSpecIds.has(rawListSpec) ? rawListSpec : 1, nowMs })]
   })
   let nextItemId = Math.max(1, minNextItemId)
   for (const it of items) if (it.id >= nextItemId) nextItemId = it.id + 1
@@ -206,17 +187,18 @@ effect function syncSnooze(id: number, until: number, attemptId: number): Event!
   )
 }
 
-function alertedItem(id: number, itemRevision: number): ReminderItemRecord | undefined {
-  const item = remindersStore.findItemBySpecId(id)
-  const view = remindersStore.snapshot()
+function alertedItem(store: RemindersStoreApi, id: number, itemRevision: number): ReminderItemRecord | undefined {
+  const item = store.findItemBySpecId(id)
+  const view = store.snapshot()
   return item !== undefined && item.revision === itemRevision && !view.hiddenIds.has(item.id)
     && !item.completed && item.dueDate !== null && item.alertMinutes !== null ? item : undefined
 }
 
 /** Snooze only the active alerted reminder revision selected in Calendar. */
-export effect function snoozeSelectedReminder(itemId: string, itemRevision: number): void!!(Alerts.Machine | Time) {
-  const id = remindersStore.specIdForItem(itemId)
-  if (alertedItem(id, itemRevision)?.id !== itemId) return
+export effect function snoozeSelectedReminder(itemId: string, itemRevision: number): void!!(Alerts.Machine | Time | RemindersShelf) {
+  const store = (try RemindersShelf).store
+  const id = store.specIdForItem(itemId)
+  if (alertedItem(store, id, itemRevision)?.id !== itemId) return
   const now = try (try Time).now()
   const until = snoozeTargetMs(now, "10m")
   const alerts = try Alerts.Machine
@@ -225,9 +207,10 @@ export effect function snoozeSelectedReminder(itemId: string, itemRevision: numb
   }
 }
 
-effect function storeCalendarSnooze(id: number, itemRevision: number, until: number, attemptId: number): Event!!(Agent | Time | Attempts | KeyValueStore.KeyValueStore | Toasts | Said) {
+effect function storeCalendarSnooze(id: number, itemRevision: number, until: number, attemptId: number): Event!!(Agent | Time | Attempts | KeyValueStore.KeyValueStore | Toasts | Said | RemindersShelf) {
   const declined: Event = { type: "calendarSnoozeSaved", id, attemptId, itemRevision, stored: false, confirmed: false, known: true }
-  const item = alertedItem(id, itemRevision)
+  const store = (try RemindersShelf).store
+  const item = alertedItem(store, id, itemRevision)
   if (item === undefined) return declined
   const key = try (try Attempts).key(attemptId)
   const agent = try Agent
@@ -247,8 +230,8 @@ effect function storeCalendarSnooze(id: number, itemRevision: number, until: num
     try say("Changed", true)
     return { ...declined, confirmed, known }
   }
-  if (until <= now || alertedItem(id, itemRevision)?.id !== item.id) return { ...declined, confirmed, known }
-  const snapshot = remindersStore.snapshot().snapshot
+  if (until <= now || alertedItem(store, id, itemRevision)?.id !== item.id) return { ...declined, confirmed, known }
+  const snapshot = store.snapshot().snapshot
   try persistReminderSnapshot({
     ...snapshot, version: snapshot.version + 1, updatedAtMs: now,
     items: snapshot.items.map((row) => row.id === item.id

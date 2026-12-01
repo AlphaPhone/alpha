@@ -184,7 +184,7 @@ export function ReminderEditorSheet({
   readonly lists: readonly ReminderListRecord[];
   readonly canDelete?: boolean;
   readonly onSave: () => void;
-  readonly onDelete: (itemId: string) => void;
+  readonly onDelete: (itemId: string) => Promise<void> | void;
 }) {
   const { state, can } = useEditorMachine(runtime);
   const draftShelf = runtime.runSync(Effect.map(EditorDraftShelf, (service) => service.shelf));
@@ -206,9 +206,15 @@ export function ReminderEditorSheet({
     void runtime.runPromise(updateEditorDraft(next));
   }
 
-  function closeEditor() {
-    if (!canClose) return;
-    void runtime.runPromise(closeReminderEditor());
+  function closeEditor(): Promise<boolean> {
+    if (!canClose) return Promise.resolve(false);
+    return runtime.runPromise(closeReminderEditor());
+  }
+
+  async function handleDelete() {
+    const target = fields.itemId;
+    if (target === null || !canClose || canDelete === false) return;
+    if (await closeEditor()) await onDelete(target);
   }
 
   function addSubtask() {
@@ -229,7 +235,7 @@ export function ReminderEditorSheet({
   }
 
   return (
-    <Sheet open onOpenChange={(next) => { if (!next) closeEditor(); }}>
+    <Sheet open onOpenChange={(next) => { if (!next) void closeEditor(); }}>
       <SheetContent
         title={fields.itemId === null ? "New reminder" : "Edit reminder"}
         actions={(
@@ -239,17 +245,13 @@ export function ReminderEditorSheet({
                 type="button"
                 variant="destructive"
                 disabled={!canClose || canDelete === false}
-                onClick={() => {
-                  const target = fields.itemId;
-                  closeEditor();
-                  if (target !== null) onDelete(target);
-                }}
+                onClick={() => { void handleDelete(); }}
               >
                 <Trash2 aria-hidden className="size-4.5" />
                 Delete
               </Button>
             ) : (
-              <Button type="button" variant="secondary" disabled={!canClose} onClick={closeEditor}>
+              <Button type="button" variant="secondary" disabled={!canClose} onClick={() => { void closeEditor(); }}>
                 Cancel
               </Button>
             )}

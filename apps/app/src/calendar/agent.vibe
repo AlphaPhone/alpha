@@ -223,8 +223,8 @@ effect function listRequests(): void!!(Agent | Changes.Machine | KeyValueStore.K
     return
   }
   if (s.stage !== "Idle") return
-  // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it": a request just declined may still read pending while its decline is on its way to the agent.
-  const declined = s.result === "Declined" ? reqStore.find(s.filing)?.id : undefined
+  // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it": a request just declined may still read pending while its decline is on its way to the agent, though the owner dismissed how it ended.
+  const declined = s.result === "Declined" || reqStore.lastResult(s.filing) === "Declined" ? reqStore.find(s.filing)?.id : undefined
   const oldest = pending.findLast((request) => request.id !== declined)
   if (oldest === undefined) return
   try nameSource()

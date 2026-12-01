@@ -393,10 +393,13 @@ const watchGoogleTabClosed = started(effect {
   })
 }, "google connect reauth watcher")
 
+// spec/app/account/google.md, "A restart keeps the accounts last read back for the sign-in still saved, orphans an open visit, leaves a disconnect in flight unconfirmed, and reads the accounts again; with no sign-in it keeps nothing"
 /** Connected Google accounts, OAuth consent browser visit, and disconnect readback machine. */
 export const googleMachine = together(
   googleConnectReauthLive,
-  reacting(Google, { keep: 1, open: [{ type: "restart", signIn: 0 }], carry: carryGoogle, timers: googleTimers }),
+  reacting(Google, { keep: 1, open: effect {
+    return [{ type: "restart", signIn: Session.currentSignIn(try (try Session.Machine).get()) }] as const
+  }, carry: carryGoogle, timers: googleTimers }),
   resumeGoogleConsent,
   watchGoogleTabClosed,
 )
