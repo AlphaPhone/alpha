@@ -40,7 +40,7 @@ export type AssistantMessageProps = Omit<ComponentProps<"article">, "children"> 
   onOpenLink?: (href: string) => void;
 };
 
-const actionItem = cn(focusRing, "flex min-h-11 shrink-0 items-center gap-2 rounded-option px-3.5 text-sm font-semibold whitespace-nowrap focus-visible:-outline-offset-2 active:bg-accent pointer-fine:hover:bg-accent [&_svg]:size-4 [&_svg]:shrink-0");
+const actionItem = cn(focusRing, "flex min-h-11 shrink-0 items-center gap-1.5 rounded-option px-3 text-sm font-semibold whitespace-nowrap focus-visible:-outline-offset-2 active:bg-accent pointer-fine:hover:bg-accent [&_svg]:size-4 [&_svg]:shrink-0");
 
 /** Alpha's words as the model wrote them; a bare https address opens through `onOpenLink`. */
 function ReplyText({ text, onOpenLink }: { text: string; onOpenLink?: ((href: string) => void) | undefined }): ReactNode {
@@ -133,10 +133,10 @@ export function AssistantMessage({ author, text, quote, attachments = [], childr
         </div>
       ) : null}
       {text && actions && open ? (
-        <div ref={dismissible} id={rowId} role="menu" aria-label="Message actions" aria-orientation="horizontal" className={cn("flex max-w-full overflow-x-auto rounded-md bg-secondary p-1", owner ? "self-end" : "self-start")} onKeyDown={(event) => roam(event, close)}>
+        <div ref={dismissible} id={rowId} role="menu" aria-label="Message actions" aria-orientation="horizontal" className={cn("flex max-w-full flex-wrap items-center gap-0.5 rounded-md bg-secondary p-1", owner ? "self-end justify-end" : "self-start")} onKeyDown={(event) => roam(event, close)}>
           {[
             onQuote && { key: "reply", act: onQuote, icon: <CornerUpLeft aria-hidden />, text: "Reply" },
-            onCopy && { key: "copy", act: onCopy, icon: <Copy aria-hidden />, text: "Copy", className: "w-25" },
+            onCopy && { key: "copy", act: onCopy, icon: <Copy aria-hidden />, text: "Copy" },
             onUseInEmail && { key: "email", act: onUseInEmail, icon: <Mail aria-hidden />, text: "Email", label: "Use in email" },
             onReadAloud && { key: "read", act: onReadAloud, icon: readAloudActive ? <Square aria-hidden /> : <AudioLines aria-hidden />, text: "Read aloud", label: readAloudActive ? "Stop reading" : undefined, className: "text-primary" },
             onEditAgain && { key: "edit", act: onEditAgain, icon: <Pencil aria-hidden />, text: "Edit", label: "Edit and resend" },

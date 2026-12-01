@@ -336,10 +336,28 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect([said.acks, said.ackUnits, said.final]).toEqual([1, "Let me look".length, "You said: Again".length]);
     expect(lines()).toEqual(["Hello", "You said: Hello", "Again", "You said: Again"]);
 
+    act(() => {
+      const found = [...document.querySelectorAll("[role=log] article button[aria-haspopup=menu]")].find((one) => one.nextElementSibling?.textContent === "Hello");
+      if (!(found instanceof HTMLButtonElement)) throw new Error("no message Hello");
+      found.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    const offeredActions = [...document.querySelectorAll("[role=menuitem]")].map((one) => one.getAttribute("aria-label") ?? one.textContent);
+    expect(offeredActions).not.toContain("New chat from here");
+    expect(offeredActions).toContain("Reply");
+    act(() => {
+      document.querySelector("[role=menu]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+
     // spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing"
     // spec/app/assistant/chats.md, "A conversation made new here shows what it holds while its page is read": a fork shows as loading until its page answers.
     world.ask.holdPages = true;
-    onMessage("Hello", "New chat from here");
+    await runtime.runPromise(Effect.gen(function* () {
+      const { board } = yield* Talk;
+      const chats = yield* Chats;
+      const shown = yield* chats.get();
+      const first = board.snapshot().pages.get(shown.page.ticket)?.lines.find((line) => line.text === "Hello");
+      return yield* chats.send({ type: "fork", message: board.numbered(first?.id ?? ""), replying: false, holding: false });
+    }));
     await until(alpha, runtime, Chats, (s) => s.origin === 1 && s.page.status === "Loading");
     expect(loadingRows()).not.toBeNull();
     world.ask.holdPages = false;
