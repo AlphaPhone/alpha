@@ -11,13 +11,13 @@ import {
   requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
   verifySource, writeImageCapability, writeImageProvisioningOverlay, writeReleaseRecord, writeRoleOverrides, writeSecureCameraOverlay,
 } from "@elizaos/os";
-import { Data, Effect } from "effect";
+import { Data, Effect, Schema } from "effect";
 import {
   alphaChannel, alphaPrivileged, channelIsAlphas, firstBootGrants, grantsAdmitted, imageTelephony, listenerImage, privilegedAdmitted, provisionsHome, readsChannel,
   readsSourceLock, signerRecordAdmitted, stageProblems, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
-import { ReleaseRefused, dispatch, ledger, runCli } from "./release.ts";
+import { ReleaseRefused, dispatch, ledger, osKept, runCli } from "./release.ts";
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -117,6 +117,7 @@ const USAGE = [
   "pnpm aosp record --request FILE",
   "pnpm aosp keys generate --output NEW_DIR --passphrase-file FILE [--organization NAME] [--only a,b] | keys decrypt --input DIR --output NEW_DIR --passphrase-file FILE [--only a,b]",
   "pnpm aosp enroll --checkout DIR --certificate PEM --product-makefile-sha256 HEX --receipt NEW_FILE [--execute]",
+  "pnpm aosp enrollment-check",
   "pnpm aosp os --ledger FILE stage | pass --gate GATE | enable | check --from RECORD|stock --to RECORD | start | interrupt | resume | finish | retain-known-good | fallback --to stock --image FILE | fallback --to known-good | drill --drill DRILL --passed|--failed",
   "pnpm aosp suite validate [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play]",
   "pnpm aosp suite stage --target cuttlefish|pixel10a --output NEW_DIR [--registry FILE] [--apks-dir DIR] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play]",
@@ -433,6 +434,89 @@ function imageRecord(file: string): Os.ImageRecord {
     avb: record.verifiedBoot.publicKeySha256, wipe: parseOtaWipe(record.payload?.metadata?.["ota-wipe"]),
   };
 }
+
+const REVIEWED_ENROLLMENT = "aosp/pixel10a-enrollment.json";
+const reviewDigest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
+const reviewFile = Schema.Struct({
+  file: Schema.String.check(Schema.isPattern(/^aosp\/release-evidence\/[A-Za-z0-9][A-Za-z0-9_.-]*\.json$/)),
+  sha256: reviewDigest,
+});
+const executionId = Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,24}$/));
+const readEnrollmentApproval = Schema.decodeUnknownSync(Schema.Struct({
+  schema: Schema.Literal(1), ledger: reviewFile, knownGood: reviewFile, manifest: reviewFile,
+  sourceLockSha256: reviewDigest, productMakefileSha256: reviewDigest,
+  publication: Schema.Struct({ run: executionId, attempt: executionId, commit: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)) }),
+  evidence: Schema.Record(Schema.String, reviewFile),
+}), { onExcessProperty: "error" });
+
+/** Replays the reviewed operator ledger and binds its hardware receipts to the enrolled production release. */
+export function reviewedPixelEnrollment(root: string) {
+  const approvedFile = join(root, REVIEWED_ENROLLMENT);
+  const bytes = readFileSync(approvedFile);
+  const approval = readEnrollmentApproval(JSON.parse(bytes.toString("utf8")));
+  const evidenceNames = Object.keys(approval.evidence);
+  const requiredEvidence = [...Object.keys(GATES), ...Object.keys(DRILLS)];
+  if (evidenceNames.length !== requiredEvidence.length || !requiredEvidence.every((name) => Object.hasOwn(approval.evidence, name))) {
+    throw new UsageError({ message: "The Pixel enrollment must link each gate and every physical drill to reviewed evidence" });
+  }
+  const reviewed = (reference: typeof approval.ledger) => {
+    const file = join(root, reference.file);
+    if (sha256File(file) !== reference.sha256) throw new UsageError({ message: `The reviewed enrollment file changed: ${reference.file}` });
+    return file;
+  };
+  const ledgerFile = reviewed(approval.ledger);
+  const releaseFile = reviewed(approval.knownGood);
+  const manifestFile = reviewed(approval.manifest);
+  const load = (file: string): unknown => JSON.parse(readFileSync(file, "utf8"));
+  for (const reference of Object.values(approval.evidence)) Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(load(reviewed(reference)));
+  const { taken } = Schema.decodeUnknownSync(Schema.Struct({ taken: Schema.Array(Schema.Unknown) }))(load(ledgerFile));
+  let state = Os.initial;
+  for (const input of taken) {
+    const event = Os.parseEvent(input);
+    if (event === undefined || !Os.enabled(state, event)) throw new UsageError({ message: "The reviewed OS enrollment ledger cannot be replayed" });
+    state = Os.step(state, event);
+  }
+  const baseline = imageRecord(releaseFile);
+  const release = Schema.decodeUnknownSync(Schema.Struct({
+    build: Schema.Struct({ fingerprint: Schema.String }), artifacts: Schema.Struct({ ota: Schema.Struct({ sha256: reviewDigest }) }),
+  }))(load(releaseFile));
+  const channel = Schema.decodeUnknownSync(Schema.Struct({
+    recovery: Schema.Struct({ knownGoodRelease: Schema.Struct({ buildFingerprint: Schema.String, otaSha256: reviewDigest, recordFile: Schema.String }) }),
+    drills: Schema.Record(Schema.String, Schema.Literal("passed")),
+  }))(load(join(root, CHANNEL)));
+  const manifest = Schema.decodeUnknownSync(Schema.Struct({
+    schema: Schema.Literal(1), product: Schema.String, device: Schema.String, url: Schema.String,
+    buildFingerprint: Schema.String, buildTimestamp: Schema.Number, sizeBytes: Schema.Number, sha256: reviewDigest,
+  }))(load(manifestFile));
+  const productionFingerprint = /^Alpha\/alpha_stallion_phone\/stallion:17\/\S+:user\/release-keys$/;
+  const knownGood = channel.recovery.knownGoodRelease;
+  if (!state.enabled || !Os.everyGate(state.gates) || !Os.allDrillsPassed(state) || state.apply !== "Steady"
+    || state.knownGood !== baseline.build || baseline.product !== Os.pinned.product || baseline.device !== Os.pinned.device
+    || baseline.certificate !== Os.pinned.certificate || baseline.avb !== Os.pinned.avb || baseline.wipe
+    || !productionFingerprint.test(release.build.fingerprint) || knownGood.buildFingerprint !== release.build.fingerprint
+    || knownGood.otaSha256 !== release.artifacts.ota.sha256 || knownGood.recordFile !== approval.knownGood.file
+    || Object.keys(channel.drills).sort().join() !== "compatibleRollback,interruptedUpdate,signedUpdate,stockRecovery") {
+    throw new UsageError({ message: "The replayed enrollment and channel do not establish a qualified known-good production image" });
+  }
+  const asset = manifest.url.split("/").at(-1) ?? "";
+  if (manifest.product !== Os.pinned.product || manifest.device !== Os.pinned.device || !osKept(manifest.url, asset)
+    || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/.test(asset) || !Number.isSafeInteger(manifest.sizeBytes) || manifest.sizeBytes <= 0 || manifest.sizeBytes > Os.maxOsBytes
+    || !productionFingerprint.test(manifest.buildFingerprint) || !state.applied.includes(manifest.buildTimestamp) || manifest.buildTimestamp <= baseline.build) {
+    throw new UsageError({ message: "The reviewed OS publication does not name a production OTA applied during qualification" });
+  }
+  const sourceLock = Schema.decodeUnknownSync(Schema.Struct({ sourceLock: Schema.Struct({ sha256: reviewDigest }) }))(load(join(root, RELEASE)));
+  if (sourceLock.sourceLock.sha256 !== approval.sourceLockSha256) throw new UsageError({ message: "The Pixel enrollment applies to a different source lock" });
+  return {
+    qualificationSha256: createHash("sha256").update(bytes).digest("hex"), productMakefileSha256: approval.productMakefileSha256,
+    manifestFile, manifestUrl: Os.pinned.manifest, certificateSha256: Os.pinned.certificate,
+    publishRun: approval.publication.run, publishAttempt: approval.publication.attempt, publishCommit: approval.publication.commit,
+  };
+}
+
+const enrollmentCheck = (argv: readonly string[]) => attempt(() => {
+  flags(argv, { valued: [] });
+  return reviewedPixelEnrollment(app);
+});
 
 /** The OS event a command line names, read before the ledger is opened. */
 function osEvent(argv: readonly string[]): Os.Event {
@@ -1471,7 +1555,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
   }
 });
 
-const commands = { stage, ota, verify, sign, record, keys, enroll, os, suite } as const;
+const commands = { stage, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, os, suite } as const;
 
 /** One `pnpm aosp` command, as an effect over Node's services. */
 export const aosp = (argv: readonly string[]) => dispatch(commands, argv, (message) => new UsageError({ message }));

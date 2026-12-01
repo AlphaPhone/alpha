@@ -12,6 +12,10 @@ on:
         required: true
         type: string
         default: '1'
+      delivery_run:
+        description: Original signed delivery run for a publication made before Pixel input artifacts were introduced
+        required: false
+        type: string
 
 concurrency:
   group: alpha-production-pixel-compute
@@ -29,20 +33,38 @@ jobs:
       actions: read
       contents: read
     steps:
-      - name: Verify the exact main publication and successful publish job
+      - name: Verify the successful main publication and its ancestry
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ inputs.publish_run }}
           ATTEMPT: ${{ inputs.publish_attempt }}
+          DELIVERY: ${{ inputs.delivery_run }}
         run: |
           set -euo pipefail
           [[ "$RUN" =~ ^[1-9][0-9]*$ && "$ATTEMPT" =~ ^[1-9][0-9]*$ ]]
           base="repos/$GITHUB_REPOSITORY/actions/runs/$RUN/attempts/$ATTEMPT"
-          gh api "$base" | jq -e --arg sha "$GITHUB_SHA" '
-            .head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch" and
-            .path == ".github/workflows/release.yml" and .head_repository.id == 1396333361'
+          published=$(gh api "$base" | jq -er '
+            select(.head_branch == "main" and .event == "workflow_dispatch" and
+              .path == ".github/workflows/release.yml" and .head_repository.id == 1396333361)
+            | .head_sha | select(test("^[0-9a-f]{40}$"))')
+          gh api "repos/$GITHUB_REPOSITORY/compare/$published...$GITHUB_SHA" |
+            jq -e --arg sha "$published" '.merge_base_commit.sha == $sha and (.status == "ahead" or .status == "identical")'
           gh api "$base/jobs" | jq -e '[.jobs[] | select(.name == "publish" and .conclusion == "success")] | length == 1'
+          if [[ -n "$DELIVERY" ]]; then
+            [[ "$DELIVERY" =~ ^[1-9][0-9]*$ && "$ATTEMPT" == 1 ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e '.run_attempt == 1'
+            receipt="repos/$GITHUB_REPOSITORY/actions/runs/$DELIVERY"
+            attempt=$(gh api "$receipt" | jq -er 'select(.head_branch == "main" and .event == "workflow_dispatch"
+              and .path == ".github/workflows/release.yml" and .head_repository.id == 1396333361
+              and .conclusion == "success") | .run_attempt')
+            gh api "$receipt/attempts/$attempt/jobs" | jq -e '[.jobs[] | select(.name == "deliver" and .conclusion == "success")] | length == 1'
+            gh run download "$RUN" --repo "$GITHUB_REPOSITORY" -n release-ledger -D "$RUNNER_TEMP/published"
+            gh run download "$DELIVERY" --repo "$GITHUB_REPOSITORY" -n "release-delivery-$DELIVERY-$attempt" -D "$RUNNER_TEMP/delivery"
+            cp "$RUNNER_TEMP/delivery/private-storage-receipt.json" "$RUNNER_TEMP/published/"
+            jq -e --arg dir "delivered/$DELIVERY-$attempt/" '.public == false and (.object | startswith($dir))' "$RUNNER_TEMP/published/private-storage-receipt.json"
+          fi
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        if: inputs.delivery_run == ''
         with:
           name: pixel-launcher-${{ inputs.publish_attempt }}
           run-id: ${{ inputs.publish_run }}
@@ -51,17 +73,26 @@ jobs:
       - name: Bind the published manifest, public channel, delivered bytes and source candidate
         env:
           GH_TOKEN: ${{ github.token }}
+          DELIVERY: ${{ inputs.delivery_run }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/published"
           curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 \
             https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json > live.json
-          jq -en --slurpfile live live.json --slurpfile m alpha-update-stable.json \
-            --slurpfile r private-storage-receipt.json --slurpfile l run.json '
-            $m[0] == $live[0] and $m[0].schema == "alpha-update/v1" and $m[0].variant == "launcher" and
+          jq -en --slurpfile m live.json --slurpfile r private-storage-receipt.json --slurpfile l run.json '
+            $m[0].schema == "alpha-update/v1" and $m[0].variant == "launcher" and
             $m[0].sha256 == $r[0].sha256 and $m[0].sizeBytes == $r[0].bytes and
             $m[0].versionCode == $r[0].number and $l[0].state.number == $r[0].number and
             $l[0].state.qualifiedAt > 0 and $l[0].state.apkVerified == true'
+          if [[ -f alpha-update-stable.json ]]; then
+            jq -en --slurpfile live live.json --slurpfile archived alpha-update-stable.json '$live[0] == $archived[0]'
+          else
+            test -n "$DELIVERY"
+            url=$(jq -er '.apkUrl | select(test("^https://github\\.com/(AlphaPhone/alpha|eliza-research/(alpha|alphaphone))/releases/download/app-stable-alphacompute/alpha-phone-[1-9][0-9]*\\.apk$"))' live.json)
+            expected=$(jq -er '.sha256' private-storage-receipt.json)
+            actual=$(curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 "$url" | sha256sum | cut -d' ' -f1)
+            test "$actual" = "$expected"
+          fi
           candidate=$(jq -er '.candidateRunId | numbers | tostring | select(test("^[1-9][0-9]*$"))' private-storage-receipt.json)
           source=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate" | jq -er '
             select(.head_repository.id == 1396333361 and .path == ".github/workflows/release.yml" and
@@ -69,6 +100,51 @@ jobs:
             | .head_sha | select(test("^[0-9a-f]{40}$"))')
           gh api "repos/$GITHUB_REPOSITORY/compare/$source...$GITHUB_SHA" |
             jq -e --arg source "$source" '.merge_base_commit.sha == $source and (.status == "ahead" or .status == "identical")'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Keep reviewed enrollment on subsequent main releases
+        if: hashFiles('apps/app/aosp/pixel10a-enrollment.json') == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&path=apps/app/aosp/pixel10a-enrollment.json&per_page=1" |
+            jq -e 'if length == 0 then true else error("Restore the previously committed Pixel enrollment evidence") end'
+      - uses: ./.github/actions/setup
+        if: hashFiles('apps/app/aosp/pixel10a-enrollment.json') != ''
+        with:
+          job: pixel-enrollment
+          verification: 'false'
+      - name: Verify the qualified baseline and the live production OS channel before enrollment
+        if: hashFiles('apps/app/aosp/pixel10a-enrollment.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pnpm eliza
+          pnpm gen
+          pnpm --filter @repo/deployment build
+          pnpm --filter @repo/eliza-harness build
+          pnpm --filter @repo/cloud exec vibelang -p tsconfig.build.json
+          pnpm --filter @repo/app -s aosp enrollment-check > "$RUNNER_TEMP/pixel-enrollment.json"
+          publication=$(jq -er '"repos/\(env.GITHUB_REPOSITORY)/actions/runs/\(.publishRun)/attempts/\(.publishAttempt)"' "$RUNNER_TEMP/pixel-enrollment.json")
+          gh api "$publication" | jq -e --slurpfile enrollment "$RUNNER_TEMP/pixel-enrollment.json" '
+            .head_sha == $enrollment[0].publishCommit and .head_branch == "main" and
+            .path == ".github/workflows/release-os-ota-publish.yml" and .event == "workflow_dispatch" and
+            .head_repository.id == 1396333361 and .conclusion == "success"'
+          manifest=$(jq -er '.manifestFile | strings' "$RUNNER_TEMP/pixel-enrollment.json")
+          timestamp=$(jq -er '.buildTimestamp | select(type == "number" and . > 0)' "$manifest")
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/os-pilot" --jq '.id')
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" |
+            jq -e --slurpfile baseline "$manifest" '
+              [ .[][] | select(.state == "uploaded" and .browser_download_url == $baseline[0].url and
+                .digest == ("sha256:" + $baseline[0].sha256) and .size == $baseline[0].sizeBytes) ] | length == 1'
+          pnpm --filter @repo/app -s release os-status --min-timestamp "$timestamp" |
+            jq -e --slurpfile baseline "$manifest" '
+              (.buildFingerprint | endswith(":user/release-keys")) and
+              (.buildTimestamp > $baseline[0].buildTimestamp or
+              (.buildTimestamp == $baseline[0].buildTimestamp and .sha256 == $baseline[0].sha256))'
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
           name: pixel-delivery-${{ github.run_attempt }}

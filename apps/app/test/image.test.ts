@@ -7,7 +7,7 @@ import { Cause, Effect, Exit } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
-import { aosp, otaArguments, place } from "../scripts/aosp.ts";
+import { aosp, otaArguments, place, reviewedPixelEnrollment } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import {
   type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osArchiveUrl, osBuildOf,
@@ -650,6 +650,71 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
     expect(custodyProof({ secrets, enrolled, scratch: directory }).custody).toEqual({ pairs: 12, matching: 11, distinct: true, testKeys: false });
     expect(readdir(directory).sort()).toEqual(existing);
   }, 300_000);
+});
+
+it("admits reviewed production enrollment after every gate and refuses edited receipts or a fabricated ledger state", () => {
+  // spec/release/os.md, "The updater is enabled only when every gate has passed"
+  const directory = scratch();
+  mkdirSync(join(directory, "aosp/release-evidence"), { recursive: true });
+  const evidenceFile = (name: string, contents: unknown) => {
+    const file = `aosp/release-evidence/${name}.json`;
+    return { file, sha256: digestOf(readFileSync(write(directory, file, contents))) };
+  };
+  const { product, device, certificate, avb } = Os.pinned;
+  const baseline = { build: 1, product, device, certificate, avb, wipe: false };
+  const newer = { ...baseline, build: 2 };
+  const gates = {
+    "signed-image": "SignedImage", channel: "ChannelGate", trust: "Trust", selinux: "Selinux", engine: "Engine",
+    "cache-retention": "CacheRetention", "candidate-recovery": "CandidateRecovery", "physical-recovery": "PhysicalRecovery",
+  } as const;
+  const drills = {
+    "signed-update": "SignedUpdate", "interrupted-update": "InterruptedUpdate", "compatible-rollback": "CompatibleRollback", "stock-recovery": "StockRecovery",
+  } as const;
+  const world = ledger<Os.Os, Os.Event>(Os, join(directory, "aosp/release-evidence/ledger.json"));
+  const events: Os.Event[] = [
+    { type: "stage", profile: Os.pinned }, { type: "check", base: Os.stock, goal: baseline },
+    { type: "startApply" }, { type: "finish" }, { type: "retainKnownGood" },
+    { type: "check", base: baseline, goal: newer }, { type: "startApply" }, { type: "interrupt" }, { type: "resume" }, { type: "finish" },
+    { type: "fallback", toStock: false, image: "" }, { type: "fallback", toStock: true, image: Os.stockFactoryImage },
+    ...Object.values(drills).map((drill): Os.Event => ({ type: "recordDrill", drill, passed: true })),
+    ...Object.values(gates).map((gate): Os.Event => ({ type: "pass", gate })), { type: "enable" },
+  ];
+  for (const event of events) world.take(event);
+  const ledgerRef = { file: "aosp/release-evidence/ledger.json", sha256: digestOf(readFileSync(join(directory, "aosp/release-evidence/ledger.json"))) };
+  const fingerprint = (number: number) => `Alpha/alpha_stallion_phone/stallion:17/cp2a/${number}:user/release-keys`;
+  const otaSha256 = digest("baseline.zip");
+  const knownGood = evidenceFile("known-good", {
+    build: { fingerprint: fingerprint(1), dateUtc: 1 }, product, device, certificates: { releasekey: certificate },
+    verifiedBoot: { publicKeySha256: avb }, artifacts: { ota: { sha256: otaSha256 } },
+  });
+  write(directory, "aosp/pixel10a-ota-channel.json", {
+    recovery: { knownGoodRelease: { buildFingerprint: fingerprint(1), otaSha256, recordFile: knownGood.file } },
+    drills: { signedUpdate: "passed", interruptedUpdate: "passed", compatibleRollback: "passed", stockRecovery: "passed" },
+  });
+  const sourceLockSha256 = digest("aosp-source-lock");
+  write(directory, "aosp/pixel10a-release.json", { sourceLock: { sha256: sourceLockSha256 } });
+  const manifest = evidenceFile("published", {
+    schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip"), buildFingerprint: fingerprint(2),
+    buildTimestamp: 2, sizeBytes: 1900, sha256: digest("update.zip"),
+  });
+  const report = evidenceFile("drill-report", { result: "test receipt" });
+  const approval = {
+    schema: 1, ledger: ledgerRef, knownGood, manifest, sourceLockSha256, productMakefileSha256: digest("makefile"),
+    publication: { run: "42", attempt: "1", commit: "a".repeat(40) },
+    evidence: Object.fromEntries([...Object.keys(drills), ...Object.keys(gates)].map((name) => [name, report])),
+  };
+  const approvalFile = write(directory, "aosp/pixel10a-enrollment.json", approval);
+  expect(reviewedPixelEnrollment(directory)).toEqual({
+    qualificationSha256: digestOf(readFileSync(approvalFile)), productMakefileSha256: approval.productMakefileSha256,
+    manifestFile: join(directory, manifest.file), manifestUrl: Os.pinned.manifest, certificateSha256: certificate,
+    publishRun: "42", publishAttempt: "1", publishCommit: "a".repeat(40),
+  });
+  const forged = evidenceFile("skipped-gates", { state: { enabled: true }, taken: events.filter((event) => event.type !== "pass") });
+  write(directory, "aosp/pixel10a-enrollment.json", { ...approval, ledger: forged });
+  expect(() => reviewedPixelEnrollment(directory)).toThrow("cannot be replayed");
+  write(directory, "aosp/pixel10a-enrollment.json", approval);
+  evidenceFile("drill-report", { result: "changed after review" });
+  expect(() => reviewedPixelEnrollment(directory)).toThrow("The reviewed enrollment file changed");
 });
 
 describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a preserving OS update\")", () => {

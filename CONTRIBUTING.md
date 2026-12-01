@@ -157,6 +157,38 @@ candidate. Use the successful `main` candidate from the exact reviewed commit.
    resulting release floor in `apps/app/aosp/signing/release-signer.json` in a reviewed
    pull request.
 
+The candidate run summary contains the signing plan hash. Set `CANDIDATE_RUN` and
+`REVIEWED_PLAN_SHA256` from the candidate you reviewed, then dispatch private delivery.
+
+```sh
+gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=deliver \
+  -f candidate="$CANDIDATE_RUN" -f plan-sha256="$REVIEWED_PLAN_SHA256"
+```
+
+When delivery completes, set `DELIVERY_RUN` and `DELIVERY_ATTEMPT` from its run page.
+From the reviewed checkout, the QA operator can fetch the exact APK with an authorized
+Google session. The commands check the bytes and the [enrolled launcher certificate](apps/app/aosp/signing/release-signer.json).
+
+```sh
+set -eu
+qa_dir=$(mktemp -d)
+gh run download "$DELIVERY_RUN" --repo AlphaPhone/alpha \
+  -n "release-delivery-$DELIVERY_RUN-$DELIVERY_ATTEMPT" -D "$qa_dir"
+receipt="$qa_dir/private-storage-receipt.json"
+gcloud storage cp "$(jq -er '"gs://\(.bucket)/\(.object)#\(.generation)"' "$receipt")" "$qa_dir/launcher.apk"
+test "$(shasum -a 256 "$qa_dir/launcher.apk" | cut -d' ' -f1)" = "$(jq -er '.sha256' "$receipt")"
+apksigner verify --print-certs "$qa_dir/launcher.apk" > "$qa_dir/certificates"
+test "$(awk '/^Signer #[0-9]+ certificate SHA-256 digest: / {print $NF}' "$qa_dir/certificates")" = \
+  "$(jq -er .signerSha256 apps/app/aosp/signing/release-signer.json)"
+```
+
+After recording voice QA on that APK, set `QA_URL` to its evidence and publish.
+
+```sh
+gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=publish \
+  -f delivery-run="$DELIVERY_RUN" -f qualification="$QA_URL"
+```
+
 The [Pixel production image and OS OTA handoff](docs/development.md#pixel-10a-production-build-and-ota)
 covers the separate operating-system release.
 
