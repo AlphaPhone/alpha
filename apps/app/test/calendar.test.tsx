@@ -1642,7 +1642,10 @@ describe("on a phone", () => {
     const world = morning(true);
     world.calendar.summary = "Family";
     const { alpha, agent, file, request } = await askingCalendar(world, "view:Calendar");
-    const goHome = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goHome" })));
+    const goHome = async () => {
+      await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goHome" })));
+      await until(alpha, agent, View, (state) => !state.front);
+    };
     await openCalendar(alpha);
     await until(alpha, agent, View, (s) => s.front && s.connected && s.owner > 0);
     await goHome();

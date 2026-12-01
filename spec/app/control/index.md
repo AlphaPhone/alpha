@@ -6,7 +6,8 @@ The owner grants a bounded lease for one target app at a time; at most one
 operation runs at once; every UI operation binds the live observation
 snapshot and foreground app; protected screens and blocked security packages
 are always refused; and the kill-switch halts actuation and revokes the
-lease immediately.
+lease immediately. The resident agent keeps this state; the
+[overlay](./overlay.md) shows it to the owner as the agent has it.
 
 ## Story: Control a third-party app within an owner-approved lease
 
@@ -246,6 +247,14 @@ pure def alwaysNoActionOnProtectedScreen(c: ControlState): bool =
 ```
 
 ### No operation is ever active over a blocked package, and snapshot-bound operations only run over an allowed foreground app
+
+The agent and Android use the same blocked packages: Alpha's core, which
+hosts Home and the overlay, every Alpha app that reaches the owner's
+approvals (Calendar, Workflows, Wallet and Settings), the Android permission
+controllers and installers, System UI and Settings, and the listed wallets,
+password managers and authenticators. The activity rules also block the
+listed purchase, sign-in and security screens of Play and Google services.
+A package outside these lists still has to pass the protected-screen rules.
 
 ```quint
 pure def alwaysBlockedPackagesProtected(c: ControlState): bool =
