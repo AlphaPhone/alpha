@@ -8,7 +8,7 @@ import { useMachine as useTrash } from "../../gen/app__photos__trash.react.ts";
 import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import { chooserTakes, chooserTypes, type Event, type Filter } from "../../gen/app__photos.ts";
+import { chooserTakes, chooserTypes, type Event } from "../../gen/app__photos.ts";
 import type { Shelf } from "../../gen/app__photos__albums.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
 import type { Shown, Resident } from "../runtime/ui.tsx";
@@ -51,6 +51,7 @@ function ToolBar({ tools }: { tools: readonly Tool[] }) {
 type PhotosProps = Shown<PhotosRuntime>;
 
 const imageTypes = chooserTypes.join(",");
+const clearFilter = { type: "narrow", narrowing: "Everything", query: "" } satisfies Event;
 
 const dialogChange = { NoDialog: "Remove", NewAlbum: "Create", RenameAlbum: "Rename", DeleteAlbum: "Delete", ChooseAlbum: "Add" } as const;
 
@@ -187,8 +188,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
     <AppHeader title="Photos" className={cn("shrink-0", launcherFirstHeader)} leading={<AppBack alpha={alpha} firstPage label="Back to apps" />} />
   </section>;
   const inTrash = bin.open;
-  const secure = state.secure;
-  const secureItems = state.only;
+  const { secure, only } = state;
   const selection = inTrash ? bin.selecting : state.selecting;
   const selected = inTrash ? bin.selected : state.selected;
   const opened = viewer.state?.open ?? 0;
@@ -213,7 +213,6 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const talk = (event: Event) => { if (owner(event)) void library.send(event, "Owner"); };
   const binTalk = (event: TrashEvent) => { if (binOwner(event)) void trash.send(event, "Owner"); };
   const openBin = { type: "enter", allowed: state.access.grant === "Granted" || state.access.grant === "Limited", secure: state.secure } satisfies TrashEvent;
-  const narrow = (filter: Filter, words = "") => ({ type: "narrow", narrowing: filter, query: words } satisfies Event);
   const canStart = inTrash ? binOwner({ type: "startSelect" }) : owner({ type: "startSelect" });
   const canMore = inTrash ? binOwner({ type: "loadMore" }) : owner({ type: "loadMore" });
   const start = () => inTrash ? binTalk({ type: "startSelect" }) : talk({ type: "startSelect" });
@@ -222,7 +221,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
       if (inTrash) binTalk({ type: "toggle", photo: number }); else talk({ type: "toggle", photo: number });
       return;
     }
-    const event = { type: "openItem", photo: number, listed: ids.includes(number), secure, only: secureItems, reviewing: false, origin: "LibraryItem" } as const;
+    const event = { type: "openItem", photo: number, listed: ids.includes(number), secure, only, reviewing: false, origin: "LibraryItem" } as const;
     if (viewer.can(event, "Owner")) void viewer.send(event, "Owner");
   };
   const select = async (photo: number): Promise<boolean> => {
@@ -329,8 +328,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
             <Image className="shrink-0 text-alpha" />{label}<ChevronRight className="ms-auto size-4.5 shrink-0 text-muted-foreground" />
           </Button>
         ))}
-        {!inTrash && state.filter !== "Everything" && owner(narrow("Everything")) &&
-          <div className="mx-4 mb-2 self-start"><Chip clearLabel="Clear filter" onClear={() => talk(narrow("Everything"))}>{state.query || state.filter} {rows.length}{state.more && "+"}</Chip></div>}
+        {!inTrash && state.filter !== "Everything" && owner(clearFilter) &&
+          <div className="mx-4 mb-2 self-start"><Chip clearLabel="Clear filter" onClear={() => talk(clearFilter)}>{state.query || state.filter} {rows.length}{state.more && "+"}</Chip></div>}
         {inTrash && bin.expired && <Alert className="mx-4 mb-2">Confirmation expired</Alert>}
         {!inTrash && dialog === "NoDialog" && albumOutcome && <Alert className="mx-4 mb-2">{albumOutcome}</Alert>}
         {albumList && <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-4", dockClearance)} data-alpha-app-scroll="photos">
