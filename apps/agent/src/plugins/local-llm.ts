@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
+import { localLlmControlLimit } from "../../gen/agent.ts";
 import { type AgentRoute, asRecord, readString } from "./types.ts";
 
 /** Supported AI provider routing modes on Alpha. */
@@ -1161,7 +1162,7 @@ export function localLlmRoutes(controller: AlphaLocalLlmController): readonly Ag
     {
       method: "POST",
       path: "/api/alpha/local-llm/mode",
-      maxBodyBytes: 1024,
+      maxBodyBytes: localLlmControlLimit,
       handler: ({ body }) => {
         const input = asRecord(body);
         const mode = input.mode;
@@ -1179,7 +1180,7 @@ export function localLlmRoutes(controller: AlphaLocalLlmController): readonly Ag
     {
       method: "POST",
       path: "/api/alpha/local-llm/activate",
-      maxBodyBytes: 1024,
+      maxBodyBytes: localLlmControlLimit,
       handler: async ({ body }) => {
         const checked = requireCatalogModelId(body);
         if (!checked.ok) return checked.response;
@@ -1194,7 +1195,7 @@ export function localLlmRoutes(controller: AlphaLocalLlmController): readonly Ag
     {
       method: "POST",
       path: "/api/alpha/local-llm/delete",
-      maxBodyBytes: 1024,
+      maxBodyBytes: localLlmControlLimit,
       handler: async ({ body }) => {
         const checked = requireCatalogModelId(body);
         if (!checked.ok) return checked.response;

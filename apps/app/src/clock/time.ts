@@ -94,23 +94,6 @@ function sameLocalWall(date: Date, year: number, month: number, day: number, hou
 function resolveDayAlarmInstants(year: number, month: number, day: number, hour: number, minute: number): readonly number[] {
   const probe = new Date(year, month, day, hour, minute, 0, 0);
   const probeMs = probe.getTime();
-  if (!sameLocalWall(probe, year, month, day, hour, minute)) {
-    const targetMinutes = hour * 60 + minute;
-    let lo = probeMs - 120 * 60_000;
-    let hi = probeMs;
-    while (lo < hi) {
-      const mid = lo + Math.floor((hi - lo) / 2);
-      const d = new Date(mid);
-      const sameDay = d.getFullYear() === year && d.getMonth() === month && d.getDate() === day;
-      const ahead = d.getFullYear() > year
-        || (d.getFullYear() === year && d.getMonth() > month)
-        || (d.getFullYear() === year && d.getMonth() === month && d.getDate() > day)
-        || (sameDay && d.getHours() * 60 + d.getMinutes() >= targetMinutes);
-      if (ahead) hi = mid;
-      else lo = mid + 1;
-    }
-    return [hi];
-  }
   const offsetBefore = new Date(probeMs - 120 * 60_000).getTimezoneOffset();
   const offsetAt = probe.getTimezoneOffset();
   const offsetAfter = new Date(probeMs + 120 * 60_000).getTimezoneOffset();
@@ -132,8 +115,9 @@ function resolveDayAlarmInstants(year: number, month: number, day: number, hour:
 }
 
 /**
- * Compute the next UTC epoch millisecond instant an alarm at `hour:minute` with `daysMask` fires strictly after `nowMs`,
- * resolving spring-forward gaps to the transition instant and avoiding double-firing across fall-back repeated hours.
+ * Compute the next UTC epoch millisecond instant an alarm at `hour:minute` with `daysMask` fires strictly after `nowMs`.
+ * A wall time a spring-forward gap skips rings the gap's length later, as Android's alarm scheduler and the resident
+ * agent ring it, and a fall-back repeated hour rings once.
  * @throws {never}
  */
 export function nextAlarmFireAt(hour: number, minute: number, daysMask: number, nowMs: number): number {
@@ -156,6 +140,19 @@ export function nextAlarmFireAt(hour: number, minute: number, daysMask: number, 
     }
   }
   return nowMs + 86_400_000;
+}
+
+/**
+ * Whether `fireAt` falls, in the phone's time zone now, on one of the alarm's days at its own wall time: a ring time
+ * worked out in another zone does not.
+ * @throws {never}
+ */
+export function ringsAtItsWallTime(hour: number, minute: number, daysMask: number, fireAt: number): boolean {
+  const at = new Date(fireAt);
+  const mask = daysMask & DAYS_MASK_EVERY_DAY;
+  if (mask !== 0 && (mask & (1 << at.getDay())) === 0) return false;
+  return (at.getHours() === hour && at.getMinutes() === minute)
+    || resolveDayAlarmInstants(at.getFullYear(), at.getMonth(), at.getDate(), hour, minute).includes(fireAt);
 }
 
 /** Format a compact relative countdown string until an alarm rings. */

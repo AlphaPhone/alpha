@@ -25,7 +25,7 @@ import {
 } from "./records.ts"
 import { ClockRecords, ClockSyncState, ClockTicks, type SyncCoordinator, activeClockRecords, activeSyncCoordinator, confirmClockSnapshot, clockRecordsLayer, clockSyncStateLayer, clockTicksLayer } from "./shelf.vibe"
 import { residentClockTick } from "./ticker.vibe"
-import { nextAlarmFireAt } from "./time.ts"
+import { nextAlarmFireAt, ringsAtItsWallTime } from "./time.ts"
 import { timers } from "./timers.vibe"
 import { worldClock } from "./world.vibe"
 
@@ -155,7 +155,7 @@ function toWireWorld(cities: readonly number[]): WorldCityRecord[] {
   return out
 }
 
-function fromWireAlarm(record: AlarmRecordSchema, localId: number, now: number): Alarm | undefined {
+function fromWireAlarm(record: AlarmRecordSchema, localId: number, now: number, kept: Alarm | undefined): Alarm | undefined {
   if (!Number.isFinite(record.hour) || !Number.isFinite(record.minute) || !Number.isFinite(record.daysMask) || !Number.isFinite(record.snoozeMinutes)) {
     return undefined
   }
@@ -166,7 +166,15 @@ function fromWireAlarm(record: AlarmRecordSchema, localId: number, now: number):
   const enabled = record.enabled
   const phase: Alarm["phase"] = !enabled ? "Idle" : record.phase === "ringing" ? "Ringing" : record.phase === "snoozed" ? "Snoozed" : "Idle"
   const rawFireAt = finiteNonNegative(record.fireAtMs, 0)
-  const fireAt = enabled ? (rawFireAt > 0 ? rawFireAt : nextAlarmFireAt(hour, minute, daysMask, now)) : 0
+  const revision = finiteNonNegative(record.revision, 0)
+  const keptAt = kept?.enabled && kept.phase === "Idle" && kept.revision === revision
+    && kept.hour === hour && kept.minute === minute && kept.daysMask === daysMask ? kept.fireAt : undefined
+  let fireAt = enabled ? rawFireAt : 0
+  if (enabled && rawFireAt === 0) fireAt = nextAlarmFireAt(hour, minute, daysMask, now)
+  else if (enabled && phase === "Idle" && rawFireAt !== keptAt && !ringsAtItsWallTime(hour, minute, daysMask, rawFireAt)) {
+    if (keptAt !== undefined && keptAt > now) fireAt = keptAt
+    else if (rawFireAt > now) fireAt = nextAlarmFireAt(hour, minute, daysMask, now)
+  }
   const rawSnooze = finiteNonNegative(record.snoozeUntilMs, 0)
   const snoozeUntil = phase === "Snoozed" ? (rawSnooze > 0 ? rawSnooze : now + snoozeMinutes * 60_000) : 0
   return {
@@ -181,7 +189,7 @@ function fromWireAlarm(record: AlarmRecordSchema, localId: number, now: number):
     fireAt,
     snoozeUntil,
     missed: record.missed,
-    revision: finiteNonNegative(record.revision, 0),
+    revision,
   }
 }
 
@@ -300,7 +308,7 @@ function mergeAlarms(
       continue
     }
 
-    const parsed = fromWireAlarm(record, localId, now)
+    const parsed = fromWireAlarm(record, localId, now, localItem)
     if (parsed !== undefined && nextAlarms.length < Alarms.maxAlarms) {
       usedAlarmIds.add(localId)
       nextAlarms.push(parsed)
@@ -330,7 +338,7 @@ function mergeAlarms(
     }
   }
 
-  const nextDeletedAlarms = [...new Set([...metaSnap.deletedAlarmIds, ...remote.deletedAlarmIds])]
+  const nextDeletedAlarms = Alarms.deletedAfterSync([...metaSnap.deletedAlarmIds], [...remote.deletedAlarmIds])
 
   return { nextAlarms, nextAlarmIssued, nextAlarmMeta, nextDeletedAlarms }
 }
@@ -404,7 +412,7 @@ function mergeTimers(
     }
   }
 
-  const nextDeletedTimers = [...new Set([...metaSnap.deletedTimerIds, ...remote.deletedTimerIds])]
+  const nextDeletedTimers = Alarms.deletedAfterSync([...metaSnap.deletedTimerIds], [...remote.deletedTimerIds])
 
   return { nextTimers, nextTimerIssued, nextTimerMeta, nextDeletedTimers }
 }

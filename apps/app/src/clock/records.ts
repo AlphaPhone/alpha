@@ -1,6 +1,7 @@
 // spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/timers.md, "Story: Run multiple countdown timers"
 import type { ClockSound } from "@repo/launcher-records";
 import { Option, Schema } from "effect";
+import { deletedAfterSync } from "../../gen/app__clock__alarms.ts";
 import { createShelf } from "../runtime/store.ts";
 
 const ClockSoundSchema = Schema.Literals(["radar", "chime", "pulse", "gentle", "classic"]);
@@ -239,10 +240,7 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
     markAlarmDeleted: (id: number): void => {
       const state = shelf.get();
       const remoteId = state.alarms.get(id)?.remoteId ?? `alarm-${id}`;
-      const deletedAlarmIds = state.deletedAlarmIds.includes(remoteId)
-        ? state.deletedAlarmIds
-        : [...state.deletedAlarmIds, remoteId];
-      shelf.set({ ...state, deletedAlarmIds });
+      shelf.set({ ...state, deletedAlarmIds: deletedAfterSync([...state.deletedAlarmIds], [remoteId]) });
     },
     unmarkAlarmDeleted: (id: number): void => {
       const state = shelf.get();
@@ -273,10 +271,7 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
       const remoteId = state.timers.get(id)?.remoteId ?? `timer-${id}`;
       const nextTimers = new Map(state.timers);
       nextTimers.delete(id);
-      const deletedTimerIds = state.deletedTimerIds.includes(remoteId)
-        ? state.deletedTimerIds
-        : [...state.deletedTimerIds, remoteId];
-      shelf.set({ ...state, timers: nextTimers, deletedTimerIds });
+      shelf.set({ ...state, timers: nextTimers, deletedTimerIds: deletedAfterSync([...state.deletedTimerIds], [remoteId]) });
     },
     unmarkTimerDeleted: (id: number): void => {
       const state = shelf.get();
@@ -352,8 +347,8 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
         ...state,
         alarms,
         timers,
-        deletedAlarmIds: [...new Set(parsed.deletedAlarmIds ?? [])],
-        deletedTimerIds: [...new Set(parsed.deletedTimerIds ?? [])],
+        deletedAlarmIds: deletedAfterSync([...(parsed.deletedAlarmIds ?? [])], []),
+        deletedTimerIds: deletedAfterSync([...(parsed.deletedTimerIds ?? [])], []),
         version: parsed.version !== undefined && parsed.version >= 0 ? Math.floor(parsed.version) : 0,
         dirty: parsed.dirty ?? false,
       });
