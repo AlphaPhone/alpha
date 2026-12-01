@@ -519,6 +519,7 @@ effect function openNotice(desk: SlackDesk.Shape, link: Extract<NoticeLink, { re
     return
   }
   const steps: readonly SlackScreenEvent[] = [
+    { type: "closeConversation" },
     { type: "chooseWorkspace", workspace: desk.numberOf("workspace", link.workspace) },
     { type: "openConversation", channel: desk.numberOf("channel", link.channel) },
     ...(link.thread === undefined ? [] : [{ type: "openThread", thread: desk.numberOf("thread", link.thread) } as const]),
@@ -534,7 +535,10 @@ const opening = started(effect {
   try Stream.runForEach(Stream.concat(Stream.succeed(undefined), taps.changed), effect () => {
     const tap = try taps.pending()
     if (tap === undefined || tap.link.app !== "Slack") return
-    if (canOpenView(try shell.get(), "Slack")) shell.send({ type: "openView", view: "Slack" }) catch () => undefined
+    const state = try shell.get()
+    if (canOpenView(state, "Slack")) {
+      shell.send({ type: "openView", view: "Slack" }) catch () => undefined
+    } else if (!showing(state, "Slack")) return
     try openNotice(desk, tap.link)
     try taps.consume(tap.token)
   })

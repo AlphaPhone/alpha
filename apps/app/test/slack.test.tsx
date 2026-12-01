@@ -7,7 +7,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import home from "../src/home/index.tsx";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
-import { button, choose, closeAll, drawn, fill, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, goHome, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { slackChanged, slackScene, tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
 
@@ -114,15 +114,13 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await press("Back to conversations");
 
     // spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
-    const goHome = () => drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goHome" }))));
-    await goHome();
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
+    await goHome(alpha);
     tapNotice(world.noticeTaps, "alphaphone://slack/conversations/T1/C1/1700000002.000100");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
     await vi.waitFor(() => expect({ thread: shownText().includes("Reply in the thread"), back: button("Back to channel") !== undefined, waiting: world.noticeTaps.pending }).toEqual({ thread: true, back: true, waiting: undefined }));
     const draft = "slack-draft-00000000-0000-4000-8000-000000000001";
     world.slack.drafts = [...world.slack.drafts, { id: draft, accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: "Joining in five", revision: 1, phase: "open" }];
-    await goHome();
+    await goHome(alpha);
     tapNotice(world.noticeTaps, `alphaphone://slack/drafts/${draft}`);
     await vi.waitFor(() => expect({ draft: shownText().includes("Joining in five"), back: button("Back to channel"), waiting: world.noticeTaps.pending }).toEqual({ draft: true, back: undefined, waiting: undefined }));
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");

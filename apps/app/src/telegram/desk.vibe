@@ -254,7 +254,10 @@ const opening = started(effect {
   try Stream.runForEach(Stream.concat(Stream.succeed(undefined), taps.changed), effect () => {
     const tap = try taps.pending()
     if (tap === undefined || tap.link.app !== "Telegram") return
-    if (canOpenView(try shell.get(), "Telegram")) shell.send({ type: "openView", view: "Telegram" }) catch () => undefined
+    const state = try shell.get()
+    if (canOpenView(state, "Telegram")) {
+      shell.send({ type: "openView", view: "Telegram" }) catch () => undefined
+    } else if (!showing(state, "Telegram")) return
     try openNotice(desk, tap.link)
     try taps.consume(tap.token)
   })

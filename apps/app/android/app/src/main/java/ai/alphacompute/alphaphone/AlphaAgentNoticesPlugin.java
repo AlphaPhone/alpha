@@ -40,7 +40,7 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
  record Tap(String token, String link) {}
 
  static void observe(Context context, CredentialReader reader, Notice notice) {
-  if (notice == null) follow(context.getApplicationContext(), ownerOf(signedIn(reader)));
+  if (notice == null || notice instanceof Notice.ExpiredNotice) follow(context.getApplicationContext(), ownerOf(signedIn(reader)));
   else if (notice instanceof Notice.Announce announce) follow(context.getApplicationContext(), ownerOf(announce.account()));
   else if (notice instanceof Notice.SignedOutNotice) follow(context.getApplicationContext(), null);
  }
@@ -51,7 +51,7 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
   synchronized (LOCK) { current = owner; }
   if (!NativeNotificationProjector.onOpened(activity, MainActivity.class, intent, current)) return;
   Uri link = intent.getData();
-  if (link == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
+  if (link == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || !("slack".equals(link.getHost()) || "telegram".equals(link.getHost()))) return;
   synchronized (LOCK) {
    if (Objects.equals(owner, current)) tapped = new Tap(UUID.randomUUID().toString(), link.toString());
   }
