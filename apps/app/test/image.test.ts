@@ -40,7 +40,7 @@ const descriptor = (overrides: Record<string, unknown>) => ({
 describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alpha into an image\")", () => {
   const stage = (...argv: string[]) => run("stage", "--apk", "launcher.apk", "--aosp-source", "aosp", "--output", "staged", ...argv);
 
-  it("verifies the selected Pixel inventory, factory and board/vendor API through the SDK", async () => {
+  it('verifies the selected Pixel inventory, factory and board/vendor API through the SDK (spec/app/image/index.md, "Story: Stage Alpha into an image")', async () => {
     const directory = scratch();
     const sourceRoot = join(directory, "aosp");
     const put = (root: string, name: string, bytes: string) => {
