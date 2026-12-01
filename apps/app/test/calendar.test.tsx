@@ -972,11 +972,15 @@ describe("on a phone", () => {
     );
   }
 
-  it(`A deletion confirmed in front is sent, though the owner then leaves Alpha or locks the phone before it goes (spec/app/calendar/deletions.md, "Confirming the review holds the deletion; a deletion still waiting is sent first, so the only Undo shown is the newest")`, async () => {
+  async function mountExtraPhoneCalendar() {
     const world = morning(true);
     world.calendar.granted = true;
     addExtraPhoneEvents(world);
-    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phoneRows === 3 && s.google.status === "Loaded");
+    return mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phoneRows === 3 && s.google.status === "Loaded");
+  }
+
+  it(`A deletion confirmed in front is sent, though the owner then leaves Alpha or locks the phone before it goes (spec/app/calendar/deletions.md, "Confirming the review holds the deletion; a deletion still waiting is sent first, so the only Undo shown is the newest")`, async () => {
+    const { world, alpha, runtime } = await mountExtraPhoneCalendar();
     const written = () => runtime.runPromise(Effect.flatMap(Editor, (e) => e.get()));
     const sendAfterLeaving = async (title: string, meanwhile: () => void = () => {}) => {
       const before = (await written()).write.id;
@@ -997,24 +1001,23 @@ describe("on a phone", () => {
   });
 
   it(`Async PhoneCalendar staging during confirmDelete raises one Undo toast and never leaves a duplicate or post-leave ghost toast (spec/app/calendar/deletions.md, "Confirming the review holds the deletion; a deletion still waiting is sent first, so the only Undo shown is the newest"; spec/app/calendar/deletions.md, "Leaving Calendar sends a waiting deletion at once, and closes a review unsent")`, async () => {
-    const world = morning(true);
-    world.calendar.granted = true;
-    world.calendar.holdInspectDeletion = true;
-    addExtraPhoneEvents(world);
-    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phoneRows === 3 && s.google.status === "Loaded");
+    const { world, alpha, runtime } = await mountExtraPhoneCalendar();
     const toastState = () => alpha.runtime.runPromise(Effect.flatMap(Toasts, (m) => m.get()));
-
-    try {
-      vi.useFakeTimers({ toFake: ["performance"] });
-      await tap("Gym");
+    const beginHeldDelete = async (title: string) => {
+      world.calendar.holdInspectDeletion = true;
+      await tap(title);
       await until(alpha, runtime, View, (s) => s.open !== 0);
       await chooseEventAction("Delete");
       await until(alpha, runtime, Held, (d) => d.asked !== 0);
       await press("Yes");
       await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.current.undo && t.current.area === "Calendar");
       await vi.waitFor(() => expect(world.calendar.heldInspectDeletion).toHaveLength(1));
-
       world.calendar.holdInspectDeletion = false;
+    };
+
+    try {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      await beginHeldDelete("Gym");
       world.calendar.heldInspectDeletion.shift()?.();
       await until(alpha, runtime, View, (s) => s.open === 0);
       await drawn(() => {});
@@ -1031,16 +1034,7 @@ describe("on a phone", () => {
       await seen(true);
       await until(alpha, runtime, View, (s) => s.front);
 
-      world.calendar.holdInspectDeletion = true;
-      await tap("Piano");
-      await until(alpha, runtime, View, (s) => s.open !== 0);
-      await chooseEventAction("Delete");
-      await until(alpha, runtime, Held, (d) => d.asked !== 0);
-      await press("Yes");
-      await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.current.undo && t.current.area === "Calendar");
-      await vi.waitFor(() => expect(world.calendar.heldInspectDeletion).toHaveLength(1));
-
-      world.calendar.holdInspectDeletion = false;
+      await beginHeldDelete("Piano");
       await seen(false);
       await until(alpha, runtime, Held, (d) => d.waiting === 0);
       await until(alpha, alpha.runtime, Toasts, (t) => (!t.showing || !t.current.undo) && t.undos.length === 0);
