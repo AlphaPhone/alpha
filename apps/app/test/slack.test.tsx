@@ -2,7 +2,9 @@
 import type { SlackConversationView, SlackMessageView } from "@elizaos/plugin-slack-client";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import home from "../src/home/index.tsx";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { SlackDesk } from "../src/slack/desk.vibe";
@@ -43,7 +45,9 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     // spec/app/slack/index.md, "The phone erases the Slack sign-ins it kept itself, and Slack asks the owner to connect a workspace through the agent"
     await vi.waitFor(() => expect(world.secrets.has("messaging-sessions:slack:v2")).toBe(false));
 
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Slack" }))));
+    await until(alpha, home.runtime(alpha), Home, (state) => state.tiles.load.status === "Loaded");
+    await press("Slack");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
     await vi.waitFor(() => expect(shownText()).toContain("Connect Slack"));
     // spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
     world.slack.consent = "leaves";

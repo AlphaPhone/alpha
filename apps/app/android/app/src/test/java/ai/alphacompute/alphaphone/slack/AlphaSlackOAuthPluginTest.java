@@ -98,10 +98,7 @@ public class AlphaSlackOAuthPluginTest {
    var plugin = new AlphaSlackOAuthPlugin();
    var call = new TestCall();
    plugin.launchConsent(call, activity, authorization(STATE), STANDALONE);
-   var opened = Shadows.shadowOf(activity).getNextStartedActivityForResult();
-   assertNotNull(opened);
-   assertEquals(Intent.ACTION_VIEW, opened.intent.getAction());
-   assertEquals(-1, opened.requestCode);
+   expectFallbackBrowser(activity);
 
    for (Intent invalid : new Intent[] {
        returned(LAUNCHER, STATE, "code=sample"), returned(STANDALONE, AGENT_STATE, "code=sample"),
@@ -133,6 +130,7 @@ public class AlphaSlackOAuthPluginTest {
 
    var abandoned = new TestCall();
    plugin.launchConsent(abandoned, activity, authorization(AGENT_STATE), STANDALONE);
+   expectFallbackBrowser(activity);
    var cancel = new TestCall(new JSObject().put("state", AGENT_STATE));
    plugin.cancel(cancel);
    Shadows.shadowOf(Looper.getMainLooper()).idle();
@@ -145,6 +143,17 @@ public class AlphaSlackOAuthPluginTest {
    assertNull(Shadows.shadowOf(late).getNextStartedActivity());
    assertEquals(1, abandoned.settlements);
   }
+ }
+
+ private static void expectFallbackBrowser(ComponentActivity activity) {
+  var shadow = Shadows.shadowOf(activity);
+  var result = shadow.getNextStartedActivityForResult();
+  var view = shadow.getNextStartedActivity();
+  assertNotNull(result);
+  assertNotNull(view);
+  assertEquals(Intent.ACTION_VIEW, view.getAction());
+  assertEquals(view.getData(), result.intent.getData());
+  assertEquals(-1, result.requestCode);
  }
 
  @Test public void authTabResultsAreBoundToTheOpeningAndSettleAtMostOnce() {
