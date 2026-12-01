@@ -151,8 +151,9 @@ They stay out of Terraform, service-account JSON files, VM metadata, and the pre
 Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the reviewed
 `main` commit and approve its `release` deployment to verify the public fingerprints.
 
-1. Prepare a private, reviewed **input snapshot** in the Alpha project. Its ext4 filesystem
-   contains `aosp/` and `otatools.zip` at its root. The source tree
+1. Prepare a private, reviewed **input snapshot** in the Alpha project. The bake mounts
+   the whole disk device directly. Use an ext4 filesystem starting at byte zero on a
+   dedicated data disk, with `aosp/` and `otatools.zip` at its root. The source tree
    includes the pinned manifest Git repositories, exact project list and local manifests,
    stock vendor inventory and declared overrides. Start from a clean source-only checkout
    with self-contained Git objects and links, with neither build output nor a previous
