@@ -2,6 +2,25 @@
 @import "@repo/design-system/theme.css";
 @import "@repo/ui/styles.css";
 
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Programmatic focus targets (screen titles and regions with tabindex="-1") must not draw a focus ring during touch or pointer navigation. */
+html:not([data-alpha-keyboard]) [tabindex="-1"]:focus,
+html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
+/* On touch devices without a hardware keyboard, suppress WebKit's sticky programmatic :focus-visible rings on buttons and links. */
+@media (hover: none) and (pointer: coarse) {
+  html:not([data-alpha-keyboard]) button:focus-visible,
+  html:not([data-alpha-keyboard]) a:focus-visible,
+  html:not([data-alpha-keyboard]) [role="button"]:focus-visible {
+    outline: none;
+  }
+}
+
 body:has([data-alpha-desktop-preview]) {
   min-height: 100dvh;
   overflow: hidden;

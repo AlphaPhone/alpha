@@ -4,11 +4,13 @@ import { createNotesClient } from "@elizaos/plugin-notes-client";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+  BrowserAsyncContextStorage,
   IosClockStore,
   IosConversationStore,
   IosElizaAgentHost,
   IosNotesStore,
   IosRemindersStore,
+  ensureIosCoreHostPrimitives,
   loadIosAgentHostConfig,
   saveIosAgentHostConfig,
   type AppleFoundationModelPlugin,
@@ -259,6 +261,25 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     if (bufferedResult.kind === "Replied") {
       expect(bufferedResult.reply.text).toBe("Grounded reply from Apple FoundationModels via @elizaos/core.");
     }
+  });
+
+  it("provides browser/WKWebView AsyncContextStorage and Buffer.byteLength primitives when Node globals are absent", async () => {
+    const storage = new BrowserAsyncContextStorage<string>();
+    expect(storage.getStore()).toBeUndefined();
+    const syncOut = storage.run("outer", () => {
+      const inner = storage.run("inner", () => storage.getStore());
+      return `${inner}:${storage.getStore()}`;
+    });
+    expect(syncOut).toBe("inner:outer");
+    expect(storage.getStore()).toBeUndefined();
+
+    const asyncOut = await storage.run("async-turn", async () => {
+      await Promise.resolve();
+      return storage.getStore();
+    });
+    expect(asyncOut).toBe("async-turn");
+    expect(storage.getStore()).toBeUndefined();
+    expect(() => ensureIosCoreHostPrimitives()).not.toThrow();
   });
 
   it("persists remote apps/agent host pairing configuration cleanly", () => {

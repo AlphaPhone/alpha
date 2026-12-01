@@ -1,8 +1,10 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
 import {
   AgentRuntime,
+  registerAsyncContextStorageFactory,
   type Action,
   type ActionResult,
+  type AsyncContextStorage,
   type Character,
   type IDatabaseAdapter,
   type IAgentRuntime,
@@ -516,6 +518,70 @@ function buildSafariCopilotPlugin(safari: NativeSafariBridge | undefined): Plugi
   return { name: "alpha-safari-copilot", description: "Safari Web Extension Co-Pilot provider.", providers: [provider] };
 }
 
+/** Stack-backed `AsyncContextStorage` for browser/WKWebView hosts without `node:async_hooks`. */
+export class BrowserAsyncContextStorage<T> implements AsyncContextStorage<T> {
+  private readonly stack: T[] = [];
+
+  getStore(): T | undefined {
+    return this.stack.length > 0 ? this.stack[this.stack.length - 1] : undefined;
+  }
+
+  run<R>(store: T, fn: () => R): R {
+    this.stack.push(store);
+    const pop = () => {
+      const idx = this.stack.lastIndexOf(store);
+      if (idx >= 0) this.stack.splice(idx, 1);
+    };
+    let popped = false;
+    try {
+      const result = fn();
+      if (typeof result === "object" && result !== null && "finally" in result && typeof (result as { finally?: unknown }).finally === "function") {
+        popped = true;
+        return (result as unknown as Promise<unknown>).finally(pop) as unknown as R;
+      }
+      return result;
+    } finally {
+      if (!popped) pop();
+    }
+  }
+}
+
+let webHostPrimitivesReady = false;
+
+/**
+ * Install the browser/WKWebView host primitives required by `@elizaos/core`:
+ * 1) `registerAsyncContextStorageFactory` (replaces Node `AsyncLocalStorage` when `node:async_hooks` is absent)
+ * 2) Minimal `Buffer.byteLength` fallback used by `@elizaos/core`'s streaming byte-counter in WebKit.
+ */
+export function ensureIosCoreHostPrimitives(): void {
+  if (webHostPrimitivesReady) return;
+  webHostPrimitivesReady = true;
+  const host = globalThis as {
+    process?: { getBuiltinModule?: (id: string) => unknown };
+    Buffer?: { byteLength?: (value: string, encoding?: string) => number };
+  };
+  const hasNodeAsyncHooks = (() => {
+    try {
+      const mod = typeof host.process?.getBuiltinModule === "function"
+        ? (host.process.getBuiltinModule("node:async_hooks") as { AsyncLocalStorage?: unknown } | undefined)
+        : undefined;
+      return typeof mod?.AsyncLocalStorage === "function";
+    } catch {
+      return false;
+    }
+  })();
+  if (!hasNodeAsyncHooks) {
+    registerAsyncContextStorageFactory(<T>() => new BrowserAsyncContextStorage<T>());
+  }
+  if (typeof host.Buffer?.byteLength !== "function") {
+    const encoder = new TextEncoder();
+    host.Buffer = {
+      ...(host.Buffer ?? {}),
+      byteLength: (value: string) => encoder.encode(String(value)).byteLength,
+    };
+  }
+}
+
 /** Real in-process `@elizaos/core` agent host with Apple FoundationModels plugged in as its model provider. */
 export class IosElizaAgentHost {
   readonly notes: IosNotesStore;
@@ -551,7 +617,10 @@ export class IosElizaAgentHost {
   async ensureRuntime(): Promise<AgentRuntime> {
     if (this.runtime) return this.runtime;
     if (!this.bootPromise) {
-      this.bootPromise = this.bootRuntime();
+      this.bootPromise = this.bootRuntime().catch((error: unknown) => {
+        this.bootPromise = undefined;
+        throw error;
+      });
     }
     return this.bootPromise;
   }
@@ -695,6 +764,7 @@ export class IosElizaAgentHost {
   }
 
   private async bootRuntime(): Promise<AgentRuntime> {
+    ensureIosCoreHostPrimitives();
     await this.adapter.initialize();
     const rt = new AgentRuntime({
       character: ALPHA_CHARACTER,

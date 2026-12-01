@@ -658,8 +658,40 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             nativeCallback: nativeCallback,
             convertFileSrc: function(filePath) { return filePath; }
           };
+          const lockViewport = function() {
+            let meta = document.querySelector('meta[name="viewport"]');
+            if (!meta && document.head) {
+              meta = document.createElement('meta');
+              meta.setAttribute('name', 'viewport');
+              document.head.appendChild(meta);
+            }
+            if (meta) {
+              meta.setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover');
+            }
+          };
+          if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', lockViewport, { once: true });
+          } else {
+            lockViewport();
+          }
+          document.addEventListener('gesturestart', function(ev) { ev.preventDefault(); }, { passive: false });
+          document.addEventListener('gesturechange', function(ev) { ev.preventDefault(); }, { passive: false });
         })();
         """
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        nil
+    }
+
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        scrollView.pinchGestureRecognizer?.isEnabled = false
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        if scrollView.zoomScale != 1.0 {
+            scrollView.setZoomScale(1.0, animated: false)
+        }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -669,6 +701,9 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.scrollView.minimumZoomScale = 1.0
+        webView.scrollView.maximumZoomScale = 1.0
+        webView.scrollView.pinchGestureRecognizer?.isEnabled = false
         webViewLogger.info("WKWebView finished navigation: \(webView.url?.absoluteString ?? "nil", privacy: .public)")
     }
 
