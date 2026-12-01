@@ -26,6 +26,11 @@ locals {
       join(" || ", [for file in files : "resource.name.endsWith('/${lane}/${file}')"]),
     )
   }
+  resolution_path = "projects/_/buckets/${google_storage_bucket.qualification.name}/objects/owner-resolutions"
+  resolution_objects = {
+    requests   = "resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('${local.resolution_path}/requests/') && resource.name.endsWith('.txt')"
+    signatures = "resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('${local.resolution_path}/signatures/') && resource.name.endsWith('.sig')"
+  }
   delivered_objects = "resource.name.startsWith('${local.object_path}/delivered/') && resource.name.endsWith('.apk')"
   staged_product    = "resource.name.startsWith('${local.build_path}') && resource.name.endsWith('/build/physical-product.json')"
   ota_objects       = "resource.name.startsWith('${local.ota_path}') && resource.name.endsWith('/ota.zip')"
@@ -295,5 +300,85 @@ resource "google_storage_bucket_iam_member" "qualification_operator" {
   condition {
     title      = "read_signed_spare_qualification_objects"
     expression = "resource.type == 'storage.googleapis.com/Object' && (${local.qualification_objects.sign})"
+  }
+}
+
+resource "google_service_account" "resolution" {
+  project      = local.project
+  account_id   = "alpha-pixel-resolution"
+  display_name = "Alpha Pixel owner decision workflow"
+  depends_on   = [google_project_service.release]
+}
+
+resource "google_iam_workload_identity_pool_provider" "resolution" {
+  project                            = local.project
+  workload_identity_pool_id          = google_iam_workload_identity_pool.release.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github-resolution"
+  display_name                       = "Protected Pixel owner decisions"
+
+  attribute_mapping = {
+    "google.subject"               = "assertion.sub"
+    "attribute.resolution_repo_id" = "assertion.repository_id"
+  }
+  attribute_condition = join(" && ", [
+    "assertion.repository_id == '${local.repository_id}'",
+    "assertion.repository_owner_id == '${local.owner_id}'",
+    "assertion.environment == 'release'",
+    "assertion.event_name == 'workflow_dispatch'",
+    "assertion.ref == 'refs/heads/main'",
+    "assertion.workflow_ref == 'AlphaPhone/alpha/.github/workflows/release-pixel-resolution.yml@refs/heads/main'",
+  ])
+
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_service_account_iam_member" "resolution_identity" {
+  service_account_id = google_service_account.resolution.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.release.name}/attribute.resolution_repo_id/${local.repository_id}"
+  depends_on         = [google_iam_workload_identity_pool_provider.resolution]
+}
+
+resource "google_storage_bucket_iam_member" "resolution_workflow" {
+  for_each = {
+    requests   = google_project_iam_custom_role.read_object.name
+    signatures = google_project_iam_custom_role.create_object.name
+  }
+
+  bucket = google_storage_bucket.qualification.name
+  role   = each.value
+  member = google_service_account.resolution.member
+
+  condition {
+    title      = "pixel_owner_workflow_${each.key}"
+    expression = local.resolution_objects[each.key]
+  }
+}
+
+resource "google_storage_bucket_iam_member" "resolution_submitter" {
+  for_each = var.resolution_operators
+
+  bucket = google_storage_bucket.qualification.name
+  role   = google_project_iam_custom_role.create_object.name
+  member = each.value
+
+  condition {
+    title      = "submit_private_phone_challenge"
+    expression = local.resolution_objects.requests
+  }
+}
+
+resource "google_storage_bucket_iam_member" "resolution_operator_read" {
+  for_each = var.resolution_operators
+
+  bucket = google_storage_bucket.qualification.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = each.value
+
+  condition {
+    title      = "read_private_owner_decisions"
+    expression = "(${local.resolution_objects.requests}) || (${local.resolution_objects.signatures})"
   }
 }
