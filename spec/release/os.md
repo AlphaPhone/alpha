@@ -2,12 +2,11 @@
 
 The phone's operating system image has its own update channel, apart from
 the app's [Release](./index.md). The on-device updater ships disabled: its
-enrolment is staged on the image and stays off until every gate passes. A
-private qualification image can turn it on for the designated spare only.
-The production channel pins its manifest, download hosts, product, device,
-and certificates. Updates preserve the platform keys, AVB keys, and data,
-and they never downgrade. While enrolment is off, the release owner updates
-an image by hand and runs four recovery drills.
+enrolment is staged on the image and stays off until every gate passes. The
+channel is pinned to one manifest, its download hosts, one product and
+device, and one set of certificates; it never downgrades, never rotates the
+platform or AVB keys, and never wipes data. Until enrolment is on, the
+release owner updates an image by hand, and four drills prove recovery.
 
 ## Story: Enrol the image's updater
 
@@ -155,8 +154,9 @@ pure def qualifiedForEnrollment(s: Os, baseline: ImageRecord, published: int): b
 
 ### A private Pixel qualification image requires every disabled-device drill and an applied published release
 
-The release owner reviews a separate approval for the designated spare and
-one private HTTPS manifest without credentials. The ledger must have kept
+Production enrolment follows the production rule above. The release owner
+reviews a separate approval for the designated spare and one private
+HTTPS manifest without credentials. The ledger must have kept
 the updater off, retained a known-good image with the pinned product, device
 and keys, and completed all four drills. Approval pins each drill's redacted
 evidence, the release inputs, and the public production publication that was
