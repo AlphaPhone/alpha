@@ -38,6 +38,7 @@ module held {
     save(input: AndroidCalendarEditorFields & { calendarId: string; creationId: string; separateCreation: boolean }): Promise<{ status: string; id?: string }>
     saveOptions(input: { event: OptionEvent; calendarId: string; creationId: string; separateCreation: boolean }): Promise<{ status: string; id?: string }>
     pendingCreations(): Promise<{ status: string; creations?: ReadonlyArray<{ creationId: string; status: string }> }>
+    acknowledgeCreation(input: { creationId: string; resolution?: "dismissed" }): Promise<{ status: string }>
     executeAgent(input: AgentRun): Promise<{ status: string; result?: unknown; feedComplete?: boolean }>
     cancelAgent(input: { operationId: string }): Promise<{ status: string }>
   }
@@ -145,6 +146,8 @@ export service PhoneCalendar {
   handOff(event: AndroidCalendarHandoffEvent): boolean!CalendarUnread
   create(creation: CalendarCreation, creationId: string, separate: boolean): Written!!
   created(creationId: string): boolean!CalendarUnread
+  /** Dismiss an unconfirmed creation receipt on the phone when the owner chooses Stop checking. */
+  dismissCreation?(creationId: string): boolean!CalendarUnread
   update(pick: CalendarPick, fields: AndroidCalendarEditorFields): Written!!
   /**
    * Stage the deletion through the phone's review, which inspects the event as it is now, and only while Alpha is in front
@@ -174,6 +177,39 @@ const plugin = "ElizaCalendar"
 
 const lost: Written = { confirmed: false, known: false }
 const refused: Written = { confirmed: false, known: true }
+
+const uuid4Pattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const uuidPattern = /^([0-9a-f]{8}-[0-9a-f]{4}-)[0-9a-f]([0-9a-f]{3}-)[0-9a-f]([0-9a-f]{3}-[0-9a-f]{12})$/
+const uuidVariants = ["8", "9", "a", "b"] as const
+
+/** Format a deterministic attempt UUID as a lowercase UUIDv4 accepted by Android `CalendarCreationStore.identity`. */
+export function phoneCreationId(raw: string): string {
+  const lower = raw.toLowerCase()
+  if (uuid4Pattern.test(lower)) return lower
+  const matched = uuidPattern.exec(lower)
+  if (matched === null) return lower
+  const variant = uuidVariants[Number.parseInt(lower[19] ?? "8", 16) % 4] ?? "8"
+  return `${matched[1]}4${matched[2]}${variant}${matched[3]}`
+}
+
+const definiteRefusalPrefixes = [
+  "Invalid calendar event",
+  "Invalid all-day event",
+  "Calendar is read-only",
+  "Calendar creation identity required",
+  "Calendar creation identity changed",
+  "Creation identity already belongs to",
+  "Creation identity belongs to another calendar journal",
+  "Too many calendar saves are waiting for review.",
+  "Calendar event was not saved. Nothing changed.",
+] as const
+
+function definiteCreateRefusal(cause: unknown): boolean {
+  const text = cause instanceof Error ? cause.message
+    : typeof cause === "object" && cause !== null && "message" in cause && typeof cause.message === "string" ? cause.message
+    : typeof cause === "string" ? cause : ""
+  return definiteRefusalPrefixes.some((prefix) => text.startsWith(prefix))
+}
 
 interface CalendarShelfState {
   readonly staged: ReadonlyMap<string, { readonly review: ReturnType<CalendarClient["review"]>; readonly scope: AndroidCalendarDeletionScope; readonly begin: number; readonly expiresElapsed: number }>
@@ -244,13 +280,34 @@ export const phoneCalendar = Layer.effect(PhoneCalendar, effect {
     }),
     handOff: (event: AndroidCalendarHandoffEvent) => !present ? fail(absent()) : tryPromise({ try: async () => (await client().insertHandoff(event)).outcome === "Opened", catch: (cause) => new CalendarUnread({ cause }) }),
     create: (creation: CalendarCreation, creationId: string, separate: boolean) => !present ? succeed(refused) : Effect.orElseSucceed(tryPromise(async (): Promise<Written> => {
+      const id = phoneCreationId(creationId)
       const calendarId = shelf.get().writableCalendarId ?? "local"
-      const destination = { calendarId, creationId, separateCreation: separate }
-      const { status } = await (creation.kind === "Options" ? native().saveOptions({ ...destination, event: creation.event }) : native().save({ ...destination, ...creation.event }))
-      return status === "saved" ? { confirmed: true, known: true } : status === "unknown" ? lost : refused
+      const destination = { calendarId, creationId: id, separateCreation: separate }
+      try {
+        const { status } = await (creation.kind === "Options" ? native().saveOptions({ ...destination, event: creation.event }) : native().save({ ...destination, ...creation.event }))
+        if (status === "saved") {
+          await native().acknowledgeCreation({ creationId: id }).catch(() => undefined)
+          return { confirmed: true, known: true }
+        }
+        return status === "unknown" ? lost : refused
+      } catch (cause) {
+        return definiteCreateRefusal(cause) ? refused : lost
+      }
     }), () => lost),
     created: (creationId: string) => !present ? fail(absent()) : tryPromise({
-      try: async () => ((await native().pendingCreations()).creations ?? []).some((row) => row.creationId === creationId && row.status === "saved"),
+      try: async () => {
+        const id = phoneCreationId(creationId)
+        const saved = ((await native().pendingCreations()).creations ?? []).some((row) => row.creationId === id && row.status === "saved")
+        if (saved) await native().acknowledgeCreation({ creationId: id }).catch(() => undefined)
+        return saved
+      },
+      catch: (cause) => new CalendarUnread({ cause }),
+    }),
+    dismissCreation: (creationId: string) => !present ? succeed(false) : tryPromise({
+      try: async () => {
+        const reply = await native().acknowledgeCreation({ creationId: phoneCreationId(creationId), resolution: "dismissed" })
+        return reply.status === "acknowledged"
+      },
       catch: (cause) => new CalendarUnread({ cause }),
     }),
     update: (pick: CalendarPick, fields: AndroidCalendarEditorFields) => !present ? succeed(refused) : Effect.orElseSucceed(tryPromise(async (): Promise<Written> => {
@@ -310,6 +367,7 @@ export const browserCalendar = Layer.succeed(PhoneCalendar, {
   handOff: () => fail(absent()),
   create: () => succeed(refused),
   created: () => fail(absent()),
+  dismissCreation: () => succeed(false),
   update: () => succeed(refused),
   stage: () => succeed<Staged>({ kind: "refused" }),
   dispatch: () => succeed(refused),

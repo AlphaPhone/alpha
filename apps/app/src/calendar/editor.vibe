@@ -15,7 +15,7 @@ import { Device } from "../platform/index.vibe"
 import { ask, attemptedWith } from "../platform/index.vibe"
 import type { AndroidCalendarEditorFields } from "@elizaos/os-bridges"
 import { launchOwnerAt, sameResidentOwner } from "../platform/index.vibe"
-import { PhoneCalendar, type Written } from "../platform/index.vibe"
+import { PhoneCalendar, type Written, phoneCreationId } from "../platform/index.vibe"
 import { Attempts, fresh } from "../runtime/index.vibe"
 import { civilDateAt, formatCivilDate } from "../reminders/recurrence.ts"
 import { type DatedReminderFields, createReminderItem, editDatedReminder, needsReschedule } from "../reminders/reminders.vibe"
@@ -501,15 +501,19 @@ effect function send(attempt: number, kind: Exclude<Write, "CreateReminder" | "U
     if (newEventTarget(view.connected, fields.calendar === "Phone") === "AgentOwnCalendar") return agentAccepts ? try createAgent(attempt, fields, owning) : refused
     const route = deviceRoute(false, fields.people.trim() !== "", hasAlert, hasVideo, fields.allDay, false, rrule !== "")
     if (route === "AndroidHandoff") return refused
-    const creation = try (try Attempts).key(attempt)
-    try ignore((try KeyValueStore.KeyValueStore).set(creationKey, creation))
+    const creation = phoneCreationId(try (try Attempts).key(attempt))
+    const store = try KeyValueStore.KeyValueStore
+    try ignore(store.set(creationKey, creation))
     const separate = (try (try Editor.Machine).get()).separate
     const event = fieldsOf(fields)
     if (fields.noteOrigin !== undefined && !(try keep({ ...fields, noteCreation: creation }, owning))) return refused
     const request = route === "OptionsSave" ? { kind: "Options", event: { ...event, ...providerTimes(fields), allDay: fields.allDay, rrule } } as const
       : { kind: "Timed", event } as const
     const result = try phone.create(request, creation, separate)
-    if (result.confirmed) try linkSource(fields, owning, "PhoneEvent", creation)
+    if (result.confirmed) {
+      try linkSource(fields, owning, "PhoneEvent", creation)
+      try ignore(store.remove(creationKey))
+    }
     return result
   }
   const shown = try Shown
@@ -549,7 +553,8 @@ effect function send(attempt: number, kind: Exclude<Write, "CreateReminder" | "U
 effect function receipts(ticket: number) {
   const phone = try PhoneCalendar
   if (!phone.present) return { type: "receiptsChecked", ticket, found: false }
-  const creation = (try KeyValueStore.KeyValueStore).get(creationKey) catch () => undefined
+  const store = try KeyValueStore.KeyValueStore
+  const creation = store.get(creationKey) catch () => undefined
   if (creation === undefined) return { type: "receiptsChecked", ticket, found: false }
   return effect {
     const found = try phone.created(creation)
@@ -557,9 +562,23 @@ effect function receipts(ticket: number) {
       const owning = try owner()
       const draft = try readKept(owning)
       if (Option.isSome(draft) && draft.value.noteCreation === creation) try linkSource(draft.value, owning, "PhoneEvent", creation)
+      try ignore(store.remove(creationKey))
     }
     return { type: "receiptsChecked", ticket, found } as Event
   } catch () => ({ type: "receiptsFailed", ticket })
+}
+
+// spec/app/calendar/editor.md, "While a create is in doubt its form waits; checking the phone's receipts finds it or not"
+/** Retire an unconfirmed creation receipt on the phone before clearing doubt so subsequent creates are never blocked. */
+export effect function dismissDoubt() {
+  const editor = try Editor.Machine
+  if (!Editor.canLetDoubtGo(try editor.get())) return
+  const store = try KeyValueStore.KeyValueStore
+  const creation = store.get(creationKey) catch () => undefined
+  const phone = try PhoneCalendar
+  if (creation !== undefined && phone.present && phone.dismissCreation) try ignore(phone.dismissCreation(creation))
+  try ignore(store.remove(creationKey))
+  try contained(editor.send({ type: "letDoubtGo" }), "letting creation doubt go")
 }
 
 // spec/app/calendar/editor.md, "Such a form is handed to Android Calendar and closes; Alpha writes nothing of it"

@@ -41,7 +41,7 @@ import { type RequestStatus, requestStatus } from "../../gen/app__calendar__agen
 import { type Request, type RequestFields, type RequestsStore, reviewedTimes } from "./requests.ts";
 import { type Calendared, openColumn } from "./calendar.vibe";
 import { confirmDelete } from "./deletions.vibe";
-import { type Fields, confirmCalendarReschedule, kept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
+import { type Fields, confirmCalendarReschedule, dismissDoubt, kept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
 import { type Row, type ShownStore, matchesSearch, onDay, searchWords } from "./shown.ts";
 import { Requests, Shown } from "./stores.vibe";
 import { type CalendarRow, type DatedReminder, calendarRowKey, datedReminders } from "./reminders.ts";
@@ -828,8 +828,8 @@ function Drafts({ runtime, day }: CalendarProps & { day: number }) {
 }
 
 /** Banners over the event form for storage failures, draft clashes, event conflicts, and doubtful creations. */
-function FormBanners({ e, editor, onReload, onTakeSaved, wallError, reminder }: {
-  e: Editor.Editor; editor: ReturnType<typeof useEditor>; onReload: () => void; onTakeSaved: () => void; wallError: string; reminder: boolean;
+function FormBanners({ e, editor, onReload, onTakeSaved, onDismissDoubt, wallError, reminder }: {
+  e: Editor.Editor; editor: ReturnType<typeof useEditor>; onReload: () => void; onTakeSaved: () => void; onDismissDoubt: () => void; wallError: string; reminder: boolean;
 }) {
   return (
     <>
@@ -862,7 +862,7 @@ function FormBanners({ e, editor, onReload, onTakeSaved, wallError, reminder }: 
         <CalendarNotice tone="caution" className="mx-6" actions={<>
           {editor.can({ type: "checkReceipts" }) ? <CalendarNoticeAction aria-label="Check if events were saved" onClick={() => void editor.send({ type: "checkReceipts" })}><Undo2 aria-hidden />Check</CalendarNoticeAction> : null}
           {editor.can({ type: "createSeparately" }) ? <CalendarNoticeAction aria-label="Create a separate event" onClick={() => void editor.send({ type: "createSeparately" })}>Create new</CalendarNoticeAction> : null}
-          {editor.can({ type: "letDoubtGo" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "letDoubtGo" })}>Stop checking</CalendarNoticeAction> : null}
+          {editor.can({ type: "letDoubtGo" }) ? <CalendarNoticeAction onClick={onDismissDoubt}>Stop checking</CalendarNoticeAction> : null}
         </>}>Last event unconfirmed</CalendarNotice>
       ) : null}
     </>
@@ -1021,11 +1021,11 @@ function FormTimingCard({
     <CalendarFormCard className="py-1 pr-2 pl-4">
       {fields.allDay && !reminder ? null : (
         <>
-          <CalendarTimeRow caption={hourMinute.format(fields.begin)} label={reminder ? "Reminder time" : "Start time"} value={timeValue(fields.begin)}
+          <CalendarTimeRow caption={reminder ? "Time" : "Start"} label={reminder ? "Reminder time" : "Start time"} value={timeValue(fields.begin)}
             onChange={(value) => setWall(startDay, value, (begin) => retime(begin, begin + length))}
             earlierLabel="Start earlier" laterLabel="Start later" onEarlier={startAt(earlierStart(minutesOf(fields.begin)))} onLater={startAt(laterStart(minutesOf(fields.begin)))} />
           {reminder ? null : (
-            <CalendarTimeRow icon={null} caption={`${hourMinute.format(fields.end)} · ${duration(length)}`} label="End time" value={timeValue(fields.end)}
+            <CalendarTimeRow icon={null} caption={`End · ${duration(length)}`} label="End time" value={timeValue(fields.end)}
               onChange={(value) => setWall(endDay, value, (end) => retime(fields.begin, end))}
               earlierLabel="End earlier" laterLabel="End later" onEarlier={lasting(shorterEnd(lengthMinutes))} onLater={lasting(longerEnd(lengthMinutes))} />
           )}
@@ -1234,7 +1234,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
             onConfirm={() => void editor.send({ type: "discard" })} onCancel={() => void editor.send({ type: "callOff" })} />
         </>
       ) : null}
-      <FormBanners e={e} editor={editor} onReload={reloadFromStore} onTakeSaved={handleTakeSaved} wallError={wallError} reminder={reminder} />
+      <FormBanners e={e} editor={editor} onReload={reloadFromStore} onTakeSaved={handleTakeSaved} onDismissDoubt={() => void runtime.runPromise(dismissDoubt())} wallError={wallError} reminder={reminder} />
       <CalendarFormTitle value={fields.title} disabled={!editor.can({ type: "editTitle", blank: false })}
         onChange={(input) => change({ ...fields, title: input.target.value }, { type: "editTitle", blank: input.target.value.trim() === "" })} />
       {reminder && e.form === "NewEvent" ? <div aria-label="Selected event date" aria-live="polite" className="px-6 pt-2 text-sm text-muted-foreground">{fullDate.format(dateOf(startDay))}</div> : null}
@@ -1316,7 +1316,23 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
   const request = reqStore.find(a.filing);
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
   if (bound !== undefined && request?.id !== bound) return null;
-  if (a.stage === "Idle") return a.result in results ? <CalendarNotice>{results[a.result]}</CalendarNotice> : null;
+  if (a.stage === "Idle") {
+    const label = results[a.result];
+    const reportedInSession = reqStore.lastResult(a.filing) === a.result;
+    if (label === undefined || !reportedInSession || (bound === undefined && reqStore.isResultDismissed(a.filing, a.result))) return null;
+    return (
+      <CalendarNotice
+        className={className}
+        actions={bound === undefined ? (
+          <CalendarNoticeAction aria-label="Dismiss calendar notice" onClick={() => reqStore.dismissResult(a.filing, a.result)}>
+            <X aria-hidden />
+          </CalendarNoticeAction>
+        ) : undefined}
+      >
+        {label}
+      </CalendarNotice>
+    );
+  }
   const row = shown.find(a.id);
   const expired = reqStore.isExpired(a.filing);
   const reqState: Changes.RequestState = expired ? "RequestExpired" : (request?.state ?? "RequestFailed");
