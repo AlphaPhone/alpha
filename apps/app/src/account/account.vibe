@@ -5,6 +5,10 @@ import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import { started, together } from "../runtime/index.vibe"
 import { Engagements } from "../update/activity.vibe"
 import { billingMachine, changeMachine, codesMachine, planMachine } from "./machines.vibe"
+import { checkout } from "./billing.vibe"
+import { managePlan } from "./change.vibe"
+import { accountAccess, codes } from "./codes.vibe"
+import { accountProfile, accountWrites, closeCatalog, profileLive, profileShelf } from "./profile.vibe"
 import { accountShelfLive } from "./bridge.vibe"
 import { accessMachine, googleMachine } from "./google.vibe"
 import { providerMachine } from "./provider.vibe"
@@ -30,8 +34,8 @@ const accountConnecting = started(effect {
   )
 }, "reporting account connection activity for updates")
 
-/** Account services shared by the Settings sheet and the embedded Account panel. */
-export const accountCore = together(
+/** The agent, sign-in and Cloud account machines that act from launch, before a screen opens. */
+export const accountResident = together(
   accountShelfLive,
   residentMachine,
   sessionMachine,
@@ -41,9 +45,26 @@ export const accountCore = together(
   planMachine,
   googleMachine,
   accessMachine,
-  recordsMachine,
   accountConnecting,
 )
 
-/** Account panel services, including its invoice, plan change and referral flows. */
-export const accountMachines = together(accountCore, billingMachine, changeMachine, codesMachine)
+/** Account's full panel owns the invoice, plan change and referral flows. */
+export const panelCommerce = together(billingMachine, changeMachine, codesMachine)
+
+/** The compact Settings sheet checks and confirms purchases against its displayed profile and catalog. */
+export const sheetCommerce = Layer.provide(Layer.unwrap(effect {
+  const shelf = try profileShelf
+  return Layer.provideMerge(
+    profileLive(shelf, { checkPurchase: accountAccess, retire: closeCatalog(shelf.publishCatalog) }),
+    together(accountWrites, managePlan(shelf.refresh), Layer.provideMerge(codes(shelf.refresh), checkout(shelf.refresh, shelf.publishCatalog))),
+  )
+}), accountProfile)
+
+/** The area binds the launch services again above Startup sign-in, and opens its own kept-records review. */
+const accountCore = together(accountResident, recordsMachine)
+export const accountMachines = together(accountCore, panelCommerce)
+export const sheetMachines = together(accountCore, sheetCommerce)
+
+/** A Settings surface without an embedded Account panel owns its checkout in the compact sheet. */
+export const usesSheetCommerce = (has: (place: "view:Settings" | "settings/account") => boolean): boolean =>
+  has("view:Settings") && !has("settings/account")
