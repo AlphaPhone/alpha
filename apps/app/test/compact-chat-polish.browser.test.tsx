@@ -27,7 +27,7 @@ async function openPhoneChat(messages: SeedMessage[]) {
   await runtime.runPromise(Effect.flatMap(Chats, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.page.status === "Loaded"))));
   await page.getByRole("button", { name: "Open conversation" }).click();
   await runtime.runPromise(Effect.flatMap(Shell, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.assistant === "Sheet"))));
-  return { runtime };
+  return { runtime, world };
 }
 
 describe("Compact chat polish", () => {
@@ -58,9 +58,36 @@ describe("Compact chat polish", () => {
     }
   });
 
+  // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"
+  it("keeps the closing sheet over its app column in landscape", async () => {
+    await page.viewport(844, 390);
+    const { runtime } = await mountDock({ view: "Browser", over: { ...scene(), phone: true } });
+    await page.getByRole("button", { name: "Open conversation" }).click();
+    await runtime.runPromise(Effect.flatMap(Shell, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.assistant === "Sheet"))));
+    const sheet = page.getByRole("region", { name: "Ask Alpha" }).element();
+    await expect.poll(() => sheet.getBoundingClientRect().left).toBeGreaterThan(400);
+    const bounds = (element: Element) => {
+      const { left, right } = element.getBoundingClientRect();
+      return [Math.round(left), Math.round(right)];
+    };
+    const open = bounds(sheet);
+    const closing = Promise.withResolvers<number[]>();
+    const observer = new MutationObserver(() => {
+      const ghost = document.querySelector("[data-alpha-ghost]");
+      if (ghost) closing.resolve(bounds(ghost));
+    });
+    observer.observe(sheet.parentElement ?? document.body, { childList: true });
+    try {
+      await page.getByRole("button", { name: "Minimize chat" }).click();
+      expect(await closing.promise).toEqual(open);
+    } finally {
+      observer.disconnect();
+    }
+  });
+
   // spec/app/assistant/dock.md, "Story: Type without losing the composer"; spec/app/assistant/dock.md, "A sheet keeps the share of the screen it was left at"; spec/app/assistant/chats.md, "The conversation keeps its newest message in view until the owner scrolls up from it"
   it("compact sheet stays steady on send", async () => {
-    const { runtime } = await openPhoneChat(
+    const { runtime, world } = await openPhoneChat(
       Array.from({ length: 14 }, (_, idx) => ({
         id: `m-${idx + 1}`,
         role: idx % 2 === 0 ? "user" as const : "assistant" as const,
@@ -103,10 +130,18 @@ describe("Compact chat polish", () => {
       expect(parseFloat(getComputedStyle(composerWrap).marginBottom)).toBeLessThanOrEqual(10);
     }
 
+    world.ask.holdAfterTools = true;
     await page.getByRole("textbox", { name: "Message Alpha" }).fill("Fresh compact check");
     await page.getByRole("button", { name: "Send" }).click();
+    await expect.poll(() => world.ask.turns.size).toBe(1);
+    await expect.poll(() => (log ? log.scrollHeight - log.scrollTop - log.clientHeight : Infinity)).toBeLessThan(4);
+    if (!log) throw new Error("The conversation is missing");
+    const scrolling = new Promise<void>((done) => log.addEventListener("scroll", () => done(), { once: true }));
+    log.scrollTop = 0;
+    await scrolling;
+    for (const answer of world.ask.turns.values()) answer();
     await runtime.runPromise(Effect.flatMap(Conversation, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.turn.reply === "Complete"))));
-    await expect.element(page.getByText("You said: Fresh compact check")).toBeVisible();
-    await expect.poll(() => (log ? log.scrollHeight - log.scrollTop - log.clientHeight : 999)).toBeLessThan(4);
+    await expect.element(page.getByText("You said: Fresh compact check")).toBeInTheDocument();
+    expect(log.scrollTop).toBe(0);
   });
 });

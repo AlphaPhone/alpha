@@ -67,13 +67,13 @@ function touchField() {
 }
 
 /** Open the menu of the message that says `text` and choose `item`, as the owner does with the keyboard. */
-function onMessage(text: string, item: string) {
+function onMessage(text: string, ...items: string[]) {
   act(() => {
     const found = [...document.querySelectorAll("[role=log] article button[aria-haspopup=menu]")].find((one) => one.nextElementSibling?.textContent === text);
     if (!(found instanceof HTMLButtonElement)) throw new Error(`no message ${text}`);
     found.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   });
-  act(() => {
+  for (const item of items) act(() => {
     const chosen = [...document.querySelectorAll("[role=menuitem]")].find((one) => (one.getAttribute("aria-label") ?? one.textContent) === item);
     if (!(chosen instanceof HTMLElement)) throw new Error(`no ${item} for ${text}`);
     chosen.click();
@@ -351,13 +351,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     // spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing"
     // spec/app/assistant/chats.md, "A conversation made new here shows what it holds while its page is read": a fork shows as loading until its page answers.
     world.ask.holdPages = true;
-    await runtime.runPromise(Effect.gen(function* () {
-      const { board } = yield* Talk;
-      const chats = yield* Chats;
-      const shown = yield* chats.get();
-      const first = board.snapshot().pages.get(shown.page.ticket)?.lines.find((line) => line.text === "Hello");
-      return yield* chats.send({ type: "fork", message: board.numbered(first?.id ?? ""), replying: false, holding: false });
-    }));
+    onMessage("Hello", "More message actions", "New chat from here");
     await until(alpha, runtime, Chats, (s) => s.origin === 1 && s.page.status === "Loading");
     expect(loadingRows()).not.toBeNull();
     world.ask.holdPages = false;

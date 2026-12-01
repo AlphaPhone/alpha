@@ -81,9 +81,9 @@ function ghostOf(section: HTMLElement, composer: boolean) {
   ghost.setAttribute("aria-hidden", "true");
   ghost.inert = true;
   ghost.style.pointerEvents = "none";
-  if (typeof getComputedStyle === "function" && getComputedStyle(section).position === "absolute") {
-    ghost.style.position = "absolute";
-    ghost.style.maxWidth = "none";
+  const placed = typeof getComputedStyle === "function" ? getComputedStyle(section) : undefined;
+  if (placed?.position === "absolute") {
+    Object.assign(ghost.style, { position: placed.position, left: placed.left, right: placed.right, width: placed.width, maxWidth: placed.maxWidth });
   }
   section.after(ghost);
   const drawn = [section, ...section.querySelectorAll<HTMLElement>("*")];
