@@ -836,4 +836,33 @@ describe("Ask Alpha dock and shell navigation", () => {
     await openConversationSheet(runtime);
     await offersAttachAndSearch();
   });
+
+  // spec/app/assistant/dock.md, "While typing the composer sits above the keyboard and the navigation bar; otherwise on the navigation bar alone"
+  it("does not apply a duplicate keyboard lift margin when the host frame already resized to the visible viewport", async () => {
+    const { runtime } = await mountDock({ view: "Home", flush: underAct, over: { ...scene(), phone: true } });
+    const textarea = document.querySelector<HTMLTextAreaElement>("textarea[data-alpha-composer]");
+    const composerHost = () => document.querySelector<HTMLElement>("section[aria-label='Ask Alpha'] > [data-host-chrome]");
+    const main = () => document.querySelector<HTMLElement>("main");
+
+    await act(async () => {
+      await runtime.runPromise(Effect.flatMap(Canvas, (m) => m.send({ type: "resize", width: 412, height: 915, visible: 915 })));
+      textarea?.focus();
+      await resting(runtime, "Typing");
+      await runtime.runPromise(Effect.flatMap(Canvas, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.field === "Composer"))));
+    });
+
+    await act(async () => {
+      await runtime.runPromise(Effect.flatMap(Canvas, (m) => m.send({ type: "resize", width: 412, height: 575, visible: 575 })));
+      await runtime.runPromise(Effect.flatMap(Canvas, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.covered && s.visible === 575))));
+    });
+    expect(main()?.style.height).toBe("575px");
+    expect(composerHost()?.style.marginBottom).toBe("");
+
+    await act(async () => {
+      await runtime.runPromise(Effect.flatMap(Canvas, (m) => m.send({ type: "resize", width: 412, height: 915, visible: 575 })));
+      await runtime.runPromise(Effect.flatMap(Canvas, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.covered && s.height === 915 && s.visible === 575))));
+    });
+    expect(main()?.style.height).toBe("575px");
+    expect(composerHost()?.style.marginBottom).toBe("");
+  });
 });
