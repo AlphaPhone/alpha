@@ -35,8 +35,8 @@ effect function releaseForSignIn(): void!!Resident.Machine {
   }
 }
 
-// spec/app/account/session.md, "The store's answer is the account signed in: the same sign-in keeps its number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again"
-effect function readStoredSignIn(check: number): Session.Event!!(Cloud | AccountShelf | Session.Machine) {
+// spec/app/account/session.md, "The store's answer is the account signed in: the same sign-in keeps its number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again"; spec/app/account/codes.md, "Redemption belongs to one native credential, including between restarts"
+effect function readStoredSignIn(check: number): Session.Event!!(Cloud | AccountShelf | Session.Machine | Codes.Machine) {
   const shelf = try AccountShelf
   const session = try Session.Machine
   const current = try session.get()
@@ -66,6 +66,11 @@ effect function readStoredSignIn(check: number): Session.Event!!(Cloud | Account
   const sameSignIn = current.account === enriched.id && (prev === undefined || (prev.id === enriched.id && prev.credentialId === enriched.credentialId))
   const reportedSignIn = sameSignIn ? current.signIn : current.signIn + 1
   try shelf.update((now) => ({ ...now, identity: enriched }))
+  const codes = try Codes.Machine
+  const authority = enriched.credentialId || String(reportedSignIn)
+  if (sameSignIn && Codes.canBind(try codes.get(), authority)) {
+    try contained(codes.send({ type: "bind", authority }), "codes bind")
+  }
   return { type: "signInRead", ticket: check, ok: true, account: enriched.id, signIn: reportedSignIn, endsAt: enriched.endsAt }
 }
 
