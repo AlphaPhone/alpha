@@ -10,10 +10,13 @@ import * as Network from "../gen/app__settings__network.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import * as Reset from "../gen/app__settings__reset.effect.vibe";
 import * as Pages from "../gen/app__settings.effect.vibe";
+import * as Access from "../gen/app__account__access.effect.vibe";
+import * as Session from "../gen/app__account__session.effect.vibe";
 import * as Journal from "../gen/app__startup__journal.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
+import { accountRuntime } from "../src/account/index.tsx";
 import home from "../src/home/index.tsx";
 import { reportOf } from "../src/settings/about.vibe";
 import settings from "../src/settings/index.tsx";
@@ -318,7 +321,7 @@ describe("Settings", () => {
   it('Reviews the price and confirms only the exact Stripe checkout (spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in")', async () => {
     const checkout: CheckoutScene = { starts: [], confirmations: [], opened: [], returned: null, paid: false };
     const world = { ...scene(), phone: true, checkout };
-    await settingsOpen(world);
+    const { alpha } = await settingsOpen(world);
     await tap("Account");
     await vi.waitFor(() => expect(document.querySelector('[aria-label="Cloud plan"]')?.textContent).toContain("No plan"));
     await drawn(() => document.querySelector<HTMLElement>('[role="dialog"] summary')?.click());
@@ -333,6 +336,15 @@ describe("Settings", () => {
     await press("Continue to Stripe");
     await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
     expect(checkout.starts).toEqual([]);
+    // spec/app/account/session.md, "The store's answer is the account signed in: the same native credential keeps its sign-in number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again"; spec/app/account/billing.md, "A new sign-in, or signing out, ends the visit and the checkout waiting, and leaves nothing under way or to tell"; spec/app/account/access.md, "A new sign-in, or signing out, shows both switches off until they are read again for it"; spec/app/account/billing.md, "The plans and their prices are read from Cloud, and only the newest reading is taken": back in Alpha, the new credential is a new sign-in told to every account machine, and Plans, retired on leaving, are read again for it before the next checkout opens
+    const asked = (await accountRuntime(alpha).runPromise(Access.Machine.use((access) => access.get()))).read.ticket;
+    await seen(false);
+    await seen(true);
+    await until(alpha, accountRuntime(alpha), Session.Machine, (state) => state.authority.includes("cred-new"));
+    await until(alpha, accountRuntime(alpha), Access.Machine, (state) => state.read.ticket > asked);
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Cloud plan"]')?.textContent).toContain("No plan"));
+    await drawn(() => document.querySelector<HTMLElement>('[role="dialog"] summary')?.click());
+    await vi.waitFor(() => expect(button("Review Plus subscription")).toBeTruthy());
     await press("Review Plus subscription");
     await press("Continue to Stripe");
     await vi.waitFor(() => expect(checkout.opened).toEqual([checkoutUrl]));
