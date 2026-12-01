@@ -3,7 +3,7 @@ import {
   Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, Button, AssistantConversation, AssistantGrabber, AssistantMessageDraftCard, AssistantNoticeCard, AssistantPhotoPreview, ConfirmDialog, Sheet, SheetContent, SmsReviewCard, Textarea,
   type AssistantAttachment, type AssistantComposerProps, type AssistantPull, type AssistantDraftNoticeProps, type AssistantMessageProps, type AssistantTranscriptProps, type AssistantTurnNoteProps,
 } from "@repo/ui";
-import { Effect, Option, type ManagedRuntime } from "effect";
+import { Effect, type ManagedRuntime } from "effect";
 import type * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { FileText, FileWarning } from "lucide-react";
 import { type FormEvent, type ReactNode, type RefObject, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -21,7 +21,7 @@ import { type Composer as Writing, type Event as ComposerEvent, Machine as Compo
 import { enabled as composerAllows, maxFiles, textLimit } from "../../gen/app__assistant__composer.ts";
 import { useMachine as useComposer } from "../../gen/app__assistant__composer.react.ts";
 import type { Machine as DockMachine } from "../../gen/app__assistant__dock.effect.vibe";
-import { browserFieldPull, composerLift, isOpen as dockOpen, pill as dockPill, sent as dockSent, touched as dockTouched } from "../../gen/app__assistant__dock.ts";
+import { browserFieldPull, isOpen as dockOpen, pill as dockPill, sent as dockSent, touched as dockTouched } from "../../gen/app__assistant__dock.ts";
 import { useMachine as useDock } from "../../gen/app__assistant__dock.react.ts";
 import type { Machine as ReplyMachine } from "../../gen/app__assistant__reply.effect.vibe";
 import { live as replyLive, liveAddsToHistory } from "../../gen/app__assistant__reply.ts";
@@ -33,7 +33,6 @@ import { useMachine as useComms } from "../../gen/app__phone__comms.react.ts";
 import type { Machine as ContactMachine } from "../../gen/app__contacts.effect.vibe";
 import { useMachine as useContact } from "../../gen/app__contacts.react.ts";
 import { Machine as ShellMachine, showing } from "../../gen/app__shell.effect.vibe";
-import { Machine as CanvasMachine } from "../../gen/app__shell__keyboard.effect.vibe";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { untimed } from "../runtime/index.vibe";
@@ -391,16 +390,6 @@ function DockHandle({ dock, variant, gesture, done }: DockHandleProps) {
       onTap={() => { void dock.send({ type: "click", now: untimed }); }}
     />
   );
-}
-
-function readCanvasMetrics(runtime: AssistantProps["runtime"]): { bar: number; lift: number } {
-  const held = runtime.runSyncExit(Effect.gen(function* () {
-    const found = yield* Effect.serviceOption(CanvasMachine);
-    if (Option.isNone(found)) return { bar: 0, lift: 0 };
-    const state = yield* found.value.get();
-    return { bar: state.bar, lift: state.covered ? Math.max(0, state.base.h - state.visible) : 0 };
-  }));
-  return held._tag === "Success" ? held.value : { bar: 0, lift: 0 };
 }
 
 function openLiveAttachments(
@@ -837,8 +826,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const view = talking.context.showing.tag === "App" ? talking.context.showing.view : "Home";
   const full = assistantDetent === "Full";
   const textAsk = shell.state?.textAsk.tag === "TextAskVisit";
-  const canvasMetrics = readCanvasMetrics(runtime);
-  const lift = assistantDetent === "Typing" ? composerLift(true, canvasMetrics.lift, 0) : 0;
+  // spec/app/assistant/dock.md, "While typing the composer sits above the keyboard and the navigation bar; otherwise on the navigation bar alone"
   const raiseAll = (asks: ReturnType<typeof dockTouched>) => {
     for (const ask of asks) if (ask.tag === "Raise" && shell.can({ type: "raise", detent: ask.detent })) void shell.send({ type: "raise", detent: ask.detent });
   };
@@ -910,7 +898,6 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
         composer={{
           ...speechProps,
           className: compact ? "[&>div]:pointer-events-auto [&>section]:pointer-events-auto" : undefined,
-          lift: lift > 0 ? lift : undefined,
           ...(live && !open ? { variant: "bar" as const } : {}),
           voice: voicePanel ?? renderVoice?.({ compactDock: compact, atBar: assistantDetent === "Bar" }),
           onDictate: onComms || inFlight(talking.turn) || !speech?.onDictate ? undefined : () => {
