@@ -1,11 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type * as TS from "typescript";
 import { isExcludedSpecPath, loadConfig, type ResolvedVibestackConfig } from "./config.ts";
-import { formatStamp, writeWhole } from "./run.ts";
+import { escapeRegex, formatStamp, writeWhole } from "./run.ts";
 import { evaluatorIdentity } from "./installed.ts";
 import { heading, type Spec } from "./parse.ts";
 import type { Result } from "./pipeline.ts";
@@ -40,16 +41,22 @@ export const filesUnder = (root: string, dir: string) => !fs.existsSync(path.joi
 const sidecarSource = /^(.*?)(?:\.vibex?\.[^./]+\.d\.ts|\.d\.vibex?\.tsx?|\.d\.ts)$/;
 
 const FILE_DIGEST_CACHE_LIMIT = 16_384;
-const fileDigestCache = new Map<string, { stamp: string; sha: string; genImport?: boolean }>();
+/** What a file is known to be while its stamp holds: its digest, and, once asked, whether it imports gen/ and the names it writes (`namesIn`). */
+interface Stamped { stamp: string; sha: string; genImport?: boolean; names?: Names }
+const fileDigestCache = new Map<string, Stamped>();
 
-function statEntry(file: string): { stamp: string; sha: string; genImport?: boolean } | undefined {
+function statEntry(file: string, checkGen?: (text: string) => boolean): Stamped | undefined {
   const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
   if (!stat) return undefined;
   const at = formatStamp(stat);
   const cached = fileDigestCache.get(file);
   if (cached && cached.stamp === at) return cached;
   const bytes = fs.readFileSync(file);
-  const entry = { stamp: at, sha: createHash("sha256").update(bytes).digest("hex") };
+  const entry: Stamped = {
+    stamp: at,
+    sha: createHash("sha256").update(bytes).digest("hex"),
+    ...(checkGen ? { genImport: checkGen(bytes.toString("utf8")) } : {}),
+  };
   if (!fileDigestCache.has(file) && fileDigestCache.size >= FILE_DIGEST_CACHE_LIMIT) {
     fileDigestCache.clear();
   }
@@ -357,10 +364,10 @@ export function manifest(dir: string) {
 /** A package's scripts. */
 export const packageScripts = (root: string): Record<string, string> => manifest(root).scripts ?? {};
 
-/** The script that runs the package's app, for Studio's preview and the explore stage: `start`, or `dev` when that is not the studio. */
+/** The script that runs the package's app, for Studio's preview and the explore stage: `start`, or `dev` when that neither is nor starts the studio. */
 export function appScript(root: string): "start" | "dev" | undefined {
   const scripts = packageScripts(root);
-  return scripts.start ? "start" : scripts.dev && !/\bspec(\.ts)? studio\b/.test(scripts.dev) ? "dev" : undefined;
+  return scripts.start ? "start" : scripts.dev && !/\bspec(\.ts)? studio\b|\/\/#studio\b/.test(scripts.dev) ? "dev" : undefined;
 }
 
 /** A terminal colour code, which development servers print around their address. */
@@ -377,7 +384,6 @@ export type Remember = <T>(fingerprint: string, run: () => Promise<T>, keep: (re
  */
 export type Inputs = "tests" | "types";
 
-const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const prosePatterns = new Map<string, RegExp>();
 /** What no test reads: a spec's prose and its Quint copy, and the prose `spec init` and these tools keep for people and agents at a package's top. */
 const prosePattern = (specDir: string) => {
@@ -390,13 +396,14 @@ const prosePattern = (specDir: string) => {
 };
 
 /** A package and the workspace packages it depends on, and theirs, each once: by its real directory and the name it is depended on by. */
-export function workspacePackages(root: string): { directory: string; name: string }[] {
+export function workspacePackages(root: string, observe?: (directory: string) => void): { directory: string; name: string }[] {
   const found = new Map<string, string>();
   const pending = [{ directory: root, name: "." }];
   for (const { directory, name } of pending) {
     const from = fs.realpathSync(directory);
     if (found.has(from)) continue;
     found.set(from, name);
+    observe?.(from);
     const pkg = manifest(from);
     for (const [dependency, version] of Object.entries({ ...pkg.peerDependencies, ...pkg.devDependencies, ...pkg.dependencies, ...pkg.optionalDependencies }).sort(([a], [b]) => a.localeCompare(b))) {
       const at = path.join(from, "node_modules", dependency);
@@ -411,7 +418,7 @@ export function workspacePackages(root: string): { directory: string; name: stri
  * the top of its gen/ (an owner's is mirrored from the root's), the fixtures nested under its test/, the workspace packages it depends on, the lock file
  * and the fuzzing budget. Of a workspace package depended on, only what a dependent can load: not its spec/, Markdown
  * outside fixtures/, tests, drivers, traces or counterexamples, nor the packages nested in it, nor its gen/ unless its
- * scripts or its manifest reach into it.
+ * scripts or its manifest reach into it, nor what git ignores unless it names it (`dependencyFiles`).
  */
 export function testInputs(root: string, mode: TestProfile = "normal", read: Inputs = "tests"): string | undefined {
   const evaluator = read === "tests" ? evaluatorIdentity(root) : undefined;
@@ -420,15 +427,13 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
   const served = (file: string) => !isTestFile(file) && ![DRIVERS, TRACES, COUNTEREXAMPLES].some((dir) => file.startsWith(`${dir}/`));
   const update = (from: string, file: string, checkGenImport: boolean): boolean => {
     const full = path.join(from, file);
-    const entry = statEntry(full);
+    const hasGenImport = (text: string) => tsApi().preProcessFile(text, true, true).importedFiles
+      .some(({ fileName }) => /^\.\.?\//.test(fileName) && path.posix.join(path.posix.dirname(file), fileName).startsWith("gen/"));
+    const entry = statEntry(full, checkGenImport ? hasGenImport : undefined);
     if (!entry) throw new Error(`ENOENT: no such file or directory, open '${full}'`);
     hash.update(`${file}\0${entry.sha}\0`);
     if (!checkGenImport) return false;
-    if (entry.genImport === undefined) {
-      const text = fs.readFileSync(full, "utf8");
-      entry.genImport = tsApi().preProcessFile(text, true, true).importedFiles
-        .some(({ fileName }) => /^\.\.?\//.test(fileName) && path.posix.join(path.posix.dirname(file), fileName).startsWith("gen/"));
-    }
+    if (entry.genImport === undefined) entry.genImport = hasGenImport(fs.readFileSync(full, "utf8"));
     return entry.genImport;
   };
   for (const { directory: from, name } of workspacePackages(root)) {
@@ -438,7 +443,7 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
     const prose = prosePattern(specDir);
     const lockPath = `${specDir}/lock.json`;
     const reads: Record<Inputs, (file: string) => boolean> = {
-      tests: (file) => !prose.test(file) && !file.startsWith(`${SIMULATIONS}/`),
+      tests: (file) => !prose.test(file) && file !== lockPath && !file.startsWith(`${SIMULATIONS}/`),
       types: (file) => /\.(?:[cm]?[jt]sx?|json|vibex?)$/.test(file) && file !== lockPath && ![TRACES, COUNTEREXAMPLES, SIMULATIONS].some((dir) => file.startsWith(`${dir}/`)),
     };
     const keep = (file: string) => reads[read](file) && (own || (served(file) && !file.startsWith(`${specDir}/`) && !file.startsWith("gen/") && (!file.endsWith(".md") || /(?:^|\/)fixtures\//.test(file))));
@@ -446,7 +451,7 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
     if ([pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies, pkg.peerDependencies].some((deps) =>
       Object.values(deps ?? {}).some((version) => typeof version === "string" && version.startsWith("link:")))) return undefined;
     let gen = own || /(?:^|["/.])gen\//.test(JSON.stringify([pkg.exports, pkg.main, pkg.module, pkg.types]));
-    for (const file of packageFiles(from, keep, "", own)) {
+    for (const file of own ? packageFiles(from, keep, { fixtures: true }) : dependencyFiles(from, keep)) {
       const checkGen = !gen && /\.(?:[cm]?[jt]sx?|vibex?)$/.test(file);
       if (update(from, file, checkGen)) gen = true;
     }
@@ -464,11 +469,12 @@ export const testReceipt = (root: string, mode: TestProfile = "normal") => path.
 const specDirContext = new AsyncLocalStorage<string>();
 export const withSpecDir = <T>(specDir: string, run: () => T): T => specDirContext.run(specDir, run);
 
+const QUOTED_HEADING = '(?:[^"\\\\]|\\\\["\\\\]|"(?=[^\\s"\';),`])[^"]*")+';
 const citationMatchers = new Map<string, { global: RegExp; test: RegExp }>();
 function citationMatcher(specDir: string) {
   let entry = citationMatchers.get(specDir);
   if (!entry) {
-    const source = `(?<![\\w/.-])(${escapeRegex(specDir)}\\/(?:[A-Za-z0-9]+\\/)*[A-Za-z0-9]+\\.md), "((?:[^"\\\\]|\\\\["\\\\])+)"`;
+    const source = `(?<![\\w/.-])(${escapeRegex(specDir)}\\/(?:[A-Za-z0-9]+\\/)*[A-Za-z0-9]+\\.md), "(${QUOTED_HEADING})"`;
     entry = { global: new RegExp(source, "g"), test: new RegExp(source) };
     citationMatchers.set(specDir, entry);
   }
@@ -523,11 +529,12 @@ export const danglingCitations = (root: string, specs: Spec[], dir = ""): string
 export const UNREAD = /^(node_modules|dist|build|out|coverage|storybook-static|__traces__|__screenshots__|\..*)$/;
 
 /**
- * A package's files that `keep` accepts, as paths from it: not gen/, build output, dependencies, hidden directories
- * (such as `.cache/`) or `.DS_Store`, nor the packages nested in it, which are checked on their own, except, with
- * `fixtures`, those under a test/ directory, which its tests read.
+ * A package's files under `dir` that `keep` accepts, as paths from it: not gen/, build output, dependencies, hidden
+ * directories (such as `.cache/`) or `.DS_Store`, nor the packages nested in it, which are checked on their own, except,
+ * with `fixtures`, those under a test/ directory, which its tests read; and in no directory `enters` refuses.
  */
-export function packageFiles(root: string, keep: (file: string) => boolean, dir = "", fixtures = false): string[] {
+export function packageFiles(root: string, keep: (file: string) => boolean,
+  { dir = "", fixtures = false, enters = () => true }: { dir?: string; fixtures?: boolean; enters?: (dir: string) => boolean } = {}): string[] {
   return fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((e) => {
     const rel = dir ? `${dir}/${e.name}` : e.name;
     if (e.name === ".git" || e.name === ".DS_Store") return [];
@@ -535,10 +542,88 @@ export function packageFiles(root: string, keep: (file: string) => boolean, dir 
     if (!e.isDirectory() || UNREAD.test(e.name)) return [];
     const nested = fs.existsSync(path.join(root, rel, "package.json"));
     const skip = nested && (e.name === "gen" || !fixtures || !/(?:^|\/)test\//.test(rel));
-    return skip ? [] : packageFiles(root, keep, rel, fixtures);
+    return skip || !enters(rel) ? [] : packageFiles(root, keep, { dir: rel, fixtures, enters });
   }).sort();
 }
 export const packageCode = (root: string) => packageFiles(root, (file) => /\.(?:[cm]?[jt]sx?|vibex?)$/.test(file) && !SIDECAR.test(file));
+
+/** What git ignores and does not track in a package, as paths from it, a directory's ending in "/": nothing outside a repository. */
+function gitIgnored(root: string): Set<string> {
+  const listed = spawnSync("git", ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 });
+  return new Set(listed.status === 0 ? listed.stdout.split("\0").filter((entry) => entry && entry !== "./" && !entry.startsWith("../")) : []);
+}
+
+/** A file that may name what else is loaded: a script, a style sheet, a page or a configuration. */
+export const NAMES_PATHS = /\.(?:[cm]?[jt]sx?|vibex?|css|html?|json)$/;
+/** A word of a path, pattern, string or comment: what lies between separators, slashes and quotes. */
+const WORD = /[^\s"'`()[\]{}<>,;:=+|&!?#\\/]+/g;
+/** A name as code may write it, without what follows its first dot: `made` for `made.ts`, `made.js` or `made.d.ts`. */
+const stem = (name: string) => name.replace(/(?<=.)\..*$/, "");
+/** The names a file writes: each word's `stem`, and what precedes the first wildcard of a word that has one before it. */
+interface Names { stems: string[]; prefixes: string[] }
+
+/** The names a file writes, remembered while it holds the bytes they were read from. */
+function namesIn(file: string): Names {
+  const entry = statEntry(file);
+  if (entry?.names) return entry.names;
+  const bytes = fs.readFileSync(file);
+  const stems = new Set<string>();
+  const prefixes = new Set<string>();
+  for (const [word] of bytes.toString("utf8").matchAll(WORD)) {
+    const wild = word.indexOf("*");
+    if (wild < 0) stems.add(stem(word));
+    else if (wild > 0) prefixes.add(word.slice(0, wild));
+  }
+  const names = { stems: [...stems], prefixes: [...prefixes] };
+  if (entry && createHash("sha256").update(bytes).digest("hex") === entry.sha) entry.names = names;
+  return names;
+}
+
+/**
+ * Of a workspace package depended on, the files `keep` accepts (`packageFiles`) that a dependent can reach: those git
+ * tracks or does not ignore, and each it ignores whose outermost ignored file or directory its manifest, or a file
+ * reached, names anywhere as a word, with any suffix: `./made.js` names an ignored `made.ts`, and an export of
+ * `./generated/tokens.css`, a template `${dir}/generated/${name}.json` or `gen*` names all of `generated/`. A pattern
+ * such as `**\/*.json` names nothing, so captures and build output that the package never names stay out, and an
+ * ignored directory is listed only once it is named.
+ */
+export function dependencyFiles(root: string, keep: (file: string) => boolean): string[] {
+  const ignored = gitIgnored(root);
+  const unnamed = new Map<string, () => string[]>();
+  const enters = (dir: string) => {
+    if (!ignored.has(`${dir}/`)) return true;
+    unnamed.set(dir, () => packageFiles(root, keep, { dir }));
+    return false;
+  };
+  const reached = new Set<string>();
+  for (const file of packageFiles(root, keep, { enters })) {
+    if (ignored.has(file)) unnamed.set(file, () => [file]);
+    else reached.add(file);
+  }
+  if (!unnamed.size) return [...reached];
+  const stems = new Set<string>();
+  const prefixes = new Set<string>();
+  const scan = (file: string) => {
+    const names = namesIn(path.join(root, file));
+    for (const name of names.stems) stems.add(name);
+    for (const prefix of names.prefixes) prefixes.add(prefix);
+  };
+  for (const file of new Set(["package.json", ...reached])) if (NAMES_PATHS.test(file) && fs.existsSync(path.join(root, file))) scan(file);
+  for (let found = true; found;) {
+    found = false;
+    for (const [entry, under] of unnamed) {
+      const name = path.posix.basename(entry);
+      if (!stems.has(stem(name)) && ![...prefixes].some((prefix) => name.startsWith(prefix))) continue;
+      unnamed.delete(entry);
+      found = true;
+      for (const file of under()) {
+        reached.add(file);
+        if (NAMES_PATHS.test(file)) scan(file);
+      }
+    }
+  }
+  return [...reached].sort();
+}
 
 /** A test of a package: test/**\/*.test.*, but not a driver, which the traces stage runs. */
 export const isTestFile = (file: string) => /^test\/(?!drivers\/).*\.test\.[^/.]+$/.test(file);

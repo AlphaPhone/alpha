@@ -23,6 +23,7 @@
     "declaration": true
   },
   "include": [
+    "vibestack/alchemy.ts",
     "vibestack/spec.ts",
     "vibestack/formal.ts",
     "vibestack/simulator.ts",
