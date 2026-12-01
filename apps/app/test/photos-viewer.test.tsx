@@ -53,7 +53,59 @@ it("On the launcher the photo viewer's header floats below the status bar and th
   await until(alpha, runtime, Viewer, (state) => state.editing);
   const editor = () => document.querySelector("[data-alpha-subview=photos-editor]");
   await drawn(() => expect(editor()).not.toBeNull());
-  expect([has(header()?.parentElement, "contents"), has(header()?.parentElement, launcherTop), has(editor(), dockClearance)]).toEqual([true, false, true]);
+  expect([has(header()?.parentElement, "contents"), has(header()?.parentElement, launcherTop), has(editor(), dockClearance), has(editor(), launcherTop)]).toEqual([true, false, true, true]);
   await press("Cancel edit");
+  await until(alpha, runtime, Viewer, (state) => !state.editing);
+});
+
+// spec/app/photos/viewer.md, "Story: Edit a photo or trim a video"
+// spec/app/photos/index.md, "Story: Select photos"
+it("Keeps safe top padding on the video clip editor and responsive wrapping on the selection toolbar", async () => {
+  const world = { ...scene(), phone: true };
+  world.photos.access = { scope: "full", images: "full", videos: "full" };
+  world.photos.rows.unshift({
+    id: "m:external_primary:v:11",
+    name: "Clip.mp4",
+    owned: true,
+    kind: "video",
+    image: world.photos.rows[0]?.image ?? "",
+    width: 1280,
+    height: 720,
+    size: 10_000,
+    duration: 5,
+    date: 1795400500000,
+    revision: "rev-video-11",
+    path: "https://localhost/_alpha_video_/clip.mp4",
+  });
+  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
+  const runtime = photosArea.runtime(alpha);
+  await press("Photos");
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.access.grant === "Granted");
+
+  await drawn(() => {
+    const tools = document.querySelector<HTMLButtonElement>('button[aria-label="Photos tools"]');
+    tools?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  await drawn(() => {
+    const selectItem = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((option) => option.textContent === "Select");
+    selectItem?.click();
+  });
+  await until(alpha, runtime, Library, (state) => state.selecting);
+  const toolbar = document.querySelector('[role="toolbar"][aria-label="Selection actions"]');
+  expect(has(toolbar, "flex-wrap")).toBe(true);
+  const toolButtons = [...(toolbar?.querySelectorAll("button") ?? [])];
+  expect(toolButtons.length).toBeGreaterThanOrEqual(4);
+  expect(toolButtons.every((item) => has(item, "min-w-0 flex-1 basis-16 text-center leading-tight"))).toBe(true);
+  await press("Cancel selection");
+  await until(alpha, runtime, Library, (state) => !state.selecting);
+
+  await press("Clip.mp4");
+  await until(alpha, runtime, Viewer, (state) => state.read.status === "Loaded" && state.kind === "Clip");
+  await press("Edit video");
+  await until(alpha, runtime, Viewer, (state) => state.editing);
+  const clipEditor = document.querySelector("[data-alpha-subview=photos-clip-editor]");
+  expect(clipEditor).not.toBeNull();
+  expect(has(clipEditor, launcherTop)).toBe(true);
+  await press("Close video editor");
   await until(alpha, runtime, Viewer, (state) => !state.editing);
 });

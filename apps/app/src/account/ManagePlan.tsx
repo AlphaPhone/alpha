@@ -117,12 +117,18 @@ export function ManagePlan({ runtime, subscription, offers, refresh }: Props) {
       {requiresOwner && <section aria-label="Confirm your account" className="grid gap-2 rounded-tile border border-border p-3">
         <h3 className="text-sm font-semibold">Confirm it’s you</h3>
         <p className="text-sm text-muted-foreground">Email verification required</p>
-        {verification?.tag === "EnterCode" || verification?.tag === "UseFactor" ? <>
+        {verification?.tag === "EnterCode" || verification?.tag === "UseFactor" ? <form noValidate className="grid gap-2" onSubmit={(event) => {
+          event.preventDefault();
+          if (checking || !code.trim()) return;
+          if (verification.tag === "EnterCode") { verify(); return; }
+          const readyFactor = verification.factors.find((factor) => factor !== "sms" || sentSms);
+          if (readyFactor) verify(readyFactor);
+        }}>
           <Input aria-label="Confirmation code" autoComplete="one-time-code" inputMode="numeric"
             value={code} onChange={(event) => setCode(event.currentTarget.value)} />
           <div className="flex flex-wrap gap-2">
             {verification.tag === "EnterCode"
-              ? <Button disabled={checking || !code.trim()} onClick={() => verify()}>Verify code</Button>
+              ? <Button type="submit" disabled={checking || !code.trim()}>Verify code</Button>
               : verification.factors.map((factor) => factor === "sms" && !sentSms ? (
                 <Button key={factor} disabled={checking} onClick={sendSms}>Text me a code</Button>
               ) : (
@@ -132,7 +138,7 @@ export function ManagePlan({ runtime, subscription, offers, refresh }: Props) {
               ))}
             <Button variant="secondary" disabled={checking} onClick={begin}>Send another email</Button>
           </div>
-        </> : <Button disabled={checking} onClick={begin}>Email me a code</Button>}
+        </form> : <Button disabled={checking} onClick={begin}>Email me a code</Button>}
         {(verification?.tag === "Unavailable" || verificationError) && <p role="status" className="text-sm">
           {verificationError || "Couldn’t confirm this account."}
         </p>}

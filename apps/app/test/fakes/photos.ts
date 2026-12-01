@@ -73,7 +73,7 @@ export function elizaPhotosPermissions(scene: PhotosScene): Faked {
 /** The native Photos plugin fixture talks to the real Eliza media bridge. */
 export function alphaPhotos(scene: PhotosScene): Faked {
   type Used = "libraryAccess" | "requestLibraryAccess" | "watchLibrary" | "list" | "listPermitted" | "read" | "readPermitted"
-    | "thumbnails" | "beginEdit" | "previewEdit" | "saveEdit" | "editResult" | "cancelEdit" | "albums" | "openLibrarySettings" | "changeMany";
+    | "thumbnails" | "beginEdit" | "previewEdit" | "saveEdit" | "editResult" | "cancelEdit" | "beginVideoEdit" | "cancelVideoEdit" | "albums" | "openLibrarySettings" | "changeMany";
   type Originals = { readMessagePicture(input: Reviewed): Promise<FixturePicture>; readEmailPicture(input: Reviewed): Promise<FixturePicture> };
   return plugin<Pick<PhotosPlugin, Used> & Originals, { libraryChanged: undefined }>((emit) => {
     scene.changed = () => { if (scene.watching) emit("libraryChanged", undefined); };
@@ -164,6 +164,12 @@ export function alphaPhotos(scene: PhotosScene): Faked {
         savedEdits.delete(session);
         return Promise.resolve();
       },
+      beginVideoEdit: ({ id, revision }) => {
+        const item = scene.rows.find((row) => row.id === id && row.revision === revision);
+        if (item === undefined) return Promise.reject(new Error("This item changed"));
+        return Promise.resolve({ sessionId: `${session}-video`, operationId: `${session}-video`, duration: item.duration ?? 5, width: item.width, height: item.height });
+      },
+      cancelVideoEdit: () => Promise.resolve(),
       albums: () => Promise.resolve({ items: [] }),
     };
   });
