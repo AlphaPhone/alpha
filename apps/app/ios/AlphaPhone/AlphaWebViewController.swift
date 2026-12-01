@@ -296,8 +296,13 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             object: nil
         )
         PhotoLibraryChangeRelay.shared.ensureRegistered()
+        OnDeviceVoiceEngine.shared.onEvent = { [weak self] eventName, payload in
+            self?.emitEvent(plugin: "AlphaVoiceCloud", event: eventName, payload: payload)
+        }
         Task.detached(priority: .utility) {
             _ = try? await MemoryGraphDatabase.shared.repairChromeTitlesIfNeeded()
+            _ = try? await MemoryGraphDatabase.shared.backfillMissingEmbeddings(limit: 1200)
+            await PlaceGeofenceEngine.shared.reverseGeocodeEXIFClusters(database: .shared, maxClusters: 12)
         }
     }
 
@@ -483,6 +488,9 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             name: "ElizaPhotoGraph",
             promiseMethods: [
                 "getStatus",
+                "getInsights",
+                "findSimilar",
+                "enrichWithAI",
                 "scanScreenshots",
                 "pickPhotos",
                 "selectMorePhotos",
@@ -497,6 +505,35 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 "askMemory",
                 "deleteRecord",
                 "openUrl",
+            ],
+            supportsListeners: true
+        ),
+        PluginDescriptor(
+            name: "AlphaVoiceCloud",
+            promiseMethods: [
+                "checkPermissions",
+                "requestPermissions",
+                "warmSpeechOutput",
+                "localSpeechStatus",
+                "holdSpeechEngine",
+                "releaseSpeechEngineHold",
+                "liveCaptureStatus",
+                "startLiveCapture",
+                "stopLiveCapture",
+                "synthesizeLocal",
+                "synthesizeLocalBrowserReading",
+                "play",
+                "setSpeechOutputMuted",
+                "stopPlayback",
+                "cancel",
+                "startRecording",
+                "stopRecording",
+                "dictationForeground",
+                "cancelRecording",
+                "transcribeLocalRecording",
+                "transcribeSavedNote",
+                "transcribeVoicemail",
+                "cancelVoicemailTranscription",
             ],
             supportsListeners: true
         ),
@@ -642,6 +679,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         webViewLogger.error("WKWebView WebContent process terminated — cancelling active scan and reloading")
         ElizaDiagnosticsLog.record("WKWebView WebContent terminated — cancelling scan and reloading")
         ScreenshotScanner.shared.cancelScan()
+        OnDeviceVoiceEngine.shared.stopPlayback(requestId: nil)
         listeners.removeAll()
         webView.reload()
     }
@@ -769,6 +807,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             "longitude": safeLon,
             "deadlineAt": record.deadlineAt.map { isoFormatter.string(from: $0) } ?? NSNull(),
             "capturedAt": isoFormatter.string(from: record.capturedAt),
+            "tags": record.tags,
         ]
     }
 
@@ -825,34 +864,27 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         return conv
     }
 
-    private func answerOnDevice(question: String, body: [String: Any]) async -> String {
-        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        let activeTab = SafariBridgeStore.loadActiveTab()
+    private func activeTabContextSummary(for question: String) -> String? {
+        guard let tab = SafariBridgeStore.loadActiveTab() else { return nil }
+        let lower = question.lowercased()
         let mentionsTab = lower.contains("page") || lower.contains("tab") || lower.contains("safari")
             || lower.contains("fee") || lower.contains("listing") || lower.contains("site")
             || lower.contains("this") || lower.contains("bs")
-        if mentionsTab, let tab = activeTab {
-            let related = (try? await MemoryGraphDatabase.shared.search(query: tab.title, limit: 5)) ?? []
-            let ans = await OnDeviceIntelligence.analyzeWebPage(
-                title: tab.title,
-                url: tab.url,
-                text: tab.text,
-                question: trimmed.isEmpty ? nil : trimmed,
-                relatedMemories: related
-            )
-            return ans.answer
-        }
-        let query = trimmed.isEmpty ? "" : trimmed
-        var matches = (try? await MemoryGraphDatabase.shared.search(query: query, limit: 8)) ?? []
-        if matches.isEmpty {
-            matches = (try? await MemoryGraphDatabase.shared.search(query: "", limit: 8)) ?? []
-        }
-        let ans = await OnDeviceIntelligence.askMemory(
-            question: trimmed.isEmpty ? "Summarize my saved places, receipts, and Safari memory." : trimmed,
-            records: matches
+        guard mentionsTab else { return nil }
+        return "Title: \(tab.title)\nURL: \(tab.url)\nExtract:\n\(String(tab.text.prefix(1800)))"
+    }
+
+    private func answerOnDevice(question: String, history: [ChatHistoryTurn] = [], body: [String: Any]) async -> String {
+        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tabSummary = activeTabContextSummary(for: trimmed)
+        let reply = await OnDeviceIntelligence.streamAssistantReply(
+            userMessage: trimmed.isEmpty ? "Summarize my saved places, receipts, and Safari memory." : trimmed,
+            history: history,
+            activeTabSummary: tabSummary,
+            database: .shared,
+            onDelta: { _, _ in }
         )
-        return ans.answer
+        return reply.fullText
     }
 
     private func handleLocalAgentRequest(method: String, path: String, options: [String: Any]) async -> [String: Any] {
@@ -988,11 +1020,12 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 } else if method.uppercased() == "POST" {
                     let userText = (bodyDict["text"] as? String) ?? ""
                     let clientMessageId = bodyDict["clientMessageId"] as? String
-                    let answerText = await answerOnDevice(question: userText, body: bodyDict)
+                    var conv = ensureConversation(id: cid)
+                    let history = conv.messages.suffix(8).map { ChatHistoryTurn(role: $0.role, text: $0.text) }
+                    let answerText = await answerOnDevice(question: userText, history: history, body: bodyDict)
                     let nowMs = Int(Date().timeIntervalSince1970 * 1000)
                     let userMsgId = "msg-u-\(UUID().uuidString.prefix(8).lowercased())"
                     let assistantMsgId = "msg-a-\(UUID().uuidString.prefix(8).lowercased())"
-                    var conv = ensureConversation(id: cid)
                     conv.messages.append(LocalMessage(id: userMsgId, role: "user", text: userText, timestamp: nowMs, clientMessageId: clientMessageId))
                     conv.messages.append(LocalMessage(id: assistantMsgId, role: "assistant", text: answerText, timestamp: nowMs + 1, clientMessageId: nil))
                     conversations[cid] = conv
@@ -1018,14 +1051,27 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         }
     }
 
+    private func emitSSEObject(streamId: String, payload: [String: Any]) {
+        guard JSONSerialization.isValidJSONObject(payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else {
+            return
+        }
+        let ssePayload = "data: \(json)\n\n"
+        let base64 = Data(ssePayload.utf8).base64EncodedString()
+        emitEvent(plugin: "ElizaAgent", event: "streamData", payload: [
+            "id": streamId,
+            "kind": "chunk",
+            "dataBase64": base64,
+        ])
+    }
+
     private func startLocalAgentStream(streamId: String, path: String, options: [String: Any]) {
         activeStreams.insert(streamId)
         let bodyDict = (options["body"] as? [String: Any]) ?? [:]
         Task { @MainActor in
             let userText = (bodyDict["text"] as? String) ?? ""
             let clientMessageId = bodyDict["clientMessageId"] as? String
-            let answerText = await answerOnDevice(question: userText, body: bodyDict)
-            guard activeStreams.contains(streamId) else { return }
 
             let components = URLComponents(string: "http://alpha.local\(path)")
             let cleanPath = components?.path ?? path
@@ -1036,13 +1082,10 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                     .dropLast("/messages/stream".count)
                 cid = String(middle).removingPercentEncoding ?? String(middle)
             }
-            let nowMs = Int(Date().timeIntervalSince1970 * 1000)
-            let userMsgId = "msg-u-\(UUID().uuidString.prefix(8).lowercased())"
-            let assistantMsgId = "msg-a-\(UUID().uuidString.prefix(8).lowercased())"
+
             var conv = ensureConversation(id: cid)
-            conv.messages.append(LocalMessage(id: userMsgId, role: "user", text: userText, timestamp: nowMs, clientMessageId: clientMessageId))
-            conv.messages.append(LocalMessage(id: assistantMsgId, role: "assistant", text: answerText, timestamp: nowMs + 1, clientMessageId: nil))
-            conversations[cid] = conv
+            let history = conv.messages.suffix(8).map { ChatHistoryTurn(role: $0.role, text: $0.text) }
+            let tabSummary = activeTabContextSummary(for: userText)
 
             emitEvent(plugin: "ElizaAgent", event: "streamData", payload: [
                 "id": streamId,
@@ -1051,31 +1094,44 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 "headers": ["content-type": "text/event-stream"],
             ])
 
-            let tokenObj: [String: Any] = [
-                "type": "token",
-                "text": answerText,
-                "fullText": answerText,
-            ]
-            let doneObj: [String: Any] = [
+            let reply = await OnDeviceIntelligence.streamAssistantReply(
+                userMessage: userText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "Summarize my saved places, receipts, and Safari memory."
+                    : userText,
+                history: history,
+                activeTabSummary: tabSummary,
+                database: .shared,
+                onDelta: { [weak self] delta, fullText in
+                    await MainActor.run { [weak self] in
+                        guard let self, self.activeStreams.contains(streamId) else { return }
+                        self.emitSSEObject(streamId: streamId, payload: [
+                            "type": "token",
+                            "text": delta,
+                            "fullText": fullText,
+                        ])
+                    }
+                }
+            )
+
+            guard activeStreams.contains(streamId) else { return }
+
+            let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+            let userMsgId = "msg-u-\(UUID().uuidString.prefix(8).lowercased())"
+            let assistantMsgId = "msg-a-\(UUID().uuidString.prefix(8).lowercased())"
+            conv = ensureConversation(id: cid)
+            conv.messages.append(LocalMessage(id: userMsgId, role: "user", text: userText, timestamp: nowMs, clientMessageId: clientMessageId))
+            conv.messages.append(LocalMessage(id: assistantMsgId, role: "assistant", text: reply.fullText, timestamp: nowMs + 1, clientMessageId: nil))
+            conversations[cid] = conv
+
+            emitSSEObject(streamId: streamId, payload: [
                 "type": "done",
-                "fullText": answerText,
+                "fullText": reply.fullText,
                 "messageId": assistantMsgId,
                 "userMessageId": userMsgId,
                 "agentName": "Alpha",
+                "engine": reply.engineUsed,
                 "actionResults": [],
-            ]
-            if let tokenData = try? JSONSerialization.data(withJSONObject: tokenObj),
-               let tokenJSON = String(data: tokenData, encoding: .utf8),
-               let doneData = try? JSONSerialization.data(withJSONObject: doneObj),
-               let doneJSON = String(data: doneData, encoding: .utf8) {
-                let ssePayload = "data: \(tokenJSON)\n\ndata: \(doneJSON)\n\n"
-                let base64 = Data(ssePayload.utf8).base64EncodedString()
-                emitEvent(plugin: "ElizaAgent", event: "streamData", payload: [
-                    "id": streamId,
-                    "kind": "chunk",
-                    "dataBase64": base64,
-                ])
-            }
+            ])
 
             activeStreams.remove(streamId)
             emitEvent(plugin: "ElizaAgent", event: "streamEnd", payload: [
@@ -1524,11 +1580,50 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             await PlaceGeofenceEngine.shared.syncGeofencesAndDeadlines(database: .shared)
             let places = (try? await MemoryGraphDatabase.shared.geoTaggedRecords()) ?? []
             return ["ok": true, "armedCount": min(18, places.count)]
+        case ("ElizaPhotoGraph", "getInsights"):
+            let insights = (try? await MemoryGraphDatabase.shared.computeInsights()) ?? MemoryGraphInsights()
+            return [
+                "totalCount": insights.totalCount,
+                "receiptCount": insights.receiptCount,
+                "totalSpendAmount": insights.totalSpendAmount,
+                "totalSpendFormatted": insights.totalSpendFormatted,
+                "placesCount": insights.placesCount,
+                "geoPlacesCount": insights.geoPlacesCount,
+                "upcomingDeadlinesCount": insights.upcomingDeadlinesCount,
+                "visualIndexedCount": insights.visualIndexedCount,
+                "vectorIndexedCount": insights.vectorIndexedCount,
+                "appleIntelligenceAvailable": insights.appleIntelligenceAvailable,
+                "activeModels": insights.activeModels,
+            ]
+        case ("ElizaPhotoGraph", "findSimilar"):
+            let id = (options["id"] as? String) ?? ""
+            let limit = max(1, min((options["limit"] as? Int) ?? 8, 20))
+            let matches = (try? await MemoryGraphDatabase.shared.findSimilar(toRecordId: id, limit: limit)) ?? []
+            return [
+                "matches": matches.map { match -> [String: Any] in
+                    [
+                        "record": serializeMemoryRecord(match.record, maxRawTextChars: 1000),
+                        "score": Double(match.score),
+                        "matchKind": match.matchKind,
+                    ]
+                },
+            ]
+        case ("ElizaPhotoGraph", "enrichWithAI"):
+            let limit = max(1, min((options["limit"] as? Int) ?? 15, 50))
+            let count = await OnDeviceIntelligence.enrichPendingRecords(database: .shared, limit: limit)
+            if count > 0 {
+                emitEvent(plugin: "ElizaPhotoGraph", event: "memoryChanged", payload: [String: Any]())
+            }
+            return ["enrichedCount": count]
         case ("ElizaPhotoGraph", "askMemory"):
             let q = (options["question"] as? String) ?? ""
             let matches = (try? await MemoryGraphDatabase.shared.search(query: q, limit: 8)) ?? []
             let ans = await OnDeviceIntelligence.askMemory(question: q, records: matches)
-            return ["answer": ans.answer, "engine": ans.engineUsed]
+            return [
+                "answer": ans.answer,
+                "engine": ans.engineUsed,
+                "citedRecords": ans.citedRecords.map { serializeMemoryRecord($0, maxRawTextChars: 1200) },
+            ]
         case ("ElizaPhotoGraph", "deleteRecord"):
             let id = (options["id"] as? String) ?? ""
             guard !id.isEmpty else { return ["ok": false] }
@@ -1576,6 +1671,86 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 await UIApplication.shared.open(url)
             }
             return ["opened": true]
+
+        case ("AlphaVoiceCloud", "checkPermissions"):
+            return ["microphone": OnDeviceVoiceEngine.shared.checkPermissions()]
+        case ("AlphaVoiceCloud", "requestPermissions"):
+            let status = await OnDeviceVoiceEngine.shared.requestPermissions()
+            return ["microphone": status]
+        case ("AlphaVoiceCloud", "warmSpeechOutput"):
+            OnDeviceVoiceEngine.shared.warmSpeechOutput()
+            return ["ok": true]
+        case ("AlphaVoiceCloud", "localSpeechStatus"):
+            let ttsOnly = (options["ttsOnly"] as? Bool) ?? false
+            let status = OnDeviceVoiceEngine.shared.localSpeechStatus(ttsOnly: ttsOnly)
+            return ["ready": status.ready, "ttsReady": status.ttsReady]
+        case ("AlphaVoiceCloud", "holdSpeechEngine"):
+            return ["held": true]
+        case ("AlphaVoiceCloud", "releaseSpeechEngineHold"):
+            return ["ok": true]
+        case ("AlphaVoiceCloud", "liveCaptureStatus"):
+            let status = OnDeviceVoiceEngine.shared.liveCaptureStatus()
+            return ["available": status.available, "nativeTransport": status.nativeTransport]
+        case ("AlphaVoiceCloud", "startLiveCapture"):
+            let captureId = (options["captureId"] as? String) ?? UUID().uuidString
+            let bargeIn = (options["bargeIn"] as? Bool) ?? true
+            let res = await OnDeviceVoiceEngine.shared.startLiveCapture(captureId: captureId, bargeIn: bargeIn)
+            return [
+                "captureId": res.captureId,
+                "nativeAsr": res.nativeAsr,
+                "echoCancelled": res.echoCancelled,
+            ]
+        case ("AlphaVoiceCloud", "stopLiveCapture"):
+            let captureId = (options["captureId"] as? String) ?? ""
+            let discard = (options["discard"] as? Bool) ?? false
+            let res = OnDeviceVoiceEngine.shared.stopLiveCapture(captureId: captureId, discard: discard)
+            return ["captureId": res.captureId, "serverClosed": res.serverClosed]
+        case ("AlphaVoiceCloud", "synthesizeLocal"):
+            let requestId = (options["requestId"] as? String) ?? UUID().uuidString
+            let text = (options["text"] as? String) ?? ""
+            let replace = (options["replace"] as? Bool) ?? false
+            let playbackId = OnDeviceVoiceEngine.shared.synthesizeLocal(requestId: requestId, text: text, replace: replace)
+            return ["playbackId": playbackId]
+        case ("AlphaVoiceCloud", "synthesizeLocalBrowserReading"):
+            let requestId = (options["requestId"] as? String) ?? UUID().uuidString
+            let text = (options["text"] as? String) ?? ""
+            let playbackId = OnDeviceVoiceEngine.shared.synthesizeLocal(requestId: requestId, text: text, replace: false)
+            return ["playbackId": playbackId, "execution": "device"]
+        case ("AlphaVoiceCloud", "play"):
+            let playbackId = (options["playbackId"] as? String) ?? ""
+            let replace = (options["replace"] as? Bool) ?? false
+            OnDeviceVoiceEngine.shared.play(playbackId: playbackId, replace: replace)
+            return ["ok": true]
+        case ("AlphaVoiceCloud", "setSpeechOutputMuted"):
+            let muted = (options["muted"] as? Bool) ?? false
+            OnDeviceVoiceEngine.shared.setSpeechOutputMuted(muted)
+            return ["ok": true]
+        case ("AlphaVoiceCloud", "stopPlayback"):
+            OnDeviceVoiceEngine.shared.stopPlayback(requestId: options["requestId"] as? String)
+            return ["ok": true]
+        case ("AlphaVoiceCloud", "cancel"):
+            OnDeviceVoiceEngine.shared.stopPlayback(requestId: options["requestId"] as? String)
+            return ["ok": true]
+        case ("AlphaVoiceCloud", "startRecording"):
+            if let recId = await OnDeviceVoiceEngine.shared.startRecording() {
+                return ["recordingId": recId]
+            }
+            return ["recordingId": ""]
+        case ("AlphaVoiceCloud", "stopRecording"):
+            return OnDeviceVoiceEngine.shared.stopRecording()
+        case ("AlphaVoiceCloud", "dictationForeground"):
+            return ["available": true]
+        case ("AlphaVoiceCloud", "cancelRecording"):
+            OnDeviceVoiceEngine.shared.cancelRecording()
+            return ["ok": true]
+        case ("AlphaVoiceCloud", "transcribeLocalRecording"):
+            let recId = (options["recordingId"] as? String) ?? ""
+            let text = await OnDeviceVoiceEngine.shared.transcribeLocalRecording(recordingId: recId)
+            return ["text": text]
+        case ("AlphaVoiceCloud", "transcribeSavedNote"),
+             ("AlphaVoiceCloud", "transcribeVoicemail"),
+             ("AlphaVoiceCloud", "cancelVoicemailTranscription"):
+            return ["text": ""]
 
         case ("ElizaAgent", "getStatus"),
              ("ElizaAgent", "start"),

@@ -38,6 +38,8 @@
   <string>Alpha sends local geofence reminders when you are near a saved spot.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>Alpha uses the microphone for Ask Alpha voice turns and spoken notes.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>Alpha transcribes your voice on-device so you can talk naturally to Ask Alpha and dictate notes privately.</string>
   <key>NSCameraUsageDescription</key>
   <string>Alpha uses the camera for photo capture and on-device OCR.</string>
   <key>UIBackgroundModes</key>

@@ -24,6 +24,7 @@ export interface PhotoGraphRecord {
   readonly longitude: number | null
   readonly deadlineAt: string | null
   readonly capturedAt: string
+  readonly tags?: readonly string[]
 }
 
 /** Incremental Vision OCR screenshot scan summary returned by `ElizaPhotoGraph`. */
@@ -80,6 +81,29 @@ export interface PhotoGraphSearchPage {
 export interface PhotoGraphAnswer {
   readonly answer: string
   readonly engine: string
+  readonly citedRecords?: readonly PhotoGraphRecord[]
+}
+
+/** Aggregated on-device Photo Graph insights (receipt spend, semantic/visual vectors, active models). */
+export interface PhotoGraphInsights {
+  readonly totalCount: number
+  readonly receiptCount: number
+  readonly totalSpendAmount: number
+  readonly totalSpendFormatted: string
+  readonly placesCount: number
+  readonly geoPlacesCount: number
+  readonly upcomingDeadlinesCount: number
+  readonly visualIndexedCount: number
+  readonly vectorIndexedCount: number
+  readonly appleIntelligenceAvailable: boolean
+  readonly activeModels: readonly string[]
+}
+
+/** One visually or semantically similar memory match returned by `ElizaPhotoGraph.findSimilar`. */
+export interface PhotoGraphSimilarMatch {
+  readonly record: PhotoGraphRecord
+  readonly score: number
+  readonly matchKind: "visual" | "semantic"
 }
 
 /** The phone's Photo Graph plugin could not be reached or refused the call. */
@@ -90,11 +114,13 @@ module held {
   import type {
     PhotoGraphAccess,
     PhotoGraphAnswer,
+    PhotoGraphInsights,
     PhotoGraphMemoryChanged,
     PhotoGraphRecord,
     PhotoGraphScanProgress,
     PhotoGraphScanResult,
     PhotoGraphSearchPage,
+    PhotoGraphSimilarMatch,
     PhotoGraphStatus,
   } from "./photoGraph.vibe"
 
@@ -106,6 +132,9 @@ module held {
 
   interface PhotoGraphPlugin {
     getStatus(options?: { readonly screenshotsOnly?: boolean }): Promise<PhotoGraphStatus>
+    getInsights(): Promise<unknown>
+    findSimilar(options: { readonly id: string; readonly limit?: number }): Promise<{ readonly matches?: readonly unknown[] }>
+    enrichWithAI(options?: { readonly limit?: number }): Promise<{ readonly enrichedCount?: number }>
     scanScreenshots(options?: { readonly screenshotsOnly?: boolean; readonly batchSize?: number; readonly limit?: number }): Promise<PhotoGraphScanResult>
     pickPhotos(options?: { readonly limit?: number }): Promise<PhotoGraphScanResult>
     selectMorePhotos(): Promise<{ readonly ok: boolean }>
@@ -187,7 +216,77 @@ module held {
       longitude: optionalNumber(raw.longitude),
       deadlineAt: optionalString(raw.deadlineAt),
       capturedAt: typeof raw.capturedAt === "string" ? raw.capturedAt : "",
+      ...(Array.isArray(raw.tags)
+        ? { tags: raw.tags.filter((item): item is string => typeof item === "string" && item.trim() !== "") }
+        : {}),
     }
+  }
+
+  /** Validate one untrusted `askMemory` reply including optional cited records. @throws {never} */
+  export function decodeAnswer(raw: unknown): PhotoGraphAnswer {
+    if (!isObject(raw)) return { answer: "", engine: "On-Device" }
+    const citedRecords = Array.isArray(raw.citedRecords)
+      ? raw.citedRecords.flatMap((item) => {
+        const parsed = decodeRecord(item)
+        return parsed === undefined ? [] : [parsed]
+      })
+      : []
+    return {
+      answer: typeof raw.answer === "string" ? raw.answer : "",
+      engine: typeof raw.engine === "string" ? raw.engine : "On-Device",
+      ...(citedRecords.length > 0 ? { citedRecords } : {}),
+    }
+  }
+
+  /** Validate one untrusted `getInsights` reply from `ElizaPhotoGraph`. @throws {never} */
+  export function decodeInsights(raw: unknown): PhotoGraphInsights {
+    if (!isObject(raw)) {
+      return {
+        totalCount: 0,
+        receiptCount: 0,
+        totalSpendAmount: 0,
+        totalSpendFormatted: "$0",
+        placesCount: 0,
+        geoPlacesCount: 0,
+        upcomingDeadlinesCount: 0,
+        visualIndexedCount: 0,
+        vectorIndexedCount: 0,
+        appleIntelligenceAvailable: false,
+        activeModels: [],
+      }
+    }
+    const totalSpendAmount = typeof raw.totalSpendAmount === "number" && Number.isFinite(raw.totalSpendAmount)
+      ? Math.max(0, raw.totalSpendAmount)
+      : 0
+    const activeModels = Array.isArray(raw.activeModels)
+      ? raw.activeModels.filter((item): item is string => typeof item === "string" && item.trim() !== "")
+      : []
+    return {
+      totalCount: nonNegativeInt(raw.totalCount),
+      receiptCount: nonNegativeInt(raw.receiptCount),
+      totalSpendAmount,
+      totalSpendFormatted: typeof raw.totalSpendFormatted === "string" && raw.totalSpendFormatted !== "" ? raw.totalSpendFormatted : "$0",
+      placesCount: nonNegativeInt(raw.placesCount),
+      geoPlacesCount: nonNegativeInt(raw.geoPlacesCount),
+      upcomingDeadlinesCount: nonNegativeInt(raw.upcomingDeadlinesCount),
+      visualIndexedCount: nonNegativeInt(raw.visualIndexedCount),
+      vectorIndexedCount: nonNegativeInt(raw.vectorIndexedCount),
+      appleIntelligenceAvailable: raw.appleIntelligenceAvailable === true,
+      activeModels,
+    }
+  }
+
+  /** Validate a list of visual or semantic similarity matches from `ElizaPhotoGraph`. @throws {never} */
+  export function decodeSimilarMatches(raw: unknown): readonly PhotoGraphSimilarMatch[] {
+    if (!Array.isArray(raw)) return []
+    return raw.flatMap((item) => {
+      if (!isObject(item)) return []
+      const record = decodeRecord(item.record)
+      if (record === undefined) return []
+      const score = typeof item.score === "number" && Number.isFinite(item.score) ? Math.max(0, Math.min(1, item.score)) : 0
+      const matchKind = item.matchKind === "visual" ? "visual" as const : "semantic" as const
+      return [{ record, score, matchKind }]
+    })
   }
 
   /** Validate one untrusted `scanProgress` event payload from `ElizaPhotoGraph`. @throws {never} */
@@ -257,8 +356,11 @@ module held {
 }
 import {
   client,
+  decodeAnswer,
+  decodeInsights,
   decodeMemoryChanged,
   decodeScanProgress,
+  decodeSimilarMatches,
   normalizeRecords,
   normalizeScanResult,
   normalizeSearchPage,
@@ -278,6 +380,9 @@ export service PhotoGraph {
   readonly scanProgress: Stream.Stream<PhotoGraphScanProgress>
   readonly memoryChanged: Stream.Stream<PhotoGraphMemoryChanged>
   status(screenshotsOnly?: boolean): PhotoGraphStatus!PhotoGraphUnread
+  insights(): PhotoGraphInsights!PhotoGraphUnread
+  findSimilar(id: string, limit?: number): ReadonlyArray<PhotoGraphSimilarMatch>!PhotoGraphUnread
+  enrichWithAI(limit?: number): number!PhotoGraphUnread
   scanScreenshots(batchSize?: number, screenshotsOnly?: boolean): PhotoGraphScanResult!PhotoGraphUnread
   pickPhotos(limit?: number): PhotoGraphScanResult!PhotoGraphUnread
   selectMorePhotos(): boolean!PhotoGraphUnread
@@ -320,6 +425,15 @@ export const phonePhotoGraph = Layer.sync(PhotoGraph, () => {
     scanProgress,
     memoryChanged,
     status: (screenshotsOnly = true) => Effect.map(called(() => client().getStatus({ screenshotsOnly })), normalizeStatus),
+    insights: () => Effect.map(called(() => client().getInsights()), decodeInsights),
+    findSimilar: (id: string, limit = 8) => Effect.map(
+      called(() => client().findSimilar({ id, limit })),
+      (reply) => decodeSimilarMatches(reply.matches),
+    ),
+    enrichWithAI: (limit = 15) => Effect.map(
+      called(() => client().enrichWithAI({ limit })),
+      (reply) => typeof reply.enrichedCount === "number" && Number.isFinite(reply.enrichedCount) ? Math.max(0, Math.trunc(reply.enrichedCount)) : 0,
+    ),
     scanScreenshots: (batchSize = 0, screenshotsOnly = true) => Effect.map(
       called(() => client().scanScreenshots({ screenshotsOnly, batchSize, limit: batchSize })),
       normalizeScanResult,
@@ -343,7 +457,7 @@ export const phonePhotoGraph = Layer.sync(PhotoGraph, () => {
       (reply) => normalizeRecords(reply.deadlines),
     ),
     armGeofences: () => Effect.map(called(() => client().armGeofences()), (reply) => ({ ok: reply.ok, armedCount: reply.armedCount ?? 0 })),
-    askMemory: (question: string) => called(() => client().askMemory({ question })),
+    askMemory: (question: string) => Effect.map(called(() => client().askMemory({ question })), decodeAnswer),
     deleteRecord: (id: string) => Effect.map(called(() => client().deleteRecord({ id })), (reply) => reply.ok),
     openUrl: (url: string) => Effect.map(called(() => client().openUrl({ url })), (reply) => reply.opened),
   }
@@ -355,6 +469,9 @@ export const browserPhotoGraph = Layer.succeed(PhotoGraph, {
   scanProgress: Stream.empty,
   memoryChanged: Stream.empty,
   status: () => fail(absent()),
+  insights: () => fail(absent()),
+  findSimilar: () => fail(absent()),
+  enrichWithAI: () => fail(absent()),
   scanScreenshots: () => fail(absent()),
   pickPhotos: () => fail(absent()),
   selectMorePhotos: () => fail(absent()),

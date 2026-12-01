@@ -24,7 +24,9 @@ import {
   askPhotoGraphMemory,
   cancelPhotoGraphScan,
   deletePhotoGraphRecord,
+  enrichPhotoMemoriesWithAI,
   filterPhotoGraphRecords,
+  findSimilarPhotoMemories,
   memoryGraph,
   openPhotoGraphSettings,
   openPhotoGraphUrl,
@@ -173,6 +175,24 @@ function makePhotoGraphLayer(placesCount: number, calls: PhotoGraphCalls) {
         engine: "Apple FoundationModels (On-Device)",
       }
     }),
+    insights: () => sync(() => ({
+      totalCount: rows.length,
+      receiptCount: 1,
+      totalSpendAmount: 189,
+      totalSpendFormatted: "$189",
+      placesCount: placesCount,
+      geoPlacesCount: 2,
+      upcomingDeadlinesCount: 1,
+      visualIndexedCount: rows.length,
+      vectorIndexedCount: rows.length,
+      appleIntelligenceAvailable: true,
+      activeModels: ["Apple Intelligence", "Vision Neural Engine", "Semantic Vectors"],
+    })),
+    findSimilar: (id: string) => sync(() => rows
+      .filter((item) => item.id !== id)
+      .slice(0, 2)
+      .map((record) => ({ record, score: 0.82, matchKind: "visual" as const }))),
+    enrichWithAI: () => succeed(2),
     scanScreenshots: (batchSize = 40, screenshotsOnly = true) => effect {
       calls.scans += 1
       calls.lastScreenshotsOnly = screenshotsOnly
@@ -409,6 +429,9 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
       expect(try resetSkippedPhotoGraphAssets).toBe(true)
       expect(calls.resets).toBe(1)
       expect(shelf.snapshot().skippedCount).toBe(0)
+      expect(shelf.snapshot().insights?.totalSpendFormatted).toBe("$189")
+      expect(try findSimilarPhotoMemories("rec-place-1")).toHaveLength(1)
+      expect(try enrichPhotoMemoriesWithAI(5)).toBe(2)
     }
   })
 

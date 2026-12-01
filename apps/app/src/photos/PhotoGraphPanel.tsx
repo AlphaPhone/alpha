@@ -28,8 +28,10 @@ import {
   ChevronRight,
   Compass,
   Copy,
+  Cpu,
   ExternalLink,
   ImagePlus,
+  Layers,
   MapPin,
   Receipt,
   RefreshCw,
@@ -39,12 +41,20 @@ import {
   Sparkles,
   Square,
   Trash2,
+  WandSparkles,
 } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 import type { MemoryFilter } from "../../gen/app__photos__memoryGraph.ts";
 import { useMachine as useMemoryGraph } from "../../gen/app__photos__memoryGraph.react.ts";
 import type { Machine as GraphMachine } from "../../gen/app__photos__memoryGraph.effect.vibe";
-import { Device, type PhotoGraph, type PhotoGraphRecord } from "../platform/index.vibe";
+import {
+  Device,
+  type PhotoGraph,
+  type PhotoGraphAnswer,
+  type PhotoGraphInsights,
+  type PhotoGraphRecord,
+  type PhotoGraphSimilarMatch,
+} from "../platform/index.vibe";
 import {
   PhotoGraphShelf,
   appleMapsUrlForRecord,
@@ -52,7 +62,9 @@ import {
   askPhotoGraphMemory,
   cancelPhotoGraphScan,
   deletePhotoGraphRecord,
+  enrichPhotoMemoriesWithAI,
   filterPhotoGraphRecords,
+  findSimilarPhotoMemories,
   openPhotoGraphSettings,
   openPhotoGraphUrl,
   pickPhotoGraphImages,
@@ -139,14 +151,20 @@ function MemoryMetadata({ record }: { readonly record: PhotoGraphRecord }) {
 interface PhotoGraphDetailSheetProps {
   readonly record: PhotoGraphRecord | undefined;
   readonly runtime: PhotoGraphPanelProps["runtime"];
+  readonly onSelectRecord: (next: PhotoGraphRecord) => void;
   readonly onClose: () => void;
 }
 
-function PhotoGraphDetailSheet({ record, runtime, onClose }: PhotoGraphDetailSheetProps) {
+function PhotoGraphDetailSheet({ record, runtime, onSelectRecord, onClose }: PhotoGraphDetailSheetProps) {
   const [failedFullUrl, setFailedFullUrl] = useState<string | null>(null);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [similarState, setSimilarState] = useState<{
+    readonly forId: string;
+    readonly loading: boolean;
+    readonly matches: readonly PhotoGraphSimilarMatch[];
+  } | null>(null);
 
   const imageSrc = record === undefined ? null : (record.fullImageUrl ?? record.thumbnailUrl);
   const showImage = imageSrc !== null && imageSrc !== "" && failedFullUrl !== imageSrc;
@@ -154,11 +172,25 @@ function PhotoGraphDetailSheet({ record, runtime, onClose }: PhotoGraphDetailShe
   const ocrText = record?.rawText?.trim() ?? "";
   const copySource = ocrText !== "" ? ocrText : (record?.summary ?? "");
   const copied = record !== undefined && copiedId === record.id;
+  const activeSimilar = record !== undefined && similarState?.forId === record.id ? similarState : null;
+  const displayTags = (record?.tags ?? []).filter(
+    (tag) => tag !== record?.kind && tag !== "geo-candidate" && tag !== "visual" && tag !== "geo-photo",
+  ).slice(0, 6);
 
   function handleCopy() {
     if (record === undefined || copySource === "") return;
     void runtime.runPromiseExit(Effect.flatMap(Device, (device) => device.copyText(copySource))).then((exit) => {
       if (exit._tag === "Success" && exit.value) setCopiedId(record.id);
+    });
+  }
+
+  function handleFindSimilar() {
+    if (record === undefined || activeSimilar?.loading === true) return;
+    const targetId = record.id;
+    setSimilarState({ forId: targetId, loading: true, matches: [] });
+    void runtime.runPromiseExit(findSimilarPhotoMemories(targetId, 6)).then((exit) => {
+      const matches = exit._tag === "Success" ? exit.value : [];
+      setSimilarState({ forId: targetId, loading: false, matches });
     });
   }
 
@@ -197,6 +229,19 @@ function PhotoGraphDetailSheet({ record, runtime, onClose }: PhotoGraphDetailShe
 
               <p className="text-sm leading-details text-foreground">{record.summary}</p>
 
+              {displayTags.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {displayTags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="rounded-full border border-border bg-secondary px-2.5 py-0.5 text-caption text-muted-foreground"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              )}
+
               <MemoryMetadata record={record} />
 
               <div className="flex flex-wrap gap-2">
@@ -223,10 +268,19 @@ function PhotoGraphDetailSheet({ record, runtime, onClose }: PhotoGraphDetailShe
                     Open URL
                   </Button>
                 )}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={activeSimilar?.loading === true}
+                  onClick={handleFindSimilar}
+                >
+                  <Layers aria-hidden className="size-4" />
+                  Find similar
+                </Button>
                 {copySource !== "" && (
                   <Button variant="secondary" size="sm" onClick={handleCopy}>
                     {copied ? <Check aria-hidden className="size-4 text-ok" /> : <Copy aria-hidden className="size-4" />}
-                    {copied ? "Copied" : "Copy OCR text"}
+                    {copied ? "Copied" : "Copy text"}
                   </Button>
                 )}
                 <Button variant="destructive" size="sm" loading={deleting} onClick={handleDelete}>
@@ -234,6 +288,43 @@ function PhotoGraphDetailSheet({ record, runtime, onClose }: PhotoGraphDetailShe
                   Delete
                 </Button>
               </div>
+
+              {activeSimilar !== null && !activeSimilar.loading && (
+                <div className="flex flex-col gap-2">
+                  <h4 className="text-caption font-semibold text-muted-foreground">
+                    {activeSimilar.matches.length > 0 ? "Visually & semantically similar" : "No similar memories found yet"}
+                  </h4>
+                  {activeSimilar.matches.length > 0 && (
+                    <div className="flex gap-2.5 overflow-x-auto pb-1">
+                      {activeSimilar.matches.map((match) => (
+                        <button
+                          key={match.record.id}
+                          type="button"
+                          className="flex w-24 shrink-0 flex-col gap-1 rounded-md border border-border bg-secondary p-1.5 text-left"
+                          onClick={() => onSelectRecord(match.record)}
+                        >
+                          <span className="flex h-24 w-full items-center justify-center overflow-hidden rounded bg-background">
+                            {match.record.thumbnailUrl !== null ? (
+                              <img
+                                src={match.record.thumbnailUrl}
+                                alt=""
+                                loading="lazy"
+                                className="size-full object-cover"
+                              />
+                            ) : (
+                              <MemoryKindIcon record={match.record} />
+                            )}
+                          </span>
+                          <span className="truncate text-caption font-medium text-foreground">{match.record.title}</span>
+                          <span className="text-caption text-muted-foreground">
+                            {match.matchKind === "visual" ? "Visual" : "Related"}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {ocrText !== "" && (
                 <div className="flex flex-col gap-1.5">
@@ -335,6 +426,154 @@ function PhotoAccessNotice({
   return null;
 }
 
+const quickAskPrompts: readonly { readonly label: string; readonly prompt: string }[] = [
+  { label: "Saved spots", prompt: "What food, coffee, or travel spots did I save?" },
+  { label: "Receipt spend", prompt: "How much have I spent across my saved receipts?" },
+  { label: "Expiring returns", prompt: "Any return windows or deadlines coming up soon?" },
+  { label: "Tickets & flights", prompt: "Show my saved tickets, flights, or reservations" },
+];
+
+function PhotoInsightsStrip({
+  insights,
+  enriching,
+  busy,
+  runtime,
+}: {
+  readonly insights: PhotoGraphInsights | undefined;
+  readonly enriching: boolean;
+  readonly busy: boolean;
+  readonly runtime: PhotoGraphPanelProps["runtime"];
+}) {
+  if (insights === undefined) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2.5 py-1 text-caption font-medium text-foreground">
+        <Cpu aria-hidden className="size-3.5 text-alpha" />
+        {insights.appleIntelligenceAvailable ? "Apple Intelligence" : "Vision + Semantic AI"}
+      </span>
+      {insights.receiptCount > 0 && (
+        <span className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-2.5 py-1 text-caption font-medium tabular-nums text-foreground">
+          <Receipt aria-hidden className="size-3.5 text-muted-foreground" />
+          {insights.receiptCount} receipts · {insights.totalSpendFormatted}
+        </span>
+      )}
+      {insights.vectorIndexedCount > 0 && (
+        <span className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-2.5 py-1 text-caption tabular-nums text-muted-foreground">
+          <Sparkles aria-hidden className="size-3.5 text-alpha" />
+          {insights.vectorIndexedCount} semantic
+        </span>
+      )}
+      {insights.appleIntelligenceAvailable && insights.totalCount > 0 && (
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={busy || enriching}
+          onClick={() => { void runtime.runPromiseExit(enrichPhotoMemoriesWithAI(15)); }}
+        >
+          <WandSparkles aria-hidden className="size-3.5" />
+          {enriching ? "Cleaning…" : "AI Clean"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function AskPhotoMemoryCard({
+  question,
+  setQuestion,
+  asking,
+  canAsk,
+  answer,
+  runtime,
+  onSelectRecord,
+}: {
+  readonly question: string;
+  readonly setQuestion: (next: string) => void;
+  readonly asking: boolean;
+  readonly canAsk: boolean;
+  readonly answer: PhotoGraphAnswer | undefined;
+  readonly runtime: PhotoGraphPanelProps["runtime"];
+  readonly onSelectRecord: (record: PhotoGraphRecord) => void;
+}) {
+  function submitPrompt(raw: string) {
+    const trimmed = raw.trim();
+    if (trimmed === "" || !canAsk) return;
+    setQuestion(trimmed);
+    void runtime.runPromiseExit(askPhotoGraphMemory(trimmed));
+  }
+
+  const cited = answer?.citedRecords ?? [];
+  return (
+    <Card>
+      <div className="flex items-center gap-2">
+        <Sparkles aria-hidden className="size-4 text-alpha" />
+        <CardTitle className="text-base">Ask Photo Memory</CardTitle>
+      </div>
+      <form
+        className="flex gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          submitPrompt(question);
+        }}
+      >
+        <Input
+          aria-label="Ask Photo Graph"
+          placeholder="Ask about spots, spending, returns, or photos…"
+          value={question}
+          onChange={(event) => setQuestion(event.currentTarget.value)}
+        />
+        <Button type="submit" size="sm" disabled={question.trim() === "" || !canAsk}>
+          {asking ? <Spinner size="sm" label="Searching memory" /> : "Ask"}
+        </Button>
+      </form>
+      <div className="flex flex-wrap gap-1.5">
+        {quickAskPrompts.map((item) => (
+          <Chip
+            key={item.label}
+            pressed={false}
+            disabled={!canAsk || asking}
+            onPressedChange={() => submitPrompt(item.prompt)}
+          >
+            {item.label}
+          </Chip>
+        ))}
+      </div>
+      {answer !== undefined && (
+        <div className="flex flex-col gap-2.5 rounded-md bg-secondary p-3 text-sm leading-details text-foreground">
+          <p className="whitespace-pre-line">{answer.answer}</p>
+          <p className="text-caption text-muted-foreground">{answer.engine}</p>
+          {cited.length > 0 && (
+            <div className="flex gap-2 overflow-x-auto pt-1">
+              {cited.slice(0, 6).map((rec) => (
+                <button
+                  key={rec.id}
+                  type="button"
+                  className="flex w-28 shrink-0 flex-col gap-1 rounded-md border border-border bg-background p-1.5 text-left"
+                  onClick={() => onSelectRecord(rec)}
+                >
+                  <span className="flex h-20 w-full items-center justify-center overflow-hidden rounded bg-secondary">
+                    {rec.thumbnailUrl !== null ? (
+                      <img src={rec.thumbnailUrl} alt="" loading="lazy" className="size-full object-cover" />
+                    ) : (
+                      <MemoryKindIcon record={rec} />
+                    )}
+                  </span>
+                  <span className="truncate text-caption font-medium text-foreground">{rec.title}</span>
+                  {(rec.amountText !== null || rec.placeName !== null) && (
+                    <span className="truncate text-caption text-muted-foreground">
+                      {rec.amountText ?? rec.placeName}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 /** On-device Vision OCR Photo Graph surface inside Alpha's Photos area. */
 export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
   const graph = useMemoryGraph(runtime);
@@ -342,7 +581,7 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
   const snap = useSyncExternalStore(shelf.subscribe, shelf.snapshot, shelf.snapshot);
   const [question, setQuestion] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedRecord, setSelectedRecord] = useState<PhotoGraphRecord | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(listPageSize);
   const state = graph.state;
   if (!state || !state.available) return null;
@@ -351,7 +590,9 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
   const visible = filterPhotoGraphRecords(snap.records, state.filter, searchQuery);
   const rendered = visible.slice(0, visibleLimit);
   const remainingRows = Math.max(0, visible.length - rendered.length);
-  const selectedRecord = selectedId === null ? undefined : snap.records.find((item) => item.id === selectedId);
+  const activeDetail = selectedRecord === null
+    ? undefined
+    : (snap.records.find((item) => item.id === selectedRecord.id) ?? selectedRecord);
   const indexedCount = Math.max(snap.totalIndexed, snap.records.length);
   const progress = snap.scanProgress;
   const hasKnownBatch = progress !== undefined && progress.batchTotal > 0;
@@ -384,6 +625,8 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
             </Button>
           )}
         </div>
+
+        <PhotoInsightsStrip insights={snap.insights} enriching={snap.enriching} busy={busy} runtime={runtime} />
 
         <div role="group" aria-label="Scan library scope" className="flex flex-wrap gap-2">
           <Chip
@@ -486,40 +729,19 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
         </div>
       </Card>
 
-      <Card>
-        <div className="flex items-center gap-2">
-          <Sparkles aria-hidden className="size-4 text-alpha" />
-          <CardTitle className="text-base">Ask Photo Memory</CardTitle>
-        </div>
-        <form
-          className="flex gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (question.trim() === "" || !graph.can({ type: "askMemory" })) return;
-            void runtime.runPromiseExit(askPhotoGraphMemory(question));
-          }}
-        >
-          <Input
-            aria-label="Ask Photo Graph"
-            placeholder="Where was that ramen spot or receipt deadline?"
-            value={question}
-            onChange={(event) => setQuestion(event.currentTarget.value)}
-          />
-          <Button type="submit" size="sm" disabled={question.trim() === "" || !graph.can({ type: "askMemory" })}>
-            {state.asking ? <Spinner size="sm" label="Searching memory" /> : "Ask"}
-          </Button>
-        </form>
-        {snap.answer !== undefined && (
-          <div className="rounded-md bg-secondary p-3 text-sm leading-details text-foreground">
-            <p>{snap.answer.answer}</p>
-            <p className="mt-1 text-caption text-muted-foreground">{snap.answer.engine}</p>
-          </div>
-        )}
-      </Card>
+      <AskPhotoMemoryCard
+        question={question}
+        setQuestion={setQuestion}
+        asking={state.asking}
+        canAsk={graph.can({ type: "askMemory" })}
+        answer={snap.answer}
+        runtime={runtime}
+        onSelectRecord={(rec) => setSelectedRecord(rec)}
+      />
 
       <SearchField
         aria-label="Search Photo Graph memories"
-        placeholder="Search places, receipts, OCR text…"
+        placeholder="Semantic search: ramen, beach, receipts, OCR…"
         value={searchQuery}
         onValueChange={(next) => {
           setSearchQuery(next);
@@ -570,7 +792,7 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
                       <ChevronRight aria-hidden className="size-4 text-muted-foreground" />
                     </>
                   )}
-                  onClick={() => setSelectedId(record.id)}
+                  onClick={() => setSelectedRecord(record)}
                 />
               );
             })}
@@ -588,7 +810,12 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
         </>
       )}
 
-      <PhotoGraphDetailSheet record={selectedRecord} runtime={runtime} onClose={() => setSelectedId(null)} />
+      <PhotoGraphDetailSheet
+        record={activeDetail}
+        runtime={runtime}
+        onSelectRecord={(rec) => setSelectedRecord(rec)}
+        onClose={() => setSelectedRecord(null)}
+      />
       <div aria-hidden className="h-8 shrink-0" />
     </div>
   );

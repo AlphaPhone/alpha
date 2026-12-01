@@ -5,8 +5,10 @@ import {
   PhotoGraph,
   type PhotoGraphAccess,
   type PhotoGraphAnswer,
+  type PhotoGraphInsights,
   type PhotoGraphRecord,
   type PhotoGraphScanProgress,
+  type PhotoGraphSimilarMatch,
 } from "../platform/index.vibe"
 import { type Job, answer, contained, createShelf, reacting, run, started, together } from "../runtime/index.vibe"
 
@@ -22,7 +24,9 @@ export interface PhotoGraphSnapshot {
   readonly photoAccess: PhotoGraphAccess
   readonly screenshotsOnly: boolean
   readonly pickingPhotos: boolean
+  readonly enriching: boolean
   readonly scanProgress?: PhotoGraphScanProgress
+  readonly insights?: PhotoGraphInsights
   readonly statusText: string
   readonly pendingQuestion: string
   readonly answer?: PhotoGraphAnswer
@@ -41,6 +45,7 @@ const emptySnapshot: PhotoGraphSnapshot = {
   photoAccess: "notDetermined",
   screenshotsOnly: true,
   pickingPhotos: false,
+  enriching: false,
   statusText: "",
   pendingQuestion: "",
 }
@@ -100,6 +105,7 @@ effect function refreshSnapshot(searchQuery = ""): {
   })
   const places = service.savedPlaces() catch () => [] as readonly PhotoGraphRecord[]
   const deadlines = service.upcomingDeadlines(30) catch () => [] as readonly PhotoGraphRecord[]
+  const insights = service.insights() catch () => prev.insights
   const totalIndexed = Math.max(page.records.length, page.totalCount, status?.totalCount ?? 0)
   const totalInLibrary = status?.totalInLibrary ?? prev.totalInLibrary
   const remainingUnindexed = status?.remainingUnindexed ?? page.remainingUnindexed
@@ -115,6 +121,7 @@ effect function refreshSnapshot(searchQuery = ""): {
     remainingUnindexed,
     skippedCount,
     photoAccess,
+    ...(insights !== undefined ? { insights } : {}),
     ...(nativeIdle ? { scanProgress: undefined, pickingPhotos: false } : {}),
   })
   return { records: page.records, places, deadlines, totalIndexed, remainingUnindexed }
@@ -279,7 +286,7 @@ export const cancelPhotoGraphScan = effect {
   return true
 }
 
-/** Query the full on-device SQLite FTS5 memory index across all stored records. */
+/** Query the full on-device SQLite FTS5 and semantic memory index across all stored records. */
 export const searchPhotoGraphMemory = (query: string) => effect {
   const service = try PhotoGraph
   const shelf = try PhotoGraphShelf
@@ -291,6 +298,28 @@ export const searchPhotoGraphMemory = (query: string) => effect {
     totalIndexed: Math.max(page.records.length, page.totalCount, prev.totalIndexed),
   })
   return true
+}
+
+/** Find visually and semantically similar memories for one indexed record. */
+export const findSimilarPhotoMemories = (id: string, limit = 6) => effect {
+  const service = try PhotoGraph
+  const matches: readonly PhotoGraphSimilarMatch[] = service.findSimilar(id, limit) catch () => []
+  return matches
+}
+
+/** Run Apple Intelligence structured enrichment on recent un-enriched photo memories. */
+export const enrichPhotoMemoriesWithAI = (limit = 15) => effect {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  if (!service.present || shelf.snapshot().enriching) return 0
+  shelf.set({ enriching: true, statusText: "Upgrading memory cards with Apple Intelligence…" })
+  const count = service.enrichWithAI(limit) catch () => 0
+  shelf.set({
+    enriching: false,
+    statusText: count > 0 ? `Enriched ${count} memory cards with Apple Intelligence.` : "Recent memory cards are already enriched.",
+  })
+  try refreshSnapshot()
+  return count
 }
 
 /** Switch whether library scanning targets screenshots only or all photos in the library. */
