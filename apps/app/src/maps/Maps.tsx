@@ -2,7 +2,7 @@
 import { Alert, cn, dockClearance, focusRing, Input, type MapCamera, MapsChip, MapsPillButton, MapsPlaceRow, MapsRoundButton, MapsSearchBar, MapsSheet, MapsStatusCard, type MapStyle, MapView, Spinner, Toast, ToastRegion } from "@repo/ui";
 import { Effect } from "effect";
 import { ArrowUpDown, Bike, Bus, Car, Check, ChevronLeft, Clock, Coffee, Dumbbell, ExternalLink, Footprints, Fuel, Globe, Info, Link, LocateFixed, Lock, type LucideIcon, Mail, MapPin, Navigation, Phone, RotateCw, Search, Settings, Share2, ShoppingCart, SquarePlus, Star, Utensils, X } from "lucide-react";
-import { type CSSProperties, type ReactNode, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useRef, useState, useSyncExternalStore } from "react";
 import { Time } from "../runtime/index.vibe";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -39,10 +39,10 @@ const kindsOfPlace: ReadonlyArray<{ label: string; query: string; icon: LucideIc
 const sheetHeights: Record<Sheet, number | string> = { Peek: 250, Half: 520, Full: "calc(100% - var(--alpha-safe-top) - 5.5rem)" };
 const sheetOrder: readonly Sheet[] = ["Peek", "Half", "Full"];
 /** The highest the floating Recenter and map credits rise: clear of the status bar, search bar and chips beneath it. */
-const floatingBottomClass = "bottom-[min(var(--alpha-maps-float-bottom),calc(100%_-_176px),calc(100%_-_var(--alpha-safe-top,0px)_-_11rem))]";
-/** Vertical room needed above a raised sheet so floating controls stay clear of `floatingBottomClass` under Android insets and IME resize. */
+const floatCeiling = "calc(100% - var(--alpha-safe-top, 0px) - 176px)";
+/** Vertical room needed above a raised sheet so floating controls stay clear of `floatCeiling` under Android insets and IME resize. */
 const minFloatingClearance = 239;
-/** Whether an open sheet reaches into `floatingBottomClass` at `visibleHeight`, requiring floating controls to yield. */
+/** Whether an open sheet reaches into `floatCeiling` at `visibleHeight`, requiring floating controls to yield. */
 const sheetCrowdsFloating = (now: ReturnType<typeof mode>, sheet: Sheet, numericFloat: number, visibleHeight: number) =>
   (now === "Search" || now === "Place" || now === "Directions")
   && (sheet === "Full" || visibleHeight - numericFloat < minFloatingClearance);
@@ -331,7 +331,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   // spec/app/maps/index.md, "Maps opens without the disclosure, and the owner's tap for their location shows it": Recenter stays whenever Maps is neither guiding nor showing directions, as on v119 (prototype/maps-adapter.ts:455, `showSearch` in ui/maps/maps-screen.ts), and does nothing while Maps is locating or Android's prompt is open
   const locate = () => myLocation?.();
   const disclosing = can({ type: "continueDisclosure" }) && now !== "Navigating";
-  const hideFloatingForSheet = sheetCrowdsFloating(now, state.sheet, numericFloat, canvas ? Math.min(canvas.height, canvas.visible) : 915);
+  const hideFloatingForSheet = sheetCrowdsFloating(now, state.sheet, numericFloat, canvas?.visible ?? Number.POSITIVE_INFINITY);
   const backToEvent = (now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" });
   const showSaved = now === "Browse" && saved.length > 0;
   const creditsNotice = "Add Alpha Cloud credits";
@@ -363,7 +363,6 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   ].filter(Boolean);
   const infoShown = !badgeOnly(state.link) && coverage?.available === true;
   const clockNow = runtime.runSync(Effect.flatMap(Time, (t) => t.latest()));
-  const floatStyle = { "--alpha-maps-float-bottom": `${floatBottom}px` } as CSSProperties;
   return (
     <section aria-label="Maps" className="relative isolate flex flex-1 flex-col overflow-hidden">
       {googleMapMissing ? (
@@ -456,15 +455,15 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       )}
 
       {now !== "Navigating" && now !== "Directions" && !hideFloatingForSheet && (
-        <MapsRoundButton tone="float" size="md" aria-label="Recenter" className={cn("absolute right-4 z-10 transition-[bottom] duration-slow ease-standard motion-reduce:transition-none", floatingBottomClass)} style={floatStyle} onClick={locate}><LocateFixed /></MapsRoundButton>
+        <MapsRoundButton tone="float" size="md" aria-label="Recenter" className="absolute right-4 z-10 transition-[bottom] duration-slow ease-standard motion-reduce:transition-none" style={{ bottom: `min(${floatBottom}px, ${floatCeiling})` }} onClick={locate}><LocateFixed /></MapsRoundButton>
       )}
       {now === "Navigating" && can({ type: "recenter" }) && (
         <MapsRoundButton tone="night" size="xl" aria-label="Recenter" className="absolute right-4 bottom-34 z-10" onClick={() => { setRecentered((n) => n + 1); void send({ type: "recenter" }); }}><LocateFixed /></MapsRoundButton>
       )}
       {now !== "Navigating" && !hideFloatingForSheet && (
         <div
-          className={cn("absolute right-19 left-4 z-10 flex items-center gap-2 text-xs leading-normal text-foreground transition-[bottom] duration-slow ease-standard motion-reduce:transition-none", floatingBottomClass)}
-          style={floatStyle}
+          className="absolute right-19 left-4 z-10 flex items-center gap-2 text-xs leading-normal text-foreground transition-[bottom] duration-slow ease-standard motion-reduce:transition-none"
+          style={{ bottom: `min(${floatBottom}px, ${floatCeiling})` }}
         >
           {badgeOnly(state.link)
             ? credits.can({ type: "openInfo" }) && <button type="button" aria-label="Google Maps" className={cn(focusRing, "inline-flex min-h-11 items-center rounded-full bg-background/90 px-3 shadow-sm")} onClick={() => void credits.send({ type: "openInfo" })}><img src={googleMaps} alt="Google Maps" width={98} height={18} className="dark:invert" /></button>
