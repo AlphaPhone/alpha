@@ -537,7 +537,7 @@ function ConversationView({
   const compState = composer.state;
   const missingSendRecord = snap.pendingSend?.id !== compState.sendOp.id || snap.pendingSend.chat !== compState.sendChat;
   const resolveSend = (event: Extract<ComposerEvent, { type: "ownerAnswered" | "readBack" }>) => {
-    void runtime.runPromiseExit(ComposerMachine.use((machine) => machine.send(event, "Owner", (current) =>
+    void runtime.runPromiseExit(Effect.flatMap(ComposerMachine, (machine) => machine.send(event, "Owner", (current) =>
       current.sendOp.id === compState.sendOp.id && current.sendChat === compState.sendChat)));
   };
   const isAlphaBar = compState.barTarget === "AlphaTarget";

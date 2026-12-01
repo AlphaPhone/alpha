@@ -31,6 +31,7 @@ export function renderMessagingCard(
       key={kind}
       icon={platform === "Slack" ? <Hash /> : <Send />}
       count={card.unread}
+      iconLabel={`${platform}, ${card.unread} unread`}
       aria-label={`Open ${platform}: ${title}`}
       aria-description={status === "NotUpdated" ? "Not up to date" : undefined}
       disabled={open.disabled}

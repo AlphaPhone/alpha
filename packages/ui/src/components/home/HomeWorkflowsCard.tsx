@@ -25,9 +25,8 @@ const marks: Record<HomeWorkflowsFreshness, string | undefined> = {
 export function HomeWorkflowsCard({ lines, more, freshness, ...props }: HomeWorkflowsCardProps) {
   const mark = marks[freshness];
   const meta: HomeCardMeta | undefined = mark ? { text: mark, tone: "warn" } : more > 0 ? { text: `+${more}`, tone: "quiet" } : undefined;
-  const said = [lines.map(({ title }) => title).join(", "), more > 0 ? `${more} more` : "", mark ?? ""].filter(Boolean).join(", ");
   return (
-    <HomeCard icon={<Workflow />} aria-label={`Open Workflows: ${said}`} {...props}>
+    <HomeCard iconLabel="Workflows" icon={<Workflow />} {...props}>
       <HomeCardLines lines={lines.map(({ title }) => ({ title, detail: "" }))} meta={meta} />
     </HomeCard>
   );
