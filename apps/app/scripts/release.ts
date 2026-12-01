@@ -66,7 +66,7 @@ const USAGE = [
   "pnpm release os-plan --plan FILE --plan-sha256 HEX",
   "pnpm release os-sign --plan FILE --plan-sha256 HEX --target-files FILE --ota-tools FILE --work NEW_DIR [--scratch TMPFS_DIR]",
   "pnpm release os-manifest --ota FILE --asset NAME --out NEW_FILE [--receipt FILE] [--tag TAG]",
-  "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--execute|--reconcile]",
+  "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--execute]",
   "pnpm release os-status [--run FILE] [--min-timestamp N] [--manifest FILE]",
 ].join("\n");
 
