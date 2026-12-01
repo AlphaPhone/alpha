@@ -446,7 +446,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   } : undefined;
   return (
     <>
-      <header className={`${header} pb-2`} data-alpha-navigation-header data-alpha-stage-header>
+      <header className={cn(header, "pb-2", messagesTop)} data-alpha-navigation-header data-alpha-stage-header>
         {(can({ type: "back" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label="Back" onClick={() => { clearChoice(runtime); void send({ type: "back" }); }}><ChevronLeft /></Button>}
         <Avatar name={avatarName(title)} aria-hidden size="sm" data-alpha-stage-avatar className="text-caption font-bold group-data-[sheet=closed]/messages:size-9" />
         <h1 data-alpha-messages-title className="min-w-0 flex-1 truncate pl-1.5 text-lg font-bold">{title}</h1>
@@ -760,7 +760,7 @@ function Picker({ runtime, messages: { state, can, send }, handoff, discardHando
   const settings = { type: "goToSettings", need: "ContactsAccess" } as const;
   return (
     <>
-      <header data-alpha-navigation-header className={`${header} pr-4 pb-2`}>
+      <header data-alpha-navigation-header className={cn(header, "pr-4 pb-2", messagesTop)}>
         {can({ type: "back" }) && <Button variant="ghost" size="icon" aria-label="Back" disabled={textSave?.status === "Saving"} onClick={() => void send({ type: "back" })}><ChevronLeft /></Button>}
         <form className="min-w-0 flex-1" onSubmit={(event) => {
           event.preventDefault();
