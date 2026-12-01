@@ -323,6 +323,8 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const locate = () => myLocation?.();
   const disclosing = can({ type: "continueDisclosure" }) && now !== "Navigating";
   const hideFloatingForFullSheet = (now === "Search" || now === "Place" || now === "Directions") && state.sheet === "Full";
+  const backToEvent = (now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" });
+  const showSaved = now === "Browse" && saved.length > 0;
   const creditsNotice = "Add Alpha Cloud credits";
   const needsCredits = seen.insufficientCredits && (state.link.unoffered || holding(state.link));
   const retryConnect = (state.link.coverage.status === "Failed" || (state.link.unoffered && seen.insufficientCredits)) && !holding(state.link) && can({ type: "connect" });
@@ -410,15 +412,15 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
         <div data-host-chrome="" className={cn("absolute top-[var(--alpha-safe-top)] left-3 z-10 in-data-[alpha-launcher]:hidden [&_button]:size-11", now === "Navigating" && "[&_button]:rounded-full [&_button]:bg-background")}><AppBack alpha={alpha} /></div>
       )}
 
-      {((now === "Browse" && saved.length > 0) || ((now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" }))) && (
+      {(backToEvent || showSaved) && (
         <div className="pointer-events-none absolute inset-x-0 top-[calc(var(--alpha-safe-top)+--spacing(17.5))] z-10 flex items-start gap-2 px-3 in-data-[alpha-launcher]:top-[calc(max(--spacing(11),var(--alpha-safe-top))+--spacing(17.5))]">
-          {(now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" }) && (
+          {backToEvent && (
             <button type="button" aria-label="Back to event" onClick={() => void send({ type: "returnToEvent" })}
               className={cn(focusRing, "pointer-events-auto flex h-10 shrink-0 items-center gap-1 rounded-full bg-background pr-3.5 pl-2 text-sm font-semibold shadow-float ring-1 ring-border active:bg-accent dark:shadow-float-dark [&_svg]:size-4.5")}>
               <ChevronLeft aria-hidden />Event
             </button>
           )}
-          {now === "Browse" && saved.length > 0 && (
+          {showSaved && (
             <nav aria-label="Saved places" className="pointer-events-auto flex min-w-0 flex-1 touch-pan-x gap-2 overflow-x-auto pb-2.5 [scrollbar-width:none]">
               {saved.map((entry) => (
                 <MapsChip key={entry.place} label={shown(entry.name)} icon={<MapPin />} disabled={!can({ type: "pickSaved", place: entry.place })} onClick={offer(screen, { type: "pickSaved", place: entry.place })} />

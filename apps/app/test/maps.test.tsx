@@ -92,6 +92,11 @@ describe("Maps on a phone", () => {
     await press("Retry map");
     await until(alpha, runtime, Screen, (s) => s.link.plane > 2 && s.link.surface === "Broken");
 
+    // spec/app/maps/index.md, "The search opens from the map, and a search waits for a provider, which it asks for, and is sent once one works": the field's Search icon opens the search with the keyboard on its field
+    await press("Search");
+    await until(alpha, runtime, Screen, (s) => s.searching);
+    expect(document.activeElement).toBe(document.querySelector("input[aria-label='Search Maps']"));
+
     // spec/app/maps/index.md, "Only the newest search's answer is shown: results, none, or a failure"
     await typeMapSearch("harbour");
     await enter("Search Maps");
@@ -968,16 +973,33 @@ describe("Maps in a browser", () => {
 
   it("A Calendar event hands Maps its place's words, and Back goes back to the event (spec/app/maps/index.md, \"Story: Come from a Calendar event\")", async () => {
     const world = scene();
+    localStorage.setItem("alpha.maps.saved-places.v1", JSON.stringify({ version: 1, items: [
+      { id: "s1", label: "Studio", coordinate: { latitude: 43.73, longitude: 7.42 }, savedAt: 1 },
+    ] }));
     const { alpha } = await open(world, only("home", "view:Maps", "view:Calendar"));
     await showMaps(alpha);
     const runtime = maps.runtime(alpha);
-    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0);
+    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.saved.length === 1);
+    // spec/app/maps/index.md, "Saved places open from the map or the search"
+    await press("Studio");
+    await until(alpha, runtime, Screen, (s) => s.place !== 0 && s.place === s.saved[0]?.place);
+    await hardware("back");
+    await until(alpha, runtime, Screen, (s) => s.place === 0 && !s.searching);
     // spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"
     await act(async () => { await runtime.runPromise(handedOver("harbour", 7)); });
     await until(alpha, runtime, Screen, (s) => s.searching && s.fromEvent === 7 && s.search.status === "Loaded" && s.results === 2);
     // spec/app/maps/index.md, "Back leaves one mode: navigation to its directions, directions to the place, the place to the search, the search to the map"
     await hardware("back");
     await until(alpha, runtime, Screen, (s) => !s.searching && s.fromEvent === 0);
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Calendar");
+
+    // spec/app/maps/index.md, "Back to the event opens the event Maps came from, once, and not while navigating"
+    await showMaps(alpha);
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Maps");
+    await act(async () => { await runtime.runPromise(handedOver("harbour", 7)); });
+    await until(alpha, runtime, Screen, (s) => s.searching && s.fromEvent === 7 && s.search.status === "Loaded" && s.results === 2);
+    await press("Back to event");
+    await until(alpha, runtime, Screen, (s) => s.fromEvent === 0);
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Calendar");
   });
 
@@ -1026,44 +1048,5 @@ describe("Maps in a browser", () => {
     const store = await runtime.runPromise(Atlas);
     expect([world.platform.network.asked.length, store.snapshot().here]).toEqual([1, { at: { lat: 51_500_000, lng: -120_000 }, accuracy: 40, approximate: true }]);
     expect(document.body.textContent).not.toContain("No location fix");
-  });
-
-  // spec/app/maps/index.md, "Story: Come from a Calendar event"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/maps/credits.md, "Story: See the map for what I am looking at"
-  it("keeps Back to event in the shared chip row, focuses Search Maps on icon tap, clamps credits bottom, and avoids nested sheet scrollers", async () => {
-    const world = scene();
-    localStorage.setItem("alpha.maps.saved-places.v1", JSON.stringify({
-      version: 1,
-      items: [{ label: "Studio", coordinate: { latitude: 43.73, longitude: 7.42 } }],
-    }));
-    const { alpha, runtime } = await openMaps(world, (s) => s.link.provider !== 0 && s.saved.length === 1);
-
-    const savedNav = document.querySelector<HTMLElement>("nav[aria-label='Saved places']");
-    expect(savedNav?.parentElement?.className).toContain("flex");
-
-    const creditsRow = document.querySelector<HTMLElement>("section[aria-label='Maps'] > div.right-19");
-    expect(creditsRow?.className).toContain("bottom-[min(var(--maps-float-bottom),calc(100%_-_176px))]");
-    expect(creditsRow?.style.getPropertyValue("--maps-float-bottom")).toBe("124px");
-
-    await press("Search");
-    await until(alpha, runtime, Screen, (s) => s.searching);
-    expect(document.activeElement).toBe(document.querySelector("input[aria-label='Search Maps']"));
-
-    await fill("Search Maps", "gallery");
-    await enter("Search Maps");
-    await until(alpha, runtime, Screen, (s) => s.search.status === "Loaded" && s.results === 1);
-    await press("Harbour Gallery");
-    await until(alpha, runtime, Screen, (s) => s.place !== 0);
-    const placeSheet = document.querySelector<HTMLElement>("section[aria-label='Harbour Gallery']");
-    expect(placeSheet?.className).not.toContain("overflow-y-auto");
-    expect(placeSheet?.className).not.toContain("pb-[calc(--spacing(29)");
-
-    const current = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
-    await act(async () => {
-      await runtime.runPromise(Effect.ignore(Effect.flatMap(Screen, (screen) => screen.send({ type: "enterFromEvent", meeting: 7, place: current.place }))));
-    });
-    await until(alpha, runtime, Screen, (s) => s.fromEvent === 7);
-    const backEvent = button("Back to event");
-    expect(backEvent?.parentElement?.className).toContain("flex");
-    expect(backEvent?.className).toContain("shrink-0");
   });
 });

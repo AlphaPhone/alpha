@@ -99,6 +99,8 @@ afterEach(() => {
   host?.remove();
   host = undefined;
   mapState.markers.length = 0;
+  mapState.fitBounds.length = 0;
+  mapState.containerHeight = 0;
 });
 
 function pointer(type: string, init: PointerEventInit & { timeStamp?: number }) {
@@ -412,7 +414,6 @@ describe("UI component contracts", () => {
 
   // spec/app/maps/credits.md, "The camera goes to what the owner picked, on every map"
   it("applies clamped asymmetric bottom padding to fitBounds when fitting map points above a bottom sheet", () => {
-    mapState.fitBounds.length = 0;
     mapState.containerHeight = 915;
     const baseProps = {
       label: "Map",
@@ -445,6 +446,5 @@ describe("UI component contracts", () => {
       />,
     );
     expect(mapState.fitBounds.at(-1)).toMatchObject({ padding: { top: 48, left: 48, right: 48, bottom: 232 }, maxZoom: 15 });
-    mapState.containerHeight = 0;
   });
 });
