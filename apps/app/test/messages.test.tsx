@@ -357,6 +357,10 @@ describe("Messages on an Alpha image", () => {
   it("See my conversations from Home's unread card (spec/app/messages/index.md, \"Story: See my conversations\")", async () => {
     const world = image();
     world.telephony.texts.push({ id: 2, thread: 2, address: "+14155550122", box: "inbox", date: 1_700_000_060_000, body: "Lunch?", read: false });
+    for (let n = 0; n < 19; n += 1) {
+      const id = n + 3;
+      world.telephony.texts.push({ id, thread: id, address: `+141555509${id}`, box: "inbox", date: 1_700_000_050_001 + n, body: "Already read", read: true });
+    }
     world.telephony.threadPageLimit = 1;
     const { alpha } = await openImage(world);
     await ready(alpha.runtime, Shell, "Alpha image admitted", (s) => s.image);
