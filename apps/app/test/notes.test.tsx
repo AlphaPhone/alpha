@@ -123,7 +123,6 @@ async function openNotesFromHome(world: Scene) {
 }
 
 async function openRecentlyDeleted(alpha: Awaited<ReturnType<typeof open>>["alpha"], runtime: ReturnType<typeof notes.runtime>, count: number) {
-  await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
   await until(alpha, runtime, List, (state) => state.read.status === "Loaded");
   await control("Notes options");
   await drawn(() => button("Notes options")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
@@ -1185,6 +1184,7 @@ describe("Notes", () => {
     );
     const { alpha } = await openOver(platform, only("view:Notes"));
     const runtime = notes.runtime(alpha);
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
     await openRecentlyDeleted(alpha, runtime, 2);
 
     await press("Empty Recently deleted");
@@ -1194,6 +1194,8 @@ describe("Notes", () => {
     expect((await runtime.runPromise(Trash.use((t) => t.get()))).attempt.outcome).toBe("Confirmed");
     expect(world.notes.trash).toEqual([]);
     // spec/app/notes/trash.md, "A note can be in Recently deleted, can be recovered, and Recently deleted can be empty or unavailable"
+    await until(alpha, runtime, Trash, (state) => !state.showing);
+    await openRecentlyDeleted(alpha, runtime, 0);
     await rendered(() => expect(document.body.textContent).toContain("No recently deleted notes"));
   });
 
