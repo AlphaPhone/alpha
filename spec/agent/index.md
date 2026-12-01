@@ -618,6 +618,8 @@ pure val pageRoutesMessaging: List[Route] = List(
   { method: Post, path: "/api/slack/drafts/{draftId}/approve", stream: false },
   { method: Post, path: "/api/slack/drafts/{draftId}/decline", stream: false },
   { method: Get, path: "/api/slack/activity", stream: false },
+)
+pure val pageRoutesTelegram: List[Route] = List(
   { method: Get, path: "/api/telegram/account/status", stream: false },
   { method: Post, path: "/api/telegram/account/sign-in/phone", stream: false },
   { method: Post, path: "/api/telegram/account/sign-in/resend", stream: false },
@@ -643,7 +645,7 @@ pure val pageRoutesMessaging: List[Route] = List(
   { method: Post, path: "/api/telegram/account/proposals/decline", stream: false },
 )
 pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
-pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), pageRoutesMessaging)
+pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), concatRoutes(pageRoutesMessaging, pageRoutesTelegram))
 pure def admitted(listed: List[Route], r: Route): bool = listed.includes(r)
 pure def routeListAdmitted(listed: List[Route]): bool =
   listed.length() == pageRoutes.length() and listed.every(r => pageRoutes.includes(r)) and pageRoutes.every(r => listed.includes(r))
