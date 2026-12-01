@@ -312,11 +312,13 @@ function legacySmsDrafts(earlier: NativeMethods | undefined) {
   return port;
 }
 
-type Hear = (data: unknown) => void;
+export interface UnavailableListener { readonly plugin: string; readonly event: string; readonly reason: "not-dispatched" | "rejected" }
+
+type Hear = (data: unknown, error?: { message: string }) => void;
 interface Capacitor {
   PluginHeaders?: { name: string; methods: { name: string; rtype?: string }[] }[];
   nativePromise?: (plugin: string, method: string, options: unknown) => Promise<unknown>;
-  nativeCallback?: (plugin: string, method: string, options: { eventName?: string; callbackId?: string }, heard?: Hear) => string;
+  nativeCallback?: (plugin: string, method: string, options: { eventName?: string; callbackId?: string }, heard?: Hear) => string | null;
 }
 
 let currentHearing = new Map<string, Map<string, Hear>>();
@@ -332,7 +334,7 @@ export function listenerCount(name: string, event: string): number {
  * takes them off again.
  * @throws {never}
  */
-export function plugIn(plugins: Readonly<Record<string, Faked>>): () => void {
+export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: UnavailableListener): () => void {
   const page = globalThis as { Capacitor?: Capacitor; androidBridge?: object };
   const capacitor = (page.Capacitor ??= {});
   const previousHeaders = capacitor.PluginHeaders;
@@ -362,6 +364,11 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>): () => void {
   });
   capacitor.nativeCallback = (name, method, options, hear) => {
     const id = options.callbackId ?? String(++listeners);
+    if (method === "addListener" && name === unavailable?.plugin && options.eventName === unavailable.event) {
+      if (unavailable.reason === "not-dispatched") return null;
+      queueMicrotask(() => hear?.(null, { message: "Native listener unavailable" }));
+      return id;
+    }
     if (method === "addListener" && hear) heard(name, options.eventName ?? "").set(id, hear);
     if (method === "removeListener") heard(name, options.eventName ?? "").delete(id);
     return id;

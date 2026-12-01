@@ -124,7 +124,9 @@ pure def lawAnotherBridgeIsOnlyHeld(s: Page, activation: int, bridge: int, stage
 ### While an update is pending or the page holds, Android's activation is read again every second
 
 So Continue update shows, and the page lets go, within a second of
-Android's change even when Android's own word of it is lost.
+Android's change even when Android's own word of it is lost. If the native host
+cannot send the page notifications, the page reads the activation every second
+while idle too, so it will discover and answer the next staged update.
 
 ```quint
 pure val readEvery = 1000
