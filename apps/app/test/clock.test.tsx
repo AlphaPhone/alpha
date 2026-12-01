@@ -814,6 +814,28 @@ describe("Clock journeys", () => {
     expect({ alarms: remembered.deletedAlarmIds.length, newest: remembered.deletedAlarmIds.at(-1), timers: remembered.deletedTimerIds })
       .toEqual({ alarms: 128, newest: "alarm-gone-199", timers: [remoteTimer.id] });
 
+    // spec/app/clock/alarms.md, "A deletion on either side stays deleted through a sync, and the phone remembers the newest 128 deletions as the agent does": a deletion the phone has not sent outlasts more than the bound from the agent
+    const timerKept = remote.waitForPut();
+    await press("Start 5m timer");
+    await session.waitFor(Timers.Machine, (s) => s.items.length === 1);
+    await timerKept;
+    const unsent = remote.snapshot.timers[0]?.id;
+    remote.offline = true;
+    await press("Delete 5m timer");
+    await session.waitFor(Timers.Machine, (s) => s.items.length === 0);
+    remote.offline = false;
+    const agentForgot = Array.from({ length: 200 }, (_, index) => `timer-gone-${index}`);
+    remote.snapshot = { ...remote.snapshot, version: remote.snapshot.version + 1, deletedTimerIds: agentForgot };
+    await drawn(() => session.runtime.runPromise(syncClockNow()));
+    await drawn(() => session.runtime.runPromise(syncClockNow()));
+    const kept = (await session.runtime.runPromise(activeClockRecords())).snapshot();
+    expect({
+      phone: kept.deletedTimerIds.at(-1),
+      agent: remote.snapshot.deletedTimerIds.at(-1),
+      agentTimers: remote.snapshot.timers.map((timer) => timer.id),
+      shown: (await session.runtime.runPromise(Timers.Machine.use((m) => m.get()))).items.length,
+    }).toEqual({ phone: unsent, agent: unsent, agentTimers: [], shown: 0 });
+
     remote.snapshot = {
       version: 0,
       updatedAtMs: startMs,
