@@ -9,6 +9,7 @@ import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Event, Filter } from "../../gen/app__photos.ts";
+import type { Shelf } from "../../gen/app__photos__albums.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
 import type { Shown, Resident } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
@@ -52,6 +53,12 @@ type PhotosProps = Shown<PhotosRuntime>;
 const imageTypes = "image/jpeg,image/png,image/webp";
 
 const dialogChange = { NoDialog: "Remove", NewAlbum: "Create", RenameAlbum: "Rename", DeleteAlbum: "Delete", ChooseAlbum: "Add" } as const;
+
+/** What the owner is told of the last album change: a refusal beside the dialog it left open, or an outcome not known once its dialog closed. */
+function albumOutcomeOf(shelf: Shelf): string | undefined {
+  if (shelf.write.outcome === "Refused" && shelf.change === dialogChange[shelf.dialog]) return "Couldn’t change the album. Nothing was changed.";
+  return shelf.write.outcome === "Unknown" && shelf.dialog === "NoDialog" ? "Couldn’t confirm the album change." : undefined;
+}
 
 type ImagePreview = { readonly source: File; readonly frame: BrowserEditFrame; readonly reading: AbortSignal };
 
@@ -269,8 +276,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const scanFromMenu = !browser && !selection && !inTrash && opened === 0 && state.visible && !secure && canScan;
   const status = inTrash ? bin.read.status : state.library.status;
   const dialog = state.shelf.dialog;
-  const albumOutcome = state.shelf.write.outcome === "Refused" && state.shelf.change === dialogChange[dialog] ? "Couldn’t change the album. Nothing was changed."
-    : state.shelf.write.outcome === "Unknown" && dialog === "NoDialog" ? "Couldn’t confirm the album change." : undefined;
+  const albumOutcome = albumOutcomeOf(state.shelf);
   const request = agent.state?.stage === "Shown" ? agent.state.request : undefined;
   const reviewTitle = request?.ask === "Collect" ? `Create album ${request.name}?`
     : request?.change === "Trash" ? "Move photos to Recently deleted?"
@@ -393,9 +399,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         </SheetContent>
       </Sheet>
       <ConfirmDialog open={dialog === "DeleteAlbum"} title={`Delete ${album?.title ?? "album"}?`} destructive confirmLabel="Delete"
-        loading={state.shelf.write.outcome === "Sent"} onConfirm={() => talk({ type: "confirmDelete" })} onCancel={() => talk({ type: "closeDialog" })}>
-        {albumOutcome}
-      </ConfirmDialog>
+        loading={state.shelf.write.outcome === "Sent"} onConfirm={() => talk({ type: "confirmDelete" })} onCancel={() => talk({ type: "closeDialog" })}>{albumOutcome}</ConfirmDialog>
       <ConfirmDialog open={bin.confirm.showing} title="Delete photos forever" destructive={canConfirmForever} confirmLabel={canConfirmForever ? "Delete forever" : "OK"}
         onConfirm={() => binTalk(canConfirmForever ? { type: "confirmForever" } : { type: "cancelForever" })} onCancel={() => binTalk({ type: "cancelForever" })}>
         {canConfirmForever ? `${bin.prepared.length} ${bin.prepared.length === 1 ? "item" : "items"}` : "Selection changed"}
