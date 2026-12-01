@@ -1,4 +1,4 @@
-// spec/app/slack/notices.md, "Story: Hear about Slack DMs, mentions and thread replies per workspace"; spec/cloud/rollout.md, "Story: Serve one reviewed profile from the API Worker"
+// spec/cloud/rollout.md, "Story: Serve one reviewed profile from the API Worker"
 import { Store, type Tx } from "@elizaos/cloud-worker"
 
 export interface SlackOwner {

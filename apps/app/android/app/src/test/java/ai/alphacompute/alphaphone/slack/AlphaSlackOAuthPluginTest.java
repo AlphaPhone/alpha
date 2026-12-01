@@ -23,10 +23,14 @@ import org.robolectric.shadows.ShadowPackageManager;
 @Config(manifest = Config.NONE, sdk = 35)
 public class AlphaSlackOAuthPluginTest {
  private static final String STATE = "0123456789abcdef0123456789abcdef";
+ private static final String AGENT_STATE = "Q2xhdWRlIHNpZ25zIGluIHRvIFNsYWNrIG9uIGFn_-x";
 
  @Test public void authorizeUriValidatorAcceptsPkceUserUrlAndRejectsUnsafeUrls() {
   Uri valid = Uri.parse("https://slack.com/oauth/v2/authorize?client_id=123.456&user_scope=channels:read&redirect_uri=alphaphone%3A%2F%2Fslack%2Foauth%2Fcallback&code_challenge=abc&code_challenge_method=S256&state=" + STATE);
   assertTrue(AlphaSlackOAuthPlugin.isValidAuthorizeUri(valid, "/oauth/callback"));
+
+  Uri agentState = Uri.parse("https://slack.com/oauth/v2/authorize?client_id=123.456&user_scope=channels:read&redirect_uri=alphaphone%3A%2F%2Fslack%2Foauth%2Fcallback&code_challenge=abc&code_challenge_method=S256&state=" + AGENT_STATE);
+  assertTrue(AlphaSlackOAuthPlugin.isValidAuthorizeUri(agentState, "/oauth/callback"));
 
   Uri botScope = Uri.parse("https://slack.com/oauth/v2/authorize?client_id=123.456&scope=chat:write&redirect_uri=alphaphone%3A%2F%2Fslack%2Foauth%2Fcallback&code_challenge=abc&code_challenge_method=S256&state=" + STATE);
   assertFalse(AlphaSlackOAuthPlugin.isValidAuthorizeUri(botScope, "/oauth/callback"));

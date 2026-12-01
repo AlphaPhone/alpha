@@ -5,7 +5,6 @@ import react from "@vitejs/plugin-react";
 import vibelang from "vibelang-vite";
 import { type Plugin, defineConfig } from "vite";
 import { eliza } from "@repo/eliza-harness";
-import deployments from "@repo/deployment/deployments.json" with { type: "json" };
 import { fakePhone, fakes } from "./test/fakes/serve.ts";
 import { localOcrAssets } from "./scripts/ocr-assets.ts";
 import { type AlphaSurface, allowsPlace, needsLocalOcr, parseSurface } from "./src/surface.ts";
@@ -105,12 +104,5 @@ export default defineConfig(({ mode }) => ({
     "import.meta.env.VITE_ALPHA_VERSION": JSON.stringify(version),
     "import.meta.env.VITE_ALPHA_SURFACE": JSON.stringify(process.env.VITE_ALPHA_SURFACE ?? ""),
     "import.meta.env.VITE_ALPHA_VIEW": JSON.stringify(process.env.VITE_ALPHA_VIEW ?? ""),
-    "import.meta.env.VITE_ALPHA_CLOUD_API_ORIGIN": JSON.stringify(deployments.production.cloud),
-    "import.meta.env.VITE_ALPHA_SLACK_BROWSER_APIS": JSON.stringify(mode === "hosted-slack"
-      ? Object.fromEntries([deployments.production, deployments.staging].map((row) => [`https://${row.appLinkHost}`, row.cloud]))
-      : {}),
-    "import.meta.env.VITE_SLACK_CLIENT_ID": JSON.stringify(process.env.SLACK_CLIENT_ID ?? ""),
-    "import.meta.env.VITE_TELEGRAM_API_ID": JSON.stringify(process.env.TELEGRAM_API_ID ?? ""),
-    "import.meta.env.VITE_TELEGRAM_API_HASH": JSON.stringify(mode === "android" ? process.env.TELEGRAM_API_HASH ?? "" : ""),
   },
 }));
