@@ -257,9 +257,11 @@ pure def nextDueDate(d: Recurrence::CivilDate, dow: int, repeat: Recurrence::Rep
 
 ### The agent merges the phone's Clock by the kit's merge rules
 
-When the phone sends its Clock, each alarm and timer the agent keeps is
-replaced only by a newer revision of it (`spec/kit/merge.md`), and what
-either side deleted stays deleted, remembered up to the kit's bound.
+When the phone sends its Clock, an incoming alarm or timer replaces the
+agent's copy if its revision is higher, or if the revisions tie and its
+timestamp is at least as recent. A deletion either side supplies overrides
+the record on this sync. The kit keeps the newest 128 distinct deletion
+IDs for later syncs (`spec/kit/merge.md`).
 
 ```quint
 import merge as Merge from "../kit/merge"

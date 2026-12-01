@@ -665,7 +665,7 @@ describe("Clock journeys", () => {
     process.env.TZ = "America/New_York";
     try {
       const startMs = new Date(2026, 10, 24, 6, 59, 0, 0).getTime();
-      const { first } = await mountWithDailyAlarm(startMs, "Wake up");
+      const { first, remote: travel } = await mountWithDailyAlarm(startMs, "Wake up");
       const home = (await first.runtime.runPromise(Alarms.Machine.use((m) => m.get()))).items[0];
       expect(home?.fireAt).toBe(startMs + 60_000);
 
@@ -678,8 +678,14 @@ describe("Clock journeys", () => {
       expect({ phase: abroad?.phase, wall: [rings.getHours(), rings.getMinutes()], ahead: (abroad?.fireAt ?? 0) > startMs + 60_000 })
         .toEqual({ phase: "Idle", wall: [7, 0], ahead: true });
 
-      process.env.TZ = "America/New_York";
       await first.close();
+      travel.offline = true;
+      process.env.TZ = "Asia/Tokyo";
+      const restarted = await mountClock(startMs + 60_000, travel);
+      const tokyo = new Date(2026, 10, 25, 7, 0).getTime();
+      await restarted.waitFor(Alarms.Machine, (s) => s.items.some((alarm) => alarm.id === home?.id && alarm.fireAt === tokyo));
+      await restarted.close();
+      process.env.TZ = "America/New_York";
       localStorage.clear();
       const springEve = new Date(2026, 2, 7, 22, 0, 0, 0).getTime();
       const remote = emptyRemote(springEve);
