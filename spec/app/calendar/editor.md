@@ -734,10 +734,17 @@ pure def alwaysFormsKeepTheirDraftState(s: Editor): bool =
 
 ### Kept edits are lost only by saving, discarding or handing off, or when their event is gone; another owner signing in leaves them in the old owner's slot
 
+Retiring a receipt may close the unchanged form only when the phone found
+the saved creation. An unsuccessful retirement or a dismissed unsaved
+creation keeps the form and its edits.
+
 ```quint
 pure def stepKeptEditsAreLostOnlyByChoice(before: Editor, via: str, after: Editor): bool =
   (before.form != NoForm and before.kept and D::unsaved(before.draft) and after.form == NoForm)
-    implies (via == "discard" or via == "handOff" or via == "written" or via == "receiptsChecked" or via == "eventMissing" or via == "ownerChanged")
+    implies (via == "discard" or via == "handOff" or via == "written" or via == "receiptsChecked"
+      or (via == "receiptRetired" and receiptClosesForm(before) and after.receipts.status == R::Loaded and not(after.unknownCreate)) or via == "eventMissing" or via == "ownerChanged")
+pure def lawRetiringAnUnsavedReceiptKeepsTheForm(s: Editor, ticket: int, ok: bool, saved: bool): bool =
+  (not(ok) or not(saved)) implies receiptRetired(s, ticket, ok, saved).form == s.form
 ```
 
 ### Cancel, Back, a hidden page, a locked screen or leaving Calendar closes the form and its confirmations; the slot keeps the edits
