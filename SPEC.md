@@ -270,7 +270,7 @@ configure them in `vibestack.json` (or under `package.json#vibestack`, see
   treated as informational prose links rather than broken formal references.
 - **`spec.owners`**: maps spec area names to package directories when a
   package's directory differs from `apps/<name>` or `packages/<name>` (for
-  example `{ "assistant": "packages/plugin-assistant" }`). Merged with
+  example `{ "records": "packages/launcher-records" }`). Merged with
   `package.json#specOwners`.
 - **`spec.dir`**, **`mode`**, **`cacheDir`**, **`stages`**: override the spec
   root, toolchain mode (`"vibelang"`, `"typescript"`, or `"specs-only"`),

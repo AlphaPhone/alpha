@@ -460,7 +460,7 @@ How `pnpm check` runs them, in its `tests` stage:
   reuse the same result, in `accept` too. Filtered or failed runs supply no
   receipt; the nightly check always runs afresh.
 - **One configuration.** The `test` script is `vitest run`, on
-  `project({ root: import.meta.dirname })` from `vibestack/testing/vitest`, as
+  `project({ root: import.meta.dirname })` from `vibestack/testing/vitest.ts`, as
   `vibestack init` writes it; a package with `test/` and no `test` script gets
   both from `check`. It runs `test/**/*.test.{ts,tsx,vibe}` in Node (a test
   that needs a DOM says `// @vitest-environment happy-dom`), and
