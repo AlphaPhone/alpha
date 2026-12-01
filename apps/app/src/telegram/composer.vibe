@@ -139,6 +139,7 @@ function carry(fx: Out): Job<Event, Telegram | MessagingSessions | TelegramStore
 }
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+/** A composer kept before the owner could be asked about a send: read as not asking, and with no send binding while signed out. */
 function stored(key: string, start = Composer.initial) {
   return Layer.provide(Composer.stored(key, start), filledStore(key, (kept) => ({
     askOwner: false, ...kept, sendChat: kept.authenticated === false ? 0 : kept.sendChat,
