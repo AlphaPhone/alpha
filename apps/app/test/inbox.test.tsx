@@ -919,7 +919,7 @@ it("says Open to retry on Home's mail card only after a failed read, and recover
   const inboxState = inbox.runtime(alpha);
   await openInboxFromHome(alpha);
   await until(alpha, inboxState, List, (state) => state.list.status === "Loaded" && state.pages === 1);
-  const status = () => button("Open Inbox, 1 unread")?.lastElementChild?.textContent ?? "";
+  const status = () => button("Open Inbox, 1 unread")?.getAttribute("aria-description") ?? "";
   const backHome = async () => {
     await press("Back to apps");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
@@ -934,7 +934,7 @@ it("says Open to retry on Home's mail card only after a failed read, and recover
   await until(alpha, inboxState, List, (state) => state.list.status === "Failed");
   await backHome();
   await afterDraw(() => expect(status()).toMatch(/^Open to retry( · last updated .+)?$/u));
-  expect(button("Open Inbox, 1 unread")?.textContent).toContain("Quarterly numbers");
+  expect(button("Open Inbox, 1 unread")?.textContent).toMatch(/Quarterly numbers.*Open to retry/);
 
   // spec/app/inbox/index.md, "Opening Inbox, and every change to Google access, checks the accounts again, even while a check is out"
   world.inbox.offline = false;
