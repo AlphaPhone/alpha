@@ -9,6 +9,8 @@ import { type Route, readJsonBody } from "./routes.ts";
 /** The owner's Slack as the agent's routes hold it: its accounts, conversations, messages, drafts and the changes it numbered. */
 export interface SlackScene {
   signIn: "available" | "unconfigured";
+  /** Whether the owner approves Slack's consent, or leaves the browser without answering, which Android never reports. */
+  consent: "approves" | "leaves";
   /** The workspace the next sign-in connects. */
   joins: SlackAccountView;
   accounts: SlackAccountView[];
@@ -28,6 +30,7 @@ export interface SlackScene {
 export function slackScene(): SlackScene {
   return {
     signIn: "available",
+    consent: "approves",
     joins: { accountId: "T1:U1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
     accounts: [], conversations: new Map(), messages: new Map(), users: new Map(), drafts: [], events: [], sequence: 0,
     started: new Set(), marked: [], posted: [], revoked: [],
@@ -36,8 +39,14 @@ export function slackScene(): SlackScene {
 
 /** `AlphaSlackOAuth`: Slack's consent in the phone's browser, which the owner approves, returning the state the agent named and a code. */
 export function slackConsent(scene: SlackScene, answer: (state: string) => { state: string; code: string; error: string } = (state) => ({ state, code: "consented", error: "" })): Faked {
+  let waiting: ((superseded: Error) => void) | undefined;
   return plugin<{ authorize(options: { url: string }): Promise<unknown> }>(() => ({
-    authorize: ({ url }) => Promise.resolve(answer(new URL(url).searchParams.get("state") ?? "")),
+    authorize: ({ url }) => {
+      waiting?.(new Error("Slack authorization superseded"));
+      waiting = undefined;
+      if (scene.consent === "leaves") return new Promise((_, reject) => { waiting = reject; });
+      return Promise.resolve(answer(new URL(url).searchParams.get("state") ?? ""));
+    },
   }));
 }
 
