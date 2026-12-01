@@ -14,7 +14,7 @@ on:
         required: true
         type: string
       publish_attempt:
-        description: Its successful publish job attempt
+        description: Its successful publish or reconcile job attempt
         required: true
         type: string
         default: '1'
@@ -41,6 +41,7 @@ jobs:
       contents: read
     steps:
       - name: Verify the successful main publication and its ancestry
+        id: publication
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ inputs.publish_run }}
@@ -56,8 +57,11 @@ jobs:
             | .head_sha | select(test("^[0-9a-f]{40}$"))')
           gh api "repos/$GITHUB_REPOSITORY/compare/$published...$GITHUB_SHA" |
             jq -e --arg sha "$published" '.merge_base_commit.sha == $sha and (.status == "ahead" or .status == "identical")'
-          gh api "$base/jobs" | jq -e '[.jobs[] | select(.name == "publish" and .conclusion == "success")] | length == 1'
+          kind=$(gh api "$base/jobs" | jq -er '[.jobs[] | select((.name == "publish" or .name == "reconcile") and .conclusion == "success") | .name]
+            | select(length == 1) | first')
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
           if [[ -n "$DELIVERY" ]]; then
+            test "$kind" = publish
             [[ "$DELIVERY" =~ ^[1-9][0-9]*$ && "$ATTEMPT" == 1 ]]
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e '.run_attempt == 1'
             receipt="repos/$GITHUB_REPOSITORY/actions/runs/$DELIVERY"
@@ -82,6 +86,7 @@ jobs:
           persist-credentials: false
       - name: Bind the published manifest, public channel, delivered bytes and source candidate
         env:
+          KIND: ${{ steps.publication.outputs.kind }}
           GH_TOKEN: ${{ github.token }}
           DELIVERY: ${{ inputs.delivery_run }}
         run: |
@@ -94,6 +99,13 @@ jobs:
             $m[0].sha256 == $r[0].sha256 and $m[0].sizeBytes == $r[0].bytes and
             $m[0].versionCode == $r[0].number and $l[0].state.number == $r[0].number and
             $l[0].state.qualifiedAt > 0 and $l[0].state.apkVerified == true'
+          if [[ "$KIND" == reconcile ]]; then
+            cmp -s live.json alpha-update-stable.json
+            jq -e '.state | .stage == "Recorded" and .pointerRead and .pointer == .number and .floor >= .number' run.json
+            jq -en --slurpfile r reconciliation.json --slurpfile p private-storage-receipt.json '
+              $r[0].publication.artifactId > 0 and $r[0].delivery.artifactId > 0 and
+              ($r[0].delivery | "delivered/\(.run)-\(.attempt)/alpha-phone-\($p[0].number).apk") == $p[0].object'
+          fi
           if [[ -f alpha-update-stable.json ]]; then
             jq -en --slurpfile live live.json --slurpfile archived alpha-update-stable.json '$live[0] == $archived[0]'
           else
