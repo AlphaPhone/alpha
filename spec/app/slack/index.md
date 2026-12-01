@@ -20,14 +20,13 @@ holds only what the phone decides beyond them.
 
 The agent starts each sign-in and names its state. The standalone Slack
 build asks for its own return path. The launcher uses the default. The
-phone opens Slack's consent in the system browser through `AlphaSlackOAuth`,
-and hands the agent the code that comes back with the state of the sign-in
-it is still waiting for. For an active attempt, a different state or an
-absent code produces a sign-in failure. Android can leave the phone waiting
-when the owner closes the browser, so the screen offers to stop waiting and
-lets the owner connect again. A late browser return from an abandoned
-attempt starts no exchange. An exchange already sent to the agent can
-finish, and its late reply does not refresh the sign-in screen.
+phone opens Slack's consent in the system browser through `AlphaSlackOAuth`
+and hands the agent the code with the state of the sign-in it is still
+waiting for. A matching denial or failure shows that sign-in failed.
+The screen offers to stop waiting and lets the owner connect again. A late
+browser return from an abandoned attempt starts no exchange. An exchange
+already sent to the agent can finish, and its late reply does not refresh
+the sign-in screen.
 
 ```quint
 pure def slackHandsBack(ticket: int, activeTicket: int, started: str, returned: str, code: str): bool =
@@ -35,6 +34,84 @@ pure def slackHandsBack(ticket: int, activeTicket: int, started: str, returned: 
 pure def lawSlackHandsBackOnlyItsOwnSignIn(ticket: int, activeTicket: int, started: str, returned: str, code: str): bool =
   slackHandsBack(ticket, activeTicket, started, returned, code) implies
     (ticket == activeTicket and returned == started and started != "" and code != "")
+```
+
+### Android brings the owner back to the Slack surface that opened consent
+
+On a browser with Auth Tab support, Alpha opens Slack's consent in an Auth
+Tab. The tab closes and returns control on Slack's callback. Closing it
+without consent settles the attempt that opened it. Other browsers open
+consent in a regular browser tab. Their return link brings the initiating
+Alpha app to the foreground once the pending attempt accepts it. The
+launcher and standalone app have separate return paths. Canceling from
+Alpha retires the screen's attempt and sends that same state to retire the
+native request. A delayed acknowledgment leaves any new attempt alone.
+Both delivery channels require the pending route, one matching state and
+either one code or one provider error. A matching return consumes the
+pending attempt.
+A duplicate, an unrelated Android intent or a dismissal from an older tab
+cannot settle another attempt.
+
+```quint
+type SlackBrowserSurface = SlackLauncher | SlackStandalone | UnknownSlackSurface
+type SlackConsentBrowser = SlackAuthTab | SlackSystemBrowser
+type SlackReturnAnswer = SlackCode | SlackDenial | InvalidSlackAnswer
+type SlackBrowserPending = { awaiting: bool, surface: SlackBrowserSurface, browser: SlackConsentBrowser, nonce: str }
+type SlackBrowserReturn = { surface: SlackBrowserSurface, nonce: str, singleState: bool, answer: SlackReturnAnswer }
+
+pure val pendingValues = Set(
+  { awaiting: true, surface: SlackLauncher, browser: SlackAuthTab, nonce: "launcher" },
+  { awaiting: true, surface: SlackStandalone, browser: SlackSystemBrowser, nonce: "standalone" },
+  { awaiting: false, surface: SlackLauncher, browser: SlackAuthTab, nonce: "launcher" },
+)
+
+pure val responseValues = Set(
+  { surface: SlackLauncher, nonce: "launcher", singleState: true, answer: SlackCode },
+  { surface: SlackLauncher, nonce: "launcher", singleState: false, answer: SlackCode },
+  { surface: SlackLauncher, nonce: "retired", singleState: true, answer: SlackCode },
+  { surface: SlackStandalone, nonce: "standalone", singleState: true, answer: SlackDenial },
+  { surface: SlackStandalone, nonce: "standalone", singleState: true, answer: InvalidSlackAnswer },
+  { surface: UnknownSlackSurface, nonce: "launcher", singleState: true, answer: SlackCode },
+)
+
+pure def slackBrowserTakes(pending: SlackBrowserPending, response: SlackBrowserReturn): bool =
+  pending.awaiting and pending.surface != UnknownSlackSurface and pending.surface == response.surface
+    and pending.nonce != "" and response.singleState and pending.nonce == response.nonce
+    and response.answer != InvalidSlackAnswer
+
+pure def slackBrowserAfterReturn(pending: SlackBrowserPending, response: SlackBrowserReturn): SlackBrowserPending =
+  if (slackBrowserTakes(pending, response)) { ...pending, awaiting: false } else pending
+
+pure def slackBrowserAfterCancel(pending: SlackBrowserPending, sameOpening: bool): SlackBrowserPending =
+  if (sameOpening) { ...pending, awaiting: false } else pending
+
+pure def slackBrowserAfterClose(pending: SlackBrowserPending, sameOpening: bool): SlackBrowserPending =
+  slackBrowserAfterCancel(pending, sameOpening and pending.browser == SlackAuthTab)
+
+pure def lawSlackBrowserReturnIsOwnedAndTakenOnce(pending: SlackBrowserPending, response: SlackBrowserReturn): bool =
+  if (slackBrowserTakes(pending, response))
+    pending.surface == response.surface and pending.nonce == response.nonce
+      and not(slackBrowserTakes(slackBrowserAfterReturn(pending, response), response))
+  else slackBrowserAfterReturn(pending, response) == pending
+
+pure def lawSlackBrowserCloseStaysWithItsOpening(pending: SlackBrowserPending, sameOpening: bool): bool =
+  (not(sameOpening) or pending.browser == SlackSystemBrowser)
+    implies slackBrowserAfterClose(pending, sameOpening) == pending
+
+pure def lawSlackBrowserCancelRetiresOnlyItsOpening(pending: SlackBrowserPending, sameOpening: bool): bool =
+  if (sameOpening) not(slackBrowserAfterCancel(pending, sameOpening).awaiting)
+  else slackBrowserAfterCancel(pending, sameOpening) == pending
+```
+
+### The web return offers to reopen Alpha without carrying the sign-in
+
+An HTTPS return reached by a browser page can open Alpha on Android through
+a clean launch link. The page clears the callback query and fragment from
+its address. It passes no sign-in data to Alpha, and any new sign-in begins
+in the app.
+
+```quint
+pure val slackBrowserHelpOpens: str = "alphaphone://slack/open"
 ```
 
 ## Story: See what changed in Slack while it is open
