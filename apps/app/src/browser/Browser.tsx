@@ -306,12 +306,12 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       <ConfirmDialog open={reviewed !== undefined && "load" in reviewed} title="Open private page?" confirmLabel="Open in browser"
         onConfirm={() => void runtime.runPromise(confirmExternal())}
         onCancel={() => void runtime.runPromise(cancelExternal())}>
-        The other browser may save {reviewed ? new URL(reviewed.url).host : "this page"} in its history.
+        The other browser may save {reviewed ? (URL.parse(reviewed.url)?.host ?? "this page") : "this page"} in its history.
       </ConfirmDialog>
       <BrowserReview open={nativeReview !== undefined} title="Leave private browsing?" confirmLabel="Choose browser"
         onConfirm={() => void runtime.runPromise(confirmExternal())}
         onCancel={() => void runtime.runPromise(cancelExternal())}>
-        {nativeReview ? `Open ${new URL(nativeReview.url).hostname} externally?\n${nativeReview.url}` : undefined}
+        {nativeReview ? `Open ${URL.parse(nativeReview.url)?.hostname ?? "this page"} externally?\n${nativeReview.url}` : undefined}
       </BrowserReview>
       <AgentPageCard runtime={runtime} />
       {question && <BrowserQuestion source={question.source} question={question.question} excerpt={question.excerpt}
@@ -321,7 +321,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
         onExcerpt={(value) => void runtime.runPromise(editQuestion("excerpt", value))}
         onConfirm={() => void runtime.runPromise(confirmQuestion())}
         onCancel={() => void runtime.runPromise(cancelReading())} />}
-      {aloud && <BrowserReadAloud origin={new URL(aloud.page.url).origin} excerpt={aloud.excerpt}
+      {aloud && <BrowserReadAloud origin={URL.parse(aloud.page.url)?.origin ?? aloud.page.url} excerpt={aloud.excerpt}
         pending={reader.state?.phase === "Reading"} reading={reader.state?.phase === "Sent"} blocked={reader.state?.phase === "Blocked"}
         status={reader.state?.phase === "Blocked" ? "Contains secrets" : aloud.status}
         onExcerpt={(value) => void runtime.runPromise(editPageExcerpt(value))}
