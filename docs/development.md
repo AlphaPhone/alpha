@@ -194,6 +194,36 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
    Preserve its required reviewers. When the AOSP/Eliza pin, the offline dependencies,
    or trusted tools change, bake a new version and enroll the reviewed image.
 
+On the Linux computer holding the source, set `INPUT_ROOT` to the mount point of
+the prepared ext4 disk and run this from the reviewed Alpha checkout. The first
+comparison checks that every locked path appears in the project list. The second
+checks the exact bytes of the project list and both manifest files. Use the SHA-256
+of the independently reviewed OTA tools as `OTATOOLS_SHA256`.
+
+```bash
+(
+  set -euo pipefail
+  lock=$(realpath .eliza/packages/os/aosp/sources/pixel10a-stallion.json)
+  cd "${INPUT_ROOT:?}/aosp"
+  jq -r '.projects[].path' "$lock" | LC_ALL=C sort | cmp - .repo/project.list
+  jq -r '.manifest.configuration[] | "\(.sha256)  \(.path)"' "$lock" |
+    sha256sum --check --strict
+  cd ..
+  printf '%s  otatools.zip\n' "${OTATOOLS_SHA256:?}" | sha256sum --check --strict
+)
+```
+
+Once the source-only disk is in the Alpha project and unmounted, snapshot it and
+retain its exact ID for the bake. `SOURCE_DISK` and `SOURCE_ZONE` identify that
+disk. Choose an unused `SOURCE_SNAPSHOT` name. [Google Cloud snapshot command](https://docs.cloud.google.com/sdk/gcloud/reference/compute/snapshots/create)
+
+```bash
+gcloud compute snapshots create "$SOURCE_SNAPSHOT" --project=alpha-aosp-lab-20261024 \
+  --source-disk="$SOURCE_DISK" --source-disk-zone="$SOURCE_ZONE" --storage-location=us-east1
+SOURCE_SNAPSHOT_ID=$(gcloud compute snapshots describe "$SOURCE_SNAPSHOT" \
+  --project=alpha-aosp-lab-20261024 --format='value(id)')
+```
+
 ```bash
 ubuntu=$(gcloud compute images describe-from-family ubuntu-2404-lts-amd64 \
   --project=ubuntu-os-cloud --format=json)
