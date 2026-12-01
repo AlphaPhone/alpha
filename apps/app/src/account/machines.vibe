@@ -113,7 +113,7 @@ effect function notifyPlanAnswered(): void!!(Billing.Machine | Change.Machine | 
 
 function carryPlan(fx: Plan.Effect): Job<Plan.Event, PlanPorts, []> {
   return match (fx) {
-    when { tag: "Check", let ticket }: answer("check plan", checkCloudPlan(ticket), { type: "unanswered", ticket, online: false, signIn: 1, now: untimed });
+    when { tag: "Check", let ticket }: answer("check plan", checkCloudPlan(ticket), { type: "unanswered", ticket, online: true, signIn: 1, now: untimed });
     when { tag: "EndSignIn" }: run("plan end sign-in", endSignInFromPlan());
     when { tag: "Answered" }: run("plan answered", notifyPlanAnswered());
   }
@@ -167,17 +167,13 @@ effect function readOffersAndInvoices(check: number): Billing.Event!!(Cloud | Ac
   } catch () => ({ type: "offersRead", ticket: check, ok: false } satisfies Billing.Event)
 }
 
-const billingPortalUnavailable = "Could not open Stripe billing. Try again."
-
 effect function openBillingUrl(visit: number, signIn: number, session: string, targetUrl: string | undefined, label: string): void!!(AccountShelf | Billing.Machine | Session.Machine) {
   const shelf = try AccountShelf
   const billing = try Billing.Machine
   const owner = try Session.Machine
   const opened = targetUrl !== undefined ? try shelf.openExternal(targetUrl) : false
-  if (!opened && Session.currentSignIn(try owner.get()) === signIn
-    && (try contained(billing.send({ type: "returned", visit, signIn, session, now: untimed }), label))
-    && (try billing.get()).visit.number === visit) {
-    try shelf.update((now) => ({ ...now, portalNotice: billingPortalUnavailable }))
+  if (!opened && Session.currentSignIn(try owner.get()) === signIn) {
+    try contained(billing.send({ type: "unopened", visit, signIn, session, now: untimed }), label)
   }
 }
 
@@ -188,7 +184,6 @@ effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!Billing
   const owner = try Session.Machine
   const signIn = Session.currentSignIn(try owner.get())
   if (!Billing.canCheckoutUnopened(try billing.get(), visit, signIn, false)) return
-  try shelf.update((now) => ({ ...now, portalNotice: undefined }))
   const planKey = tier === "Pro" ? "pro_monthly" as const : "plus_monthly" as const
   const asked = try attemptedUsing(cloud.call, (key) => HttpClientRequest.post("/api/v1/subscriptions/checkout")
     |> HttpClientRequest.setHeader(%, idempotencyKey, key)
@@ -220,17 +215,21 @@ effect function openCheckoutVisit(visit: number, tier: Plan.Tier): void!!Billing
 }
 
 effect function openPortalVisit(visit: number, preferredUrl?: string): void!!(Cloud | AccountShelf | Billing.Machine | Session.Machine) {
-  const shelf = try AccountShelf
   const billing = try Billing.Machine
   const owner = try Session.Machine
   const signIn = Session.currentSignIn(try owner.get())
   if (!Billing.canReturned(try billing.get(), visit, signIn, "", 0)) return
-  try shelf.update((now) => ({ ...now, portalNotice: undefined }))
   const targetUrl = preferredUrl !== undefined
     ? preferredUrl
     : (ask(Cloud, HttpClientRequest.post("/api/v1/subscriptions/portal"), PortalReply) catch () => undefined)?.url
   if (Session.currentSignIn(try owner.get()) !== signIn || !Billing.canReturned(try billing.get(), visit, signIn, "", 0)) return
   try openBillingUrl(visit, signIn, "", targetUrl, "leaving unopened billing portal")
+}
+
+/** Opens a past invoice's page in the browser; one the phone could not open is told by Billing. */
+export effect function openInvoiceLink(url: string): void!!(AccountShelf | Billing.Machine) {
+  if (try (try AccountShelf).openExternal(url)) return
+  try contained((try Billing.Machine).send({ type: "linkUnopened" }), "invoice page unopened")
 }
 
 effect function confirmCheckoutAttempt(attempt: number): Billing.Event!!(Cloud | AccountShelf | Billing.Machine) {

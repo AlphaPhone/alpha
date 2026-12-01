@@ -29,11 +29,11 @@ import { accountLayer, accountProfile, openAccount, profileShelf } from "../src/
 import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_KEY, LOCAL_MODEL_KEY, VOICE_MODE_KEY } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
-import { rooted, together, untimed, whole } from "../src/runtime/index.vibe";
+import { rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
 import { SignIn as StartupSignInView, useFirstRun } from "../src/startup/SignIn.tsx";
 import { StartupSignIn, checkSignIn, signInClock, signInShelf, startupSignIn } from "../src/startup/signIn.vibe";
 import { engagements } from "../src/update/activity.vibe";
-import { closeAll, drawn, fill, press, seen, underAct } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, press, seen, underAct } from "./alpha.tsx";
 import { type AccountScene, accountPlatform, accountScene, makeSnapshot } from "./fakes/account.ts";
 
 underAct();
@@ -135,6 +135,15 @@ async function bootAccount(overrides: Partial<AccountScene> = {}) {
   return { alpha, scene, runtime, root, advance };
 }
 
+/** A signed-out account whose owner opened sign-in and sees the ways `offered` describes. */
+async function choosingSignIn(overrides: Partial<AccountScene>, offered: (s: SignIn.SignIn) => boolean) {
+  const booted = await bootAccount(overrides);
+  await waitFor(booted.runtime, Session.Machine, (s) => s.known && s.account === 0);
+  await booted.runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
+  await waitFor(booted.runtime, SignIn.Machine, (s) => s.step === "Choose" && offered(s));
+  return booted;
+}
+
 describe("Account", () => {
   it("normalizes typed phone numbers to E.164 without guessing other countries (spec/app/account/signIn.md, \"The phone writes a typed number in international form, and leaves a number already in that form as it is\")", () => {
     expect(normalizePhoneNumber(" (415) 555-0100 ")).toBe("+14155550100");
@@ -150,8 +159,16 @@ describe("Account", () => {
   });
 
   it("signs in by email and E.164 phone OTP, enforces resend cooldown, and adopts Google tab return (spec/app/account/signIn.md, \"Story: Sign in with a code\")", async () => {
-    const { scene, runtime, advance } = await bootAccount({ signedIn: false });
+    // spec/app/account/signIn.md, "A restart ends whatever was under way and orphans an open browser visit"
+    localStorage.setItem(storeKey(SignIn.Machine.key, 1), JSON.stringify({
+      ...SignIn.initial, step: "Second", factor: "Passkey", ticket: 41, attempt: 23,
+    }));
+    const { alpha, scene, runtime, advance } = await bootAccount({ signedIn: false });
     await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0);
+    expect(await runtime.runPromise(SignIn.Machine.use((m) => m.get()))).toMatchObject({
+      step: "Closed", factor: "Totp", ticket: 41, attempt: 23,
+    });
+    await drawn(() => alpha.runtime.runPromise(openAccount()));
 
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.sms && s.google);
@@ -168,9 +185,15 @@ describe("Account", () => {
 
     const codeState = await runtime.runPromise(SignIn.Machine.use((m) => m.get()));
     expect(SignIn.canResend(codeState, scene.now, true)).toBe(false);
-    await advance(61_000);
-    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "resend", now: untimed, online: true })));
-    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.attempt === 2 && s.work === "Resting");
+    // spec/app/account/signIn.md, "Another code is asked for on the code step once a minute has passed since the last went out": the screen counts the minute down and offers Resend once it is over, with nothing else changing
+    const resendButton = () => button(/^Resend/);
+    await vi.waitFor(() => expect([resendButton()?.textContent, resendButton()?.disabled]).toEqual(["Resend in 60s", true]));
+    await advance(30_000);
+    await vi.waitFor(() => expect([resendButton()?.textContent, resendButton()?.disabled]).toEqual(["Resend in 30s", true]));
+    await advance(31_000);
+    await vi.waitFor(() => expect([resendButton()?.textContent, resendButton()?.disabled]).toEqual(["Resend code", false]));
+    await press("Resend code");
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.attempt === codeState.attempt + 1 && s.work === "Resting");
 
     // spec/app/account/signIn.md, "The phone's answer hands the sign-in over, asks for a second check, counts a wrong code, or ends the attempt"
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: "000000", now: untimed, online: true })));
@@ -186,6 +209,9 @@ describe("Account", () => {
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.google);
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "chooseGoogle", now: untimed, online: true })));
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Browser" && s.tab.open);
+    // spec/app/account/signIn.md, "A browser visit that does not come back within ten minutes ends, and its return is then refused": the phone answers the start only when the owner finishes in the browser, which may take minutes
+    await advance(120_000);
+    expect(await runtime.runPromise(SignIn.Machine.use((m) => m.get()))).toMatchObject({ step: "Browser", tab: { open: true }, trouble: "Fine" });
     scene.emitSignInSettled?.({ request: 99, attempt: 99, verdict: "signed-in-as", credentialId: "cred-google-2", google: "connected" });
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
     await waitFor(runtime, Session.Machine, (s) => s.how === "Google" && s.work === "Resting");
@@ -211,6 +237,23 @@ describe("Account", () => {
     expect(storedAfter.signIn).toBe(storedBefore.signIn);
     expect(scene.signOutCalls).toBe(0);
     expect(scene.signInCancelledAttempts.length).toBeGreaterThan(0);
+
+    // spec/app/account/session.md, "Story: Renew my sign-in"; spec/app/account/session.md, "Only the phone's answer stores the sign-in; one it could not store leaves the earlier sign-in, and the owner is told": signing in again as the same account renews it, with nothing to check on other devices
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "sendCode", method: "Email", address: "owner@alpha.test", now: untimed, online: true })));
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.work === "Resting");
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: "123456", now: untimed, online: true })));
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Second" && s.work === "Resting");
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: "654321", now: untimed, online: true })));
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
+    await waitFor(runtime, Session.Machine, (s) => s.signIn === storedBefore.signIn + 1 && s.work === "Resting");
+    const renewed = await runtime.runPromise(Session.Machine.use((m) => m.get()));
+    expect([renewed.account, renewed.devices]).toEqual([storedBefore.account, false]);
+
+    // spec/app/account/session.md, "The store's answer is the account signed in: the same sign-in keeps its number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again"
+    await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "restart" })));
+    await waitFor(runtime, Session.Machine, (s) => s.store.status === "Loaded");
+    const reread = await runtime.runPromise(Session.Machine.use((m) => m.get()));
+    expect([reread.account, reread.signIn, reread.restored]).toEqual([storedBefore.account, renewed.signIn, false]);
   });
 
   it("adopts an offline-completed sign-in on returning to the app and wipes bound state on sign-out (spec/app/account/session.md, \"Story: Keep my sign-in across a restart\")", async () => {
@@ -226,6 +269,15 @@ describe("Account", () => {
     await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
     await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
 
+    // spec/app/account/binding.md, "Only the phone's answer binds the agent; a refusal leaves it unbound to be tried again, and an answer that cannot be trusted is shown as unconfirmed"
+    const bound = await runtime.runPromise(Binding.Machine.use((m) => m.get()));
+    const credential = scene.credentialId;
+    scene.credentialId = "replacement-credential";
+    await runtime.runPromise(Binding.Machine.use((m) => m.send({ type: "unbind" })));
+    await runtime.runPromise(Binding.Machine.use((m) => m.send({ type: "rebind", signIn: bound.signIn, cloud: true, busy: false, up: true })));
+    await waitFor(runtime, Binding.Machine, (b) => b.ticket > bound.ticket && b.status === "Unbound");
+    scene.credentialId = credential;
+
     // spec/app/account/session.md, "Story: Sign out"
     await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "askSignOut" })));
     await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "confirmSignOut", busy: false, now: untimed })));
@@ -235,37 +287,22 @@ describe("Account", () => {
     expect(scene.signOutCalls).toBe(1);
   });
 
-  it("changes voice key without retyping Cerebras key and never switches to Cloud on key removal (spec/app/account/provider.md, \"Story: Use my own key\")", async () => {
+  it("answers a typed key as one that could not be checked, keeps no key and leaves where requests go as it was (spec/app/account/provider.md, \"Story: Use my own key\")", async () => {
     const { runtime } = await bootAccount({ signedIn: true });
     await waitFor(runtime, Provider.Machine, (p) => p.report.status === "Loaded");
     await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    const before = await runtime.runPromise(Provider.Machine.use((m) => m.get()));
 
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "openKeyForm", kind: "TextKey" })));
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "enterKey", key: "csk-valid-key-1234" })));
-    await waitFor(runtime, Provider.Machine, (p) => p.choice.showing && p.offer === "UseText");
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed })));
-    await waitFor(runtime, Provider.Machine, (p) => p.mode === "OwnKey" && p.text && !p.voice && p.work === "Resting");
-    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && !b.cloud);
-
-    // spec/app/account/provider.md, "A confirmed change to what the agent runs on waits for a reply in flight, then holds the agent; a voice key, or a text key saved beside Cloud, is used at once"
-    const residentBefore = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "openKeyForm", kind: "VoiceKey" })));
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "enterKey", key: "vk-voice-key-5678" })));
-    await waitFor(runtime, Provider.Machine, (p) => p.choice.showing && p.offer === "UseVoice");
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed })));
-    await waitFor(runtime, Provider.Machine, (p) => p.mode === "OwnKey" && p.text && p.voice && p.work === "Resting");
-    const residentAfter = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
-    expect(residentAfter.halt).toBe(residentBefore.halt);
-
-    // spec/app/account/provider.md, "A key the provider accepts is kept aside and offered with what it sends; one it refuses, or that could not be checked, changes nothing"
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "openKeyForm", kind: "VoiceKey" })));
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "enterKey", key: "bad-key" })));
-    await waitFor(runtime, Provider.Machine, (p) => p.trouble === "KeyRefused" && p.voice && p.text);
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "closeKeyForm" })));
-
-    // spec/app/account/provider.md, "Removing a key leaves no provider chosen rather than switching to Cloud, removing the key in use waits for a reply in flight and holds the agent, and a removal the phone could not confirm keeps the key"
-    await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "removeKey", kind: "TextKey", busy: false, origin: "ByOwner", now: untimed })));
-    await waitFor(runtime, Provider.Machine, (p) => p.mode === "Undecided" && !p.text && p.voice && p.work === "Resting");
+    // spec/app/account/provider.md, "A key the provider accepts is kept aside and offered with what it sends; one it refuses, or that could not be checked, changes nothing"; spec/app/account/provider.md, "A key that could not be checked has the status read again"
+    for (const kind of ["TextKey", "VoiceKey"] as const) {
+      await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "openKeyForm", kind })));
+      await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "enterKey", key: "csk-typed-key-1234" })));
+      await waitFor(runtime, Provider.Machine, (p) => p.trouble === "KeyUnchecked" && p.report.status === "Loaded" && p.work === "Resting");
+      const after = await runtime.runPromise(Provider.Machine.use((m) => m.get()));
+      expect([after.mode, after.text, after.voice, after.candidate, after.choice.showing]).toEqual([before.mode, false, false, false, false]);
+      await runtime.runPromise(Provider.Machine.use((m) => m.send({ type: "closeKeyForm" })));
+    }
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
   });
 
   it("honors the 7-day offline grace window and ends sign-in on Cloud 401 (spec/app/account/plan.md, \"Story: Know my plan\")", async () => {
@@ -751,14 +788,18 @@ describe("Account", () => {
   });
 
   it('settles Google sign-in back to Choose when the native sign-in bridge fails to open (spec/app/account/signIn.md, "Story: Sign in with Google")', async () => {
-    const { runtime } = await bootAccount({ signedIn: false, googleStartFails: true });
-    await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0);
-
     // spec/app/account/signIn.md, "Only the return of the visit that is open is used, and using it closes the visit"
-    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
-    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.google);
+    const { runtime } = await choosingSignIn({ signedIn: false, googleStartFails: true }, (s) => s.google);
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "chooseGoogle", now: untimed, online: true })));
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && !s.tab.open && s.trouble === "NotSignedIn");
+  });
+
+  it('sends no code and signs no one in from a page without the phone\'s sign-in (spec/app/account/signIn.md, "Story: Sign in with a code")', async () => {
+    // spec/app/account/signIn.md, "A send can fail and return to the choice with the address filled in"
+    const { scene, runtime } = await choosingSignIn({ signedIn: false, phoneSignIn: false }, (s) => s.readiness.status !== "Loading" && !s.google && !s.sms);
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "sendCode", method: "Email", address: "owner@alpha.test", now: untimed, online: true })));
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.trouble === "NotSent" && s.work === "Resting");
+    expect([scene.sentEmails, (await runtime.runPromise(Session.Machine.use((m) => m.get()))).account]).toEqual([[], 0]);
   });
 
   it('closes billing visits and surfaces a dismissible notice when Stripe portal, checkout, or external browser fails (spec/app/account/billing.md, "Story: Pay in the browser")', async () => {
@@ -771,9 +812,10 @@ describe("Account", () => {
     expect(document.body.textContent).not.toContain("\u2013");
 
     // spec/app/account/billing.md, "Adding from five to a thousand dollars of funds opens Stripe's page"
+    // spec/app/account/billing.md, "A page the phone could not open in the browser is said so, and ends its visit as coming back does"
     scene.portalStatus = 503;
     await press("Add funds");
-    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.goal === "Fund");
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && b.goal === "Fund" && b.notice === "BrowserUnopened");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Could not open Stripe billing. Try again."));
     await press("Dismiss");
     await vi.waitFor(() => expect(document.body.textContent).not.toContain("Could not open Stripe billing. Try again."));
@@ -810,6 +852,12 @@ describe("Account", () => {
     await reviewAndChoosePro(runtime, signIn);
     await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && !b.pending && b.notice === "CheckoutUnavailable");
     await vi.waitFor(() => expect(document.body.textContent).toContain("Checkout unavailable"));
+
+    scene.checkoutStatusCode = 200;
+    scene.checkoutStatus = "expired";
+    await reviewAndChoosePro(runtime, signIn);
+    await waitFor(runtime, Billing.Machine, (b) => !b.visit.open && !b.pending && b.notice === "CheckoutUnavailable");
+    scene.checkoutStatus = "open";
 
     scene.checkoutStatusCode = 503;
     await reviewAndChoosePro(runtime, signIn);

@@ -6,9 +6,9 @@ import * as Provider from "../../gen/app__account__provider.effect.vibe"
 import * as Records from "../../gen/app__account__records.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Page from "../../gen/app__update__page.effect.vibe"
-import { Agent } from "../platform/index.vibe"
+import { Agent, type Cloud } from "../platform/index.vibe"
 import { type Job, answer, contained, due, following, reacting, run, started, together, untimed } from "../runtime/index.vibe"
-import { AccountShelf } from "./bridge.vibe"
+import { AccountShelf, readSignInStatus } from "./bridge.vibe"
 
 const residentBy: Resident.Changer = "SignInChange"
 
@@ -131,17 +131,28 @@ export const residentMachine = together(
   pausedForUpdate,
 )
 
-effect function bindCloudAi(ticket: number, signIn: number, cloud: boolean): Binding.Event!!Agent {
+/**
+ * The phone, not Alpha, frames the running agent's Cloud launch with the signed-in account's key and takes it away
+ * at sign-out, so a bind asks the phone: the agent must be running, and Cloud AI needs the phone to hold a sign-in.
+ */
+effect function bindCloudAi(ticket: number, signIn: number, cloud: boolean): Binding.Event!!(Agent | Cloud | Session.Machine | AccountShelf) {
   const life = (try Agent).life
   const current = life.status() catch () => undefined
   if (current === undefined) return { type: "bound", ticket, ok: false, known: false }
   if (current.state !== "running") return { type: "bound", ticket, ok: false, known: true }
-  void signIn
-  void cloud
-  return { type: "bound", ticket, ok: true, known: true }
+  if (!cloud) return { type: "bound", ticket, ok: true, known: true }
+  const held = try readSignInStatus()
+  if (Option.isNone(held)) return { type: "bound", ticket, ok: false, known: false }
+  const account = held.value.account
+  const session = try (try Session.Machine).get()
+  const identity = (try AccountShelf).snapshot().identity
+  const matches = account.kind === "signedIn" && identity !== undefined && Session.currentSignIn(session) === signIn
+    && session.account === identity.id && identity.userId === account.userId && identity.organizationId === account.organizationId
+    && identity.credentialId === account.credentialId
+  return { type: "bound", ticket, ok: matches, known: true }
 }
 
-function carryBinding(fx: Binding.Effect): Job<Binding.Event, Agent, []> {
+function carryBinding(fx: Binding.Effect): Job<Binding.Event, Agent | Cloud | Session.Machine | AccountShelf, []> {
   return match (fx) {
     when { tag: "Bind", let ticket, let signIn, let cloud }: answer("bind cloud ai", bindCloudAi(ticket, signIn, cloud), { type: "bound", ticket, ok: false, known: false });
   }
