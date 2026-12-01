@@ -349,15 +349,35 @@ describe("Qualify and publish a release", () => {
     channel.assets["alpha-phone-142.apk"] = json("different bytes");
     expect(Exit.isFailure(await reconcile())).toBe(true);
     channel.assets["alpha-phone-142.apk"] = exactApk;
-    channel.assets["alpha-phone-143.apk"] = json("next candidate");
+    const replacedAtOrigin = { ...channel.port, assetDigest: (name: string) => name === "alpha-phone-142.apk" ? Effect.succeed(digest("replaced origin APK")) : channel.port.assetDigest(name) };
+    expect(Exit.isFailure(await Effect.runPromiseExit(reconcilePublication({ ...archived, port: replacedAtOrigin })))).toBe(true);
+    channel.assets["alpha-phone-1000000000.apk"] = json("next candidate");
     expect(Exit.isFailure(await reconcile())).toBe(true);
-    delete channel.assets["alpha-phone-143.apk"];
+    delete channel.assets["alpha-phone-1000000000.apk"];
     const resumed = await reconcile();
     expect(Exit.isSuccess(resumed) && resumed.value).toMatchObject({ stage: "Published", pointer: 142, pointerRead: true });
     expect(Exit.isSuccess(await reconcile())).toBe(true);
     expect(channel.uploads).toEqual(writesAfterPublication);
     const untouched = qualified(144);
     expect(Exit.isFailure(await Effect.runPromiseExit(reconcilePublication({ ...untouched, port: channel.port })))).toBe(true);
+    const ambiguous = qualified(145);
+    const lostResponse = { ...channel.port, upload: (file: string, name: string, clobber: boolean) => Effect.gen(function* () {
+      yield* channel.port.upload(file, name, clobber);
+      if (name === "alpha-update-stable.json") return yield* new ReleaseRefused({ message: "upload response disconnected" });
+    }) };
+    expect(await published(ambiguous, lostResponse)).toMatchObject({ ok: false });
+    expect(ambiguous.run.history.at(-1)).toMatchObject({ type: "beginPointerMove" });
+    const recoveredIntent = await Effect.runPromiseExit(reconcilePublication({ ...ambiguous, port: channel.port }));
+    expect(Exit.isSuccess(recoveredIntent) && recoveredIntent.value).toMatchObject({ stage: "Published", pointer: 145, pointerRead: true });
+    const recordIntent = () => releasedOver(channel.port)("record", "--run", ambiguous.file, "--manifest", ambiguous.manifestFile);
+    const savedSigner = readFileSync(recordFile, "utf8");
+    write(directory, "release-signer.json", { ...JSON.parse(savedSigner) as object, lastRelease: { versionCode: 146 } });
+    expect(await recordIntent()).toMatchObject({ ok: false });
+    writeFileSync(recordFile, savedSigner);
+    expect(await recordIntent()).toMatchObject({ ok: true, value: { lastRelease: { versionCode: 145 }, state: { stage: "Recorded" } } });
+    writeFileSync(recordFile, savedSigner);
+    expect(await recordIntent()).toMatchObject({ ok: true, value: { lastRelease: { versionCode: 145 }, state: { stage: "Recorded" } } });
+    expect((JSON.parse(readFileSync(ambiguous.file, "utf8")) as { taken: Channel.Event[] }).taken.filter((event) => event.type === "record")).toHaveLength(1);
   });
 
   // spec/release/index.md, "A manifest names the release by a version name of 1 to 64 characters with no control character, and by notes of at most 500, as phones show them"

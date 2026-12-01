@@ -66,7 +66,7 @@ const USAGE = [
   "pnpm release os-plan --plan FILE --plan-sha256 HEX",
   "pnpm release os-sign --plan FILE --plan-sha256 HEX --target-files FILE --ota-tools FILE --work NEW_DIR [--scratch TMPFS_DIR]",
   "pnpm release os-manifest --ota FILE --asset NAME --out NEW_FILE [--receipt FILE] [--tag TAG]",
-  "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--execute|--reconcile]",
+  "pnpm release os-publish --run FILE --ota FILE --manifest FILE [--execute]",
   "pnpm release os-status [--run FILE] [--min-timestamp N] [--manifest FILE]",
 ].join("\n");
 
@@ -91,7 +91,7 @@ const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 const sha256File = (file: string) => sha256(readFileSync(file));
 const hours = () => Math.floor(Date.now() / 3_600_000);
 
-interface SignerRecord { readonly signerSha256: string; readonly lastRelease?: { readonly versionCode: number | null }; readonly apkSigningRotation?: unknown }
+interface SignerRecord { readonly signerSha256: string; readonly lastRelease?: { readonly versionCode: number | null; readonly versionName?: string | null; readonly recordedAt?: string | null }; readonly apkSigningRotation?: unknown }
 const signerRecord = (file: string = SIGNER) => JSON.parse(readFileSync(file, "utf8")) as SignerRecord;
 /** The release signer Alpha enrolled: its one key. */
 const reviewedSigner = () => signerRecord().signerSha256;
@@ -501,7 +501,7 @@ const launcherPointer = (port: ChannelPort) => Effect.gen(function* () {
 
 /** The versions of the APKs the channel keeps, `alpha-phone-<version>.apk`, whoever uploaded them. */
 const retainedVersions = (names: readonly string[]) =>
-  names.flatMap((name) => /^alpha-phone-([1-9][0-9]{0,8})\.apk$/.exec(name)?.[1] ?? []).map(Number);
+  names.flatMap((name) => /^alpha-phone-([1-9][0-9]{0,9})\.apk$/.exec(name)?.[1] ?? []).map(Number).filter((version) => version <= 2_100_000_000);
 
 /** Whether a keystore is held as the protected environment holds it: an absolute, owner-only file outside every Git tree, with its password given. */
 function guardedKeystore(file: string) {
@@ -530,8 +530,8 @@ function replayedPublication(run: LauncherPublication["run"]): boolean {
     const event = Channel.parseEvent(raw);
     if (event === undefined || !Channel.enabled(state, event)) return false;
     state = Channel.step(state, event);
-    if (event.type === "movePointer") moved = true;
-    else if (event.type !== "readBack" && event.type !== "confirmPublication") moved = false;
+    if (event.type === "beginPointerMove" || event.type === "movePointer") moved = true;
+    else if (event.type !== "readBack" && event.type !== "confirmPublication" && event.type !== "record") moved = false;
   }
   return moved && isDeepStrictEqual(state, run.state);
 }
@@ -544,22 +544,26 @@ const exactLauncherApk = ({ port, run, read }: LauncherPublication) => Effect.ge
 const launcherInventory = (port: ChannelPort, number: number) => Effect.gen(function* () {
   const name = `alpha-phone-${number}.apk`;
   const listed = yield* port.listed;
-  return { present: listed.includes(name), otherFloor: retainedFloor(retainedVersions(listed.filter((asset) => asset !== name))) };
+  return { present: listed.includes(name), apkDigest: yield* port.assetDigest(name), otherFloor: retainedFloor(retainedVersions(listed.filter((asset) => asset !== name))) };
+});
+
+const exactLauncherChannel = (port: ChannelPort, number: number, manifestDigest: string, apkDigest: string) => Effect.gen(function* () {
+  const inventory = yield* launcherInventory(port, number);
+  const pointer = yield* launcherPointer(port);
+  return inventory.present && inventory.otherFloor < number && inventory.apkDigest === apkDigest &&
+    pointer.version === number && pointer.digest === manifestDigest && (yield* port.assetDigest(channelManifest)) === manifestDigest;
 });
 
 /** Confirms a protected publication from its original event history and fresh, read-only channel evidence. */
 export const reconcilePublication = (publication: LauncherPublication) => Effect.gen(function* () {
   const { run, port, manifestFile } = publication;
   const { number, stage } = run.state;
-  if ((stage !== "Verified" && stage !== "Published") || !replayedPublication(run)) {
+  if ((stage !== "Verified" && stage !== "Published" && stage !== "Recorded") || !replayedPublication(run)) {
     return yield* new ReleaseRefused({ message: "the release history does not prove a previous pointer move for this candidate" });
   }
   const digest = yield* attempt(() => sha256File(manifestFile));
   if (!(yield* exactLauncherApk(publication))) return yield* new ReleaseRefused({ message: "the retained APK differs from the admitted APK" });
-  const inventory = yield* launcherInventory(port, number);
-  const after = yield* launcherPointer(port);
-  if (!inventory.present || inventory.otherFloor >= number || after.version !== number || after.digest !== digest ||
-      (yield* port.assetDigest(channelManifest)) !== digest) {
+  if (!(yield* exactLauncherChannel(port, number, digest, publication.read.sha256))) {
     return yield* new ReleaseRefused({ message: "the retained inventory, origin and anonymous manifest do not confirm the archived release" });
   }
   if (stage === "Verified") return yield* attempt(() => run.take({ type: "confirmPublication", priorMove: true, exact: true }));
@@ -568,7 +572,7 @@ export const reconcilePublication = (publication: LauncherPublication) => Effect
 });
 
 /** Uploads the qualified APK and moves the pointer once, then waits for the ordinary anonymous URL to serve the exact manifest. */
-export const publishRelease = (publication: LauncherPublication, delays: readonly number[] = [1000, 2000, 4000, 8000, 15000, 30000, 60000, 60000]) => Effect.gen(function* () {
+export const publishRelease = (publication: LauncherPublication, delays: readonly number[] = [2000, 3000, 5000, 10000, 15000, 15000, 20000, 20000]) => Effect.gen(function* () {
   const { run, port, apk, manifestFile, read } = publication;
   const number = run.state.number;
   const name = `alpha-phone-${number}.apk`;
@@ -594,9 +598,10 @@ export const publishRelease = (publication: LauncherPublication, delays: readonl
   }
   const final = yield* launcherInventory(port, number);
   const before = yield* launcherPointer(port);
-  const move = { type: "movePointer" as const, present: final.present, unchanged: final.otherFloor < number &&
+  const move = { type: "movePointer" as const, present: final.present && final.apkDigest === read.sha256, unchanged: final.otherFloor < number &&
     before.digest === initial.digest && (yield* port.assetDigest(channelManifest)) === initial.digest };
   if (!run.can(move)) return yield* new ReleaseRefused({ message: `the manifest is not moved: ${JSON.stringify(move)} at ${JSON.stringify(run.state)}` });
+  yield* attempt(() => run.take({ ...move, type: "beginPointerMove" }));
   yield* port.upload(manifestFile, channelManifest, true);
   yield* attempt(() => run.take(move));
   let last: number | undefined;
@@ -613,7 +618,7 @@ export const publishRelease = (publication: LauncherPublication, delays: readonl
     if (after.version === number) {
       if (after.digest !== digest) return yield* new ReleaseRefused({ message: "the served manifest for this version differs from the qualified manifest" });
       const finalInventory = yield* launcherInventory(port, number);
-      if (!finalInventory.present || finalInventory.otherFloor >= number || (yield* port.assetDigest(channelManifest)) !== digest) {
+      if (!finalInventory.present || finalInventory.otherFloor >= number || finalInventory.apkDigest !== read.sha256 || (yield* port.assetDigest(channelManifest)) !== digest) {
         return yield* new ReleaseRefused({ message: "the retained inventory or origin changed while reading back the launcher" });
       }
       return yield* attempt(() => run.take({ type: "readBack", named: number }));
@@ -1033,12 +1038,33 @@ const commands = {
   record: (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
     const [file = "", manifestFile = ""] = yield* attempt(() => flags(argv, ["run", "manifest"]).need("run", "manifest"));
     const run = yield* attempt(() => runOf(file));
+    const { number, stage } = run.state;
+    const manifest = yield* attempt(() => JSON.parse(readFileSync(manifestFile, "utf8")) as Partial<Offer> & { readonly versionName?: string });
+    const digest = yield* attempt(() => sha256File(manifestFile));
+    if ((stage !== "Recorded" && !run.can({ type: "record" })) || !replayedPublication(run) || manifest.versionCode !== number ||
+        manifest.apkUrl !== apkUrl(number) || typeof manifest.sha256 !== "string" ||
+        !(yield* exactLauncherChannel(port, number, digest, manifest.sha256))) {
+      return yield* new ReleaseRefused({ message: "the protected ledger and current channel do not confirm this exact release for recording" });
+    }
+    const served = yield* port.read(apkUrl(number), maxApkBytes);
+    if (served.sha256 !== manifest.sha256 || served.size !== manifest.sizeBytes) {
+      return yield* new ReleaseRefused({ message: "the anonymously served APK does not match the publication being recorded" });
+    }
     return yield* attempt(() => {
-      const manifest = JSON.parse(readFileSync(manifestFile, "utf8")) as { readonly versionCode?: number; readonly versionName?: string };
-      if (manifest.versionCode !== run.state.number) throw new ReleaseRefused({ message: `${manifestFile} names ${manifest.versionCode}, not ${run.state.number}` });
-      const state = run.take({ type: "record" });
-      const lastRelease = { versionCode: state.number, versionName: manifest.versionName ?? null, recordedAt: new Date().toISOString().slice(0, 10) };
-      writeFileSync(port.recordFile, `${JSON.stringify({ ...signerRecord(port.recordFile), lastRelease }, null, 2)}\n`);
+      const signer = signerRecord(port.recordFile);
+      if ((signer.lastRelease?.versionCode ?? 0) > number) throw new ReleaseRefused({ message: "a higher launcher release is already recorded" });
+      const lastRelease = signer.lastRelease?.versionCode === number && signer.lastRelease.versionName === (manifest.versionName ?? null) &&
+        signer.lastRelease.recordedAt ? signer.lastRelease : { versionCode: number, versionName: manifest.versionName ?? null, recordedAt: new Date().toISOString().slice(0, 10) };
+      if (!isDeepStrictEqual(lastRelease, signer.lastRelease)) {
+        const partial = `${port.recordFile}.${randomBytes(8).toString("hex")}.partial`;
+        try {
+          writeFileSync(partial, `${JSON.stringify({ ...signer, lastRelease }, null, 2)}\n`, { flag: "wx" });
+          renameSync(partial, port.recordFile);
+        } finally {
+          rmSync(partial, { force: true });
+        }
+      }
+      const state = stage === "Recorded" ? run.state : run.take({ type: "record" });
       return { lastRelease, state };
     });
   }),
