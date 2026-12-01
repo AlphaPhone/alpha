@@ -336,7 +336,7 @@ describe("startup", () => {
       const { alpha, close } = await openOver(accountPlatform(upgradedAccount(kept, () => canCommit)), startupMounts());
       const guarded = opening === "uncommitted" || opening === "damaged";
       await until(alpha, alpha.runtime, Preferences, (state) => state.document.read.status === (guarded ? "Failed" : "Loaded"));
-      const prefs = await alpha.runtime.runPromise(Preferences.use((service) => service.get()));
+      const prefs = await alpha.runtime.runPromise(Effect.flatMap(Preferences, (service) => service.get()));
       const shares = opening === "split" ? ["BrowserPage", "TelegramContext", "SlackContext"] : choices.shares;
       expect([prefs.document.read.status, prefs.askFirst, prefs.images, prefs.shares], opening)
         .toEqual([guarded ? "Failed" : "Loaded", true, false, guarded ? [] : shares]);

@@ -2,10 +2,9 @@
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import type { AgentGoogle, Effect as Out, Event, Look, Sender, Theme } from "../../gen/app__settings__preferences.effect.vibe"
-import { type Appearance, type Choices, appearanceDocument, choicesDocument, fresh, preferenceKeys as keys } from "../platform/preferenceDocuments.vibe"
 import * as Pages from "../../gen/app__settings.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { Device, subscribeSharedPreferences } from "../platform/index.vibe"
+import { Device, type DeviceChoices as Choices, type SavedAppearance as Appearance, appearanceDocument, choicesDocument, newPhonePreferences as fresh, preferenceKeys as keys, subscribeSharedPreferences } from "../platform/index.vibe"
 import { type Due, type Job, answer, applying, contained, due, following, hearing, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 
 module web {
