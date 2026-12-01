@@ -137,14 +137,22 @@ errors in subscribers, since Node reports a thrown subscriber error as an uncaug
 Publishing a voice-qualified launcher from `main` queues the private Pixel 10a build and full-image signing workflow. Follow [Cut a Pixel release from GitHub](docs/development.md#cut-a-pixel-release-from-github) for first-time GCP setup, build and signing approvals, and the separate physical QA and OS publication steps.
 
 Alpha's launcher uses the [Release workflow](.github/workflows/release.yml) and the
-[release spec](spec/release/index.md). A push to `main` or `develop` builds an unsigned
-candidate. Use the successful `main` candidate from the exact reviewed commit.
+[release spec](spec/release/index.md). A push to `main` queues a protected
+`prepare` run for its exact commit. Approve the `release` environment for this build.
+The main push's run number determines the launcher version. Its Telegram registration
+is embedded in the Android APK. Android CI, emulator, and resident builds use
+credential-free inputs for their downloadable APKs.
 
-1. Read its signing plan and verify the plan and unsigned APK digests. The candidate
-   artifact is retained for one day. Dispatch the workflow on `main` with
-   `operation=deliver`, the candidate run ID and `plan-sha256`. Approve the protected
-   `release` environment. The signed APK goes to private Google Cloud Storage and the
-   run retains its receipt, including the exact object generation and signed APK digest.
+1. Read the successful prepare run's signing plan and unsigned receipt. Compare the
+   source commit, version, unsigned APK digest and plan digest to the candidate you
+   reviewed. Actions keeps these JSON records for one day. The unsigned APK is
+   stored separately in private Google Cloud Storage, pinned to the object generation.
+   Dispatch `operation=deliver` on `main` with the protected prepare run ID, its
+   attempt and the reviewed `plan-sha256`. Approve the `release` environment.
+   Delivery fetches the verified unsigned bytes, signs them, and records a new private
+   object generation and signed APK digest. The signed delivery receipt retains the
+   unsigned receipt, including the source push and protected build attempts, for Pixel
+   provenance checks.
 2. Give the device operator scoped read access to that generation or a private authenticated
    download. Verify the downloaded APK's signer and digest, then qualify its voice on the
    phone. Serve the content-free
@@ -157,12 +165,12 @@ candidate. Use the successful `main` candidate from the exact reviewed commit.
    resulting release floor in `apps/app/aosp/signing/release-signer.json` in a reviewed
    pull request.
 
-The candidate run summary contains the signing plan hash. Set `CANDIDATE_RUN` and
-`REVIEWED_PLAN_SHA256` from the candidate you reviewed, then dispatch private delivery.
+Set `CANDIDATE_RUN`, `CANDIDATE_ATTEMPT`, and `REVIEWED_PLAN_SHA256` from the
+protected prepare run you reviewed, then dispatch private delivery.
 
 ```sh
 gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=deliver \
-  -f candidate="$CANDIDATE_RUN" -f plan-sha256="$REVIEWED_PLAN_SHA256"
+  -f candidate="$CANDIDATE_RUN" -f attempt="$CANDIDATE_ATTEMPT" -f plan-sha256="$REVIEWED_PLAN_SHA256"
 ```
 
 When delivery completes, set `DELIVERY_RUN` and `DELIVERY_ATTEMPT` from its run page.

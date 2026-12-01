@@ -232,6 +232,21 @@ describe("Qualify and publish a release", () => {
       "try: p.verify_github_candidate(plan, api('other/alpha'))",
       "except ValueError: bad = True",
       "assert bad",
+      "import json, subprocess",
+      "from unittest.mock import patch",
+      "source = {'pushRun': '100', 'pushAttempt': '2', 'sourceSha': commit, 'version': 1125}",
+      "def github(args, **options):",
+      "  run_id, *rest = args[-1].split('/runs/')[1].split('/')",
+      "  row = api('AlphaPhone/alpha')('/attempts/fixture')",
+      "  row.update(id=int(run_id), run_attempt=int(rest[-1]) if rest else 1, event='push' if run_id == '100' else 'workflow_dispatch', path='.github/workflows/release.yml')",
+      "  return subprocess.CompletedProcess(args, 0, stdout=json.dumps(row).encode())",
+      "unsigned = {**source, 'prepareRun': '101', 'prepareAttempt': '3', 'bucket': p.PRIVATE_APK_BUCKET, 'object': p.launcher_object(source, '101', '3'), 'generation': '12', 'bytes': 100, 'sha256': sha, 'planSha256': sha}",
+      "with patch('subprocess.run', side_effect=github):",
+      "  assert p.delivery_source({'candidateRunId': 100}) == commit",
+      "  assert p.delivery_source({'candidateRunId': 101, 'number': 1125, 'unsignedCandidate': unsigned}) == commit",
+      "  try: p.delivery_source({'candidateRunId': 101})",
+      "  except ValueError: pass",
+      "  else: raise AssertionError('a prepare run was admitted as a legacy source push')",
     ].join("\n")], { cwd: place("../.."), encoding: "utf8" });
     expect(checkProducer).toBe("");
   });
@@ -444,6 +459,36 @@ describe("Build a candidate and sign it (spec/release/index.md, \"Story: Build a
     // spec/release/index.md, "A signing plan names the attempt it was made from, and is reviewed before use"
     const planned = await released("plan", "--run", run, "--apk", unsigned, "--out", join(directory, "plan.json"));
     const planSha256 = planned.ok ? String(planned.value.planSha256) : "";
+    copyFileSync(join(directory, "plan.json"), join(mirror, "plan.json"));
+    const stored = JSON.parse(execFileSync("python3", ["-c", `
+import io, json, sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, 'scripts/ci')
+import app_update_producer as producer
+directory = Path(sys.argv[1])
+source = {"pushRun": "1234", "pushAttempt": "1", "sourceSha": "a" * 40, "version": 122}
+obj = producer.launcher_object(source, "5678", "1")
+apk = (directory / Path(obj).name).read_bytes()
+metadata = json.dumps({"bucket": producer.PRIVATE_APK_BUCKET, "name": obj, "size": str(len(apk)), "generation": "10"}).encode()
+def reply(status, body):
+    stream = io.BytesIO(body)
+    stream.status = status
+    return stream
+with patch("http.client.HTTPSConnection") as connection:
+    transport = connection.return_value
+    transport.getresponse.side_effect = [reply(200, metadata), reply(200, apk), reply(412, b""), reply(200, metadata), reply(200, apk), reply(200, b"x" * len(apk))]
+    producer.mirror_launcher(directory, source, "5678", "1")
+    receipt = json.loads((directory / "unsigned-receipt.json").read_bytes())
+    producer.mirror_launcher(directory, source, "5678", "1")
+    try:
+        producer.read_launcher(obj, receipt["generation"], len(apk), receipt["sha256"])
+    except ValueError:
+        print(json.dumps(receipt))
+    else:
+        raise AssertionError("damaged candidate was accepted")
+`, mirror], { cwd: place("../.."), env: { ...process.env, TOKEN: "fixture", PYTHONDONTWRITEBYTECODE: "1" }, encoding: "utf8" })) as unknown;
+    expect(stored).toMatchObject({ generation: "10", sha256: digest("unsigned candidate bytes"), planSha256, prepareRun: "5678", sourceSha: "a".repeat(40) });
     expect(await released("review", "--run", run, "--plan", join(directory, "plan.json"), "--plan-sha256", digest("another plan"))).toMatchObject({ ok: false, tag: "ReleaseRefused" });
     expect(await released("review", "--run", run, "--plan", join(directory, "plan.json"), "--plan-sha256", planSha256)).toMatchObject({ ok: true, value: { stage: "Planned", reviewed: true, plan: 1 } });
     // spec/release/index.md, "Signing happens only in the protected environment, from the reviewed plan of the same attempt, with one signer and no key rotation": a keystore inside the working tree is not the protected one.
