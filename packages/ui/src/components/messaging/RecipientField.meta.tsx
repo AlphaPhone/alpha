@@ -2,7 +2,7 @@ import { expect, fn, userEvent, within } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
 import type { RecipientFieldProps } from "./RecipientField.tsx";
 
-const onSelect = fn();
+const onKey = fn();
 const onRemove = fn();
 
 export const meta: ComponentMeta<RecipientFieldProps> = {
@@ -14,8 +14,9 @@ export const meta: ComponentMeta<RecipientFieldProps> = {
     query: "",
     placeholder: "Name or number",
     onQuery: fn(),
-    onSelect,
+    onSelect: fn(),
     onRemove,
+    onKey,
     onCommit: fn(),
   },
   examples: {
@@ -25,11 +26,11 @@ export const meta: ComponentMeta<RecipientFieldProps> = {
   },
   play: {
     Default: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
-      onSelect.mockClear();
+      onKey.mockClear();
       const field = within(canvasElement);
       await userEvent.click(field.getByRole("textbox", { name: "To" }));
       await userEvent.keyboard("{Backspace}");
-      await expect(onSelect).toHaveBeenLastCalledWith("+14155550188");
+      await expect(onKey).toHaveBeenLastCalledWith("Backspace");
     },
     Selected: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       onRemove.mockClear();

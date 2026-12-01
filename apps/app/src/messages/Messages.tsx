@@ -7,7 +7,7 @@ import { ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Circ
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
 import { clear, liveCall } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
-import { content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, smsNeeded, stampsMessage, threadsFailed } from "../../gen/app__messages.ts";
+import { addsRecipient, content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, smsNeeded, stampsMessage, tagChangeAfter, threadsFailed, toIsFull } from "../../gen/app__messages.ts";
 import { useMachine as useMessages } from "../../gen/app__messages.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
@@ -871,18 +871,29 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     if (can(openContacts)) void send(openContacts);
     else if (can({ type: "findChoices" })) void send({ type: "findChoices" });
   };
+  const search = (text: string) => {
+    setQuery(text);
+    setSelected(undefined);
+    lookFor(text);
+  };
   const address = (numbers: ReadonlyArray<string>) => {
     if (!editable) return;
     if (prefill !== undefined) discardHandoff();
     setSelected(undefined);
     saveText(fresh.visit, { to: recipientList(numbers) });
   };
+  // spec/app/messages/index.md, "To takes a number once, up to the phone's limit, and says when it is full"
   const add = (...numbers: ReadonlyArray<string>) => {
-    const extra = numbers.filter((number, at) => !picked(number) && numbers.findIndex((one) => sameNumber(one, number)) === at).slice(0, MMS_MAX_RECIPIENTS - chosen.length);
-    if (extra.length > 0) address([...chosen, ...extra]);
-    if (query !== "") {
-      setQuery("");
-      lookFor("");
+    const { to, left } = numbers.reduce<{ to: ReadonlyArray<string>; left: ReadonlyArray<string> }>((so, number) => {
+      const already = so.to.some((one) => sameNumber(one, number));
+      if (addsRecipient(so.to.length, MMS_MAX_RECIPIENTS, already)) return { ...so, to: [...so.to, number] };
+      return already ? so : { ...so, left: [...so.left, number] };
+    }, { to: chosen, left: [] });
+    if (to.length > chosen.length) address(to);
+    const rest = left.join(", ");
+    if (rest !== "" || query !== "") {
+      setQuery(rest);
+      lookFor(rest);
     } else if (can(openContacts)) void send(openContacts);
   };
   const remove = (number: string) => address(chosen.filter((one) => one !== number));
@@ -894,9 +905,24 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     const first = state.picker.status === "Loaded" && held.typed === parts[0] ? rows.find((row) => !row.on) : undefined;
     if (parts.length > 0 && numbers.length === parts.length) add(...numbers);
     else if (parts.length === 1 && first !== undefined) add(first.phone);
-    else setQuery(text.replace(/[,;]\s*$/u, ""));
+    else search(text.replace(/[,;]\s*$/u, ""));
   };
-  const full = chosen.length >= MMS_MAX_RECIPIENTS;
+  const typing = (text: string) => {
+    if (/[,;]/u.test(text)) commit(text);
+    else search(text);
+  };
+  // spec/app/messages/index.md, "Backspace in an empty To field selects the last tag, and a second Backspace removes it"
+  const pressed = (key: "Backspace" | "Other") => {
+    const change = tagChangeAfter(tags.length, selected !== undefined, query !== "", key === "Backspace" ? "Backspace" : "OtherKey");
+    switch (change) {
+      case "SelectLastTag": setSelected(tags.at(-1)?.key); break;
+      case "RemoveSelectedTag": if (selected !== undefined) remove(selected); break;
+      case "UnselectTag": setSelected(undefined); break;
+      case "KeepTags": break;
+      default: { const _exhaustive: never = change; return _exhaustive; }
+    }
+  };
+  const full = toIsFull(chosen.length, MMS_MAX_RECIPIENTS);
   const offerTyped = !full && typedNumber !== undefined && !picked(typedNumber) && !rows.some((row) => sameNumber(row.phone, typedNumber));
   const allow = { type: "allow", need: "ContactsAccess" } as const;
   const settings = { type: "goToSettings", need: "ContactsAccess" } as const;
@@ -905,11 +931,12 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
       <header data-alpha-navigation-header className={cn(header, "items-start pr-3 pb-2", messagesTop)}>
         {can({ type: "back" }) && <Button variant="ghost" size="icon" aria-label="Back" disabled={textSave?.status === "Saving"} onClick={() => void send({ type: "back" })}><ChevronLeft /></Button>}
         <RecipientField tags={tags} selected={selected} query={query} placeholder="Name or number" readOnly={!editable} inputRef={inputRef}
-          onQuery={(text) => { setQuery(text); setSelected(undefined); lookFor(text); }}
-          onSelect={(key) => { setSelected(key); if (key !== undefined) inputRef.current?.focus(); }}
-          onRemove={remove} onCommit={commit}
+          onQuery={typing}
+          onSelect={(key) => { setSelected(key); inputRef.current?.focus(); }}
+          onRemove={remove} onKey={pressed} onCommit={commit}
           onFocus={() => { if (can(openContacts)) { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ typed: query.trim() }))); void send(openContacts); } }} />
       </header>
+      {full && <p role="status" className={`${notice} px-3`}>{`To is full: a group message goes to at most ${MMS_MAX_RECIPIENTS} people`}</p>}
       <div data-alpha-messages-picks className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain pb-2">
         {showList && <>
           {offerTyped && typedNumber !== undefined && <button type="button" className={contactRow} onClick={() => add(typedNumber)}>
