@@ -96,6 +96,7 @@
     "eslint-plugin-better-tailwindcss": "catalog:",
     "eslint-plugin-boundaries": "catalog:",
     "eslint-plugin-react-hooks": "catalog:",
+    "eslint-plugin-react-refresh": "catalog:",
     "happy-dom": "catalog:",
     "jscpd": "catalog:",
     "jsdom": "catalog:",
