@@ -238,8 +238,7 @@
         "/api/messages/reply-draft",
         "/api/telegram/account/",
         "/api/views/",
-        "/api/client-devices/",
-        "/api/telegram/account/"
+        "/api/client-devices/"
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": ["messaging-sessions:telegram:v2"],
@@ -269,8 +268,7 @@
         "/api/messages/reply-draft",
         "/api/slack/",
         "/api/views/",
-        "/api/client-devices/",
-        "/api/slack/"
+        "/api/client-devices/"
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": ["messaging-sessions:slack:v2"],
