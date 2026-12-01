@@ -46,13 +46,15 @@ effect function readStoredSignIn(check: number): Session.Event!!(Cloud | Account
   if (Option.isNone(status)) {
     return { type: "signInRead", ticket: check, ok: false, account: 0, authority: "", endsAt: 0 }
   }
-  const base = identityFromSignInAccount(status.value.account)
-  if (base === undefined) {
+  const account = status.value.account
+  const base = identityFromSignInAccount(account)
+  if (account.kind !== "signedIn" || base === undefined) {
     if (Session.canSignInRead(try session.get(), check, 0)) try shelf.update((now) => ({ ...now, identity: undefined }))
     return { type: "signInRead", ticket: check, ok: true, account: 0, authority: "", endsAt: 0 }
   }
   const cloud = try Cloud
-  const profile = timeout(tryPromise(() => cloud.clientFor(base.credentialId).account()), "5 seconds") catch () => undefined
+  const profileClient = cloud.clientFor(account.credentialId) ?? cloud.client
+  const profile = timeout(tryPromise(() => profileClient.account()), "5 seconds") catch () => undefined
   const enriched = {
     ...base,
     email: profile?.email?.trim() ?? base.email,
