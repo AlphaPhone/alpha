@@ -286,7 +286,7 @@ pure def readBackAnswered(c: Composer, ticket: int, ok: bool, wasSent: bool, by:
 A message sent directly to a channel posts there with reply broadcasting off.
 For a thread reply, the choice records whether Slack also posts it to the parent
 channel. Moving to another target or switching the choice after tapping Send
-preserves the recorded target and broadcast choice.
+leaves the recorded broadcast choice as it was.
 
 ```quint
 pure def alwaysSendBroadcastOnlyInThread(c: Composer): bool =

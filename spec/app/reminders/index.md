@@ -593,10 +593,12 @@ pure def applySync(s: Reminders, syncedLists: List[ListEntry], nextListId: int, 
 ### A write ends as the agent answered it, a completion the agent refused is put back and its Undo goes, and a write the agent did not confirm reads the agent's reminders again
 
 A change shows at once, before the agent has answered it. When the agent
-refused it, or it never left the phone, Alpha puts back what Reminders showed
-before the change and says it could not save it; when Alpha cannot tell
-whether the agent kept it, it says so. Either way the next read shows what
-the agent holds, so a change is never shown as saved and then silently gone.
+refused a completion whose Undo is still held, or it never left the phone,
+Alpha puts the reminder back as it was, drops that Undo and says it could not
+save it; any other change the agent refused is set right by the next read.
+When Alpha cannot tell whether the agent kept a change, it says so. Either
+way the next read shows what the agent holds, so a change is never shown as
+saved and then silently gone.
 
 ```quint
 pure def canWriteAnswered(s: Reminders, attemptId: int): bool = A::canConclude(s.write, attemptId)
