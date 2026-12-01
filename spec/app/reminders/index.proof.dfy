@@ -15,7 +15,7 @@ lemma FilterPartition<T>(p: T -> bool, q: T -> bool, xs: seq<T>)
 }
 
 lemma lawSmartCountsConsistent_ensures(items: seq<ItemEntry>, clock: Clock)
-  ensures lawSmartCountsConsistent(items, clock) == true
+  ensures (lawSmartCountsConsistent(items, clock) == true)
 {
   var pOver := (it: ItemEntry) => isOverdue(it, clock);
   var pToday := (it: ItemEntry) => isToday(it, clock);
@@ -773,6 +773,30 @@ lemma forgetItem_ensures(s: Reminders, itemId: int)
       var it :| it in s.items && it.id == id;
       ProofLib.FilterMember(p, s.items, it);
     }
+  }
+}
+
+lemma writeAnswered_ensures(s: Reminders, attemptId: int, confirmed: bool, known: bool)
+  ensures (inv(s) ==> canWriteAnswered(s, attemptId) ==> alwaysDefaultListExists(writeAnswered(s, attemptId, confirmed, known).state))
+  ensures (inv(s) ==> canWriteAnswered(s, attemptId) ==> alwaysEveryItemWellFormed(writeAnswered(s, attemptId, confirmed, known).state))
+  ensures (inv(s) ==> canWriteAnswered(s, attemptId) ==> alwaysSelectedItemExists(writeAnswered(s, attemptId, confirmed, known).state))
+  ensures (inv(s) ==> canWriteAnswered(s, attemptId) ==> alwaysHiddenExactlyWhileDeleteHeld(writeAnswered(s, attemptId, confirmed, known).state))
+  ensures (inv(s) ==> canWriteAnswered(s, attemptId) ==> alwaysActiveCustomListExists(writeAnswered(s, attemptId, confirmed, known).state))
+  ensures (inv(s) ==> canWriteAnswered(s, attemptId) ==> stepBackShowsLists(s, "writeAnswered", writeAnswered(s, attemptId, confirmed, known).state))
+  ensures (inv(s) ==> canWriteAnswered(s, attemptId) ==> stepLeavesOverview(s, "writeAnswered", writeAnswered(s, attemptId, confirmed, known).state))
+  ensures (inv(s) ==> canWriteAnswered(s, attemptId) ==> stepDeleteOnlyOnExpire(s, "writeAnswered", writeAnswered(s, attemptId, confirmed, known).state, writeAnswered(s, attemptId, confirmed, known).out))
+  ensures (inv(s) ==> canWriteAnswered(s, attemptId) ==> stepUndoRestoresExactState(s, "writeAnswered", writeAnswered(s, attemptId, confirmed, known).state))
+  ensures (inv(s) ==> canWriteAnswered(s, attemptId) ==> stepDeleteListKeepsItemsValid(s, "writeAnswered", writeAnswered(s, attemptId, confirmed, known).state))
+  ensures (inv(s) ==> canWriteAnswered(s, attemptId) ==> stepNoSentWriteAfterRestart(s, "writeAnswered", writeAnswered(s, attemptId, confirmed, known).state, writeAnswered(s, attemptId, confirmed, known).out))
+  ensures (inv(s) ==> canWriteAnswered(s, attemptId) ==> stepRecurringCompleteAdvancesDue(s, "writeAnswered", writeAnswered(s, attemptId, confirmed, known).state))
+{
+  if inv(s) && canWriteAnswered(s, attemptId) && refusedCompletion(s, attemptId, confirmed, known) {
+    ItemsUniqueFromCounts(s.items);
+    ItemOfMember(s.items, s.undoData.itemId);
+    var cur := itemOf(s.items, s.undoData.itemId);
+    var prior := cur.(completed := s.undoData.prevCompleted, dueDay := s.undoData.prevDueDay, snoozedUntil := s.undoData.prevSnoozedUntil, revision := cur.revision + 1);
+    PutItemPreserves(s.items, s.lists, s.nextItemId, prior);
+    ItemsCountsFromUnique(writeAnswered(s, attemptId, confirmed, known).state.items);
   }
 }
 

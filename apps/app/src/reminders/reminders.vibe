@@ -13,7 +13,7 @@ import { Device } from "../platform/index.vibe"
 import { PhoneReminders } from "../platform/index.vibe"
 import { ask, attempted, attemptedWith, outcomeOf } from "../platform/index.vibe"
 import { Attempts, fresh } from "../runtime/index.vibe"
-import { type Job, answer, applying, contained, due, hearing, reacting, started, stop, together, untimed } from "../runtime/index.vibe"
+import { type Job, answer, applying, contained, due, filledStore, hearing, reacting, started, stop, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { buildMachineSyncArgs, reminderAlerts, syncAlertsWithSnapshot } from "./alerts.vibe"
 import { clearPersistedDraft, reminderEditor } from "./editor.vibe"
@@ -40,6 +40,8 @@ import {
   normalizeSnapshot,
   priorityToSpec,
   recurrenceToSpec,
+  type RemindersStoreApi,
+  type RemindersStoreView,
 } from "./store.ts"
 
 const NumbersSchema = Schema.fromJsonString(Schema.Struct({
@@ -178,7 +180,7 @@ effect function commitChange(
     return false
   }
   const after = try (try Reminders.Machine).get()
-  try showChange(nextAttempt, persistAndBroadcast(nextSnapshot, now, after.nextListId, after.nextItemId))
+  try showChange(nextAttempt, now, (store) => store.replace(nextSnapshot, null, after.nextListId, after.nextItemId))
   return true
 }
 
@@ -373,7 +375,7 @@ effect function commitDeleteWrite(
       items: current.items.filter((item) => item.id !== held.itemId),
     }
     const state = try (try Reminders.Machine).get()
-    try showChange(attemptId, persistAndBroadcast(next, now, state.nextListId, state.nextItemId))
+    try showChange(attemptId, now, (store) => store.replace(next, null, state.nextListId, state.nextItemId))
     const outcome = try attempted(Agent, HttpClientRequest.delete(`/api/alpha/reminders/items/${encodeURIComponent(held.itemId)}`), attemptId)
     return try concluded(attemptId, outcome)
   }
@@ -408,12 +410,13 @@ effect function sendChecked(event: Event): boolean!!Reminders.Machine {
 }
 
 /** Show the change of attempt `attemptId` at once, remembering what Reminders showed before it so a refusal can put that back. */
-effect function showChange<A, E, R>(attemptId: number, show: A!E!R): A!E!(R | RemindersShelf | RemindersLedger) {
+effect function showChange(attemptId: number, now: number, show: (store: RemindersStoreApi) => RemindersStoreView) {
   const store = (try RemindersShelf).store
+  const ledger = try RemindersLedger
   const before = store.snapshot()
-  const shown = try show
-  ;(try RemindersLedger).shown.set(attemptId, { before, wrote: store.snapshot().snapshot })
-  return shown
+  const shown = show(store)
+  ledger.shown.set(attemptId, { before, wrote: shown.snapshot })
+  try persistViewAndBroadcast(shown, now)
 }
 
 // spec/app/reminders/index.md, "A write ends as the agent answered it, a completion the agent refused is put back and its Undo goes, and a write the agent did not confirm reads the agent's reminders again"
@@ -494,7 +497,7 @@ effect function undoHeldAction(): void!!RemindersEnv {
     items: current.items.map((item) => (item.id === held.itemId ? { ...held.prior, updatedAtMs: now } : item)),
   }
   const after = try machine.get()
-  try showChange(nextAttempt, persistAndBroadcast(next, now, after.nextListId, after.nextItemId))
+  try showChange(nextAttempt, now, (store) => store.replace(next, null, after.nextListId, after.nextItemId))
   try say(`Restored “${held.prior.title}”`)
 }
 
@@ -599,7 +602,7 @@ effect function createReminderItemNow(input: CreateReminderInput): (ReminderItem
     updatedAtMs: now,
     items: [...current.items, item],
   }
-  try showChange(nextAttempt, persistViewAndBroadcast(store.replaceWithIds(nextSnapshot, currentView.listSpecIds, nextItemSpecIds, null), now))
+  try showChange(nextAttempt, now, (store) => store.replaceWithIds(nextSnapshot, currentView.listSpecIds, nextItemSpecIds, null))
   return item
 }
 
@@ -928,7 +931,7 @@ effect function clearCompletedRemindersNow(): void!!RemindersEnv {
   const now = try (try Time).now()
   const remaining = current.items.filter((item) => !item.completed)
   const after = try machine.get()
-  try showChange(nextAttempt, persistAndBroadcast({ ...current, version: current.version + 1, updatedAtMs: now, items: remaining }, now, after.nextListId, after.nextItemId))
+  try showChange(nextAttempt, now, (store) => store.replace({ ...current, version: current.version + 1, updatedAtMs: now, items: remaining }, null, after.nextListId, after.nextItemId))
   try say(`Cleared ${completed.length} completed ${completed.length === 1 ? "reminder" : "reminders"}`)
 }
 
@@ -953,7 +956,7 @@ effect function prepareListWrite(name: string) {
 effect function createReminderListNow(name: string, color: ReminderListColor, icon: ReminderListIcon): (ReminderListRecord | undefined)!!RemindersEnv {
   const ctx = try prepareListWrite(name)
   if (ctx === undefined) return undefined
-  const { trimmed, now, store, ledger, currentView, current, state } = ctx
+  const { trimmed, now, ledger, currentView, current, state } = ctx
   if (!Reminders.canCreateList(state)) {
     if (state.lists.length >= 32) try say("Reminders holds 32 lists. Delete one to add another.", true)
     return undefined
@@ -978,12 +981,12 @@ effect function createReminderListNow(name: string, color: ReminderListColor, ic
   }
   const nextListSpecIds = new Map(currentView.listSpecIds)
   nextListSpecIds.set(list.id, assignedListSpecId)
-  try showChange(nextAttempt, persistViewAndBroadcast(store.replaceWithIds(
+  try showChange(nextAttempt, now, (store) => store.replaceWithIds(
     { ...current, version: current.version + 1, updatedAtMs: now, lists: [...current.lists, list] },
     nextListSpecIds,
     currentView.itemSpecIds,
     null,
-  ), now))
+  ))
   return list
 }
 
@@ -1116,8 +1119,16 @@ effect function withdrawEndedUndo(): void!!(Reminders.Machine | RemindersLedger 
 
 const undoToastsEndWithTheirHold = applying(Reminders.Machine, (state) => state.undo, () => withdrawEndedUndo())
 
-const desk = reacting(Reminders, {
-  keep: 2,
+// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+/** Earlier desks kept their civil day and undo revision, without a write identifier for the held completion. */
+function stored(key: string, start = Reminders.initial) {
+  return Layer.provide(Reminders.stored(key, start), filledStore(key, ({ today: _today, undoData, ...kept }) => ({
+    ...kept, undoData: withFields(withoutFields(undoData, ["prevHasDue", "prevRevision"]), { attemptId: Reminders.initial.undoData.attemptId }),
+  }), Reminders.parseState))
+}
+
+const desk = reacting({ ...Reminders, stored }, {
+  keep: 1,
   open: [{ type: "reopen" }],
   carry,
   timers,
