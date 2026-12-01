@@ -130,13 +130,15 @@ pure def show(s: Contacts): Moved =
 
 ### Leaving Contacts forgets the rows and the open contact, and keeps a form the owner was filling in
 
-It also forgets that Messages brought what was showing.
+It also forgets that Messages brought what was showing, and drops a form
+Messages brought.
 
 ```quint
 pure def canLeave(s: Contacts): bool = s.front
 
 pure def leave(s: Contacts): Contacts =
-  { ...s, front: false, rows: 0, more: false, opened: false, held: blankSheet, confirming: false, brought: false }
+  val left = { ...s, front: false, rows: 0, more: false, opened: false, held: blankSheet, confirming: false, brought: false }
+  if (s.brought) { ...left, form: Shut, sheet: blankSheet, dirty: false } else left
 ```
 
 ### A refresh reads the list again and keeps the rows shown until it answers
@@ -404,9 +406,9 @@ pure def stepReachingOnlyOpens(before: Contacts, via: str, after: Contacts, out:
 
 Messages names the contact that holds a number of one of its
 conversations, and Contacts opens that contact as it opens one from its
-list, without waiting for the list. Back from a contact or a new contact
-Messages brought closes it and shows Messages again, instead of the list,
-except while a change to it is being written.
+list, without waiting for the list. Back or Cancel from a contact or a new
+contact Messages brought, or from its form, closes it and shows Messages
+again, instead of the list, except while a change to it is being written.
 
 ```quint
 pure def canShowNamed(s: Contacts, contact: str): bool =
@@ -483,7 +485,8 @@ pure def sometimesTheEditorIsHandedOver(s: Contacts): bool = shown(s) and not(s.
 
 Where the phone lets Alpha write contacts, the form opens holding the number,
 for the owner to name and save. Where it does not, the phone's own contact
-editor opens on a new contact, and the owner types the number there.
+editor opens on a new contact, the owner types the number there, and
+Messages is not shown again by itself.
 
 ```quint
 pure def canAddNumber(s: Contacts): bool = canCompose(s)
@@ -637,8 +640,8 @@ If Android queues a deletion, the change stays pending until the receipt
 for that deletion settles. A deleted receipt confirms it. A kept contact
 or a conflict refuses it.
 When no answer can be trusted the form, the question and the contact close,
-and Contacts says the outcome is unknown. A contact added or changed that
-Messages brought hands back to Messages once it is made.
+and Contacts says the outcome is unknown. A contact added, changed or
+deleted that Messages brought hands back to Messages once that is done.
 
 ```quint
 pure def canWriteAnswered(s: Contacts, id: int): bool = A::canConclude(s.write, id)
@@ -655,7 +658,7 @@ pure def writeAnswered(s: Contacts, id: int, made: bool, known: bool): Moved =
       { ...s, write: write, form: Shut, sheet: blankSheet, dirty: false, opened: false, held: blankSheet, confirming: false }
     else if (s.change == Remove) { ...s, write: write, opened: false, held: blankSheet }
     else { ...s, write: write, form: Shut, sheet: blankSheet, dirty: false }
-  if (write.outcome == A::Confirmed and s.brought and s.change != Remove) returnBrought(after)
+  if (write.outcome == A::Confirmed and s.brought) returnBrought(after)
   else if (write.outcome == A::Confirmed and readable(after)) bookChanged(after)
   else { state: after, out: List() }
 ```

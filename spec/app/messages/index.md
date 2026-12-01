@@ -597,8 +597,8 @@ pure def lawARunNeverOutlastsItsGap(sameSender: bool): bool = not(continuesRun(s
 
 ### The title of a conversation with one person opens them in Contacts, and a group's lists its people
 
-Tapping the title of a conversation with one person opens their contact in
-Contacts, where it can be changed, or a new contact holding the number
+Where the phone offers Contacts, tapping the title of a conversation with
+one person opens their contact in Contacts, where it can be changed, or a new contact holding the number
 where no contact holds it. Where Alpha may read contacts, a conversation with
 one number no contact holds, other than a short code, also offers Add
 contact under its title. Tapping
@@ -634,9 +634,9 @@ pure def stepOpeningAPersonOnlyRemembersTheConversation(before: Messages, via: s
 ### Coming back from Contacts opens the conversation the person was opened from
 
 When the contact or the new contact opened from a conversation is closed or
-saved, Contacts hands back and Messages opens that conversation again,
-reading its messages and their names afresh. Opening any conversation
-forgets it.
+saved in Contacts, Contacts hands back and Messages opens that conversation
+again, reading its messages and their names afresh; the phone's own contact
+editor does not hand back. Opening any conversation forgets it.
 
 ```quint
 pure def canReturnToPerson(s: Messages): bool = showingPane(s, Threads) and readable(s) and s.returning > 0 and not(removing(s))
@@ -885,8 +885,10 @@ another; a chosen number is marked in the list, and choosing it again
 removes it. A contact with several numbers is offered once for each.
 Tapping a tag selects it, with a control that removes it;
 Backspace in an empty To field selects the last tag, and a second Backspace
-removes it. Turning to the message closes the contacts, and a number typed
-in To becomes a tag. Several recipients make one group message.
+removes it. Backspace with a tag selected removes that tag. Turning to the
+message closes the contacts, and a number typed in To becomes a tag; Send
+waits while To holds typing. Several recipients make one group message, of
+at most ten, the phone's limit.
 
 ```quint
 pure def canEditNewDraft(s: Messages, visit: int, revision: int, thread: int, closePicker: bool): bool =

@@ -34,10 +34,11 @@ interface NewMessageDockProps {
   readonly onBody: (body: string) => void;
   readonly onFocus: () => void;
   readonly closeContacts: () => Promise<unknown>;
+  readonly addressing: boolean;
   readonly onRetrySave: () => void;
 }
 
-export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textarea, labels, body, saveStatus, textIsSaved, onBody, onFocus, closeContacts, onRetrySave }: NewMessageDockProps) {
+export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textarea, labels, body, saveStatus, textIsSaved, onBody, onFocus, closeContacts, addressing, onRetrySave }: NewMessageDockProps) {
   const composer = useComposer(runtime);
   const phone = usePhone(runtime);
   const voice = useVoice(runtime);
@@ -60,7 +61,7 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
   const checking = state.newSend.revision === revision && uncertain(state.outgoing);
   const supportedSend = runtime.runSync(supported(addresses.length, draft.pictures.length));
   const canPicture = editable && saved && !picking && draft.pictures.length < MMS_MAX_ATTACHMENTS && runtime.runSync(supported(1, 1));
-  const canSend = saved && hasContent && body.length <= MMS_MAX_BODY && (checking || state.sims <= 1 || selected !== undefined)
+  const canSend = saved && hasContent && !addressing && body.length <= MMS_MAX_BODY && (checking || state.sims <= 1 || selected !== undefined)
     && composer.can({ type: "sendNew", thread: recipient, recipients: addresses.length, visit, revision, supported: supportedSend, clear: clear(phone.state) });
   const subscriptions = runtime.runSync(Effect.flatMap(Drafts, (store) => store.subscriptions()));
   const recorder = voice.state?.recorder;

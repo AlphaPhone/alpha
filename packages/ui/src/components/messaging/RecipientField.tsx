@@ -32,7 +32,7 @@ export interface RecipientFieldProps {
   onQuery: (query: string) => void;
   /** A tag was selected, or the selection cleared. */
   onSelect: (key: string | undefined) => void;
-  /** A tag's remove control was pressed, or Backspace pressed again on the selected tag. */
+  /** A tag's remove control was pressed, or Backspace pressed while it was selected. */
   onRemove: (key: string) => void;
   /** Enter, a comma or a semicolon confirmed what is typed, which may hold several entries separated by commas. */
   onCommit: (typed: string) => void;
@@ -41,13 +41,13 @@ export interface RecipientFieldProps {
   className?: string;
 }
 
-/** The To line of a new message: each recipient a tag, then a text input; Backspace in the empty input selects the last tag, and again removes it. */
+/** The To line of a new message: each recipient a tag, then a text input; Backspace in the empty input removes the selected tag, or selects the last one. */
 export function RecipientField({ tags, selected, query, placeholder, readOnly, inputRef, onQuery, onSelect, onRemove, onCommit, onFocus, className }: RecipientFieldProps) {
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     const last = tags.at(-1);
     if (event.key === "Backspace" && query === "" && last !== undefined) {
       event.preventDefault();
-      if (selected === last.key) onRemove(last.key);
+      if (selected !== undefined) onRemove(selected);
       else onSelect(last.key);
     } else if (event.key === "Enter") {
       event.preventDefault();

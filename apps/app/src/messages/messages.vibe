@@ -441,11 +441,11 @@ export effect function elsewhere(thread: number, body = ""): void!!(Telephony | 
 effect function contactHolding(number: string): (string | undefined)!!Telephony {
   const status = telephony("status", (c) => c.phone.status()) catch () => undefined
   if (status?.permissions.contacts !== "granted") return undefined
-  const found = effect {
+  const found = timeout(effect {
     try readAddressBook("open contacts", (c) => c.open())
     return try pageAddressBook({ query: number, limit: 20, maxPages: 2, existing: [], start: undefined,
       accept: (row) => row.phones.some((phone) => sameNumber(phone, number)) })
-  } catch () => undefined
+  }, "3 seconds") catch () => undefined
   return found?.rows[0]?.id
 }
 

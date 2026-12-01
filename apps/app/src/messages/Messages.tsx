@@ -1,5 +1,5 @@
 // spec/app/messages/index.md, "Story: See my conversations"; spec/app/messages/index.md, "Story: Read a conversation"; spec/app/messages/index.md, "Story: Act on a message"; spec/app/messages/index.md, "Story: Start a new message"; spec/app/messages/composer.md, "Story: Keep my draft"; spec/app/messages/composer.md, "Story: Send a message"
-import { MMS_ATTACHMENT_TYPES, MMS_MAX_BODY } from "@elizaos/os-bridges";
+import { MMS_ATTACHMENT_TYPES, MMS_MAX_BODY, MMS_MAX_RECIPIENTS } from "@elizaos/os-bridges";
 import type { MessageRow, ThreadRow } from "@elizaos/os-bridges";
 import { Alert, AppHeader, Avatar, Banner, Button, Chip, EmptyState, Input, Mark, MessageAttachmentsMenu, MessagePictureChip, RecipientField, SearchField, Sheet, SheetContent, Spinner, Textarea, cn, focusRing, watchMessageMenu } from "@repo/ui";
 import { Effect, type Layer, type ManagedRuntime } from "effect";
@@ -379,6 +379,7 @@ const Bubble = memo(function Bubble({ row, now, choose, actions, hold, onOpenLin
 /** One conversation: provider rows, their actions, and the draft belonging to this exact thread. */
 function Conversation({ runtime, messages: { state, can, send }, onOpenLink, view }: MessagesProps & { messages: MessagesUI; view: HTMLElement | null }) {
   const phone = usePhone(runtime).state;
+  const shell = useShell(runtime);
   const [selected, setSelected] = useState("");
   const cancelFocusRef = useRef<{ id: string; element: HTMLElement } | undefined>(undefined);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -436,10 +437,11 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   const title = titleOf(addresses, held.names) || "Conversation";
   const labels = addresses.map((address) => nameFor(address, held.names) || displayNumber(address));
   const several = addresses.length > 1;
+  const contactsOffered = shell.can({ type: "openView", view: "Contacts" }) || shell.can({ type: "openCommsView", view: "Contacts" });
   const person = (at: number) => ({ type: "openPerson", at, count: addresses.length }) as const;
   const people = { type: "openPeople", count: addresses.length } as const;
   const unnamed = addresses.length === 1 && held.naming && nameFor(addresses[0] ?? "", held.names) === undefined;
-  const openTitle = several ? can(people) && (() => void send(people)) : can(person(0)) && (() => void send(person(0)));
+  const openTitle = contactsOffered && (several ? can(people) && (() => void send(people)) : can(person(0)) && (() => void send(person(0))));
   const senderOf = (row: MessageRow) => "incomplete" in row ? "" : row.direction === "incoming" ? row.addresses[0] ?? "" : "owner";
   const selectedRow = rows.find((row) => row.id === selected);
   const confirm = { type: "confirmDelete", clear: clear(phone) } as const;
@@ -491,7 +493,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
         </h1>
         {addresses.length === 1 && (can({ type: "call" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label={`Call ${title}`} onClick={() => void send({ type: "call" })}><Call /></Button>}
       </header>
-      {unnamed && !shortCode(addresses[0] ?? "") && can(person(0)) && (
+      {unnamed && contactsOffered && !shortCode(addresses[0] ?? "") && can(person(0)) && (
         <div className="flex shrink-0 px-4 pb-2 pl-14">
           <Button variant="outline" size="sm" className="min-h-10 gap-2 rounded-full" onClick={() => void send(person(0))}><UserPlus aria-hidden className="size-4.5" />Add contact</Button>
         </div>
@@ -880,7 +882,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     saveText(fresh.visit, { to: recipientList(numbers) });
   };
   const add = (...numbers: ReadonlyArray<string>) => {
-    const extra = numbers.filter((number, at) => !picked(number) && numbers.findIndex((one) => sameNumber(one, number)) === at);
+    const extra = numbers.filter((number, at) => !picked(number) && numbers.findIndex((one) => sameNumber(one, number)) === at).slice(0, MMS_MAX_RECIPIENTS - chosen.length);
     if (extra.length > 0) address([...chosen, ...extra]);
     if (query !== "") {
       setQuery("");
@@ -893,12 +895,13 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   const commit = (text: string) => {
     const parts = text.split(/[,;]/u).map((part) => part.trim()).filter((part) => part !== "");
     const numbers = parts.flatMap((part) => messageRecipients(part).slice(0, 1));
-    const first = rows.find((row) => !row.on);
+    const first = state.picker.status === "Loaded" && held.typed === parts[0] ? rows.find((row) => !row.on) : undefined;
     if (parts.length > 0 && numbers.length === parts.length) add(...numbers);
     else if (parts.length === 1 && first !== undefined) add(first.phone);
     else setQuery(text.replace(/[,;]\s*$/u, ""));
   };
-  const offerTyped = typedNumber !== undefined && !picked(typedNumber) && !rows.some((row) => sameNumber(row.phone, typedNumber));
+  const full = chosen.length >= MMS_MAX_RECIPIENTS;
+  const offerTyped = !full && typedNumber !== undefined && !picked(typedNumber) && !rows.some((row) => sameNumber(row.phone, typedNumber));
   const allow = { type: "allow", need: "ContactsAccess" } as const;
   const settings = { type: "goToSettings", need: "ContactsAccess" } as const;
   return (
@@ -926,7 +929,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
             <ul aria-label="Contacts" data-alpha-messages-contact-picker>
               {rows.map(({ contact, phone, on }) => (
                 <li key={`${contact.id}:${phone}`}>
-                  <button type="button" className={contactRow} aria-pressed={on} aria-label={contact.name} aria-description={displayNumber(phone)} disabled={!editable}
+                  <button type="button" className={contactRow} aria-pressed={on} aria-label={contact.name} aria-description={displayNumber(phone)} disabled={!editable || full && !on}
                     onClick={() => (on ? remove(chosen.find((one) => sameNumber(one, phone)) ?? phone) : add(phone))}>
                     <Avatar name={contact.name} aria-hidden className="size-11 text-base font-bold" />
                     <span className="min-w-0 flex-1 truncate text-md font-semibold">{contact.name}</span>
@@ -947,6 +950,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
           setSelected(undefined);
           if (can(closeContacts) && (chosen.length > 0 || typedNumber !== undefined)) void send(closeContacts);
         }}
+        addressing={query.trim() !== ""}
         closeContacts={() => can(closeContacts) ? send(closeContacts) : Promise.resolve()}
         onBody={(body) => saveText(fresh.visit, { body })}
         onRetrySave={() => {

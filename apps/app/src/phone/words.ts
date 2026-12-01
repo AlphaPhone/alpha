@@ -57,11 +57,13 @@ export function clockLength(seconds: number): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
-/** Whether two numbers reach the same phone: their last ten digits where both have that many, else all their digits. */
+/** Whether two numbers reach the same phone: all their digits, or their last ten where at most one names its country with +. */
 export function sameNumber(one: string, other: string): boolean {
   const a = one.replace(/\D/g, "");
   const b = other.replace(/\D/g, "");
-  return a.length >= 10 && b.length >= 10 ? a.slice(-10) === b.slice(-10) : a !== "" && a === b;
+  if (a === "" || a === b) return a !== "";
+  const international = one.trim().startsWith("+") && other.trim().startsWith("+");
+  return !international && a.length >= 10 && b.length >= 10 && a.slice(-10) === b.slice(-10);
 }
 
 /** Who a message goes to, as its field says it: one person by first name, two by both, more by how many. */
