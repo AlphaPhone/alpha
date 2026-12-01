@@ -1,5 +1,7 @@
 // spec/app/phone/index.md, "Each digit, or each digit taken back, is judged by the phone and looked up among the contacts on the phone"; spec/app/messages/index.md, "The filter chip and the search start a new list, and Retry reads it again"
+// spec/app/messages/index.md, "Two numbers are one recipient when all their digits agree, or their last ten where at most one names its country"; spec/app/messages/index.md, "The title of a conversation with one person opens them in Contacts, and a group's lists its people"
 import { normalizePhoneNumber } from "@elizaos/os-bridges";
+import { isShortCode, numbersMatch } from "../../gen/app__messages.ts";
 import type { Typed } from "../../gen/app__phone.ts";
 
 /** Whether the keypad is blank, partial or holds a number Android can accept. @throws {never} */
@@ -57,25 +59,33 @@ export function clockLength(seconds: number): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
-/** Whether two numbers reach the same phone: all their digits, or their last ten where at most one names its country with +. */
+/** Whether two numbers reach the same phone, as the spec matches their digits. @throws {never} */
 export function sameNumber(one: string, other: string): boolean {
   const a = one.replace(/\D/g, "");
   const b = other.replace(/\D/g, "");
-  if (a === "" || a === b) return a !== "";
-  const international = one.trim().startsWith("+") && other.trim().startsWith("+");
-  return !international && a.length >= 10 && b.length >= 10 && a.slice(-10) === b.slice(-10);
+  return numbersMatch(a.length, b.length, a === b, a.slice(-10) === b.slice(-10), one.trim().startsWith("+") && other.trim().startsWith("+"));
 }
 
-/** Who a message goes to, as its field says it: one person by first name, two by both, more by how many. */
+/** A person's first name as a message addresses them; a number stays whole. @throws {never} */
+function firstName(label: string): string {
+  return /^[+(\d]/.test(label) ? label : (label.split(/\s+/, 1)[0] ?? label);
+}
+
+/** Whom a message goes to: one person by first name, two by both, more by how many, and no one as empty. @throws {never} */
+export function addressees(labels: ReadonlyArray<string>): string {
+  if (labels.length === 0) return "";
+  if (labels.length === 1) return firstName(labels[0] ?? "");
+  if (labels.length === 2) return `${firstName(labels[0] ?? "")} & ${firstName(labels[1] ?? "")}`;
+  return `${labels.length} people`;
+}
+
+/** Who a message goes to, as its field says it. @throws {never} */
 export function writingTo(labels: ReadonlyArray<string>): string {
-  const first = (label: string) => /^[+(\d]/.test(label) ? label : (label.split(/\s+/, 1)[0] ?? label);
-  if (labels.length === 0) return "Message";
-  if (labels.length === 1) return `Text ${first(labels[0] ?? "")}`;
-  if (labels.length === 2) return `Text ${first(labels[0] ?? "")} & ${first(labels[1] ?? "")}`;
-  return `Text ${labels.length} people`;
+  const to = addressees(labels);
+  return to === "" ? "Message" : `Text ${to}`;
 }
 
-/** A short code, such as a carrier's or a service's: six digits or fewer. */
+/** A short code, such as a carrier's or a service's, by how many digits it has. @throws {never} */
 export function shortCode(number: string): boolean {
-  return number.replace(/\D/g, "").length <= 6;
+  return isShortCode(number.replace(/\D/g, "").length);
 }

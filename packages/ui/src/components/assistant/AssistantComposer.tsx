@@ -45,8 +45,6 @@ export type AssistantComposerProps = Omit<ComponentProps<"div">, "children" | "o
   quote?: string;
   /** The message being written is an earlier one edited to send again. */
   editing?: boolean;
-  /** Raises the composer above the keyboard and the navigation bar by this many pixels while typing. */
-  lift?: number;
   /** Sends what is written; offered only when the message can be asked of the conversation. */
   onSend?: () => void;
   /** Stops the reply in flight, or takes back a message nothing was heard of. */
@@ -105,8 +103,8 @@ function keepComposerFocus(event: PointerEvent<HTMLButtonElement>) {
  * @model spec/app/assistant/composer.md
  */
 export function AssistantComposer({
-  variant = "sheet", still = false, value, onValueChange, closed = false, notice, unavailable, attachments = [], limit = 4, quote, editing = false, lift,
-  onSend, onStop, stopping = false, onAttach, onSearch, onTalk, onDictate, showUnavailableTalk = false, voice, onOpen, onType, leading, opener, placeholder, onFocusField, fieldRef, fieldPull, onRemoveAttachment, onPreviewAttachment, onUnquote, onStopEditing, className, style, ...props
+  variant = "sheet", still = false, value, onValueChange, closed = false, notice, unavailable, attachments = [], limit = 4, quote, editing = false,
+  onSend, onStop, stopping = false, onAttach, onSearch, onTalk, onDictate, showUnavailableTalk = false, voice, onOpen, onType, leading, opener, placeholder, onFocusField, fieldRef, fieldPull, onRemoveAttachment, onPreviewAttachment, onUnquote, onStopEditing, className, ...props
 }: AssistantComposerProps) {
   const written = value.trim() !== "" || attachments.length > 0;
   // spec/app/assistant/dock.md, "A press does one thing: a tap is never also a drag, and a late click never taps"
@@ -139,7 +137,7 @@ export function AssistantComposer({
     return () => { motion.cancel(); };
   }, [enter]);
   return (
-    <div role={compact ? "group" : undefined} aria-label={compact ? "Assistant controls" : undefined} data-alpha-compact-dock={compact ? "" : undefined} data-host-chrome={bar ? "" : undefined} className={cn("flex shrink-0 flex-col gap-2", frame, !compact && !targeting && !voice && "not-in-data-[alpha-native]:[--alpha-composer-fit:clamp(0px,calc((412px_-_100vw)_/_11),2px)]", "mb-[max(calc(var(--alpha-composer-rest)_-_var(--alpha-composer-fit,0px)),calc(var(--alpha-safe-bottom)_+_0.75rem))] in-data-[alpha-covered]:mb-2", className)} style={lift ? { marginBottom: lift, ...style } : style} {...props}>
+    <div role={compact ? "group" : undefined} aria-label={compact ? "Assistant controls" : undefined} data-alpha-compact-dock={compact ? "" : undefined} data-host-chrome={bar ? "" : undefined} className={cn("flex shrink-0 flex-col gap-2", frame, !compact && !targeting && !voice && "not-in-data-[alpha-native]:[--alpha-composer-fit:clamp(0px,calc((412px_-_100vw)_/_11),2px)]", "mb-[max(calc(var(--alpha-composer-rest)_-_var(--alpha-composer-fit,0px)),calc(var(--alpha-safe-bottom)_+_0.75rem))] in-data-[alpha-covered]:mb-2", className)} {...props}>
       {notice ? <AssistantDraftNotice {...notice} /> : null}
       {unavailable ? <span role="status" className="sr-only">{reasons[unavailable]}</span> : null}
       {!compact && attachments.length ? (

@@ -70,6 +70,9 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(admittedDescriptor.said).not.toContain("INSTALL_SELF_UPDATES");
     expect(await stageWith({ packageName: "com.example.launcher", defaultPermissions: grants }))
       .toMatchObject({ ok: false, tag: "StageRefused", problems: [expect.stringContaining("not Alpha's launcher")] });
+    const production = join(directory, "production.json");
+    expect(await run("descriptor", "--apk-sha256", digest("launcher"), "--certificate-sha256", digest("signer"), "--output", production)).toMatchObject({ ok: true });
+    expect(JSON.parse(readFileSync(production, "utf8"))).toEqual(descriptor({ defaultPermissions: grants, privilegedPermissions: alphaPrivileged }));
   });
 });
 
@@ -652,8 +655,7 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
   }, 300_000);
 });
 
-it("admits reviewed production enrollment after every gate and refuses edited receipts or a fabricated ledger state", () => {
-  // spec/release/os.md, "The updater is enabled only when every gate has passed"
+it("admits reviewed production enrollment after every gate and refuses edited receipts or a fabricated ledger state (spec/release/os.md, \"The updater is enabled only when every gate has passed\"; spec/release/os.md, \"A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release\")", () => {
   const directory = scratch();
   mkdirSync(join(directory, "aosp/release-evidence"), { recursive: true });
   const evidenceFile = (name: string, contents: unknown) => {

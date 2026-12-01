@@ -12,7 +12,7 @@ import { clear, liveCall } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import { useMachine as useVoice } from "../../gen/app__voice.react.ts";
 import { CommsBar } from "../comms/ui.tsx";
-import { callerInitials, writingTo } from "../comms/index.vibe";
+import { addressees, callerInitials, writingTo } from "../comms/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { Drafts, attachNewPictures, editNewMessage, handOffNewMessage, messageRecipients, newDraftHeld, requestNewAccess, sameSubscription, sendNewMessage, supported, type NewMessageDraft } from "./composer.vibe";
 import { dictateNewMessage } from "./dictation.vibe";
@@ -53,7 +53,6 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
   const { visit, recipient, revision, picking } = scope;
   const addresses = messageRecipients(draft.recipients);
   const label = writingTo(labels);
-  const first = labels.length === 1 ? label.replace(/^Text /u, "") : "";
   const editable = !newDraftHeld(state, revision);
   const hasContent = Boolean(body.trim()) || draft.pictures.length > 0;
   const saved = saveStatus === undefined && draft.revision === revision && body === draft.body;
@@ -100,7 +99,7 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
           disabled={!editable || state.simInfo.grant !== "Granted"} onClick={() => setSelected(sim)}>{sim.displayName || `SIM ${sim.slot + 1}`}</Button>)}
       </div>}
       {draft.pictures.map((picture) => <MessagePictureChip key={picture.name} name={picture.name} disabled={!editable || !saved}
-        onRemove={() => { if (textIsSaved()) void runtime.runPromise(editNewMessage(visit, { pictures: draft.pictures.filter((one) => one !== picture) }, false, revision)); }} />)}
+        onRemove={() => { if (textIsSaved()) void runtime.runPromise(editNewMessage(visit, { pictures: draft.pictures.filter((one) => one !== picture) }, revision)); }} />)}
     </div>
     <CommsBar runtime={runtime} {...(title ? { person: { label: title, initials: callerInitials(title) } } : {})} closed={recording ? (
       <div data-alpha-composer data-alpha-bar-recorder="" aria-label="Message dictation" role="group" className="flex min-w-0 flex-1 items-center gap-2">
@@ -133,7 +132,7 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
             if (textIsSaved()) void closeContacts().then(() => runtime.runPromise(sendNewMessage(visit, revision, selected, trusted)));
           }}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
         {editable && !liveCall(phone.state) && voice.can({ type: "openRecorder", target: "MessagesBar" }) && <Button variant="ghost" size="icon"
-          aria-label={`Dictate a text to ${first || "them"}`} disabled={!saved} onClick={() => { if (textIsSaved()) void runtime.runPromise(dictateNewMessage(visit, revision)); }}><Mic /></Button>}
+          aria-label={`Dictate a text to ${addressees(labels) || "them"}`} disabled={!saved} onClick={() => { if (textIsSaved()) void runtime.runPromise(dictateNewMessage(visit, revision)); }}><Mic /></Button>}
       </div>
     )} />
   </>;

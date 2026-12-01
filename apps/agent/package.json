@@ -26,6 +26,7 @@
   },
   "devDependencies": {
     "@effect/vitest": "4.1.1",
+    "@elizaos/core": "link:../../.eliza/packages/core",
     "@types/node": "catalog:",
     "typescript": "catalog:",
     "vibelang": "0.0.13",

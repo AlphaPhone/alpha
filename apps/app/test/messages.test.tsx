@@ -467,7 +467,7 @@ describe("Messages on an Alpha image", () => {
     await ready(alpha.runtime, Messages, "A fresh New draft", (s) => s.pane === "New" && s.newDraft.recipient === 0);
     expect(message()?.value).toBe("");
 
-    // spec/app/messages/index.md, "The owner can write before choosing To, then adjust To without moving or losing the message": Backspace selects the last tag, and again removes it
+    // spec/app/messages/index.md, "Backspace in an empty To field selects the last tag, and a second Backspace removes it"
     const backspace = () => drawn(() => input("To")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true })));
     await press("Maya Chen");
     await vi.waitFor(() => expect(to()).toBe("+14155550100"));

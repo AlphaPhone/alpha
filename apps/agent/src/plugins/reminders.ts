@@ -250,7 +250,16 @@ type ReminderTargetResult =
   | { readonly kind: "ambiguous"; readonly query: string; readonly matches: readonly ReminderItemRecord[] }
   | { readonly kind: "missing" };
 
-function findReminderTarget(store: AlphaAppsStore, params: Record<string, unknown>, op: string): ReminderTargetResult {
+const itemOps = ["complete", "reopen", "snooze", "flag", "move", "delete", "add_subtask", "toggle_subtask", "update"] as const;
+
+/** An op of REMINDERS_MANAGE that acts on one existing reminder. */
+type ItemOp = (typeof itemOps)[number];
+
+function isItemOp(op: string): op is ItemOp {
+  return itemOps.some((itemOp) => itemOp === op);
+}
+
+function findReminderTarget(store: AlphaAppsStore, params: Record<string, unknown>, op: ItemOp): ReminderTargetResult {
   const { items } = store.getReminders();
   const id = readString(params, "id") ?? readString(params, "itemId");
   if (id !== undefined) {
@@ -404,7 +413,7 @@ async function handleRemindersManage(
     const mirrored = (await followTask(store, runtime, undefined, created, timeZone)).item ?? created;
     return { success: true, text: `Added reminder "${mirrored.title}"${formatDueSummary(mirrored, store.now(), timeZone)}.`, data: { op, item: mirrored } };
   }
-  if (op !== "complete" && op !== "reopen" && op !== "snooze" && op !== "flag" && op !== "move" && op !== "delete" && op !== "add_subtask" && op !== "toggle_subtask" && op !== "update") {
+  if (!isItemOp(op)) {
     return { success: false, text: `Unknown reminders action "${op}".` };
   }
   const targetResult = findReminderTarget(store, params, op);

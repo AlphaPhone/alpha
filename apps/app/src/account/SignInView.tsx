@@ -42,6 +42,7 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
   const googleEvent = { type: "chooseGoogle", now: untimed, online } as const;
   const resendEvent = { type: "resend", now: untimed, online } as const;
   const checkEvent = { type: "checkCode", code, now: untimed, online } as const;
+  const canCheck = code.trim() !== "" && signIn.can(checkEvent);
   const cancelEvent = { type: "cancel" } as const;
 
   return (
@@ -154,7 +155,7 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
           className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!state.spent && code.trim() !== "" && signIn.can(checkEvent)) void signIn.send(checkEvent);
+            if (!state.spent && canCheck) void signIn.send(checkEvent);
           }}
         >
           <p className="text-sm text-muted-foreground">
@@ -177,7 +178,7 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
               <Button
                 type="submit"
                 loading={state.work === "Verifying"}
-                disabled={code.trim() === "" || !signIn.can(checkEvent)}
+                disabled={!canCheck}
               >
                 Verify code
               </Button>
@@ -200,7 +201,7 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
           className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (code.trim() !== "" && signIn.can(checkEvent)) void signIn.send(checkEvent);
+            if (canCheck) void signIn.send(checkEvent);
           }}
         >
           <p className="text-sm text-muted-foreground">
@@ -219,7 +220,7 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
           <Button
             type="submit"
             loading={state.work === "Verifying"}
-            disabled={code.trim() === "" || !signIn.can(checkEvent)}
+            disabled={!canCheck}
           >
             Confirm second factor
           </Button>

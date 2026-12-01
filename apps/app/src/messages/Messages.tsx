@@ -7,14 +7,14 @@ import { ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Circ
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
 import { clear, liveCall } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
-import { content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, smsNeeded, stampsMessage, threadsFailed } from "../../gen/app__messages.ts";
+import { addsRecipient, content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, smsNeeded, stampsMessage, tagChangeAfter, threadsFailed, toIsFull } from "../../gen/app__messages.ts";
 import { useMachine as useMessages } from "../../gen/app__messages.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { delivered, sentAll, uncertain } from "../../gen/app__messages__sending.ts";
 import { useMachine as useComposer } from "../../gen/app__messages__composer.react.ts";
 import { Time } from "../runtime/index.vibe";
-import { callerInitials, displayNumber, sameNumber, shortCode, shortWhen, writingTo } from "../comms/index.vibe";
+import { addressees, callerInitials, displayNumber, sameNumber, shortCode, shortWhen, writingTo } from "../comms/index.vibe";
 import { Drafts, type NewMessageHandoff, attachAll, discardMessageDraft, editNewMessage, messageRecipients, newDraftHeld, openMessageDraft, prepare, removeMessagePicture, retryMessageHandoff, sameSubscription, startNewMessage, supported, takeSavedMessageDraft, writeMessageDraft } from "./composer.vibe";
 import { Conversations, type CopyReport, Inbox, titleOf } from "./messages.vibe";
 import { CommsBar, useCommsDock } from "../comms/ui.tsx";
@@ -56,10 +56,6 @@ const accessoryChip = "inline-flex min-h-11 items-center rounded-tile text-sm fo
 const contactRow = cn(focusRing, "flex min-h-15 w-full items-center gap-3 px-5 py-1.5 text-left hover:bg-accent focus-visible:-outline-offset-focus");
 const messageURL = /\bhttps?:\/\/[^\s<>"']+/giu;
 const noMessages: ReadonlyArray<MessageRow> = [];
-
-function firstName(title: string) {
-  return /^[+(\d]/.test(title) || title.includes(",") ? title : (title.split(/\s+/, 1)[0] ?? title);
-}
 
 function avatarName(title: string) {
   return callerInitials(title) === "#" ? "#" : title;
@@ -333,43 +329,43 @@ const Bubble = memo(function Bubble({ row, now, choose, actions, hold, onOpenLin
     <div className={cn("flex flex-col", beside ? "max-w-[min(20rem,100%)]" : "max-w-[min(17.5rem,100%)]", outgoing ? "items-end self-end" : "items-start self-start")}>
       {sender && <span className={cn("pt-1.5 text-caption font-semibold text-muted-foreground", beside ? "pl-12" : "pl-1.5")}>{sender}</span>}
       <div className="flex max-w-full items-end gap-2">
-      {beside && (mark ? <Avatar name={avatarName(mark)} aria-label={mark} className="mb-4.5 size-8 shrink-0 bg-accent text-2xs font-bold" /> : <span aria-hidden className="w-8 shrink-0" />)}
-      <div ref={trigger} data-alpha-message-id={row.id} data-alpha-sms-outgoing={outgoing} role="button" tabIndex={0} aria-label={`Message actions: ${label}`} aria-haspopup="menu" aria-expanded={Boolean(actions)}
-        className={cn(focusRing, "flex max-w-full flex-col gap-0.5 rounded-tile", outgoing ? "items-end" : "items-start")}
-        onClick={(event) => {
-          const suppressed = event.detail !== 0 && skipTapRef.current;
-          skipTapRef.current = false;
-          if (!suppressed && selectable(event)) showActions(true, event.detail === 0);
-        }}
-        onContextMenu={(event) => {
-          if (!selectable(event)) return;
-          event.preventDefault();
-          release();
-          skipTapRef.current = true;
-          showActions();
-        }}
-        onPointerDown={begin}
-        onPointerMove={moved}
-        onPointerLeave={cancel}
-        onPointerCancel={cancel}
-        onLostPointerCapture={cancel}
-        onPointerUp={(event) => { if (pointerRef.current?.id === event.pointerId) release(); }}
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget) return;
-          if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10") || event.key === "Enter" || event.key === " ") {
+        {beside && (mark ? <Avatar name={avatarName(mark)} aria-label={mark} className="mb-4.5 size-8 shrink-0 bg-accent text-2xs font-bold" /> : <span aria-hidden className="w-8 shrink-0" />)}
+        <div ref={trigger} data-alpha-message-id={row.id} data-alpha-sms-outgoing={outgoing} role="button" tabIndex={0} aria-label={`Message actions: ${label}`} aria-haspopup="menu" aria-expanded={Boolean(actions)}
+          className={cn(focusRing, "flex max-w-full flex-col gap-0.5 rounded-tile", outgoing ? "items-end" : "items-start")}
+          onClick={(event) => {
+            const suppressed = event.detail !== 0 && skipTapRef.current;
+            skipTapRef.current = false;
+            if (!suppressed && selectable(event)) showActions(true, event.detail === 0);
+          }}
+          onContextMenu={(event) => {
+            if (!selectable(event)) return;
             event.preventDefault();
-            showActions(true, true);
-          }
-        }}>
-        {!complete ? <p data-alpha-message-body className="rounded-tile bg-secondary px-4 py-2.75 text-body leading-detail text-muted-foreground">{label}</p> : (
-          <>
-            {complete.attachments > 0 && <span className="flex items-center gap-1.5 text-caption text-muted-foreground"><PictureGlyph />{complete.attachments === 1 ? "Picture" : `${complete.attachments} pictures`}</span>}
-            {complete.body && <p data-alpha-message-body className={`rounded-tile px-4 py-2.75 text-body leading-detail whitespace-pre-wrap wrap-anywhere ${outgoing ? "bg-foreground text-background" : "bg-secondary text-secondary-foreground"}`}><MessageText text={complete.body} onOpenLink={onOpenLink} /></p>}
-          </>
-        )}
-        {stamped && <span data-alpha-message-meta title={new Date(row.date).toLocaleString()} className="px-1.5 text-2xs text-muted-foreground">{[stamp(row.date, now), status].filter(Boolean).join(" · ")}</span>}
-        {failed && <CircleAlert className="size-4 text-hangup" role="img" aria-label="Message failed" />}
-      </div>
+            release();
+            skipTapRef.current = true;
+            showActions();
+          }}
+          onPointerDown={begin}
+          onPointerMove={moved}
+          onPointerLeave={cancel}
+          onPointerCancel={cancel}
+          onLostPointerCapture={cancel}
+          onPointerUp={(event) => { if (pointerRef.current?.id === event.pointerId) release(); }}
+          onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return;
+            if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10") || event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              showActions(true, true);
+            }
+          }}>
+          {!complete ? <p data-alpha-message-body className="rounded-tile bg-secondary px-4 py-2.75 text-body leading-detail text-muted-foreground">{label}</p> : (
+            <>
+              {complete.attachments > 0 && <span className="flex items-center gap-1.5 text-caption text-muted-foreground"><PictureGlyph />{complete.attachments === 1 ? "Picture" : `${complete.attachments} pictures`}</span>}
+              {complete.body && <p data-alpha-message-body className={`rounded-tile px-4 py-2.75 text-body leading-detail whitespace-pre-wrap wrap-anywhere ${outgoing ? "bg-foreground text-background" : "bg-secondary text-secondary-foreground"}`}><MessageText text={complete.body} onOpenLink={onOpenLink} /></p>}
+            </>
+          )}
+          {stamped && <span data-alpha-message-meta title={new Date(row.date).toLocaleString()} className="px-1.5 text-2xs text-muted-foreground">{[stamp(row.date, now), status].filter(Boolean).join(" · ")}</span>}
+          {failed && <CircleAlert className="size-4 text-hangup" role="img" aria-label="Message failed" />}
+        </div>
       </div>
       {actions && <MessageActionMenu ref={watchMenu} actions={actions} focusOnOpen={keyboardMenu} close={() => { choose(""); triggerRef.current?.focus({ preventScroll: true }); }} />}
     </div>
@@ -483,7 +479,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
         {(can({ type: "back" }) || state.confirming) && <Button variant="ghost" size="icon" aria-label="Back" onClick={() => { clearChoice(runtime); void send({ type: "back" }); }}><ChevronLeft /></Button>}
         <h1 className="flex min-w-0 flex-1 text-lg font-bold">
           <button type="button" disabled={!openTitle} onClick={openTitle || undefined}
-            aria-description={several ? "Shows the people in it" : unnamed ? "Adds the number to contacts" : "Opens the contact"}
+            aria-description={!openTitle ? undefined : several ? "Shows the people in it" : unnamed ? "Adds the number to contacts" : "Opens the contact"}
             className={cn(focusRing, "flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-tile pr-2 text-left disabled:opacity-100")}>
             {several ? <Faces labels={labels} large={false} />
               : <Avatar name={avatarName(title)} aria-hidden size="sm" data-alpha-stage-avatar className="text-caption font-bold group-data-[sheet=closed]/messages:size-9" />}
@@ -662,7 +658,7 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
         }} />
       ))}
       {sendable && <Button size="icon" aria-label={sendLabel} data-alpha-bar-send onClick={submit}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
-      {editable && !liveCall(phone) && voice.can({ type: "openRecorder", target: "MessagesBar" }) && <Button variant="ghost" size="icon" aria-label={`Dictate a text to ${firstName(title)}`} onClick={() => void runtime.runPromise(dictateMessage(thread))}><Mic /></Button>}
+      {editable && !liveCall(phone) && voice.can({ type: "openRecorder", target: "MessagesBar" }) && <Button variant="ghost" size="icon" aria-label={`Dictate a text to ${addressees(labels) || "them"}`} onClick={() => void runtime.runPromise(dictateMessage(thread))}><Mic /></Button>}
     </div>
   );
   return (
@@ -838,7 +834,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     while (saving?.status === "Saving") {
       const { body, to } = saving.edit;
       const edit = { ...(body === undefined ? {} : { body }), ...(to === undefined ? {} : { recipients: to }) };
-      const saved = await runtime.runPromise(editNewMessage(visit, edit, false)).catch(() => false);
+      const saved = await runtime.runPromise(editNewMessage(visit, edit)).catch(() => false);
       const latest = latestTextSaveRef.current;
       if (latest === undefined) return;
       if (!saved) {
@@ -875,18 +871,29 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     if (can(openContacts)) void send(openContacts);
     else if (can({ type: "findChoices" })) void send({ type: "findChoices" });
   };
+  const search = (text: string) => {
+    setQuery(text);
+    setSelected(undefined);
+    lookFor(text);
+  };
   const address = (numbers: ReadonlyArray<string>) => {
     if (!editable) return;
     if (prefill !== undefined) discardHandoff();
     setSelected(undefined);
     saveText(fresh.visit, { to: recipientList(numbers) });
   };
+  // spec/app/messages/index.md, "To takes a number once, up to the phone's limit, and says when it is full"
   const add = (...numbers: ReadonlyArray<string>) => {
-    const extra = numbers.filter((number, at) => !picked(number) && numbers.findIndex((one) => sameNumber(one, number)) === at).slice(0, MMS_MAX_RECIPIENTS - chosen.length);
-    if (extra.length > 0) address([...chosen, ...extra]);
-    if (query !== "") {
-      setQuery("");
-      lookFor("");
+    const { to, left } = numbers.reduce<{ to: ReadonlyArray<string>; left: ReadonlyArray<string> }>((so, number) => {
+      const already = so.to.some((one) => sameNumber(one, number));
+      if (addsRecipient(so.to.length, MMS_MAX_RECIPIENTS, already)) return { ...so, to: [...so.to, number] };
+      return already ? so : { ...so, left: [...so.left, number] };
+    }, { to: chosen, left: [] });
+    if (to.length > chosen.length) address(to);
+    const rest = left.join(", ");
+    if (rest !== "" || query !== "") {
+      setQuery(rest);
+      lookFor(rest);
     } else if (can(openContacts)) void send(openContacts);
   };
   const remove = (number: string) => address(chosen.filter((one) => one !== number));
@@ -898,9 +905,24 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     const first = state.picker.status === "Loaded" && held.typed === parts[0] ? rows.find((row) => !row.on) : undefined;
     if (parts.length > 0 && numbers.length === parts.length) add(...numbers);
     else if (parts.length === 1 && first !== undefined) add(first.phone);
-    else setQuery(text.replace(/[,;]\s*$/u, ""));
+    else search(text.replace(/[,;]\s*$/u, ""));
   };
-  const full = chosen.length >= MMS_MAX_RECIPIENTS;
+  const typing = (text: string) => {
+    if (/[,;]/u.test(text)) commit(text);
+    else search(text);
+  };
+  // spec/app/messages/index.md, "Backspace in an empty To field selects the last tag, and a second Backspace removes it"
+  const pressed = (key: "Backspace" | "Other") => {
+    const change = tagChangeAfter(tags.length, selected !== undefined, query !== "", key === "Backspace" ? "Backspace" : "OtherKey");
+    switch (change) {
+      case "SelectLastTag": setSelected(tags.at(-1)?.key); break;
+      case "RemoveSelectedTag": if (selected !== undefined) remove(selected); break;
+      case "UnselectTag": setSelected(undefined); break;
+      case "KeepTags": break;
+      default: { const _exhaustive: never = change; return _exhaustive; }
+    }
+  };
+  const full = toIsFull(chosen.length, MMS_MAX_RECIPIENTS);
   const offerTyped = !full && typedNumber !== undefined && !picked(typedNumber) && !rows.some((row) => sameNumber(row.phone, typedNumber));
   const allow = { type: "allow", need: "ContactsAccess" } as const;
   const settings = { type: "goToSettings", need: "ContactsAccess" } as const;
@@ -909,11 +931,12 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
       <header data-alpha-navigation-header className={cn(header, "items-start pr-3 pb-2", messagesTop)}>
         {can({ type: "back" }) && <Button variant="ghost" size="icon" aria-label="Back" disabled={textSave?.status === "Saving"} onClick={() => void send({ type: "back" })}><ChevronLeft /></Button>}
         <RecipientField tags={tags} selected={selected} query={query} placeholder="Name or number" readOnly={!editable} inputRef={inputRef}
-          onQuery={(text) => { setQuery(text); setSelected(undefined); lookFor(text); }}
-          onSelect={(key) => { setSelected(key); if (key !== undefined) inputRef.current?.focus(); }}
-          onRemove={remove} onCommit={commit}
+          onQuery={typing}
+          onSelect={(key) => { setSelected(key); inputRef.current?.focus(); }}
+          onRemove={remove} onKey={pressed} onCommit={commit}
           onFocus={() => { if (can(openContacts)) { runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ typed: query.trim() }))); void send(openContacts); } }} />
       </header>
+      {full && <p role="status" className={`${notice} px-3`}>{`To is full: a group message goes to at most ${MMS_MAX_RECIPIENTS} people`}</p>}
       <div data-alpha-messages-picks className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain pb-2">
         {showList && <>
           {offerTyped && typedNumber !== undefined && <button type="button" className={contactRow} onClick={() => add(typedNumber)}>

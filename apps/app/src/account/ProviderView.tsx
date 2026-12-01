@@ -62,9 +62,8 @@ function LocalModelsSection({
   readonly runtime: AccountRuntime;
   readonly localLlm: LocalLlmController;
 }) {
-  const [pendingDeleteId, setPendingDeleteId] = useState<string>();
   const { status: llmStatus, models } = localLlm.catalog;
-  const deleteTarget = pendingDeleteId ? models.find((model) => model.id === pendingDeleteId && model.downloaded) : undefined;
+  const deleteTarget = models.find((model) => model.id === localLlm.deletePromptModelId && model.downloaded);
   return (
     <>
       {localLlm.notice ? (
@@ -183,7 +182,7 @@ function LocalModelsSection({
                       size="sm"
                       variant="ghost"
                       disabled={busy}
-                      onClick={() => { setPendingDeleteId(model.id); }}
+                      onClick={() => { localLlm.askDelete(model.id); }}
                     >
                       Delete
                     </Button>
@@ -201,13 +200,8 @@ function LocalModelsSection({
         confirmLabel="Delete model"
         cancelLabel="Cancel"
         destructive
-        loading={deleteTarget !== undefined && localLlm.busyModelId === deleteTarget.id}
-        onConfirm={() => {
-          const target = deleteTarget;
-          setPendingDeleteId(undefined);
-          if (target) void localLlm.remove(target.id);
-        }}
-        onCancel={() => { setPendingDeleteId(undefined); }}
+        onConfirm={() => { void localLlm.confirmDelete(); }}
+        onCancel={localLlm.cancelDelete}
       >
         {deleteTarget
           ? `Removes ${formatGigabytes(deleteTarget.sizeBytes)} from this phone. You can download it again later.`
@@ -298,6 +292,8 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const removeTextEvent = { type: "removeKey", kind: "TextKey", busy: false, origin: "ByOwner", now: untimed } as const;
   const removeVoiceEvent = { type: "removeKey", kind: "VoiceKey", busy: false, origin: "ByOwner", now: untimed } as const;
   const beginSignInEvent = { type: "begin", origin: "ByOwner" } as const;
+  const enterKeyEvent = { type: "enterKey", key: keyInput } as const;
+  const canEnterKey = keyInput.trim() !== "" && provider.can(enterKeyEvent);
 
   const signedIn = session.state !== undefined && session.state.account > 0 && session.state.known;
   const aiMode = shelf.aiMode;
@@ -447,10 +443,9 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             className="space-y-3"
             onSubmit={(event) => {
               event.preventDefault();
-              if (keyInput.trim() === "" || !provider.can({ type: "enterKey", key: keyInput })) return;
-              const value = keyInput;
+              if (!canEnterKey) return;
               setKeyInput("");
-              void provider.send({ type: "enterKey", key: value });
+              void provider.send(enterKeyEvent);
             }}
           >
             <div className="space-y-1.5">
@@ -469,7 +464,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
               <Button
                 type="submit"
                 loading={state.work === "CheckingKey"}
-                disabled={keyInput.trim() === "" || !provider.can({ type: "enterKey", key: keyInput })}
+                disabled={!canEnterKey}
               >
                 Check key
               </Button>

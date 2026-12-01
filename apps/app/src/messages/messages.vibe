@@ -298,8 +298,16 @@ effect function pageRead(ticket: number, thread: number, further: boolean): Even
     return { type: "pageRead", ticket, ok: true, grant, seen: blank, further: false, unreadShown: false, role }
   }
   const addresses = conversation.value.addresses
-  const pageNames = canName ? (readNames("messages", addresses) catch () => undefined) : undefined
-  const page = telephony("messagePage", (c) => c.messages.messagePage(id.value, further ? held.messagesNext : undefined)) catch () => undefined
+  const naming = effect {
+    if (!canName || further) return undefined
+    const names = timeout(readNames("messages", addresses), "2 seconds") catch () => undefined
+    return names
+  }
+  const reading = effect {
+    const read = telephony("messagePage", (c) => c.messages.messagePage(id.value, further ? held.messagesNext : undefined)) catch () => undefined
+    return read
+  }
+  const [pageNames, page] = try Effect.all([naming, reading], { concurrency: "unbounded" })
   if (page === undefined) {
     try admit(blank)
     return { type: "pageRead", ticket, ok: false, grant, seen: blank, further: false, unreadShown: false, role }
@@ -472,9 +480,8 @@ effect function personOpened(thread: number, at: number): void!!(Telephony | Con
   if (contact !== null) {
     try contained(contacts.send({ type: "showNamed", contact }, ready), "opening the contact")
   } else if (Contacts.canAddNumber(found.value)) {
-    if (try contained(contacts.send({ type: "addNumber" }, Contacts.canAddNumber), "adding the number to contacts")) {
-      try (try Rows).set({ form: { ...blankForm, phones: [address] }, editBase: undefined, problem: undefined })
-    }
+    try (try Rows).set({ form: { ...blankForm, phones: [address] }, editBase: undefined, problem: undefined })
+    try contained(contacts.send({ type: "addNumber" }, Contacts.canAddNumber), "adding the number to contacts")
   } else try contained(contacts.send({ type: "composeElsewhere" }, Contacts.canComposeElsewhere), "adding the number in the phone's own editor")
 }
 

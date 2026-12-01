@@ -39,7 +39,7 @@
   "earlier": [
     {
       "from": "8ae522356",
-      "until": "3b0b0b743 (#2015)",
+      "until": "97426e278 (#2015)",
       "state": {
         "account": 913957304,
         "signIn": 1,
@@ -71,7 +71,7 @@
       },
       "reads": {
         "account": 913957304,
-        "signIn": 2,
+        "signIn": 1,
         "authority": "[\"org-1\",\"user-1\",\"cred-1\"]",
         "how": "Email",
         "restored": true,
@@ -92,7 +92,7 @@
         "ticket": 0,
         "leave": {
           "showing": false,
-          "revision": 3,
+          "revision": 2,
           "shown": 0
         },
         "notice": "Quiet",

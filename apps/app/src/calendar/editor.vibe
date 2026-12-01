@@ -79,7 +79,6 @@ function formKey(owner: number): string {
   return `alpha.calendar.form.${owner}`
 }
 const creationKey = "alpha.calendar.creation"
-const savedCreation = "saved:"
 
 const decodeFields = Schema.decodeUnknownEffect(Schema.fromJsonString(Fields))
 
@@ -513,7 +512,8 @@ effect function send(attempt: number, kind: Exclude<Write, "CreateReminder" | "U
     const result = try phone.create(request, creation, separate)
     if (result.confirmed) {
       try linkSource(fields, owning, "PhoneEvent", creation)
-      try storeSavedCreation(creation)
+      const receipt = phone.created(creation) catch () => undefined
+      if (receipt !== undefined && !receipt.held) try ignore(store.remove(creationKey))
     }
     return result
   }
@@ -549,75 +549,41 @@ effect function send(attempt: number, kind: Exclude<Write, "CreateReminder" | "U
   return try phone.dispatch(row.key)
 }
 
-effect function storeSavedCreation(id: string): boolean!!KeyValueStore.KeyValueStore {
-  const store = try KeyValueStore.KeyValueStore
-  const current = store.get(creationKey) catch () => undefined
-  if (current === savedCreation + id) return true
-  if (current !== id) return false
-  return (store.set(creationKey, savedCreation + id) |> Effect.as(%, true)) catch () => false
-}
-
-effect function forgetSavedCreation(id: string) {
-  const store = try KeyValueStore.KeyValueStore
-  if ((store.get(creationKey) catch () => undefined) === savedCreation + id) try ignore(store.remove(creationKey))
-}
-
-effect function retireSavedAttempt(attempt: number) {
-  const id = phoneCreationId(try (try Attempts).key(attempt))
-  const store = try KeyValueStore.KeyValueStore
-  if ((store.get(creationKey) catch () => undefined) !== savedCreation + id) return
-  const acknowledged = (try PhoneCalendar).acknowledgeSaved(id) catch () => false
-  if (acknowledged) try forgetSavedCreation(id)
-}
-
 // spec/app/calendar/editor.md, "While a create is in doubt its form waits; checking the phone's receipts finds it or not"; spec/app/calendar/editor.md, "Saving sends the form once, as a new numbered write built on the revision its edits began from"
-/** Recover the exact creation. Keep evidence of a saved event on the phone before retiring its native receipt. */
+/** Whether the phone's receipts say a create was made: one in doubt, or one whose receipt the phone still holds; the creation is forgotten once the phone holds its receipt no more, and a failed read holds the create. */
 effect function receipts(ticket: number) {
   const phone = try PhoneCalendar
-  if (!phone.present) return Stream.succeed<Event>({ type: "receiptsChecked", ticket, found: false })
+  if (!phone.present) return { type: "receiptsChecked", ticket, found: false }
+  const store = try KeyValueStore.KeyValueStore
+  const creation = store.get(creationKey) catch () => undefined
+  if (creation === undefined) return { type: "receiptsChecked", ticket, found: false }
   return effect {
-    const kept = try (try KeyValueStore.KeyValueStore).get(creationKey)
-    if (kept === undefined) return Stream.succeed<Event>({ type: "receiptsChecked", ticket, found: false })
-    const saved = kept.startsWith(savedCreation)
-    const id = saved ? kept.slice(savedCreation.length) : kept
-    const found = saved || (try phone.created(id))
-    if (found) {
-      if (!(try storeSavedCreation(id)) || !(try phone.acknowledgeSaved(id))) return Stream.succeed<Event>({ type: "receiptsFailed", ticket })
+    const receipt = try phone.created(creation)
+    if (receipt.saved) {
       const owning = try owner()
       const draft = try readKept(owning)
-      if (Option.isSome(draft) && draft.value.noteCreation === id) try linkSource(draft.value, owning, "PhoneEvent", id)
+      if (Option.isSome(draft) && draft.value.noteCreation === creation) try linkSource(draft.value, owning, "PhoneEvent", creation)
     }
-    const result = Stream.succeed<Event>({ type: "receiptsChecked", ticket, found })
-    return found ? Stream.concat(result, Stream.fromEffectDrain(forgetSavedCreation(id))) : result
-  } catch () => Stream.succeed<Event>({ type: "receiptsFailed", ticket })
+    if (!receipt.held) try ignore(store.remove(creationKey))
+    return { type: "receiptsChecked", ticket, found: receipt.saved } as Event
+  } catch () => ({ type: "receiptsFailed", ticket })
 }
 
-// spec/app/calendar/editor.md, "While a create is in doubt its form waits; checking the phone's receipts finds it or not"
-/** Retire only the creation the owner chose, using the phone's recheck if it found the event. */
-export effect function dismissDoubt() {
-  const editor = try Editor.Machine
-  const before = try editor.get()
-  if (!Editor.canLetDoubtGo(before)) return
-  const current = (s: Editor.Editor) => s.owner === before.owner && s.write.id === before.write.id && s.receipts.ticket === before.receipts.ticket && Editor.canLetDoubtGo(s)
-  const store = try KeyValueStore.KeyValueStore
-  const id = store.get(creationKey) catch () => null
-  if (id === null) return
-  if (id === undefined) {
-    try contained(editor.send({ type: "letDoubtGo" }, current), "letting creation doubt go")
-    return
-  }
+// spec/app/calendar/editor.md, "Letting a create's doubt go first retires its receipt on the phone; the doubt goes only once the phone says the receipt is retired"
+/** Retire the receipt of the create in doubt on the phone, and forget the creation once it is retired, linking its source where the phone saved it after all; with no phone, or no creation kept, there is nothing to retire. */
+effect function retire(ticket: number) {
   const phone = try PhoneCalendar
-  const outcome = id.startsWith(savedCreation) ? "saved" : (phone.dismissCreation(id) catch () => undefined)
-  if (outcome === undefined) {
-    try contained(editor.send({ type: "checkReceipts" }, current), "checking the unconfirmed event")
-    return
+  const store = try KeyValueStore.KeyValueStore
+  const creation = store.get(creationKey) catch () => undefined
+  if (!phone.present || creation === undefined) return { type: "receiptRetired", ticket, ok: true, saved: false } as Event
+  const retired = phone.dismissCreation(creation) catch () => "held"
+  if (retired === "saved") {
+    const owning = try owner()
+    const draft = try readKept(owning)
+    if (Option.isSome(draft) && draft.value.noteCreation === creation) try linkSource(draft.value, owning, "PhoneEvent", creation)
   }
-  if (outcome === "saved") {
-    if (id.startsWith(savedCreation) || (try storeSavedCreation(id))) try contained(editor.send({ type: "checkReceipts" }, current), "checking the saved event")
-  } else if (try contained(editor.send({ type: "letDoubtGo" }, current), "letting creation doubt go")) {
-    if ((store.get(creationKey) catch () => undefined) === id) try ignore(store.remove(creationKey))
-    if (before.receipts.status === "Failed") try contained(editor.send({ type: "checkReceipts" }, (s) => s.owner === before.owner && s.write.id === before.write.id && s.receipts.ticket === before.receipts.ticket), "checking the cleared receipt")
-  }
+  if (retired !== "held") try ignore(store.remove(creationKey))
+  return { type: "receiptRetired", ticket, ok: retired !== "held", saved: retired === "saved" } as Event
 }
 
 // spec/app/calendar/editor.md, "Such a form is handed to Android Calendar and closes; Alpha writes nothing of it"
@@ -674,8 +640,7 @@ effect function writeAnswers(attempt: number, kind: Write, id: number, scope: Sc
       : try send(attempt, kind, id, scope, going, base)
   if (kind !== "CreateReminder" && !changingReminder) try contained(view.send({ type: "changeCommitted" }), "reading the day again after a write")
   if (kind === "Remove") try contained((try Held.Machine).send({ type: "ended", id, done: outcome.confirmed && !("filed" in outcome), changed: "changed" in outcome }), "telling the deletions how one ended")
-  const answered = Stream.succeed<Event>({ type: "written", attempt, confirmed: outcome.confirmed, known: outcome.known, filed: "filed" in outcome && outcome.filed === true })
-  const result = kind === "Create" && outcome.confirmed ? Stream.concat(answered, Stream.fromEffectDrain(retireSavedAttempt(attempt))) : answered
+  const result = Stream.succeed<Event>({ type: "written", attempt, confirmed: outcome.confirmed, known: outcome.known, filed: "filed" in outcome && outcome.filed === true })
   if ((kind === "Create" || kind === "CreateReminder" || kind === "Update") && outcome.confirmed && !("filed" in outcome) && Option.isSome(draft)) {
     const day = civilDay(draft.value.begin)
     if (day !== anchor) return Stream.concat(result, Stream.fromEffectDrain(showSavedDay({ owner: owning, attempt, route, anchor, day })))
@@ -690,7 +655,8 @@ function carry(fx: Out) {
     when { tag: "Answer", let attempt, let id, let going, let base }:
       stream(`answer ${attempt}`, Stream.unwrap(writeAnswers(attempt, "Reply", id, "ThisOne", going, base)), { type: "written", attempt, confirmed: false, known: false, filed: false });
     when { tag: "HandOff" }: run("hand off", Effect.ignore(handOff()));
-    when { tag: "CheckReceipts", let ticket }: stream("receipts", Stream.unwrap(receipts(ticket)), { type: "receiptsFailed", ticket });
+    when { tag: "CheckReceipts", let ticket }: answer("receipts", receipts(ticket), { type: "receiptsChecked", ticket, found: false });
+    when { tag: "RetireReceipt", let ticket }: answer("retire", retire(ticket), { type: "receiptRetired", ticket, ok: false, saved: false });
     when { tag: "ResetSlot" }:
       answer("reset", effect {
         return { type: "slotReset", ok: try resetSlot() } as Event

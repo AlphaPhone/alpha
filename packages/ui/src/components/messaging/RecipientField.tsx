@@ -28,35 +28,28 @@ export interface RecipientFieldProps {
   readOnly?: boolean;
   /** The text input, for focusing it. */
   inputRef?: Ref<HTMLInputElement>;
-  /** What is typed changed. */
+  /** What is typed changed, as the input now holds it. */
   onQuery: (query: string) => void;
-  /** A tag was selected, or the selection cleared. */
-  onSelect: (key: string | undefined) => void;
-  /** A tag's remove control was pressed, or Backspace pressed while it was selected. */
+  /** A tag was tapped. */
+  onSelect: (key: string) => void;
+  /** A tag's remove control was pressed. */
   onRemove: (key: string) => void;
-  /** Enter, a comma or a semicolon confirmed what is typed, which may hold several entries separated by commas. */
+  /** A key other than Enter was pressed in the text input. */
+  onKey: (key: "Backspace" | "Other") => void;
+  /** Enter confirmed what is typed. */
   onCommit: (typed: string) => void;
   /** The text input took focus. */
   onFocus?: () => void;
   className?: string;
 }
 
-/** The To line of a new message: each recipient a tag, then a text input; Backspace in the empty input removes the selected tag, or selects the last one. */
-export function RecipientField({ tags, selected, query, placeholder, readOnly, inputRef, onQuery, onSelect, onRemove, onCommit, onFocus, className }: RecipientFieldProps) {
+/** The To line of a new message: each recipient a tag, then a text input. It reports taps, keys and typing; what they do to the tags is the caller's. */
+export function RecipientField({ tags, selected, query, placeholder, readOnly, inputRef, onQuery, onSelect, onRemove, onKey, onCommit, onFocus, className }: RecipientFieldProps) {
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    const last = tags.at(-1);
-    if (event.key === "Backspace" && query === "" && last !== undefined) {
-      event.preventDefault();
-      if (selected !== undefined) onRemove(selected);
-      else onSelect(last.key);
-    } else if (event.key === "Enter") {
+    if (event.key === "Enter") {
       event.preventDefault();
       onCommit(query);
-    } else if (selected !== undefined) onSelect(undefined);
-  };
-  const typed = (value: string) => {
-    if (/[,;]/u.test(value)) onCommit(value);
-    else onQuery(value);
+    } else onKey(event.key === "Backspace" ? "Backspace" : "Other");
   };
   return (
     <div role="group" aria-label="Recipients" className={cn("flex min-h-11 min-w-0 flex-1 flex-wrap items-center gap-1.5 rounded-tile bg-secondary py-1.5 pr-3 pl-4", className)}>
@@ -79,7 +72,7 @@ export function RecipientField({ tags, selected, query, placeholder, readOnly, i
       ))}
       <input ref={inputRef} type="text" aria-label="To" value={query} placeholder={tags.length === 0 ? placeholder : undefined} readOnly={readOnly}
         autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} maxLength={230}
-        onChange={(event) => typed(event.currentTarget.value)} onKeyDown={keyDown} onFocus={onFocus}
+        onChange={(event) => onQuery(event.currentTarget.value)} onKeyDown={keyDown} onFocus={onFocus}
         className="h-8 min-w-24 flex-1 bg-transparent px-0.5 text-body leading-normal outline-none placeholder:text-muted-foreground" />
     </div>
   );

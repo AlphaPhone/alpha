@@ -2500,70 +2500,66 @@ describe("the agent on a phone", () => {
     expect(checks().length).toBe(reads);
   });
 
-  // spec/app/calendar/editor.md, "Saving sends the form once, as a new numbered write built on the revision its edits began from"; spec/app/calendar/editor.md, "While a create is in doubt its form waits; checking the phone's receipts finds it or not"
-  it("Saves consecutive local phone events with UUIDv4 creation receipts, acknowledges them, handles Stop checking, and covers the dock on New event (spec/app/calendar/editor.md, \"Story: Write an event\"; spec/app/calendar/editor.md, \"Story: Never create an event twice\")", async () => {
+  // spec/app/calendar/editor.md, "Saving sends the form once, as a new numbered write built on the revision its edits began from"; spec/app/calendar/editor.md, "While a create is in doubt its form waits; checking the phone's receipts finds it or not"; spec/app/calendar/editor.md, "Letting a create's doubt go first retires its receipt on the phone; the doubt goes only once the phone says the receipt is retired"
+  it("Saves consecutive local phone events under UUIDv4 creation receipts, acknowledged even after an acknowledgement failed, and retires a receipt in doubt only once the phone does (spec/app/calendar/editor.md, \"Story: Write an event\"; spec/app/calendar/editor.md, \"Story: Never create an event twice\")", async () => {
     const uuid4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
     const world = morning(true);
     world.calendar.granted = true;
     const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phoneRows === 1);
-
+    const held = () => [...world.calendar.creations.keys()].filter((id) => !world.calendar.acknowledgedCreations.has(id));
     const openPhoneForm = async (title: string) => {
       await press("New event");
       await until(alpha, runtime, Editor, (e) => e.shown && e.form === "NewEvent" && e.receipts.status === "Loaded");
       await fill("Title", title);
       await press("This phone's calendar");
     };
+    const saved = async (rows: number) => {
+      await press("Save event");
+      await until(alpha, runtime, Editor, (e) => e.form === "NoForm" && e.write.outcome === "Confirmed");
+      await until(alpha, runtime, View, (s) => s.phoneRows === rows);
+    };
 
+    world.calendar.acknowledgeFails = true;
     await openPhoneForm("Phone Event One");
-    const formEl = document.querySelector('[data-alpha-subview="calendar-form"]');
-    expect(formEl?.hasAttribute("data-alpha-covers-assistant")).toBe(true);
-    const timingText = formEl?.textContent ?? "";
-    expect([timingText.includes("Start"), timingText.includes("End · 1 h")]).toEqual([true, true]);
-    await press("Save event");
-    await until(alpha, runtime, Editor, (e) => e.form === "NoForm" && e.write.outcome === "Confirmed");
-    await until(alpha, runtime, View, (s) => s.phoneRows === 2);
-    const firstIds = [...world.calendar.creations.keys()];
-    expect(firstIds).toHaveLength(1);
-    expect(uuid4.test(firstIds[0] ?? "")).toBe(true);
-    expect(world.calendar.acknowledgedCreations.has(firstIds[0] ?? "")).toBe(true);
+    await saved(2);
+    const [first = ""] = world.calendar.creations.keys();
+    expect([uuid4.test(first), held()]).toEqual([true, [first]]);
+    world.calendar.acknowledgeFails = false;
 
     await openPhoneForm("Phone Event Two");
-    await press("Save event");
-    await until(alpha, runtime, Editor, (e) => e.form === "NoForm" && e.write.outcome === "Confirmed");
-    await until(alpha, runtime, View, (s) => s.phoneRows === 3);
-    expect(world.calendar.phoneEvents.map((e) => e.title)).toEqual(["Gym", "Phone Event One", "Phone Event Two"]);
-    expect([...world.calendar.creations.keys()].every((id) => uuid4.test(id) && world.calendar.acknowledgedCreations.has(id))).toBe(true);
+    expect(held()).toEqual([]);
+    await saved(3);
+    expect([world.calendar.phoneEvents.map((e) => e.title), [...world.calendar.creations.keys()].every((id) => uuid4.test(id)), held()])
+      .toEqual([["Gym", "Phone Event One", "Phone Event Two"], true, []]);
 
-    world.calendar.createRejection = "Calendar is read-only";
+    world.calendar.refusesCreate = true;
     await openPhoneForm("Blocked Event");
     await press("Save event");
     await until(alpha, runtime, Editor, (e) => e.write.outcome === "Refused");
     expect((await runtime.runPromise(Effect.flatMap(Editor, (m) => m.get()))).unknownCreate).toBe(false);
-    world.calendar.createRejection = undefined;
+    world.calendar.refusesCreate = false;
 
     world.calendar.lostWithoutInsert = true;
     await press("Save event");
     await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.write.outcome === "Unknown");
-    expect(document.body.textContent).toContain("Last event unconfirmed");
     world.calendar.lostWithoutInsert = false;
     await press("Check if events were saved");
-    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.draft.sync !== "Saving");
-    world.calendar.granted = false;
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.draft.sync !== "Saving" && e.receipts.status === "Loaded");
+    const [doubted = ""] = held();
+
+    world.calendar.acknowledgeFails = true;
     await press("Stop checking");
     await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.receipts.status === "Failed");
-    expect([...world.calendar.creations.entries()].filter(([id, status]) => status === "unknown" && !world.calendar.acknowledgedCreations.has(id))).toHaveLength(1);
-    world.calendar.granted = true;
+    expect(held()).toEqual([doubted]);
+    world.calendar.acknowledgeFails = false;
     await press("Stop checking");
     await until(alpha, runtime, Editor, (e) => !e.unknownCreate && e.receipts.status === "Loaded");
-    const dismissedId = [...world.calendar.creations.entries()].find(([, status]) => status === "dismissed")?.[0];
-    expect(dismissedId).toBeDefined();
-    expect(world.calendar.acknowledgedCreations.has(dismissedId ?? "")).toBe(true);
+    expect([world.calendar.creations.get(doubted), held()]).toEqual(["dismissed", []]);
 
-    await press("Save event");
-    await until(alpha, runtime, Editor, (e) => e.form === "NoForm" && e.write.outcome === "Confirmed");
-    await until(alpha, runtime, View, (s) => s.phoneRows === 4);
+    await saved(4);
     expect(world.calendar.phoneEvents.map((e) => e.title)).toEqual(["Gym", "Phone Event One", "Phone Event Two", "Blocked Event"]);
 
+    // spec/app/calendar/editor.md, "Letting a create's doubt go first retires its receipt on the phone; the doubt goes only once the phone says the receipt is retired": a receipt the phone saved after all closes the unchanged form as saved
     await openPhoneForm("Saved during recovery");
     world.calendar.lostWithoutInsert = true;
     await press("Save event");
@@ -2572,9 +2568,9 @@ describe("the agent on a phone", () => {
     await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.draft.sync === "Edited");
     const late = [...world.calendar.creations.entries()].find(([, status]) => status === "unknown")?.[0];
     if (!late) throw new Error("The phone has no pending creation");
-    const saved = world.calendar.phoneEvents.at(-1);
-    if (!saved) throw new Error("The phone has no event to recover");
-    world.calendar.phoneEvents.push({ ...saved, id: "p-late", title: "Saved during recovery" });
+    const recovered = world.calendar.phoneEvents.at(-1);
+    if (!recovered) throw new Error("The phone has no event to recover");
+    world.calendar.phoneEvents.push({ ...recovered, id: "p-late", title: "Saved during recovery" });
     world.calendar.creations.set(late, "saved");
     world.calendar.lostWithoutInsert = false;
     await press("Stop checking");
@@ -2582,8 +2578,8 @@ describe("the agent on a phone", () => {
     expect(world.calendar.phoneEvents.filter((event) => event.title === "Saved during recovery")).toHaveLength(1);
   });
 
-  // spec/app/calendar/agent.md, "A read back that fails leaves a confirmed deletion deleted by its receipt, and any other change sent but unverified"; spec/app/calendar/agent.md, "The agent is told once, when its change ends"
-  it("Dismisses live Unverified outcome notice and does not resurrect stale Sent, unverified across restarts (spec/app/calendar/agent.md, \"Story: Approve what the agent changes\")", async () => {
+  // spec/app/calendar/agent.md, "A read back that fails leaves a confirmed deletion deleted by its receipt, and any other change sent but unverified"; spec/app/calendar/agent.md, "How a change ended shows until the owner dismisses it or the agent proposes the next; a restart keeps it"
+  it("Keeps an unverified outcome across a restart until the owner dismisses it (spec/app/calendar/agent.md, \"Story: Approve what the agent changes\")", async () => {
     const world = morning(false);
     world.calendar.approvals.push(agentRequest("approval-unverified", {
       action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
@@ -2595,18 +2591,17 @@ describe("the agent on a phone", () => {
     world.calendar.down = true;
     await press("Approve");
     await until(alpha, runtime, Changes, (a) => a.stage === "Idle" && a.result === "Unverified");
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Sent, unverified"));
-
-    await press("Dismiss calendar notice");
-    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Sent, unverified"));
+    await vi.waitFor(() => expect(button("Dismiss calendar notice")).toBeDefined());
 
     world.calendar.down = false;
     await close();
     const restarted = await open(world, only("view:Calendar", "notice"));
     const after = calendar.runtime(restarted.alpha);
     await until(restarted.alpha, after, View, (s) => s.front && s.connected);
-    const persisted = await after.runPromise(Effect.flatMap(Changes, (m) => m.get()));
-    expect([persisted.stage, persisted.result]).toEqual(["Idle", "Unverified"]);
-    expect(document.body.textContent).not.toContain("Sent, unverified");
+    await vi.waitFor(() => expect(button("Dismiss calendar notice")).toBeDefined());
+
+    await press("Dismiss calendar notice");
+    await until(restarted.alpha, after, Changes, (a) => a.stage === "Idle" && a.result === "NoResult");
+    expect(button("Dismiss calendar notice")).toBeUndefined();
   });
 });

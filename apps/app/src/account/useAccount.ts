@@ -144,7 +144,9 @@ interface LocalLlmActions {
   readonly cancelDownload: (modelId: string) => Promise<boolean>;
   readonly activate: (modelId: string) => Promise<boolean>;
   readonly unload: () => Promise<boolean>;
-  readonly remove: (modelId: string) => Promise<boolean>;
+  readonly askDelete: (modelId: string) => void;
+  readonly cancelDelete: () => void;
+  readonly confirmDelete: () => Promise<boolean>;
 }
 
 interface LocalLlmStoreState {
@@ -153,6 +155,7 @@ interface LocalLlmStoreState {
   readonly busyModelId: string | undefined;
   readonly notice: string | undefined;
   readonly meteredPromptModelId: string | undefined;
+  readonly deletePromptModelId: string | undefined;
 }
 
 /** Reactive view and command handle for on-device GGUF model management. */
@@ -213,6 +216,7 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
     busyModelId: undefined,
     notice: undefined,
     meteredPromptModelId: undefined,
+    deletePromptModelId: undefined,
   };
   let hydrated = false;
   let stopProgress: (() => void) | undefined;
@@ -255,6 +259,14 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
         }
       });
     }
+  };
+
+  const remove = async (modelId: string) => {
+    setState({ ...state, busyModelId: modelId, notice: undefined });
+    const ok = await runtime.runPromise(deleteLocalModel(modelId)).catch(() => false);
+    setState({ ...state, busyModelId: undefined });
+    refresh();
+    return ok;
   };
 
   const stopListeners = () => {
@@ -333,12 +345,13 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
       refresh();
       return ok;
     },
-    remove: async (modelId) => {
-      setState({ ...state, busyModelId: modelId, notice: undefined });
-      const ok = await runtime.runPromise(deleteLocalModel(modelId)).catch(() => false);
-      setState({ ...state, busyModelId: undefined });
-      refresh();
-      return ok;
+    askDelete: (modelId) => setState({ ...state, deletePromptModelId: modelId }),
+    cancelDelete: () => setState({ ...state, deletePromptModelId: undefined }),
+    confirmDelete: async () => {
+      const modelId = state.deletePromptModelId;
+      if (modelId === undefined) return false;
+      setState({ ...state, deletePromptModelId: undefined });
+      return remove(modelId);
     },
   };
   localLlmStores.set(runtime, held);
@@ -355,12 +368,15 @@ export function useLocalLlmCatalog(runtime: AccountRuntime): LocalLlmController 
     busyModelId: state.busyModelId,
     notice: state.notice,
     meteredPromptModelId: state.meteredPromptModelId,
+    deletePromptModelId: state.deletePromptModelId,
     dismissNotice: store.dismissNotice,
     refresh: store.refresh,
     download: store.download,
     cancelDownload: store.cancelDownload,
     activate: store.activate,
     unload: store.unload,
-    remove: store.remove,
+    askDelete: store.askDelete,
+    cancelDelete: store.cancelDelete,
+    confirmDelete: store.confirmDelete,
   };
 }

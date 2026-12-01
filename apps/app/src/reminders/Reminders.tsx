@@ -250,7 +250,6 @@ function QuickAddBar({
 }) {
   const [title, setTitle] = useState("");
   const [preset, setPreset] = useState<"default" | "today" | "tomorrow">("default");
-  const [submitting, setSubmitting] = useState(false);
   const presets = quickDatePresets(nowMs);
   const todayStr = presets.today;
   const tomorrowStr = presets.tomorrow;
@@ -258,16 +257,10 @@ function QuickAddBar({
 
   async function submit() {
     const trimmed = title.trim();
-    if (!canCreate || submitting || trimmed === "") return;
-    setSubmitting(true);
-    try {
-      const created = await onAdd(trimmed, resolvedDue);
-      if (created) {
-        setTitle("");
-        setPreset("default");
-      }
-    } finally {
-      setSubmitting(false);
+    if (!canCreate || trimmed === "") return;
+    if (await onAdd(trimmed, resolvedDue)) {
+      setTitle("");
+      setPreset("default");
     }
   }
 
@@ -276,19 +269,19 @@ function QuickAddBar({
       <div className="flex items-center gap-2">
         <Input
           aria-label="Quick add reminder"
-          disabled={!canCreate || submitting}
+          disabled={!canCreate}
           value={title}
           placeholder="New reminder…"
           onChange={(event) => setTitle(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Enter") void submit(); }}
         />
-        <Button type="button" size="sm" className="min-h-11" disabled={!canCreate || submitting || title.trim() === ""} onClick={() => { void submit(); }}>
+        <Button type="button" size="sm" className="min-h-11" disabled={!canCreate || title.trim() === ""} onClick={() => { void submit(); }}>
           Add
         </Button>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
-        <Chip disabled={!canCreate || submitting} pressed={preset === "today"} onPressedChange={(on) => setPreset(on ? "today" : "default")}>Today</Chip>
-        <Chip disabled={!canCreate || submitting} pressed={preset === "tomorrow"} onPressedChange={(on) => setPreset(on ? "tomorrow" : "default")}>Tomorrow</Chip>
+        <Chip disabled={!canCreate} pressed={preset === "today"} onPressedChange={(on) => setPreset(on ? "today" : "default")}>Today</Chip>
+        <Chip disabled={!canCreate} pressed={preset === "tomorrow"} onPressedChange={(on) => setPreset(on ? "tomorrow" : "default")}>Tomorrow</Chip>
       </div>
     </div>
   );
@@ -746,6 +739,7 @@ function RemindersModals({
   completedCount,
   canDeleteSelected,
   listDialog,
+  canSubmitList,
   deletingList,
   confirmClear,
   onSaveDraft,
@@ -763,6 +757,7 @@ function RemindersModals({
   readonly completedCount: number;
   readonly canDeleteSelected: boolean;
   readonly listDialog: { readonly open: boolean; readonly editing: ReminderListRecord | null };
+  readonly canSubmitList: boolean;
   readonly deletingList: ReminderListRecord | null;
   readonly confirmClear: boolean;
   readonly onSaveDraft: () => void;
@@ -778,7 +773,7 @@ function RemindersModals({
     <>
       <ReminderEditorSheet runtime={runtime} lists={snapshot.lists} canDelete={canDeleteSelected} onSave={onSaveDraft} onDelete={onDeleteItem} />
       {listDialog.open ? (
-        <ListEditorDialog key={listDialog.editing?.id ?? "new"} open initial={listDialog.editing} onClose={onCloseListDialog} onSubmit={onSubmitList} />
+        <ListEditorDialog key={listDialog.editing?.id ?? "new"} open initial={listDialog.editing} canSubmit={canSubmitList} onClose={onCloseListDialog} onSubmit={onSubmitList} />
       ) : null}
       <DeleteListDialog
         list={deletingList}
@@ -855,7 +850,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     return specId > 0 && can({ type: "toggleFlag", itemId: specId });
   };
 
-  const runVoid = (work: Effect.Effect<unknown, unknown, Resident | RemindersMachines>) => { void runtime.runPromise(work).catch(() => undefined); };
+  const runVoid = (work: Effect.Effect<unknown, unknown, Resident | RemindersMachines>) => { void runtime.runPromise(work); };
   const openSmart = (view: SmartView) => { if (can({ type: "selectSmartView", view })) void send({ type: "selectSmartView", view }); };
   const openCustomList = (list: ReminderListRecord) => {
     const specId = store.specIdForList(list.id);
@@ -1035,6 +1030,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
         completedCount={counts.CompletedView}
         canDeleteSelected={state.selectedId > 0 ? can({ type: "deleteItem", itemId: state.selectedId, at: nowMs }) : state.undo.holding !== "Held" && state.write.outcome !== "Sent"}
         listDialog={listDialog}
+        canSubmitList={listDialog.editing ? canRenameListRecord(listDialog.editing) : canCreateList}
         deletingList={deletingList}
         confirmClear={confirmClear}
         onSaveDraft={handleSaveDraft}

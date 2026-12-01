@@ -71,6 +71,8 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
   const [referralInput, setReferralInput] = useState("");
   const codeState = codes.state;
   if (!codeState) return null;
+  const redeem = { type: "redeem", code: redeemInput.trim(), signIn, origin: "ByOwner", elsewhere } as const;
+  const applyReferral = { type: "applyReferral", code: referralInput.trim(), signIn, origin: "ByOwner", elsewhere } as const;
 
   return (
     <Card className="space-y-3 p-4">
@@ -80,11 +82,9 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
         className="flex items-end gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          const value = redeemInput.trim();
-          const next = { type: "redeem", code: value, signIn, origin: "ByOwner", elsewhere } as const;
-          if (!codes.can(next)) return;
+          if (!codes.can(redeem)) return;
           setRedeemInput("");
-          void codes.send(next);
+          void codes.send(redeem);
         }}
       >
         <div className="flex-1 space-y-1">
@@ -100,7 +100,7 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
           type="submit"
           size="sm"
           loading={codeState.redeem.outcome === "Sent"}
-          disabled={!codes.can({ type: "redeem", code: redeemInput.trim(), signIn, origin: "ByOwner", elsewhere })}
+          disabled={!codes.can(redeem)}
         >
           Redeem
         </Button>
@@ -111,11 +111,9 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
         className="flex items-end gap-2"
         onSubmit={(event) => {
           event.preventDefault();
-          const value = referralInput.trim();
-          const next = { type: "applyReferral", code: value, signIn, origin: "ByOwner", elsewhere } as const;
-          if (!codes.can(next)) return;
+          if (!codes.can(applyReferral)) return;
           setReferralInput("");
-          void codes.send(next);
+          void codes.send(applyReferral);
         }}
       >
         <div className="flex-1 space-y-1">
@@ -132,7 +130,7 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
           size="sm"
           variant="secondary"
           loading={codeState.apply.outcome === "Sent"}
-          disabled={!codes.can({ type: "applyReferral", code: referralInput.trim(), signIn, origin: "ByOwner", elsewhere })}
+          disabled={!codes.can(applyReferral)}
         >
           Apply referral
         </Button>
@@ -261,7 +259,8 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
   const billingBusy = billState.visit.open || billState.unsettled || billState.confirm.outcome === "Sent";
   const changeBusy = chgState.step !== "Idle" || chgState.unsettled || chgState.leave.showing;
   const codesBusy = codeState.redeem.outcome === "Sent" || codeState.apply.outcome === "Sent" || codeState.unsettled;
-  const parsedFunds = Math.round(Number(fundsAmount));
+  const addFunds = { type: "addFunds", amount: Math.round(Number(fundsAmount)), signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, now: untimed } as const;
+  const canAddFunds = Number.isFinite(addFunds.amount) && billing.can(addFunds);
   const review = billState.review.tag === "PurchaseReview" ? billState.review : undefined;
   const reviewedOffer = review
     ? shelf.offers.find((offer) => (offer.key === "pro_monthly" ? "Pro" : "Plus") === review.tier)
@@ -437,10 +436,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           className="flex items-end gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!Number.isFinite(parsedFunds)) return;
-            const next = { type: "addFunds", amount: parsedFunds, signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, now: untimed } as const;
-            if (!billing.can(next)) return;
-            void billing.send(next);
+            if (canAddFunds) void billing.send(addFunds);
           }}
         >
           <div className="flex-1 space-y-1">
@@ -455,7 +451,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           <Button
             type="submit"
             size="sm"
-            disabled={!Number.isFinite(parsedFunds) || !billing.can({ type: "addFunds", amount: parsedFunds, signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, now: untimed })}
+            disabled={!canAddFunds}
           >
             Add funds
           </Button>

@@ -192,7 +192,6 @@ export function ReminderEditorSheet({
   const fields = useSyncExternalStore(draftShelf.subscribe, draftShelf.snapshot);
   const nowMs = useSyncExternalStore(nowShelf.subscribe, nowShelf.snapshot);
   const [newSubtask, setNewSubtask] = useState("");
-  const [deleting, setDeleting] = useState(false);
   if (!state || !state.open) return null;
   const presets = quickDatePresets(nowMs);
   const canEdit = can({ type: "editTitle", ok: true });
@@ -204,24 +203,18 @@ export function ReminderEditorSheet({
 
   function patch(next: Partial<ReminderEditorFields>) {
     if (!canEdit) return;
-    void runtime.runPromise(updateEditorDraft(next)).catch(() => undefined);
+    void runtime.runPromise(updateEditorDraft(next));
   }
 
   function closeEditor(): Promise<boolean> {
     if (!canClose) return Promise.resolve(false);
-    return runtime.runPromise(closeReminderEditor()).catch(() => false);
+    return runtime.runPromise(closeReminderEditor());
   }
 
   async function handleDelete() {
     const target = fields.itemId;
-    if (target === null || deleting || !canClose || canDelete === false) return;
-    setDeleting(true);
-    try {
-      const closed = await closeEditor();
-      if (closed) await onDelete(target);
-    } finally {
-      setDeleting(false);
-    }
+    if (target === null || !canClose || canDelete === false) return;
+    if (await closeEditor()) await onDelete(target);
   }
 
   function addSubtask() {
@@ -242,7 +235,7 @@ export function ReminderEditorSheet({
   }
 
   return (
-    <Sheet open onOpenChange={(next) => { if (!next && !deleting) void closeEditor(); }}>
+    <Sheet open onOpenChange={(next) => { if (!next) void closeEditor(); }}>
       <SheetContent
         title={fields.itemId === null ? "New reminder" : "Edit reminder"}
         actions={(
@@ -251,7 +244,7 @@ export function ReminderEditorSheet({
               <Button
                 type="button"
                 variant="destructive"
-                disabled={deleting || !canClose || canDelete === false}
+                disabled={!canClose || canDelete === false}
                 onClick={() => { void handleDelete(); }}
               >
                 <Trash2 aria-hidden className="size-4.5" />
@@ -262,7 +255,7 @@ export function ReminderEditorSheet({
                 Cancel
               </Button>
             )}
-            <Button type="button" disabled={deleting || !canSaveDraft} onClick={onSave}>Save</Button>
+            <Button type="button" disabled={!canSaveDraft} onClick={onSave}>Save</Button>
           </>
         )}
       >
@@ -277,7 +270,7 @@ export function ReminderEditorSheet({
                       type="button"
                       size="sm"
                       className="min-h-11 rounded-full px-4"
-                      onClick={() => { void runtime.runPromise(keepMineReminderDraft()).catch(() => undefined); }}
+                      onClick={() => void runtime.runPromise(keepMineReminderDraft())}
                     >
                       Keep mine
                     </Button>
@@ -288,7 +281,7 @@ export function ReminderEditorSheet({
                       variant="secondary"
                       size="sm"
                       className="min-h-11 rounded-full px-4"
-                      onClick={() => { void runtime.runPromise(takeSavedReminderDraft()).catch(() => undefined); }}
+                      onClick={() => void runtime.runPromise(takeSavedReminderDraft())}
                     >
                       Use saved
                     </Button>

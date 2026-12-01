@@ -187,10 +187,6 @@ export interface RequestsStore {
   readonly recordResult: (filing: number, result: Result) => void;
   /** The last reported outcome for `filing`, if any. @throws {never} */
   readonly lastResult: (filing: number) => Result | undefined;
-  /** Dismiss a settled outcome notice on Calendar's main timeline for this session. @throws {never} */
-  readonly dismissResult: (filing: number, result: Result) => void;
-  /** Whether a settled outcome notice has been dismissed in this session. @throws {never} */
-  readonly isResultDismissed: (filing: number, result: Result) => boolean;
   /** The owner Calendar last read, signed out counting as one, which the requests held are for: a read of the list or a tap begun under another is refused. @throws {never} */
   readonly owner: () => number;
   /** Drop all pending requests when the signed-in owner changes to `owner`. @throws {never} */
@@ -205,7 +201,6 @@ export function createRequestsStore(): RequestsStore {
   const held = new Map<number, Request>();
   const expired = new Set<number>();
   const reported = new Map<number, Result>();
-  const dismissed = new Set<string>();
   const version = createShelf(0);
   let next = 0;
   let current = 0;
@@ -263,17 +258,9 @@ export function createRequestsStore(): RequestsStore {
     isExpired: (filing) => expired.has(filing),
     recordResult(filing, result) {
       reported.set(filing, result);
-      dismissed.delete(`${filing}:${result}`);
       told();
     },
     lastResult: (filing) => reported.get(filing),
-    dismissResult(filing, result) {
-      const key = `${filing}:${result}`;
-      if (dismissed.has(key)) return;
-      dismissed.add(key);
-      told();
-    },
-    isResultDismissed: (filing, result) => dismissed.has(`${filing}:${result}`),
     owner: () => current,
     clear(owner) {
       current = owner;
@@ -281,7 +268,6 @@ export function createRequestsStore(): RequestsStore {
       held.clear();
       expired.clear();
       reported.clear();
-      dismissed.clear();
       next = 0;
       told();
     },
@@ -290,7 +276,6 @@ export function createRequestsStore(): RequestsStore {
       held.clear();
       expired.clear();
       reported.clear();
-      dismissed.clear();
       next = 0;
       current = 0;
       version.reset();

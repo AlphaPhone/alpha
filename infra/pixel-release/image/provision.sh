@@ -33,13 +33,18 @@ git init -q repo
 git -C repo fetch --depth=1 https://github.com/AlphaPhone/alpha.git "$sha"
 git -C repo checkout --quiet --detach FETCH_HEAD
 test "$(git -C repo rev-parse HEAD)" = "$sha"
-test "$(cat repo/.nvmrc)" = 26.13.0
-test "$(jq -r .packageManager repo/package.json)" = pnpm@10.24.0
-curl -fSL --retry 4 -o node.tar.xz https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.xz
-echo 'd28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997  node.tar.xz' | sha256sum -c -
+declare -A node_sha256=([26.13.0]=d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997)
+declare -A pnpm_sha512=([10.24.0]='Af+K5xtEGZA7ZcYPstydNM+LtuBtA73hEu8496NNaQTEJLpmvqXNzxKJAjC/OflYBHMUDtnJRv7zKLblI4o0Wg==')
+node_version=$(cat repo/.nvmrc)
+package_manager=$(jq -r .packageManager repo/package.json)
+[[ "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$package_manager" =~ ^pnpm@([0-9]+\.[0-9]+\.[0-9]+)$ ]]
+pnpm_version=${BASH_REMATCH[1]}
+[[ -n "${node_sha256[$node_version]-}" && -n "${pnpm_sha512[$pnpm_version]-}" ]]
+curl -fSL --retry 4 -o node.tar.xz "https://nodejs.org/dist/v$node_version/node-v$node_version-linux-x64.tar.xz"
+echo "${node_sha256[$node_version]}  node.tar.xz" | sha256sum -c -
 tar -xJf node.tar.xz -C /usr/local --strip-components=1
-curl -fSL --retry 4 -o pnpm.tgz https://registry.npmjs.org/pnpm/-/pnpm-10.24.0.tgz
-test "$(openssl dgst -sha512 -binary pnpm.tgz | openssl base64 -A)" = 'Af+K5xtEGZA7ZcYPstydNM+LtuBtA73hEu8496NNaQTEJLpmvqXNzxKJAjC/OflYBHMUDtnJRv7zKLblI4o0Wg=='
+curl -fSL --retry 4 -o pnpm.tgz "https://registry.npmjs.org/pnpm/-/pnpm-$pnpm_version.tgz"
+test "$(openssl dgst -sha512 -binary pnpm.tgz | openssl base64 -A)" = "${pnpm_sha512[$pnpm_version]}"
 mkdir -p /opt/pnpm
 tar -xzf pnpm.tgz -C /opt/pnpm --strip-components=1
 ln -s /opt/pnpm/bin/pnpm.cjs /usr/local/bin/pnpm

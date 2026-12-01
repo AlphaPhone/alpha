@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode } from "react";
 import { ChevronLeft, Clock, Minus, Plus, Search, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
+import { safeBottomClearance } from "../../lib/styles.ts";
 import { CalendarHeaderAction } from "./CalendarHeader.tsx";
 
 type InputProps = Omit<ComponentProps<"input">, "children" | "dangerouslySetInnerHTML">;
@@ -29,7 +30,7 @@ export function CalendarFormPage({ onBack, onSave, actions, saving = false, clas
               onSave ? "bg-alpha text-alpha-foreground" : "bg-secondary text-muted-foreground")}>Save</button>
         )}
       </div>
-      <div role="region" aria-label="Event details" tabIndex={0} className={cn(focusRing, "min-h-0 grow touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain pt-1 pb-[calc(--spacing(6)+var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden")}>
+      <div role="region" aria-label="Event details" tabIndex={0} className={cn(focusRing, safeBottomClearance, "min-h-0 grow touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain pt-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden")}>
         {children}
       </div>
     </div>

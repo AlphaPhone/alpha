@@ -1,12 +1,13 @@
-// spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "A short, slow pull of the bar or the pill leaves Ask Alpha where it was"; spec/app/assistant/dock.md, "A drag released asks the shell once for where it landed, and keeps a sheet's height"; spec/app/assistant/dock.md, "A sheet keeps the share of the screen it was left at"; spec/app/assistant/dock.md, "A keyboard closed while typing puts Ask Alpha back on the bar"
+// spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "A short, slow pull of the bar or the pill leaves Ask Alpha where it was"; spec/app/assistant/dock.md, "A drag released asks the shell once for where it landed, and keeps a sheet's height"; spec/app/assistant/dock.md, "A sheet keeps the share of the screen it was left at"; spec/app/assistant/dock.md, "While the keyboard covers the composer, a sheet rests at least 300 points tall, and never taller than the full screen"; spec/app/assistant/dock.md, "A keyboard closed while typing puts Ask Alpha back on the bar"
 import {
   type AssistantPull, type AssistantRelease, barDismissPaint, useAssistantBarDrag, type ChatDrag, CLOSE_FADE_MS, CLOSE_MS, CLOSED_COMPOSER_BLOCK, dockOpacity, dragPaint, FALLBACK_BAR, FLOOR_GAP,
   moveDrag, PANEL_TRANSITION, pressDrag, RESIZE_TRANSITION, restingHeight, revealFrames, rowReveal, SHEET_EASE, sheetBounds, TAP_SLOP,
 } from "@repo/ui";
-import { type CSSProperties, type ReactNode, type RefObject, useCallback, useRef, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { isOpen, keptShare, landing, shareScale, stays } from "../../gen/app__assistant__dock.ts";
+import { isOpen, keyboardResting, keptShare, landing, shareScale, stays } from "../../gen/app__assistant__dock.ts";
 import type { useMachine as useDock } from "../../gen/app__assistant__dock.react.ts";
+import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { untimed } from "../runtime/index.vibe";
 
 type Dock = ReturnType<typeof useDock>;
@@ -69,6 +70,7 @@ function paint(section: HTMLElement | null, d: ChatDrag) {
  * released drag moved to the bar at once (retire clears the drag before the state, :864-877; the one editor, :1346), so a
  * sheet a tap put away shrinks with its field empty over the bar's own words, and one a drag put away falls with no
  * composer at all, as v119's panel lost its composer once the drag let go (retire, :613-651; panelComposer, :969-986, model.js:6444).
+ * It is marked with the detent the sheet was drawn at, so its host places it where it places the sheet.
  */
 function ghostOf(section: HTMLElement, composer: boolean) {
   const ghost = section.cloneNode(true) as HTMLElement;
@@ -76,15 +78,11 @@ function ghostOf(section: HTMLElement, composer: boolean) {
     named.removeAttribute("id");
     named.removeAttribute("aria-label");
   }
+  ghost.setAttribute("data-alpha-ghost", section.getAttribute("data-alpha-detent") ?? "");
   ghost.removeAttribute("data-alpha-detent");
-  ghost.setAttribute("data-alpha-ghost", "");
   ghost.setAttribute("aria-hidden", "true");
   ghost.inert = true;
   ghost.style.pointerEvents = "none";
-  const placed = typeof getComputedStyle === "function" ? getComputedStyle(section) : undefined;
-  if (placed?.position === "absolute") {
-    Object.assign(ghost.style, { position: placed.position, left: placed.left, right: placed.right, width: placed.width, maxWidth: placed.maxWidth });
-  }
   section.after(ghost);
   const drawn = [section, ...section.querySelectorAll<HTMLElement>("*")];
   const copied = [ghost, ...ghost.querySelectorAll<HTMLElement>("*")];
@@ -158,40 +156,15 @@ function unpaint(section: HTMLElement | null, paintedBar: RefObject<HTMLElement 
   if (!keepBar) unpaintBar(paintedBar, springBar);
 }
 
-/** Minimum sheet height while the soft keyboard covers the viewport, so a dragged-small sheet keeps readable transcript room. */
-const KEYBOARD_MIN_SHEET_HEIGHT = 300;
-
-/** Reads visible viewport height and keyboard-covered mark together so sheet sizing reacts immediately to keyboard open and close. */
-function viewportSnapshot(): string {
-  if (typeof window === "undefined") return "0:0";
-  const height = Math.max(1, Math.round(Math.min(window.innerHeight, window.visualViewport?.height ?? window.innerHeight)));
-  const covered = typeof document !== "undefined" && document.documentElement.hasAttribute("data-alpha-covered") ? 1 : 0;
-  return `${height}:${covered}`;
-}
-
-function subscribeViewport(listener: () => void): () => void {
-  if (typeof window === "undefined") return () => undefined;
-  window.addEventListener("resize", listener);
-  window.visualViewport?.addEventListener("resize", listener);
-  const observer = typeof MutationObserver === "undefined" || typeof document === "undefined"
-    ? undefined
-    : new MutationObserver(listener);
-  observer?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-alpha-covered"] });
-  return () => {
-    window.removeEventListener("resize", listener);
-    window.visualViewport?.removeEventListener("resize", listener);
-    observer?.disconnect();
-  };
-}
-
 /**
  * The sheet following the finger as v119's did (45f6bed30 chat-overlay-motion-adapter.ts). A press notes Ask Alpha's form and
  * the floor (the input bar's height plus 28, :1037-1039); each move past the 8 point slop paints the sheet directly,
  * without a render; the release settles on v119's 420 ms curve, a short slow pull from the bar or the pill goes
  * nowhere, and a sheet put away by a drag or a tap shrinks onto the bar under it before the bar takes its place.
  */
-export function useSheetFollow({ dock, detent, pill, comms, voice, canLand }: {
+export function useSheetFollow({ dock, canvas, detent, pill, comms, voice, canLand }: {
   dock: Dock;
+  canvas: Canvas | undefined;
   detent: Detent;
   pill: boolean;
   comms: boolean;
@@ -235,13 +208,8 @@ export function useSheetFollow({ dock, detent, pill, comms, voice, canLand }: {
     if (animates()) setSeen((s) => ({ ...s, growing: { from: from.height } }));
   };
   if (live?.landed && (detent !== live.start || (detent === live.landed.detent && kept === live.landed.kept))) settle(live.painted);
-  const viewportState = useSyncExternalStore(subscribeViewport, viewportSnapshot, () => "0:0");
-  const [rawViewportHeight, coveredFlag] = viewportState.split(":");
-  const covered = coveredFlag === "1";
-  const viewport = () => {
-    const raw = Number(rawViewportHeight) || (typeof window === "undefined" ? 0 : window.innerHeight);
-    return comms ? raw - 52 : raw;
-  };
+  const covered = canvas?.covered === true;
+  const viewport = (canvas?.covered && canvas.visible > 0 ? canvas.visible : window.innerHeight) - (comms ? 52 : 0);
   const done = (springBar = false) => {
     heldRef.current = undefined;
     unpaint(sectionRef.current, paintedBarRef, springBar, tuckingRef.current !== undefined);
@@ -261,7 +229,7 @@ export function useSheetFollow({ dock, detent, pill, comms, voice, canLand }: {
       const floor = floorOf();
       const shown = sectionRef.current?.getBoundingClientRect().height ?? 0;
       shownRef.current = shown;
-      heldRef.current = { y, form, start: detent, drag: pressDrag(form, shown, floor, viewport()) };
+      heldRef.current = { y, form, start: detent, drag: pressDrag(form, shown, floor, viewport) };
       setLive(undefined);
       void dock.send({ type: "press", detent, now: untimed });
     },
@@ -382,9 +350,9 @@ export function useSheetFollow({ dock, detent, pill, comms, voice, canLand }: {
     finish();
   }, [growing, handing]);
 
-  const { full, half } = sheetBounds(viewport());
+  const { full, half } = sheetBounds(viewport);
   const keptHeight = detent === "Sheet" && kept > 0 ? restingHeight(kept / shareScale, full, half) : undefined;
-  const resting = keptHeight === undefined ? undefined : covered ? Math.min(full, Math.max(keptHeight, KEYBOARD_MIN_SHEET_HEIGHT)) : keptHeight;
+  const resting = keptHeight === undefined ? undefined : covered ? keyboardResting(keptHeight, full) : keptHeight;
   const style: CSSProperties = live?.drawn
     ? { transition: live.landed ? PANEL_TRANSITION : "none", height: live.painted.height, opacity: live.painted.opacity, borderRadius: live.painted.radius }
     : leaving

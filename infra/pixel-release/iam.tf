@@ -179,10 +179,21 @@ resource "google_project_iam_custom_role" "create_object" {
   permissions = ["storage.objects.create"]
 }
 
+data "google_storage_bucket" "artifacts" {
+  name = local.artifact_bucket
+
+  lifecycle {
+    postcondition {
+      condition     = self.uniform_bucket_level_access
+      error_message = "Enable uniform bucket-level access on ${local.artifact_bucket}: its IAM bindings here carry conditions, which need it."
+    }
+  }
+}
+
 resource "google_storage_bucket_iam_member" "guest_read_objects" {
   for_each = local.guest_read_objects
 
-  bucket = local.artifact_bucket
+  bucket = data.google_storage_bucket.artifacts.name
   role   = google_project_iam_custom_role.read_object.name
   member = google_service_account.guest[each.key].member
 
@@ -196,7 +207,7 @@ resource "google_storage_bucket_iam_member" "guest_read_objects" {
 resource "google_storage_bucket_iam_member" "guest_create_objects" {
   for_each = local.guest_write_objects
 
-  bucket = local.artifact_bucket
+  bucket = data.google_storage_bucket.artifacts.name
   role   = google_project_iam_custom_role.create_object.name
   member = google_service_account.guest[each.key].member
 
@@ -210,7 +221,7 @@ resource "google_storage_bucket_iam_member" "guest_create_objects" {
 resource "google_storage_bucket_iam_member" "qa_read_objects" {
   for_each = var.qa_readers
 
-  bucket = local.artifact_bucket
+  bucket = data.google_storage_bucket.artifacts.name
   role   = google_project_iam_custom_role.read_object.name
   member = each.value
 

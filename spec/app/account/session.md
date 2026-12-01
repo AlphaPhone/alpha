@@ -209,7 +209,7 @@ pure val fair_giveUp = "weak"
 
 ```quint
 pure def stepTheAccountChangesOnlyOnThePhonesWord(before: Session, via: str, after: Session): bool =
-  (after.account != before.account or after.signIn != before.signIn or after.known != before.known)
+  (after.account != before.account or after.signIn != before.signIn or after.authority != before.authority or after.known != before.known)
     implies (via == "signInStored" or via == "signedOut" or via == "signInRead" or via == "erase")
 
 pure def stepEveryNewSignInIsTold(before: Session, via: str, after: Session, out: List[Effect]): bool =
@@ -433,19 +433,21 @@ pure def restart(s: Session): Moved =
     out: List(ReadSignIn({ check: s.store.ticket + 1 })) }
 ```
 
-### The store's answer is the account signed in: the same sign-in keeps its number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again
+### The store's answer is the account signed in: the same native credential keeps its sign-in number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again
 
 The phone identifies a native sign-in by its organization, user and credential.
 The session keeps these public identifiers together with its number. On a
-cold start, the same credential keeps that number. A different credential,
-or an older record that cannot identify its credential, takes the next number.
+cold start, the same credential keeps that number, and a different credential
+takes the next number. A record kept by an earlier build names no credential:
+when its account is the one the phone answers, it is the same sign-in, keeps
+its number and learns the credential, so upgrading resets nothing.
 
 ```quint
 pure def canSignInRead(s: Session, ticket: int, account: int): bool =
   R::canAnswer(s.store, ticket) and account >= 0
 
 pure def signInRead(s: Session, ticket: int, ok: bool, account: int, authority: str, endsAt: int): Moved =
-  val same = account > 0 and account == s.account and authority != "" and authority == s.authority
+  val same = account > 0 and account == s.account and authority != "" and (authority == s.authority or s.authority == "")
   val r =
     if (not(ok)) { ...s, store: R::answer(s.store, false), known: false, trouble: NotRead }
     else { ...s, store: R::answer(s.store, true), known: true, account: account, authority: if (account > 0) authority else "",
@@ -459,7 +461,7 @@ pure def lawOnlyTheSameCredentialKeepsTheSignIn(s: Session, account: int, author
   val before = restart(s).state
   val after = signInRead(before, before.store.ticket, true, account, authority, 0).state
   account > 0 implies (after.authority == authority and
-    after.signIn == (if (account == s.account and authority != "" and authority == s.authority) s.signIn else s.signIn + 1))
+    after.signIn == (if (account == s.account and authority != "" and (authority == s.authority or s.authority == "")) s.signIn else s.signIn + 1))
 
 pure def canReadAgain(s: Session): bool = s.store.status == R::Failed and s.work == Resting
 
