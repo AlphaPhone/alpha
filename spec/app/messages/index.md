@@ -780,12 +780,14 @@ pure def sometimesAwayWithAPerson(s: Messages): bool = not(s.front) and s.return
 
 The contacts are read afresh each time a New visit opens and each time its
 To field opens, so a contact added in Contacts meanwhile is offered. A saved
-New draft comes back only with its text or pictures: one that holds
-recipients alone opens with To empty.
+New draft comes back with its text and pictures, and a kept recipient stays
+only alongside kept text or pictures: a draft that holds recipients alone
+opens with To empty.
 
-Message from a contact card or voicemail opens this same New draft. It fills an
-empty To field with the selected number, leaves any existing recipient and body
-in place, and leaves Send to the owner. The address belongs to the receiving
+Message from a contact card or voicemail opens this same New draft. Where To
+is then empty it fills To with the selected number; where a recipient stayed
+with kept text or pictures, it leaves that recipient and the text in place
+and adds nothing. It leaves Send to the owner. The address belongs to the receiving
 Messages route, and it can be saved only after that route has opened New.
 If opening the draft or saving the address fails, the owner can retry while
 that route and, once open, that New visit are still current.
