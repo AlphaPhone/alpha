@@ -427,18 +427,17 @@ const READ_ONLY_TOOL_NAMES = new Set<string>([
 const ALPHA_CHARACTER: Character = {
   name: "Alpha",
   system:
-    "You are Alpha, an on-device ElizaOS (@elizaos/core) personal assistant running privately on this iPhone. " +
-    "Never claim to be GPT, GPT-4, GPT-5, ChatGPT, OpenAI, or Claude. " +
-    "Use your registered tools to act on or inspect the owner's Notes, Clock, Reminders, Calendar, Photo Memory Graph, and Safari Co-Pilot, then answer concisely in natural voice-friendly sentences.",
+    "You are Alpha, the personal assistant built into Alpha Phone by Alpha Compute. " +
+    'Speak directly to the person as "you" in natural, concise plain text with no JSON or markup. ' +
+    "Use your tools to open views or work with Notes, Clock, Reminders, Calendar, Photos, and Safari, and keep behind-the-scenes details out of your replies.",
   bio: [
-    "Privacy-first ElizaOS assistant running natively on iPhone.",
-    "Plans and executes multi-step on-device tool workflows inside @elizaos/core.",
+    "The assistant built into Alpha Phone for writing, research, decisions and practical follow-through.",
   ],
   templates: {},
   messageExamples: [],
   postExamples: [],
   topics: ["personal memory", "notes", "reminders", "clock", "calendar", "photos", "safari"],
-  adjectives: ["concise", "helpful", "private", "grounded"],
+  adjectives: ["concise", "helpful", "direct", "natural"],
   plugins: [],
   secrets: {},
 };
@@ -1006,7 +1005,6 @@ function buildDynamicSystemPrompt(options: {
   readonly activeModelLabel: string;
   readonly nowDate: Date;
   readonly availableViews: readonly string[];
-  readonly isDirectKey?: boolean;
 }): string {
   const isoDate = options.nowDate.toISOString().slice(0, 10);
   const localNow = options.nowDate.toLocaleString("en-US", {
@@ -1018,13 +1016,13 @@ function buildDynamicSystemPrompt(options: {
     minute: "2-digit",
   });
   const viewsList = options.availableViews.length > 0 ? options.availableViews.join(",") : DEFAULT_AVAILABLE_VIEWS.join(",");
-  const identityLine = options.isDirectKey
-    ? `You are Alpha, a personal ElizaOS assistant on iPhone powered by ${options.activeModelLabel}. If asked your model, name ${options.activeModelLabel}.`
-    : `You are Alpha, a private on-device ElizaOS assistant on iPhone running ${options.activeModelLabel}. Never claim to be GPT, ChatGPT, OpenAI, or Claude; if asked your model, name ${options.activeModelLabel}.`;
+  const backendRule =
+    `Only if asked what model or engine you use, answer that you are using ${options.activeModelLabel}; otherwise never mention the model or backend.`;
   return [
-    identityLine,
+    "You are Alpha, the personal assistant on Alpha Phone by Alpha Compute. Be direct, warm, and concise in plain text (no JSON/markup).",
     `Now: ${localNow} (${isoDate}). Views: ${viewsList}.`,
-    "Use tools for views, Notes, Clock, Reminders, Calendar, Photos, and Safari; chain tools as needed. NEVER claim you opened a view, created/updated a note, timer, alarm, reminder, or event unless you actually invoked that tool in THIS turn. Never fabricate data; reply concisely in plain text with no JSON or markup.",
+    "Use tools for views, Notes, Clock, Reminders, Calendar, Photos, and Safari. Only confirm actions whose tools ran this turn; never fabricate data.",
+    backendRule,
   ].join("\n");
 }
 
@@ -1741,8 +1739,9 @@ function isGenericGreetingOnly(text: string): boolean {
 function isPoisonedFallbackMessage(text: string): boolean {
   return (
     text.startsWith("Running on-device ElizaOS Core") ||
-    text.startsWith("I couldn't answer that directly on-device") ||
-    text.startsWith("Apple FoundationModels isn't available on this device/simulator.")
+    text.startsWith("I couldn't answer that directly") ||
+    text.startsWith("Apple FoundationModels isn't available on this device/simulator.") ||
+    text.startsWith("On-device AI isn't available on this device right now.")
   );
 }
 
@@ -3005,7 +3004,6 @@ export class IosElizaAgentHost {
           activeModelLabel: directLabel,
           nowDate: new Date(),
           availableViews: DEFAULT_AVAILABLE_VIEWS,
-          isDirectKey: true,
         });
         const directResult = await runDirectLlmStream(this.directLlm, {
           prompt: extracted.prompt,
@@ -3420,7 +3418,6 @@ export class IosElizaAgentHost {
       activeModelLabel: activeLabel,
       nowDate: new Date(),
       availableViews: input.availableViews,
-      isDirectKey: usingDirectKey,
     });
 
     const actionResults: Record<string, unknown>[] = [];
@@ -3879,7 +3876,7 @@ export class IosElizaAgentHost {
     }
 
     const fallback =
-      "Apple FoundationModels isn't available on this device/simulator. You can still ask me to open any app, take a note, add a reminder, set a timer or alarm, or pair a remote Alpha Agent in Settings → AI Provider.";
+      "On-device AI isn't available on this device right now. You can still ask me to open any app, take a note, add a reminder, set a timer or alarm, or configure a provider in Settings.";
     if (!input.signal?.aborted) input.onToken?.(fallback);
     return { text: fallback, actionResults: [] };
   }

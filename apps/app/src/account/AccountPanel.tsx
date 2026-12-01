@@ -9,7 +9,7 @@ import { untimed } from "../runtime/index.vibe";
 import { BillingView } from "./BillingView.tsx";
 import { GoogleView } from "./GoogleView.tsx";
 import type { Profile } from "./profile.vibe";
-import { ProviderView } from "./ProviderView.tsx";
+import { ProviderView, useIosLiveAiSummary } from "./ProviderView.tsx";
 import { RecordsView } from "./RecordsView.tsx";
 import { SignInView } from "./SignInView.tsx";
 import { type AccountRuntime, currentMillis, setAccountAiMode, useAccountShelf, useAccountTimed } from "./useAccount.ts";
@@ -73,13 +73,15 @@ export function AccountPanel({
   const troubleText = sesState ? sessionTroubles[sesState.trouble] : undefined;
   const beginEvent = { type: "begin", origin: "ByOwner" } as const;
   const localMode = shelf.aiMode === "local";
+  const onIOS = isIOS();
+  const iosAiSummary = useIosLiveAiSummary(shelf.aiMode === "cloud" && shelf.providerMode === "CloudAi");
 
   return (
     <div
       data-alpha-account-panel=""
       className="min-h-[min(65dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(73)))] space-y-3"
     >
-      <VerifiedProfileSummary profile={profile} aiMode={shelf.aiMode} />
+      {!onIOS || profile.tag === "Read" ? <VerifiedProfileSummary profile={profile} aiMode={shelf.aiMode} /> : null}
 
       {sesState && sesState.notice === "SignedOut" ? (
         <Banner
@@ -122,13 +124,22 @@ export function AccountPanel({
       {sigState && sigState.step !== "Closed" ? (
         <SignInView runtime={runtime} />
       ) : (
-        <Tabs defaultValue="overview" className="space-y-3">
-          <TabsList className="grid w-full grid-cols-4">
-            <TabsTrigger value="overview">Overview</TabsTrigger>
-            <TabsTrigger value="billing">Billing</TabsTrigger>
-            <TabsTrigger value="provider">AI</TabsTrigger>
-            <TabsTrigger value="google">Google</TabsTrigger>
-          </TabsList>
+        <Tabs defaultValue={onIOS ? "provider" : "overview"} className={onIOS ? "gap-2.5" : "space-y-3"}>
+          {onIOS ? (
+            <TabsList className="grid w-full grid-cols-4">
+              <TabsTrigger value="provider" className="px-2">AI</TabsTrigger>
+              <TabsTrigger value="overview" className="px-2">Account</TabsTrigger>
+              <TabsTrigger value="billing" className="px-2">Billing</TabsTrigger>
+              <TabsTrigger value="google" className="px-2">Google</TabsTrigger>
+            </TabsList>
+          ) : (
+            <TabsList className="grid w-full grid-cols-4">
+              <TabsTrigger value="overview">Overview</TabsTrigger>
+              <TabsTrigger value="billing">Billing</TabsTrigger>
+              <TabsTrigger value="provider">AI</TabsTrigger>
+              <TabsTrigger value="google">Google</TabsTrigger>
+            </TabsList>
+          )}
 
           <TabsContent value="overview" className="space-y-3">
             <Card className="space-y-2 p-4">
@@ -145,7 +156,7 @@ export function AccountPanel({
               ) : localMode ? (
                 <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
                   <Cpu aria-hidden className="size-4 shrink-0" />
-                  <span className="truncate">{isIOS() ? iosOnDeviceEngine() : shelf.localModel}</span>
+                  <span className="truncate">{onIOS ? (iosAiSummary?.shortLabel ?? iosOnDeviceEngine()) : shelf.localModel}</span>
                 </p>
               ) : null}
               {showRenew ? (

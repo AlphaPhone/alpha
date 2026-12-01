@@ -58,7 +58,6 @@ interface HistoryProps {
   chats: Chats.Chats | undefined;
   writing: Composer.Composer | undefined;
   replying: boolean;
-  holding: boolean;
   settled: boolean;
   canReadAloud: boolean;
   actions?: MessageActions;
@@ -73,7 +72,7 @@ interface HistoryProps {
 }
 
 /** Recorded rows and their controls are rebuilt only when their data or available actions change. */
-export function useMessageRows({ runtime, board, lines, later, chats, writing, replying, holding, settled, canReadAloud, actions, onSettings, onPreview, onOpenMaps, opened, onChoose }: HistoryProps): MessageRows {
+export function useMessageRows({ runtime, board, lines, later, chats, writing, replying, settled, canReadAloud, actions, onSettings, onPreview, onOpenMaps, opened, onChoose }: HistoryProps): MessageRows {
   const prepared = useMemo(() => lines.map((line) => {
     const seenCards = new Map<string, number>();
     const cards = (line.mine ? [] : mapsCardsOf(line.text).cards).map((card) => {
@@ -110,7 +109,6 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
       const blank = text.trim() === "";
       const copy = actions?.copy;
       const addToEmail = actions?.useInEmail;
-      const fork = { type: "fork", message, replying, holding } as const;
       const quote = { type: "quote", message, recorded } as const;
       const editAgain = { type: "editAgain", message, mine: line.mine, recorded } as const;
       const readAloud = { type: "readAloud", message, mine: line.mine } as const;
@@ -133,7 +131,6 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
           <UntoldSteps untold={untold} />
           {line.failure === undefined ? null : <ReplyFailure kind={line.failure} onSettings={onSettings} />}
         </>,
-        onFork: recorded && Chats.enabled(chats, fork) ? () => chat(fork) : undefined,
         onQuote: Composer.enabled(writing, quote) ? () => compose(quote) : undefined,
         onCopy: copy && Chats.copyableText(recorded, blank) ? () => copy(selection) : undefined,
         onUseInEmail: addToEmail && Chats.textForEmail(recorded, blank, line.mine) ? () => addToEmail(selection) : undefined,
@@ -148,7 +145,7 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
       });
     }
     return { messages, messagesAfterLater: messagesAfterLater.length === 0 ? undefined : messagesAfterLater };
-  }, [actions, board, canReadAloud, chats, holding, later, onChoose, onOpenMaps, onPreview, onSettings, opened, prepared, replying, runtime, settled, writing]);
+  }, [actions, board, canReadAloud, chats, later, onChoose, onOpenMaps, onPreview, onSettings, opened, prepared, replying, runtime, settled, writing]);
 }
 
 // spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"

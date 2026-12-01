@@ -1,35 +1,33 @@
 // spec/app/account/provider.md, "Story: See where my requests go"; spec/app/account/provider.md, "Story: Use my own key"; spec/app/account/provider.md, "Story: Choose Cloud or my key"
-import { Banner, Button, Card, CardTitle, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, StatusDot, Switch } from "@repo/ui";
-import { Cpu, HardDrive, KeyRound, QrCode, Volume2 } from "lucide-react";
+import { Banner, Button, Card, CardTitle, cn, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, StatusDot } from "@repo/ui";
+import { Check, ChevronDown, ChevronRight, Cpu, HardDrive, QrCode, Trash2, Volume2 } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 import { shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
 import {
-  formatDirectLlmEngineLabel,
   getIosDirectLlmBridge,
   getIosDirectVoiceBridge,
   getIosLocalLlmBridge,
   hasIosDirectLlmBridge,
   hasIosDirectVoiceBridge,
-  hasIosLocalLlmBridge,
   hasIosQrScannerBridge,
-  iosOnDeviceEngine,
   isIOS,
   loadIosAgentHostConfig,
-  loadIosAgentOverview,
   loadIosPairedMacName,
   parseAlphaPairingUri,
+  readIosAgentHostConfig,
   saveIosPairedMacName,
   scanAlphaPairingQr,
   testIosRemoteAgentHost,
   updateIosAgentHostConfig,
+  type AiMode,
   type ElizaDirectLlmConfig,
   type ElizaDirectLlmProvider,
   type ElizaDirectVoiceConfig,
   type ElizaLocalLlmCatalogResponse,
   type ElizaLocalLlmModelEntry,
   type ElizaLocalLlmStatusResponse,
-  type IosAgentOverview,
+  type IosAgentHostConfig,
   type LocalLlmModel,
 } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
@@ -178,7 +176,7 @@ function LocalModelRow({
   );
 }
 
-/** Curated on-device GGUF model catalog split into Chat Models and Embeddings. */
+/** Curated on-device GGUF model catalog split into Chat Models and Embeddings for desktop and Android. */
 function LocalModelsSection({
   runtime,
   localLlm,
@@ -411,23 +409,15 @@ function createIosLocalLlmStore() {
         refresh();
       }
     },
-    activate: async (modelId: string, displayName: string, role: "chat" | "embedding" = "chat"): Promise<void> => {
+    activate: async (modelId: string, displayName: string): Promise<boolean> => {
       const bridge = getIosLocalLlmBridge();
-      if (!bridge) return;
+      if (!bridge) return false;
       setState({ ...state, busyModelId: modelId, notice: undefined });
       try {
         await bridge.activateModel({ modelId });
-        setState({
-          ...state,
-          busyModelId: undefined,
-          notice: {
-            variant: "info",
-            text: role === "embedding"
-              ? `Activated ${displayName} (384-d) alongside your active chat model.`
-              : `Activated ${displayName} on-device.`,
-          },
-        });
+        setState({ ...state, busyModelId: undefined, notice: undefined });
         refresh();
+        return true;
       } catch (cause) {
         setState({
           ...state,
@@ -435,6 +425,7 @@ function createIosLocalLlmStore() {
           notice: { variant: "destructive", text: cause instanceof Error ? cause.message : `Couldn’t load ${displayName}.` },
         });
         refresh();
+        return false;
       }
     },
     unload: async (): Promise<void> => {
@@ -444,11 +435,7 @@ function createIosLocalLlmStore() {
       setState({ ...state, busyModelId: activeId, notice: undefined });
       try {
         await bridge.unloadModel({ role: "chat" });
-        setState({
-          ...state,
-          busyModelId: undefined,
-          notice: { variant: "info", text: "Unloaded chat GGUF model. Alpha now uses Apple Intelligence on-device." },
-        });
+        setState({ ...state, busyModelId: undefined, notice: undefined });
       } finally {
         refresh();
       }
@@ -464,11 +451,7 @@ function createIosLocalLlmStore() {
         } else {
           await bridge.unloadModel({ role: "embedding" });
         }
-        setState({
-          ...state,
-          busyModelId: undefined,
-          notice: { variant: "info", text: "Unloaded embedding model. Photo Graph and Memory Graph now use Apple NLEmbedding." },
-        });
+        setState({ ...state, busyModelId: undefined, notice: undefined });
       } finally {
         refresh();
       }
@@ -479,11 +462,7 @@ function createIosLocalLlmStore() {
       setState({ ...state, busyModelId: modelId, notice: undefined });
       try {
         await bridge.deleteModel({ modelId });
-        setState({
-          ...state,
-          busyModelId: undefined,
-          notice: { variant: "info", text: "Deleted local GGUF model files." },
-        });
+        setState({ ...state, busyModelId: undefined, notice: undefined });
       } catch (cause) {
         setState({
           ...state,
@@ -514,7 +493,7 @@ const DIRECT_LLM_PRESETS: Readonly<Record<ElizaDirectLlmProvider, DirectLlmPrese
     label: "Cerebras",
     baseUrl: "https://api.cerebras.ai/v1",
     defaultModel: "qwen-3.8-27b",
-    suggestedModels: ["qwen-3.8-27b", "gemma-4-31b"],
+    suggestedModels: ["qwen-3.8-27b", "gemma-4-31b", "gpt-oss-120b"],
     keyPlaceholder: "csk-...",
   },
   openai: {
@@ -681,20 +660,15 @@ function createIosDirectKeyStore() {
             ...state,
             llmBusy: false,
             llmConfig: res.config,
-            llmNotice: { variant: "destructive", text: res.error ?? "Couldn’t save Direct-Key configuration." },
+            llmNotice: { variant: "destructive", text: res.error ?? "Couldn’t save API key." },
           });
           return false;
         }
-        const label = res.config.enabled && res.config.configured
-          ? `Saved in iOS Keychain. Active engine: ${formatDirectLlmEngineLabel(res.config)}.`
-          : res.config.configured
-            ? "Saved Direct-Key settings in iOS Keychain (disabled)."
-            : "Updated Direct-Key settings.";
         setState({
           ...state,
           llmBusy: false,
           llmConfig: res.config,
-          llmNotice: { variant: "info", text: label },
+          llmNotice: undefined,
         });
         return true;
       } catch (cause) {
@@ -716,7 +690,7 @@ function createIosDirectKeyStore() {
           ...state,
           llmBusy: false,
           llmConfig: res.config,
-          llmNotice: { variant: "info", text: "Cleared Direct-Key from iOS Keychain. Alpha now uses on-device inference." },
+          llmNotice: undefined,
         });
         return true;
       } catch (cause) {
@@ -739,15 +713,11 @@ function createIosDirectKeyStore() {
       setState({ ...state, testingLlm: true, llmNotice: undefined });
       try {
         const res = await bridge.testConnection(options);
-        const latencyPart = typeof res.latencyMs === "number" ? ` (${res.latencyMs} ms)` : "";
-        const modelsPart = Array.isArray(res.models) && res.models.length > 0 ? ` · ${res.models.length} models` : "";
         setState({
           ...state,
           testingLlm: false,
           lastTestResult: res,
-          llmNotice: res.ok
-            ? { variant: "info", text: `Connection verified${latencyPart}${modelsPart}.` }
-            : { variant: "destructive", text: res.error ?? "Connection test failed." },
+          llmNotice: res.ok ? undefined : { variant: "destructive", text: res.error ?? "Connection test failed." },
         });
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause);
@@ -776,20 +746,15 @@ function createIosDirectKeyStore() {
             ...state,
             voiceBusy: false,
             voiceConfig: res.config,
-            voiceNotice: { variant: "destructive", text: res.error ?? "Couldn’t save Cartesia voice key." },
+            voiceNotice: { variant: "destructive", text: res.error ?? "Couldn’t save Cartesia key." },
           });
           return false;
         }
-        const label = options.clearKey
-          ? "Cleared Cartesia key from iOS Keychain. Alpha now uses Apple Neural Voice."
-          : res.config.enabled && res.config.configured
-            ? `Saved in iOS Keychain. Active voice: Cartesia Sonic (${res.config.modelId || DEFAULT_CARTESIA_MODEL_ID}).`
-            : "Saved Cartesia voice settings in iOS Keychain.";
         setState({
           ...state,
           voiceBusy: false,
           voiceConfig: res.config,
-          voiceNotice: { variant: "info", text: label },
+          voiceNotice: undefined,
         });
         return true;
       } catch (cause) {
@@ -806,408 +771,534 @@ function createIosDirectKeyStore() {
 
 const iosDirectKeyStore = createIosDirectKeyStore();
 
-function iosLocalModelStatusBadge(
-  model: ElizaLocalLlmModelEntry,
-  isActive: boolean,
-  isEmbedding: boolean,
-): { readonly status: "ok" | "warn" | "off"; readonly label: string } {
-  if (isActive) return { status: "ok", label: isEmbedding ? "Active Embedding" : "Active Chat" };
-  if (model.state === "loading") return { status: "warn", label: "Loading" };
-  if (model.state === "downloading") {
-    const pct = Math.round((model.progress ?? (model.sizeBytes > 0 ? model.downloadedBytes / model.sizeBytes : 0)) * 100);
-    return { status: "warn", label: `Downloading ${pct}%` };
-  }
-  if (model.state === "verifying") return { status: "warn", label: "Verifying" };
-  if (model.state === "downloaded") return { status: "ok", label: "Downloaded" };
-  if (!model.eligible) return { status: "off", label: "Needs more RAM" };
-  if (model.state === "partial" || model.state === "cancelled") return { status: "warn", label: "Paused" };
-  return { status: "off", label: "Not Downloaded" };
+interface IosHostStoreState {
+  readonly host: IosAgentHostConfig;
+  readonly pairedMacName: string;
 }
 
-/** Single model row inside the native iOS `ElizaLocalLlm` chat or embedding catalog group. */
-function IOSLocalGgufModelRow({
+function readLocalIosHostSnapshot(): IosHostStoreState {
+  return {
+    host: loadIosAgentHostConfig(),
+    pairedMacName: loadIosPairedMacName(),
+  };
+}
+
+function createIosHostStore() {
+  const listeners = new Set<() => void>();
+  let state: IosHostStoreState = {
+    host: { mode: "on-device", remoteUrl: "", hasToken: false },
+    pairedMacName: "",
+  };
+  let hydrated = false;
+
+  const sameHostState = (a: IosHostStoreState, b: IosHostStoreState): boolean =>
+    a.host.mode === b.host.mode
+    && a.host.remoteUrl === b.host.remoteUrl
+    && a.host.hasToken === b.host.hasToken
+    && a.pairedMacName === b.pairedMacName;
+
+  const setState = (next: IosHostStoreState) => {
+    if (sameHostState(state, next)) return;
+    state = next;
+    for (const listener of listeners) listener();
+  };
+
+  const syncFromLocal = () => {
+    const local = readLocalIosHostSnapshot();
+    if (!sameHostState(state, local)) {
+      state = local;
+    }
+  };
+
+  const refresh = () => {
+    if (!isIOS()) return;
+    void readIosAgentHostConfig().then((host) => {
+      if (listeners.size === 0) return;
+      setState({ host, pairedMacName: loadIosPairedMacName() });
+    }, () => undefined);
+  };
+
+  return {
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      if (listeners.size === 1) {
+        syncFromLocal();
+        if (!hydrated) {
+          hydrated = true;
+          refresh();
+        }
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          hydrated = false;
+        }
+      };
+    },
+    snapshot: (): IosHostStoreState => {
+      if (listeners.size === 0 && isIOS()) {
+        syncFromLocal();
+      }
+      return state;
+    },
+    update: (host: IosAgentHostConfig, pairedMacName?: string): void => {
+      const nextName = pairedMacName !== undefined ? pairedMacName : loadIosPairedMacName();
+      if (pairedMacName !== undefined) {
+        saveIosPairedMacName(pairedMacName);
+      }
+      setState({ host, pairedMacName: nextName });
+    },
+    disconnect: async (remoteUrl: string): Promise<IosAgentHostConfig> => {
+      const saved = await updateIosAgentHostConfig({ mode: "on-device", remoteUrl });
+      setState({ host: saved, pairedMacName: state.pairedMacName });
+      return saved;
+    },
+  };
+}
+
+const iosHostStore = createIosHostStore();
+
+/** Active mode bucket displayed in the iOS AI control center. */
+export type IosAiModeTab = "on-device" | "api-key" | "mac" | "cloud";
+
+/** Live summary of the active iOS AI provider for Settings rows and headers. */
+export interface IosLiveAiSummary {
+  readonly mode: IosAiModeTab;
+  readonly shortLabel: string;
+  readonly headerLabel: string;
+}
+
+const IOS_PROVIDER_TITLES: Readonly<Record<ElizaDirectLlmProvider, string>> = {
+  cerebras: "Cerebras",
+  openai: "OpenAI",
+  openrouter: "OpenRouter",
+  anthropic: "Anthropic",
+  custom: "Custom API",
+};
+
+function formatShortGgufName(modelId: string, models: readonly ElizaLocalLlmModelEntry[]): string {
+  const lower = modelId.toLowerCase();
+  if (lower.includes("gemma-4-e2b") || lower.includes("gemma4-e2b")) return "Gemma 4 E2B";
+  if (lower.includes("qwen3.5-4b") || (lower.includes("qwen") && lower.includes("4b"))) return "Qwen 3.5 4B";
+  if (lower.includes("gemma-4-e4b") || lower.includes("gemma4-e4b")) return "Gemma 4 E4B";
+  if (lower.includes("bge-small") || lower.includes("bge")) return "BGE Small v1.5";
+  const matched = models.find((model) => model.id === modelId);
+  if (!matched) return modelId;
+  return matched.name.replace(/\s*\([^)]*\)\s*/g, "").trim() || matched.name;
+}
+
+function formatGgufChatSubtitle(model: ElizaLocalLlmModelEntry): string {
+  const size = formatGigabytes(model.sizeBytes);
+  if (!model.eligible) {
+    return `${size} · Needs ${formatGigabytes(model.minRamBytes)} RAM`;
+  }
+  const lower = model.id.toLowerCase();
+  if (lower.includes("gemma-4-e2b") || lower.includes("gemma4-e2b")) return `${size} · Recommended`;
+  if (lower.includes("qwen3.5-4b") || (lower.includes("qwen") && lower.includes("4b"))) return `${size} · Best tools`;
+  if (lower.includes("gemma-4-e4b") || lower.includes("gemma4-e4b")) return `${size} · High capacity`;
+  if (model.recommended) return `${size} · Recommended`;
+  return size;
+}
+
+function formatDirectShortLabel(config: Pick<ElizaDirectLlmConfig, "provider" | "model">): string {
+  const providerTitle = IOS_PROVIDER_TITLES[config.provider] ?? "API Key";
+  const model = config.model.trim();
+  return model !== "" ? `${providerTitle} · ${model}` : providerTitle;
+}
+
+function computeIosLiveAiSummary(options: {
+  readonly hostMode: "on-device" | "remote";
+  readonly pairedMacName: string;
+  readonly directLlmConfig?: ElizaDirectLlmConfig;
+  readonly cloudActive: boolean;
+  readonly activeChatModelId: string | null;
+  readonly models: readonly ElizaLocalLlmModelEntry[];
+}): IosLiveAiSummary {
+  if (options.hostMode === "remote") {
+    const label = options.pairedMacName ? `Paired · ${options.pairedMacName}` : "Paired · AlphaMac";
+    return { mode: "mac", shortLabel: label, headerLabel: label };
+  }
+  if (options.directLlmConfig?.enabled && options.directLlmConfig.configured) {
+    const label = formatDirectShortLabel(options.directLlmConfig);
+    return { mode: "api-key", shortLabel: label, headerLabel: label };
+  }
+  if (options.cloudActive) {
+    return { mode: "cloud", shortLabel: "Alpha Cloud", headerLabel: "Alpha Cloud" };
+  }
+  const activeId = options.activeChatModelId?.trim() ?? "";
+  if (activeId !== "") {
+    const name = formatShortGgufName(activeId, options.models);
+    return { mode: "on-device", shortLabel: name, headerLabel: `${name} · Local Metal` };
+  }
+  return { mode: "on-device", shortLabel: "Apple Intelligence", headerLabel: "Apple Intelligence · Built-in" };
+}
+
+const noopSubscribe = () => () => undefined;
+const emptyLocalLlmSnapshot = (): IosLocalLlmStoreState => initialIosLocalLlmState;
+const emptyDirectKeySnapshot = (): IosDirectKeyStoreState => initialIosDirectKeyState;
+const emptyHostState: IosHostStoreState = {
+  host: { mode: "on-device", remoteUrl: "", hasToken: false },
+  pairedMacName: "",
+};
+const emptyHostSnapshot = (): IosHostStoreState => emptyHostState;
+
+/** Subscribes to live iOS AI engine state (safe no-op returning `undefined` off iOS). */
+export function useIosLiveAiSummary(cloudActive = false): IosLiveAiSummary | undefined {
+  const onIOS = isIOS();
+  const localLlmState = useSyncExternalStore(
+    onIOS ? iosLocalLlmStore.subscribe : noopSubscribe,
+    onIOS ? iosLocalLlmStore.snapshot : emptyLocalLlmSnapshot,
+    onIOS ? iosLocalLlmStore.snapshot : emptyLocalLlmSnapshot,
+  );
+  const directKeyState = useSyncExternalStore(
+    onIOS ? iosDirectKeyStore.subscribe : noopSubscribe,
+    onIOS ? iosDirectKeyStore.snapshot : emptyDirectKeySnapshot,
+    onIOS ? iosDirectKeyStore.snapshot : emptyDirectKeySnapshot,
+  );
+  const hostState = useSyncExternalStore(
+    onIOS ? iosHostStore.subscribe : noopSubscribe,
+    onIOS ? iosHostStore.snapshot : emptyHostSnapshot,
+    onIOS ? iosHostStore.snapshot : emptyHostSnapshot,
+  );
+  if (!onIOS) return undefined;
+  const activeChatModelId = localLlmState.status !== undefined
+    ? localLlmState.status.activeModelId
+    : (localLlmState.catalog?.activeModelId ?? null);
+  return computeIosLiveAiSummary({
+    hostMode: hostState.host.mode,
+    pairedMacName: hostState.pairedMacName,
+    directLlmConfig: directKeyState.llmConfig,
+    cloudActive,
+    activeChatModelId,
+    models: localLlmState.catalog?.models ?? [],
+  });
+}
+
+const IOS_MODE_SEGMENTS: ReadonlyArray<{ readonly id: IosAiModeTab; readonly label: string }> = [
+  { id: "on-device", label: "On-Device" },
+  { id: "api-key", label: "API Key" },
+  { id: "mac", label: "Mac" },
+  { id: "cloud", label: "Cloud" },
+];
+
+/** Compact single-line model row used for both chat and embedding Metal GGUF models on iOS. */
+function IOSCompactGgufRow({
   model,
+  title,
+  subtitle,
+  shortName,
+  testId,
   isActive,
-  isEmbedding,
+  isDownloaded,
   busy,
   engineAvailable,
-  onModelChanged,
+  primaryDownload,
+  onUse,
 }: {
   readonly model: ElizaLocalLlmModelEntry;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly shortName: string;
+  readonly testId: string;
   readonly isActive: boolean;
-  readonly isEmbedding: boolean;
+  readonly isDownloaded: boolean;
   readonly busy: boolean;
   readonly engineAvailable: boolean;
-  readonly onModelChanged: () => void;
+  readonly primaryDownload: boolean;
+  readonly onUse: () => void;
 }) {
-  const badge = iosLocalModelStatusBadge(model, isActive, isEmbedding);
   const isDownloading = model.state === "downloading" || model.state === "verifying";
-  const isDownloaded = model.state === "downloaded" || model.state === "active" || isActive;
   const progressPct = Math.round((model.progress ?? (model.sizeBytes > 0 ? model.downloadedBytes / model.sizeBytes : 0)) * 100);
-  const detailParts = [
-    formatGigabytes(model.sizeBytes),
-    isEmbedding ? "384-d" : undefined,
-    model.eligible ? "RAM OK" : `Needs ${formatGigabytes(model.minRamBytes)} RAM`,
-    isEmbedding ? "Runs alongside chat" : model.recommended ? "Recommended" : undefined,
-    model.description,
-  ].filter(Boolean);
+  const paused = model.state === "partial" || model.state === "cancelled";
+
   return (
-    <div className="border-t border-border first:border-t-0">
-      <ListRow
-        title={model.name}
-        detail={detailParts.join(" · ")}
-        trailing={<StatusDot status={badge.status} label={badge.label} showLabel />}
-      />
+    <div className="px-3.5 py-2" data-testid={testId}>
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium leading-snug text-foreground">{title}</p>
+          <p className="mt-0.5 text-xs leading-snug text-muted-foreground">{subtitle}</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {isDownloading ? (
+            <>
+              <span className="text-xs font-medium text-muted-foreground">
+                {model.state === "verifying" ? "Verifying" : `${progressPct}%`}
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                className="h-8 px-2.5 text-xs"
+                disabled={busy}
+                onClick={() => { void iosLocalLlmStore.cancelDownload(model.id); }}
+              >
+                Cancel
+              </Button>
+            </>
+          ) : !isDownloaded ? (
+            <Button
+              size="sm"
+              variant={primaryDownload ? "primary" : "secondary"}
+              className="h-8 px-3 text-xs"
+              loading={busy}
+              disabled={busy || !model.eligible}
+              onClick={() => { void iosLocalLlmStore.download(model.id); }}
+            >
+              {paused ? "Resume" : "Download"}
+            </Button>
+          ) : (
+            <>
+              {isActive ? (
+                <StatusDot status="ok" label="Active" showLabel className="text-xs font-medium" />
+              ) : (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-8 px-3 text-xs"
+                  loading={busy}
+                  disabled={busy || !engineAvailable}
+                  onClick={onUse}
+                >
+                  Use
+                </Button>
+              )}
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label={`Delete ${shortName}`}
+                className="size-8 rounded-full text-muted-foreground hover:text-destructive [&_svg:not([class*='size-'])]:size-3.5"
+                disabled={busy}
+                onClick={() => { void iosLocalLlmStore.deleteModel(model.id); }}
+              >
+                <Trash2 aria-hidden />
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
       {isDownloading ? (
-        <div className="px-4 pb-2">
+        <div className="mt-2">
           <Progress
-            aria-label={`Downloading ${model.name}`}
+            aria-label={`Downloading ${shortName}`}
             value={model.state === "verifying" ? null : progressPct}
           />
         </div>
       ) : null}
       {model.error ? (
-        <p className="px-4 pb-1 text-caption text-status-error">{model.error}</p>
+        <p className="mt-1 text-xs text-status-error">{model.error}</p>
       ) : null}
-      <div className="flex flex-wrap gap-2 px-4 pb-3">
-        {isDownloading ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={busy}
-            onClick={() => { void iosLocalLlmStore.cancelDownload(model.id); }}
-          >
-            Cancel
-          </Button>
-        ) : !isDownloaded ? (
-          <Button
-            size="sm"
-            variant={model.recommended ? "primary" : "secondary"}
-            loading={busy}
-            disabled={busy || !model.eligible}
-            onClick={() => { void iosLocalLlmStore.download(model.id); }}
-          >
-            {model.state === "partial" || model.state === "cancelled" ? "Resume Download" : "Download"}
-          </Button>
-        ) : (
-          <>
-            {!isActive ? (
-              <Button
-                size="sm"
-                loading={busy}
-                disabled={busy || !engineAvailable}
-                onClick={() => {
-                  void iosLocalLlmStore.activate(model.id, model.name, isEmbedding ? "embedding" : "chat").then(onModelChanged);
-                }}
-              >
-                {isEmbedding ? "Use Embeddings" : "Use Model"}
-              </Button>
-            ) : null}
-            {isActive ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                loading={busy}
-                disabled={busy}
-                onClick={() => {
-                  const action = isEmbedding ? iosLocalLlmStore.unloadEmbedding() : iosLocalLlmStore.unload();
-                  void action.then(onModelChanged);
-                }}
-              >
-                Unload
-              </Button>
-            ) : null}
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => {
-                void iosLocalLlmStore.deleteModel(model.id).then(onModelChanged);
-              }}
-            >
-              Delete
-            </Button>
-          </>
-        )}
-      </div>
     </div>
   );
 }
 
-/** Native iOS on-device GGUF model manager backed by `ElizaLocalLlm` (Metal `llama.cpp`). */
-function IOSLocalGgufSection({ onModelChanged }: { readonly onModelChanged: () => void }) {
-  const storeState = useSyncExternalStore(
-    iosLocalLlmStore.subscribe,
-    iosLocalLlmStore.snapshot,
-    iosLocalLlmStore.snapshot,
-  );
-  const catalog = storeState.catalog;
+/** On-Device chat models (Apple Intelligence + Metal GGUF) and Memory Search embedding row on iOS. */
+function IOSOnDevicePanel({
+  activeMode,
+  localLlmState,
+  directLlmEnabled,
+  hostMode,
+  remoteUrl,
+  aiMode,
+  runtime,
+  onActivatedOnDevice,
+}: {
+  readonly activeMode: IosAiModeTab;
+  readonly localLlmState: IosLocalLlmStoreState;
+  readonly directLlmEnabled: boolean;
+  readonly hostMode: "on-device" | "remote";
+  readonly remoteUrl: string;
+  readonly aiMode: AiMode;
+  readonly runtime: AccountRuntime;
+  readonly onActivatedOnDevice: () => void;
+}) {
+  const [switchingApple, setSwitchingApple] = useState(false);
+  const catalog = localLlmState.catalog;
   const models = catalog?.models ?? [];
   const chatModels = models.filter((model) => model.role !== "embedding");
   const embeddingModels = models.filter((model) => model.role === "embedding");
-  const activeChatModelId = storeState.status !== undefined
-    ? storeState.status.activeModelId
+  const activeChatModelId = localLlmState.status !== undefined
+    ? localLlmState.status.activeModelId
     : (catalog?.activeModelId ?? null);
-  const activeEmbeddingModelId = storeState.status !== undefined && "activeEmbeddingModelId" in storeState.status
-    ? (storeState.status.activeEmbeddingModelId ?? null)
+  const activeEmbeddingModelId = localLlmState.status !== undefined && "activeEmbeddingModelId" in localLlmState.status
+    ? (localLlmState.status.activeEmbeddingModelId ?? null)
     : (catalog?.activeEmbeddingModelId ?? null);
-  const ramGb = catalog && catalog.deviceRamBytes > 0 ? (catalog.deviceRamBytes / (1024 * 1024 * 1024)).toFixed(1) : undefined;
-  const freeDiskGb = catalog && catalog.freeDiskBytes > 0 ? (catalog.freeDiskBytes / (1024 * 1024 * 1024)).toFixed(1) : undefined;
-  const engineAvailable = catalog?.engineAvailable ?? storeState.status?.engineAvailable ?? false;
+  const engineAvailable = catalog?.engineAvailable ?? localLlmState.status?.engineAvailable ?? false;
+  const ramGb = catalog && catalog.deviceRamBytes > 0 ? Math.round(catalog.deviceRamBytes / (1024 * 1024 * 1024)) : undefined;
+  const freeDiskGb = catalog && catalog.freeDiskBytes > 0 ? Math.round(catalog.freeDiskBytes / (1024 * 1024 * 1024)) : undefined;
+  const appleIntelligenceActive = activeMode === "on-device" && !activeChatModelId;
+
+  const ensureOnDeviceRouting = async (modelLabel: string) => {
+    if (directLlmEnabled) {
+      await iosDirectKeyStore.saveLlmConfig({ enabled: false });
+    }
+    if (hostMode === "remote") {
+      await iosHostStore.disconnect(remoteUrl);
+    }
+    if (aiMode !== "local") {
+      await setAccountAiMode(runtime, "local", modelLabel);
+    }
+    onActivatedOnDevice();
+  };
+
+  const handleUseAppleIntelligence = async () => {
+    setSwitchingApple(true);
+    try {
+      if (activeChatModelId) {
+        await iosLocalLlmStore.unload();
+      }
+      await ensureOnDeviceRouting("Apple Intelligence");
+    } finally {
+      setSwitchingApple(false);
+    }
+  };
+
+  const handleUseGgufModel = async (model: ElizaLocalLlmModelEntry) => {
+    const shortName = formatShortGgufName(model.id, models);
+    const ok = await iosLocalLlmStore.activate(model.id, shortName);
+    if (ok) {
+      await ensureOnDeviceRouting(shortName);
+    }
+  };
 
   return (
-    <div className="space-y-3">
-      {storeState.notice ? (
+    <div className="space-y-2.5" data-testid="ios-on-device-panel">
+      {localLlmState.notice ? (
         <Banner
-          variant={storeState.notice.variant}
+          variant={localLlmState.notice.variant}
           action={(
             <Button size="sm" variant="ghost" onClick={iosLocalLlmStore.dismissNotice}>
               Dismiss
             </Button>
           )}
         >
-          {storeState.notice.text}
+          {localLlmState.notice.text}
         </Banner>
       ) : null}
 
-      <ListGroup heading="On-Device Chat Models">
-        <div className="space-y-1 px-4 py-2 text-caption text-muted-foreground">
-          <p>
-            When no chat GGUF model is active, Alpha automatically uses Apple Intelligence on-device (0 MB download).
-          </p>
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <span className="text-xs font-medium text-muted-foreground">Chat Model</span>
           {ramGb && freeDiskGb ? (
-            <p className="flex items-center gap-1.5">
-              <HardDrive aria-hidden className="size-3.5 shrink-0" />
-              <span>
-                {ramGb} GB RAM · {freeDiskGb} GB free
-                {engineAvailable ? " · Apple Metal ready" : " · Engine unavailable"}
-              </span>
-            </p>
+            <span className="flex items-center gap-1 text-xs text-muted-foreground">
+              <HardDrive aria-hidden className="size-3 shrink-0" />
+              {ramGb} GB RAM · {freeDiskGb} GB free
+            </span>
           ) : null}
         </div>
-        {chatModels.length === 0 ? (
-          <ListRow
-            title={storeState.loading ? "Loading local model catalog…" : "No GGUF chat models reported"}
-            detail="Tap Inspect runtime or reopen this screen to refresh."
-            trailing={<StatusDot status="off" label={storeState.loading ? "Loading" : "Empty"} showLabel />}
-          />
-        ) : (
-          chatModels.map((model) => {
-            const isActive = activeChatModelId !== null
+        <Card className="gap-0 divide-y divide-border overflow-hidden p-0">
+          <div className="flex items-center justify-between gap-3 px-3.5 py-2" data-testid="ios-model-apple-intelligence">
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium leading-snug text-foreground">Apple Intelligence</p>
+              <p className="mt-0.5 text-xs leading-snug text-muted-foreground">Built-in · 0 MB · Fast</p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {appleIntelligenceActive ? (
+                <StatusDot status="ok" label="Active" showLabel className="text-xs font-medium" />
+              ) : (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="h-8 px-3 text-xs"
+                  loading={switchingApple}
+                  disabled={switchingApple || localLlmState.busyModelId !== undefined}
+                  onClick={() => { void handleUseAppleIntelligence(); }}
+                >
+                  Use
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {chatModels.map((model) => {
+            const shortName = formatShortGgufName(model.id, models);
+            const isLoaded = activeChatModelId !== null
               ? activeChatModelId === model.id
               : (model.active || model.state === "active");
+            const isDownloaded = model.state === "downloaded" || model.state === "active" || isLoaded;
             return (
-              <IOSLocalGgufModelRow
+              <IOSCompactGgufRow
                 key={model.id}
                 model={model}
-                isActive={isActive}
-                isEmbedding={false}
-                busy={storeState.busyModelId === model.id}
+                title={shortName}
+                subtitle={formatGgufChatSubtitle(model)}
+                shortName={shortName}
+                testId={`ios-model-${model.id}`}
+                isActive={activeMode === "on-device" && isLoaded}
+                isDownloaded={isDownloaded}
+                busy={localLlmState.busyModelId === model.id}
                 engineAvailable={engineAvailable}
-                onModelChanged={onModelChanged}
-              />
-            );
-          })
-        )}
-      </ListGroup>
-
-      {embeddingModels.length > 0 ? (
-        <ListGroup heading="On-Device Embeddings">
-          <div className="space-y-1 px-4 py-2 text-caption text-muted-foreground">
-            <p>
-              Runs alongside your active chat model (67 MB, 384-d) for Photo Graph and Memory Graph semantic search.
-            </p>
-            {activeEmbeddingModelId ? (
-              <p>
-                Active alongside {activeChatModelId ? "your local chat model" : "Apple Intelligence"} · 384-d Metal vectors enabled.
-              </p>
-            ) : null}
-          </div>
-          {embeddingModels.map((model) => {
-            const isActive = activeEmbeddingModelId !== null
-              ? activeEmbeddingModelId === model.id
-              : (model.active || model.state === "active");
-            return (
-              <IOSLocalGgufModelRow
-                key={model.id}
-                model={model}
-                isActive={isActive}
-                isEmbedding
-                busy={storeState.busyModelId === model.id}
-                engineAvailable={engineAvailable}
-                onModelChanged={onModelChanged}
+                primaryDownload={Boolean(model.recommended)}
+                onUse={() => { void handleUseGgufModel(model); }}
               />
             );
           })}
-        </ListGroup>
+        </Card>
+      </div>
+
+      {embeddingModels.length > 0 ? (
+        <div className="space-y-1">
+          <span className="block px-1 text-xs font-medium text-muted-foreground">Memory Search</span>
+          <Card className="gap-0 divide-y divide-border overflow-hidden p-0">
+            {embeddingModels.map((model) => {
+              const shortName = formatShortGgufName(model.id, models);
+              const size = formatGigabytes(model.sizeBytes);
+              const isActive = activeEmbeddingModelId !== null
+                ? activeEmbeddingModelId === model.id
+                : (model.active || model.state === "active");
+              const isDownloaded = model.state === "downloaded" || model.state === "active" || isActive;
+              return (
+                <IOSCompactGgufRow
+                  key={model.id}
+                  model={model}
+                  title={`${shortName} · ${size}`}
+                  subtitle={isActive ? "Active · 384-d vectors" : "Better offline photo & chat search"}
+                  shortName={shortName}
+                  testId={`ios-embed-${model.id}`}
+                  isActive={isActive}
+                  isDownloaded={isDownloaded}
+                  busy={localLlmState.busyModelId === model.id}
+                  engineAvailable={engineAvailable}
+                  primaryDownload={false}
+                  onUse={() => { void iosLocalLlmStore.activate(model.id, shortName); }}
+                />
+              );
+            })}
+          </Card>
+        </div>
       ) : null}
     </div>
   );
 }
 
-/** Format the active iOS inference engine label from live host pairing, Direct-Key, and `ElizaLocalLlm.getStatus()`. */
-function formatIosActiveEngineLabel(options: {
-  readonly hostMode: "on-device" | "remote";
-  readonly pairedMacName: string;
-  readonly directLlmConfig?: ElizaDirectLlmConfig;
-  readonly activeChatModelId: string | null;
-  readonly models: readonly ElizaLocalLlmModelEntry[];
-}): string {
-  if (options.hostMode === "remote") {
-    return options.pairedMacName ? `Paired AlphaMac (${options.pairedMacName})` : "Paired AlphaMac";
-  }
-  if (options.directLlmConfig?.enabled && options.directLlmConfig.configured) {
-    return formatDirectLlmEngineLabel(options.directLlmConfig);
-  }
-  const activeId = options.activeChatModelId?.trim() ?? "";
-  if (activeId !== "") {
-    const lower = activeId.toLowerCase();
-    if (lower.includes("qwen3.5-4b") || (lower.includes("qwen") && lower.includes("4b"))) {
-      return "Qwen 3.5 4B (Local Metal GGUF)";
-    }
-    if (lower.includes("gemma-4-e2b") || lower.includes("gemma4-e2b")) {
-      return "Gemma 4 E2B (Local Metal GGUF)";
-    }
-    if (lower.includes("gemma-4-e4b") || lower.includes("gemma4-e4b")) {
-      return "Gemma 4 E4B (Local Metal GGUF)";
-    }
-    const matched = options.models.find((model) => model.id === activeId);
-    return `${matched?.name ?? activeId} (Local Metal GGUF)`;
-  }
-  return "Apple FoundationModels (On-Device · 0 MB)";
-}
-
-/** Format the active iOS embedding runtime label from `ElizaLocalLlm.getStatus()`. */
-function formatIosActiveEmbeddingsLabel(
-  activeEmbeddingModelId: string | null,
-  models: readonly ElizaLocalLlmModelEntry[],
-): string {
-  const activeId = activeEmbeddingModelId?.trim() ?? "";
-  if (activeId !== "") {
-    const lower = activeId.toLowerCase();
-    if (lower.includes("bge-small") || lower.includes("bge")) {
-      return "BGE Small EN v1.5 (384-d Metal)";
-    }
-    const matched = models.find((model) => model.id === activeId);
-    return `${matched?.name ?? activeId} (384-d Metal)`;
-  }
-  return "Apple NaturalLanguage + Vision (0 MB)";
-}
-
-/** Format the active iOS Voice TTS engine label from `ElizaDirectVoice.getVoiceConfig()`. */
-function formatIosActiveVoiceLabel(voiceConfig?: ElizaDirectVoiceConfig): string {
-  if (voiceConfig?.enabled && voiceConfig.configured && voiceConfig.provider === "cartesia") {
-    const modelId = voiceConfig.modelId.trim() || DEFAULT_CARTESIA_MODEL_ID;
-    return `Cartesia Sonic (${modelId})`;
-  }
-  return "Apple Neural Voice (On-Device)";
-}
-
-/** Live status card showing the actual active iOS inference engine, embeddings, and Voice TTS runtime. */
-function IOSActiveEngineStatusCard({
+/** Keychain-backed Direct API Key configuration panel on iOS. */
+function IOSApiKeyPanel({
+  directKeyState,
   hostMode,
-  pairedMacName,
   remoteUrl,
-  directLlmConfig,
-  directVoiceConfig,
-  activeChatModelId,
-  activeEmbeddingModelId,
-  models,
+  aiMode,
+  runtime,
+  onActivatedApiKey,
 }: {
+  readonly directKeyState: IosDirectKeyStoreState;
   readonly hostMode: "on-device" | "remote";
-  readonly pairedMacName: string;
   readonly remoteUrl: string;
-  readonly directLlmConfig?: ElizaDirectLlmConfig;
-  readonly directVoiceConfig?: ElizaDirectVoiceConfig;
-  readonly activeChatModelId: string | null;
-  readonly activeEmbeddingModelId: string | null;
-  readonly models: readonly ElizaLocalLlmModelEntry[];
+  readonly aiMode: AiMode;
+  readonly runtime: AccountRuntime;
+  readonly onActivatedApiKey: () => void;
 }) {
-  const activeEngineLabel = formatIosActiveEngineLabel({
-    hostMode,
-    pairedMacName,
-    directLlmConfig,
-    activeChatModelId,
-    models,
-  });
-  const activeEmbeddingsLabel = formatIosActiveEmbeddingsLabel(activeEmbeddingModelId, models);
-  const activeVoiceLabel = formatIosActiveVoiceLabel(directVoiceConfig);
-  const usingDirectKey = hostMode !== "remote" && Boolean(directLlmConfig?.enabled && directLlmConfig.configured);
-  const usingGguf = hostMode !== "remote" && !usingDirectKey && Boolean(activeChatModelId && activeChatModelId.trim() !== "");
-  const statusLabel = hostMode === "remote"
-    ? "Paired"
-    : usingDirectKey
-      ? "Direct Key"
-      : usingGguf
-        ? "Local Metal"
-        : "On-Device";
-
-  return (
-    <Card className="space-y-2.5 p-4" data-testid="ios-active-engine-banner">
-      <div className="flex items-center justify-between gap-2">
-        <CardTitle>Active Engine</CardTitle>
-        <StatusDot status="ok" label={statusLabel} showLabel />
-      </div>
-      <div className="space-y-1.5 text-sm">
-        <div className="flex items-start justify-between gap-3">
-          <span className="text-muted-foreground">Active Engine</span>
-          <span className="text-right font-medium text-foreground">{activeEngineLabel}</span>
-        </div>
-        <div className="flex items-start justify-between gap-3">
-          <span className="text-muted-foreground">Embeddings</span>
-          <span className="text-right font-medium text-foreground">{activeEmbeddingsLabel}</span>
-        </div>
-        <div className="flex items-start justify-between gap-3">
-          <span className="text-muted-foreground">Voice TTS</span>
-          <span className="text-right font-medium text-foreground">{activeVoiceLabel}</span>
-        </div>
-      </div>
-      {hostMode === "remote" ? (
-        <p className="text-caption text-muted-foreground">
-          {remoteUrl
-            ? `Routing turns to ${remoteUrl} while keeping Photo Graph, Safari Co-Pilot, and Voice native on-device.`
-            : "Routing turns to your paired AlphaMac while keeping Photo Graph, Safari Co-Pilot, and Voice native on-device."}
-        </p>
-      ) : usingDirectKey ? (
-        <p className="text-caption text-muted-foreground">
-          Routing turns directly to your configured provider via native iOS Keychain (zero third-party proxy).
-        </p>
-      ) : !usingGguf ? (
-        <p className="text-caption text-muted-foreground">
-          Want stronger multi-step reasoning &amp; 262K context with zero Apple guardrails? Download Qwen 3.5 4B or Gemma 4 E2B below.
-        </p>
-      ) : (
-        <p className="text-caption text-muted-foreground">
-          Running offline on Apple Metal GPU with native tool-calling and zero Apple guardrails.
-        </p>
-      )}
-    </Card>
-  );
-}
-
-/** Keychain-backed Direct API Key (BYOK) configuration card for Cerebras, OpenAI, OpenRouter, Anthropic, and Custom endpoints. */
-function IOSDirectLlmSection({ onConfigChanged }: { readonly onConfigChanged: () => void }) {
-  const storeState = useSyncExternalStore(
-    iosDirectKeyStore.subscribe,
-    iosDirectKeyStore.snapshot,
-    iosDirectKeyStore.snapshot,
-  );
   const [providerOverride, setProviderOverride] = useState<ElizaDirectLlmProvider | undefined>(undefined);
   const [baseUrlOverride, setBaseUrlOverride] = useState<string | undefined>(undefined);
   const [modelOverride, setModelOverride] = useState<string | undefined>(undefined);
   const [apiKeyInput, setApiKeyInput] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
-  const llmConfig = storeState.llmConfig;
+  const llmConfig = directKeyState.llmConfig;
   const effectiveProvider: ElizaDirectLlmProvider = providerOverride ?? llmConfig?.provider ?? "cerebras";
   const preset = DIRECT_LLM_PRESETS[effectiveProvider];
   const effectiveBaseUrl = baseUrlOverride ?? (llmConfig?.baseUrl ? llmConfig.baseUrl : preset.baseUrl);
   const effectiveModel = modelOverride ?? (llmConfig?.model ? llmConfig.model : preset.defaultModel);
-  const enabled = llmConfig?.enabled ?? false;
   const configured = llmConfig?.configured ?? false;
-  const busy = storeState.llmBusy || storeState.testingLlm;
-
-  const dotStatus: "ok" | "warn" | "off" = enabled && configured ? "ok" : configured ? "warn" : "off";
-  const dotLabel = enabled && configured ? "Active" : configured ? "Saved" : "Off";
+  const busy = directKeyState.llmBusy || directKeyState.testingLlm;
+  const showAdvanced = effectiveProvider === "custom" || advancedOpen;
 
   const selectProvider = (next: ElizaDirectLlmProvider) => {
     const nextPreset = DIRECT_LLM_PRESETS[next];
@@ -1216,44 +1307,29 @@ function IOSDirectLlmSection({ onConfigChanged }: { readonly onConfigChanged: ()
     setModelOverride(nextPreset.defaultModel);
   };
 
-  const handleToggleEnabled = (checked: boolean) => {
-    void iosDirectKeyStore.saveLlmConfig({
-      enabled: checked,
+  const handleSaveAndUse = async () => {
+    const ok = await iosDirectKeyStore.saveLlmConfig({
+      enabled: true,
       provider: effectiveProvider,
       baseUrl: effectiveBaseUrl.trim(),
       model: effectiveModel.trim(),
       ...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
-    }).then((ok) => {
-      if (ok) {
-        if (apiKeyInput.trim()) setApiKeyInput("");
-        setProviderOverride(undefined);
-        setBaseUrlOverride(undefined);
-        setModelOverride(undefined);
-        onConfigChanged();
-      }
     });
+    if (!ok) return;
+    if (hostMode === "remote") {
+      await iosHostStore.disconnect(remoteUrl);
+    }
+    if (aiMode !== "local") {
+      await setAccountAiMode(runtime, "local", formatDirectShortLabel({ provider: effectiveProvider, model: effectiveModel }));
+    }
+    setApiKeyInput("");
+    setProviderOverride(undefined);
+    setBaseUrlOverride(undefined);
+    setModelOverride(undefined);
+    onActivatedApiKey();
   };
 
-  const handleSave = () => {
-    const nextEnabled = configured ? enabled : true;
-    void iosDirectKeyStore.saveLlmConfig({
-      enabled: nextEnabled,
-      provider: effectiveProvider,
-      baseUrl: effectiveBaseUrl.trim(),
-      model: effectiveModel.trim(),
-      ...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
-    }).then((ok) => {
-      if (ok) {
-        setApiKeyInput("");
-        setProviderOverride(undefined);
-        setBaseUrlOverride(undefined);
-        setModelOverride(undefined);
-        onConfigChanged();
-      }
-    });
-  };
-
-  const handleTestConnection = () => {
+  const handleTest = () => {
     void iosDirectKeyStore.testLlmConnection({
       provider: effectiveProvider,
       baseUrl: effectiveBaseUrl.trim(),
@@ -1262,66 +1338,44 @@ function IOSDirectLlmSection({ onConfigChanged }: { readonly onConfigChanged: ()
     });
   };
 
-  const handleClearKey = () => {
-    void iosDirectKeyStore.clearLlmConfig().then((ok) => {
-      if (ok) {
-        setApiKeyInput("");
-        setProviderOverride(undefined);
-        setBaseUrlOverride(undefined);
-        setModelOverride(undefined);
-        onConfigChanged();
-      }
-    });
+  const handleClear = async () => {
+    const ok = await iosDirectKeyStore.clearLlmConfig();
+    if (!ok) return;
+    setApiKeyInput("");
+    setProviderOverride(undefined);
+    setBaseUrlOverride(undefined);
+    setModelOverride(undefined);
   };
 
   const canSave = !busy && (apiKeyInput.trim() !== "" || configured);
   const canTest = !busy && (apiKeyInput.trim() !== "" || configured);
+  const bridgePresent = hasIosDirectLlmBridge();
 
   return (
-    <Card className="space-y-3 p-4" data-testid="ios-direct-llm-card">
-      <div className="flex items-center justify-between gap-2">
-        <CardTitle className="flex items-center gap-1.5">
-          <KeyRound aria-hidden className="size-4 shrink-0" />
-          <span>Direct API Key (BYOK · Keychain)</span>
-        </CardTitle>
-        <StatusDot status={dotStatus} label={dotLabel} showLabel />
-      </div>
-      <p className="text-caption text-muted-foreground">
-        Call Cerebras, OpenAI, OpenRouter, Anthropic, or a custom endpoint straight from iOS. Your API key is stored only in native iOS Keychain.
-      </p>
-
-      {storeState.llmNotice ? (
+    <Card className="gap-2.5 p-3" data-testid="ios-direct-llm-card">
+      {directKeyState.llmNotice ? (
         <Banner
-          variant={storeState.llmNotice.variant}
+          variant={directKeyState.llmNotice.variant}
           action={(
             <Button size="sm" variant="ghost" onClick={iosDirectKeyStore.dismissLlmNotice}>
               Dismiss
             </Button>
           )}
         >
-          {storeState.llmNotice.text}
+          {directKeyState.llmNotice.text}
         </Banner>
       ) : null}
 
-      <div className="flex items-center justify-between gap-3">
-        <Label htmlFor="ios-direct-llm-enabled">Enable Direct Key</Label>
-        <Switch
-          id="ios-direct-llm-enabled"
-          checked={enabled}
-          disabled={busy || (!configured && apiKeyInput.trim() === "")}
-          onCheckedChange={handleToggleEnabled}
-        />
-      </div>
-
       <div className="space-y-1.5">
-        <Label>Provider</Label>
-        <div className="flex flex-wrap gap-2">
+        <span className="block text-xs font-medium text-muted-foreground">Provider</span>
+        <div className="flex flex-wrap gap-1.5">
           {DIRECT_LLM_PROVIDER_ORDER.map((providerId) => {
             const item = DIRECT_LLM_PRESETS[providerId];
             return (
               <Button
                 key={item.id}
                 size="sm"
+                className="h-8 px-2.5 text-xs"
                 variant={effectiveProvider === item.id ? "primary" : "secondary"}
                 disabled={busy}
                 onClick={() => selectProvider(item.id)}
@@ -1333,31 +1387,16 @@ function IOSDirectLlmSection({ onConfigChanged }: { readonly onConfigChanged: ()
         </div>
       </div>
 
-      <div className="space-y-2">
-        <Label htmlFor="ios-direct-llm-base-url">Base URL</Label>
-        <Input
-          id="ios-direct-llm-base-url"
-          aria-label="Direct API Base URL"
-          placeholder="https://api.cerebras.ai/v1"
-          value={effectiveBaseUrl}
-          onChange={(event) => setBaseUrlOverride(event.target.value)}
-        />
-
-        <Label htmlFor="ios-direct-llm-model">Model ID</Label>
-        <Input
-          id="ios-direct-llm-model"
-          aria-label="Direct API Model ID"
-          placeholder={preset.defaultModel || "model-id"}
-          value={effectiveModel}
-          onChange={(event) => setModelOverride(event.target.value)}
-        />
-        {preset.suggestedModels.length > 0 ? (
+      {preset.suggestedModels.length > 0 ? (
+        <div className="space-y-1.5">
+          <span className="block text-xs font-medium text-muted-foreground">Model</span>
           <div className="flex flex-wrap gap-1.5">
             {preset.suggestedModels.map((modelId) => (
               <Button
                 key={modelId}
                 size="sm"
-                variant={effectiveModel === modelId ? "primary" : "ghost"}
+                className="h-8 px-2.5 text-xs"
+                variant={effectiveModel === modelId ? "primary" : "secondary"}
                 disabled={busy}
                 onClick={() => setModelOverride(modelId)}
               >
@@ -1365,380 +1404,160 @@ function IOSDirectLlmSection({ onConfigChanged }: { readonly onConfigChanged: ()
               </Button>
             ))}
           </div>
-        ) : null}
+        </div>
+      ) : null}
 
-        <Label htmlFor="ios-direct-llm-api-key">API Key</Label>
-        {configured && llmConfig?.maskedKey ? (
-          <p className="text-caption text-muted-foreground">
-            Saved in Keychain: {llmConfig.maskedKey}
-          </p>
-        ) : null}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor="ios-direct-llm-api-key" className="text-xs font-medium text-muted-foreground">
+            API Key
+          </Label>
+          {configured && llmConfig?.maskedKey ? (
+            <span className="truncate text-xs text-muted-foreground">
+              Saved in Keychain: {llmConfig.maskedKey}
+            </span>
+          ) : null}
+        </div>
         <Input
           id="ios-direct-llm-api-key"
           aria-label="Direct API Key"
           type="password"
-          placeholder={configured ? "Enter new key to replace saved key" : preset.keyPlaceholder}
+          className="h-10 text-sm"
+          placeholder={configured ? "Enter new key to replace" : preset.keyPlaceholder}
           value={apiKeyInput}
           onChange={(event) => setApiKeyInput(event.target.value)}
         />
       </div>
 
-      {storeState.lastTestResult ? (
-        <p className="text-caption text-muted-foreground" data-testid="ios-direct-llm-test-status">
-          {storeState.lastTestResult.ok
-            ? `Last test: Connected${typeof storeState.lastTestResult.latencyMs === "number" ? ` · ${storeState.lastTestResult.latencyMs} ms` : ""}`
-            : `Last test failed: ${storeState.lastTestResult.error ?? "Unable to reach provider"}`}
-        </p>
-      ) : null}
-
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" loading={storeState.llmBusy} disabled={!canSave} onClick={handleSave}>
-          Save Key
-        </Button>
-        <Button size="sm" variant="secondary" loading={storeState.testingLlm} disabled={!canTest} onClick={handleTestConnection}>
-          Test Connection
-        </Button>
-        {configured ? (
-          <Button size="sm" variant="ghost" disabled={busy} onClick={handleClearKey}>
-            Clear Key
-          </Button>
-        ) : null}
-      </div>
-    </Card>
-  );
-}
-
-/** Keychain-backed optional Cartesia Sonic neural voice TTS card on iOS. */
-function IOSDirectVoiceSection({ onConfigChanged }: { readonly onConfigChanged: () => void }) {
-  const storeState = useSyncExternalStore(
-    iosDirectKeyStore.subscribe,
-    iosDirectKeyStore.snapshot,
-    iosDirectKeyStore.snapshot,
-  );
-  const [modelIdOverride, setModelIdOverride] = useState<string | undefined>(undefined);
-  const [voiceIdOverride, setVoiceIdOverride] = useState<string | undefined>(undefined);
-  const [apiKeyInput, setApiKeyInput] = useState("");
-
-  const voiceConfig = storeState.voiceConfig;
-  const effectiveModelId = modelIdOverride ?? (voiceConfig?.modelId ? voiceConfig.modelId : DEFAULT_CARTESIA_MODEL_ID);
-  const effectiveVoiceId = voiceIdOverride ?? (voiceConfig?.voiceId ? voiceConfig.voiceId : DEFAULT_CARTESIA_VOICE_ID);
-  const enabled = voiceConfig?.enabled ?? false;
-  const configured = voiceConfig?.configured ?? false;
-  const busy = storeState.voiceBusy;
-  const activeCartesia = enabled && configured && voiceConfig?.provider === "cartesia";
-
-  const dotStatus: "ok" | "warn" | "off" = activeCartesia ? "ok" : configured ? "warn" : "off";
-  const dotLabel = activeCartesia ? "Cartesia" : configured ? "Saved" : "Apple Voice";
-
-  const handleToggleEnabled = (checked: boolean) => {
-    void iosDirectKeyStore.saveVoiceConfig({
-      enabled: checked,
-      modelId: effectiveModelId.trim() || DEFAULT_CARTESIA_MODEL_ID,
-      voiceId: effectiveVoiceId.trim() || DEFAULT_CARTESIA_VOICE_ID,
-      ...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
-    }).then((ok) => {
-      if (ok) {
-        if (apiKeyInput.trim()) setApiKeyInput("");
-        setModelIdOverride(undefined);
-        setVoiceIdOverride(undefined);
-        onConfigChanged();
-      }
-    });
-  };
-
-  const handleSave = () => {
-    const nextEnabled = configured ? enabled : true;
-    void iosDirectKeyStore.saveVoiceConfig({
-      enabled: nextEnabled,
-      modelId: effectiveModelId.trim() || DEFAULT_CARTESIA_MODEL_ID,
-      voiceId: effectiveVoiceId.trim() || DEFAULT_CARTESIA_VOICE_ID,
-      ...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
-    }).then((ok) => {
-      if (ok) {
-        setApiKeyInput("");
-        setModelIdOverride(undefined);
-        setVoiceIdOverride(undefined);
-        onConfigChanged();
-      }
-    });
-  };
-
-  const handleClearKey = () => {
-    void iosDirectKeyStore.saveVoiceConfig({ enabled: false, clearKey: true }).then((ok) => {
-      if (ok) {
-        setApiKeyInput("");
-        setModelIdOverride(undefined);
-        setVoiceIdOverride(undefined);
-        onConfigChanged();
-      }
-    });
-  };
-
-  const canSave = !busy && (apiKeyInput.trim() !== "" || configured);
-
-  return (
-    <Card className="space-y-3 p-4" data-testid="ios-direct-voice-card">
-      <div className="flex items-center justify-between gap-2">
-        <CardTitle className="flex items-center gap-1.5">
-          <Volume2 aria-hidden className="size-4 shrink-0" />
-          <span>Cartesia Neural Voice (Optional · Keychain)</span>
-        </CardTitle>
-        <StatusDot status={dotStatus} label={dotLabel} showLabel />
-      </div>
-      <p className="text-caption text-muted-foreground">
-        Upgrade Talk &amp; Read Aloud to Cartesia Sonic neural speech with your own API key in iOS Keychain. Falls back to Apple Neural Voice offline.
-      </p>
-
-      {storeState.voiceNotice ? (
-        <Banner
-          variant={storeState.voiceNotice.variant}
-          action={(
-            <Button size="sm" variant="ghost" onClick={iosDirectKeyStore.dismissVoiceNotice}>
-              Dismiss
-            </Button>
-          )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          className="h-9 px-4 text-xs"
+          loading={directKeyState.llmBusy}
+          disabled={!bridgePresent || !canSave}
+          onClick={() => { void handleSaveAndUse(); }}
         >
-          {storeState.voiceNotice.text}
-        </Banner>
-      ) : null}
-
-      <div className="flex items-center justify-between gap-3">
-        <Label htmlFor="ios-direct-voice-enabled">Enable Cartesia Voice</Label>
-        <Switch
-          id="ios-direct-voice-enabled"
-          checked={enabled}
-          disabled={busy || (!configured && apiKeyInput.trim() === "")}
-          onCheckedChange={handleToggleEnabled}
-        />
-      </div>
-
-      <div className="space-y-2">
-        <Label htmlFor="ios-direct-voice-api-key">Cartesia API Key</Label>
-        {configured && voiceConfig?.maskedKey ? (
-          <p className="text-caption text-muted-foreground">
-            Saved in Keychain: {voiceConfig.maskedKey}
-          </p>
-        ) : null}
-        <Input
-          id="ios-direct-voice-api-key"
-          aria-label="Cartesia API Key"
-          type="password"
-          placeholder={configured ? "Enter new key to replace saved key" : "sk_car_..."}
-          value={apiKeyInput}
-          onChange={(event) => setApiKeyInput(event.target.value)}
-        />
-
-        <Label htmlFor="ios-direct-voice-model">Model ID</Label>
-        <Input
-          id="ios-direct-voice-model"
-          aria-label="Cartesia Model ID"
-          placeholder={DEFAULT_CARTESIA_MODEL_ID}
-          value={effectiveModelId}
-          onChange={(event) => setModelIdOverride(event.target.value)}
-        />
-        <div className="flex flex-wrap gap-1.5">
-          {CARTESIA_MODEL_PRESETS.map((modelId) => (
-            <Button
-              key={modelId}
-              size="sm"
-              variant={effectiveModelId === modelId ? "primary" : "ghost"}
-              disabled={busy}
-              onClick={() => setModelIdOverride(modelId)}
-            >
-              {modelId}
-            </Button>
-          ))}
-        </div>
-
-        <Label htmlFor="ios-direct-voice-id">Voice ID</Label>
-        <Input
-          id="ios-direct-voice-id"
-          aria-label="Cartesia Voice ID"
-          placeholder={DEFAULT_CARTESIA_VOICE_ID}
-          value={effectiveVoiceId}
-          onChange={(event) => setVoiceIdOverride(event.target.value)}
-        />
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" loading={busy} disabled={!canSave} onClick={handleSave}>
-          Save Voice Key
+          Save &amp; Use
         </Button>
-        {configured ? (
-          <Button size="sm" variant="ghost" disabled={busy} onClick={handleClearKey}>
-            Clear Voice Key
-          </Button>
-        ) : null}
-      </div>
-    </Card>
-  );
-}
-
-/** AlphaMac remote pairing card used inside the iOS intelligence settings section. */
-function IOSAlphaMacPairingCard({
-  hostMode,
-  pairedMacName,
-  remoteUrl,
-  remoteToken,
-  pairingLink,
-  hasSavedToken,
-  qrScannerPresent,
-  busy,
-  onPairingLinkChange,
-  onRemoteUrlChange,
-  onRemoteTokenChange,
-  onScanQr,
-  onApplyPairingUri,
-  onPairRemoteHost,
-  onSwitchToOnDevice,
-}: {
-  readonly hostMode: "on-device" | "remote";
-  readonly pairedMacName: string;
-  readonly remoteUrl: string;
-  readonly remoteToken: string;
-  readonly pairingLink: string;
-  readonly hasSavedToken: boolean;
-  readonly qrScannerPresent: boolean;
-  readonly busy: boolean;
-  readonly onPairingLinkChange: (value: string) => void;
-  readonly onRemoteUrlChange: (value: string) => void;
-  readonly onRemoteTokenChange: (value: string) => void;
-  readonly onScanQr: () => void;
-  readonly onApplyPairingUri: () => void;
-  readonly onPairRemoteHost: () => void;
-  readonly onSwitchToOnDevice: () => void;
-}) {
-  return (
-    <Card className="space-y-3 p-4">
-      <div className="flex items-center justify-between gap-2">
-        <CardTitle>Pair with AlphaMac</CardTitle>
-        <StatusDot status={hostMode === "remote" ? "ok" : "off"} label={hostMode === "remote" ? "Connected" : "Optional"} showLabel />
-      </div>
-      <p className="text-caption text-muted-foreground">
-        Scan the QR code in AlphaMac or paste its alpha-pair:// link to pair over LAN or Tailscale, while keeping Photo Graph, Safari Co-Pilot, and Voice native on-device.
-      </p>
-      {hostMode === "remote" && remoteUrl ? (
-        <Banner variant="info">
-          Connected to {pairedMacName || "AlphaMac"} at {remoteUrl}
-        </Banner>
-      ) : null}
-      <div className="space-y-2">
-        {qrScannerPresent ? (
-          <Button size="sm" variant="primary" disabled={busy} onClick={onScanQr}>
-            <QrCode aria-hidden className="mr-1.5 size-4" />
-            Scan QR Code
-          </Button>
-        ) : null}
-        <Label htmlFor="ios-pairing-link">Paste alpha-pair:// link</Label>
-        <div className="flex flex-wrap gap-2">
-          <Input
-            id="ios-pairing-link"
-            placeholder="alpha-pair://v1?url=http://100.64.x.x:3000&token=...&name=MacBook"
-            value={pairingLink}
-            onChange={(event) => onPairingLinkChange(event.target.value)}
-          />
+        {configured || apiKeyInput.trim() !== "" ? (
           <Button
             size="sm"
             variant="secondary"
-            loading={busy}
-            disabled={busy || pairingLink.trim() === ""}
-            onClick={onApplyPairingUri}
+            className="h-9 px-3.5 text-xs"
+            loading={directKeyState.testingLlm}
+            disabled={!bridgePresent || !canTest}
+            onClick={handleTest}
           >
-            Pair via Link
+            Test
           </Button>
-        </div>
-        <Label htmlFor="ios-remote-agent-url">Agent URL</Label>
-        <Input
-          id="ios-remote-agent-url"
-          placeholder="http://macbook.local:3000 or https://agent.example.com"
-          value={remoteUrl}
-          onChange={(event) => onRemoteUrlChange(event.target.value)}
-        />
-        <Label htmlFor="ios-remote-agent-token">
-          {hasSavedToken ? "Access token (saved in iOS native storage — leave blank to keep)" : "Access token (optional)"}
-        </Label>
-        <Input
-          id="ios-remote-agent-token"
-          type="password"
-          placeholder="Bearer token"
-          value={remoteToken}
-          onChange={(event) => onRemoteTokenChange(event.target.value)}
-        />
+        ) : null}
+        {configured ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-9 px-3 text-xs text-muted-foreground"
+            disabled={!bridgePresent || busy}
+            onClick={() => { void handleClear(); }}
+          >
+            Clear
+          </Button>
+        ) : null}
       </div>
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" loading={busy} disabled={busy || remoteUrl.trim() === ""} onClick={onPairRemoteHost}>
-          Test &amp; Pair Agent
-        </Button>
-        {hostMode === "remote" ? (
-          <Button size="sm" variant="secondary" disabled={busy} onClick={onSwitchToOnDevice}>
-            Disconnect (Stay On-Device)
-          </Button>
+
+      {directKeyState.lastTestResult ? (
+        <p
+          className={cn(
+            "flex items-center gap-1.5 text-xs font-medium",
+            directKeyState.lastTestResult.ok ? "text-status-ok" : "text-status-error",
+          )}
+          data-testid="ios-direct-llm-test-status"
+        >
+          {directKeyState.lastTestResult.ok ? (
+            <>
+              <Check aria-hidden className="size-3.5 shrink-0" />
+              <span>
+                Verified{typeof directKeyState.lastTestResult.latencyMs === "number" ? ` · ${directKeyState.lastTestResult.latencyMs} ms` : ""}
+              </span>
+            </>
+          ) : (
+            <span>{directKeyState.lastTestResult.error ?? "Connection test failed"}</span>
+          )}
+        </p>
+      ) : null}
+
+      <div className="border-t border-border pt-2">
+        {effectiveProvider !== "custom" ? (
+          <button
+            type="button"
+            aria-expanded={showAdvanced}
+            className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+            onClick={() => setAdvancedOpen((prev) => !prev)}
+          >
+            <ChevronDown aria-hidden className={cn("size-3.5 transition-transform duration-fast", showAdvanced && "rotate-180")} />
+            <span>Advanced</span>
+          </button>
+        ) : null}
+
+        {showAdvanced ? (
+          <div className={cn("space-y-2", effectiveProvider !== "custom" && "mt-2.5")}>
+            <div className="space-y-1">
+              <Label htmlFor="ios-direct-llm-base-url" className="text-xs font-medium text-muted-foreground">
+                Base URL
+              </Label>
+              <Input
+                id="ios-direct-llm-base-url"
+                aria-label="Direct API Base URL"
+                className="h-10 text-sm"
+                placeholder="https://api.example.com/v1"
+                value={effectiveBaseUrl}
+                onChange={(event) => setBaseUrlOverride(event.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="ios-direct-llm-model" className="text-xs font-medium text-muted-foreground">
+                Model ID
+              </Label>
+              <Input
+                id="ios-direct-llm-model"
+                aria-label="Direct API Model ID"
+                className="h-10 text-sm"
+                placeholder={preset.defaultModel || "model-id"}
+                value={effectiveModel}
+                onChange={(event) => setModelOverride(event.target.value)}
+              />
+            </div>
+          </div>
         ) : null}
       </div>
     </Card>
   );
 }
 
-/** Unified iOS ElizaOS Core runtime status, Direct-Key BYOK, Cartesia Voice, on-device GGUF models, and AlphaMac pairing controls. */
-function IOSOnDeviceIntelligenceSection() {
-  const engine = iosOnDeviceEngine();
-  const initialHost = loadIosAgentHostConfig();
-  const localLlmState = useSyncExternalStore(
-    iosLocalLlmStore.subscribe,
-    iosLocalLlmStore.snapshot,
-    iosLocalLlmStore.snapshot,
-  );
-  const directKeyState = useSyncExternalStore(
-    iosDirectKeyStore.subscribe,
-    iosDirectKeyStore.snapshot,
-    iosDirectKeyStore.snapshot,
-  );
-  const [hostMode, setHostMode] = useState(initialHost.mode);
-  const [remoteUrl, setRemoteUrl] = useState(initialHost.remoteUrl);
-  const [remoteToken, setRemoteToken] = useState("");
-  const [pairedMacName, setPairedMacName] = useState(loadIosPairedMacName);
+/** AlphaMac LAN / Tailscale pairing panel on iOS. */
+function IOSMacPanel({
+  hostState,
+  onPairedChanged,
+}: {
+  readonly hostState: IosHostStoreState;
+  readonly onPairedChanged: () => void;
+}) {
   const [pairingLink, setPairingLink] = useState("");
-  const [hasSavedToken, setHasSavedToken] = useState(initialHost.hasToken);
-  const [overview, setOverview] = useState<IosAgentOverview | undefined>(undefined);
+  const [remoteUrlDraft, setRemoteUrlDraft] = useState<string | undefined>(undefined);
+  const [remoteToken, setRemoteToken] = useState("");
+  const [manualOpen, setManualOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ readonly variant: "info" | "warn" | "destructive"; readonly text: string } | undefined>(undefined);
 
-  const localLlmBridgePresent = hasIosLocalLlmBridge();
-  const directLlmBridgePresent = hasIosDirectLlmBridge();
-  const directVoiceBridgePresent = hasIosDirectVoiceBridge();
+  const hostMode = hostState.host.mode;
+  const pairedMacName = hostState.pairedMacName;
+  const effectiveRemoteUrl = remoteUrlDraft ?? hostState.host.remoteUrl;
+  const hasSavedToken = hostState.host.hasToken;
   const qrScannerPresent = hasIosQrScannerBridge();
-  const localModels = localLlmState.catalog?.models ?? [];
-  const activeChatModelId = localLlmState.status !== undefined
-    ? localLlmState.status.activeModelId
-    : (localLlmState.catalog?.activeModelId ?? null);
-  const activeEmbeddingId = localLlmState.status !== undefined && "activeEmbeddingModelId" in localLlmState.status
-    ? (localLlmState.status.activeEmbeddingModelId ?? null)
-    : (localLlmState.catalog?.activeEmbeddingModelId ?? null);
-  const liveEngineLabel = formatIosActiveEngineLabel({
-    hostMode,
-    pairedMacName,
-    directLlmConfig: directKeyState.llmConfig,
-    activeChatModelId,
-    models: localModels,
-  });
-
-  const refreshDiagnostics = async () => {
-    setBusy(true);
-    try {
-      const next = await loadIosAgentOverview();
-      setOverview(next);
-      setHostMode(next.host.mode);
-      setRemoteUrl(next.host.remoteUrl);
-      setHasSavedToken(next.host.hasToken);
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const applyAndPairEndpoint = async (targetUrl: string, targetToken: string, targetName?: string) => {
     const trimmedUrl = targetUrl.trim().replace(/\/+$/, "");
     if (!trimmedUrl) {
-      setNotice({ variant: "warn", text: "Enter your Alpha Agent URL (for example http://macbook.local:3000 or https://agent.example.com)." });
+      setNotice({ variant: "warn", text: "Enter your AlphaMac URL to connect." });
       return;
     }
     setBusy(true);
@@ -1746,7 +1565,7 @@ function IOSOnDeviceIntelligenceSection() {
     try {
       const check = await testIosRemoteAgentHost(trimmedUrl, targetToken.trim() || undefined);
       if (!check.ok) {
-        setNotice({ variant: "destructive", text: check.error ?? `Could not reach ${trimmedUrl} (HTTP ${check.status}).` });
+        setNotice({ variant: "destructive", text: check.error ?? `Couldn’t reach ${trimmedUrl} (HTTP ${check.status}).` });
         return;
       }
       const saved = await updateIosAgentHostConfig({
@@ -1754,26 +1573,15 @@ function IOSOnDeviceIntelligenceSection() {
         remoteUrl: trimmedUrl,
         ...(targetToken.trim() ? { token: targetToken.trim() } : {}),
       });
-      if (targetName && targetName.trim() !== "") {
-        saveIosPairedMacName(targetName.trim());
-        setPairedMacName(targetName.trim());
-      }
-      setHostMode(saved.mode);
-      setRemoteUrl(saved.remoteUrl);
-      setHasSavedToken(saved.hasToken);
+      const nextMacName = targetName?.trim() || pairedMacName || "AlphaMac";
+      iosHostStore.update(saved, nextMacName);
+      setRemoteUrlDraft(undefined);
       setRemoteToken("");
-      const macLabel = targetName?.trim() || pairedMacName || "AlphaMac";
-      setNotice({
-        variant: "info",
-        text: `Paired with ${macLabel} (${check.latencyMs} ms). All apps now route to ${saved.remoteUrl}.`,
-      });
+      setPairingLink("");
+      onPairedChanged();
     } finally {
       setBusy(false);
     }
-  };
-
-  const pairRemoteHost = async () => {
-    await applyAndPairEndpoint(remoteUrl, remoteToken, pairedMacName || undefined);
   };
 
   const applyPairingUri = async (rawUri: string) => {
@@ -1782,10 +1590,6 @@ function IOSOnDeviceIntelligenceSection() {
       setNotice({ variant: "warn", text: parsed.error });
       return;
     }
-    setRemoteUrl(parsed.payload.url);
-    setRemoteToken(parsed.payload.token);
-    setPairedMacName(parsed.payload.name);
-    setPairingLink("");
     await applyAndPairEndpoint(parsed.payload.url, parsed.payload.token, parsed.payload.name);
   };
 
@@ -1796,7 +1600,7 @@ function IOSOnDeviceIntelligenceSection() {
       const scanned = await scanAlphaPairingQr();
       if (scanned.cancelled) return;
       if (!scanned.ok || !scanned.code) {
-        setNotice({ variant: "warn", text: scanned.error ?? "Couldn’t scan QR code. Paste the alpha-pair:// link instead." });
+        setNotice({ variant: "warn", text: scanned.error ?? "Couldn’t scan QR code. Paste the link instead." });
         return;
       }
       await applyPairingUri(scanned.code);
@@ -1805,102 +1609,631 @@ function IOSOnDeviceIntelligenceSection() {
     }
   };
 
-  const switchToOnDeviceHost = async () => {
+  const handleDisconnect = async () => {
     setBusy(true);
     setNotice(undefined);
     try {
-      const saved = await updateIosAgentHostConfig({ mode: "on-device", remoteUrl });
-      setHostMode(saved.mode);
-      setNotice({ variant: "info", text: "Switched back to On-Device ElizaOS Core." });
+      await iosHostStore.disconnect(effectiveRemoteUrl);
+      onPairedChanged();
     } finally {
       setBusy(false);
     }
   };
 
-  const pluginSummary = overview
-    ? `${overview.plugins.length} plugins · ${overview.actions.length} actions · ${overview.providers.length} providers`
-    : "alpha-views · alpha-notes · alpha-clock · alpha-reminders · alpha-photo-memory · alpha-safari-copilot";
-  const remoteRowTitle = pairedMacName ? `Paired Mac: ${pairedMacName}` : "Paired AlphaMac (Remote)";
-  const showActiveCard = localLlmBridgePresent || directLlmBridgePresent || directVoiceBridgePresent;
+  return (
+    <Card className="gap-3 p-3.5" data-testid="ios-mac-pairing-card">
+      {notice ? (
+        <Banner
+          variant={notice.variant}
+          action={<Button size="sm" variant="ghost" onClick={() => setNotice(undefined)}>Dismiss</Button>}
+        >
+          {notice.text}
+        </Banner>
+      ) : null}
+
+      {hostMode === "remote" ? (
+        <div className="flex items-center justify-between gap-2 rounded-lg bg-secondary px-3 py-2.5">
+          <div className="min-w-0">
+            <StatusDot status="ok" label={`Connected to ${pairedMacName || "AlphaMac"}`} showLabel className="text-sm font-medium" />
+          </div>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-8 px-2.5 text-xs"
+            disabled={busy}
+            onClick={() => { void handleDisconnect(); }}
+          >
+            Disconnect
+          </Button>
+        </div>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          Run Alpha through your Mac over LAN or Tailscale.
+        </p>
+      )}
+
+      {qrScannerPresent ? (
+        <Button
+          className="h-11 w-full text-sm"
+          variant="primary"
+          disabled={busy}
+          onClick={() => { void handleScanQr(); }}
+        >
+          <QrCode aria-hidden className="size-4" />
+          Scan QR Code
+        </Button>
+      ) : null}
+
+      <div className="space-y-1.5">
+        <Label htmlFor="ios-pairing-link" className="text-xs font-medium text-muted-foreground">
+          Paste alpha-pair:// link
+        </Label>
+        <div className="flex items-center gap-2">
+          <Input
+            id="ios-pairing-link"
+            aria-label="Paste alpha-pair:// link"
+            className="h-10 min-w-0 flex-1 text-sm"
+            placeholder="alpha-pair://v1?..."
+            value={pairingLink}
+            onChange={(event) => setPairingLink(event.target.value)}
+          />
+          <Button
+            size="sm"
+            variant="secondary"
+            className="h-10 px-4 text-xs"
+            loading={busy}
+            disabled={busy || pairingLink.trim() === ""}
+            onClick={() => { void applyPairingUri(pairingLink); }}
+          >
+            Connect
+          </Button>
+        </div>
+      </div>
+
+      <div className="border-t border-border pt-2">
+        <button
+          type="button"
+          aria-expanded={manualOpen}
+          className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+          onClick={() => setManualOpen((prev) => !prev)}
+        >
+          <ChevronDown aria-hidden className={cn("size-3.5 transition-transform duration-fast", manualOpen && "rotate-180")} />
+          <span>Manual setup</span>
+        </button>
+
+        {manualOpen ? (
+          <div className="mt-2.5 space-y-2">
+            <div className="space-y-1">
+              <Label htmlFor="ios-remote-agent-url" className="text-xs font-medium text-muted-foreground">
+                Agent URL
+              </Label>
+              <Input
+                id="ios-remote-agent-url"
+                aria-label="Agent URL"
+                className="h-10 text-sm"
+                placeholder="http://macbook.local:3000"
+                value={effectiveRemoteUrl}
+                onChange={(event) => setRemoteUrlDraft(event.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="ios-remote-agent-token" className="text-xs font-medium text-muted-foreground">
+                {hasSavedToken ? "Bearer token (saved)" : "Bearer token (optional)"}
+              </Label>
+              <Input
+                id="ios-remote-agent-token"
+                aria-label="Bearer token"
+                type="password"
+                className="h-10 text-sm"
+                placeholder="Bearer token"
+                value={remoteToken}
+                onChange={(event) => setRemoteToken(event.target.value)}
+              />
+            </div>
+            <Button
+              size="sm"
+              className="h-9 px-4 text-xs"
+              loading={busy}
+              disabled={busy || effectiveRemoteUrl.trim() === ""}
+              onClick={() => { void applyAndPairEndpoint(effectiveRemoteUrl, remoteToken); }}
+            >
+              Connect manually
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    </Card>
+  );
+}
+
+/** Alpha Cloud mode panel on iOS. */
+function IOSCloudPanel({
+  activeMode,
+  signedInContact,
+  directLlmEnabled,
+  hostMode,
+  remoteUrl,
+  runtime,
+  canUseCloud,
+  onUseCloud,
+  onActivatedCloud,
+}: {
+  readonly activeMode: IosAiModeTab;
+  readonly signedInContact: string | undefined;
+  readonly directLlmEnabled: boolean;
+  readonly hostMode: "on-device" | "remote";
+  readonly remoteUrl: string;
+  readonly runtime: AccountRuntime;
+  readonly canUseCloud: boolean;
+  readonly onUseCloud: () => void;
+  readonly onActivatedCloud: () => void;
+}) {
+  const [switching, setSwitching] = useState(false);
+  const isCloudActive = activeMode === "cloud";
+
+  const handleSwitchCloud = async () => {
+    setSwitching(true);
+    try {
+      if (directLlmEnabled) {
+        await iosDirectKeyStore.saveLlmConfig({ enabled: false });
+      }
+      if (hostMode === "remote") {
+        await iosHostStore.disconnect(remoteUrl);
+      }
+      await setAccountAiMode(runtime, "cloud");
+      if (canUseCloud) {
+        onUseCloud();
+      }
+      onActivatedCloud();
+    } finally {
+      setSwitching(false);
+    }
+  };
 
   return (
-    <div className="space-y-3">
-      {notice ? <Banner variant={notice.variant}>{notice.text}</Banner> : null}
-
-      {showActiveCard ? (
-        <IOSActiveEngineStatusCard
-          hostMode={hostMode}
-          pairedMacName={pairedMacName}
-          remoteUrl={remoteUrl}
-          directLlmConfig={directKeyState.llmConfig}
-          directVoiceConfig={directKeyState.voiceConfig}
-          activeChatModelId={activeChatModelId}
-          activeEmbeddingModelId={activeEmbeddingId}
-          models={localModels}
+    <Card className="gap-3 p-3.5" data-testid="ios-cloud-mode-card">
+      <div className="flex items-center justify-between gap-2">
+        <CardTitle className="text-base">Alpha Cloud</CardTitle>
+        <StatusDot
+          status={isCloudActive || signedInContact ? "ok" : "off"}
+          label={isCloudActive ? "Active" : signedInContact ? "Signed in" : "Not signed in"}
+          showLabel
+          className="text-xs font-medium"
         />
-      ) : null}
-
-      {directLlmBridgePresent ? (
-        <IOSDirectLlmSection onConfigChanged={() => { void refreshDiagnostics(); }} />
-      ) : null}
-
-      {directVoiceBridgePresent ? (
-        <IOSDirectVoiceSection onConfigChanged={() => { void refreshDiagnostics(); }} />
-      ) : null}
-
-      <ListGroup heading="Unified ElizaOS Agent (iOS)">
-        <ListRow
-          title={hostMode === "remote" ? remoteRowTitle : "ElizaOS Core Runtime (On-Device)"}
-          detail={hostMode === "remote" ? remoteUrl : pluginSummary}
-          trailing={<StatusDot status="ok" label={hostMode === "remote" ? "Paired" : "Active"} showLabel />}
-        />
-        <ListRow
-          title={overview?.modelEngine ?? (showActiveCard ? liveEngineLabel : engine)}
-          detail={activeEmbeddingId
-            ? "Registered as TEXT_SMALL & TEXT_LARGE inside @elizaos/core + BGE Small EN v1.5 (384-d)"
-            : "Registered as TEXT_SMALL & TEXT_LARGE inside @elizaos/core + Apple NLEmbedding"}
-          trailing={<StatusDot status="ok" label="Model Provider" showLabel />}
-        />
-        <ListRow
-          title="Apple Vision Photo Graph & Safari Co-Pilot"
-          detail={activeEmbeddingId
-            ? "Native iOS SQLite FTS5 + BGE Small EN v1.5 (384-d) + Safari Web Extension"
-            : "Native iOS SQLite FTS5 + NLEmbedding vectors + Safari Web Extension"}
-          trailing={<StatusDot status="ok" label="Active" showLabel />}
-        />
-        <div className="flex flex-wrap gap-2 px-4 py-2">
-          <Button size="sm" variant="secondary" loading={busy} onClick={() => { void refreshDiagnostics(); }}>
-            Inspect runtime
+      </div>
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        {signedInContact
+          ? `Signed in as ${signedInContact}. Managed cloud inference and sync.`
+          : "Use managed cloud models and sync across devices. Sign in on the Account tab if needed."}
+      </p>
+      {!isCloudActive ? (
+        <div>
+          <Button
+            size="sm"
+            className="h-9 px-4 text-xs"
+            loading={switching}
+            disabled={switching}
+            onClick={() => { void handleSwitchCloud(); }}
+          >
+            Use Alpha Cloud
           </Button>
-          {hostMode === "remote" ? (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void switchToOnDeviceHost(); }}>
-              Use On-Device ElizaOS
-            </Button>
-          ) : null}
         </div>
-      </ListGroup>
+      ) : null}
+    </Card>
+  );
+}
 
-      {localLlmBridgePresent ? (
-        <IOSLocalGgufSection onModelChanged={() => { void refreshDiagnostics(); }} />
+/** Compact collapsible Voice settings row (Apple Neural Voice vs Cartesia Sonic) at the bottom of the iOS AI tab. */
+function IOSCollapsibleVoiceRow({
+  directKeyState,
+}: {
+  readonly directKeyState: IosDirectKeyStoreState;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [selectedEngineOverride, setSelectedEngineOverride] = useState<"apple" | "cartesia" | undefined>(undefined);
+  const [modelIdOverride, setModelIdOverride] = useState<string | undefined>(undefined);
+  const [voiceIdOverride, setVoiceIdOverride] = useState<string | undefined>(undefined);
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
+  const voiceConfig = directKeyState.voiceConfig;
+  const activeCartesia = Boolean(voiceConfig?.enabled && voiceConfig.configured && voiceConfig.provider === "cartesia");
+  const configured = voiceConfig?.configured ?? false;
+  const effectiveModelId = modelIdOverride ?? (voiceConfig?.modelId ? voiceConfig.modelId : DEFAULT_CARTESIA_MODEL_ID);
+  const effectiveVoiceId = voiceIdOverride ?? (voiceConfig?.voiceId ? voiceConfig.voiceId : DEFAULT_CARTESIA_VOICE_ID);
+  const selectedEngine: "apple" | "cartesia" = selectedEngineOverride ?? (activeCartesia ? "cartesia" : "apple");
+  const busy = directKeyState.voiceBusy;
+  const voiceBridgePresent = hasIosDirectVoiceBridge();
+  const isDefaultVoice = effectiveVoiceId.trim() === "" || effectiveVoiceId.trim() === DEFAULT_CARTESIA_VOICE_ID;
+
+  const summarySubtitle = activeCartesia
+    ? `Cartesia · ${voiceConfig?.modelId || DEFAULT_CARTESIA_MODEL_ID}`
+    : "Apple Neural Voice";
+
+  const handleSelectApple = async () => {
+    setSelectedEngineOverride("apple");
+    if (voiceBridgePresent && voiceConfig?.enabled) {
+      await iosDirectKeyStore.saveVoiceConfig({ enabled: false });
+    }
+  };
+
+  const handleSelectCartesia = async () => {
+    setSelectedEngineOverride("cartesia");
+    if (voiceBridgePresent && configured && !voiceConfig?.enabled) {
+      await iosDirectKeyStore.saveVoiceConfig({
+        enabled: true,
+        modelId: effectiveModelId.trim() || DEFAULT_CARTESIA_MODEL_ID,
+        voiceId: effectiveVoiceId.trim() || DEFAULT_CARTESIA_VOICE_ID,
+      });
+    }
+  };
+
+  const handleSave = async () => {
+    const ok = await iosDirectKeyStore.saveVoiceConfig({
+      enabled: true,
+      modelId: effectiveModelId.trim() || DEFAULT_CARTESIA_MODEL_ID,
+      voiceId: effectiveVoiceId.trim() || DEFAULT_CARTESIA_VOICE_ID,
+      ...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
+    });
+    if (!ok) return;
+    setApiKeyInput("");
+    setModelIdOverride(undefined);
+    setVoiceIdOverride(undefined);
+    setSelectedEngineOverride(undefined);
+  };
+
+  const handleClear = async () => {
+    const ok = await iosDirectKeyStore.saveVoiceConfig({ enabled: false, clearKey: true });
+    if (!ok) return;
+    setApiKeyInput("");
+    setModelIdOverride(undefined);
+    setVoiceIdOverride(undefined);
+    setSelectedEngineOverride("apple");
+  };
+
+  const canSave = voiceBridgePresent && !busy && (apiKeyInput.trim() !== "" || configured);
+
+  return (
+    <Card className="gap-0 overflow-hidden p-0" data-testid="ios-direct-voice-card">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        data-testid="ios-voice-toggle"
+        className="flex min-h-12 w-full items-center justify-between gap-3 px-3.5 py-2 text-left transition-colors duration-fast ease-standard hover:bg-accent/50"
+        onClick={() => setExpanded((prev) => !prev)}
+      >
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Volume2 aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+          <div className="min-w-0">
+            <p className="text-sm font-medium leading-snug text-foreground">Voice</p>
+            <p className="truncate text-xs leading-snug text-muted-foreground">{summarySubtitle}</p>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <StatusDot
+            status="ok"
+            label={activeCartesia ? "Cartesia" : "Built-in"}
+            showLabel
+            className="text-xs font-medium text-muted-foreground"
+          />
+          {expanded
+            ? <ChevronDown aria-hidden className="size-4 text-muted-foreground" />
+            : <ChevronRight aria-hidden className="size-4 text-muted-foreground" />}
+        </div>
+      </button>
+
+      {expanded ? (
+        <div className="space-y-3 border-t border-border px-3.5 py-3" data-testid="ios-voice-panel">
+          {directKeyState.voiceNotice ? (
+            <Banner
+              variant={directKeyState.voiceNotice.variant}
+              action={(
+                <Button size="sm" variant="ghost" onClick={iosDirectKeyStore.dismissVoiceNotice}>
+                  Dismiss
+                </Button>
+              )}
+            >
+              {directKeyState.voiceNotice.text}
+            </Banner>
+          ) : null}
+
+          <div role="group" aria-label="Voice engine" className="grid grid-cols-2 gap-1 rounded-segment bg-muted/60 p-1">
+            <button
+              type="button"
+              aria-pressed={selectedEngine === "apple"}
+              className={cn(
+                "flex h-9 items-center justify-center rounded-segment-option px-2 text-xs font-semibold transition-colors duration-fast ease-standard",
+                selectedEngine === "apple"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+              onClick={() => { void handleSelectApple(); }}
+            >
+              Apple Voice
+            </button>
+            <button
+              type="button"
+              aria-pressed={selectedEngine === "cartesia"}
+              disabled={!voiceBridgePresent}
+              className={cn(
+                "flex h-9 items-center justify-center rounded-segment-option px-2 text-xs font-semibold transition-colors duration-fast ease-standard disabled:opacity-50",
+                selectedEngine === "cartesia"
+                  ? "bg-background text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+              onClick={() => { void handleSelectCartesia(); }}
+            >
+              Cartesia Sonic
+            </button>
+          </div>
+
+          {selectedEngine === "apple" ? (
+            <p className="text-xs text-muted-foreground">
+              Built-in Apple Neural Voice · 0 MB · Works offline.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="ios-direct-voice-api-key" className="text-xs font-medium text-muted-foreground">
+                    API Key
+                  </Label>
+                  {configured && voiceConfig?.maskedKey ? (
+                    <span className="truncate text-xs text-muted-foreground">
+                      Saved in Keychain: {voiceConfig.maskedKey}
+                    </span>
+                  ) : null}
+                </div>
+                <Input
+                  id="ios-direct-voice-api-key"
+                  aria-label="Cartesia API Key"
+                  type="password"
+                  className="h-10 text-sm"
+                  placeholder={configured ? "Enter new key to replace" : "sk_car_..."}
+                  value={apiKeyInput}
+                  onChange={(event) => setApiKeyInput(event.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="block text-xs font-medium text-muted-foreground">Model</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {CARTESIA_MODEL_PRESETS.map((modelId) => (
+                    <Button
+                      key={modelId}
+                      size="sm"
+                      className="h-8 px-3 text-xs"
+                      variant={effectiveModelId === modelId ? "primary" : "secondary"}
+                      disabled={busy}
+                      onClick={() => setModelIdOverride(modelId)}
+                    >
+                      {modelId}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  className="h-9 px-4 text-xs"
+                  loading={busy}
+                  disabled={!canSave}
+                  onClick={() => { void handleSave(); }}
+                >
+                  Save
+                </Button>
+                {configured ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-9 px-3 text-xs text-muted-foreground"
+                    disabled={busy}
+                    onClick={() => { void handleClear(); }}
+                  >
+                    Clear
+                  </Button>
+                ) : null}
+              </div>
+
+              <div className="border-t border-border pt-2">
+                <button
+                  type="button"
+                  aria-expanded={advancedOpen}
+                  className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                  onClick={() => setAdvancedOpen((prev) => !prev)}
+                >
+                  <ChevronDown aria-hidden className={cn("size-3.5 transition-transform duration-fast", advancedOpen && "rotate-180")} />
+                  <span>Advanced · Voice: {isDefaultVoice ? "Alpha Default" : "Custom"}</span>
+                </button>
+                {advancedOpen ? (
+                  <div className="mt-2 space-y-1">
+                    <Label htmlFor="ios-direct-voice-id" className="text-xs font-medium text-muted-foreground">
+                      Custom Voice ID
+                    </Label>
+                    <Input
+                      id="ios-direct-voice-id"
+                      aria-label="Cartesia Voice ID"
+                      className="h-10 text-sm"
+                      placeholder={DEFAULT_CARTESIA_VOICE_ID}
+                      value={effectiveVoiceId}
+                      onChange={(event) => setVoiceIdOverride(event.target.value)}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : null}
+    </Card>
+  );
+}
+
+/** Dedicated cohesive iOS AI & Voice control center replacing stacked desktop/Android cards. */
+function IOSProviderExperience({
+  runtime,
+  aiMode,
+  providerMode,
+  signedInContact,
+  providerError,
+  providerChoiceOpen,
+  providerOffer,
+  canUseCloud,
+  onUseCloud,
+  onConfirmChoice,
+  onDeclineChoice,
+}: {
+  readonly runtime: AccountRuntime;
+  readonly aiMode: AiMode;
+  readonly providerMode: "Undecided" | "CloudAi" | "OwnKey";
+  readonly signedInContact: string | undefined;
+  readonly providerError: string | undefined;
+  readonly providerChoiceOpen: boolean;
+  readonly providerOffer: Offer;
+  readonly canUseCloud: boolean;
+  readonly onUseCloud: () => void;
+  readonly onConfirmChoice: () => void;
+  readonly onDeclineChoice: () => void;
+}) {
+  const localLlmState = useSyncExternalStore(
+    iosLocalLlmStore.subscribe,
+    iosLocalLlmStore.snapshot,
+    iosLocalLlmStore.snapshot,
+  );
+  const directKeyState = useSyncExternalStore(
+    iosDirectKeyStore.subscribe,
+    iosDirectKeyStore.snapshot,
+    iosDirectKeyStore.snapshot,
+  );
+  const hostState = useSyncExternalStore(
+    iosHostStore.subscribe,
+    iosHostStore.snapshot,
+    iosHostStore.snapshot,
+  );
+  const [manualMode, setManualMode] = useState<IosAiModeTab | undefined>(undefined);
+  const [cloudChosen, setCloudChosen] = useState(false);
+
+  const activeChatModelId = localLlmState.status !== undefined
+    ? localLlmState.status.activeModelId
+    : (localLlmState.catalog?.activeModelId ?? null);
+  const cloudActive = aiMode === "cloud" && (providerMode === "CloudAi" || cloudChosen);
+  const summary = computeIosLiveAiSummary({
+    hostMode: hostState.host.mode,
+    pairedMacName: hostState.pairedMacName,
+    directLlmConfig: directKeyState.llmConfig,
+    cloudActive,
+    activeChatModelId,
+    models: localLlmState.catalog?.models ?? [],
+  });
+  const selectedMode: IosAiModeTab = manualMode ?? summary.mode;
+  const directLlmEnabled = Boolean(directKeyState.llmConfig?.enabled);
+
+  return (
+    <div className="space-y-2.5" data-testid="ios-provider-experience">
+      {providerError ? <Banner variant="destructive">{providerError}</Banner> : null}
+
+      <Card className="gap-2 p-2.5" data-testid="ios-ai-control-header">
+        <div className="flex items-center gap-2 px-1" data-testid="ios-active-engine-banner">
+          <StatusDot status="ok" label={summary.headerLabel} />
+          <span className="truncate text-sm font-semibold text-foreground">{summary.headerLabel}</span>
+        </div>
+        <div
+          role="group"
+          aria-label="AI mode"
+          className="grid grid-cols-4 gap-1 rounded-segment bg-muted/60 p-1"
+          data-testid="ios-mode-picker"
+        >
+          {IOS_MODE_SEGMENTS.map((segment) => {
+            const selected = selectedMode === segment.id;
+            return (
+              <button
+                key={segment.id}
+                type="button"
+                aria-pressed={selected}
+                className={cn(
+                  "flex h-8 items-center justify-center rounded-segment-option px-1.5 text-xs font-semibold whitespace-nowrap transition-colors duration-fast ease-standard",
+                  selected
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+                onClick={() => setManualMode(segment.id)}
+              >
+                {segment.label}
+              </button>
+            );
+          })}
+        </div>
+      </Card>
+
+      {selectedMode === "on-device" ? (
+        <IOSOnDevicePanel
+          activeMode={summary.mode}
+          localLlmState={localLlmState}
+          directLlmEnabled={directLlmEnabled}
+          hostMode={hostState.host.mode}
+          remoteUrl={hostState.host.remoteUrl}
+          aiMode={aiMode}
+          runtime={runtime}
+          onActivatedOnDevice={() => {
+            setCloudChosen(false);
+            setManualMode(undefined);
+          }}
+        />
       ) : null}
 
-      <IOSAlphaMacPairingCard
-        hostMode={hostMode}
-        pairedMacName={pairedMacName}
-        remoteUrl={remoteUrl}
-        remoteToken={remoteToken}
-        pairingLink={pairingLink}
-        hasSavedToken={hasSavedToken}
-        qrScannerPresent={qrScannerPresent}
-        busy={busy}
-        onPairingLinkChange={setPairingLink}
-        onRemoteUrlChange={setRemoteUrl}
-        onRemoteTokenChange={setRemoteToken}
-        onScanQr={() => { void handleScanQr(); }}
-        onApplyPairingUri={() => { void applyPairingUri(pairingLink); }}
-        onPairRemoteHost={() => { void pairRemoteHost(); }}
-        onSwitchToOnDevice={() => { void switchToOnDeviceHost(); }}
-      />
+      {selectedMode === "api-key" ? (
+        <IOSApiKeyPanel
+          directKeyState={directKeyState}
+          hostMode={hostState.host.mode}
+          remoteUrl={hostState.host.remoteUrl}
+          aiMode={aiMode}
+          runtime={runtime}
+          onActivatedApiKey={() => {
+            setCloudChosen(false);
+            setManualMode(undefined);
+          }}
+        />
+      ) : null}
+
+      {selectedMode === "mac" ? (
+        <IOSMacPanel
+          hostState={hostState}
+          onPairedChanged={() => {
+            setCloudChosen(false);
+            setManualMode(undefined);
+          }}
+        />
+      ) : null}
+
+      {selectedMode === "cloud" ? (
+        <IOSCloudPanel
+          activeMode={summary.mode}
+          signedInContact={signedInContact}
+          directLlmEnabled={directLlmEnabled}
+          hostMode={hostState.host.mode}
+          remoteUrl={hostState.host.remoteUrl}
+          runtime={runtime}
+          canUseCloud={canUseCloud}
+          onUseCloud={onUseCloud}
+          onActivatedCloud={() => {
+            setCloudChosen(true);
+            setManualMode(undefined);
+          }}
+        />
+      ) : null}
+
+      <IOSCollapsibleVoiceRow directKeyState={directKeyState} />
+
+      <ConfirmDialog
+        open={providerChoiceOpen}
+        title="Switch to Alpha Cloud?"
+        confirmLabel="Confirm"
+        onConfirm={onConfirmChoice}
+        onCancel={onDeclineChoice}
+      >
+        <p>{offerDescription(providerOffer)}</p>
+      </ConfirmDialog>
     </div>
   );
 }
@@ -1910,16 +2243,6 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const provider = useAccountTimed(runtime, useProvider);
   const shelf = useAccountShelf(runtime);
   const localLlm = useLocalLlmCatalog(runtime);
-  const iosLocalLlmState = useSyncExternalStore(
-    iosLocalLlmStore.subscribe,
-    iosLocalLlmStore.snapshot,
-    iosLocalLlmStore.snapshot,
-  );
-  const iosDirectKeyState = useSyncExternalStore(
-    iosDirectKeyStore.subscribe,
-    iosDirectKeyStore.snapshot,
-    iosDirectKeyStore.snapshot,
-  );
   const [keyInput, setKeyInput] = useState("");
   const state = provider.state;
   if (!state) return null;
@@ -1932,22 +2255,25 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const removeTextEvent = { type: "removeKey", kind: "TextKey", busy: false, origin: "ByOwner", now: untimed } as const;
   const removeVoiceEvent = { type: "removeKey", kind: "VoiceKey", busy: false, origin: "ByOwner", now: untimed } as const;
 
-  const onIOS = isIOS();
-  const iosHostConfig = onIOS ? loadIosAgentHostConfig() : undefined;
-  const iosActiveChatModelId = iosLocalLlmState.status !== undefined
-    ? iosLocalLlmState.status.activeModelId
-    : (iosLocalLlmState.catalog?.activeModelId ?? null);
-  const activeLocalModelLabel = onIOS
-    ? (hasIosLocalLlmBridge() || hasIosDirectLlmBridge()
-        ? formatIosActiveEngineLabel({
-            hostMode: iosHostConfig?.mode ?? "on-device",
-            pairedMacName: loadIosPairedMacName(),
-            directLlmConfig: iosDirectKeyState.llmConfig,
-            activeChatModelId: iosActiveChatModelId,
-            models: iosLocalLlmState.catalog?.models ?? [],
-          })
-        : iosOnDeviceEngine())
-    : shelf.localModel;
+  if (isIOS()) {
+    const signedInContact = shelf.identity?.email || shelf.identity?.phone || shelf.identity?.userId || undefined;
+    return (
+      <IOSProviderExperience
+        runtime={runtime}
+        aiMode={shelf.aiMode}
+        providerMode={state.mode}
+        signedInContact={signedInContact}
+        providerError={currentError}
+        providerChoiceOpen={state.choice.showing}
+        providerOffer={state.offer}
+        canUseCloud={provider.can(useCloudEvent)}
+        onUseCloud={() => { void provider.send(useCloudEvent); }}
+        onConfirmChoice={() => { void provider.send({ type: "choose", busy: false, origin: "ByOwner", now: untimed }); }}
+        onDeclineChoice={() => { void provider.send({ type: "decline" }); }}
+      />
+    );
+  }
+
   const aiMode = shelf.aiMode;
   const activeDotLabel = aiMode === "local"
     ? "On-device"
@@ -1967,7 +2293,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
         {aiMode === "local" ? (
           <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
             <Cpu aria-hidden className="size-4 shrink-0" />
-            <span className="truncate">{activeLocalModelLabel}</span>
+            <span className="truncate">{shelf.localModel}</span>
           </p>
         ) : null}
         <div className="flex flex-wrap gap-2">
@@ -1975,7 +2301,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
             variant={aiMode === "local" ? "primary" : "secondary"}
             size="sm"
             onClick={() => {
-              void setAccountAiMode(runtime, "local", onIOS ? activeLocalModelLabel : shelf.localModel).then(() => { localLlm.refresh(); });
+              void setAccountAiMode(runtime, "local", shelf.localModel).then(() => { localLlm.refresh(); });
             }}
           >
             On-Device (No Sign-In)
@@ -2008,7 +2334,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
         </div>
       </Card>
 
-      {onIOS ? <IOSOnDeviceIntelligenceSection /> : <LocalModelsSection runtime={runtime} localLlm={localLlm} />}
+      <LocalModelsSection runtime={runtime} localLlm={localLlm} />
 
       <ListGroup heading="Saved keys">
         <ListRow

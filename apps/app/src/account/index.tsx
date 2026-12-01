@@ -15,12 +15,14 @@ import { showing } from "../../gen/app__shell.ts";
 import {
   AI_MODE_KEY,
   type AiMode,
+  isIOS,
   parseAiMode,
   readStoredAiMode,
   subscribeSharedPreferences,
 } from "../platform/index.vibe";
 import { area, type Alpha, type Area, type Resident, type Shown } from "../runtime/ui.tsx";
 import { AccountPanel } from "./AccountPanel.tsx";
+import { useIosLiveAiSummary } from "./ProviderView.tsx";
 import { accountMachines } from "./account.vibe";
 import { checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
 import { accountAccess, checkCodePlan, codes, readReferral, referralCode, submitCode } from "./codes.vibe";
@@ -314,6 +316,24 @@ export function AccountStatus({ alpha }: { alpha: Alpha }) {
   const modeStore = aiModeStoreFor(alpha);
   const current = useSyncExternalStore(shelf.subscribe, shelf.snapshot, shelf.snapshot);
   const aiMode = useSyncExternalStore(modeStore.subscribe, modeStore.snapshot, modeStore.snapshot);
+  const iosSummary = useIosLiveAiSummary(false);
+  const onIOS = isIOS();
+
+  if (onIOS) {
+    if (current.tag === "Read") {
+      return <StatusDot status="ok" label={current.contact || "Signed in"} showLabel
+        className="flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-status-ok" />;
+    }
+    if (iosSummary !== undefined) {
+      return <StatusDot status="ok" label={iosSummary.shortLabel} showLabel
+        className="flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-status-ok" />;
+    }
+    if (current.tag === "Reading") return null;
+    const label = current.tag === "SignInRequired" ? "Signed out" : "Account unavailable";
+    return <StatusDot status="off" label={label} showLabel
+      className="flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-current" />;
+  }
+
   if (current.tag === "Reading") return null;
   const localActive = current.tag === "SignInRequired" && aiMode === "local";
   const ok = current.tag === "Read" || localActive;
@@ -444,7 +464,7 @@ export function AccountSheetFrame({ open, onClose, children }: { open: boolean; 
       <SheetContent
         title="Account"
         closeLabel="Close Account"
-        className="max-h-[min(84dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(31)))] max-w-105 gap-2.5 bg-background px-6 pt-7 pb-[max(--spacing(5),var(--alpha-safe-bottom))] text-foreground [&_h2]:flex [&_h2]:min-h-10 [&_h2]:items-center [&_h2]:text-title"
+        className="max-h-[min(84dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(31)))] max-w-105 gap-2.5 bg-background px-6 pt-7 pb-[max(--spacing(5),var(--alpha-safe-bottom))] text-foreground [&>div:first-child>h2]:flex [&>div:first-child>h2]:min-h-10 [&>div:first-child>h2]:items-center [&>div:first-child>h2]:text-title"
         actions={<Button variant="secondary" className="mt-2 rounded-lg" onClick={onClose}>Done</Button>}
       >
         {children}

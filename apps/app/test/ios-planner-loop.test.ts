@@ -1306,7 +1306,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
 
     const turn3Step0 = capturedDirect[4];
     expect(turn3Step0?.systemPrompt).toContain(
-      "NEVER claim you opened a view, created/updated a note, timer, alarm, reminder, or event unless you actually invoked that tool in THIS turn.",
+      "Only confirm actions whose tools ran this turn; never fabricate data.",
     );
     expect(turn3Step0?.messages.map((m) => m.role)).toEqual([
       "user",
@@ -1470,5 +1470,78 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
       body: { capability: "create-note", params: { title: "After Unsub", body: "" } },
     });
     expect(directEvents).toHaveLength(0);
+  });
+
+  it("grounds iOS system prompt in Alpha identity without ElizaOS or model-headline slop across backends", async () => {
+    const afmPrompts: string[] = [];
+    const foundationModel: AppleFoundationModelPlugin = {
+      isAvailable: () => Promise.resolve({
+        available: true,
+        engine: "Apple FoundationModels (On-Device)",
+        modelId: "apple-foundation-models",
+      }),
+      generate: (options) => {
+        if (options.systemPrompt) afmPrompts.push(options.systemPrompt);
+        return Promise.resolve({
+          text: "Hey! How can I help?",
+          engine: "Apple FoundationModels (On-Device)",
+          available: true,
+          finishReason: "stop",
+        });
+      },
+      generateWithTools: (options) => {
+        if (options.systemPrompt) afmPrompts.push(options.systemPrompt);
+        return Promise.resolve({
+          text: "Hey! How can I help?",
+          toolCalls: [],
+          engine: "Apple FoundationModels (On-Device)",
+          available: true,
+          finishReason: "stop",
+        });
+      },
+      generateStream: () => Promise.resolve({ id: "unused", started: false }),
+      abort: () => Promise.resolve({ aborted: true }),
+      embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
+      addListener: () => Promise.resolve({ remove: () => Promise.resolve() }),
+    };
+
+    const host = new IosElizaAgentHost({
+      foundationModel,
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+
+    await host.request({
+      method: "POST",
+      path: "/api/conversations/conv-persona/messages",
+      body: { text: "Hey" },
+    });
+
+    const sys = afmPrompts[0] ?? "";
+    const firstLine = sys.split("\n")[0] ?? "";
+    expect(firstLine).toContain("You are Alpha, the personal assistant on Alpha Phone by Alpha Compute.");
+    expect(firstLine).not.toContain("Apple FoundationModels");
+    expect(firstLine).not.toContain("ElizaOS");
+    expect(sys).not.toContain("ElizaOS");
+    expect(sys).not.toContain("@elizaos/core");
+    expect(sys).toContain("Only if asked what model or engine you use, answer that you are using Apple FoundationModels (On-Device); otherwise never mention the model or backend.");
+    expect(sys.length).toBeLessThanOrEqual(650);
+
+    const offlineHost = new IosElizaAgentHost({
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+    const offlineRes = await offlineHost.request({
+      method: "POST",
+      path: "/api/conversations/conv-offline-persona/messages",
+      body: { text: "Hey" },
+    });
+    const offlineText = (offlineRes.data as { readonly text: string }).text;
+    expect(offlineText).not.toContain("Apple FoundationModels");
+    expect(offlineText).not.toContain("ElizaOS");
   });
 });
