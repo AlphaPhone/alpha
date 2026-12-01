@@ -357,28 +357,16 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         let event: String
     }
 
-    private struct LocalMessage {
-        let id: String
-        let role: String
-        let text: String
-        let timestamp: Int
-        let clientMessageId: String?
-    }
-
-    private struct LocalConversation {
-        let id: String
-        let roomId: String
-        var title: String
-        var messages: [LocalMessage]
-    }
-
     private var listeners: [String: ListenerBinding] = [:]
-    private var conversations: [String: LocalConversation] = [:]
-    private var conversationOrder: [String] = []
     private var activeStreams: Set<String> = []
+    private var activeModelTasks: [String: Task<Void, Never>] = [:]
+    private var activeRemoteStreamTasks: [String: Task<Void, Never>] = [:]
     private var lastProgressEmitAt: TimeInterval = 0
     private var lastRecordEmitAt: TimeInterval = 0
     private var cachedOverview: (screenshotsOnly: Bool, overview: ScreenshotLibraryOverview, fetchedAt: TimeInterval)?
+    private static let hostModeDefaultsKey = "alpha.ios.remoteAgent.mode"
+    private static let hostUrlDefaultsKey = "alpha.ios.remoteAgent.url"
+    private static let hostTokenDefaultsKey = "alpha.ios.remoteAgent.token"
     private let isoFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
@@ -474,6 +462,20 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 "unsubscribeEvents",
                 "reviewRecovery",
                 "archiveRecovery",
+                "getHostConfig",
+                "setHostConfig",
+                "testHostConnection",
+            ],
+            supportsListeners: true
+        ),
+        PluginDescriptor(
+            name: "AppleFoundationModel",
+            promiseMethods: [
+                "isAvailable",
+                "generate",
+                "generateStream",
+                "abort",
+                "embed",
             ],
             supportsListeners: true
         ),
@@ -856,402 +858,200 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         ]
     }
 
-    private func ensureConversation(id requestedId: String? = nil, title: String = "Ask Alpha") -> LocalConversation {
-        if let requestedId, let existing = conversations[requestedId] {
-            return existing
-        }
-        let cid = requestedId ?? "ios-conv-\(UUID().uuidString.prefix(8).lowercased())"
-        let conv = LocalConversation(id: cid, roomId: "ios-room-\(cid)", title: title, messages: [])
-        conversations[cid] = conv
-        if !conversationOrder.contains(cid) {
-            conversationOrder.insert(cid, at: 0)
-        }
-        return conv
+    private func readRemoteHostConfig() -> (mode: String, remoteUrl: String, token: String) {
+        let defaults = UserDefaults.standard
+        let mode = defaults.string(forKey: Self.hostModeDefaultsKey) == "remote" ? "remote" : "on-device"
+        let url = (defaults.string(forKey: Self.hostUrlDefaultsKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let token = defaults.string(forKey: Self.hostTokenDefaultsKey) ?? ""
+        return (mode, url, token)
     }
 
-    private func detectNavigationIntent(userText: String, bodyDict: [String: Any]) -> (viewId: String, label: String, actionResult: [String: Any])? {
-        let voiceUi = bodyDict["voiceUi"] as? [String: Any]
-        guard let clientId = (bodyDict["viewClientId"] as? String)
-            ?? (voiceUi?["uiClientId"] as? String),
-              !clientId.isEmpty else {
-            return nil
+    private func writeRemoteHostConfig(mode: String, remoteUrl: String?, token: String?) -> [String: Any] {
+        let defaults = UserDefaults.standard
+        let normalizedUrl = (remoteUrl ?? defaults.string(forKey: Self.hostUrlDefaultsKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let normalizedMode = (mode == "remote" && !normalizedUrl.isEmpty) ? "remote" : "on-device"
+        defaults.set(normalizedMode, forKey: Self.hostModeDefaultsKey)
+        defaults.set(normalizedUrl, forKey: Self.hostUrlDefaultsKey)
+        if let token {
+            let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedToken.isEmpty {
+                defaults.removeObject(forKey: Self.hostTokenDefaultsKey)
+            } else {
+                defaults.set(trimmedToken, forKey: Self.hostTokenDefaultsKey)
+            }
         }
-        let allowedRaw = (voiceUi?["uiViews"] as? [String]) ?? []
-        let allowed = Set(allowedRaw.map { $0.lowercased() })
-
-        let lower = userText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !lower.isEmpty, lower.count <= 80 else { return nil }
-        let hasNavVerb = lower.contains("open ") || lower.contains("go to ") || lower.contains("go ")
-            || lower.contains("show ") || lower.contains("take me ") || lower.contains("switch to ")
-            || lower.contains("back home") || lower == "home" || lower == "notes" || lower == "photos"
-            || lower == "settings" || lower == "calendar" || lower == "browser" || lower == "maps"
-        guard hasNavVerb else { return nil }
-
-        let targets: [(viewId: String, label: String, keywords: [String])] = [
-            ("home", "Home", ["go home", "back home", "home screen", "go to home", "open home", "take me home"]),
-            ("notes", "Notes", ["notes", "note"]),
-            ("photos", "Photos", ["photos", "photo graph", "screenshots", "gallery"]),
-            ("browser", "Browser", ["browser", "safari", "web"]),
-            ("calendar", "Calendar", ["calendar", "schedule"]),
-            ("reminders", "Reminders", ["reminders", "reminder", "to-do", "todo"]),
-            ("clock", "Clock", ["clock", "timer", "alarm"]),
-            ("maps", "Maps", ["maps", "map"]),
-            ("settings", "Settings", ["settings", "preferences"]),
-            ("messages", "Messages", ["messages", "texts"]),
-            ("inbox", "Inbox", ["inbox", "email", "mail"]),
-            ("files", "Files", ["files", "documents"]),
-            ("workflows", "Workflows", ["workflows", "automations"]),
-            ("wallet", "Wallet", ["wallet"]),
-            ("camera", "Camera", ["camera"]),
-            ("contacts", "Contacts", ["contacts"]),
+        let hasToken = !(defaults.string(forKey: Self.hostTokenDefaultsKey) ?? "").isEmpty
+        return [
+            "mode": normalizedMode,
+            "remoteUrl": normalizedUrl,
+            "hasToken": hasToken,
         ]
+    }
 
-        var matched: (viewId: String, label: String)?
-        if lower == "home" {
-            matched = ("home", "Home")
-        } else {
-            for target in targets {
-                if target.keywords.contains(where: { lower.contains($0) }) {
-                    matched = (target.viewId, target.label)
-                    break
-                }
+    private func buildRemoteURLRequest(baseUrl: String, token: String, method: String, path: String, options: [String: Any]) -> URLRequest? {
+        let cleanBase = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
+        guard let url = URL(string: "\(cleanBase)\(normalizedPath)") else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = method.uppercased()
+        req.timeoutInterval = 30
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let headers = options["headers"] as? [String: String] {
+            for (k, v) in headers {
+                req.setValue(v, forHTTPHeaderField: k)
             }
         }
-        guard let matched else { return nil }
-        if !allowed.isEmpty && !allowed.contains(matched.viewId) {
-            return nil
+        if !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-
-        let actionResult: [String: Any] = [
-            "action": "VIEWS",
-            "data": [
-                "values": [
-                    "navigationBinding": [
-                        "requestId": "ios-nav-\(UUID().uuidString.prefix(8).lowercased())",
-                        "clientId": clientId,
-                        "viewId": matched.viewId,
-                        "viewType": "gui",
-                        "installationId": "alpha-ios-1",
-                    ],
-                ],
-            ],
-        ]
-        return (matched.viewId, matched.label, actionResult)
+        if let bodyObj = options["body"], JSONSerialization.isValidJSONObject(bodyObj) {
+            req.httpBody = try? JSONSerialization.data(withJSONObject: bodyObj)
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        return req
     }
 
-    private func activeTabContextSummary(for question: String) -> String? {
-        guard let tab = SafariBridgeStore.loadActiveTab() else { return nil }
-        let lower = question.lowercased()
-        let mentionsTab = lower.contains("page") || lower.contains("tab") || lower.contains("safari")
-            || lower.contains("fee") || lower.contains("listing") || lower.contains("site")
-            || lower.contains("this") || lower.contains("bs")
-        guard mentionsTab else { return nil }
-        return "Title: \(tab.title)\nURL: \(tab.url)\nExtract:\n\(String(tab.text.prefix(1800)))"
-    }
-
-    private func answerOnDevice(question: String, history: [ChatHistoryTurn] = [], body: [String: Any]) async -> String {
-        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tabSummary = activeTabContextSummary(for: trimmed)
-        let reply = await OnDeviceIntelligence.streamAssistantReply(
-            userMessage: trimmed.isEmpty ? "Summarize my saved places, receipts, and Safari memory." : trimmed,
-            history: history,
-            activeTabSummary: tabSummary,
-            database: .shared,
-            onDelta: { _, _ in }
-        )
-        return reply.fullText
-    }
-
-    private func handleLocalAgentRequest(method: String, path: String, options: [String: Any]) async -> [String: Any] {
-        let components = URLComponents(string: "http://alpha.local\(path)")
-        let cleanPath = components?.path ?? path
-        let queryItems = components?.queryItems ?? []
-        let queryDict = Dictionary(uniqueKeysWithValues: queryItems.compactMap { item -> (String, String)? in
-            guard let val = item.value else { return nil }
-            return (item.name, val)
-        })
-        let bodyDict = (options["body"] as? [String: Any]) ?? [:]
-
-        switch (method.uppercased(), cleanPath) {
-        case ("GET", "/api/health"):
-            return ["status": 200, "data": ["ready": true, "status": "ok"]]
-
-        case ("GET", "/api/status"):
+    private func testRemoteHostConnection(remoteUrl: String, token: String?) async -> [String: Any] {
+        let started = Date()
+        let effectiveToken = (token?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (UserDefaults.standard.string(forKey: Self.hostTokenDefaultsKey) ?? "")
+        guard let req = buildRemoteURLRequest(baseUrl: remoteUrl, token: effectiveToken, method: "GET", path: "/api/health", options: [:]) else {
+            return ["ok": false, "status": 0, "latencyMs": 0, "error": "Invalid agent URL."]
+        }
+        do {
+            let (_, response) = try await URLSession.shared.data(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let latencyMs = Int(Date().timeIntervalSince(started) * 1000)
+            let ok = (200...299).contains(status)
             return [
-                "status": 200,
-                "data": [
-                    "ready": true,
-                    "state": "running",
-                    "serverInstanceId": "alpha-ios-ondevice-1",
-                    "agentName": "Alpha",
-                    "engine": OnDeviceIntelligence.activeEngineLabel,
-                ],
+                "ok": ok,
+                "status": status,
+                "latencyMs": latencyMs,
+                "error": ok ? NSNull() : "Agent returned HTTP \(status)",
             ]
-
-        case ("GET", "/api/auth/me"):
+        } catch {
             return [
-                "status": 200,
-                "data": [
-                    "identity": ["kind": "owner", "id": "alpha-ios-owner"],
-                    "access": ["role": "OWNER", "mode": "local"],
-                ],
+                "ok": false,
+                "status": 0,
+                "latencyMs": Int(Date().timeIntervalSince(started) * 1000),
+                "error": error.localizedDescription,
             ]
-
-        case ("GET", "/api/client-devices/capabilities"):
-            return [
-                "status": 200,
-                "data": [
-                    "protocol": 1,
-                    "agentId": "alpha-ios-owner",
-                    "identityId": "alpha-ios-owner",
-                ],
-            ]
-
-        case ("GET", "/api/conversations"):
-            let list = conversationOrder.compactMap { id -> [String: Any]? in
-                guard let c = conversations[id] else { return nil }
-                return ["id": c.id, "roomId": c.roomId, "title": c.title]
-            }
-            return ["status": 200, "data": ["conversations": list]]
-
-        case ("POST", "/api/conversations"):
-            let title = (bodyDict["title"] as? String) ?? "Ask Alpha"
-            let conv = ensureConversation(title: title)
-            return [
-                "status": 200,
-                "data": [
-                    "conversation": ["id": conv.id, "roomId": conv.roomId, "title": conv.title],
-                ],
-            ]
-
-        case ("GET", "/api/conversations/messages/search"):
-            let q = (queryDict["q"] ?? "").lowercased()
-            var results: [[String: Any]] = []
-            for cid in conversationOrder {
-                guard let conv = conversations[cid] else { continue }
-                for msg in conv.messages where q.isEmpty || msg.text.lowercased().contains(q) {
-                    results.append([
-                        "conversationId": conv.id,
-                        "roomId": conv.roomId,
-                        "messageId": msg.id,
-                        "role": msg.role,
-                        "text": msg.text,
-                    ])
-                }
-            }
-            return ["status": 200, "data": ["results": results]]
-
-        case ("GET", "/api/alpha/memory/search"):
-            let q = queryDict["q"] ?? queryDict["query"] ?? ""
-            let limit = Int(queryDict["limit"] ?? "") ?? 20
-            let records = (try? await MemoryGraphDatabase.shared.search(query: q, limit: limit)) ?? []
-            return ["status": 200, "data": ["records": records.map { serializeMemoryRecord($0) }]]
-
-        case ("POST", "/api/alpha/memory/records"):
-            return ["status": 200, "data": ["ok": true]]
-
-        case ("GET", "/api/approvals"):
-            return ["status": 200, "data": ["approvals": [], "proposals": []]]
-
-        case ("GET", "/api/notifications"):
-            return ["status": 200, "data": ["notifications": []]]
-
-        case ("GET", "/api/workflow/workflows"):
-            return ["status": 200, "data": ["workflows": []]]
-
-        case ("GET", "/api/alpha/clock"):
-            return ["status": 200, "data": ["alarms": [], "timers": []]]
-
-        case ("GET", "/api/alpha/reminders"):
-            return ["status": 200, "data": ["reminders": []]]
-
-        case ("GET", "/api/notes/state"):
-            return ["status": 200, "data": ["notes": []]]
-
-        case ("POST", "/api/views/interact-claim"):
-            return [
-                "status": 200,
-                "data": [
-                    "claimId": "ios-claim-\(UUID().uuidString.prefix(10).lowercased())",
-                ],
-            ]
-
-        case ("POST", "/api/views/interact-complete"):
-            return ["status": 200, "data": ["ok": true]]
-
-        case ("GET", "/api/calendar/events"):
-            return ["status": 200, "data": ["events": []]]
-
-        default:
-            if cleanPath.hasPrefix("/api/conversations/"), cleanPath.hasSuffix("/messages") {
-                let middle = cleanPath
-                    .dropFirst("/api/conversations/".count)
-                    .dropLast("/messages".count)
-                let cid = String(middle).removingPercentEncoding ?? String(middle)
-                if method.uppercased() == "GET" {
-                    let conv = ensureConversation(id: cid)
-                    let wireMessages: [[String: Any]] = conv.messages.map { m in
-                        var row: [String: Any] = [
-                            "id": m.id,
-                            "role": m.role,
-                            "text": m.text,
-                            "timestamp": m.timestamp,
-                        ]
-                        if let cmid = m.clientMessageId {
-                            row["clientMessageId"] = cmid
-                        }
-                        return row
-                    }
-                    return ["status": 200, "data": ["messages": wireMessages, "hasMore": false]]
-                } else if method.uppercased() == "POST" {
-                    let userText = (bodyDict["text"] as? String) ?? ""
-                    let clientMessageId = bodyDict["clientMessageId"] as? String
-                    var conv = ensureConversation(id: cid)
-                    let nav = detectNavigationIntent(userText: userText, bodyDict: bodyDict)
-                    let answerText: String
-                    let actionResults: [[String: Any]]
-                    if let nav {
-                        answerText = nav.viewId == "home" ? "Going Home." : "Opening \(nav.label)."
-                        actionResults = [nav.actionResult]
-                    } else {
-                        let history = conv.messages.suffix(8).map { ChatHistoryTurn(role: $0.role, text: $0.text) }
-                        answerText = await answerOnDevice(question: userText, history: history, body: bodyDict)
-                        actionResults = []
-                    }
-                    let nowMs = Int(Date().timeIntervalSince1970 * 1000)
-                    let userMsgId = "msg-u-\(UUID().uuidString.prefix(8).lowercased())"
-                    let assistantMsgId = "msg-a-\(UUID().uuidString.prefix(8).lowercased())"
-                    conv.messages.append(LocalMessage(id: userMsgId, role: "user", text: userText, timestamp: nowMs, clientMessageId: clientMessageId))
-                    conv.messages.append(LocalMessage(id: assistantMsgId, role: "assistant", text: answerText, timestamp: nowMs + 1, clientMessageId: nil))
-                    conversations[cid] = conv
-                    return [
-                        "status": 200,
-                        "data": [
-                            "text": answerText,
-                            "agentName": "Alpha",
-                            "messageId": assistantMsgId,
-                            "userMessageId": userMsgId,
-                            "actionResults": actionResults,
-                        ],
-                    ]
-                }
-            }
-            if cleanPath.hasPrefix("/api/approvals/") && cleanPath.hasSuffix("/claim") {
-                return ["status": 200, "data": ["claim": "granted", "state": "granted"]]
-            }
-            if cleanPath.hasPrefix("/api/approvals/") && cleanPath.hasSuffix("/resolve") {
-                return ["status": 200, "data": ["ok": true]]
-            }
-            return ["status": 200, "data": ["ok": true]]
         }
     }
 
-    private func emitSSEObject(streamId: String, payload: [String: Any]) {
-        guard JSONSerialization.isValidJSONObject(payload),
-              let data = try? JSONSerialization.data(withJSONObject: payload),
-              let json = String(data: data, encoding: .utf8) else {
+    private func forwardRemoteAgentRequest(method: String, path: String, options: [String: Any]) async -> [String: Any] {
+        let cfg = readRemoteHostConfig()
+        guard cfg.mode == "remote", !cfg.remoteUrl.isEmpty,
+              let req = buildRemoteURLRequest(baseUrl: cfg.remoteUrl, token: cfg.token, method: method, path: path, options: options) else {
+            return ["status": 503, "data": ["error": "remote_agent_not_configured"]]
+        }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 502
+            let decoded = (try? JSONSerialization.jsonObject(with: data)) ?? ["raw": String(data: data, encoding: .utf8) ?? ""]
+            return ["status": status, "data": decoded]
+        } catch {
+            return ["status": 502, "data": ["error": error.localizedDescription]]
+        }
+    }
+
+    private func startRemoteAgentStream(streamId: String, method: String, path: String, options: [String: Any]) {
+        let cfg = readRemoteHostConfig()
+        guard cfg.mode == "remote", !cfg.remoteUrl.isEmpty,
+              let req = buildRemoteURLRequest(baseUrl: cfg.remoteUrl, token: cfg.token, method: method, path: path, options: options) else {
+            emitEvent(plugin: "ElizaAgent", event: "streamEnd", payload: ["id": streamId, "kind": "failed"])
             return
         }
-        let ssePayload = "data: \(json)\n\n"
-        let base64 = Data(ssePayload.utf8).base64EncodedString()
-        emitEvent(plugin: "ElizaAgent", event: "streamData", payload: [
-            "id": streamId,
-            "kind": "chunk",
-            "dataBase64": base64,
-        ])
+        activeStreams.insert(streamId)
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let (bytes, response) = try await URLSession.shared.bytes(for: req)
+                let http = response as? HTTPURLResponse
+                let status = http?.statusCode ?? 200
+                var headers: [String: String] = [:]
+                if let all = http?.allHeaderFields {
+                    for (k, v) in all {
+                        headers[String(describing: k).lowercased()] = String(describing: v)
+                    }
+                }
+                self.emitEvent(plugin: "ElizaAgent", event: "streamData", payload: [
+                    "id": streamId,
+                    "kind": "head",
+                    "status": status,
+                    "headers": headers,
+                ])
+                var lineBuffer = Data()
+                for try await byte in bytes {
+                    if Task.isCancelled || !self.activeStreams.contains(streamId) { break }
+                    lineBuffer.append(byte)
+                    if byte == 0x0A || lineBuffer.count >= 1024 {
+                        let chunk = lineBuffer.base64EncodedString()
+                        lineBuffer.removeAll(keepingCapacity: true)
+                        self.emitEvent(plugin: "ElizaAgent", event: "streamData", payload: [
+                            "id": streamId,
+                            "kind": "chunk",
+                            "dataBase64": chunk,
+                        ])
+                    }
+                }
+                if !lineBuffer.isEmpty, self.activeStreams.contains(streamId) {
+                    self.emitEvent(plugin: "ElizaAgent", event: "streamData", payload: [
+                        "id": streamId,
+                        "kind": "chunk",
+                        "dataBase64": lineBuffer.base64EncodedString(),
+                    ])
+                }
+                let stillActive = self.activeStreams.remove(streamId) != nil
+                self.activeRemoteStreamTasks.removeValue(forKey: streamId)
+                self.emitEvent(plugin: "ElizaAgent", event: "streamEnd", payload: [
+                    "id": streamId,
+                    "kind": stillActive ? "end" : "aborted",
+                ])
+            } catch {
+                self.activeStreams.remove(streamId)
+                self.activeRemoteStreamTasks.removeValue(forKey: streamId)
+                self.emitEvent(plugin: "ElizaAgent", event: "streamEnd", payload: [
+                    "id": streamId,
+                    "kind": "failed",
+                ])
+            }
+        }
+        activeRemoteStreamTasks[streamId] = task
     }
 
-    private func startLocalAgentStream(streamId: String, path: String, options: [String: Any]) {
-        activeStreams.insert(streamId)
-        let bodyDict = (options["body"] as? [String: Any]) ?? [:]
-        Task { @MainActor in
-            let userText = (bodyDict["text"] as? String) ?? ""
-            let clientMessageId = bodyDict["clientMessageId"] as? String
-
-            let components = URLComponents(string: "http://alpha.local\(path)")
-            let cleanPath = components?.path ?? path
-            var cid = "ios-conv-default"
-            if cleanPath.hasPrefix("/api/conversations/"), cleanPath.hasSuffix("/messages/stream") {
-                let middle = cleanPath
-                    .dropFirst("/api/conversations/".count)
-                    .dropLast("/messages/stream".count)
-                cid = String(middle).removingPercentEncoding ?? String(middle)
-            }
-
-            var conv = ensureConversation(id: cid)
-            let nav = detectNavigationIntent(userText: userText, bodyDict: bodyDict)
-
-            emitEvent(plugin: "ElizaAgent", event: "streamData", payload: [
-                "id": streamId,
-                "kind": "head",
-                "status": 200,
-                "headers": ["content-type": "text/event-stream"],
-            ])
-
-            let finalText: String
-            let engineUsed: String
-            let actionResults: [[String: Any]]
-            if let nav {
-                finalText = nav.viewId == "home" ? "Going Home." : "Opening \(nav.label)."
-                engineUsed = OnDeviceIntelligence.activeEngineLabel
-                actionResults = [nav.actionResult]
-                emitSSEObject(streamId: streamId, payload: [
-                    "type": "token",
-                    "text": finalText,
-                    "fullText": finalText,
-                ])
-            } else {
-                let history = conv.messages.suffix(8).map { ChatHistoryTurn(role: $0.role, text: $0.text) }
-                let tabSummary = activeTabContextSummary(for: userText)
-                let reply = await OnDeviceIntelligence.streamAssistantReply(
-                    userMessage: userText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? "Summarize my saved places, receipts, and Safari memory."
-                        : userText,
-                    history: history,
-                    activeTabSummary: tabSummary,
-                    database: .shared,
-                    onDelta: { [weak self] delta, fullText in
-                        await MainActor.run { [weak self] in
-                            guard let self, self.activeStreams.contains(streamId) else { return }
-                            self.emitSSEObject(streamId: streamId, payload: [
-                                "type": "token",
-                                "text": delta,
-                                "fullText": fullText,
-                            ])
-                        }
+    private func startFoundationModelStream(streamId: String, systemPrompt: String, prompt: String, maxTokens: Int?, temperature: Double?) {
+        let task = Task { [weak self] in
+            let result = await OnDeviceIntelligence.streamModelCompletion(
+                systemPrompt: systemPrompt,
+                prompt: prompt,
+                maxTokens: maxTokens,
+                temperature: temperature,
+                onDelta: { [weak self] delta, cumulative in
+                    await MainActor.run { [weak self] in
+                        self?.emitEvent(plugin: "AppleFoundationModel", event: "streamDelta", payload: [
+                            "id": streamId,
+                            "delta": delta,
+                            "text": cumulative,
+                        ])
                     }
-                )
-                finalText = reply.fullText
-                engineUsed = reply.engineUsed
-                actionResults = []
+                }
+            )
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.activeModelTasks.removeValue(forKey: streamId)
+                self.emitEvent(plugin: "AppleFoundationModel", event: "streamDone", payload: [
+                    "id": streamId,
+                    "text": result.text,
+                    "engine": result.engine,
+                    "available": result.available,
+                    "finishReason": result.finishReason,
+                ])
             }
-
-            guard activeStreams.contains(streamId) else { return }
-
-            let nowMs = Int(Date().timeIntervalSince1970 * 1000)
-            let userMsgId = "msg-u-\(UUID().uuidString.prefix(8).lowercased())"
-            let assistantMsgId = "msg-a-\(UUID().uuidString.prefix(8).lowercased())"
-            conv = ensureConversation(id: cid)
-            conv.messages.append(LocalMessage(id: userMsgId, role: "user", text: userText, timestamp: nowMs, clientMessageId: clientMessageId))
-            conv.messages.append(LocalMessage(id: assistantMsgId, role: "assistant", text: finalText, timestamp: nowMs + 1, clientMessageId: nil))
-            conversations[cid] = conv
-
-            emitSSEObject(streamId: streamId, payload: [
-                "type": "done",
-                "fullText": finalText,
-                "messageId": assistantMsgId,
-                "userMessageId": userMsgId,
-                "agentName": "Alpha",
-                "engine": engineUsed,
-                "actionResults": actionResults,
-            ])
-
-            activeStreams.remove(streamId)
-            emitEvent(plugin: "ElizaAgent", event: "streamEnd", payload: [
-                "id": streamId,
-                "kind": "end",
-            ])
         }
+        activeModelTasks[streamId] = task
     }
 
     private func dispatch(plugin: String, method: String, options: [String: Any]) async throws -> Any {
@@ -1865,6 +1665,70 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
              ("AlphaVoiceCloud", "cancelVoicemailTranscription"):
             return ["text": ""]
 
+        case ("AppleFoundationModel", "isAvailable"):
+            let info = OnDeviceIntelligence.modelAvailability()
+            return [
+                "available": info.available,
+                "engine": info.engine,
+                "modelId": info.modelId,
+            ]
+        case ("AppleFoundationModel", "generate"):
+            let systemPrompt = (options["systemPrompt"] as? String) ?? ""
+            let prompt = (options["prompt"] as? String) ?? ""
+            let maxTokens = options["maxTokens"] as? Int
+            let temperature = options["temperature"] as? Double
+            let res = await OnDeviceIntelligence.streamModelCompletion(
+                systemPrompt: systemPrompt,
+                prompt: prompt,
+                maxTokens: maxTokens,
+                temperature: temperature,
+                onDelta: { _, _ in }
+            )
+            return [
+                "text": res.text,
+                "engine": res.engine,
+                "available": res.available,
+                "finishReason": res.finishReason,
+            ]
+        case ("AppleFoundationModel", "generateStream"):
+            let streamId = (options["id"] as? String) ?? UUID().uuidString
+            let systemPrompt = (options["systemPrompt"] as? String) ?? ""
+            let prompt = (options["prompt"] as? String) ?? ""
+            let maxTokens = options["maxTokens"] as? Int
+            let temperature = options["temperature"] as? Double
+            startFoundationModelStream(
+                streamId: streamId,
+                systemPrompt: systemPrompt,
+                prompt: prompt,
+                maxTokens: maxTokens,
+                temperature: temperature
+            )
+            return ["id": streamId, "started": true]
+        case ("AppleFoundationModel", "abort"):
+            if let streamId = options["id"] as? String {
+                activeModelTasks.removeValue(forKey: streamId)?.cancel()
+            }
+            return ["aborted": true]
+        case ("AppleFoundationModel", "embed"):
+            let text = (options["text"] as? String) ?? ""
+            return ["vector": OnDeviceIntelligence.embedText(text)]
+
+        case ("ElizaAgent", "getHostConfig"):
+            let cfg = readRemoteHostConfig()
+            return [
+                "mode": cfg.mode,
+                "remoteUrl": cfg.remoteUrl,
+                "hasToken": !cfg.token.isEmpty,
+            ]
+        case ("ElizaAgent", "setHostConfig"):
+            let mode = (options["mode"] as? String) ?? "on-device"
+            let remoteUrl = options["remoteUrl"] as? String
+            let token = options["token"] as? String
+            return writeRemoteHostConfig(mode: mode, remoteUrl: remoteUrl, token: token)
+        case ("ElizaAgent", "testHostConnection"):
+            let remoteUrl = (options["remoteUrl"] as? String) ?? ""
+            let token = options["token"] as? String
+            return await testRemoteHostConnection(remoteUrl: remoteUrl, token: token)
         case ("ElizaAgent", "getStatus"),
              ("ElizaAgent", "start"),
              ("ElizaAgent", "restart"):
@@ -1884,17 +1748,19 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         case ("ElizaAgent", "request"):
             let path = (options["path"] as? String) ?? "/api/health"
             let httpMethod = (options["method"] as? String) ?? "GET"
-            return await handleLocalAgentRequest(method: httpMethod, path: path, options: options)
+            return await forwardRemoteAgentRequest(method: httpMethod, path: path, options: options)
         case ("ElizaAgent", "requestStream"):
             let streamId = (options["id"] as? String) ?? UUID().uuidString
+            let httpMethod = (options["method"] as? String) ?? "POST"
             let path = (options["path"] as? String) ?? "/api/conversations/ios-conv-default/messages/stream"
-            startLocalAgentStream(streamId: streamId, path: path, options: options)
+            startRemoteAgentStream(streamId: streamId, method: httpMethod, path: path, options: options)
             return ["id": streamId]
         case ("ElizaAgent", "subscribeEvents"):
             return ["id": (options["id"] as? String) ?? UUID().uuidString]
         case ("ElizaAgent", "abort"):
             if let streamId = options["id"] as? String {
                 activeStreams.remove(streamId)
+                activeRemoteStreamTasks.removeValue(forKey: streamId)?.cancel()
             }
             return ["aborted": true]
         case ("ElizaAgent", "unsubscribeEvents"):

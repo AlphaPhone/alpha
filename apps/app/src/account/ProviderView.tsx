@@ -4,7 +4,16 @@ import { Cpu, HardDrive } from "lucide-react";
 import { useState } from "react";
 import { shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
-import { iosOnDeviceEngine, isIOS, type LocalLlmModel } from "../platform/index.vibe";
+import {
+  iosOnDeviceEngine,
+  isIOS,
+  loadIosAgentHostConfig,
+  loadIosAgentOverview,
+  testIosRemoteAgentHost,
+  updateIosAgentHostConfig,
+  type IosAgentOverview,
+  type LocalLlmModel,
+} from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import {
   type AccountRuntime,
@@ -193,22 +202,147 @@ function LocalModelsSection({
   );
 }
 
-/** Native iOS on-device intelligence status card replacing Android GGUF downloads on iOS. */
+/** Unified iOS ElizaOS Core runtime status, Apple FoundationModels model provider, and remote `apps/agent` pairing controls. */
 function IOSOnDeviceIntelligenceSection() {
   const engine = iosOnDeviceEngine();
+  const initialHost = loadIosAgentHostConfig();
+  const [hostMode, setHostMode] = useState(initialHost.mode);
+  const [remoteUrl, setRemoteUrl] = useState(initialHost.remoteUrl);
+  const [remoteToken, setRemoteToken] = useState("");
+  const [hasSavedToken, setHasSavedToken] = useState(initialHost.hasToken);
+  const [overview, setOverview] = useState<IosAgentOverview | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ readonly variant: "info" | "warn" | "destructive"; readonly text: string } | undefined>(undefined);
+
+  const refreshDiagnostics = async () => {
+    setBusy(true);
+    try {
+      const next = await loadIosAgentOverview();
+      setOverview(next);
+      setHostMode(next.host.mode);
+      setRemoteUrl(next.host.remoteUrl);
+      setHasSavedToken(next.host.hasToken);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pairRemoteHost = async () => {
+    const trimmedUrl = remoteUrl.trim().replace(/\/+$/, "");
+    if (!trimmedUrl) {
+      setNotice({ variant: "warn", text: "Enter your Alpha Agent URL (for example http://macbook.local:3000 or https://agent.example.com)." });
+      return;
+    }
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      const check = await testIosRemoteAgentHost(trimmedUrl, remoteToken.trim() || undefined);
+      if (!check.ok) {
+        setNotice({ variant: "destructive", text: check.error ?? `Could not reach ${trimmedUrl} (HTTP ${check.status}).` });
+        return;
+      }
+      const saved = await updateIosAgentHostConfig({
+        mode: "remote",
+        remoteUrl: trimmedUrl,
+        ...(remoteToken.trim() ? { token: remoteToken.trim() } : {}),
+      });
+      setHostMode(saved.mode);
+      setRemoteUrl(saved.remoteUrl);
+      setHasSavedToken(saved.hasToken);
+      setRemoteToken("");
+      setNotice({ variant: "info", text: `Paired with live Alpha Agent (${check.latencyMs} ms). All apps now route to ${saved.remoteUrl}.` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const switchToOnDeviceHost = async () => {
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      const saved = await updateIosAgentHostConfig({ mode: "on-device", remoteUrl });
+      setHostMode(saved.mode);
+      setNotice({ variant: "info", text: "Switched back to On-Device ElizaOS Core with Apple FoundationModels." });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pluginSummary = overview
+    ? `${overview.plugins.length} plugins · ${overview.actions.length} actions · ${overview.providers.length} providers`
+    : "alpha-views · alpha-notes · alpha-clock · alpha-reminders · alpha-photo-memory · alpha-safari-copilot";
+
   return (
-    <ListGroup heading="On-device intelligence">
-      <ListRow
-        title={engine}
-        detail="Private on-device inference — no model downloads or sign-in required"
-        trailing={<StatusDot status="ok" label="Ready" showLabel />}
-      />
-      <ListRow
-        title="Apple Vision OCR & Photo Graph"
-        detail="Local SQLite FTS5 memory graph & Safari Co-Pilot"
-        trailing={<StatusDot status="ok" label="Active" showLabel />}
-      />
-    </ListGroup>
+    <div className="space-y-3">
+      {notice ? <Banner variant={notice.variant}>{notice.text}</Banner> : null}
+
+      <ListGroup heading="Unified ElizaOS Agent (iOS)">
+        <ListRow
+          title={hostMode === "remote" ? "Paired Alpha Agent (Remote)" : "ElizaOS Core Runtime (On-Device)"}
+          detail={hostMode === "remote" ? remoteUrl : pluginSummary}
+          trailing={<StatusDot status="ok" label={hostMode === "remote" ? "Paired" : "Active"} showLabel />}
+        />
+        <ListRow
+          title={overview?.modelEngine ?? engine}
+          detail="Registered as TEXT_SMALL & TEXT_LARGE inside @elizaos/core + Apple NLEmbedding"
+          trailing={<StatusDot status="ok" label="Model Provider" showLabel />}
+        />
+        <ListRow
+          title="Apple Vision Photo Graph & Safari Co-Pilot"
+          detail="Native iOS SQLite FTS5 + NLEmbedding vectors + Safari Web Extension"
+          trailing={<StatusDot status="ok" label="Active" showLabel />}
+        />
+        <div className="flex flex-wrap gap-2 px-4 py-2">
+          <Button size="sm" variant="secondary" loading={busy} onClick={() => { void refreshDiagnostics(); }}>
+            Inspect runtime
+          </Button>
+          {hostMode === "remote" ? (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => { void switchToOnDeviceHost(); }}>
+              Use On-Device ElizaOS
+            </Button>
+          ) : null}
+        </div>
+      </ListGroup>
+
+      <Card className="space-y-3 p-4">
+        <div className="flex items-center justify-between gap-2">
+          <CardTitle>Pair Full Alpha Agent (Mac / Server / Cloud)</CardTitle>
+          <StatusDot status={hostMode === "remote" ? "ok" : "off"} label={hostMode === "remote" ? "Connected" : "Optional"} showLabel />
+        </div>
+        <p className="text-caption text-muted-foreground">
+          Connect your iPhone to a running Node.js Alpha Agent for full AOSP parity (PGlite, Telegram, Slack, Workflows) while keeping Photo Graph, Safari Co-Pilot, and Voice native on-device.
+        </p>
+        <div className="space-y-2">
+          <Label htmlFor="ios-remote-agent-url">Agent URL</Label>
+          <Input
+            id="ios-remote-agent-url"
+            placeholder="http://macbook.local:3000 or https://agent.example.com"
+            value={remoteUrl}
+            onChange={(event) => setRemoteUrl(event.target.value)}
+          />
+          <Label htmlFor="ios-remote-agent-token">
+            {hasSavedToken ? "Access token (saved in iOS native storage — leave blank to keep)" : "Access token (optional)"}
+          </Label>
+          <Input
+            id="ios-remote-agent-token"
+            type="password"
+            placeholder="Bearer token"
+            value={remoteToken}
+            onChange={(event) => setRemoteToken(event.target.value)}
+          />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" loading={busy} disabled={busy || remoteUrl.trim() === ""} onClick={() => { void pairRemoteHost(); }}>
+            Test &amp; Pair Agent
+          </Button>
+          {hostMode === "remote" ? (
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => { void switchToOnDeviceHost(); }}>
+              Disconnect (Stay On-Device)
+            </Button>
+          ) : null}
+        </div>
+      </Card>
+    </div>
   );
 }
 

@@ -4,7 +4,8 @@ import { type Install, install, type Time, timeOver } from "../runtime/index.vib
 import { type Agent, agentAt, relayedAgent } from "./agent.vibe"
 import { type Cloud, cloudAt, relayedCloud } from "./cloud.vibe"
 import { allowsTestOrigin, browserCloudOrigin, cloudApiOrigin } from "./build.ts"
-import { Device, browserDevice, phoneDevice } from "./device.vibe"
+import { Device, browserDevice, isIOS, phoneDevice } from "./device.vibe"
+import { iosAgent } from "./iosAgent.vibe"
 import { browserMessagingNotices } from "./messaging-notices.vibe"
 import { browserVoiceBridge } from "./voice.vibe"
 import { phoneMessagingSessions } from "./messaging-sessions.vibe"
@@ -58,9 +59,10 @@ function messagingLayers(overrides?: MessagingLayers) {
   )
 }
 
-/** The phone: each service through eliza's client of its Capacitor plugin, with the agent's token and the cloud's key kept in native code; the plugins' services may tell the time. */
+/** The phone: each service through eliza's client of its Capacitor plugin, with iOS routing through the unified `@elizaos/core` runtime + remote host proxy. */
 export function phonePlatform(messaging?: MessagingLayers): Layer.Layer<Platform> {
-  return Layer.provideMerge(phonePlugins, Layer.provideMerge(grounded, Layer.provideMerge(Layer.mergeAll(phoneDevice, relayedVault, relayedAgent, relayedCloud, messagingLayers({ ...messaging, sessions: messaging?.sessions ?? Layer.provide(phoneMessagingSessions, relayedVault) })), sharedStore(store))))
+  const activeAgent = isIOS() ? iosAgent : relayedAgent
+  return Layer.provideMerge(phonePlugins, Layer.provideMerge(grounded, Layer.provideMerge(Layer.mergeAll(phoneDevice, relayedVault, activeAgent, relayedCloud, messagingLayers({ ...messaging, sessions: messaging?.sessions ?? Layer.provide(phoneMessagingSessions, relayedVault) })), sharedStore(store))))
 }
 
 /** A page that is no phone: `agent` and `cloud` as they are reached from it, optional messaging layers, and no image, plugins or secrets. */
