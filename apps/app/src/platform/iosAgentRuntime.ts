@@ -423,7 +423,23 @@ function parseSetAlarmTime(text: string): { readonly hour: number; readonly minu
 }
 
 function isPhotoMemoryQuestion(text: string): boolean {
-  return /\b(photo|photos|screenshot|screenshots|receipt|receipts|spend|spent|spending|deadline|deadlines|expir|return\s+by|restaurant|cafe|coffee|place|places|saved|memory\s+graph|trip|flight|ticket|parking|wifi|password)\b/i.test(text);
+  return /\b(photo|photos|picture|pictures|pic|pics|image|images|screenshot|screenshots|receipt|receipts|spend|spent|spending|deadline|deadlines|expir|return\s+by|restaurant|cafe|coffee|spot|spots|place|places|saved|memory\s+graph|memories|trip|flight|ticket|tickets|boarding|hotel|airbnb|parking|wifi|password|invoice|order|bought|purchased)\b/i.test(text);
+}
+
+function isSafariQuestion(text: string): boolean {
+  return /\b(safari|tab|tabs|webpage|web\s*page|website|site|browser|link|url|article|listing|zillow|amazon|fee|fees|bs\s*check|captured|reading|page\s+i'?m\s+on)\b/i.test(text);
+}
+
+function isClockQuestion(text: string): boolean {
+  return /\b(time|clock|alarm|alarms|timer|timers|stopwatch|wake|snooze|what\s+day|today'?s\s+date)\b/i.test(text);
+}
+
+function isNotesQuestion(text: string): boolean {
+  return /\b(note|notes|jot|jotted|wrote|written|memo|memos|draft|list)\b/i.test(text);
+}
+
+function isPoisonedFallbackMessage(text: string): boolean {
+  return text.startsWith("Running on-device ElizaOS Core");
 }
 
 function buildAlphaViewsPlugin(): Plugin {
@@ -486,11 +502,14 @@ function buildAlphaNotesPlugin(notes: IosNotesStore): Plugin {
   const provider: Provider = {
     name: "alpha-notes-provider",
     description: "Recent saved notes from Alpha Notes.",
-    get: () => {
+    get: (_runtime: IAgentRuntime, message: Memory) => {
       const list = notes.snapshot().notes.slice(0, 6);
-      const summary = list.length === 0
-        ? "No saved notes."
-        : list.map((n) => `- ${n.title}${n.body ? `: ${n.body.slice(0, 120)}` : ""}`).join("\n");
+      if (list.length === 0) return Promise.resolve({ text: "", data: { count: 0 } });
+      const query = (message.content.text ?? "").trim();
+      if (!isNotesQuestion(query) && list.length > 0) {
+        return Promise.resolve({ text: "", data: { count: list.length } });
+      }
+      const summary = list.map((n) => `- ${n.title}${n.body ? `: ${n.body.slice(0, 120)}` : ""}`).join("\n");
       return Promise.resolve({ text: `Notes (${list.length}):\n${summary}`, data: { count: list.length } });
     },
   };
@@ -530,8 +549,12 @@ function buildAlphaClockPlugin(clock: IosClockStore): Plugin {
   const provider: Provider = {
     name: "alpha-clock-provider",
     description: "Current alarms and active timers from Alpha Clock.",
-    get: () => {
+    get: (_runtime: IAgentRuntime, message: Memory) => {
       const snap = clock.snapshot();
+      const query = (message.content.text ?? "").trim();
+      if (snap.alarms.length === 0 && snap.timers.length === 0 && !isClockQuestion(query)) {
+        return Promise.resolve({ text: "", data: { alarms: 0, timers: 0 } });
+      }
       const text = `Clock: ${snap.alarms.length} alarms, ${snap.timers.length} timers, current time ${new Date().toLocaleTimeString()}.`;
       return Promise.resolve({ text, data: { alarms: snap.alarms.length, timers: snap.timers.length } });
     },
@@ -557,7 +580,8 @@ function buildAlphaRemindersPlugin(reminders: IosRemindersStore): Plugin {
     description: "Open reminders from Alpha Reminders.",
     get: () => {
       const open = reminders.snapshot().items.filter((item) => !item.completed).slice(0, 6);
-      const lines = open.length === 0 ? "No open reminders." : open.map((item) => `- ${item.title}`).join("\n");
+      if (open.length === 0) return Promise.resolve({ text: "", data: { openCount: 0 } });
+      const lines = open.map((item) => `- ${item.title}`).join("\n");
       return Promise.resolve({ text: `Open Reminders (${open.length}):\n${lines}`, data: { openCount: open.length } });
     },
   };
@@ -571,10 +595,13 @@ function buildPhotoMemoryPlugin(photoGraph: NativePhotoGraphBridge | undefined):
     get: async (_runtime: IAgentRuntime, message: Memory) => {
       if (!photoGraph) return { text: "" };
       const query = (message.content.text ?? "").trim();
+      if (!query || !isPhotoMemoryQuestion(query)) {
+        return { text: "" };
+      }
       try {
         const [insightsRes, searchRes] = await Promise.all([
           photoGraph.getInsights().catch((): { readonly insights?: Record<string, unknown> } => ({})),
-          query ? photoGraph.searchMemory({ query, limit: 5 }).catch(() => ({ records: [] })) : Promise.resolve({ records: [] }),
+          photoGraph.searchMemory({ query, limit: 5 }).catch(() => ({ records: [] })),
         ]);
         const ins = asRecord(insightsRes.insights ?? insightsRes);
         const total = asNumber(ins.totalCount) ?? 0;
@@ -599,8 +626,12 @@ function buildSafariCopilotPlugin(safari: NativeSafariBridge | undefined): Plugi
   const provider: Provider = {
     name: "alpha-safari-copilot-provider",
     description: "Active tab and captured pages from the Eliza Safari Web Extension.",
-    get: async () => {
+    get: async (_runtime: IAgentRuntime, message: Memory) => {
       if (!safari) return { text: "" };
+      const query = (message.content.text ?? "").trim();
+      if (!query || !isSafariQuestion(query)) {
+        return { text: "" };
+      }
       try {
         const [statusRes, pagesRes] = await Promise.all([
           safari.getStatus().catch(() => ({})),
@@ -1197,46 +1228,65 @@ export class IosElizaAgentHost {
     onToken?: (delta: string) => void,
     signal?: AbortSignal,
   ): Promise<{ readonly text: string; readonly engine?: string }> {
-    const historyLines = history.map((m) => `${m.role === "assistant" ? "Alpha" : "Owner"}: ${m.text}`).join("\n");
+    const cleanHistory = history
+      .filter((m) => m.text.trim() !== "" && !isPoisonedFallbackMessage(m.text))
+      .slice(-6);
+    const historyLines = cleanHistory
+      .map((m) => `${m.role === "assistant" ? "Alpha" : "User"}: ${m.text.slice(0, 280)}`)
+      .join("\n");
     const contextBlock = typeof state.text === "string" ? state.text.trim() : "";
     const promptParts = [
-      contextBlock ? `Live Device Context:\n${contextBlock}` : "",
+      contextBlock ? `Device Context:\n${contextBlock.slice(0, 1600)}` : "",
       historyLines ? `Recent Conversation:\n${historyLines}` : "",
-      `Owner: ${userText}`,
+      `User: ${userText}`,
     ].filter(Boolean);
 
-    let streamed = "";
+    const invokeModel = async (prompt: string): Promise<string> => {
+      let streamed = "";
+      try {
+        const generated = await rt.useModel("TEXT_LARGE", {
+          prompt,
+          system: ALPHA_CHARACTER.system,
+          stream: onToken !== undefined,
+          onStreamChunk: onToken
+            ? (chunk: string) => {
+                if (signal?.aborted) return;
+                streamed += chunk;
+                onToken(chunk);
+              }
+            : undefined,
+        });
+        if (signal?.aborted) return streamed.trim();
+        const text = typeof generated === "string" && generated.trim() !== "" ? generated.trim() : streamed.trim();
+        if (text !== "" && streamed === "" && onToken) onToken(text);
+        return text;
+      } catch {
+        return signal?.aborted ? streamed.trim() : "";
+      }
+    };
+
     const prevSignal = this.activeModelSignal;
     this.activeModelSignal = signal;
     try {
-      const generated = await rt.useModel("TEXT_LARGE", {
-        prompt: promptParts.join("\n\n"),
-        system: ALPHA_CHARACTER.system,
-        stream: onToken !== undefined,
-        onStreamChunk: onToken
-          ? (chunk: string) => {
-              if (signal?.aborted) return;
-              streamed += chunk;
-              onToken(chunk);
-            }
-          : undefined,
-      });
-      if (signal?.aborted) {
-        return { text: streamed.trim() };
+      const firstReply = await invokeModel(promptParts.join("\n\n"));
+      if (signal?.aborted) return { text: firstReply };
+      if (firstReply !== "") {
+        return { text: firstReply, engine: this.modelStatusCache.engine };
       }
-      const text = typeof generated === "string" && generated.trim() !== "" ? generated.trim() : streamed.trim();
-      if (text !== "") {
-        if (streamed === "" && onToken) onToken(text);
-        return { text, engine: this.modelStatusCache.engine };
+      const hadExtraContext = contextBlock !== "" || historyLines !== "";
+      if (hadExtraContext) {
+        const cleanRetry = await invokeModel(userText);
+        if (signal?.aborted) return { text: cleanRetry };
+        if (cleanRetry !== "") {
+          return { text: cleanRetry, engine: this.modelStatusCache.engine };
+        }
       }
-    } catch {
-      streamed = "";
     } finally {
       this.activeModelSignal = prevSignal;
     }
 
     if (signal?.aborted) {
-      return { text: streamed.trim() };
+      return { text: "" };
     }
 
     if (this.photoGraph && isPhotoMemoryQuestion(userText)) {
@@ -1247,9 +1297,9 @@ export class IosElizaAgentHost {
         return { text: asked.answer, ...(askedEngine ? { engine: askedEngine } : {}) };
       }
     }
-    const fallback = contextBlock
-      ? `Running on-device ElizaOS Core (Apple FoundationModels is unavailable on this device/simulator). Current device context:\n${contextBlock.slice(0, 420)}`
-      : "Running on-device ElizaOS Core. Ask me to open any app, create a note, add a reminder, start a timer, set an alarm, or pair a remote Alpha Agent in Settings → AI Provider.";
+    const fallback = this.modelStatusCache.available
+      ? "I couldn't answer that directly on-device — try rephrasing or starting a fresh chat."
+      : "Apple FoundationModels isn't available on this device/simulator. You can still ask me to open any app, take a note, add a reminder, set a timer or alarm, or pair a remote Alpha Agent in Settings → AI Provider.";
     onToken?.(fallback);
     return { text: fallback };
   }
