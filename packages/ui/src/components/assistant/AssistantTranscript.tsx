@@ -45,7 +45,16 @@ export type AssistantTranscriptProps = Omit<ComponentProps<"div">, "children"> &
  * Where the conversation is read from: whether it follows the end, the size it had when last seen, against which the end
  * is judged, and the place the owner was reading at when it does not follow.
  */
-type TranscriptScroll = { page?: string; follows: boolean; seen: { height: number; view: number }; top: number; paging?: { id: string; offset: number } };
+type TranscriptScroll = {
+  page?: string;
+  initialized?: boolean;
+  follows: boolean;
+  seen: { height: number; view: number };
+  top: number;
+  paging?: { id: string; offset: number };
+  lastOwner?: string;
+  sending?: boolean;
+};
 
 function messageRow(content: HTMLElement, id: string) {
   return Array.from(content.querySelectorAll<HTMLElement>("[data-alpha-message-id]"))
@@ -72,6 +81,8 @@ function followEnd(viewport: HTMLElement, reading: TranscriptScroll) {
 
 /** v119's measure (45f6bed30 model.js:5585): within 80 points of the end as the conversation was last seen. */
 const atSeenEnd = (reading: TranscriptScroll, top: number) => reading.seen.height - top - reading.seen.view < 80;
+/** Within 80 points of the current rendered end, so a growing viewport clamping scrollTop keeps following. */
+const atCurrentEnd = (viewport: HTMLElement) => viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 80;
 
 const MessageRows = memo(function MessageRows({ messages, hold }: { messages: readonly TranscriptMessage[]; hold?: MessageHold }) {
   return messages.map(({ id, ...message }) => (
@@ -90,21 +101,42 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
   const contentRef = useRef<HTMLDivElement | null>(null);
   const page = position?.page;
   const around = position?.around;
+  const tail = messagesAfterLater?.length ? messagesAfterLater : messages;
+  let latestOwner: string | undefined;
+  for (let i = tail.length - 1; i >= 0; i--) {
+    if (tail[i]?.author === "owner") {
+      latestOwner = tail[i]?.id;
+      break;
+    }
+  }
+  const isSending = turn?.status === "sending";
+  const hasLater = onLater !== undefined;
   const placed = useCallback((content: HTMLDivElement | null) => {
     contentRef.current = content;
     const viewport = content?.parentElement;
     if (!content || !viewport || !visible || status !== "loaded") return;
     const reading = scrollRef.current;
-    if (reading.page !== page) {
-      const row = around === undefined ? undefined : messageRow(content, around);
-      if (row && around !== undefined) {
-        const offset = reading.paging?.id === around ? reading.paging.offset : (viewport.clientHeight - row.offsetHeight) / 2;
-        viewport.scrollTop += topIn(viewport, row) - offset;
+    if (!reading.initialized || reading.page !== page) {
+      if (reading.page !== page) {
+        const row = around === undefined ? undefined : messageRow(content, around);
+        if (row && around !== undefined) {
+          const offset = reading.paging?.id === around ? reading.paging.offset : (viewport.clientHeight - row.offsetHeight) / 2;
+          viewport.scrollTop += topIn(viewport, row) - offset;
+        }
+        reading.page = page;
+        reading.follows = !row;
+        reading.top = viewport.scrollTop;
+        reading.paging = undefined;
       }
-      reading.page = page;
-      reading.follows = !row;
-      reading.top = viewport.scrollTop;
-      reading.paging = undefined;
+      reading.initialized = true;
+      reading.lastOwner = latestOwner;
+      reading.sending = isSending;
+    } else {
+      const ownerAppended = latestOwner !== undefined && latestOwner !== reading.lastOwner;
+      const startedSending = isSending && !reading.sending;
+      if (!hasLater && (ownerAppended || startedSending)) reading.follows = true;
+      if (latestOwner !== undefined) reading.lastOwner = latestOwner;
+      reading.sending = isSending;
     }
     const follow = () => followEnd(viewport, reading);
     follow();
@@ -114,7 +146,7 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
     observer.observe(content);
     return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- each change to what the conversation shows is followed as it is drawn, as v119 did (45f6bed30 model.js:5561-5576), so a size the observer never sees still keeps the end
-  }, [around, page, status, visible, messages, messagesAfterLater, briefing, liveMessages, standing, interim, turn]);
+  }, [around, page, status, visible, messages, messagesAfterLater, briefing, liveMessages, standing, interim, turn, hasLater]);
   const pageFrom = (id: string | undefined, load: () => void) => {
     const content = contentRef.current;
     const viewport = content?.parentElement;
@@ -151,7 +183,7 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
         if (visible && status === "loaded") {
           const maxScroll = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
           if (reading.follows || maxScroll >= reading.top || viewport.scrollTop < maxScroll - 1) {
-            reading.follows = atSeenEnd(reading, viewport.scrollTop);
+            reading.follows = atSeenEnd(reading, viewport.scrollTop) || atCurrentEnd(viewport);
             reading.top = viewport.scrollTop;
           }
         }
@@ -159,7 +191,7 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
       }}
       {...props}
     >
-      <div ref={placed} className="flex min-h-full flex-col gap-5">
+      <div ref={placed} className="flex min-h-full flex-col gap-4">
         {onReturnToOriginal ? <Button variant="ghost" size="sm" className="self-start" onClick={onReturnToOriginal}>Original chat</Button> : null}
         {body()}
       </div>

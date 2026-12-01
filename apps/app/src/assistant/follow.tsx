@@ -3,7 +3,7 @@ import {
   type AssistantPull, type AssistantRelease, barDismissPaint, useAssistantBarDrag, type ChatDrag, CLOSE_FADE_MS, CLOSE_MS, CLOSED_COMPOSER_BLOCK, dockOpacity, dragPaint, FALLBACK_BAR, FLOOR_GAP,
   moveDrag, PANEL_TRANSITION, pressDrag, RESIZE_TRANSITION, restingHeight, revealFrames, rowReveal, SHEET_EASE, sheetBounds, TAP_SLOP,
 } from "@repo/ui";
-import { type CSSProperties, type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, type RefObject, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { isOpen, keptShare, landing, shareScale, stays } from "../../gen/app__assistant__dock.ts";
 import type { useMachine as useDock } from "../../gen/app__assistant__dock.react.ts";
@@ -81,6 +81,10 @@ function ghostOf(section: HTMLElement, composer: boolean) {
   ghost.setAttribute("aria-hidden", "true");
   ghost.inert = true;
   ghost.style.pointerEvents = "none";
+  if (typeof getComputedStyle === "function" && getComputedStyle(section).position === "absolute") {
+    ghost.style.position = "absolute";
+    ghost.style.maxWidth = "none";
+  }
   section.after(ghost);
   const drawn = [section, ...section.querySelectorAll<HTMLElement>("*")];
   const copied = [ghost, ...ghost.querySelectorAll<HTMLElement>("*")];
@@ -154,6 +158,32 @@ function unpaint(section: HTMLElement | null, paintedBar: RefObject<HTMLElement 
   if (!keepBar) unpaintBar(paintedBar, springBar);
 }
 
+/** Minimum sheet height while the soft keyboard covers the viewport, so a dragged-small sheet keeps readable transcript room. */
+const KEYBOARD_MIN_SHEET_HEIGHT = 300;
+
+/** Reads visible viewport height and keyboard-covered mark together so sheet sizing reacts immediately to keyboard open and close. */
+function viewportSnapshot(): string {
+  if (typeof window === "undefined") return "0:0";
+  const height = Math.max(1, Math.round(Math.min(window.innerHeight, window.visualViewport?.height ?? window.innerHeight)));
+  const covered = typeof document !== "undefined" && document.documentElement.hasAttribute("data-alpha-covered") ? 1 : 0;
+  return `${height}:${covered}`;
+}
+
+function subscribeViewport(listener: () => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  window.addEventListener("resize", listener);
+  window.visualViewport?.addEventListener("resize", listener);
+  const observer = typeof MutationObserver === "undefined" || typeof document === "undefined"
+    ? undefined
+    : new MutationObserver(listener);
+  observer?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-alpha-covered"] });
+  return () => {
+    window.removeEventListener("resize", listener);
+    window.visualViewport?.removeEventListener("resize", listener);
+    observer?.disconnect();
+  };
+}
+
 /**
  * The sheet following the finger as v119's did (45f6bed30 chat-overlay-motion-adapter.ts). A press notes Ask Alpha's form and
  * the floor (the input bar's height plus 28, :1037-1039); each move past the 8 point slop paints the sheet directly,
@@ -205,7 +235,13 @@ export function useSheetFollow({ dock, detent, pill, comms, voice, canLand }: {
     if (animates()) setSeen((s) => ({ ...s, growing: { from: from.height } }));
   };
   if (live?.landed && (detent !== live.start || (detent === live.landed.detent && kept === live.landed.kept))) settle(live.painted);
-  const viewport = () => (comms ? window.innerHeight - 52 : window.innerHeight);
+  const viewportState = useSyncExternalStore(subscribeViewport, viewportSnapshot, () => "0:0");
+  const [rawViewportHeight, coveredFlag] = viewportState.split(":");
+  const covered = coveredFlag === "1";
+  const viewport = () => {
+    const raw = Number(rawViewportHeight) || (typeof window === "undefined" ? 0 : window.innerHeight);
+    return comms ? raw - 52 : raw;
+  };
   const done = (springBar = false) => {
     heldRef.current = undefined;
     unpaint(sectionRef.current, paintedBarRef, springBar, tuckingRef.current !== undefined);
@@ -318,7 +354,12 @@ export function useSheetFollow({ dock, detent, pill, comms, voice, canLand }: {
       ghostRef.current?.remove();
       const target = element.getBoundingClientRect().height;
       const from = growing.from === "shown" ? shownRef.current : growing.from ?? block;
-      const grow = element.animate([{ height: `${from}px`, minHeight: "0px", maxHeight: "none" }, { height: `${target}px`, minHeight: "0px", maxHeight: "none" }], { ...resize, fill: "forwards" });
+      if (Math.abs(target - from) < 2) {
+        shownRef.current = target;
+        finish();
+        return;
+      }
+      const grow = element.animate([{ height: `${from}px`, minHeight: "0px", maxHeight: "none" }, { height: `${target}px`, minHeight: "0px", maxHeight: "none" }], resize);
       motions.push(grow);
       grow.finished.then(finish, finish);
       if (header) motions.push(header.animate(revealFrames(from, target, fit), { duration: resize.duration, easing: "linear" }));
@@ -342,12 +383,13 @@ export function useSheetFollow({ dock, detent, pill, comms, voice, canLand }: {
   }, [growing, handing]);
 
   const { full, half } = sheetBounds(viewport());
-  const resting = detent === "Sheet" && kept > 0 ? restingHeight(kept / shareScale, full, half) : undefined;
+  const keptHeight = detent === "Sheet" && kept > 0 ? restingHeight(kept / shareScale, full, half) : undefined;
+  const resting = keptHeight === undefined ? undefined : covered ? Math.min(full, Math.max(keptHeight, KEYBOARD_MIN_SHEET_HEIGHT)) : keptHeight;
   const style: CSSProperties = live?.drawn
     ? { transition: live.landed ? PANEL_TRANSITION : "none", height: live.painted.height, opacity: live.painted.opacity, borderRadius: live.painted.radius }
     : leaving
       ? { transition: "none", ...(leaving.height === undefined ? {} : { height: leaving.height, opacity: leaving.opacity }) }
-      : isOpen(detent) ? { transition: growing ? growing.from === undefined ? openingTransition : settlingTransition : PANEL_TRANSITION, ...(resting === undefined ? {} : { height: resting }) } : {};
+      : isOpen(detent) ? { transition: growing && growing.from === undefined ? openingTransition : settlingTransition, ...(resting === undefined ? {} : { height: resting }) } : {};
   return {
     /** A drag or a settle draws the sheet, whatever Ask Alpha's detent says. */
     drawn: live?.drawn === true || leaving !== undefined,
