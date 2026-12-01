@@ -166,11 +166,9 @@ phone at `alphaphone://slack/oauth/callback`, which the phone's
 client id comes from Alpha Cloud's registration at
 `/.well-known/alpha-slack`, and the code and each refresh are exchanged
 through Alpha Cloud's broker at `/api/slack/oauth`, both on the cloud of
-the environment the pack is built for. Where that registration says
-Alpha Cloud relays Slack's events, the module reads them from the same
-cloud's mailbox, as eliza's module derives it from the broker; otherwise
-it reads Slack itself. The module seals the accounts it keeps with the
-launch's storage key, which the entry passes on as the launch gives it.
+the environment the pack is built for. What the module does with them,
+where it reads Slack's events from and how it seals the accounts it keeps,
+is eliza's (`spec/slack/` in eliza); the entry sets nothing more for it.
 Telegram's module, once the pack carries it, speaks to Telegram as the
 application the build names: the entry gives it `TELEGRAM_API_ID`, and
 `TELEGRAM_API_HASH` as a secret, from the build's environment, as the

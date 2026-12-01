@@ -996,6 +996,60 @@ describe("on a phone", () => {
     expect([await sendAfterLeaving("Piano", () => { if (piano) piano.title = "Piano lesson"; }), world.calendar.phoneEvents.map((event) => event.title)]).toEqual([expect.not.stringMatching(/^Confirmed$/), ["Piano lesson", "Walk"]]);
   });
 
+  it(`Async PhoneCalendar staging during confirmDelete raises one Undo toast and never leaves a duplicate or post-leave ghost toast (spec/app/calendar/deletions.md, "Confirming the review holds the deletion; a deletion still waiting is sent first, so the only Undo shown is the newest"; spec/app/calendar/deletions.md, "Leaving Calendar sends a waiting deletion at once, and closes a review unsent")`, async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.calendar.holdInspectDeletion = true;
+    addExtraPhoneEvents(world);
+    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phoneRows === 3 && s.google.status === "Loaded");
+    const toastState = () => alpha.runtime.runPromise(Effect.flatMap(Toasts, (m) => m.get()));
+    const confirmWhileStaging = async (title: string) => {
+      await tap(title);
+      await until(alpha, runtime, View, (s) => s.open !== 0);
+      await deleteOpenEvent(alpha, runtime);
+      await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.current.undo && t.current.area === "Calendar");
+      await vi.waitFor(() => expect(world.calendar.heldInspectDeletion).toHaveLength(1));
+    };
+
+    try {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      await confirmWhileStaging("Gym");
+
+      world.calendar.holdInspectDeletion = false;
+      world.calendar.heldInspectDeletion.shift()?.();
+      await until(alpha, runtime, View, (s) => s.open === 0);
+      await drawn(() => {});
+      const afterStage = await toastState();
+      expect([afterStage.showing, afterStage.current.area, afterStage.undos.length]).toEqual([true, "Calendar", 0]);
+
+      await seen(false);
+      await until(alpha, runtime, Held, (d) => d.waiting === 0);
+      await until(alpha, alpha.runtime, Toasts, (t) => !t.showing && t.undos.length === 0);
+      const afterLeave = await toastState();
+      expect([afterLeave.showing, afterLeave.undos.length]).toEqual([false, 0]);
+      await finishPhoneDelete(alpha, runtime);
+      await until(alpha, runtime, Held, (d) => d.sending === 0 && d.waiting === 0);
+      await seen(true);
+      await until(alpha, runtime, View, (s) => s.front);
+
+      world.calendar.holdInspectDeletion = true;
+      await confirmWhileStaging("Piano");
+
+      world.calendar.holdInspectDeletion = false;
+      await seen(false);
+      await until(alpha, runtime, Held, (d) => d.waiting === 0);
+      await until(alpha, alpha.runtime, Toasts, (t) => (!t.showing || !t.current.undo) && t.undos.length === 0);
+      world.calendar.heldInspectDeletion.shift()?.();
+      await until(alpha, runtime, View, (s) => s.open === 0);
+      await drawn(() => {});
+      const afterGhost = await toastState();
+      expect([afterGhost.showing && afterGhost.current.undo, afterGhost.showing ? afterGhost.current.area : "", afterGhost.undos.length]).toEqual([false, "", 0]);
+      await until(alpha, runtime, Held, (d) => d.sending === 0 && d.waiting === 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("A deletion a restart paused is for the event the owner confirmed, though the phone's calendar gained events before it (spec/app/calendar/deletions.md, \"A restart pauses a deletion still in its window; the owner sends it or keeps the event\")", async () => {
     const { world, first } = await openGrantedGymDeletion();
     await first.close();

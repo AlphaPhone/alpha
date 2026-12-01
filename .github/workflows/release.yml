@@ -155,12 +155,23 @@ jobs:
           pnpm --filter @repo/app android build --release
           python3 - <<'PYAPK'
           import os
+          import re
           from zipfile import ZipFile
-          registration = os.environ["TELEGRAM_API_HASH"].encode("ascii")
+          registration = os.environ["TELEGRAM_API_HASH"]
+          settings = (("TELEGRAM_API_ID", os.environ["TELEGRAM_API_ID"], "false"),
+                      ("TELEGRAM_API_HASH", registration, "true"))
           with ZipFile("apps/app/artifacts/launcher-release-unsigned.apk") as apk:
-              if not any(registration in apk.read(name) for name in apk.namelist()
-                         if name.startswith("assets/public/") and name.endswith(".js")):
-                  raise SystemExit("The unsigned Android launcher lacks its Telegram registration.")
+              entry = "assets/agent/agent.mjs"
+              if entry not in apk.namelist():
+                  raise SystemExit("The unsigned Android launcher lacks its resident agent.")
+              agent = apk.read(entry).decode("utf-8")
+              for name, value, secret in settings:
+                  if not re.search(rf"""\[\s*["']{name}["']\s*,\s*["']{value}["']\s*,\s*{secret}\s*,?\s*\]""", agent):
+                      raise SystemExit("The resident Android agent lacks its Telegram registration.")
+              registration_bytes = registration.encode("ascii")
+              if any(registration_bytes in apk.read(asset) for asset in apk.infolist()
+                     if asset.filename.startswith("assets/public/") and not asset.is_dir()):
+                  raise SystemExit("The Android launcher web assets contain a Telegram registration secret.")
           PYAPK
       - name: Build the candidate, mirror it and plan its signing
         working-directory: apps/app

@@ -1,4 +1,5 @@
 // spec/app/assistant/context.md, "A turn carries bounded Telegram or Slack context only while that app is in front, authenticated, non-sensitive, allowed by Settings' privacy share, and taken by the peer"; spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
+import { messagingContextChars, messagingContextMessages } from "../../gen/app__assistant__context.effect.vibe"
 
 /** Messaging platform supported by Alpha's user-account clients. */
 export type MessagingPlatform = "Telegram" | "Slack"
@@ -73,8 +74,6 @@ const quietMessagingCard: MessagingHomeCardSnapshot = {
   current: false,
 }
 
-const maxMessages = 15
-const maxChars = 6000
 const maxParticipants = 12
 const maxParentChars = 400
 const maxDraftChars = 1600
@@ -86,9 +85,9 @@ function clip(text: string, limit: number): string {
 /** Whitelists and bounds an ambient messaging snapshot, returning `undefined` when unauthenticated or sensitive. */
 export function boundedMessagingContext(snapshot: MessagingContextSnapshot | undefined): MessagingContextSnapshot | undefined {
   if (snapshot === undefined || !snapshot.authenticated || snapshot.sensitive || snapshot.pane === "auth") return undefined
-  const tail = snapshot.recentMessages.slice(-maxMessages)
+  const tail = snapshot.recentMessages.slice(-messagingContextMessages)
   const boundedMessages: MessagingContextMessage[] = []
-  let remaining = maxChars
+  let remaining = messagingContextChars
   for (const msg of tail) {
     if (remaining <= 0) break
     const text = clip(msg.text, remaining)
