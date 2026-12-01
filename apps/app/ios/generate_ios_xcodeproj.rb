@@ -7,8 +7,20 @@ ROOT = File.expand_path(__dir__)
 PROJECT_PATH = File.join(ROOT, 'AlphaPhone.xcodeproj')
 PUBLIC_DIR = File.join(ROOT, 'public')
 DIST_DIR = File.expand_path('../dist', ROOT)
-ELIZA_IOS_PKG = File.expand_path('../../../../eliza/packages/os/ios', ROOT)
-EXT_DIR = File.expand_path('../../../../eliza/packages/plugin-native-safari-extension/extension', ROOT)
+
+def resolve_eliza_path(env_key, rel_in_eliza)
+  override = ENV.fetch(env_key, '').strip
+  return File.expand_path(override) unless override.empty?
+
+  candidates = [
+    File.expand_path("../../../.eliza/#{rel_in_eliza}", ROOT),
+    File.expand_path("../../../../eliza/#{rel_in_eliza}", ROOT),
+  ]
+  candidates.find { |path| Dir.exist?(path) } || candidates.first
+end
+
+ELIZA_IOS_PKG = resolve_eliza_path('ELIZA_IOS_PKG_PATH', 'packages/os/ios')
+EXT_DIR = resolve_eliza_path('ELIZA_SAFARI_EXT_PATH', 'packages/plugin-native-safari-extension/extension')
 
 TEAM_ID = ENV.fetch('ELIZA_IOS_TEAM_ID', '').strip
 APP_BUNDLE_ID = ENV.fetch('ALPHA_IOS_BUNDLE_ID', 'ai.alphacompute.alphaphone').strip
