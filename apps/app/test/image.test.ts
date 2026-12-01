@@ -187,6 +187,7 @@ function channelAt(
       const redirects = redirectsFor?.(url);
       return Effect.succeed({ size: bytes.length, sha256: digestOf(bytes), bytes, ...(redirects === undefined ? {} : { redirects }) });
     }),
+    readBackDelaysMs: [0, 0],
     recordFile,
   };
   return { assets, uploads, port };
@@ -259,23 +260,25 @@ describe("Qualify and publish a release", () => {
     expect([mocked.ok, mocked.ok ? "" : mocked.said.includes("\"mocks\":true"), empty.ok]).toEqual([false, true, false]);
   });
 
+  const qualifiedCandidate = (directory: string, number: number, age = 0) => {
+    const now = Math.floor(Date.now() / 3_600_000);
+    const file = join(directory, `run-${number}.json`);
+    const state: Channel.Channel = { ...Channel.initial, stage: "Qualified", number, attempt: 1, lastNumber: number, plan: 1, reviewed: true, signers: 1, deliveredAt: now - age, qualifiedAt: now - age };
+    write(directory, `run-${number}.json`, { state, taken: [] });
+    const apk = join(directory, `alpha-phone-${number}.apk`);
+    writeFileSync(apk, `alpha ${number} signed`);
+    const bytes = readFileSync(apk);
+    const manifestFile = write(directory, `manifest-${number}.json`, { schema: "alpha-update/v1", versionCode: number, apkUrl: apkUrl(number), sha256: digestOf(bytes), sizeBytes: bytes.length });
+    const read = { sha256: digestOf(bytes), apk: { launcher: true, signer: true, version: number, debuggable: false, bytes: bytes.length, entries: true } };
+    return { run: ledger<Channel.Channel, Channel.Event>(Channel, file), file, apk, manifestFile, read };
+  };
+
   it("uploads the admitted APK once, moves the manifest only after anyone downloads exactly its bytes, reads it back and records it (spec/release/index.md, \"The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then\")", async () => {
     const directory = scratch();
     const recordFile = join(directory, "release-signer.json");
     copyFileSync(place("aosp/signing/release-signer.json"), recordFile);
     const channel = channelAt({ "alpha-update-stable.json": json({ versionCode: 121 }), "alpha-phone-121.apk": json("alpha 121") }, recordFile);
-    const now = Math.floor(Date.now() / 3_600_000);
-    const qualified = (number: number, age = 0) => {
-      const file = join(directory, `run-${number}.json`);
-      const state: Channel.Channel = { ...Channel.initial, stage: "Qualified", number, attempt: 1, lastNumber: number, plan: 1, reviewed: true, signers: 1, deliveredAt: now - age, qualifiedAt: now - age };
-      write(directory, `run-${number}.json`, { state, taken: [] });
-      const apk = join(directory, `alpha-phone-${number}.apk`);
-      writeFileSync(apk, `alpha ${number} signed`);
-      const bytes = readFileSync(apk);
-      const manifestFile = write(directory, `manifest-${number}.json`, { schema: "alpha-update/v1", versionCode: number, apkUrl: apkUrl(number), sha256: digestOf(bytes), sizeBytes: bytes.length });
-      const read = { sha256: digestOf(bytes), apk: { launcher: true, signer: true, version: number, debuggable: false, bytes: bytes.length, entries: true } };
-      return { run: ledger<Channel.Channel, Channel.Event>(Channel, file), file, apk, manifestFile, read };
-    };
+    const qualified = (number: number, age = 0) => qualifiedCandidate(directory, number, age);
     const published = async (release: ReturnType<typeof qualified>, port: ChannelPort = channel.port) => {
       const exit = await Effect.runPromiseExit(publishRelease({ ...release, port }));
       return Exit.isSuccess(exit) ? { ok: true as const, state: exit.value } : { ok: false as const, said: String(Cause.squash(exit.cause)) };
@@ -313,6 +316,68 @@ describe("Qualify and publish a release", () => {
     // spec/release/index.md, "Another release can overtake this one"
     const overtaking = { ...channel.port, upload: (file: string, name: string, clobber: boolean) => name === "alpha-update-stable.json" ? Effect.sync(() => { channel.assets[name] = json({ versionCode: 140 }); }) : channel.port.upload(file, name, clobber) };
     expect(await published(qualified(127), overtaking)).toMatchObject({ ok: true, state: { stage: "Abandoned", pointer: 140, floor: 140 } });
+  });
+
+  // spec/release/index.md, "Reading the manifest back settles it: naming this release confirms it, naming an older one sends the same candidate back to repair it, and naming a newer one means another release overtook this one"
+  it("retries manifest read-back through bounded backoff when CDN serves a stale pointer, and refuses recording when it stays stale", async () => {
+    const directory = scratch();
+    const recordFile = join(directory, "release-signer.json");
+    copyFileSync(place("aosp/signing/release-signer.json"), recordFile);
+
+    const staleThenFresh = channelAt({ "alpha-update-stable.json": json({ versionCode: 1174 }), "alpha-phone-1174.apk": json("alpha 1174") }, recordFile);
+    let manifestUploaded = false;
+    let staleReadsLeft = 2;
+    const waits: number[] = [];
+    const delayedPort: ChannelPort = {
+      ...staleThenFresh.port,
+      upload: (file, name, clobber) => Effect.andThen(
+        staleThenFresh.port.upload(file, name, clobber),
+        Effect.sync(() => { if (name === "alpha-update-stable.json") manifestUploaded = true; }),
+      ),
+      read: (url, bound) => Effect.suspend(() => {
+        if (manifestUploaded && url === manifestUrl() && staleReadsLeft > 0) {
+          staleReadsLeft -= 1;
+          const staleBytes = json({ versionCode: 1174 });
+          return Effect.succeed({ size: staleBytes.length, sha256: digestOf(staleBytes), bytes: staleBytes });
+        }
+        return staleThenFresh.port.read(url, bound);
+      }),
+    };
+    const candidate = qualifiedCandidate(directory, 1294);
+    const freshExit = await Effect.runPromiseExit(publishRelease({
+      ...candidate,
+      port: delayedPort,
+      readBackDelaysMs: [2_000, 3_000, 5_000],
+      wait: (ms) => Effect.sync(() => { waits.push(ms); }),
+    }));
+    expect(Exit.isSuccess(freshExit)).toBe(true);
+    if (Exit.isSuccess(freshExit)) {
+      expect(freshExit.value).toMatchObject({ stage: "Published", pointer: 1294, pointerRead: true });
+    }
+    expect(waits).toEqual([2_000, 3_000]);
+    expect(await releasedOver(delayedPort)("record", "--run", candidate.file, "--manifest", candidate.manifestFile))
+      .toMatchObject({ ok: true, value: { lastRelease: { versionCode: 1294 }, state: { stage: "Recorded", floor: 1294 } } });
+
+    const permanentChannel = channelAt({ "alpha-update-stable.json": json({ versionCode: 1294 }), "alpha-phone-1294.apk": json("alpha 1294") }, recordFile);
+    const permanentWaits: number[] = [];
+    const permanentPort: ChannelPort = {
+      ...permanentChannel.port,
+      upload: (file, name, clobber) => name === "alpha-update-stable.json" ? Effect.void : permanentChannel.port.upload(file, name, clobber),
+    };
+    const permanentlyStale = qualifiedCandidate(directory, 1295);
+    const staleExit = await Effect.runPromiseExit(publishRelease({
+      ...permanentlyStale,
+      port: permanentPort,
+      readBackDelaysMs: [2_000, 3_000],
+      wait: (ms) => Effect.sync(() => { permanentWaits.push(ms); }),
+    }));
+    expect(Exit.isSuccess(staleExit)).toBe(true);
+    if (Exit.isSuccess(staleExit)) {
+      expect(staleExit.value).toMatchObject({ stage: "Verified", pointer: 1294, pointerRead: false });
+    }
+    expect(permanentWaits).toEqual([2_000, 3_000]);
+    expect(await releasedOver(permanentPort)("record", "--run", permanentlyStale.file, "--manifest", permanentlyStale.manifestFile))
+      .toMatchObject({ ok: false });
   });
 
   // spec/release/index.md, "A manifest names the release by a version name of 1 to 64 characters with no control character, and by notes of at most 500, as phones show them"

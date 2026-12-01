@@ -256,6 +256,7 @@ export interface ChannelPort {
   readonly upload: (file: string, name: string, clobber: boolean) => Effect.Effect<unknown, ReleaseRefused>;
   readonly read: (url: string, bound: number) => Effect.Effect<Served, ReleaseRefused>;
   readonly download?: (url: string, bound: number, destination: string) => Effect.Effect<Served, ReleaseRefused>;
+  readonly readBackDelaysMs?: readonly number[];
   readonly recordFile: string;
 }
 
@@ -504,6 +505,28 @@ interface Plan { readonly number: number; readonly attempt: number; readonly uns
 
 const runOf = (file: string) => ledger<Channel.Channel, Channel.Event>(Channel, file);
 
+const READBACK_DELAYS_MS: readonly number[] = [2_000, 3_000, 5_000, 10_000, 15_000, 15_000, 20_000, 20_000];
+const sleepMs = (ms: number): Effect.Effect<void> => (ms > 0 ? Effect.sleep(ms) : Effect.void);
+
+/**
+ * Reads the live manifest version back after moving it, retrying across bounded backoff delays while an older cached
+ * version or transient miss is served so CDN edge caches can flush without delaying a match or an overtaken release.
+ */
+const readBackNamed = (
+  port: ChannelPort,
+  expected: number,
+  delaysMs: readonly number[],
+  wait: (ms: number) => Effect.Effect<void>,
+) => Effect.gen(function* () {
+  let observed = yield* named(port);
+  for (const delayMs of delaysMs) {
+    if (observed >= expected) return observed;
+    yield* wait(delayMs);
+    observed = yield* named(port);
+  }
+  return observed;
+});
+
 /**
  * Publishes the qualified release `run` holds, or moves the manifest again for one whose read-back named an older
  * release: the admitted APK is uploaded unless the channel already keeps one under
@@ -511,9 +534,11 @@ const runOf = (file: string) => ledger<Channel.Channel, Channel.Event>(Channel, 
  * with the APK still kept and the manifest unchanged since publishing began, is the manifest moved, and it is read back.
  * The channel's retained APKs and the manifest's version raise the floor first.
  */
-export const publishRelease = ({ run, port, apk, manifestFile, read }: {
+export const publishRelease = ({ run, port, apk, manifestFile, read, readBackDelaysMs, wait = sleepMs }: {
   readonly run: ReturnType<typeof runOf>; readonly port: ChannelPort; readonly apk: string; readonly manifestFile: string;
   readonly read: { readonly sha256: string; readonly apk: Apk };
+  readonly readBackDelaysMs?: readonly number[];
+  readonly wait?: (ms: number) => Effect.Effect<void>;
 }) => Effect.gen(function* () {
   const number = run.state.number;
   const name = `alpha-phone-${number}.apk`;
@@ -536,7 +561,7 @@ export const publishRelease = ({ run, port, apk, manifestFile, read }: {
   if (!run.can(move)) return yield* new ReleaseRefused({ message: `the manifest is not moved: ${JSON.stringify(move)} at ${JSON.stringify(run.state)}` });
   yield* port.upload(manifestFile, channelManifest, true);
   yield* attempt(() => run.take(move));
-  const after = yield* named(port);
+  const after = yield* readBackNamed(port, number, readBackDelaysMs ?? port.readBackDelaysMs ?? READBACK_DELAYS_MS, wait);
   return yield* attempt(() => run.take({ type: "readBack", named: after }));
 });
 
