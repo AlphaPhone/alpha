@@ -30,11 +30,11 @@ attempt starts no exchange. An exchange already sent to the agent can
 finish, and its late reply does not refresh the sign-in screen.
 
 ```quint
-pure def slackHandsBack(ticket: int, current: int, started: str, returned: str, code: str): bool =
-  ticket == current and started != "" and returned == started and code != ""
-pure def lawSlackHandsBackOnlyItsOwnSignIn(ticket: int, current: int, started: str, returned: str, code: str): bool =
-  slackHandsBack(ticket, current, started, returned, code) implies
-    (ticket == current and returned == started and started != "" and code != "")
+pure def slackHandsBack(ticket: int, activeTicket: int, started: str, returned: str, code: str): bool =
+  ticket == activeTicket and started != "" and returned == started and code != ""
+pure def lawSlackHandsBackOnlyItsOwnSignIn(ticket: int, activeTicket: int, started: str, returned: str, code: str): bool =
+  slackHandsBack(ticket, activeTicket, started, returned, code) implies
+    (ticket == activeTicket and returned == started and started != "" and code != "")
 ```
 
 ## Story: See what changed in Slack while it is open
