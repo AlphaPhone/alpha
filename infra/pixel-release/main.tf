@@ -36,6 +36,32 @@ variable "qa_readers" {
   }
 }
 
+variable "qualification_readers" {
+  type        = set(string)
+  description = "Named spare-device operators who can retrieve signed artifacts from the isolated qualification bucket."
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for member in var.qualification_readers : can(regex("^(user|group):[^@[:space:]]+@[^@[:space:]]+$", member))
+    ])
+    error_message = "Name each qualification reader as user:email or group:email."
+  }
+}
+
+variable "resolution_operators" {
+  type        = set(string)
+  description = "Named users or groups allowed to submit private, device-bound recovery challenges and retrieve reviewed signatures."
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for member in var.resolution_operators : can(regex("^(user|group):[^@[:space:]]+@[^@[:space:]]+$", member))
+    ])
+    error_message = "Name each recovery operator as user:email or group:email."
+  }
+}
+
 locals {
   project         = "alpha-aosp-lab-20261024"
   project_number  = "484320254111"

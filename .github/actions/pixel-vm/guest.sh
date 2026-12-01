@@ -20,7 +20,7 @@ case "$1" in
     pnpm --filter @repo/cloud exec vibelang -p tsconfig.build.json
     ;;
   build)
-    pnpm cli pixel-release build --delivery /srv/alpha-release/input.json --commit "$2" --run "$3" --attempt "$4" --json
+    pnpm cli pixel-release build --delivery /srv/alpha-release/input.json --commit "$2" --run "$3" --attempt "$4" --purpose "${5:-release}" --json
     ;;
   sign)
     ulimit -c 0
@@ -28,7 +28,7 @@ case "$1" in
     sysctl -qw kernel.core_pattern=core
     test "$(stat -f -c %T /dev/shm)" = tmpfs
     exec node packages/cli/src/main.ts pixel-release sign --build /srv/alpha-release/input.json \
-      --commit "$2" --run "$3" --attempt "$4" --build-sha256 "$5" --launcher-sha256 "$6" --json
+      --commit "$2" --run "$3" --attempt "$4" --build-sha256 "$5" --launcher-sha256 "$6" --purpose "${7:-release}" --json
     ;;
   *) exit 2 ;;
 esac

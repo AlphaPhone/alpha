@@ -346,6 +346,103 @@ on `main` with `workflow_commit`, `signed_ota_object`, `signed_ota_generation`,
 `signed_ota_sha256` and `asset_name`. Approve the protected `release` job
 and read back the anonymous archive and manifest.
 
+### Qualify the native updater on one spare
+
+Complete all four recovery drills on the disabled production image and publish its
+qualified production OS OTA. The four drills exercise physical recovery. Measuring
+the native updater's cache and its handling of an already-applied update requires a
+spare that actually runs the updater.
+
+1. Reserve a **private lab HTTPS origin** reachable by the spare over a validated
+   unmetered Wi-Fi network. Use a hostname and TLS certificate trusted by the device,
+   restrict access to the lab network, and serve static files with HTTP Range support.
+   The phone reads the manifest and ZIP without a Google login. Only the lab operator
+   needs access to the private GCS bucket. Configure Terraform
+   `qualification_readers` for those Google identities and `resolution_operators`
+   for the people permitted to submit challenges and retrieve decisions.
+2. Commit a reviewed `apps/app/aosp/pixel10a-qualification.json`. Use the
+   `ledger`, `knownGood`, `manifest`, `sourceLockSha256`, `productMakefileSha256`
+   and `publication` fields documented below. Set `schema` to `1`. Set `manifestUrl`
+   to the spare's HTTPS manifest URL. Supply four `evidence` file/digest references
+   for `signed-update`, `interrupted-update`, `compatible-rollback` and `stock-recovery`.
+   Each report records `schema: 1`, the matching `drill`, `result: "passed"` and
+   observed device results. For a published OTA newer than the retained baseline,
+   also link its release record as `publishedRelease`. Run
+   `pnpm --filter @repo/app -s aosp qualification-check`.
+3. From the reviewed main commit, manually dispatch the private lane. Use the
+   qualified launcher's successful public release run and attempt, as for an OS-only
+   release. A publication that used the original release ledger also needs its
+   `delivery_run`. Approve build and sign separately. Repeat for a newer build.
+   The private signer writes a signed fastboot image, OTA, lab manifest and receipts
+   into the separate bucket under `pixel-qualification/RUN/ATTEMPT/sign/`.
+
+```sh
+gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main \
+  -f purpose=qualification -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"
+gh run download "$PIXEL_RUN" --repo AlphaPhone/alpha \
+  -n "pixel-qualification-sign-$PIXEL_ATTEMPT" -D "$RECEIPT_DIR"
+```
+
+4. Back up the spare and use the signed fastboot baseline from the **first** receipt.
+   For the target from the **second** receipt, fetch its `.manifest` and `.ota`
+   objects by exact generation and compare size and SHA-256 with the receipt.
+   Serve the ZIP at `/ota/<sha256>.zip` and move the manifest to the reviewed
+   private URL after verifying that the spare can retrieve the ZIP. Both images must
+   use the qualification fingerprint and private feed. Preserve the original manifest
+   and all tested binaries. Exercise cache pressure and observe the post-boot journal
+   on this spare. To exercise supersession, offer a reviewed, strictly newer signed
+   C on the isolated feed while B is held. Use the next approved release if a
+   suitable C has not been cut yet.
+5. If B is withdrawn after apply and before reboot, the phone holds automatic
+   reboot for a release-owner recovery decision. If C supersedes B, the owner can
+   authorize finishing the exact applied B. Record the applied digest, update engine
+   state, active and next-boot slot, ordinary reboot outcome and recovery result.
+   Keep device-bound challenges private. Record redacted evidence in
+   [cache retention](https://github.com/AlphaPhone/alpha/issues/890) and
+   [applied-candidate recovery](https://github.com/AlphaPhone/alpha/issues/891).
+
+The private lane uses independent Google service accounts and storage. The public
+publisher refuses its signed build-number prefix `alpha.qual.` even if an archive
+is copied into production storage. Qualifying a spare produces evidence for the
+separate fleet enrollment review below.
+
+### Authorize a held OS update
+
+On the spare, export a fresh owner challenge from the system updater. Compare its
+action, source, applied build B and digest with the device and the release receipt.
+For `finish-superseded`, also check that the successor is the intended, strictly newer
+offer. For `recover-withdrawn`, independently confirm the withdrawal with the release
+owner. Loss of network connectivity does not establish withdrawal.
+
+From an authorized operator account, submit that exact file to private storage. The
+command below uses bash and the Google and GitHub CLIs. Set `CHALLENGE` to the
+exported file, `ACTION` to the reviewed decision and `APPLIED_SHA256` to B's OTA
+digest. Use a clean checkout of the reviewed main commit.
+
+```bash
+set -euo pipefail
+private=gs://alpha-aosp-lab-20261024-pixel-qualification/owner-resolutions
+digest=$(shasum -a 256 "$CHALLENGE" | cut -d' ' -f1)
+request="$private/requests/$digest.txt"
+gcloud storage cp --if-generation-match=0 "$CHALLENGE" "$request"
+generation=$(gcloud storage objects describe "$request" --format='value(generation)')
+gh workflow run release-pixel-resolution.yml --repo AlphaPhone/alpha --ref main \
+  -f workflow_commit="$(git rev-parse HEAD)" -f action="$ACTION" \
+  -f applied_sha256="$APPLIED_SHA256" -f challenge_sha256="$digest" \
+  -f challenge_generation="$generation"
+```
+
+Approve the exact challenge and action in the protected release job. After success,
+download the signature and import it on the same phone before the one-hour challenge
+expires. Generate a fresh challenge if the device boot, engine status, offer or expiry
+has changed.
+
+```bash
+signature="$private/signatures/$digest.sig"
+generation=$(gcloud storage objects describe "$signature" --format='value(generation)')
+gcloud storage cp "$signature#$generation" owner-resolution.sig
+```
+
 ### OS updater enrollment on GCP
 
 Once the owner has performed the four physical drills and verified the public production OTA,

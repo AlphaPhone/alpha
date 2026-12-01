@@ -208,12 +208,20 @@ describe("project CLI", () => {
     });
   });
 
-  test('Pixel production rejects a public delivery and cross-attempt build receipt (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key")', async () => {
+  test('Pixel signing rejects public delivery and build receipts for a different attempt, purpose, plan or bucket (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key"; spec/release/os.md, "Story: Enrol the image\'s updater")', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-release-"));
     try {
       const file = path.join(directory, "receipt.json");
       const commit = "a".repeat(40);
       const options = ["--commit", commit, "--run", "42", "--attempt", "2", "--json"];
+      const mapping = { keyMap: {}, apexKeys: {} };
+      const approved = "d".repeat(64);
+      const qualification = {
+        schema: "alpha-pixel-build/v1", commit, run: "42", attempt: "2", buildNumber: "alpha.qual.42.2", purpose: "qualification",
+        sdkCommit: "e".repeat(40), sourceLockSha256: "f".repeat(64), launcherSha256: "c".repeat(64),
+        qualificationSha256: approved, enrollment: { qualificationSha256: approved },
+        mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
+      };
       for (const testCase of [
         {
           args: ["build", "--delivery"],
@@ -228,6 +236,23 @@ describe("project CLI", () => {
           receipt: { schema: "alpha-pixel-build/v1", commit, run: "42", attempt: "1", buildNumber: "alpha.42.1" },
           message: "Build receipt is not from this exact Pixel release attempt",
         },
+        {
+          args: ["sign", "--build"], purpose: "qualification",
+          receipt: { ...qualification, purpose: "release" },
+          message: "Build receipt purpose differs from this Pixel release attempt",
+        },
+        {
+          args: ["sign", "--build"], purpose: "qualification",
+          receipt: { ...qualification, qualificationSha256: "0".repeat(64) },
+          message: "Qualification plan and enrollment digests in the build receipt differ",
+        },
+        {
+          args: ["sign", "--build"], purpose: "qualification",
+          receipt: {
+            ...qualification, targetFiles: { bucket: "alpha-aosp-lab-20261024-private-apks", object: "pixel-qualification/42/2/build/target-files.zip" },
+          },
+          message: "Artifact is outside its expected private release location",
+        },
       ]) {
         const contents = JSON.stringify(testCase.receipt);
         fs.writeFileSync(file, contents);
@@ -236,7 +261,7 @@ describe("project CLI", () => {
         ] : [];
         const result = createRecorder();
         expect(await runCli({
-          argv: ["pixel-release", ...testCase.args, file, ...options, ...signing],
+          argv: ["pixel-release", ...testCase.args, file, ...options, ...signing, ...(testCase.purpose === undefined ? [] : ["--purpose", testCase.purpose])],
           commands, rootDir: templateRoot, cwd: directory, io: result.io,
         })).toBe(1);
         expect(parseJson(result.out())).toMatchObject({ ok: false, error: testCase.message });

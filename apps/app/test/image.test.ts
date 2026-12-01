@@ -7,7 +7,7 @@ import { Cause, Effect, Exit } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
-import { aosp, otaArguments, place, reviewedPixelEnrollment } from "../scripts/aosp.ts";
+import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import {
   type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osArchiveUrl, osBuildOf,
@@ -655,7 +655,7 @@ describe("Prove the protected release keys (spec/release/index.md, \"Story: Sign
   }, 300_000);
 });
 
-it("admits reviewed production enrollment after every gate and refuses edited receipts or a fabricated ledger state (spec/release/os.md, \"The updater is enabled only when every gate has passed\"; spec/release/os.md, \"A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release\")", () => {
+it("admits production enrollment and the separate disabled-device ledger for the spare (spec/release/os.md, \"The updater is enabled only when every gate has passed\"; spec/release/os.md, \"A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release\"; spec/release/os.md, \"A private Pixel qualification image requires every disabled-device drill and an applied published release\")", async () => {
   const directory = scratch();
   mkdirSync(join(directory, "aosp/release-evidence"), { recursive: true });
   const evidenceFile = (name: string, contents: unknown) => {
@@ -711,6 +711,52 @@ it("admits reviewed production enrollment after every gate and refuses edited re
     manifestFile: join(directory, manifest.file), manifestUrl: Os.pinned.manifest, certificateSha256: certificate,
     publishRun: "42", publishAttempt: "1", publishCommit: "a".repeat(40),
   });
+  expect(() => reviewedPixelQualification(directory)).toThrow("pixel10a-qualification.json");
+  const privateLedger = evidenceFile("disabled-drills", { taken: events.filter((event) => event.type !== "pass" && event.type !== "enable") });
+  const drillEvidence = Object.fromEntries(Object.keys(drills).map((drill) => [drill, evidenceFile(drill, { schema: 1, drill, result: "passed" })]));
+  const manifestUrl = "https://pixel-lab.example.test/ota/alpha-os-update.json";
+  expect(await run("qualification-check", "--manifest-url", manifestUrl)).toMatchObject({ ok: false, tag: "UsageError", said: "unknown argument --manifest-url" });
+  expect(await run("enroll", "--purpose", "qualification", "--manifest-url", manifestUrl)).toMatchObject({ ok: false, tag: "UsageError", said: "unknown argument --manifest-url" });
+  const baselineManifest = evidenceFile("published-baseline", {
+    schema: 1, product, device, url: osArchiveUrl("alpha-os-v1.zip"), buildFingerprint: fingerprint(1),
+    buildTimestamp: 1, sizeBytes: 1800, sha256: otaSha256,
+  });
+  const privateApproval = { ...approval, ledger: privateLedger, evidence: drillEvidence, manifest: baselineManifest, manifestUrl };
+  const privateFile = write(directory, "aosp/pixel10a-qualification.json", privateApproval);
+  expect(reviewedPixelQualification(directory)).toEqual({
+    qualificationSha256: digestOf(readFileSync(privateFile)), productMakefileSha256: approval.productMakefileSha256,
+    manifestFile: join(directory, baselineManifest.file), manifestUrl, certificateSha256: certificate,
+    publishRun: "42", publishAttempt: "1", publishCommit: "a".repeat(40),
+  });
+  const publishedRelease = evidenceFile("applied-public-update", {
+    build: { fingerprint: fingerprint(2), dateUtc: 2 }, product, device, certificates: { releasekey: certificate },
+    verifiedBoot: { publicKeySha256: avb }, artifacts: { ota: { sha256: digest("update.zip") } },
+  });
+  write(directory, "aosp/pixel10a-qualification.json", { ...privateApproval, manifest, publishedRelease });
+  expect(reviewedPixelQualification(directory)).toMatchObject({ manifestFile: join(directory, manifest.file), manifestUrl });
+  const unappliedManifest = evidenceFile("unapplied-public-update", {
+    schema: 1, product, device, url: osArchiveUrl("alpha-os-v3.zip"), buildFingerprint: fingerprint(3),
+    buildTimestamp: 3, sizeBytes: 1950, sha256: digest("unapplied.zip"),
+  });
+  for (const [change, reason] of [
+    [{ manifest }, "newer public release needs a reviewed applied release record"],
+    [{ manifest, publishedRelease: knownGood }, "applied release record differs"],
+    [{ manifest: unappliedManifest, publishedRelease }, "does not show four disabled-device drills and an applied public release"],
+    [{ ledger: ledgerRef }, "keep the updater disabled"],
+    [{ evidence: { ...drillEvidence, "interrupted-update": drillEvidence["signed-update"] } }, "does not name the interrupted-update drill"],
+    [{ manifestUrl: Os.pinned.manifest }, "needs a reviewed private HTTPS JSON manifest"],
+    [{ manifestUrl: "https://user:password@pixel-lab.example.test/ota/alpha-os-update.json" }, "needs a reviewed private HTTPS JSON manifest"],
+    [{ manifestUrl: `${manifestUrl}?token=ignored` }, "needs a reviewed private HTTPS JSON manifest"],
+  ] as const) {
+    write(directory, "aosp/pixel10a-qualification.json", { ...privateApproval, ...change });
+    expect(() => reviewedPixelQualification(directory)).toThrow(reason);
+  }
+  const reserved = evidenceFile("reserved-private-build", {
+    schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip"), buildFingerprint: fingerprint(2).replace("/2:", "/alpha.qual.2:"),
+    buildTimestamp: 2, sizeBytes: 1900, sha256: digest("update.zip"),
+  });
+  write(directory, "aosp/pixel10a-qualification.json", { ...privateApproval, manifest: reserved, publishedRelease });
+  expect(() => reviewedPixelQualification(directory)).toThrow("does not name a production OTA");
   const forged = evidenceFile("skipped-gates", { state: { enabled: true }, taken: events.filter((event) => event.type !== "pass") });
   write(directory, "aosp/pixel10a-enrollment.json", { ...approval, ledger: forged });
   expect(() => reviewedPixelEnrollment(directory)).toThrow("cannot be replayed");
@@ -856,6 +902,14 @@ describe("Publish a signed OS update", () => {
     const firstAsset = "alpha-os-20261128-1.zip";
     const secondAsset = "alpha-os-20261128-2.zip";
     const ota1 = signWholeOtaZip(directory, "alpha-os-20261128-1", `ota-type=AB\npre-device=stallion\npost-build=${fp1}\npost-timestamp=1796000001\n`, keyPath, certPath);
+    for (const [name, fingerprint, incremental] of [
+      ["lab-fingerprint", fp1.replace("alpha_os_20261128_1", "alpha.qual.123.1"), "123"],
+      ["lab-incremental", fp1, "alpha.qual.123.1"],
+    ] as const) {
+      const archive = signWholeOtaZip(directory, name, `ota-type=AB\npre-device=stallion\npost-build=${fingerprint}\npost-build-incremental=${incremental}\npost-timestamp=1796000001\n`, keyPath, certPath);
+      const result = await released("os-manifest", "--ota", archive, "--asset", firstAsset, "--out", join(directory, name + ".json"));
+      expect(result).toMatchObject({ ok: false, tag: "ReleaseRefused", said: "A private Pixel qualification image cannot enter the public OS channel" });
+    }
     const bytes1 = readFileSync(ota1);
     const manifest1: OsManifestWire = {
       schema: 1, product: Os.pinned.product, device: Os.pinned.device, url: osArchiveUrl(firstAsset),
