@@ -275,7 +275,9 @@ pure def reschedule(s: Alarms, id: int, nextFireAt: int, now: int): Alarms =
 An alarm is set for a time of day. When the phone's time zone changes, or an
 alarm arrives with a ring time worked out in another zone, the phone works its
 next ring time out again where it now is. A ringing or snoozed alarm keeps its
-time, and one whose time has already come rings.
+time, and one whose time has already come rings. A time of day the clocks skip
+that night rings as much later as they skip, as Android's alarm scheduler and
+the resident agent ring it.
 
 ```quint
 pure def canRezone(s: Alarms, id: int, fireAt: int, now: int): bool =

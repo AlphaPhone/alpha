@@ -677,6 +677,25 @@ describe("Clock journeys", () => {
       const rings = new Date(abroad?.fireAt ?? 0);
       expect({ phase: abroad?.phase, wall: [rings.getHours(), rings.getMinutes()], ahead: (abroad?.fireAt ?? 0) > startMs + 60_000 })
         .toEqual({ phase: "Idle", wall: [7, 0], ahead: true });
+
+      process.env.TZ = "America/New_York";
+      await first.close();
+      localStorage.clear();
+      const springEve = new Date(2026, 2, 7, 22, 0, 0, 0).getTime();
+      const remote = emptyRemote(springEve);
+      const agentFireAt = new Date(2026, 2, 8, 2, 30, 0, 0).getTime();
+      remote.snapshot = {
+        ...remote.snapshot, version: 1,
+        alarms: [{
+          id: "alarm-skipped", hour: 2, minute: 30, daysMask: 127, label: "Skipped hour", sound: "chime", vibrate: true, enabled: true,
+          snoozeMinutes: 10, phase: "idle", fireAtMs: agentFireAt, snoozeUntilMs: null, missed: false, revision: 1, updatedAtMs: springEve,
+        }],
+      };
+      const spring = await mountClock(springEve, remote);
+      await drawn(() => spring.runtime.runPromise(syncClockNow()));
+      await spring.waitFor(Alarms.Machine, (s) => s.items.length === 1);
+      const skipped = (await spring.runtime.runPromise(Alarms.Machine.use((m) => m.get()))).items[0];
+      expect({ fireAt: skipped?.fireAt, wall: new Date(skipped?.fireAt ?? 0).getHours() }).toEqual({ fireAt: agentFireAt, wall: 3 });
     } finally {
       if (homeZone === undefined) delete process.env.TZ;
       else process.env.TZ = homeZone;
@@ -780,6 +799,14 @@ describe("Clock journeys", () => {
     };
     await drawn(() => session.runtime.runPromise(syncClockNow()));
     expect((await session.runtime.runPromise(Timers.Machine.use((m) => m.get()))).items).toHaveLength(0);
+
+    // spec/app/clock/alarms.md, "A deletion on either side stays deleted through a sync, and the phone remembers the newest 128 deletions as the agent does": an agent that remembers more than the bound
+    const agentDeleted = Array.from({ length: 200 }, (_, index) => `alarm-gone-${index}`);
+    remote.snapshot = { ...remote.snapshot, version: remote.snapshot.version + 1, deletedAlarmIds: agentDeleted };
+    await drawn(() => session.runtime.runPromise(syncClockNow()));
+    const remembered = (await session.runtime.runPromise(activeClockRecords())).snapshot();
+    expect({ alarms: remembered.deletedAlarmIds.length, newest: remembered.deletedAlarmIds.at(-1), timers: remembered.deletedTimerIds })
+      .toEqual({ alarms: 128, newest: "alarm-gone-199", timers: [remoteTimer.id] });
 
     remote.snapshot = {
       version: 0,

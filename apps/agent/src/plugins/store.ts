@@ -511,8 +511,8 @@ export class AlphaAppsStore {
     const nowMs = this.now();
     const incomingDeletedAlarms = (incoming.deletedAlarmIds ?? []).filter((id): id is string => typeof id === "string" && id.trim() !== "");
     const incomingDeletedTimers = (incoming.deletedTimerIds ?? []).filter((id): id is string => typeof id === "string" && id.trim() !== "");
-    const deletedAlarmIds = clockDeletions(this.clock.deletedAlarmIds, incomingDeletedAlarms);
-    const deletedTimerIds = clockDeletions(this.clock.deletedTimerIds, incomingDeletedTimers);
+    const deletedAlarmIds = clockDeletions([...this.clock.deletedAlarmIds], incomingDeletedAlarms);
+    const deletedTimerIds = clockDeletions([...this.clock.deletedTimerIds], incomingDeletedTimers);
     const deletedAlarms = new Set([...this.clock.deletedAlarmIds, ...incomingDeletedAlarms]);
     const deletedTimers = new Set([...this.clock.deletedTimerIds, ...incomingDeletedTimers]);
     const alarmsById = new Map<string, ClockAlarmRecord>();
