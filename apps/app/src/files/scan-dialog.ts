@@ -2,7 +2,7 @@
 import { cn } from "@repo/ui";
 
 /** The scanner's dialogs: a card centred on the screen, 20px in, its parts 16px apart. */
-export const scanPanel = cn("top-1/2 bottom-auto max-h-[calc(100dvh_-_24px)] -translate-y-1/2 gap-4 rounded-panel p-5 text-md leading-details");
+export const scanPanel = cn("top-1/2 bottom-auto max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_24px)] -translate-y-1/2 gap-4 rounded-panel p-5 text-md leading-details");
 
 /** A scanner dialog's heading. */
 export const scanTitle = cn("font-display text-review-title font-light");
