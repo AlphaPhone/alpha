@@ -438,16 +438,16 @@ pure def restart(s: Session): Moved =
 The phone identifies a native sign-in by its organization, user and credential.
 The session keeps these public identifiers together with its number. On a
 cold start, the same credential keeps that number, and a different credential
-takes the next number. A record kept by an earlier build names no credential:
-when its account is the one the phone answers, it is the same sign-in, keeps
-its number and learns the credential, so upgrading resets nothing.
+takes the next number. An earlier record without the native credential cannot
+establish the same sign-in. The session keeps the account and learns its
+credential under the next number. Future reads of that credential keep it.
 
 ```quint
 pure def canSignInRead(s: Session, ticket: int, account: int): bool =
   R::canAnswer(s.store, ticket) and account >= 0
 
 pure def signInRead(s: Session, ticket: int, ok: bool, account: int, authority: str, endsAt: int): Moved =
-  val same = account > 0 and account == s.account and authority != "" and (authority == s.authority or s.authority == "")
+  val same = account > 0 and account == s.account and authority != "" and authority == s.authority
   val r =
     if (not(ok)) { ...s, store: R::answer(s.store, false), known: false, trouble: NotRead }
     else { ...s, store: R::answer(s.store, true), known: true, account: account, authority: if (account > 0) authority else "",
@@ -461,7 +461,7 @@ pure def lawOnlyTheSameCredentialKeepsTheSignIn(s: Session, account: int, author
   val before = restart(s).state
   val after = signInRead(before, before.store.ticket, true, account, authority, 0).state
   account > 0 implies (after.authority == authority and
-    after.signIn == (if (account == s.account and authority != "" and (authority == s.authority or s.authority == "")) s.signIn else s.signIn + 1))
+    after.signIn == (if (account == s.account and authority != "" and authority == s.authority) s.signIn else s.signIn + 1))
 
 pure def canReadAgain(s: Session): bool = s.store.status == R::Failed and s.work == Resting
 
