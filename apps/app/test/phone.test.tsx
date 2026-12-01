@@ -19,7 +19,7 @@ import home from "../src/home/index.tsx";
 import { phoneAction } from "../src/phone/agent.vibe";
 import { phoneContactChoices, pickPhoneContact } from "../src/phone/named-review.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, closeAll, drawn, fill, filledPhoneKeypad, hardware, only, open, press, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, filledPhoneKeypad, hardware, heard, only, open, press, underAct, until } from "./alpha.tsx";
 import { alphaImage, scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 
@@ -85,7 +85,7 @@ async function openReadyRecents(alpha: Alpha, matches: (state: PhoneState) => bo
 
 const pressPhoneCard = () => drawn(() => {
   const cards = document.querySelectorAll<HTMLButtonElement>("[aria-label='Your day'] button");
-  const card = [...cards].find((item) => item.getAttribute("aria-label")?.startsWith("Open Phone"));
+  const card = [...cards].find((item) => heard(item).startsWith("Phone, "));
   if (!card) throw new Error("no call card on Home");
   card.click();
 });

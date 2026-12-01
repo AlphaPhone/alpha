@@ -5,11 +5,6 @@ import type { ReactNode } from "react";
 import * as Cards from "../../gen/app__home__cards.ts";
 import type { MessagingHomeCardSnapshot, MessagingPlatform } from "../messaging/bridge.vibe";
 
-function cardTitle(platform: MessagingPlatform, unread: number, mentions: number): string {
-  const counts = mentions > 0 ? `${unread} unread · ${mentions} @` : `${unread} unread`;
-  return `${platform} · ${counts}`;
-}
-
 /** Convert a live `MessagingBridge` card snapshot into the spec's `Cards.Messaging` record. */
 export function messagingStateOf(card: MessagingHomeCardSnapshot): Cards.Messaging {
   return { ...card, rows: [...card.rows] };
@@ -24,7 +19,6 @@ export function renderMessagingCard(
 ): ReactNode {
   const status = Cards.messagingCard(messagingStateOf(card));
   if (status === "Hidden") return null;
-  const title = cardTitle(platform, card.unread, card.mentions);
   const meta: HomeCardMeta | undefined = card.mentions > 0 ? { text: `${card.mentions} @`, tone: "mention" } : undefined;
   return (
     <HomeCard
@@ -32,8 +26,6 @@ export function renderMessagingCard(
       icon={platform === "Slack" ? <Hash /> : <Send />}
       count={card.unread}
       iconLabel={`${platform}, ${card.unread} unread`}
-      aria-label={`Open ${platform}: ${title}`}
-      aria-description={status === "NotUpdated" ? "Not up to date" : undefined}
       disabled={open.disabled}
       onClick={open.onClick}
     >
