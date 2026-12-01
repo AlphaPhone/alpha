@@ -32,6 +32,24 @@ async function expectFrontTiles() {
 }
 
 describe("Messaging E2E", () => {
+  // spec/app/slack/index.md, "The web return offers to reopen Alpha without carrying the sign-in"
+  it("Offers to reopen Alpha from the Slack browser return without carrying the old sign-in", async () => {
+    const frame = document.createElement("iframe");
+    frame.src = "/alpha-slack-return.html?code=synthetic-code&state=synthetic-state#synthetic-fragment";
+    document.body.append(frame);
+    try {
+      await expect.poll(() => ({
+        url: frame.contentWindow?.location.href,
+        destination: frame.contentDocument?.querySelector<HTMLAnchorElement>("main a")?.href,
+      })).toEqual({
+        url: new URL("/alpha-slack-return.html", window.location.origin).href,
+        destination: "alphaphone://slack/open",
+      });
+    } finally {
+      frame.remove();
+    }
+  });
+
   // spec/app/home/tiles.md, "Story: Keep my apps on Home"; spec/app/settings/preferences.md, "Story: Decide whether Alpha asks before it acts"
   it("Home tiles and Privacy switches", async () => {
     await openMessagingAlpha({ cleanDefaults: true });

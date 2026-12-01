@@ -1,4 +1,17 @@
-// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"
+// spec/app/slack/index.md, "The web return offers to reopen Alpha without carrying the sign-in"
+import { Button, EmptyState } from "@repo/ui";
 import { createRoot } from "react-dom/client";
+import { slackBrowserHelpOpens } from "../gen/app__slack.ts";
+import "./main.css";
 
-createRoot(document.getElementById("root")!).render(<main className="p-6">Return to Alpha on your phone.</main>);
+window.history.replaceState(window.history.state, "", window.location.pathname);
+
+createRoot(document.getElementById("root")!).render(
+  <main className="flex min-h-dvh items-center justify-center bg-background text-foreground">
+    <EmptyState title="On your Android phone, go to Slack in Alpha and try connecting again.">
+      <Button asChild>
+        <a href={slackBrowserHelpOpens}>Open Alpha</a>
+      </Button>
+    </EmptyState>
+  </main>,
+);
