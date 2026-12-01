@@ -488,7 +488,7 @@ describe(`The API Worker serves one reviewed profile (spec/cloud/rollout.md, "St
   })
 })
 
-describe(`Cloud Slack events reach each authorized installation (spec/app/slack/notices.md, "Story: Hear about Slack DMs, mentions and thread replies per workspace")`, () => {
+describe(`Cloud Slack events reach each authorized installation (spec/cloud/rollout.md, "Story: Serve one reviewed profile from the API Worker")`, () => {
   it.live("exchanges PKCE grants, verifies signed callbacks and rereads a DM with its authorized handset after rotation", () => effect {
     try prepareSlackMailbox
     const slack = try acquireRelease(tryPromise(() => startSlackProvider()), running => promise(() => running.stop()))
