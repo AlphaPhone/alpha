@@ -4,22 +4,22 @@
   "shape": "b1fcc9265653fdd0",
   "sealed": {
     "shape": "b1fcc9265653fdd0",
-    "state": "c8847cadb18a8485"
+    "state": "19a133b1e552ee54"
   },
   "state": {
-    "mode": "Undecided",
-    "text": false,
-    "voice": false,
-    "revision": 0,
+    "mode": "OwnKey",
+    "text": true,
+    "voice": true,
+    "revision": 4,
     "report": {
-      "status": "Idle",
-      "ticket": 0
+      "status": "Loaded",
+      "ticket": 4
     },
     "work": "Resting",
-    "ticket": 0,
+    "ticket": 6,
     "since": 0,
     "form": false,
-    "kind": "TextKey",
+    "kind": "VoiceKey",
     "candidate": false,
     "choice": {
       "showing": false,
@@ -30,5 +30,9 @@
     "removing": false,
     "holding": false,
     "trouble": "Fine"
-  }
+  },
+  "kept": [
+    "kind",
+    "ticket"
+  ]
 }

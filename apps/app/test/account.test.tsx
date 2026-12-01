@@ -254,6 +254,18 @@ describe("Account", () => {
     await waitFor(runtime, Session.Machine, (s) => s.store.status === "Loaded");
     const reread = await runtime.runPromise(Session.Machine.use((m) => m.get()));
     expect([reread.account, reread.signIn, reread.restored]).toEqual([storedBefore.account, renewed.signIn, false]);
+
+    for (const dispose of disposers.splice(0)) await dispose();
+    const cold = await bootAccount({ signedIn: true, userId: scene.userId, organizationId: scene.organizationId, credentialId: scene.credentialId });
+    await waitFor(cold.runtime, Session.Machine, (s) => s.store.status === "Loaded");
+    const same = await cold.runtime.runPromise(Session.Machine.use((m) => m.get()));
+    expect([same.account, same.signIn, same.restored]).toEqual([reread.account, reread.signIn, false]);
+
+    for (const dispose of disposers.splice(0)) await dispose();
+    const rotated = await bootAccount({ signedIn: true, userId: scene.userId, organizationId: scene.organizationId, credentialId: "replacement-credential" });
+    await waitFor(rotated.runtime, Session.Machine, (s) => s.store.status === "Loaded");
+    const replacement = await rotated.runtime.runPromise(Session.Machine.use((m) => m.get()));
+    expect([replacement.account, replacement.signIn, replacement.restored]).toEqual([same.account, same.signIn + 1, true]);
   });
 
   it("adopts an offline-completed sign-in on returning to the app and wipes bound state on sign-out (spec/app/account/session.md, \"Story: Keep my sign-in across a restart\")", async () => {

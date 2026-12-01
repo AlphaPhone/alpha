@@ -7,8 +7,8 @@ signs out the same way, and ends the sign-in when Cloud refuses it.
 Every other machine of the account takes the current sign-in from here
 as an event parameter, `currentSignIn` below, and is reset when it changes.
 The phone's secure store keeps the sign-in itself; the session only
-knows which account it is, the number of the sign-in, when it ends and
-whether it created the account.
+keeps the account, its public native credential identifiers, the number of
+the sign-in, when it ends and whether it created the account.
 
 ## Story: Hold the account signed in
 
@@ -31,7 +31,7 @@ type Effect =
   HoldAgent | ReleaseAgent | StoreSignIn({ ticket: int, signIn: int }) | RemoveSignIn({ ticket: int }) | DropSignIn
   | ReadSignIn({ check: int }) | NewSignIn({ signIn: int })
 type Session = {
-  account: int, signIn: int, how: Method, restored: bool, endsAt: int, created: bool,
+  account: int, signIn: int, authority: str, how: Method, restored: bool, endsAt: int, created: bool,
   known: bool, store: R::Read,
   work: Work, deferred: bool, since: int, pending: int, pendingHow: Method, pendingCreated: bool, ending: Ending, ticket: int,
   leave: V::Review, notice: Notice, devices: bool, trouble: Trouble,
@@ -39,14 +39,14 @@ type Session = {
 type Moved = { state: Session, out: List[Effect] }
 
 pure val initial: Session = {
-  account: 0, signIn: 0, how: Email, restored: false, endsAt: 0, created: false,
+  account: 0, signIn: 0, authority: "", how: Email, restored: false, endsAt: 0, created: false,
   known: true, store: R::unread,
   work: Resting, deferred: false, since: 0, pending: 0, pendingHow: Email, pendingCreated: false, ending: ByOwner, ticket: 0,
   leave: V::unreviewed, notice: Quiet, devices: false, trouble: Fine,
 }
 
 pure val accountValues = Set(0, 1, 2)
-pure val signInValues = Set(0, 1, 3)
+pure val authorityValues = Set("", "first-native-sign-in", "replacement-native-sign-in")
 pure val ticketValues = Set(1, 2, 3, 4)
 pure val nowValues = Set(0, 500000, 5000000)
 pure val endsAtValues = Set(1000000)
@@ -170,9 +170,9 @@ confirm as ended, the owner is told to check their devices.
 ```quint
 pure def canSignInStored(s: Session, ticket: int): bool = s.work == Storing and ticket == s.ticket
 
-pure def signInStored(s: Session, ticket: int, ok: bool, revoked: bool, endsAt: int): Moved =
+pure def signInStored(s: Session, ticket: int, ok: bool, revoked: bool, endsAt: int, authority: str): Moved =
   if (ok)
-    { state: { ...s, account: s.pending, signIn: s.signIn + 1, how: s.pendingHow, restored: false, endsAt: endsAt, created: s.pendingCreated,
+    { state: { ...s, account: s.pending, signIn: s.signIn + 1, authority: authority, how: s.pendingHow, restored: false, endsAt: endsAt, created: s.pendingCreated,
         known: true, work: Resting, pending: 0, notice: Quiet, devices: s.devices or (s.account > 0 and not(revoked)), leave: V::revise(s.leave) },
       out: List(ReleaseAgent, NewSignIn({ signIn: s.signIn + 1 })) }
   else { state: { ...s, work: Resting, pending: 0, trouble: NotStored }, out: List(ReleaseAgent) }
@@ -299,7 +299,7 @@ pure def canSignedOut(s: Session, ticket: int): bool = s.work == Removing and ti
 
 pure def signedOut(s: Session, ticket: int, removed: bool): Moved =
   if (removed)
-    { state: { ...s, account: 0, created: false, work: Resting, notice: if (s.ending == ByOwner) SignedOut else Ended, leave: V::revise(s.leave) },
+    { state: { ...s, account: 0, authority: "", created: false, work: Resting, notice: if (s.ending == ByOwner) SignedOut else Ended, leave: V::revise(s.leave) },
       out: List(ReleaseAgent, NewSignIn({ signIn: 0 })) }
   else { state: { ...s, work: Resting, trouble: NotSignedOut }, out: List(ReleaseAgent) }
 ```
@@ -435,20 +435,31 @@ pure def restart(s: Session): Moved =
 
 ### The store's answer is the account signed in: the same sign-in keeps its number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again
 
-```quint
-pure def canSignInRead(s: Session, ticket: int, account: int, signIn: int): bool =
-  R::canAnswer(s.store, ticket) and account >= 0 and signIn >= 0
+The phone identifies a native sign-in by its organization, user and credential.
+The session keeps these public identifiers together with its number. On a
+cold start, the same credential keeps that number. A different credential,
+or an older record that cannot identify its credential, takes the next number.
 
-pure def signInRead(s: Session, ticket: int, ok: bool, account: int, signIn: int, endsAt: int): Moved =
-  val same = account == s.account and signIn == s.signIn and account > 0
+```quint
+pure def canSignInRead(s: Session, ticket: int, account: int): bool =
+  R::canAnswer(s.store, ticket) and account >= 0
+
+pure def signInRead(s: Session, ticket: int, ok: bool, account: int, authority: str, endsAt: int): Moved =
+  val same = account > 0 and account == s.account and authority != "" and authority == s.authority
   val r =
     if (not(ok)) { ...s, store: R::answer(s.store, false), known: false, trouble: NotRead }
-    else { ...s, store: R::answer(s.store, true), known: true, account: account,
+    else { ...s, store: R::answer(s.store, true), known: true, account: account, authority: if (account > 0) authority else "",
       signIn: if (account > 0 and not(same)) s.signIn + 1 else s.signIn,
       restored: if (same) s.restored else account > 0, created: same and s.created,
       leave: if (same) s.leave else V::dismiss(V::revise(s.leave)),
       endsAt: if (account > 0) endsAt else 0, trouble: if (s.trouble == NotRead) Fine else s.trouble }
   { state: r, out: if (currentSignIn(r) != currentSignIn(s)) List(NewSignIn({ signIn: currentSignIn(r) })) else List() }
+
+pure def lawOnlyTheSameCredentialKeepsTheSignIn(s: Session, account: int, authority: str): bool =
+  val before = restart(s).state
+  val after = signInRead(before, before.store.ticket, true, account, authority, 0).state
+  account > 0 implies (after.authority == authority and
+    after.signIn == (if (account == s.account and authority != "" and authority == s.authority) s.signIn else s.signIn + 1))
 
 pure def canReadAgain(s: Session): bool = s.store.status == R::Failed and s.work == Resting
 
@@ -475,9 +486,9 @@ pure def sometimesTheStoreCannotBeRead(s: Session): bool = s.trouble == NotRead 
 
 ```quint
 pure def erase(s: Session): Session =
-  { ...s, account: 0, endsAt: 0, created: false, known: true, store: O::retire(s.store), work: Resting, deferred: false, pending: 0,
+  { ...s, account: 0, authority: "", endsAt: 0, created: false, known: true, store: O::retire(s.store), work: Resting, deferred: false, pending: 0,
     notice: Quiet, devices: false, leave: V::dismiss(V::revise(s.leave)), trouble: Fine }
 
 pure def stepErasingLeavesNoSignIn(before: Session, via: str, after: Session): bool =
-  via == "erase" implies (after.account == 0 and after.work == Resting and not(onHome(after)) and not(after.created))
+  via == "erase" implies (after.account == 0 and after.authority == "" and after.work == Resting and not(onHome(after)) and not(after.created))
 ```

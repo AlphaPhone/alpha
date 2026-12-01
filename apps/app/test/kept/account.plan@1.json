@@ -4,29 +4,32 @@
   "shape": "8c95fc30c04e8142",
   "sealed": {
     "shape": "8c95fc30c04e8142",
-    "state": "2ccc28535ea7adce"
+    "state": "7fb7a8a216dbee15"
   },
   "state": {
-    "standing": "Checking",
-    "tier": "Plus",
-    "until": 0,
+    "standing": "Member",
+    "tier": "Pro",
+    "until": 3600000,
     "ending": false,
-    "revision": 0,
-    "usage": -1,
-    "seen": 0,
+    "revision": 4,
+    "usage": 2,
+    "seen": 120000,
     "check": {
-      "status": "Idle",
-      "ticket": 0
+      "status": "Loaded",
+      "ticket": 1
     },
-    "checkedAt": 0,
+    "checkedAt": 120000,
     "permit": false,
     "kept": {
-      "signIn": 0,
-      "until": 0
+      "signIn": 3,
+      "until": 86400000
     },
     "offline": false,
     "refusal": "PlanNeeded",
     "funding": false,
     "dismissed": "NoNotice"
-  }
+  },
+  "kept": [
+    "seen"
+  ]
 }

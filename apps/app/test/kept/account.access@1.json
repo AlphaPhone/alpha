@@ -4,23 +4,26 @@
   "shape": "01bd33ee9370218a",
   "sealed": {
     "shape": "01bd33ee9370218a",
-    "state": "34b3d6e7a8ced85e"
+    "state": "f3e3f8b34912ca27"
   },
   "state": {
     "known": {
-      "mail": false,
+      "mail": true,
       "calendar": false
     },
     "unsure": {
       "mail": false,
-      "calendar": false
+      "calendar": true
     },
     "read": {
-      "status": "Idle",
-      "ticket": 0
+      "status": "Loaded",
+      "ticket": 1
     },
-    "saving": false,
-    "ticket": 0,
+    "saving": true,
+    "ticket": 1,
     "trouble": "Fine"
-  }
+  },
+  "kept": [
+    "ticket"
+  ]
 }

@@ -4,23 +4,30 @@
   "shape": "077e4b5563cf43a0",
   "sealed": {
     "shape": "077e4b5563cf43a0",
-    "state": "dcdd249ac4523909"
+    "state": "9dd79f3a4cbfed7a"
   },
   "state": {
-    "links": [],
+    "links": [
+      {
+        "id": 2,
+        "read": true,
+        "modify": true,
+        "send": false
+      }
+    ],
     "list": {
-      "status": "Idle",
-      "ticket": 0
+      "status": "Loaded",
+      "ticket": 2
     },
     "tab": {
-      "open": false,
-      "number": 0,
+      "open": true,
+      "number": 4,
       "orphan": false,
-      "at": 0
+      "at": 80000
     },
     "resumedFor": 0,
     "work": "Resting",
-    "ticket": 0,
+    "ticket": 3,
     "leaving": 0,
     "review": {
       "showing": false,
@@ -30,5 +37,9 @@
     "gone": 0,
     "paused": 0,
     "note": "Quiet"
-  }
+  },
+  "kept": [
+    "tab.number",
+    "ticket"
+  ]
 }
