@@ -14,6 +14,8 @@ export type AssistantTranscriptProps = Omit<ComponentProps<"div">, "children"> &
   messages: readonly TranscriptMessage[];
   /** Messages from a new turn shown after the Later boundary of an older page. */
   messagesAfterLater?: readonly TranscriptMessage[];
+  /** The send attempt that began the current turn. */
+  sendId?: number;
   /** Arms a hold on recorded message text. */
   holdMessage?: MessageHold;
   /** Facts from the current screen shown in the transcript without Alpha's signature. */
@@ -52,8 +54,7 @@ type TranscriptScroll = {
   seen: { height: number; view: number };
   top: number;
   paging?: { id: string; offset: number };
-  lastOwner?: string;
-  sending?: boolean;
+  sendId?: number;
 };
 
 function messageRow(content: HTMLElement, id: string) {
@@ -96,20 +97,11 @@ const MessageRows = memo(function MessageRows({ messages, hold }: { messages: re
  * (45f6bed30 phone.css:1), so the sheet around it never stretches with the finger.
  * @model spec/app/assistant/chats.md
  */
-export function AssistantTranscript({ messages, messagesAfterLater, holdMessage, briefing, liveMessages, standing, interim, position, visible = true, status = "loaded", turn, onRetry, onEarlier, onLater, onReturnToOriginal, className, onScroll, ...props }: AssistantTranscriptProps) {
+export function AssistantTranscript({ messages, messagesAfterLater, sendId, holdMessage, briefing, liveMessages, standing, interim, position, visible = true, status = "loaded", turn, onRetry, onEarlier, onLater, onReturnToOriginal, className, onScroll, ...props }: AssistantTranscriptProps) {
   const scrollRef = useRef<TranscriptScroll>({ follows: true, seen: { height: 0, view: 0 }, top: 0 });
   const contentRef = useRef<HTMLDivElement | null>(null);
   const page = position?.page;
   const around = position?.around;
-  const tail = messagesAfterLater?.length ? messagesAfterLater : messages;
-  let latestOwner: string | undefined;
-  for (let i = tail.length - 1; i >= 0; i--) {
-    if (tail[i]?.author === "owner") {
-      latestOwner = tail[i]?.id;
-      break;
-    }
-  }
-  const isSending = turn?.status === "sending";
   const hasLater = onLater !== undefined;
   const placed = useCallback((content: HTMLDivElement | null) => {
     contentRef.current = content;
@@ -129,15 +121,10 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
         reading.paging = undefined;
       }
       reading.initialized = true;
-      reading.lastOwner = latestOwner;
-      reading.sending = isSending;
-    } else {
-      const ownerAppended = latestOwner !== undefined && latestOwner !== reading.lastOwner;
-      const startedSending = isSending && !reading.sending;
-      if (!hasLater && (ownerAppended || startedSending)) reading.follows = true;
-      if (latestOwner !== undefined) reading.lastOwner = latestOwner;
-      reading.sending = isSending;
+    } else if (!hasLater && sendId !== undefined && sendId !== reading.sendId) {
+      reading.follows = true;
     }
+    reading.sendId = sendId;
     const follow = () => followEnd(viewport, reading);
     follow();
     if (typeof ResizeObserver === "undefined") return;
@@ -146,7 +133,7 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
     observer.observe(content);
     return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- each change to what the conversation shows is followed as it is drawn, as v119 did (45f6bed30 model.js:5561-5576), so a size the observer never sees still keeps the end
-  }, [around, page, status, visible, messages, messagesAfterLater, briefing, liveMessages, standing, interim, turn, hasLater]);
+  }, [around, page, status, visible, sendId, messages, messagesAfterLater, briefing, liveMessages, standing, interim, turn, hasLater]);
   const pageFrom = (id: string | undefined, load: () => void) => {
     const content = contentRef.current;
     const viewport = content?.parentElement;
