@@ -157,7 +157,7 @@ describe("project CLI", () => {
     };
     expect(helpPayload.ok).toBe(true);
     expect(helpPayload.command).toBe("help");
-    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "alpha-next", "ota"]);
+    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "alpha-next", "ota", "pixel-release"]);
     expect(helpPayload.data.commands[0]).toEqual({
       name: "status",
       summary: "Inspect workspace packages, specs, and generated outputs",
@@ -205,6 +205,44 @@ describe("project CLI", () => {
         },
       },
     });
+  });
+
+  test('Pixel production rejects a public delivery and cross-attempt build receipt (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key")', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-release-"));
+    try {
+      const file = path.join(directory, "receipt.json");
+      const commit = "a".repeat(40);
+      const options = ["--commit", commit, "--run", "42", "--attempt", "2", "--json"];
+      for (const testCase of [
+        {
+          args: ["build", "--delivery"],
+          receipt: {
+            public: true, bucket: "alpha-aosp-lab-20261024-private-apks", object: "delivered/10-1/alpha-phone-1174.apk",
+            generation: "123", bytes: 100, sha256: "b".repeat(64), number: 1174,
+          },
+          message: "Launcher receipt is not an exact private delivery",
+        },
+        {
+          args: ["sign", "--build"],
+          receipt: { schema: "alpha-pixel-build/v1", commit, run: "42", attempt: "1", buildNumber: "alpha.42.1" },
+          message: "Build receipt is not from this exact Pixel release attempt",
+        },
+      ]) {
+        const contents = JSON.stringify(testCase.receipt);
+        fs.writeFileSync(file, contents);
+        const signing = testCase.args[0] === "sign" ? [
+          "--build-sha256", createHash("sha256").update(contents).digest("hex"), "--launcher-sha256", "c".repeat(64),
+        ] : [];
+        const result = createRecorder();
+        expect(await runCli({
+          argv: ["pixel-release", ...testCase.args, file, ...options, ...signing],
+          commands, rootDir: templateRoot, cwd: directory, io: result.io,
+        })).toBe(1);
+        expect(parseJson(result.out())).toMatchObject({ ok: false, error: testCase.message });
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test("status inspects workspace packages and specs and supports filtering", async () => {

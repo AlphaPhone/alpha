@@ -1,0 +1,91 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+project=alpha-aosp-lab-20261024
+zone=us-east1-b
+[[ "$PIXEL_ROLE" = build || "$PIXEL_ROLE" = sign ]]
+[[ "$PIXEL_ATTEMPT" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+machine="alpha-pixel-release-${PIXEL_ROLE}-${GITHUB_RUN_ID}-${PIXEL_ATTEMPT}"
+place=(--project="$project" --zone="$zone")
+directory="$RUNNER_TEMP/pixel-$PIXEL_ROLE"
+mkdir -p "$directory"
+guest=.github/actions/pixel-vm
+case "$1" in
+  create)
+    prefix="https://www.googleapis.com/compute/v1/projects/$project/global/images/"
+    name=${PIXEL_RELEASE_IMAGE#"$prefix"}
+    [[ "$PIXEL_RELEASE_IMAGE" = "$prefix$name" && "$name" =~ ^[a-z][a-z0-9-]{0,61}[a-z0-9]$ && "$PIXEL_RELEASE_IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
+    test "$(gcloud compute images describe "$name" --project="$project" --format='value(id)')" = "$PIXEL_RELEASE_IMAGE_ID"
+    if [[ "$PIXEL_ROLE" = build ]]; then ip=10.209.0.2; flavor=n2-highmem-64; ttl=11h; else ip=10.209.0.3; flavor=n2-standard-32; ttl=6h; fi
+    gcloud compute instances create "$machine" "${place[@]}" --quiet --machine-type="$flavor" \
+      --image="$name" --image-project="$project" --boot-disk-size=1500GB --boot-disk-type=pd-balanced \
+      --subnet=alpha-pixel-release --private-network-ip="$ip" --no-address --scopes=cloud-platform \
+      --service-account="alpha-pixel-${PIXEL_ROLE}@${project}.iam.gserviceaccount.com" \
+      --metadata=enable-oslogin=TRUE,enable-guest-attributes=TRUE,block-project-ssh-keys=TRUE \
+      --metadata-from-file="startup-script=$guest/host-key.sh" --shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring \
+      --no-restart-on-failure --max-run-duration="$ttl" --instance-termination-action=DELETE
+    touch "$directory/created"
+    test "$(gcloud compute disks describe "$machine" "${place[@]}" --format='value(sourceImageId)')" = "$PIXEL_RELEASE_IMAGE_ID"
+    ;;
+  connect)
+    ssh-keygen -q -t ed25519 -N '' -f "$directory/client"
+    gcloud compute os-login ssh-keys add --project="$project" --key-file="$directory/client.pub" --ttl=6h >/dev/null
+    user=$(gcloud compute os-login describe-profile --project="$project" --format=json | jq -er '[.posixAccounts[] | select(.primary == true)] | if length==1 then .[0].username else error("OS Login primary account") end')
+    [[ "$user" =~ ^[a-zA-Z0-9_-]+$ ]]
+    printf '%s\n' "$user" > "$directory/user"
+    for _ in {1..60}; do
+      if host=$(gcloud compute instances get-guest-attributes "$machine" "${place[@]}" --query-path=alpha-release/ed25519 --format='value(value)') && [[ "$host" =~ ^ssh-ed25519\ ([A-Za-z0-9+/=]+)([[:space:]]|$) ]]; then
+        printf '%s ssh-ed25519 %s\n' "$machine" "${BASH_REMATCH[1]}" > "$directory/hosts"
+        break
+      fi
+      sleep 5
+    done
+    test -s "$directory/hosts"
+    ;;
+  delete)
+    gcloud compute instances delete "$machine" "${place[@]}" --quiet
+    ;;
+  *)
+    user=$(cat "$directory/user")
+    remote=(ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=30 -o ServerAliveInterval=30 -o ServerAliveCountMax=5
+      -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$directory/hosts" -o GlobalKnownHostsFile=/dev/null
+      -o "ProxyCommand=gcloud compute start-iap-tunnel $machine 22 --listen-on-stdin --project=$project --zone=$zone --verbosity=warning"
+      -i "$directory/client" "$user@$machine")
+    case "$1" in
+      prepare)
+        "${remote[@]}" 'sudo -n mkdir -m 700 /srv/alpha /srv/alpha-release'
+        tar -czf - .git | "${remote[@]}" 'sudo -n tar -xzf - -C /srv/alpha'
+        "${remote[@]}" "sudo -n bash -s -- prepare $GITHUB_SHA" < "$guest/guest.sh"
+        "${remote[@]}" 'sudo -n tee /srv/alpha-release/input.json >/dev/null' < "$2"
+        ;;
+      build)
+        "${remote[@]}" "sudo -n systemd-run --unit=alpha-pixel-build --working-directory=/srv/alpha /bin/bash /srv/alpha/$guest/guest.sh build $GITHUB_SHA $GITHUB_RUN_ID $PIXEL_ATTEMPT"
+        ;;
+      wait)
+        deadline=$((SECONDS + $2))
+        while (( SECONDS < deadline )); do
+          state=$("${remote[@]}" 'sudo -n systemctl show alpha-pixel-build -p ActiveState --value')
+          case "$state" in
+            inactive)
+              "${remote[@]}" 'sudo -n cat /srv/alpha-release/build-receipt.json' > "$RUNNER_TEMP/build-receipt.json"
+              printf 'ready=true\n' >> "$GITHUB_OUTPUT"
+              exit 0 ;;
+            failed)
+              "${remote[@]}" 'sudo -n journalctl -u alpha-pixel-build --no-pager -n 45' >&2
+              exit 1 ;;
+            active|activating|deactivating) sleep 45 ;;
+            *) exit 1 ;;
+          esac
+        done
+        printf 'ready=false\n' >> "$GITHUB_OUTPUT"
+        ;;
+      sign)
+        [[ "$BUILD_SHA" =~ ^[a-f0-9]{64}$ && "$LAUNCHER_SHA" =~ ^[a-f0-9]{64}$ ]]
+        "${remote[@]}" "sudo -n /bin/bash /srv/alpha/$guest/guest.sh sign $GITHUB_SHA $GITHUB_RUN_ID $PIXEL_ATTEMPT $BUILD_SHA $LAUNCHER_SHA"
+        ;;
+      receipt)
+        "${remote[@]}" 'sudo -n cat /srv/alpha-release/sign-receipt.json' > "$RUNNER_TEMP/sign-receipt.json"
+        ;;
+      *) exit 2 ;;
+    esac ;;
+esac

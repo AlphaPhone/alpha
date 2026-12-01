@@ -441,3 +441,25 @@ jobs:
             ${{ runner.temp }}/ledger/alpha-update-stable.json
             ${{ runner.temp }}/ledger/release-signer.json
           retention-days: 90
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: pixel-launcher-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/ledger/run.json
+            ${{ runner.temp }}/ledger/alpha-update-stable.json
+            ${{ runner.temp }}/ledger/private-storage-receipt.json
+          if-no-files-found: error
+          retention-days: 90
+
+  queue-pixel:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Queue the Pixel build for this qualified main release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run release-pixel.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f publish_run="$GITHUB_RUN_ID" -f publish_attempt="$GITHUB_RUN_ATTEMPT"
