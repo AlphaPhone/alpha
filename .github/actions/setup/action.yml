@@ -359,8 +359,6 @@ runs:
       with:
         path: ~/.quint/rust-evaluator-${{ steps.quint-evaluator.outputs.version }}
         key: quint-evaluator-${{ runner.os }}-${{ runner.arch }}-${{ steps.quint-evaluator.outputs.version }}
-    # Quint's first-run downloader uses the unauthenticated GitHub API.
-    # Fetch its pinned release directly before concurrent checks need it.
     - name: Install Quint evaluator
       id: install-quint-evaluator
       if: inputs.verification == 'true'
@@ -371,7 +369,11 @@ runs:
         evaluator_dir="$HOME/.quint/rust-evaluator-$EVALUATOR_VERSION"
         if [ ! -x "$evaluator_dir/quint_evaluator" ]; then
           mkdir -p "$evaluator_dir"
-          curl --fail --location --retry 3 "https://github.com/quint-co/quint/releases/download/evaluator/$EVALUATOR_VERSION/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C "$evaluator_dir"
+          archive="$RUNNER_TEMP/quint-evaluator-$EVALUATOR_VERSION.tar.gz"
+          asset=quint_evaluator-x86_64-unknown-linux-gnu.tar.gz
+          release="https://github.com/quint-co/quint/releases/download/evaluator/$EVALUATOR_VERSION"
+          curl --fail --location --retry 3 --retry-all-errors --output "$archive" "$release/$asset?download=$(date +%s%N)"
+          tar -xzf "$archive" -C "$evaluator_dir"
         elif [[ -n $RESTORED_EVALUATORS ]] &&
           stamp=$(stat -c '%d:%i:%s:%y:%z' -- "$evaluator_dir/quint_evaluator") &&
           grep -Fxq -- "$stamp" <<< "$RESTORED_EVALUATORS"; then
