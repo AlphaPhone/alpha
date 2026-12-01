@@ -132,10 +132,13 @@ pure def alwaysApprovedViewIsShown(s: Capture): bool =
 
 ### The agent withdraws a request not yet shot, Camera blocks one for a cause it names, and the Approvals area expires one
 
-A request expires when Camera has not shown within 90 seconds of it, or
-when the owner has not answered it within 90 seconds of its showing.
-Once the owner approves, Camera waits for the shutter’s own outcome. A
-changed view that needs the owner’s approval starts a new review.
+A request that waits on the owner expires. The phone keeps the time:
+it gives Camera `waitMs`, 90 seconds, to show the viewfinder for a
+request, and the owner 90 seconds from each change of what they are shown
+to answer it; so the rules let the phone expire a request at any moment
+while it is asked, and never once the owner has approved it. Once the
+owner approves, Camera waits for the shutter’s own outcome. A changed view
+that needs the owner’s approval starts a new review.
 
 ```quint
 pure val waitMs = 90000

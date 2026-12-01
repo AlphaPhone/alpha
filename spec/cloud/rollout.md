@@ -192,13 +192,14 @@ pure def renderAccepted(problems: List[RenderProblem], namesElizaCloud: bool): b
 > operator reviewed, and to ask a phone to try again rather than serve
 > another.
 
-The owner's Telegram account is held by the agent on the phone, which speaks
-to Telegram as Alpha’s own Telegram application: the agent pack's build takes
-`TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from its release configuration
-(`spec/agent/index.md`). `GET /.well-known/alpha-telegram` publishes the numeric
-API ID (1 through 2,147,483,647); the Cloud deployment takes only `TELEGRAM_API_ID`
-and returns 503 until it is configured. The agent sends login codes and two-factor
-proofs directly to Telegram, and keeps the signed-in session under its own state.
+Once the agent pack carries Telegram's module, which it does not yet
+(`spec/agent/index.md`), the owner's Telegram account is held by the agent on
+the phone, which speaks to Telegram as Alpha’s own Telegram application: the
+agent pack's build takes `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from its
+release configuration, and the agent sends login codes and two-factor proofs
+directly to Telegram. The Cloud already publishes the numeric API ID at
+`GET /.well-known/alpha-telegram` (1 through 2,147,483,647); the Cloud
+deployment takes only `TELEGRAM_API_ID` and returns 503 until it is configured.
 
 With a verified profile, `GET /.well-known/alpha-slack` publishes the deployment's
 registered public Slack client ID, which the agent on the phone reads to sign the
@@ -225,8 +226,9 @@ installations entitled to the event. It
 queues up to 128 message references per recipient for an hour. A connected phone
 uses its own enrolled grant: the agent asks the mailbox with the workspace's
 grant. The Worker rereads each message at Slack with that grant before returning
-it. The agent exchanges each code and refresh through this Worker, so a
-workspace connects only once these bindings are present.
+it. The agent exchanges each code and refresh through this Worker, which
+answers the exchange with a retryable 503 until these live-notice bindings are
+present, so a workspace connects only once they are.
 
 ### The API Worker serves only while its bundled profile matches the pinned digest, and otherwise asks the caller to retry
 
