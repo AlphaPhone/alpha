@@ -55,6 +55,27 @@ public final class AlphaPreferencesProviderTest {
         assertNull(AlphaPreferencesProvider.readForCore(app, mode));
     }
 
+    @Test public void keepsTheExistingInstallIdentityAndSettingsOrAdoptsTheLaunchersWhenAbsent() {
+        Application app = RuntimeEnvironment.getApplication();
+        String install = AlphaIpcContract.KEY_INSTALL;
+        String original = "d956c309-223b-4532-bd4f-ddcadbceea6b";
+        String established = "fe7dfd05-c928-4ef3-9278-f9fa15d7c302";
+        String choices = AlphaIpcContract.KEY_PREFERENCES;
+        String optedOut = "{\"askFirst\":true,\"images\":false,\"shares\":[]}";
+        assertFalse(AlphaPreferencesProvider.importLauncherPreference(app, install, "invalid"));
+        assertTrue(AlphaPreferencesProvider.importLauncherPreference(app, install, original));
+        assertEquals(original, AlphaPreferencesProvider.readForCore(app, install));
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, install, established));
+        assertTrue(AlphaPreferencesProvider.importLauncherPreference(app, install, original));
+        assertEquals(established, AlphaPreferencesProvider.readForCore(app, install));
+        assertTrue(AlphaPreferencesProvider.importLauncherPreference(app, choices, optedOut));
+        assertTrue(AlphaPreferencesProvider.importLauncherPreference(app, choices, "{}"));
+        assertEquals(optedOut, AlphaPreferencesProvider.readForCore(app, choices));
+        assertTrue(AlphaPreferencesProvider.removeForCore(app, choices));
+        assertTrue(AlphaPreferencesProvider.importLauncherPreference(app, choices, optedOut));
+        assertNull(AlphaPreferencesProvider.readForCore(app, choices));
+    }
+
     @Test public void aFailedWriteIsNotKeptUntilTheSameValueReachesDisk() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
         String key = AlphaIpcContract.KEY_TEXT_SCALE;
