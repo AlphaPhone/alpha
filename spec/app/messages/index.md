@@ -557,104 +557,6 @@ pure def stepHandingOnChangesNothing(before: Messages, via: str, after: Messages
   (via == "copy" or via == "call" or via == "openElsewhere") implies after == before
 ```
 
-## Story: Know who I'm writing with
-
-> As the owner, I want to see who wrote each message in a group, and to go
-> from a conversation to the contact of anyone in it, or add a number to my
-> contacts, and then come back to the conversation.
-
-### In a conversation with several people, each run of received messages names its sender
-
-A run is the messages one person sent in a row, each within five minutes
-of the one before. In a conversation with several people the first message
-of a run received shows its sender's name, or their number where no contact
-holds it, and its last shows their initials. A conversation with one person
-and the owner's own messages show neither. The time and status of a message
-show under the last message of its run, and under any message that failed
-or is still being sent.
-
-```quint
-pure val runGapMs = 300000
-
-pure def continuesRun(sameSender: bool, sinceMs: int): bool = sameSender and 0 <= sinceMs and sinceMs <= runGapMs
-
-pure def namesSender(several: bool, incoming: bool, continuesPrevious: bool): bool =
-  several and incoming and not(continuesPrevious)
-
-pure def marksSender(several: bool, incoming: bool, continuedByNext: bool): bool =
-  several and incoming and not(continuedByNext)
-
-pure def stampsMessage(continuedByNext: bool, finished: bool): bool = not(continuedByNext) or not(finished)
-
-pure def lawOnePersonNamesNoSender(incoming: bool, continuesPrevious: bool): bool =
-  not(namesSender(false, incoming, continuesPrevious)) and not(marksSender(false, incoming, continuesPrevious))
-
-pure def lawTheOwnersMessagesNameNoSender(several: bool, continuesPrevious: bool): bool =
-  not(namesSender(several, false, continuesPrevious)) and not(marksSender(several, false, continuesPrevious))
-
-pure def lawARunNeverOutlastsItsGap(sameSender: bool): bool = not(continuesRun(sameSender, runGapMs + 1)) and not(continuesRun(false, 0))
-```
-
-### The title of a conversation with one person opens them in Contacts, and a group's lists its people
-
-Where the phone offers Contacts, tapping the title of a conversation with
-one person opens their contact in Contacts, where it can be changed, or a new contact holding the number
-where no contact holds it. Where Alpha may read contacts, a conversation with
-one number no contact holds, other than a short code, also offers Add
-contact under its title. Tapping
-the title of a conversation with several people lists them, each by name or
-number, and tapping one opens them the same way. `count` is the number of
-people the phone listed for the conversation.
-
-```quint
-pure def canOpenPeople(s: Messages, count: int): bool =
-  showingPane(s, Conversation) and count > 1 and not(s.people) and not(s.confirming)
-
-pure def openPeople(s: Messages, count: int): Messages = { ...s, people: true }
-
-pure def canClosePeople(s: Messages): bool = s.people
-
-pure def closePeople(s: Messages): Messages = { ...s, people: false }
-
-pure def canOpenPerson(s: Messages, at: int, count: int): bool =
-  showingPane(s, Conversation) and not(s.confirming) and 0 <= at and at < count and (count > 1 implies s.people)
-
-pure def openPerson(s: Messages, at: int, count: int): Moved =
-  { state: { ...s, people: false, returning: s.thread }, out: List(OpenPerson({ thread: s.thread, at: at })) }
-
-pure def alwaysPeopleAreListedOnlyInTheirConversation(s: Messages): bool =
-  s.people implies (showingPane(s, Conversation) and not(s.confirming))
-
-pure def stepOpeningAPersonOnlyRemembersTheConversation(before: Messages, via: str, after: Messages, out: List[Effect]): bool =
-  out.some(e => match e { | OpenPerson(p) => true | _ => false }) implies
-    (via == "openPerson" and before.pane == Conversation and after == { ...before, people: false, returning: before.thread }
-      and out.length() == 1)
-```
-
-### Coming back from Contacts opens the conversation the person was opened from
-
-When the contact or the new contact opened from a conversation is closed or
-saved in Contacts, Contacts hands back and Messages opens that conversation
-again, reading its messages and their names afresh; the phone's own contact
-editor does not hand back. Opening any conversation forgets it.
-
-```quint
-pure def canReturnToPerson(s: Messages): bool = showingPane(s, Threads) and readable(s) and s.returning > 0 and not(removing(s))
-
-pure def returnToPerson(s: Messages): Moved = openConversation(s.returning, s)
-
-pure def stepComingBackOpensThatConversation(before: Messages, via: str, after: Messages): bool =
-  via == "returnToPerson" implies (before.returning > 0 and after.pane == Conversation
-    and after.thread == before.returning and after.returning == 0 and after.page.status == R::Loading)
-```
-
-### A group can list its people, and a person handed to Contacts can be waited for
-
-```quint
-pure def sometimesPeopleListed(s: Messages): bool = s.people and s.shown.rows > 0
-pure def sometimesAwayWithAPerson(s: Messages): bool = not(s.front) and s.returning > 0
-```
-
 ### Keep clipboard feedback on the selected message's menu
 
 The open action menu shows “Copied!” for 1.4 seconds after the phone
@@ -767,6 +669,104 @@ pure def sometimesDeleted(s: Messages): bool = s.removal.outcome == A::Confirmed
 pure def sometimesDeleteRefused(s: Messages): bool = s.removal.outcome == A::Refused and content(s)
 pure def sometimesDeleteUnknown(s: Messages): bool = s.removal.outcome == A::Unknown and showingPane(s, Conversation)
 pure def sometimesDeleteAsked(s: Messages): bool = s.confirming and s.shown.failed > 0
+```
+
+## Story: Know who I'm writing with
+
+> As the owner, I want to see who wrote each message in a group, and to go
+> from a conversation to the contact of anyone in it, or add a number to my
+> contacts, and then come back to the conversation.
+
+### In a conversation with several people, each run of received messages names its sender
+
+A run is the messages one person sent in a row, each within five minutes
+of the one before. In a conversation with several people the first message
+of a run received shows its sender's name, or their number where no contact
+holds it, and its last shows their initials. A conversation with one person
+and the owner's own messages show neither. The time and status of a message
+show under the last message of its run, and under any message that failed
+or is still being sent.
+
+```quint
+pure val runGapMs = 300000
+
+pure def continuesRun(sameSender: bool, sinceMs: int): bool = sameSender and 0 <= sinceMs and sinceMs <= runGapMs
+
+pure def namesSender(several: bool, incoming: bool, continuesPrevious: bool): bool =
+  several and incoming and not(continuesPrevious)
+
+pure def marksSender(several: bool, incoming: bool, continuedByNext: bool): bool =
+  several and incoming and not(continuedByNext)
+
+pure def stampsMessage(continuedByNext: bool, finished: bool): bool = not(continuedByNext) or not(finished)
+
+pure def lawOnePersonNamesNoSender(incoming: bool, continuesPrevious: bool): bool =
+  not(namesSender(false, incoming, continuesPrevious)) and not(marksSender(false, incoming, continuesPrevious))
+
+pure def lawTheOwnersMessagesNameNoSender(several: bool, continuesPrevious: bool): bool =
+  not(namesSender(several, false, continuesPrevious)) and not(marksSender(several, false, continuesPrevious))
+
+pure def lawARunNeverOutlastsItsGap(sameSender: bool): bool = not(continuesRun(sameSender, runGapMs + 1)) and not(continuesRun(false, 0))
+```
+
+### The title of a conversation with one person opens them in Contacts, and a group's lists its people
+
+Where the phone offers Contacts, tapping the title of a conversation with
+one person opens their contact in Contacts, where it can be changed, or a new contact holding the number
+where no contact holds it. Where Alpha may read contacts, a conversation with
+one number no contact holds, other than a short code, also offers Add
+contact under its title. Tapping
+the title of a conversation with several people lists them, each by name or
+number, and tapping one opens them the same way. `count` is the number of
+people the phone listed for the conversation.
+
+```quint
+pure def canOpenPeople(s: Messages, count: int): bool =
+  showingPane(s, Conversation) and count > 1 and not(s.people) and not(s.confirming)
+
+pure def openPeople(s: Messages, count: int): Messages = { ...s, people: true }
+
+pure def canClosePeople(s: Messages): bool = s.people
+
+pure def closePeople(s: Messages): Messages = { ...s, people: false }
+
+pure def canOpenPerson(s: Messages, at: int, count: int): bool =
+  showingPane(s, Conversation) and not(s.confirming) and 0 <= at and at < count and (count > 1 implies s.people)
+
+pure def openPerson(s: Messages, at: int, count: int): Moved =
+  { state: { ...s, people: false, returning: s.thread }, out: List(OpenPerson({ thread: s.thread, at: at })) }
+
+pure def alwaysPeopleAreListedOnlyInTheirConversation(s: Messages): bool =
+  s.people implies (showingPane(s, Conversation) and not(s.confirming))
+
+pure def stepOpeningAPersonOnlyRemembersTheConversation(before: Messages, via: str, after: Messages, out: List[Effect]): bool =
+  out.some(e => match e { | OpenPerson(p) => true | _ => false }) implies
+    (via == "openPerson" and before.pane == Conversation and after == { ...before, people: false, returning: before.thread }
+      and out.length() == 1)
+```
+
+### Coming back from Contacts opens the conversation the person was opened from
+
+When the contact or the new contact opened from a conversation is closed or
+saved in Contacts, Contacts hands back and Messages opens that conversation
+again, reading its messages and their names afresh; the phone's own contact
+editor does not hand back. Opening any conversation forgets it.
+
+```quint
+pure def canReturnToPerson(s: Messages): bool = showingPane(s, Threads) and readable(s) and s.returning > 0 and not(removing(s))
+
+pure def returnToPerson(s: Messages): Moved = openConversation(s.returning, s)
+
+pure def stepComingBackOpensThatConversation(before: Messages, via: str, after: Messages): bool =
+  via == "returnToPerson" implies (before.returning > 0 and after.pane == Conversation
+    and after.thread == before.returning and after.returning == 0 and after.page.status == R::Loading)
+```
+
+### A group can list its people, and a person handed to Contacts can be waited for
+
+```quint
+pure def sometimesPeopleListed(s: Messages): bool = s.people and s.shown.rows > 0
+pure def sometimesAwayWithAPerson(s: Messages): bool = not(s.front) and s.returning > 0
 ```
 
 ## Story: Start a new message
