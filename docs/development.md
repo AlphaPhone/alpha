@@ -310,7 +310,13 @@ gh workflow run release-os-ota-publish.yml --repo AlphaPhone/alpha --ref main \
 Use the reviewed Alpha commit and its `eliza.lock.json` on the Linux AOSP
 host. Run `pnpm install --frozen-lockfile` and `pnpm eliza` with Node 26.
 The pinned SDK source lock admits the AOSP project revisions, local manifests,
-vendor extraction and patch inputs. Verify the stock factory archive against the
+vendor extraction and patch inputs. The bake, stage and signer select `pixel10a` from the
+SDK's `aosp.lock.json`. Alpha pins that catalog and the selected Pixel inventory
+separately in `aosp/pixel10a-release.json`. The product and signing receipts record
+the inventory digest. To inspect the request, run `pnpm --filter @repo/app aosp
+source-request --aosp-source "$AOSP_ROOT" --factory-image "$STOCK_ZIP"`. The SDK
+reads the release board configuration and the stock vendor VINTF manifest from that
+checkout to verify their API levels. Verify the stock factory archive against the
 [Pixel channel record](../apps/app/aosp/pixel10a-ota-channel.json). Obtain the
 exact release-signed launcher through [private delivery](../CONTRIBUTING.md#releasing).
 Have the release owner review a separate schema 1 launcher descriptor with
