@@ -52,7 +52,7 @@ module slackWire {
     const reading = method === "conversations.history" || method === "conversations.replies"
     const url = new URL("https://slack.com/api/" + method)
     if (reading) url.search = fields.toString()
-    const response = await send(url, { method: reading ? "GET" : "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", ...(bearer ? { Authorization: "Bearer " + bearer } : {}) }, body: reading ? undefined : fields.toString(), redirect: "error", signal: AbortSignal.timeout(10000) })
+    const response = await send(url, { method: reading ? "GET" : "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", ...(bearer ? { Authorization: "Bearer " + bearer } : {}) }, body: reading ? undefined : fields.toString(), redirect: "manual", signal: AbortSignal.timeout(10000) })
     if (response.status === 429) throw new SlackRefusal(429, "ratelimited", Math.max(1, Math.min(3600, Number(response.headers.get("retry-after")) || 60)))
     if (!response.ok) throw new SlackRefusal(503, "slack_unavailable", 15)
     const raw: unknown = await response.json()
