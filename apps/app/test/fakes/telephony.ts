@@ -69,6 +69,7 @@ export interface TelephonyScene {
   editable: boolean;
   /** While this waits, Android has queued the contact deletion and still holds the contact. */
   holdContactDeletion: Promise<void> | undefined;
+  readContacts?: (query: string) => Promise<void>;
   /** The phone's own contact editor, each time it was opened: on a new contact, or on the contact named. */
   editors: string[];
   people: Person[];
@@ -413,7 +414,8 @@ function contacts(world: TelephonyScene, now: () => number): Faked {
         world.contacts = true;
         return Promise.resolve(status());
       },
-      list: ({ query, limit, cursor }) => {
+      list: async ({ query, limit, cursor }) => {
+        if (world.readContacts) await world.readContacts(query);
         const q = query.toLowerCase();
         const digits = query.replace(/[^\d+]/g, "");
         const found = world.people.filter((one) => one.displayName.toLowerCase().includes(q) || (digits !== "" && one.phoneNumbers.some((phone) => phone.number.replace(/[^\d+]/g, "").includes(digits)))).sort((x, y) => Number(x.id) - Number(y.id));
