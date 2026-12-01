@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +11,9 @@ import { production } from "./capacitor.config.ts";
 
 const base = project({ root: import.meta.dirname, plugins: [tailwindcss()] });
 /** Where the linked eliza packages really are: Vitest runs their files as this package's own, and not as a dependency Node loads. */
-const eliza = new RegExp(`^${fs.realpathSync.native(path.join(import.meta.dirname, "../../.eliza")).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
+const checkout = fs.realpathSync.native(path.join(import.meta.dirname, "../../.eliza"));
+const cacheKey = createHash("sha256").update(checkout).update(fs.readFileSync(path.join(import.meta.dirname, "../../eliza.lock.json"))).digest("hex");
+const eliza = new RegExp(`^${checkout.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
 
 /**
  * The journeys over eliza's real agent and cloud ask the run's setup for them (@repo/eliza-harness/owned). eliza's clients are
@@ -25,6 +28,7 @@ export default defineConfig(async (env) => mergeConfig(typeof base === "function
   optimizeDeps: { include: ["@mtcute/web", "@mtcute/web/utils.js"] },
   resolve: { dedupe: ["effect", "vibelang-runtime", "@capacitor/core"] },
   test: {
+    fsModuleCachePath: `.cache/vitest/modules/${cacheKey}`,
     env: { ELIZA_DEV_ALLOW_TEST_MOCKS: "1" },
     globalSetup: [fileURLToPath(import.meta.resolve("@repo/eliza-harness"))],
     setupFiles: ["./test/fakes/system-startup.ts"],
