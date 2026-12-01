@@ -9,7 +9,7 @@ import { useMachine as useCalendar } from "../../gen/app__calendar.react.ts";
 import { useMachine as useReopen } from "../../gen/app__calendar__reminderReopen.react.ts";
 import { snoozeSelectedReminder } from "../reminders/alerts.vibe";
 import { deleteReminderItem, toggleReminderComplete } from "../reminders/reminders.vibe";
-import { remindersStore } from "../reminders/store.ts";
+import { RemindersShelf } from "../reminders/shelf.vibe";
 import type { Alpha } from "../runtime/ui.tsx";
 import { launcherTop } from "../shell/ui.tsx";
 import type { CalendarProps } from "./Calendar.tsx";
@@ -45,7 +45,7 @@ export function ReminderPage({ alpha, runtime, row, onBack }: { alpha: Alpha; ru
   const sending = review.state?.sending === true;
   const doCurrent = (change: (item: ReminderItemRecord) => void) => () => {
     const view = runtime.runSync(Effect.flatMap(Calendar, (calendar) => calendar.get()));
-    const still = remindersStore.snapshot();
+    const still = runtime.runSync(Effect.map(RemindersShelf, (found) => found.store.snapshot()));
     const item = still.snapshot.items.find(({ id }) => id === record.id);
     if (!view.front || view.reminder !== row.id || still.hiddenIds.has(record.id) || item?.revision !== record.revision) return;
     change(item);

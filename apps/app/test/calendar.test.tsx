@@ -30,7 +30,8 @@ import { createShownStore, shown } from "../src/calendar/shown.ts";
 import { Requests } from "../src/calendar/stores.vibe";
 import { civilDay, dateOf, dayStart, localWallTime, shiftDays, utcDate, wallDateTime } from "../src/calendar/time.ts";
 import { createReminderItem } from "../src/reminders/reminders.vibe";
-import { DEFAULT_LIST_ID, remindersStore } from "../src/reminders/store.ts";
+import { RemindersShelf } from "../src/reminders/shelf.vibe";
+import { DEFAULT_LIST_ID } from "../src/reminders/store.ts";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { asleep, button, closeAll, coverLifted, drawn, fill, hardware, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
 import { agentEvent, agentRequest } from "./fakes/calendar.ts";
@@ -40,10 +41,12 @@ import { type Scene, scene } from "./fakes/scene.ts";
 underAct();
 afterEach(async () => {
   await closeAll();
-  remindersStore.reset();
 });
 
 const hour = 3_600_000;
+
+/** The reminders Alpha shows. */
+const remindersOf = (alpha: Alpha) => alpha.runtime.runSync(Effect.map(RemindersShelf, (shelf) => shelf.store));
 const narrowDay = new Intl.DateTimeFormat(undefined, { weekday: "narrow" });
 
 /** A world at nine in the morning of a Tuesday, whose agent keeps a stand-up, a lunch it was invited to and a dentist's appointment, and whose phone keeps the gym. */
@@ -290,6 +293,23 @@ async function declineLunch(alpha: Alpha, runtime: ReturnType<typeof calendar.ru
 }
 
 describe("Calendar without a connected account", () => {
+  it(`Moves back to the new today when the phone moves to a time zone where it is still yesterday (spec/app/calendar/index.md, "When the date changes, a calendar on today moves to the new today, and any other day stays the same date")`, async () => {
+    const zone = process.env.TZ;
+    process.env.TZ = "Pacific/Kiritimati";
+    try {
+      const world = { ...morning(false), signedIn: false };
+      const { alpha, runtime } = await onCalendar(world, (state) => state.front && state.anchor === world.today);
+      await hardware("home");
+      await until(alpha, runtime, View, (state) => !state.front);
+      process.env.TZ = "Etc/GMT+12";
+      await openCalendar(alpha);
+      await until(alpha, runtime, View, (state) => state.front && state.today === world.today - 1 && state.anchor === world.today - 1);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
   it('Shows Calendar settings on the empty standalone timeline (spec/app/calendar/presentation.md, "Story: Know what to do when Calendar cannot read")', async () => {
     const world = { ...morning(false), signedIn: false };
     world.inbox.google = undefined;
@@ -428,8 +448,8 @@ describe("Calendar without a connected account", () => {
     expect(detail()).not.toContain("A different notebook.");
     await press("Complete reminder occurrence");
     await vi.waitFor(() => expect(detail()).toContain("Completed"));
-    expect(remindersStore.findItem(first.id)?.completed).toBe(true);
-    expect(remindersStore.findItem(tomorrow.id)?.completed).toBe(false);
+    expect(remindersOf(alpha).findItem(first.id)?.completed).toBe(true);
+    expect(remindersOf(alpha).findItem(tomorrow.id)?.completed).toBe(false);
 
     await hardware("back");
     await until(alpha, runtime, View, (state) => state.reminder === 0);
@@ -447,7 +467,7 @@ describe("Calendar without a connected account", () => {
     const first = await saveReminder(alpha, { ...inputs, dueDate: "2026-11-24" });
     const tomorrow = await saveReminder(alpha, { ...inputs, dueDate: "2026-11-25" });
     const revision = first.revision + 1;
-    expect(remindersStore.findItem(first.id)).toMatchObject({ agentTaskId: `task-${first.id}`, revision });
+    expect(remindersOf(alpha).findItem(first.id)).toMatchObject({ agentTaskId: `task-${first.id}`, revision });
 
     await openReminder(running, /^Bring the blue notebook,/);
     expect(detail()).toContain("Alert at start");
@@ -456,16 +476,16 @@ describe("Calendar without a connected account", () => {
     const untilMs = world.now + 10 * 60_000;
     await vi.waitFor(() => expect(detail()).toContain("Snoozed until"));
     await vi.waitFor(() => expect(world.reminders.scheduled.get(first.id)).toMatchObject({ at: untilMs, dueAt: world.at(0, 9.5) }));
-    expect(remindersStore.findItem(first.id)).toMatchObject({ dueDate: first.dueDate, dueMinute: first.dueMinute, snoozedUntilMs: untilMs });
+    expect(remindersOf(alpha).findItem(first.id)).toMatchObject({ dueDate: first.dueDate, dueMinute: first.dueMinute, snoozedUntilMs: untilMs });
     expect(world.reminders.items.find((item) => item.id === first.id)?.snoozedUntilMs).toBe(untilMs);
-    expect(remindersStore.findItem(tomorrow.id)?.snoozedUntilMs).toBeNull();
+    expect(remindersOf(alpha).findItem(tomorrow.id)?.snoozedUntilMs).toBeNull();
     expect(world.reminders.items.find((item) => item.id === tomorrow.id)?.snoozedUntilMs).toBeNull();
 
-    const selected = remindersStore.specIdForItem(first.id);
+    const selected = remindersOf(alpha).specIdForItem(first.id);
     world.reminders.items = world.reminders.items.map((item) => item.id === first.id ? { ...item, revision: item.revision + 1 } : item);
     await press("Snooze reminder 10 minutes");
     await until(alpha, alpha.runtime, Alerts, (state) => state.entries.some((entry) => entry.id === selected && entry.attempt.outcome === "Refused"));
-    expect(remindersStore.findItem(first.id)).toMatchObject({ revision: revision + 1, snoozedUntilMs: untilMs });
+    expect(remindersOf(alpha).findItem(first.id)).toMatchObject({ revision: revision + 1, snoozedUntilMs: untilMs });
   });
 
   it('Saves the Calendar Reminders form once without adding a calendar event (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
@@ -482,7 +502,7 @@ describe("Calendar without a connected account", () => {
     await press("None");
     await fill("Notes", "Close the gate.");
     expect(document.querySelector('[aria-label="Location"]')).toBeNull();
-    expect(remindersStore.snapshot().snapshot.items).toHaveLength(0);
+    expect(remindersOf(alpha).snapshot().snapshot.items).toHaveLength(0);
     await press("Save event");
     await until(alpha, runtime, Editor, (state) => !state.shown && state.write.outcome === "Confirmed");
     await until(alpha, alpha.runtime, Reminders, (state) => state.write.outcome === "Confirmed");
@@ -514,14 +534,14 @@ describe("Calendar without a connected account", () => {
     await until(alpha, runtime, Editor, (state) => state.confirming === "ConfirmDiscard");
     await press("Discard");
     await until(alpha, runtime, Editor, (state) => state.form === "NoForm");
-    expect(remindersStore.snapshot().snapshot.items).toHaveLength(0);
+    expect(remindersOf(alpha).snapshot().snapshot.items).toHaveLength(0);
     await press("New event");
     await until(alpha, runtime, Editor, (state) => state.form === "NewEvent" && state.shown);
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe("");
   });
 
   it('Edits a dated reminder in Calendar without changing another reminder with the same title (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
-    const world = morning(false);
+    const world = morning(true);
     const running = await onReminders(world);
     const { alpha, runtime } = running;
     const input = { listId: DEFAULT_LIST_ID, title: "Bring the blue notebook", dueMinute: 570, alertMinutes: null };
@@ -535,11 +555,17 @@ describe("Calendar without a connected account", () => {
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Reminder time"]')?.value).toBe("09:30");
     await fill("Notes", "Take the earlier draft.");
     await fill("Reminder time", "10:15");
+    // spec/app/calendar/editor.md, "A saved form closes; a refused one keeps its edits to save again": an edit the phone never sent to the agent is not shown as saved
+    world.platform.agentCredentialMissing = true;
+    await press("Save event");
+    await until(alpha, runtime, Editor, (state) => state.shown && state.write.outcome === "Refused");
+    expect(remindersOf(alpha).findItem(selected.id)).toMatchObject({ notes: "The first draft is inside.", dueMinute: 570, revision: selected.revision });
+    world.platform.agentCredentialMissing = false;
     await press("Save event");
     await until(alpha, runtime, Editor, (state) => !state.shown && state.write.outcome === "Confirmed");
-    expect(remindersStore.findItem(selected.id)).toMatchObject({ notes: "Take the earlier draft.", dueMinute: 615, revision: selected.revision + 1 });
+    expect(remindersOf(alpha).findItem(selected.id)).toMatchObject({ notes: "Take the earlier draft.", dueMinute: 615, revision: selected.revision + 1 });
     expect(world.reminders.items.find((item) => item.id === selected.id)).toMatchObject({ notes: "Take the earlier draft.", dueMinute: 615 });
-    expect(remindersStore.findItem(other.id)).toMatchObject({ notes: "A different notebook.", dueMinute: 570, revision: other.revision });
+    expect(remindersOf(alpha).findItem(other.id)).toMatchObject({ notes: "A different notebook.", dueMinute: 570, revision: other.revision });
   });
 
   it("Reviews reopening the exact completed reminder without an alert (spec/app/calendar/reminderReopen.md, \"Story: Review reopening the selected reminder without an alert\")", async () => {

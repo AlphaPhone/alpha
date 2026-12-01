@@ -3,7 +3,8 @@ import type { RemindersSnapshot } from "@repo/launcher-records"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { fromAreas } from "../home/cards.vibe"
 import { dueInstantMs } from "./recurrence.ts"
-import { isItemOverdue, remindersStore } from "./store.ts"
+import { RemindersShelf } from "./shelf.vibe"
+import { isItemOverdue } from "./store.ts"
 
 /** The on-device copy of the resident reminder document. */
 export const snapshotKey = "alpha.reminders.snapshot@1"
@@ -23,8 +24,8 @@ export function pushToHomeAgenda(snapshot: RemindersSnapshot, hiddenIds: Readonl
 }
 
 /** Update the reminder document and notify its visible projections. */
-export effect function persistReminderSnapshot(snapshot: RemindersSnapshot, nowMs: number): void!!KeyValueStore.KeyValueStore {
-  const view = remindersStore.replace(snapshot)
+export effect function persistReminderSnapshot(snapshot: RemindersSnapshot, nowMs: number): void!!(KeyValueStore.KeyValueStore | RemindersShelf) {
+  const view = (try RemindersShelf).store.replace(snapshot)
   const encoded = Effect.try(() => JSON.stringify(view.snapshot)) catch () => undefined
   if (encoded !== undefined) try ignore((try KeyValueStore.KeyValueStore).set(snapshotKey, encoded))
   const numbers = Effect.try(() => JSON.stringify({ items: [...view.itemSpecIds], lists: [...view.listSpecIds] })) catch () => undefined

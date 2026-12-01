@@ -39,7 +39,7 @@ import {
 } from "lucide-react";
 import { Effect } from "effect";
 import { useState, useSyncExternalStore } from "react";
-import type { DeleteMode, Priority, SmartView, SortKey } from "../../gen/app__reminders.ts";
+import { type DeleteMode, offersDeleteItem, offersToggleComplete, type Priority, type SmartView, type SortKey } from "../../gen/app__reminders.ts";
 import { useMachine as useRemindersMachine } from "../../gen/app__reminders.react.ts";
 import type { Alpha, Resident, Shown } from "../runtime/ui.tsx";
 import { useTimed } from "../runtime/ui.tsx";
@@ -843,7 +843,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     const recurring = !item.completed && item.recurrence !== "none" && item.dueDate !== null;
     const nextDueDate = recurring && item.dueDate !== null ? advanceDueDate(item.dueDate, item.recurrence) : item.dueDate;
     const nextDueDay = civilDayFromString(nextDueDate) ?? (civilDayFromString(item.dueDate) ?? civilDayNumber(nowMs)) + 1;
-    return can({ type: "toggleComplete", itemId: specId, nextDueDay, at: nowMs });
+    return offersToggleComplete(state, specId, nextDueDay);
   };
   const canFlagItem = (item: ReminderItemRecord): boolean => {
     const specId = store.specIdForItem(item.id);
@@ -1028,7 +1028,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
         snapshot={snapshot}
         hiddenIds={hiddenIds}
         completedCount={counts.CompletedView}
-        canDeleteSelected={state.selectedId > 0 ? can({ type: "deleteItem", itemId: state.selectedId, at: nowMs }) : state.undo.holding !== "Held" && state.write.outcome !== "Sent"}
+        canDeleteSelected={state.selectedId === 0 || offersDeleteItem(state, state.selectedId)}
         listDialog={listDialog}
         canSubmitList={listDialog.editing ? canRenameListRecord(listDialog.editing) : canCreateList}
         deletingList={deletingList}

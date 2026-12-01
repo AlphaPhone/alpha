@@ -14,38 +14,37 @@ lemma FilterPartition<T>(p: T -> bool, q: T -> bool, xs: seq<T>)
   }
 }
 
-lemma SmartCountsHold(s: Reminders)
-  ensures alwaysSmartCountsConsistent(s)
+lemma lawSmartCountsConsistent_ensures(items: seq<ItemEntry>, clock: Clock)
+  ensures lawSmartCountsConsistent(items, clock) == true
 {
-  var vis := visibleItems(s);
-  var pOver := (it: ItemEntry) => isOverdue(it, s.today);
-  var pToday := (it: ItemEntry) => isToday(it, s.today);
+  var pOver := (it: ItemEntry) => isOverdue(it, clock);
+  var pToday := (it: ItemEntry) => isToday(it, clock);
   var pSched := (it: ItemEntry) => isScheduled(it);
   var pFlag := (it: ItemEntry) => isFlagged(it);
   var pAct := (it: ItemEntry) => isActive(it);
   var pComp := (it: ItemEntry) => it.completed;
-  ProofLib.FilterImpLength(pOver, pToday, vis);
-  ProofLib.FilterImpLength(pToday, pSched, vis);
-  ProofLib.FilterImpLength(pSched, pAct, vis);
-  ProofLib.FilterImpLength(pFlag, pAct, vis);
-  FilterPartition(pAct, pComp, vis);
-  assert smartCount(s, SmartView.OverdueView) == |ProofLib.Filter(pOver, vis)| by {
-    ProofLib.FilterSamePredicate((it: ItemEntry) => isOverdue(it, s.today), pOver, vis);
+  ProofLib.FilterImpLength(pOver, pToday, items);
+  ProofLib.FilterImpLength(pToday, pSched, items);
+  ProofLib.FilterImpLength(pSched, pAct, items);
+  ProofLib.FilterImpLength(pFlag, pAct, items);
+  FilterPartition(pAct, pComp, items);
+  assert smartCount(items, SmartView.OverdueView, clock) == |ProofLib.Filter(pOver, items)| by {
+    ProofLib.FilterSamePredicate((it: ItemEntry) => inSmartView(it, SmartView.OverdueView, clock), pOver, items);
   }
-  assert smartCount(s, SmartView.TodayView) == |ProofLib.Filter(pToday, vis)| by {
-    ProofLib.FilterSamePredicate((it: ItemEntry) => isToday(it, s.today), pToday, vis);
+  assert smartCount(items, SmartView.TodayView, clock) == |ProofLib.Filter(pToday, items)| by {
+    ProofLib.FilterSamePredicate((it: ItemEntry) => inSmartView(it, SmartView.TodayView, clock), pToday, items);
   }
-  assert smartCount(s, SmartView.ScheduledView) == |ProofLib.Filter(pSched, vis)| by {
-    ProofLib.FilterSamePredicate((it: ItemEntry) => isScheduled(it), pSched, vis);
+  assert smartCount(items, SmartView.ScheduledView, clock) == |ProofLib.Filter(pSched, items)| by {
+    ProofLib.FilterSamePredicate((it: ItemEntry) => inSmartView(it, SmartView.ScheduledView, clock), pSched, items);
   }
-  assert smartCount(s, SmartView.FlaggedView) == |ProofLib.Filter(pFlag, vis)| by {
-    ProofLib.FilterSamePredicate((it: ItemEntry) => isFlagged(it), pFlag, vis);
+  assert smartCount(items, SmartView.FlaggedView, clock) == |ProofLib.Filter(pFlag, items)| by {
+    ProofLib.FilterSamePredicate((it: ItemEntry) => inSmartView(it, SmartView.FlaggedView, clock), pFlag, items);
   }
-  assert smartCount(s, SmartView.AllView) == |ProofLib.Filter(pAct, vis)| by {
-    ProofLib.FilterSamePredicate((it: ItemEntry) => isActive(it), pAct, vis);
+  assert smartCount(items, SmartView.AllView, clock) == |ProofLib.Filter(pAct, items)| by {
+    ProofLib.FilterSamePredicate((it: ItemEntry) => inSmartView(it, SmartView.AllView, clock), pAct, items);
   }
-  assert smartCount(s, SmartView.CompletedView) == |ProofLib.Filter(pComp, vis)| by {
-    ProofLib.FilterSamePredicate((it: ItemEntry) => it.completed, pComp, vis);
+  assert smartCount(items, SmartView.CompletedView, clock) == |ProofLib.Filter(pComp, items)| by {
+    ProofLib.FilterSamePredicate((it: ItemEntry) => inSmartView(it, SmartView.CompletedView, clock), pComp, items);
   }
 }
 
@@ -195,30 +194,6 @@ lemma initialHolds_ensures()
   assert alwaysSelectedItemExists(s);
   assert alwaysHiddenExactlyWhileDeleteHeld(s);
   assert alwaysActiveCustomListExists(s);
-  assert alwaysSmartCountsConsistent(s) by {
-    SmartCountsHold(s);
-  }
-}
-
-lemma setToday_ensures(s: Reminders, day: int)
-  ensures (inv(s) ==> canSetToday(s, day) ==> alwaysDefaultListExists(setToday(s, day)))
-  ensures (inv(s) ==> canSetToday(s, day) ==> alwaysEveryItemWellFormed(setToday(s, day)))
-  ensures (inv(s) ==> canSetToday(s, day) ==> alwaysSelectedItemExists(setToday(s, day)))
-  ensures (inv(s) ==> canSetToday(s, day) ==> alwaysHiddenExactlyWhileDeleteHeld(setToday(s, day)))
-  ensures (inv(s) ==> canSetToday(s, day) ==> alwaysActiveCustomListExists(setToday(s, day)))
-  ensures (inv(s) ==> canSetToday(s, day) ==> alwaysSmartCountsConsistent(setToday(s, day)))
-  ensures (inv(s) ==> canSetToday(s, day) ==> stepBackShowsLists(s, "setToday", setToday(s, day)))
-  ensures (inv(s) ==> canSetToday(s, day) ==> stepLeavesOverview(s, "setToday", setToday(s, day)))
-  ensures (inv(s) ==> canSetToday(s, day) ==> stepDeleteOnlyOnExpire(s, "setToday", setToday(s, day), []))
-  ensures (inv(s) ==> canSetToday(s, day) ==> stepUndoRestoresExactState(s, "setToday", setToday(s, day)))
-  ensures (inv(s) ==> canSetToday(s, day) ==> stepDeleteListKeepsItemsValid(s, "setToday", setToday(s, day)))
-  ensures (inv(s) ==> canSetToday(s, day) ==> stepNoSentWriteAfterRestart(s, "setToday", setToday(s, day), []))
-  ensures (inv(s) ==> canSetToday(s, day) ==> stepRecurringCompleteAdvancesDue(s, "setToday", setToday(s, day)))
-
-{
-  if inv(s) && canSetToday(s, day) {
-    SmartCountsHold(setToday(s, day));
-  }
 }
 
 lemma createList_ensures(s: Reminders)
@@ -227,7 +202,6 @@ lemma createList_ensures(s: Reminders)
   ensures (inv(s) ==> canCreateList(s) ==> alwaysSelectedItemExists(createList(s).state))
   ensures (inv(s) ==> canCreateList(s) ==> alwaysHiddenExactlyWhileDeleteHeld(createList(s).state))
   ensures (inv(s) ==> canCreateList(s) ==> alwaysActiveCustomListExists(createList(s).state))
-  ensures (inv(s) ==> canCreateList(s) ==> alwaysSmartCountsConsistent(createList(s).state))
   ensures (inv(s) ==> canCreateList(s) ==> stepBackShowsLists(s, "createList", createList(s).state))
   ensures (inv(s) ==> canCreateList(s) ==> stepLeavesOverview(s, "createList", createList(s).state))
   ensures (inv(s) ==> canCreateList(s) ==> stepDeleteOnlyOnExpire(s, "createList", createList(s).state, createList(s).out))
@@ -251,7 +225,6 @@ lemma createList_ensures(s: Reminders)
       var l :| l in s.lists && l.id == it.listId;
       assert l in after.lists;
     }
-    SmartCountsHold(after);
   }
 }
 
@@ -261,7 +234,6 @@ lemma renameList_ensures(s: Reminders, listId: int)
   ensures (inv(s) ==> canRenameList(s, listId) ==> alwaysSelectedItemExists(renameList(s, listId).state))
   ensures (inv(s) ==> canRenameList(s, listId) ==> alwaysHiddenExactlyWhileDeleteHeld(renameList(s, listId).state))
   ensures (inv(s) ==> canRenameList(s, listId) ==> alwaysActiveCustomListExists(renameList(s, listId).state))
-  ensures (inv(s) ==> canRenameList(s, listId) ==> alwaysSmartCountsConsistent(renameList(s, listId).state))
   ensures (inv(s) ==> canRenameList(s, listId) ==> stepBackShowsLists(s, "renameList", renameList(s, listId).state))
   ensures (inv(s) ==> canRenameList(s, listId) ==> stepLeavesOverview(s, "renameList", renameList(s, listId).state))
   ensures (inv(s) ==> canRenameList(s, listId) ==> stepDeleteOnlyOnExpire(s, "renameList", renameList(s, listId).state, renameList(s, listId).out))
@@ -293,7 +265,6 @@ lemma renameList_ensures(s: Reminders, listId: int)
         assert s.lists[j] in s.lists && s.lists[j].id == id;
       }
     }
-    SmartCountsHold(after);
   }
 }
 
@@ -303,7 +274,6 @@ lemma deleteList_ensures(s: Reminders, listId: int, mode: DeleteMode)
   ensures (inv(s) ==> canDeleteList(s, listId) ==> alwaysSelectedItemExists(deleteList(s, listId, mode).state))
   ensures (inv(s) ==> canDeleteList(s, listId) ==> alwaysHiddenExactlyWhileDeleteHeld(deleteList(s, listId, mode).state))
   ensures (inv(s) ==> canDeleteList(s, listId) ==> alwaysActiveCustomListExists(deleteList(s, listId, mode).state))
-  ensures (inv(s) ==> canDeleteList(s, listId) ==> alwaysSmartCountsConsistent(deleteList(s, listId, mode).state))
   ensures (inv(s) ==> canDeleteList(s, listId) ==> stepBackShowsLists(s, "deleteList", deleteList(s, listId, mode).state))
   ensures (inv(s) ==> canDeleteList(s, listId) ==> stepLeavesOverview(s, "deleteList", deleteList(s, listId, mode).state))
   ensures (inv(s) ==> canDeleteList(s, listId) ==> stepDeleteOnlyOnExpire(s, "deleteList", deleteList(s, listId, mode).state, deleteList(s, listId, mode).out))
@@ -346,7 +316,6 @@ lemma deleteList_ensures(s: Reminders, listId: int, mode: DeleteMode)
       }
       ItemsCountsFromUnique(after.items);
     }
-    SmartCountsHold(after);
   }
 }
 
@@ -356,7 +325,6 @@ lemma createItem_ensures(s: Reminders, spec: ItemSpec)
   ensures (inv(s) ==> canCreateItem(s, spec) ==> alwaysSelectedItemExists(createItem(s, spec).state))
   ensures (inv(s) ==> canCreateItem(s, spec) ==> alwaysHiddenExactlyWhileDeleteHeld(createItem(s, spec).state))
   ensures (inv(s) ==> canCreateItem(s, spec) ==> alwaysActiveCustomListExists(createItem(s, spec).state))
-  ensures (inv(s) ==> canCreateItem(s, spec) ==> alwaysSmartCountsConsistent(createItem(s, spec).state))
   ensures (inv(s) ==> canCreateItem(s, spec) ==> stepBackShowsLists(s, "createItem", createItem(s, spec).state))
   ensures (inv(s) ==> canCreateItem(s, spec) ==> stepLeavesOverview(s, "createItem", createItem(s, spec).state))
   ensures (inv(s) ==> canCreateItem(s, spec) ==> stepDeleteOnlyOnExpire(s, "createItem", createItem(s, spec).state, createItem(s, spec).out))
@@ -373,7 +341,6 @@ lemma createItem_ensures(s: Reminders, spec: ItemSpec)
     assert after.items == s.items + [created];
     ProofLib.DistinctByConcat(s.items, [created], (it: ItemEntry) => it.id);
     ItemsCountsFromUnique(after.items);
-    SmartCountsHold(after);
   }
 }
 
@@ -383,7 +350,6 @@ lemma updateItem_ensures(s: Reminders, itemId: int, spec: ItemSpec)
   ensures (inv(s) ==> canUpdateItem(s, itemId, spec) ==> alwaysSelectedItemExists(updateItem(s, itemId, spec).state))
   ensures (inv(s) ==> canUpdateItem(s, itemId, spec) ==> alwaysHiddenExactlyWhileDeleteHeld(updateItem(s, itemId, spec).state))
   ensures (inv(s) ==> canUpdateItem(s, itemId, spec) ==> alwaysActiveCustomListExists(updateItem(s, itemId, spec).state))
-  ensures (inv(s) ==> canUpdateItem(s, itemId, spec) ==> alwaysSmartCountsConsistent(updateItem(s, itemId, spec).state))
   ensures (inv(s) ==> canUpdateItem(s, itemId, spec) ==> stepBackShowsLists(s, "updateItem", updateItem(s, itemId, spec).state))
   ensures (inv(s) ==> canUpdateItem(s, itemId, spec) ==> stepLeavesOverview(s, "updateItem", updateItem(s, itemId, spec).state))
   ensures (inv(s) ==> canUpdateItem(s, itemId, spec) ==> stepDeleteOnlyOnExpire(s, "updateItem", updateItem(s, itemId, spec).state, updateItem(s, itemId, spec).out))
@@ -401,7 +367,6 @@ lemma updateItem_ensures(s: Reminders, itemId: int, spec: ItemSpec)
     PutItemPreserves(s.items, s.lists, s.nextItemId, updated);
     var after := updateItem(s, itemId, spec).state;
     ItemsCountsFromUnique(after.items);
-    SmartCountsHold(after);
   }
 }
 
@@ -411,7 +376,6 @@ lemma toggleFlag_ensures(s: Reminders, itemId: int)
   ensures (inv(s) ==> canToggleFlag(s, itemId) ==> alwaysSelectedItemExists(toggleFlag(s, itemId).state))
   ensures (inv(s) ==> canToggleFlag(s, itemId) ==> alwaysHiddenExactlyWhileDeleteHeld(toggleFlag(s, itemId).state))
   ensures (inv(s) ==> canToggleFlag(s, itemId) ==> alwaysActiveCustomListExists(toggleFlag(s, itemId).state))
-  ensures (inv(s) ==> canToggleFlag(s, itemId) ==> alwaysSmartCountsConsistent(toggleFlag(s, itemId).state))
   ensures (inv(s) ==> canToggleFlag(s, itemId) ==> stepBackShowsLists(s, "toggleFlag", toggleFlag(s, itemId).state))
   ensures (inv(s) ==> canToggleFlag(s, itemId) ==> stepLeavesOverview(s, "toggleFlag", toggleFlag(s, itemId).state))
   ensures (inv(s) ==> canToggleFlag(s, itemId) ==> stepDeleteOnlyOnExpire(s, "toggleFlag", toggleFlag(s, itemId).state, toggleFlag(s, itemId).out))
@@ -429,7 +393,6 @@ lemma toggleFlag_ensures(s: Reminders, itemId: int)
     PutItemPreserves(s.items, s.lists, s.nextItemId, updated);
     var after := toggleFlag(s, itemId).state;
     ItemsCountsFromUnique(after.items);
-    SmartCountsHold(after);
   }
 }
 
@@ -439,7 +402,6 @@ lemma adoptReopened_ensures(s: Reminders, itemId: int, dueDay: int, dueMinute: i
   ensures (inv(s) ==> canAdoptReopened(s, itemId, dueDay, dueMinute) ==> alwaysSelectedItemExists(adoptReopened(s, itemId, dueDay, dueMinute)))
   ensures (inv(s) ==> canAdoptReopened(s, itemId, dueDay, dueMinute) ==> alwaysHiddenExactlyWhileDeleteHeld(adoptReopened(s, itemId, dueDay, dueMinute)))
   ensures (inv(s) ==> canAdoptReopened(s, itemId, dueDay, dueMinute) ==> alwaysActiveCustomListExists(adoptReopened(s, itemId, dueDay, dueMinute)))
-  ensures (inv(s) ==> canAdoptReopened(s, itemId, dueDay, dueMinute) ==> alwaysSmartCountsConsistent(adoptReopened(s, itemId, dueDay, dueMinute)))
   ensures (inv(s) ==> canAdoptReopened(s, itemId, dueDay, dueMinute) ==> stepBackShowsLists(s, "adoptReopened", adoptReopened(s, itemId, dueDay, dueMinute)))
   ensures (inv(s) ==> canAdoptReopened(s, itemId, dueDay, dueMinute) ==> stepLeavesOverview(s, "adoptReopened", adoptReopened(s, itemId, dueDay, dueMinute)))
   ensures (inv(s) ==> canAdoptReopened(s, itemId, dueDay, dueMinute) ==> stepDeleteOnlyOnExpire(s, "adoptReopened", adoptReopened(s, itemId, dueDay, dueMinute), []))
@@ -473,7 +435,6 @@ lemma adoptReopened_ensures(s: Reminders, itemId: int, dueDay: int, dueMinute: i
       }
     }
     ItemsCountsFromUnique(after.items);
-    SmartCountsHold(after);
   }
 }
 
@@ -483,7 +444,6 @@ lemma moveItem_ensures(s: Reminders, itemId: int, targetListId: int)
   ensures (inv(s) ==> canMoveItem(s, itemId, targetListId) ==> alwaysSelectedItemExists(moveItem(s, itemId, targetListId).state))
   ensures (inv(s) ==> canMoveItem(s, itemId, targetListId) ==> alwaysHiddenExactlyWhileDeleteHeld(moveItem(s, itemId, targetListId).state))
   ensures (inv(s) ==> canMoveItem(s, itemId, targetListId) ==> alwaysActiveCustomListExists(moveItem(s, itemId, targetListId).state))
-  ensures (inv(s) ==> canMoveItem(s, itemId, targetListId) ==> alwaysSmartCountsConsistent(moveItem(s, itemId, targetListId).state))
   ensures (inv(s) ==> canMoveItem(s, itemId, targetListId) ==> stepBackShowsLists(s, "moveItem", moveItem(s, itemId, targetListId).state))
   ensures (inv(s) ==> canMoveItem(s, itemId, targetListId) ==> stepLeavesOverview(s, "moveItem", moveItem(s, itemId, targetListId).state))
   ensures (inv(s) ==> canMoveItem(s, itemId, targetListId) ==> stepDeleteOnlyOnExpire(s, "moveItem", moveItem(s, itemId, targetListId).state, moveItem(s, itemId, targetListId).out))
@@ -501,7 +461,6 @@ lemma moveItem_ensures(s: Reminders, itemId: int, targetListId: int)
     PutItemPreserves(s.items, s.lists, s.nextItemId, updated);
     var after := moveItem(s, itemId, targetListId).state;
     ItemsCountsFromUnique(after.items);
-    SmartCountsHold(after);
   }
 }
 
@@ -511,7 +470,6 @@ lemma toggleComplete_ensures(s: Reminders, itemId: int, nextDueDay: int, at: int
   ensures (inv(s) ==> canToggleComplete(s, itemId, nextDueDay) ==> alwaysSelectedItemExists(toggleComplete(s, itemId, nextDueDay, at).state))
   ensures (inv(s) ==> canToggleComplete(s, itemId, nextDueDay) ==> alwaysHiddenExactlyWhileDeleteHeld(toggleComplete(s, itemId, nextDueDay, at).state))
   ensures (inv(s) ==> canToggleComplete(s, itemId, nextDueDay) ==> alwaysActiveCustomListExists(toggleComplete(s, itemId, nextDueDay, at).state))
-  ensures (inv(s) ==> canToggleComplete(s, itemId, nextDueDay) ==> alwaysSmartCountsConsistent(toggleComplete(s, itemId, nextDueDay, at).state))
   ensures (inv(s) ==> canToggleComplete(s, itemId, nextDueDay) ==> stepBackShowsLists(s, "toggleComplete", toggleComplete(s, itemId, nextDueDay, at).state))
   ensures (inv(s) ==> canToggleComplete(s, itemId, nextDueDay) ==> stepLeavesOverview(s, "toggleComplete", toggleComplete(s, itemId, nextDueDay, at).state))
   ensures (inv(s) ==> canToggleComplete(s, itemId, nextDueDay) ==> stepDeleteOnlyOnExpire(s, "toggleComplete", toggleComplete(s, itemId, nextDueDay, at).state, toggleComplete(s, itemId, nextDueDay, at).out))
@@ -531,7 +489,6 @@ lemma toggleComplete_ensures(s: Reminders, itemId: int, nextDueDay: int, at: int
     var after := toggleComplete(s, itemId, nextDueDay, at).state;
     ItemsCountsFromUnique(after.items);
     ItemOfUnique(after.items, updated);
-    SmartCountsHold(after);
   }
 }
 
@@ -541,7 +498,6 @@ lemma deleteItem_ensures(s: Reminders, itemId: int, at: int)
   ensures (inv(s) ==> canDeleteItem(s, itemId) ==> alwaysSelectedItemExists(deleteItem(s, itemId, at).state))
   ensures (inv(s) ==> canDeleteItem(s, itemId) ==> alwaysHiddenExactlyWhileDeleteHeld(deleteItem(s, itemId, at).state))
   ensures (inv(s) ==> canDeleteItem(s, itemId) ==> alwaysActiveCustomListExists(deleteItem(s, itemId, at).state))
-  ensures (inv(s) ==> canDeleteItem(s, itemId) ==> alwaysSmartCountsConsistent(deleteItem(s, itemId, at).state))
   ensures (inv(s) ==> canDeleteItem(s, itemId) ==> stepBackShowsLists(s, "deleteItem", deleteItem(s, itemId, at).state))
   ensures (inv(s) ==> canDeleteItem(s, itemId) ==> stepLeavesOverview(s, "deleteItem", deleteItem(s, itemId, at).state))
   ensures (inv(s) ==> canDeleteItem(s, itemId) ==> stepDeleteOnlyOnExpire(s, "deleteItem", deleteItem(s, itemId, at).state, deleteItem(s, itemId, at).out))
@@ -552,7 +508,6 @@ lemma deleteItem_ensures(s: Reminders, itemId: int, at: int)
 
 {
   if inv(s) && canDeleteItem(s, itemId) {
-    SmartCountsHold(deleteItem(s, itemId, at).state);
   }
 }
 
@@ -562,7 +517,6 @@ lemma undoAction_ensures(s: Reminders, now: int)
   ensures (inv(s) ==> canUndoAction(s, now) ==> alwaysSelectedItemExists(undoAction(s, now).state))
   ensures (inv(s) ==> canUndoAction(s, now) ==> alwaysHiddenExactlyWhileDeleteHeld(undoAction(s, now).state))
   ensures (inv(s) ==> canUndoAction(s, now) ==> alwaysActiveCustomListExists(undoAction(s, now).state))
-  ensures (inv(s) ==> canUndoAction(s, now) ==> alwaysSmartCountsConsistent(undoAction(s, now).state))
   ensures (inv(s) ==> canUndoAction(s, now) ==> stepBackShowsLists(s, "undoAction", undoAction(s, now).state))
   ensures (inv(s) ==> canUndoAction(s, now) ==> stepLeavesOverview(s, "undoAction", undoAction(s, now).state))
   ensures (inv(s) ==> canUndoAction(s, now) ==> stepDeleteOnlyOnExpire(s, "undoAction", undoAction(s, now).state, undoAction(s, now).out))
@@ -583,7 +537,6 @@ lemma undoAction_ensures(s: Reminders, now: int)
       ItemsCountsFromUnique(after.items);
       ItemOfUnique(after.items, restored);
     }
-    SmartCountsHold(after);
   }
 }
 
@@ -593,7 +546,6 @@ lemma expireUndo_ensures(s: Reminders, now: int)
   ensures (inv(s) ==> canExpireUndo(s, now) ==> alwaysSelectedItemExists(expireUndo(s, now).state))
   ensures (inv(s) ==> canExpireUndo(s, now) ==> alwaysHiddenExactlyWhileDeleteHeld(expireUndo(s, now).state))
   ensures (inv(s) ==> canExpireUndo(s, now) ==> alwaysActiveCustomListExists(expireUndo(s, now).state))
-  ensures (inv(s) ==> canExpireUndo(s, now) ==> alwaysSmartCountsConsistent(expireUndo(s, now).state))
   ensures (inv(s) ==> canExpireUndo(s, now) ==> stepBackShowsLists(s, "expireUndo", expireUndo(s, now).state))
   ensures (inv(s) ==> canExpireUndo(s, now) ==> stepLeavesOverview(s, "expireUndo", expireUndo(s, now).state))
   ensures (inv(s) ==> canExpireUndo(s, now) ==> stepDeleteOnlyOnExpire(s, "expireUndo", expireUndo(s, now).state, expireUndo(s, now).out))
@@ -616,7 +568,6 @@ lemma expireUndo_ensures(s: Reminders, now: int)
         ProofLib.FilterMember(p, s.items, sel);
       }
     }
-    SmartCountsHold(after);
   }
 }
 
@@ -626,7 +577,6 @@ lemma settleUndo_ensures(s: Reminders)
   ensures (inv(s) ==> canSettleUndo(s) ==> alwaysSelectedItemExists(settleUndo(s).state))
   ensures (inv(s) ==> canSettleUndo(s) ==> alwaysHiddenExactlyWhileDeleteHeld(settleUndo(s).state))
   ensures (inv(s) ==> canSettleUndo(s) ==> alwaysActiveCustomListExists(settleUndo(s).state))
-  ensures (inv(s) ==> canSettleUndo(s) ==> alwaysSmartCountsConsistent(settleUndo(s).state))
   ensures (inv(s) ==> canSettleUndo(s) ==> stepBackShowsLists(s, "settleUndo", settleUndo(s).state))
   ensures (inv(s) ==> canSettleUndo(s) ==> stepLeavesOverview(s, "settleUndo", settleUndo(s).state))
   ensures (inv(s) ==> canSettleUndo(s) ==> stepDeleteOnlyOnExpire(s, "settleUndo", settleUndo(s).state, settleUndo(s).out))
@@ -649,7 +599,6 @@ lemma settleUndo_ensures(s: Reminders)
         ProofLib.FilterMember(p, s.items, sel);
       }
     }
-    SmartCountsHold(after);
   }
 }
 
@@ -659,7 +608,6 @@ lemma ownerChanged_ensures(s: Reminders, owner: int)
   ensures (inv(s) ==> canOwnerChanged(s, owner) ==> alwaysSelectedItemExists(ownerChanged(s, owner)))
   ensures (inv(s) ==> canOwnerChanged(s, owner) ==> alwaysHiddenExactlyWhileDeleteHeld(ownerChanged(s, owner)))
   ensures (inv(s) ==> canOwnerChanged(s, owner) ==> alwaysActiveCustomListExists(ownerChanged(s, owner)))
-  ensures (inv(s) ==> canOwnerChanged(s, owner) ==> alwaysSmartCountsConsistent(ownerChanged(s, owner)))
   ensures (inv(s) ==> canOwnerChanged(s, owner) ==> stepBackShowsLists(s, "ownerChanged", ownerChanged(s, owner)))
   ensures (inv(s) ==> canOwnerChanged(s, owner) ==> stepLeavesOverview(s, "ownerChanged", ownerChanged(s, owner)))
   ensures (inv(s) ==> canOwnerChanged(s, owner) ==> stepDeleteOnlyOnExpire(s, "ownerChanged", ownerChanged(s, owner), []))
@@ -673,7 +621,6 @@ lemma ownerChanged_ensures(s: Reminders, owner: int)
     var after := ownerChanged(s, owner);
     ListsCountsFromUnique(after.lists);
     ListOfUnique(after.lists, defaultList);
-    SmartCountsHold(after);
   }
 }
 
@@ -683,7 +630,6 @@ lemma clearCompleted_ensures(s: Reminders)
   ensures (inv(s) ==> canClearCompleted(s) ==> alwaysSelectedItemExists(clearCompleted(s).state))
   ensures (inv(s) ==> canClearCompleted(s) ==> alwaysHiddenExactlyWhileDeleteHeld(clearCompleted(s).state))
   ensures (inv(s) ==> canClearCompleted(s) ==> alwaysActiveCustomListExists(clearCompleted(s).state))
-  ensures (inv(s) ==> canClearCompleted(s) ==> alwaysSmartCountsConsistent(clearCompleted(s).state))
   ensures (inv(s) ==> canClearCompleted(s) ==> stepBackShowsLists(s, "clearCompleted", clearCompleted(s).state))
   ensures (inv(s) ==> canClearCompleted(s) ==> stepLeavesOverview(s, "clearCompleted", clearCompleted(s).state))
   ensures (inv(s) ==> canClearCompleted(s) ==> stepDeleteOnlyOnExpire(s, "clearCompleted", clearCompleted(s).state, clearCompleted(s).out))
@@ -700,7 +646,6 @@ lemma clearCompleted_ensures(s: Reminders)
     ProofLib.FilterKeepsDistinctBy(p, s.items, (it: ItemEntry) => it.id);
     ProofLib.FilterSubset(p, s.items);
     ItemsCountsFromUnique(after.items);
-    SmartCountsHold(after);
   }
 }
 
@@ -710,7 +655,6 @@ lemma reopen_ensures(s: Reminders)
   ensures (inv(s) ==> alwaysSelectedItemExists(reopen(s).state))
   ensures (inv(s) ==> alwaysHiddenExactlyWhileDeleteHeld(reopen(s).state))
   ensures (inv(s) ==> alwaysActiveCustomListExists(reopen(s).state))
-  ensures (inv(s) ==> alwaysSmartCountsConsistent(reopen(s).state))
   ensures (inv(s) ==> stepBackShowsLists(s, "reopen", reopen(s).state))
   ensures (inv(s) ==> stepLeavesOverview(s, "reopen", reopen(s).state))
   ensures (inv(s) ==> stepDeleteOnlyOnExpire(s, "reopen", reopen(s).state, reopen(s).out))
@@ -729,7 +673,6 @@ lemma reopen_ensures(s: Reminders)
       var idx := if s.sync.status.Loading? then 1 else 0;
       assert moved.out[idx] in moved.out && moved.out[idx] == WakeUndo(s.undo.until);
     }
-    SmartCountsHold(moved.state);
   }
 }
 
@@ -739,7 +682,6 @@ lemma takeList_ensures(s: Reminders, listId: int)
   ensures (inv(s) ==> canTakeList(s, listId) ==> alwaysSelectedItemExists(takeList(s, listId)))
   ensures (inv(s) ==> canTakeList(s, listId) ==> alwaysHiddenExactlyWhileDeleteHeld(takeList(s, listId)))
   ensures (inv(s) ==> canTakeList(s, listId) ==> alwaysActiveCustomListExists(takeList(s, listId)))
-  ensures (inv(s) ==> canTakeList(s, listId) ==> alwaysSmartCountsConsistent(takeList(s, listId)))
   ensures (inv(s) ==> canTakeList(s, listId) ==> stepBackShowsLists(s, "takeList", takeList(s, listId)))
   ensures (inv(s) ==> canTakeList(s, listId) ==> stepLeavesOverview(s, "takeList", takeList(s, listId)))
   ensures (inv(s) ==> canTakeList(s, listId) ==> stepDeleteOnlyOnExpire(s, "takeList", takeList(s, listId), []))
@@ -764,7 +706,6 @@ lemma takeList_ensures(s: Reminders, listId: int)
       var l :| l in s.lists && l.id == it.listId;
       assert l in after.lists;
     }
-    SmartCountsHold(after);
   }
 }
 
@@ -774,7 +715,6 @@ lemma takeItem_ensures(s: Reminders, itemId: int, spec: ItemSpec, completed: boo
   ensures (inv(s) ==> canTakeItem(s, itemId, spec, completed) ==> alwaysSelectedItemExists(takeItem(s, itemId, spec, completed)))
   ensures (inv(s) ==> canTakeItem(s, itemId, spec, completed) ==> alwaysHiddenExactlyWhileDeleteHeld(takeItem(s, itemId, spec, completed)))
   ensures (inv(s) ==> canTakeItem(s, itemId, spec, completed) ==> alwaysActiveCustomListExists(takeItem(s, itemId, spec, completed)))
-  ensures (inv(s) ==> canTakeItem(s, itemId, spec, completed) ==> alwaysSmartCountsConsistent(takeItem(s, itemId, spec, completed)))
   ensures (inv(s) ==> canTakeItem(s, itemId, spec, completed) ==> stepBackShowsLists(s, "takeItem", takeItem(s, itemId, spec, completed)))
   ensures (inv(s) ==> canTakeItem(s, itemId, spec, completed) ==> stepLeavesOverview(s, "takeItem", takeItem(s, itemId, spec, completed)))
   ensures (inv(s) ==> canTakeItem(s, itemId, spec, completed) ==> stepDeleteOnlyOnExpire(s, "takeItem", takeItem(s, itemId, spec, completed), []))
@@ -804,7 +744,6 @@ lemma takeItem_ensures(s: Reminders, itemId: int, spec: ItemSpec, completed: boo
       }
     }
     ItemsCountsFromUnique(after.items);
-    SmartCountsHold(after);
   }
 }
 
@@ -814,7 +753,6 @@ lemma forgetItem_ensures(s: Reminders, itemId: int)
   ensures (inv(s) ==> canForgetItem(s, itemId) ==> alwaysSelectedItemExists(forgetItem(s, itemId)))
   ensures (inv(s) ==> canForgetItem(s, itemId) ==> alwaysHiddenExactlyWhileDeleteHeld(forgetItem(s, itemId)))
   ensures (inv(s) ==> canForgetItem(s, itemId) ==> alwaysActiveCustomListExists(forgetItem(s, itemId)))
-  ensures (inv(s) ==> canForgetItem(s, itemId) ==> alwaysSmartCountsConsistent(forgetItem(s, itemId)))
   ensures (inv(s) ==> canForgetItem(s, itemId) ==> stepBackShowsLists(s, "forgetItem", forgetItem(s, itemId)))
   ensures (inv(s) ==> canForgetItem(s, itemId) ==> stepLeavesOverview(s, "forgetItem", forgetItem(s, itemId)))
   ensures (inv(s) ==> canForgetItem(s, itemId) ==> stepDeleteOnlyOnExpire(s, "forgetItem", forgetItem(s, itemId), []))
@@ -835,7 +773,6 @@ lemma forgetItem_ensures(s: Reminders, itemId: int)
       var it :| it in s.items && it.id == id;
       ProofLib.FilterMember(p, s.items, it);
     }
-    SmartCountsHold(after);
   }
 }
 
@@ -845,7 +782,6 @@ lemma applySync_ensures(s: Reminders, syncedLists: seq<ListEntry>, nextListId: i
   ensures (inv(s) ==> canApplySync(s, syncedLists, nextListId, syncedItems, nextItemId) ==> alwaysSelectedItemExists(applySync(s, syncedLists, nextListId, syncedItems, nextItemId)))
   ensures (inv(s) ==> canApplySync(s, syncedLists, nextListId, syncedItems, nextItemId) ==> alwaysHiddenExactlyWhileDeleteHeld(applySync(s, syncedLists, nextListId, syncedItems, nextItemId)))
   ensures (inv(s) ==> canApplySync(s, syncedLists, nextListId, syncedItems, nextItemId) ==> alwaysActiveCustomListExists(applySync(s, syncedLists, nextListId, syncedItems, nextItemId)))
-  ensures (inv(s) ==> canApplySync(s, syncedLists, nextListId, syncedItems, nextItemId) ==> alwaysSmartCountsConsistent(applySync(s, syncedLists, nextListId, syncedItems, nextItemId)))
   ensures (inv(s) ==> canApplySync(s, syncedLists, nextListId, syncedItems, nextItemId) ==> stepBackShowsLists(s, "applySync", applySync(s, syncedLists, nextListId, syncedItems, nextItemId)))
   ensures (inv(s) ==> canApplySync(s, syncedLists, nextListId, syncedItems, nextItemId) ==> stepLeavesOverview(s, "applySync", applySync(s, syncedLists, nextListId, syncedItems, nextItemId)))
   ensures (inv(s) ==> canApplySync(s, syncedLists, nextListId, syncedItems, nextItemId) ==> stepDeleteOnlyOnExpire(s, "applySync", applySync(s, syncedLists, nextListId, syncedItems, nextItemId), []))
@@ -856,6 +792,5 @@ lemma applySync_ensures(s: Reminders, syncedLists: seq<ListEntry>, nextListId: i
 
 {
   if inv(s) && canApplySync(s, syncedLists, nextListId, syncedItems, nextItemId) {
-    SmartCountsHold(applySync(s, syncedLists, nextListId, syncedItems, nextItemId));
   }
 }

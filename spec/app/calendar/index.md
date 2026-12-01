@@ -306,17 +306,20 @@ pure def goToday(s: Calendar): Viewed = readFor(s.today, s)
 
 ### When the date changes, a calendar on today moves to the new today, and any other day stays the same date
 
-The shell says when a new day begins. The calendar then reads the new day;
-a day the owner picked keeps meaning that date.
+The shell says when the date changes: forward at midnight, or back when the
+phone moves to a time zone where it is still the day before, as Calendar
+comes in front. The calendar then reads the new day; a day the owner picked
+keeps meaning that date. Only a change of date moves today.
 
 ```quint
-pure def canDayBegins(s: Calendar, day: int): bool = day > s.today
+pure def canDayBegins(s: Calendar, day: int): bool = day != s.today
 
 pure def dayBegins(s: Calendar, day: int): Viewed =
   val dated = { ...s, today: day }
   if (s.anchor == s.today or s.layout == Agenda) readFor(day, dated) else { state: dated, out: List() }
 
-pure def stepTodayNeverGoesBack(before: Calendar, after: Calendar): bool = after.today >= before.today
+pure def stepTodayMovesOnlyWhenTheDateChanges(before: Calendar, via: str, after: Calendar): bool =
+  after.today != before.today implies via == "dayBegins"
 ```
 
 ### A screen that narrows shows one day instead of several

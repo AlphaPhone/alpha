@@ -6,7 +6,7 @@ import type { Event, ReopenEffect } from "../../gen/app__calendar__reminderReope
 import { say } from "../notices/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { reopenDatedReminder } from "../reminders/reminders.vibe"
-import { remindersStore } from "../reminders/store.ts"
+import { RemindersShelf } from "../reminders/shelf.vibe"
 import { answer, contained, reacting, started, together } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 
@@ -20,7 +20,7 @@ effect function stillSelected(id: number) {
 /** Offer the visible completed selection and remember the due time the confirmation will bind. */
 export effect function reviewReopening(id: number, reminderKey: string, revision: number, due: number) {
   if (!(try stillSelected(id))) return
-  const view = remindersStore.snapshot()
+  const view = (try RemindersShelf).store.snapshot()
   const item = view.snapshot.items.find((row) => row.id === reminderKey)
   if (item?.revision !== revision || !item.completed || item.recurrence !== "none" || view.hiddenIds.has(reminderKey)) return
   const now = try (try Time).now()

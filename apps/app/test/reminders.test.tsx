@@ -63,6 +63,7 @@ const labelled = (name: string) => {
 
 interface AgentRecorder {
   snapshot: RemindersSnapshot;
+  refuseWrites?: number;
   readonly calls: { readonly method: string; readonly path: string; readonly query: string; readonly key: string | undefined; readonly body: Record<string, unknown> }[];
 }
 
@@ -85,6 +86,9 @@ function makeFakeAgentReminders(initialNowMs: number, held: readonly ReminderIte
       }
       if (path === "/api/auth/me" && method === "GET") {
         return HttpClientResponse.fromWeb(request, Response.json({ identity: { id: "local-agent", kind: "owner" }, access: { role: "OWNER", mode: "local" } }));
+      }
+      if (recorder.refuseWrites !== undefined && method !== "GET" && path.startsWith("/api/alpha/reminders")) {
+        return HttpClientResponse.fromWeb(request, Response.json({ error: "reminders_unavailable" }, { status: recorder.refuseWrites }));
       }
       if (path === "/api/alpha/reminders" && method === "GET") {
         return HttpClientResponse.fromWeb(request, new Response(JSON.stringify(recorder.snapshot), { status: 200, headers: { "content-type": "application/json" } }));
@@ -344,6 +348,17 @@ describe("Reminders full journeys", () => {
     expect(counts.AllView).toBe(2);
     expect(counts.CompletedView).toBe(0);
 
+    // spec/app/reminders/index.md, "Smart-list counts stay mathematically consistent across Overdue, Today, Scheduled, Flagged, All and Completed": a reminder whose time today has come is overdue on the screen
+    const at = new Date(world.now);
+    prev = await writeId();
+    await runtime.runPromise(createReminderItem({ listId: errands!.id, title: "Call the bank", dueDate: today, dueMinute: Math.max(0, at.getHours() * 60 + at.getMinutes() - 30) }));
+    await waitConfirmedAfter(prev);
+    const tiles = Object.fromEntries([...document.querySelectorAll('section[aria-label="Smart lists"] button')].map((tile) => [tile.textContent?.replace(/^\d+/, ""), Number(/^\d+/.exec(tile.textContent ?? "")?.[0])]));
+    expect(tiles).toMatchObject({ Overdue: 2, Today: 3, Scheduled: 3, All: 3 });
+    await press(/^\d+Overdue$/);
+    expect(document.body.textContent).toContain("Call the bank");
+    await press("All lists");
+
     // spec/app/reminders/index.md, "Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid": live search across notes and subtasks
     await fill("Search reminders", "Dafny");
     expect(document.body.textContent).toContain("Ship Alpha Reminders");
@@ -459,6 +474,29 @@ describe("Reminders full journeys", () => {
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Released" && s.write.outcome === "Confirmed");
     expect(recorder.snapshot.items.filter((item) => item.id === first!.id || item.id === second!.id)).toEqual([]);
 
+    // spec/app/reminders/index.md, "Completing or deleting a reminder is offered while an Undo is held or a write is answered, as the change waits its turn": the owner checks off and deletes one reminder after another
+    const cat = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Feed the cat" }));
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === "Confirmed");
+    const letter = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Post the letter" }));
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === "Confirmed");
+    const bin = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Empty the bin" }));
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === "Confirmed");
+    await press(/^\d+All$/);
+    await press("Complete Feed the cat");
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Held" && s.write.outcome === "Confirmed");
+    expect(button("Complete Post the letter")?.disabled).toBe(false);
+    await press("Complete Post the letter");
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Held" && s.undoData.kind === "UndoComplete" && s.write.outcome === "Confirmed"
+      && recorder.snapshot.items.some((item) => item.id === letter!.id && item.completed));
+    await press(/^Empty the bin/);
+    await until(alpha, runtime, Editor, (s) => s.open);
+    expect(button("Delete")?.disabled).toBe(false);
+    await pressOnTop("Delete");
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Held" && s.undoData.kind === "UndoDelete");
+    expect({ completed: recorder.snapshot.items.filter((item) => item.id === cat!.id || item.id === letter!.id).map((item) => item.completed), hidden: [...storeView().hiddenIds] })
+      .toEqual({ completed: [true, true], hidden: [bin!.id] });
+    await press("All lists");
+
     // spec/app/reminders/index.md, "A reminder the agent holds is one the owner can complete, delete and undo, wherever it was made": three fast changes run in turn, each with its own write
     const gone = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Old list" }));
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === "Confirmed");
@@ -495,6 +533,33 @@ describe("Reminders full journeys", () => {
       sent: recorder.calls.some((call) => call.method === "POST" && call.path === "/api/alpha/reminders/items"),
       said: document.body.textContent?.includes("Reminders holds 200 reminders. Delete one to add another."),
     }).toEqual({ made: undefined, kept: false, sent: false, said: true });
+  });
+
+  // spec/app/reminders/index.md, "A write ends as the agent answered it, a completion the agent refused is put back and its Undo goes, and a write the agent did not confirm reads the agent's reminders again"
+  it("a change the agent refuses goes away at once and says so, and one it may have kept shows what the agent holds", async () => {
+    const { recorder, alpha, runtime, storeView } = await launchReminders(baseNow);
+    const shown = () => storeView().snapshot.items.map((item) => `${item.title}${item.completed ? " done" : ""}`);
+    const said = (text: string) => document.body.textContent?.includes(text) ?? false;
+    const ended = (outcome: string) => until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === outcome && s.sync.status !== "Loading");
+    recorder.refuseWrites = 409;
+    await drawn(() => runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Buy milk" })));
+    await ended("Refused");
+    expect({ shown: shown(), said: said("Reminders couldn't save the change") }).toEqual({ shown: [], said: true });
+
+    recorder.refuseWrites = undefined;
+    const milk = await runtime.runPromise(createReminderItem({ listId: DEFAULT_LIST_ID, title: "Buy milk" }));
+    await ended("Confirmed");
+    recorder.refuseWrites = 409;
+    await drawn(() => runtime.runPromise(toggleReminderComplete(milk!.id)));
+    await ended("Refused");
+    expect({ shown: shown(), undo: button("Undo") !== undefined }).toEqual({ shown: ["Buy milk"], undo: false });
+
+    recorder.refuseWrites = 503;
+    await drawn(() => runtime.runPromise(toggleReminderComplete(milk!.id)));
+    await ended("Unknown");
+    await later(alpha, 5_000);
+    expect({ shown: shown(), agent: recorder.snapshot.items.map((item) => item.completed), said: said("Reminders couldn't confirm the change") })
+      .toEqual({ shown: ["Buy milk"], agent: [false], said: true });
   });
 
   // spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"
