@@ -15,10 +15,14 @@ import { dictate } from "../src/assistant/dictation.vibe";
 import assistant from "../src/assistant/index.tsx";
 import home from "../src/home/index.tsx";
 import { untimed } from "../src/runtime/index.vibe";
-import { button, closeAll, drawn, hardware, later, only, open, openOver, press, seen, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, hardware, later, only, open as openAlpha, openOver, press, seen, underAct, until } from "./alpha.tsx";
+import { listenerCount } from "./fakes/phone.ts";
 import { scene } from "./fakes/scene.ts";
 import { apk, manifestDigest, release, signer, tell } from "./fakes/update.ts";
 import { fakeWorld } from "./fakes/world.vibe";
+
+const updateMounts = only("home", "assistant", "view:Settings", "settings/update", "overlay", "notice");
+const open = (world: ReturnType<typeof scene>, mounts = updateMounts) => openAlpha(world, mounts);
 
 underAct();
 afterEach(closeAll);
@@ -47,6 +51,8 @@ const report = (alpha: Awaited<ReturnType<typeof open>>["alpha"], area: string, 
 
 /** Settings → General, where the update rows are drawn. */
 async function general(alpha: Awaited<ReturnType<typeof open>>["alpha"]) {
+  await until(alpha, home.runtime(alpha), Home, (state) => state.tiles.load.status === "Loaded");
+  await vi.waitFor(() => expect(button("Settings")).toBeDefined());
   await press("Settings");
   await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Settings");
   await press("General");
@@ -257,6 +263,19 @@ describe("Updates", () => {
     expect(world.update.installs).toEqual([{ apkUrl: "https://releases.alphacompute.cc/alpha-121.apk", sha256: apk, sizeBytes: 4096, versionCode: 121, automatic: true, manifestSha256: manifestDigest }]);
   });
 
+  it('Home recovers a missing signing root and sees its offered update without being reopened (spec/app/update/index.md, "Story: Keep the offer that fits this phone")', async () => {
+    const world = phoneWith([release(121)]);
+    world.update.signer = "";
+    const { alpha } = await open(world, only("home", "overlay", "notice"));
+    await until(alpha, alpha.runtime, Page.Machine, (s) => s.mount === "Mounted");
+    expect((await updatesOf(alpha)).signer).toBe(0);
+    world.update.signer = signer;
+    await later(alpha, 60_000);
+    expect((await updatesOf(alpha)).installed).toBe(120);
+    await later(alpha, 15 * 60_000);
+    expect((await updatesOf(alpha)).offer.release.version).toBe(121);
+  });
+
   it("Connecting engagement from startup sign-in blocks automatic updates until settled (spec/app/update/index.md, \"Alpha holds what the phone reports, the owner's activity, the check, the saved offer and whether an install is under way\")", async () => {
     let releaseStatus = () => {};
     const statusGate = new Promise<void>((resolve) => { releaseStatus = resolve; });
@@ -446,6 +465,19 @@ describe("An open page during an update (spec/app/update/page.md, \"Story: Save 
     const browser = await open(scene());
     await until(browser.alpha, browser.alpha.runtime, Page.Machine, (s) => s.mount === "Mounted");
     expect(document.body.textContent).not.toContain("Updating Alpha…");
+  });
+
+  it.each(["not-dispatched", "rejected"] as const)('Home answers a later staged update when its settlement listener is %s (spec/app/update/page.md, "While an update is pending or the page holds, Android\'s activation is read again every second")', async (reason) => {
+    const world = phoneWith([]);
+    world.platform.unavailableListener = { plugin: "AlphaDevice", event: "alphaUpdateSettled", reason };
+    const { alpha } = await open(world, only("home", "overlay", "notice"));
+    await until(alpha, alpha.runtime, Page.Machine, (s) => s.mount === "Mounted");
+    world.update.state = { pending: true, phase: "preparing", activationId: "pending", bridgeId: "home" };
+    await later(alpha, 1_000);
+    expect([world.update.answers, listenerCount("AlphaDevice", "alphaUpdateReady")]).toEqual([[{ activationId: "pending", ready: true }], 0]);
+    world.update.state = { activationId: "pending", bridgeId: "home", outcome: "installed", idle: true };
+    await later(alpha, 1_000);
+    expect(await alpha.runtime.runPromise(Page.Machine.use((page) => page.get()))).toMatchObject({ activation: 0, frozen: false });
   });
 
   it("a page that opens during an update holds and answers ready at once (spec/app/update/page.md, \"Story: Open Alpha while an update is pending\")", async () => {
