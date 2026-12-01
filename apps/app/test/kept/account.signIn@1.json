@@ -1,0 +1,85 @@
+{
+  "key": "alpha/app/account/signIn@1",
+  "spec": "spec/app/account/signIn.md",
+  "shape": "e439fc0ff4ae0c51",
+  "sealed": {
+    "shape": "e439fc0ff4ae0c51",
+    "state": "ca1278c61d1c3ff4"
+  },
+  "state": {
+    "entry": "OwnerOpened",
+    "waiting": false,
+    "step": "Second",
+    "work": "Resting",
+    "ticket": 7,
+    "readiness": {
+      "status": "Idle",
+      "ticket": 0
+    },
+    "google": false,
+    "sms": false,
+    "tab": {
+      "open": false,
+      "number": 0,
+      "orphan": false,
+      "at": 0
+    },
+    "method": "Email",
+    "address": "owner@example.test",
+    "prefill": false,
+    "attempt": 3,
+    "factor": "Totp",
+    "wrong": 1,
+    "spent": false,
+    "expiresAt": 600000,
+    "sentTo": "owner@example.test",
+    "resendAt": 120000,
+    "trouble": "Fine",
+    "ended": "NotEnded"
+  },
+  "earlier": [
+    {
+      "from": "8ae522356",
+      "until": "b4173c2e6 (#1995)",
+      "state": {
+        "entry": "OwnerOpened",
+        "waiting": false,
+        "step": "Second",
+        "work": "Resting",
+        "ticket": 7,
+        "readiness": {
+          "status": "Idle",
+          "ticket": 0
+        },
+        "google": false,
+        "sms": false,
+        "tab": {
+          "open": false,
+          "number": 0,
+          "orphan": false,
+          "at": 0
+        },
+        "method": "Email",
+        "address": "owner@example.test",
+        "prefill": false,
+        "attempt": 3,
+        "factor": "Passkey",
+        "wrong": 1,
+        "spent": false,
+        "expiresAt": 600000,
+        "sentTo": "owner@example.test",
+        "resendAt": 120000,
+        "trouble": "Fine",
+        "ended": "NotEnded"
+      }
+    }
+  ],
+  "kept": [
+    "ticket",
+    "attempt",
+    "factor",
+    "expiresAt",
+    "sentTo",
+    "resendAt"
+  ]
+}
