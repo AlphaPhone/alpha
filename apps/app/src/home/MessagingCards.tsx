@@ -1,5 +1,5 @@
 // spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"; spec/app/home/cards.md, "A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed"
-import { HomeCard, type HomeCardMeta, HomeCardLines } from "@repo/ui";
+import { HomeCard, HomeCardFoot, type HomeCardMeta, HomeCardLines } from "@repo/ui";
 import { Hash, Send } from "lucide-react";
 import type { ReactNode } from "react";
 import * as Cards from "../../gen/app__home__cards.ts";
@@ -25,8 +25,7 @@ export function renderMessagingCard(
   const status = Cards.messagingCard(messagingStateOf(card));
   if (status === "Hidden") return null;
   const title = cardTitle(platform, card.unread, card.mentions);
-  const meta: HomeCardMeta | undefined = status === "NotUpdated" ? { text: "Not up to date", tone: "warn" }
-    : card.mentions > 0 ? { text: `${card.mentions} @`, tone: "mention" } : undefined;
+  const meta: HomeCardMeta | undefined = card.mentions > 0 ? { text: `${card.mentions} @`, tone: "mention" } : undefined;
   return (
     <HomeCard
       key={kind}
@@ -38,6 +37,7 @@ export function renderMessagingCard(
       onClick={open.onClick}
     >
       <HomeCardLines lines={card.rows.slice(0, 2)} meta={meta} />
+      {status === "NotUpdated" ? <HomeCardFoot>Not up to date</HomeCardFoot> : null}
     </HomeCard>
   );
 }
