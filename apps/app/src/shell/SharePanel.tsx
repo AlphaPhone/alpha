@@ -26,13 +26,13 @@ export function SharePanel({ open, close, destinations, restore }: {
     style = {
       left: Math.max(12, preview.left + 12),
       width: Math.max(0, preview.width * preview.scale - 24),
-      bottom: `max(12px, calc(100dvh - ${panelBottom}px))`,
+      bottom: `max(12px, calc(var(--alpha-viewport-height, 100dvh) - ${panelBottom}px))`,
       maxHeight: Math.max(0, panelBottom - preview.top - 16),
     };
   }
   return <Dialog open={open} onOpenChange={(shown) => { if (!shown) close(); }}>
     <DialogContent aria-describedby={undefined} overlayClassName="bg-foreground/35 dark:bg-background/35" style={style}
-      className="inset-x-auto top-auto bottom-[calc(max(6.75rem,var(--alpha-dock-overlap,0px),var(--alpha-safe-bottom,env(safe-area-inset-bottom)))+--spacing(2))] left-3 mx-0 max-h-[80dvh] w-[calc(100vw_-_--spacing(6))] max-w-[calc(100vw_-_2em_-_6px)] translate-y-0 gap-0 overflow-y-auto rounded-panel bg-background p-5 text-md shadow-none"
+      className="inset-x-auto top-auto bottom-[calc(max(6.75rem,var(--alpha-dock-overlap,0px),var(--alpha-safe-bottom,env(safe-area-inset-bottom)))+--spacing(2))] left-3 mx-0 max-h-[min(80dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_max(6.75rem,var(--alpha-dock-overlap,0px),var(--alpha-safe-bottom,env(safe-area-inset-bottom)))_-_--spacing(4)))] w-[calc(100vw_-_--spacing(6))] max-w-[calc(100vw_-_2em_-_6px)] translate-y-0 gap-0 overflow-y-auto rounded-panel bg-background p-5 text-md shadow-none"
       onCloseAutoFocus={restore === undefined ? undefined : (event) => { event.preventDefault(); restore(); }}>
       <div className="mb-5 flex items-center justify-between gap-4">
         <DialogTitle className="font-sans text-2xl font-bold">Share</DialogTitle>
