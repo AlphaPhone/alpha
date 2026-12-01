@@ -88,14 +88,18 @@ export interface CalendarScene {
   /** A read of the agent's calendar feed is taken and never answered, as by an agent still busy starting. */
   silent: boolean;
   asked: number;
-  /** The phone's journal of creations, by creation identity; acknowledged creation identities; a create the phone cannot confirm; how often Android Calendar was handed a form. */
+  /**
+   * The phone's journal of creations, by creation identity, and the identities whose receipts it no longer holds; a create
+   * the phone made and cannot confirm; one it journaled and cannot confirm, having made nothing; a create refused, as
+   * `save` refuses one to a read-only calendar; receipts the phone cannot acknowledge or dismiss; how often Android
+   * Calendar was handed a form.
+   */
   readonly creations: Map<string, string>;
   readonly acknowledgedCreations: Set<string>;
   lost: boolean;
-  /** Reject the next local create after recording an unknown receipt without inserting an event. */
-  lostWithoutInsert?: boolean;
-  /** Reject the next local create before dispatch with a definite native refusal message. */
-  createRejection?: string;
+  lostWithoutInsert: boolean;
+  refusesCreate: boolean;
+  acknowledgeFails: boolean;
   handedOff: number;
   readonly handoffs: AndroidCalendarHandoffEvent[];
   /** Each agent action the phone's own review was given, as `<type> <operationId>`, and what the owner answers there. */
@@ -111,7 +115,7 @@ export function calendarScene(): CalendarScene {
   return {
     events: [], writes: [], keys: new Map(), down: false, stalled: false, queued: false,
     calendars: [{ id: "local", name: "Phone", writable: true, local: true }], phoneEvents: [], granted: false, denies: false, marked: new Map(), readOnly: false, eventReads: [], silent: false, asked: 0,
-    creations: new Map(), acknowledgedCreations: new Set(), lost: false, handedOff: 0, handoffs: [],
+    creations: new Map(), acknowledgedCreations: new Set(), lost: false, lostWithoutInsert: false, refusesCreate: false, acknowledgeFails: false, handedOff: 0, handoffs: [],
     reviewed: [], review: "applied",
     control: { revision: 0, paused: true, destination: null, links: [] }, approvals: [], heldCalendars: [], heldApprovals: [], heldFeed: [],
   };
@@ -362,7 +366,7 @@ export function elizaCalendar(scene: CalendarScene): Faked {
   let nextPhoneId = Math.max(0, ...scene.phoneEvents.map((event) => Number(event.id.replace(/^p/, "")) || 0));
   function create(input: AndroidCalendarEditorFields, creationId = "", allDay = false, recurring = false, separateCreation = false): ReturnType<Creations["save"]> {
     if (!UUID4_PATTERN.test(creationId)) return Promise.reject(rejection("Calendar creation identity required"));
-    if (scene.createRejection !== undefined) return Promise.reject(rejection(scene.createRejection));
+    if (scene.refusesCreate) return Promise.reject(rejection("Calendar is read-only"));
     const hasPending = [...scene.creations.keys()].some((existing) => !scene.acknowledgedCreations.has(existing));
     if (hasPending && !separateCreation) return Promise.resolve({ status: "pending-creation" });
     if (scene.lostWithoutInsert) {
@@ -414,17 +418,14 @@ export function elizaCalendar(scene: CalendarScene): Faked {
       creations: [...scene.creations].filter(([creationId]) => !scene.acknowledgedCreations.has(creationId)).map(([creationId, status]) => ({ creationId, status })),
     }),
     acknowledgeCreation({ creationId, resolution }) {
-      if (!UUID4_PATTERN.test(creationId) || !scene.creations.has(creationId)) return Promise.reject(rejection("Calendar creation receipt could not be acknowledged."));
-      if (resolution === "dismissed") {
-        const current = scene.creations.get(creationId);
-        scene.acknowledgedCreations.add(creationId);
-        if (current === "saved") return Promise.resolve({ status: "acknowledged" });
-        scene.creations.set(creationId, "dismissed");
-        return Promise.resolve({ status: "dismissed" });
-      }
-      if (scene.creations.get(creationId) !== "saved") return Promise.reject(rejection("Unconfirmed calendar creation cannot be cleared"));
+      const status = scene.creations.get(creationId);
+      const settles = resolution === "dismissed" ? status === "unknown" && !scene.acknowledgedCreations.has(creationId) : status === "saved";
+      if (!UUID4_PATTERN.test(creationId) || !settles || scene.acknowledgeFails) return Promise.reject(rejection("Calendar creation receipt could not be acknowledged."));
       scene.acknowledgedCreations.add(creationId);
-      return Promise.resolve({ status: "acknowledged" });
+      if (resolution !== "dismissed") return Promise.resolve({ status: "acknowledged" });
+      const made = scene.phoneEvents.some((event) => event.creationId === creationId);
+      scene.creations.set(creationId, made ? "saved" : "dismissed");
+      return Promise.resolve({ status: made ? "acknowledged" : "dismissed" });
     },
     inspectDeletion({ id, expected }) {
       if (document.visibilityState !== "visible") return Promise.resolve({ status: "unavailable" });
