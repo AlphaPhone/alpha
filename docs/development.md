@@ -363,8 +363,7 @@ spare that actually runs the updater.
    restrict access to the lab network, and serve static files with HTTP Range support.
    The phone reads the manifest and ZIP without a Google login. Only the lab operator
    needs access to the private GCS bucket. Configure Terraform
-   `qualification_readers` for those Google identities and `resolution_operators`
-   for the people permitted to submit challenges and retrieve decisions.
+   `qualification_readers` for those Google identities.
 2. Commit a reviewed `apps/app/aosp/pixel10a-qualification.json`. Use the
    `ledger`, `knownGood`, `manifest`, `sourceLockSha256`, `productMakefileSha256`
    and `publication` fields documented below. Set `schema` to `1`. Set `manifestUrl`
@@ -455,43 +454,6 @@ The private lane uses independent Google service accounts and storage. The publi
 publisher refuses its signed build-number prefix `alpha.qual.` even if an archive
 is copied into production storage. Qualifying a spare produces evidence for the
 separate fleet enrollment review below.
-
-### Authorize a held OS update
-
-On the spare, export a fresh owner challenge from the system updater. Compare its
-action, source, applied build B and digest with the device and the release receipt.
-For `finish-superseded`, also check that the successor is the intended, strictly newer
-offer. For `recover-withdrawn`, independently confirm the withdrawal with the release
-owner. Loss of network connectivity does not establish withdrawal.
-
-From an authorized operator account, submit that exact file to private storage. The
-command below uses bash and the Google and GitHub CLIs. Set `CHALLENGE` to the
-exported file, `ACTION` to the reviewed decision and `APPLIED_SHA256` to B's OTA
-digest. Use a clean checkout of the reviewed main commit.
-
-```bash
-set -euo pipefail
-private=gs://alpha-aosp-lab-20261024-pixel-qualification/owner-resolutions
-digest=$(shasum -a 256 "$CHALLENGE" | cut -d' ' -f1)
-request="$private/requests/$digest.txt"
-gcloud storage cp --if-generation-match=0 "$CHALLENGE" "$request"
-generation=$(gcloud storage objects describe "$request" --format='value(generation)')
-gh workflow run release-pixel-resolution.yml --repo AlphaPhone/alpha --ref main \
-  -f workflow_commit="$(git rev-parse HEAD)" -f action="$ACTION" \
-  -f applied_sha256="$APPLIED_SHA256" -f challenge_sha256="$digest" \
-  -f challenge_generation="$generation"
-```
-
-Approve the exact challenge and action in the protected release job. After success,
-download the signature and import it on the same phone before the one-hour challenge
-expires. Generate a fresh challenge if the device boot, engine status, offer or expiry
-has changed.
-
-```bash
-signature="$private/signatures/$digest.sig"
-generation=$(gcloud storage objects describe "$signature" --format='value(generation)')
-gcloud storage cp "$signature#$generation" owner-resolution.sig
-```
 
 ### OS updater enrollment on GCP
 

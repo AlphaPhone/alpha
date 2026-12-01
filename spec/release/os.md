@@ -154,14 +154,12 @@ pure def qualifiedForEnrollment(s: Os, baseline: ImageRecord, published: int): b
 
 ### A private Pixel qualification image requires every disabled-device drill and an applied published release
 
-Production enrolment follows the production rule above. The release owner
-reviews a separate approval for the designated spare and one private
-HTTPS manifest without credentials. The ledger must have kept
-the updater off, retained a known-good image with the pinned product, device
-and keys, and completed all four drills. Approval pins each drill's redacted
-evidence, the release inputs, and the public production publication that was
-applied at or after the known-good build. An image built for this private
-lane cannot supply the public publication or the known-good baseline.
+The release owner's reviewed ledger for the designated spare is replayed
+from the start. A private qualification image is built only when the replay
+ends steady, with enrolment staged and the updater still off, all four drills
+passed, the known-good release being the baseline the owner reviewed, of the
+pinned product, device and keys and wiping nothing, and the published update
+one that the spare applied at or after that baseline's build.
 
 ```quint
 pure def qualifiedForPrivateQualification(s: Os, baseline: ImageRecord, published: int): bool =
