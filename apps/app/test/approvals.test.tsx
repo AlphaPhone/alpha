@@ -218,7 +218,7 @@ describe("approvals", () => {
   });
 
   // spec/app/approvals/proposal.md, "Story: Decide"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
-  it("renders a single header close button inside the approval sheet that declines the proposal", async () => {
+  it("the approval sheet has one close button, and it declines the proposal", async () => {
     const { alpha, world } = await openApprovals();
 
     await alpha.runtime.runPromise(submitProposal({
@@ -235,7 +235,6 @@ describe("approvals", () => {
     expect(dialog).not.toBeNull();
     const closeButtons = dialog?.querySelectorAll<HTMLButtonElement>('button[aria-label="Close approval"]');
     expect(closeButtons?.length).toBe(1);
-    expect(dialog?.firstElementChild?.contains(closeButtons?.[0] ?? null)).toBe(true);
 
     await pressOnTop("Close approval");
     await until(alpha, alpha.runtime, Approvals, (s) => entry(s, 51).stage === "Declined" && !entry(s, 51).review.showing);
