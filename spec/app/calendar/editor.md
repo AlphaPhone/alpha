@@ -366,9 +366,10 @@ pure def alwaysNothingWithPeopleOrVideoIsWritten(s: Editor): bool =
 
 ### While a create is in doubt its form waits; checking the phone's receipts finds it or not
 
-Found, the event exists and its unchanged form closes as saved, even after
-an earlier check found nothing. Edits made since that save stay in the form.
-Not found, the form keeps its edits, and only a separate event the owner asks for can be
+When the phone finds the event, its waiting form closes as saved. After an
+earlier check found nothing, the same form still closes if the owner has
+not edited it since saving. Later edits stay in the form. If no event is
+found, the form keeps its edits, and only a separate event the owner asks for can be
 created; the owner may also let the doubt go.
 
 ```quint
@@ -380,14 +381,18 @@ pure def checkReceipts(s: Editor): Composed =
 
 pure def canReceiptsChecked(s: Editor, ticket: int): bool = R::canAnswer(s.receipts, ticket)
 
+pure def waitingForCreation(s: Editor): bool =
+  s.form == NewEvent and s.draft.sync == D::Saving and not(inFlight(s))
+
+pure def receiptClosesForm(s: Editor): bool =
+  waitingForCreation(s) or (s.form == NewEvent and s.kind == Create and s.write.outcome == A::Unknown
+    and s.draft.carried > 0 and s.draft.edits == s.draft.carried)
+
 pure def receiptsChecked(s: Editor, ticket: int, found: bool): Editor =
   val told = { ...s, receipts: R::answer(s.receipts, true) }
-  val waiting = s.form == NewEvent and s.draft.sync == D::Saving and not(inFlight(s))
-  val sameDraft = s.form == NewEvent and s.kind == Create and s.write.outcome == A::Unknown
-    and s.draft.carried > 0 and s.draft.edits == s.draft.carried
   if (not(s.unknownCreate)) told
-  else if (found) (if (sameDraft) withoutForm(s.write, { ...told, unknownCreate: false }) else { ...told, unknownCreate: false, separate: false })
-  else if (waiting) { ...told, draft: D::keepMine(s.draft) }
+  else if (found) (if (receiptClosesForm(s)) withoutForm(s.write, { ...told, unknownCreate: false }) else { ...told, unknownCreate: false, separate: false })
+  else if (waitingForCreation(s)) { ...told, draft: D::keepMine(s.draft) }
   else told
 
 pure def canReceiptsFailed(s: Editor, ticket: int): bool = R::canAnswer(s.receipts, ticket)
