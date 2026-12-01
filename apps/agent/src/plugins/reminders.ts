@@ -250,16 +250,6 @@ type ReminderTargetResult =
   | { readonly kind: "ambiguous"; readonly query: string; readonly matches: readonly ReminderItemRecord[] }
   | { readonly kind: "missing" };
 
-function matchReminderInPool(pool: readonly ReminderItemRecord[], query: string, lower: string): ReminderTargetResult {
-  const exact = pool.filter((item) => item.title.toLowerCase() === lower);
-  if (exact.length === 1 && exact[0] !== undefined) return { kind: "found", item: exact[0] };
-  if (exact.length > 1) return { kind: "ambiguous", query, matches: exact };
-  const partial = pool.filter((item) => item.title.toLowerCase().includes(lower));
-  if (partial.length === 1 && partial[0] !== undefined) return { kind: "found", item: partial[0] };
-  if (partial.length > 1) return { kind: "ambiguous", query, matches: partial };
-  return { kind: "missing" };
-}
-
 const itemOps = ["complete", "reopen", "snooze", "flag", "move", "delete", "add_subtask", "toggle_subtask", "update"] as const;
 
 /** An op of REMINDERS_MANAGE that acts on one existing reminder. */
@@ -279,12 +269,13 @@ function findReminderTarget(store: AlphaAppsStore, params: Record<string, unknow
   const rawTitle = readString(params, "title") ?? readString(params, "query");
   if (rawTitle === undefined) return { kind: "missing" };
   const lower = rawTitle.toLowerCase();
-  const preferCompleted = op === "reopen";
-  const primary = items.filter((item) => item.completed === preferCompleted);
-  const primaryMatch = matchReminderInPool(primary, rawTitle, lower);
-  if (primaryMatch.kind !== "missing") return primaryMatch;
-  const fallback = items.filter((item) => item.completed !== preferCompleted);
-  return matchReminderInPool(fallback, rawTitle, lower);
+  const exact = items.filter((item) => item.title.toLowerCase() === lower);
+  const matching = exact.length > 0 ? exact : items.filter((item) => item.title.toLowerCase().includes(lower));
+  const preferred = matching.filter((item) => item.completed === (op === "reopen"));
+  const matches = preferred.length > 0 ? preferred : matching;
+  if (matches.length > 1) return { kind: "ambiguous", query: rawTitle, matches };
+  const [item] = matches;
+  return item === undefined ? { kind: "missing" } : { kind: "found", item };
 }
 
 function isItemOverdue(item: ReminderItemRecord, nowMs: number, timeZone: string): boolean {

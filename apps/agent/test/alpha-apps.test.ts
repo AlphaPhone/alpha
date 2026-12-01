@@ -833,7 +833,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(rescheduledViaPatch.body.item).toMatchObject({ snoozedUntilMs: null, notifiedAtMs: null });
   });
 
-  it("acts on a reminder only when the model names which one, looking among open reminders first and among completed ones to reopen (spec/agent/index.md, \"Story: Run Alpha's agent on the phone\")", async () => {
+  it("acts on a reminder only when the model names which one, preferring an exact title, then open reminders, and completed ones to reopen (spec/agent/index.md, \"Story: Run Alpha's agent on the phone\")", async () => {
     const { store, runtime, action } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15, 0, 0), []);
     const run = (parameters: Record<string, unknown>) => action.handler(runtime, emptyMessage(""), emptyState, { parameters: parameters as never });
     const doneMilk = store.createItem({ title: "Buy milk" });
@@ -854,6 +854,13 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     const bread = store.createItem({ title: "Buy oat bread" });
     expect((await run({ op: "delete", title: "Buy" }))?.success).toBe(false);
     expect(Object.keys(milk())).toEqual(expect.arrayContaining([doneMilk.id, openMilk.id, bread.id]));
+
+    const finished = store.createItem({ title: "Water basil" });
+    store.completeItem(finished.id, "UTC");
+    const upcoming = store.createItem({ title: "Water basil tomorrow" });
+    expect((await run({ op: "delete", title: "Water basil" }))?.success).toBe(true);
+    expect(Object.keys(milk())).toEqual(expect.arrayContaining([upcoming.id]));
+    expect(Object.keys(milk())).not.toContain(finished.id);
   });
 });
 
