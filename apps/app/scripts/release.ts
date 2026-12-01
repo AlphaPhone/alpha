@@ -1522,6 +1522,19 @@ function pixelSigningSecrets() {
   }
 }
 
+/** The last lines of a diagnostics file, read from at most its final 16 KiB. */
+function tail(file: string) {
+  const handle = openSync(file, "r");
+  try {
+    const size = statSync(file).size;
+    const buffer = Buffer.alloc(Math.min(size, 16 * 1024));
+    readSync(handle, buffer, 0, buffer.length, size - buffer.length);
+    return buffer.toString("utf8").trimEnd().split("\n").slice(-40).join("\n");
+  } finally {
+    closeSync(handle);
+  }
+}
+
 /** A full-image release uses the source, signing maps and tools admitted for this build by the protected workflow. */
 function signPixelRelease(file: string, scratch: string) {
   if (process.platform !== "linux" || execFileSync("stat", ["-f", "-c", "%T", scratch], { encoding: "utf8" }).trim() !== "tmpfs") {
@@ -1553,11 +1566,14 @@ function signPixelRelease(file: string, scratch: string) {
       const pending = join(workspace, "release");
       writeFileSync(requestFile, JSON.stringify({ ...request, keysDir, out: pending }), { mode: 0o600, flag: "wx" });
       for (const [name, mode] of [["admission", ["--dry-run"]], ["signing", []]] as const) {
+        const log = join(temporary, `${name}.log`);
+        const diagnostics = openSync(log, "wx", 0o600);
         const result = spawnSync(process.execPath, [join(app, "scripts/aosp.ts"), "sign", "--request", requestFile, ...mode], {
           env: { PATH: process.env.PATH ?? "/usr/bin:/bin", JAVA_HOME: process.env.JAVA_HOME, LC_ALL: "C", TMPDIR: temporary, TMP: temporary, TEMP: temporary, JAVA_TOOL_OPTIONS: `-Djava.io.tmpdir=${temporary}` },
-          stdio: "ignore", timeout: 4 * 60 * 60_000,
+          stdio: ["ignore", "ignore", diagnostics], timeout: 4 * 60 * 60_000,
         });
-        if (result.status !== 0) refuse(`Pixel ${name} did not complete`);
+        closeSync(diagnostics);
+        if (result.status !== 0) refuse(`Pixel ${name} did not complete (${result.signal ?? `exit ${result.status}`}); its last diagnostics:\n${tail(log)}`);
       }
       const signed: unknown = JSON.parse(readFileSync(join(pending, "release-record.json"), "utf8"));
       if (signed === null || typeof signed !== "object" || !("build" in signed) || signed.build === null || typeof signed.build !== "object"
