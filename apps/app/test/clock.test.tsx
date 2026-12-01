@@ -503,7 +503,7 @@ describe("Clock journeys", () => {
           enabled: true,
           snoozeMinutes: 10,
           phase: "idle",
-          fireAtMs: startMs + 3_600_000,
+          fireAtMs: nextAlarmFireAt(14, 30, 62, startMs),
           snoozeUntilMs: null,
           missed: false,
           revision: 1,
@@ -658,6 +658,29 @@ describe("Clock journeys", () => {
       );
     });
     expect(document.querySelector("[role=alertdialog][aria-label='Ringing alarm']")).toBeNull();
+  });
+
+  it('Travel keeps a waiting alarm at its wall time (spec/app/clock/alarms.md, "An alarm waiting to ring moves to its wall time in the phone\'s new time zone")', async () => {
+    const homeZone = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    try {
+      const startMs = new Date(2026, 10, 24, 6, 59, 0, 0).getTime();
+      const { first } = await mountWithDailyAlarm(startMs, "Wake up");
+      const home = (await first.runtime.runPromise(Alarms.Machine.use((m) => m.get()))).items[0];
+      expect(home?.fireAt).toBe(startMs + 60_000);
+
+      process.env.TZ = "Europe/London";
+      await seen(false);
+      await seen(true);
+      await first.advance(60_000);
+      const abroad = (await first.runtime.runPromise(Alarms.Machine.use((m) => m.get()))).items[0];
+      const rings = new Date(abroad?.fireAt ?? 0);
+      expect({ phase: abroad?.phase, wall: [rings.getHours(), rings.getMinutes()], ahead: (abroad?.fireAt ?? 0) > startMs + 60_000 })
+        .toEqual({ phase: "Idle", wall: [7, 0], ahead: true });
+    } finally {
+      if (homeZone === undefined) delete process.env.TZ;
+      else process.env.TZ = homeZone;
+    }
   });
 
   it('Backward clock steps do not lock out Stopwatch or Timer pause, DST fire times stay strictly future, and Schema rejects corrupt metadata (spec/app/clock/stopwatch.md, "Start, pause, resume, lap, reset, and reopen keep elapsed time and laps consistent"; spec/app/clock/timers.md, "Starting, pausing, and resuming preserve remaining time accurately")', () => {

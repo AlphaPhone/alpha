@@ -270,6 +270,23 @@ pure def reschedule(s: Alarms, id: int, nextFireAt: int, now: int): Alarms =
       else { ...a, fireAt: nextFireAt }) }
 ```
 
+### An alarm waiting to ring moves to its wall time in the phone's new time zone
+
+An alarm is set for a time of day. When the phone's time zone changes, or an
+alarm arrives with a ring time worked out in another zone, the phone works its
+next ring time out again where it now is. A ringing or snoozed alarm keeps its
+time, and one whose time has already come rings.
+
+```quint
+pure def canRezone(s: Alarms, id: int, fireAt: int, now: int): bool =
+  hasAlarm(s.items, id) and alarmOf(s.items, id).enabled and alarmOf(s.items, id).phase == Idle
+    and now >= 0 and alarmOf(s.items, id).fireAt > now and fireAt > now
+    and fireAt != alarmOf(s.items, id).fireAt
+
+pure def rezone(s: Alarms, id: int, fireAt: int, now: int): Alarms =
+  { ...s, items: s.items.listMap(a => if (a.id != id) a else { ...a, fireAt: fireAt }) }
+```
+
 ### Syncing from the resident agent admits only valid, unique, bounded alarm lists
 
 The phone waits to replace its alarm list from the resident agent while a

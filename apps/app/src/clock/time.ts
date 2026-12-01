@@ -158,6 +158,17 @@ export function nextAlarmFireAt(hour: number, minute: number, daysMask: number, 
   return nowMs + 86_400_000;
 }
 
+/**
+ * Whether `fireAt` falls, in the phone's time zone now, on one of the alarm's days at its own wall time: a ring time
+ * worked out in another zone does not.
+ * @throws {never}
+ */
+export function ringsAtItsWallTime(hour: number, minute: number, daysMask: number, fireAt: number): boolean {
+  const at = new Date(fireAt);
+  const mask = daysMask & DAYS_MASK_EVERY_DAY;
+  return at.getHours() === hour && at.getMinutes() === minute && (mask === 0 || (mask & (1 << at.getDay())) !== 0);
+}
+
 /** Format a compact relative countdown string until an alarm rings. */
 export function formatAlarmCountdown(fireAtMs: number, nowMs: number): string {
   const diff = Math.max(0, fireAtMs - nowMs);
