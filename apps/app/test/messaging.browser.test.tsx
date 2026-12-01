@@ -6,7 +6,7 @@ import { commands, page } from "vitest/browser";
 declare module "vitest/browser" {
   interface BrowserCommands { approveSlackWorkspace(): Promise<void> }
 }
-import { homeOrder } from "../gen/app__home__tiles.effect.vibe";
+import { defaults } from "../gen/app__home__tiles.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
 import * as SlackWorkspaces from "../gen/app__slack.effect.vibe";
 import * as SlackAuth from "../gen/app__slack__auth.effect.vibe";
@@ -32,7 +32,7 @@ import "../src/main.css";
 
 const slackOrigin = inject("slackOrigin");
 const telegramOrigin = inject("telegramOrigin");
-const messagingMounts = only("home", "assistant", "notice", "view:Telegram", "view:Slack", "view:Wallet", "view:Settings");
+const messagingMounts = only("home", "assistant", "notice", "view:Telegram", "view:Slack", "view:Settings");
 
 afterEach(closeAll);
 
@@ -61,7 +61,7 @@ async function sendStagedDraft(alpha: Alpha, draft: MessagingDraftProposal) {
 
 async function openMessagingAlpha(options?: { readonly cleanDefaults?: boolean }) {
   if (options?.cleanDefaults) localStorage.removeItem(savedKey);
-  else localStorage.setItem(savedKey, written(homeOrder.map((view) => ({ tag: "Own" as const, view }))));
+  else localStorage.setItem(savedKey, written(defaults));
   const platform = fakeWorld(scene(), {
     slack: Layer.provide(slackAt(slackOrigin, slackOrigin, "browser"), browserSlackHttp),
     telegram: Layer.provide(telegramAt(telegramOrigin), FetchHttpClient.layer),
@@ -105,9 +105,10 @@ async function connectSlackWorkspace(
 }
 
 async function expectFrontTiles() {
-  for (const name of ["Telegram", "Slack", "Wallet"] as const) {
+  for (const name of ["Telegram", "Slack"] as const) {
     await expect.element(page.getByRole("button", { name })).toBeVisible();
   }
+  await expect.element(page.getByRole("button", { name: "Wallet" })).not.toBeInTheDocument();
 }
 
 describe("Messaging E2E", () => {
@@ -125,10 +126,6 @@ describe("Messaging E2E", () => {
 
     await page.getByRole("button", { name: "Slack" }).click();
     await expect.element(page.getByText("Connect Slack")).toBeVisible();
-    await page.getByRole("button", { name: "Back" }).click();
-
-    await page.getByRole("button", { name: "Wallet" }).click();
-    await expect.element(page.getByRole("region", { name: "Wallet" })).toBeVisible();
     await page.getByRole("button", { name: "Back" }).click();
 
     await page.getByRole("button", { name: "Settings" }).click();

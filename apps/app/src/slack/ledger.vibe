@@ -94,6 +94,7 @@ interface WorkspaceBucket {
   nextUserNum: number
   readonly draftTexts: Map<string, string>
   readonly stagedAlphaDrafts: Map<string, string>
+  readonly pendingAlphaDrafts: Map<string, { readonly text: string; readonly broadcast: boolean }>
   readonly alphaRequestTexts: Map<string, string>
   readonly pendingEdits: Map<string, string>
   readonly notices: Map<string, SlackNoticeRecord>
@@ -130,6 +131,7 @@ function createBucket(): WorkspaceBucket {
     nextUserNum: 1,
     draftTexts: new Map(),
     stagedAlphaDrafts: new Map(),
+    pendingAlphaDrafts: new Map(),
     alphaRequestTexts: new Map(),
     pendingEdits: new Map(),
     notices: new Map(),
@@ -417,6 +419,14 @@ function buildDraftAndNoticeOps(core: LedgerCore) {
     stagedAlphaDraft: (target: TargetKey) => core.buckets.get(target.workspace)?.stagedAlphaDrafts.get(targetId(target)),
     setStagedAlphaDraft(target: TargetKey, text: string | undefined) {
       setBucketText(core, target.workspace, (b) => b.stagedAlphaDrafts, targetId(target), text)
+    },
+    pendingAlphaDraft: (target: TargetKey) => core.buckets.get(target.workspace)?.pendingAlphaDrafts.get(targetId(target)),
+    setPendingAlphaDraft(target: TargetKey, draft: { readonly text: string; readonly broadcast: boolean } | undefined) {
+      const map = core.bucketOf(target.workspace).pendingAlphaDrafts
+      const key = targetId(target)
+      if (draft === undefined || draft.text === "") map.delete(key)
+      else map.set(key, draft)
+      core.notify()
     },
     alphaRequestText: (target: TargetKey) => core.buckets.get(target.workspace)?.alphaRequestTexts.get(targetId(target)) ?? "",
     setAlphaRequestText(target: TargetKey, text: string) {
