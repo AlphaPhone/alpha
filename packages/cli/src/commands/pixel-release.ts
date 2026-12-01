@@ -227,7 +227,6 @@ type Guest = {
   readonly app: string;
   readonly factory: string;
   readonly sdkCommit: string;
-  readonly sourceLock: string;
   readonly sourceLockSha256: string;
   readonly signerSha256: string;
 } & ({ readonly purpose: "release"; readonly enrollment?: UpdaterEnrollment } |
@@ -261,7 +260,7 @@ async function readGuest(root: string, run: Run): Promise<Guest> {
   if (objectFrom(release.signer, "Pixel release signer").applicationCertificateSha256 !== signerSha256) {
     throw new Error("Pixel release descriptor does not pin the enrolled launcher certificate");
   }
-  const base = { root, app, factory, sdkCommit, sourceLock, sourceLockSha256, signerSha256 };
+  const base = { root, app, factory, sdkCommit, sourceLockSha256, signerSha256 };
   const purpose = run.purpose;
   if (purpose === "release" && !existsSync(path.join(app, "aosp/pixel10a-enrollment.json"))) return { ...base, purpose };
   const admission = purpose === "qualification" ? "qualification-check" : "enrollment-check";
@@ -491,15 +490,9 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
   runCommand("unzip", ["-q", archive, "-d", tools], work);
   const request = path.join(work, "signing-request.json");
   const output = path.join(work, "signed");
-  const soong = path.join(guest.root, ".eliza/packages/os/aosp/patches/soong-app-native");
-  const manifestFile = path.join(soong, "manifest.json");
+  const source = capture("pnpm", ["-s", "aosp", "source-request", "--aosp-source", aospRoot, "--factory-image", guest.factory], guest.app);
   await writeFile(request, JSON.stringify({
-    source: {
-      profile: { name: "pixel10a", file: guest.sourceLock, sha256: guest.sourceLockSha256 },
-      sourceRoot: aospRoot, factory: guest.factory,
-      patches: [{ name: "soong-app-native", manifestFile, manifestSha256: await digest(manifestFile),
-        patchFile: path.join(soong, "soong-app-native.patch") }],
-    },
+    source: objectFrom(JSON.parse(source), "reviewed Pixel source request"),
     releasetools: path.join(tools, "bin"), targetFiles, targetFilesSha256: built.targetFiles.sha256, out: output,
     keyMap: mapping.keyMap, apexKeys: mapping.apexKeys,
   }), { flag: "wx", mode: 0o600 });
