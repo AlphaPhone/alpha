@@ -35,6 +35,12 @@ public final class AlphaSuitePolicyTest {
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.wallet", "/api/wallet/holdings"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.wallet", "/api/client-devices/alpha"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.wallet", "/api/wallet-other"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.slack", "/api/slack/accounts"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.slack", "/api/slack/oauth/start"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.slack", "/api/telegram/account/status"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.telegram", "/api/telegram/account/status"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.telegram", "/api/slack/accounts"));
+        assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.telegram", "/api/telegram/accounting/status"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.calendar", "/api/lifeops/calendar"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.calendar", "/api/lifeops/calendar/events"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.calendar", "/api/auth/me"));

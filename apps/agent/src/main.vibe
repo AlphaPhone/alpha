@@ -8,7 +8,7 @@ import { packWorkerDir, packagedWorkflowWorker, pinnedCheckout, pinnedPack } fro
 import {
   type Environment, type Manifest, browserNotesCleanup, browserNotesTranscription, browserNotesTranscriptionLimit, bundledPlugins, calendarEdits, characterAdmitted, cloudModel, controlLeaseLimit, controlLeasePath, controlStopLimit, controlStopPath, corePlugins, entryCarried, gmailChanges, googleAdmitted,
   hostedPlugins, inputAdmitted, localEmbeddings, localLlmActivatePath, localLlmControlLimit, localLlmDeletePath, localLlmModePath, nativeControlInterrupt, nativeControlInterruptLimit, nativeControlObserve, nativeControlObserveLimit, nativeControlReceipt, nativeControlReceiptLimit, nativeDigestAck, nativeDigestAckLimit, nativeDigestQueries, nativeDigestScope, nativeNotesCleanup, nativeNotesCleanupLimit, nativeRoutes, nativeRoutesAdmitted, nativeSpeechRoutes, notesTrashDays, packAdmitted, packEntry, packedFor, packedPlugins, pageQueries, persistMemory, personalDetailSwap,
-  launchViews, policyAdmitted, privacyAdmitted, productPluginName, proposalsAdmitted, refusedActions, routeListAdmitted, secretSwap, slackBrokerPath, slackRedirectUri, slackRegistrationPath,
+  launchViews, policyAdmitted, privacyAdmitted, productPluginName, proposalsAdmitted, refusedActions, routeListAdmitted, secretSwap, slackBrokerPath, slackRedirectUri, slackRegistrationPath, slackStandaloneRedirectUri,
   telegramIdentityGiven, telegramPageBodyLimits, viewPlugins, viewsAdmitted, walletGetsKey, walletSettings,
 } from "../gen/agent.effect.vibe"
 
@@ -83,6 +83,7 @@ schema Host {
 /** The export each hosted package builds its module with, as `runAgentCli`'s `hostModules` takes it. */
 const localSpeechModule = "@elizaos/plugin-local-inference"
 const walletModuleName = "@elizaos/plugin-wallet"
+const slackModuleName = "@elizaos/plugin-slack"
 /** The bundled plugin whose `init` the entry wraps with `startedLater`. */
 const workflowPluginName = "@elizaos/plugin-workflow"
 /** The bundled plugin whose `INBOX_COMPOSE_EMAIL` result the entry carries into `data.values` so agent-host forwards `emailDraft` to the phone. */
@@ -91,7 +92,7 @@ const hostedExports: Readonly<Record<string, string>> = {
   "@elizaos/plugin-notes": "notesModuleWith",
   [walletModuleName]: "walletModule",
   [localSpeechModule]: "localInferenceModule",
-  "@elizaos/plugin-slack": "slackModule",
+  [slackModuleName]: "slackModuleWith",
   "@elizaos/plugin-telegram": "telegramAccountModule",
 }
 
@@ -109,7 +110,7 @@ interface HeldSetting { readonly setting: string; readonly held: string; readonl
 function accountSettings(cloud: string): Readonly<Record<string, readonly HeldSetting[]>> {
   const [id, hash] = [built("TELEGRAM_API_ID"), built("TELEGRAM_API_HASH")]
   return {
-    "@elizaos/plugin-slack": [
+    [slackModuleName]: [
       { setting: "SLACK_REDIRECT_URI", held: slackRedirectUri, secret: false },
       { setting: "SLACK_REGISTRATION_URL", held: `${cloud}${slackRegistrationPath}`, secret: false },
       { setting: "SLACK_OAUTH_BROKER_URL", held: `${cloud}${slackBrokerPath}`, secret: false },
@@ -270,7 +271,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       'import { androidInferenceEngine } from "../../packages/os/dist/src/inference/index.js"',
     ] : []),
     ...bundled.map((name, index) => `import * as plugin${index} from ${JSON.stringify(name)}`),
-    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", makeNativeNotesCleanup, notesTranscriptionRoutes" : name === localSpeechModule ? ", localInferenceProvider" : ""} } from ${JSON.stringify(name)}`),
+    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", makeNativeNotesCleanup, notesTranscriptionRoutes" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : ""} } from ${JSON.stringify(name)}`),
     ...hostServices,
     `const notesCleanup = makeNativeNotesCleanup(${JSON.stringify(nativeNotesCleanup)})`,
     'const earlierVectorPath = join(dirname(fileURLToPath(import.meta.url)), "vector.tar.gz")',
@@ -320,7 +321,10 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
     "  ],",
     `  productPlugin: ${JSON.stringify(product.name)},`,
     `  hostModules: new Map([${allHosted.map(({ name }, index) => {
-      let factory = `host${index}`
+      const moduleFactory = name === slackModuleName
+        ? `host${index}({ services: slackPlugin.services, signInRedirects: new Map(${JSON.stringify([["standalone", slackStandaloneRedirectUri]])}) })`
+        : `host${index}`
+      let factory = moduleFactory
       if (name === "@elizaos/plugin-notes") factory = `(context) => { context.runtime.setSetting("ELIZA_NOTES_TRASH_RETENTION_DAYS", ${JSON.stringify(notesTrashDays)}); return host${index}({ verifyRecordingCleanup: notesCleanup.verifyRecordingCleanup })(context); }`
       if (name === walletModuleName) {
         const settings = JSON.stringify(walletSettings.map(({ setting, held }) => [setting, held]))
@@ -330,7 +334,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       const given = held[name]
       if (given !== undefined) {
         const settings = JSON.stringify(given.map(({ setting, held: value, secret }) => [setting, value, secret]))
-        factory = `(context) => { for (const [setting, value, secret] of ${settings}) context.runtime.setSetting(setting, value, secret); return Effect.map(host${index}(context), (module) => ({ ...module, name: ${JSON.stringify(name)}, plugin: { ...module.plugin, name: ${JSON.stringify(name)} } })); }`
+        factory = `(context) => { for (const [setting, value, secret] of ${settings}) context.runtime.setSetting(setting, value, secret); return Effect.map(${moduleFactory}(context), (module) => ({ ...module, name: ${JSON.stringify(name)}, plugin: { ...module.plugin, name: ${JSON.stringify(name)} } })); }`
       }
       if (name === localSpeechModule) {
         const named = JSON.stringify(localSpeechModule)
