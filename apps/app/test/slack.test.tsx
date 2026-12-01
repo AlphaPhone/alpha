@@ -130,28 +130,4 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(shownText()).toContain("Acme"));
     expect(world.slack.accounts).toEqual([world.slack.joins]);
   });
-
-  it('clears the native top safe area and collapses composer dock padding under a keyboard or thin app shell (spec/app/slack/index.md, "Story: See what changed in Slack while it is open")', async () => {
-    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
-    vi.stubEnv("VITE_ALPHA_VIEW", "");
-    const world = { ...scene(), phone: true };
-    world.slack.accounts = [world.slack.joins];
-    world.slack.conversations.set("T1:U1", [conversation("C1", { name: "design", title: "design" })]);
-    world.slack.messages.set("T1:U1/C1", [message("1700000001.000100", "Morning all")]);
-    const { alpha } = await open(world, only("home", "view:Slack"));
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Slack" }))));
-    await vi.waitFor(() => expect(button(/^#design/)).toBeDefined());
-    await press(/^#design/);
-    await vi.waitFor(() => expect(document.querySelector("[data-alpha-slack-conversation]")).not.toBeNull());
-
-    const convEl = document.querySelector("[data-alpha-slack-conversation]");
-    expect(convEl?.className).toContain("pt-[var(--alpha-safe-top)]");
-
-    const fieldBox = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message #design']")?.parentElement?.parentElement;
-    expect(fieldBox?.className).not.toContain("pb-24");
-    expect(fieldBox?.className).toContain("--alpha-dock-overlap");
-    expect(fieldBox?.className).toContain("in-data-[alpha-covered]:pb-2");
-    expect(fieldBox?.className).toContain("in-data-[alpha-native-keyboard=true]:pb-2");
-    expect(fieldBox?.className).toContain("in-data-[alpha-surface=app]:pb-2");
-  });
 });

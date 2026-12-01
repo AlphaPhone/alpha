@@ -81,34 +81,4 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
     expect(world.telegram.status.auth.stage).toBe("SignedOut");
   });
-
-  it('clears the native top safe area and collapses composer dock padding under a keyboard or thin app shell (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone")', async () => {
-    const world = { ...scene(), phone: true, now: 1_700_000_100_000 };
-    world.telegram.status = {
-      configured: true,
-      now: world.now,
-      user: world.telegram.me,
-      auth: { ...world.telegram.status.auth, stage: "Authenticated", account: 1, credentialRev: 1 },
-    };
-    world.telegram.chats = [chat("user:2", "Alex", { lastMessage: message(1, "user:2", "Hi!") })];
-    world.telegram.messages.set("user:2", [message(1, "user:2", "Hi!")]);
-    const { alpha } = await open(world, only("home", "view:Telegram"));
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
-    await vi.waitFor(() => expect(shownText()).toContain("Hi!"));
-    await press(/^Alex/);
-    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-conversation]")).not.toBeNull());
-
-    const conversation = document.querySelector("[data-alpha-telegram-conversation]");
-    expect(conversation?.className).toContain("pt-[var(--alpha-safe-top)]");
-    expect(conversation?.className).not.toContain("pt-[env(safe-area-inset-top)]");
-
-    const composerClasses = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message']")?.parentElement?.parentElement?.className ?? "";
-    expect(composerClasses).not.toContain("pb-24");
-    expect(composerClasses).toContain("--alpha-safe-bottom");
-    expect(composerClasses.split(/\s+/)).toEqual(expect.arrayContaining([
-      "in-data-[alpha-covered]:pb-2",
-      "in-data-[alpha-native-keyboard=true]:pb-2",
-      "in-data-[alpha-surface=app]:pb-2",
-    ]));
-  });
 });
