@@ -249,12 +249,13 @@ describe("Account", () => {
     const renewed = await runtime.runPromise(Session.Machine.use((m) => m.get()));
     expect([renewed.account, renewed.devices]).toEqual([storedBefore.account, false]);
 
-    // spec/app/account/session.md, "The store's answer is the account signed in: the same sign-in keeps its number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again"
+    // spec/app/account/session.md, "The store's answer is the account signed in: the same native credential keeps its sign-in number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again"
     await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "restart" })));
     await waitFor(runtime, Session.Machine, (s) => s.store.status === "Loaded");
     const reread = await runtime.runPromise(Session.Machine.use((m) => m.get()));
     expect([reread.account, reread.signIn, reread.restored]).toEqual([storedBefore.account, renewed.signIn, false]);
 
+    // spec/app/account/session.md, "Story: Keep my sign-in across a restart"; spec/app/account/codes.md, "Redemption belongs to one native credential, including between restarts": a cold start with the same credential keeps the sign-in, and a rotated credential takes a new one with its codes bound to it
     for (const dispose of disposers.splice(0)) await dispose();
     const cold = await bootAccount({ signedIn: true, userId: scene.userId, organizationId: scene.organizationId, credentialId: scene.credentialId });
     await waitFor(cold.runtime, Session.Machine, (s) => s.store.status === "Loaded");
@@ -266,6 +267,7 @@ describe("Account", () => {
     await waitFor(rotated.runtime, Session.Machine, (s) => s.store.status === "Loaded");
     const replacement = await rotated.runtime.runPromise(Session.Machine.use((m) => m.get()));
     expect([replacement.account, replacement.signIn, replacement.restored]).toEqual([same.account, same.signIn + 1, true]);
+    await waitFor(rotated.runtime, Codes.Machine, (c) => c.authority === "replacement-credential");
   });
 
   it("adopts an offline-completed sign-in on returning to the app and wipes bound state on sign-out (spec/app/account/session.md, \"Story: Keep my sign-in across a restart\")", async () => {
