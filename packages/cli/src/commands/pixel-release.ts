@@ -1,7 +1,7 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createWriteStream, openAsBlob } from "node:fs";
+import { createWriteStream, existsSync, openAsBlob } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -56,6 +56,7 @@ type BuildReceipt = {
   readonly product: StoredArtifact;
   readonly mapping: PixelReleaseMapping;
   readonly mappingSha256: string;
+  readonly enrollment?: { readonly qualificationSha256: string; readonly receipt: StoredArtifact };
 };
 
 function objectFrom(value: unknown, label: string): JsonRecord {
@@ -215,6 +216,12 @@ type Guest = {
   readonly sourceLock: string;
   readonly sourceLockSha256: string;
   readonly signerSha256: string;
+  readonly enrollment?: {
+    readonly qualificationSha256: string;
+    readonly productMakefileSha256: string;
+    readonly manifestUrl: string;
+    readonly certificateSha256: string;
+  };
 };
 
 async function readGuest(root: string, run: Run): Promise<Guest> {
@@ -236,11 +243,58 @@ async function readGuest(root: string, run: Run): Promise<Guest> {
   if (objectFrom(release.signer, "Pixel release signer").applicationCertificateSha256 !== signerSha256) {
     throw new Error("Pixel release descriptor does not pin the enrolled launcher certificate");
   }
-  return { root, app, factory, sdkCommit, sourceLock, sourceLockSha256, signerSha256 };
+  const base = { root, app, factory, sdkCommit, sourceLock, sourceLockSha256, signerSha256 };
+  if (!existsSync(path.join(app, "aosp/pixel10a-enrollment.json"))) return base;
+  const admitted = objectFrom(JSON.parse(capture("pnpm", ["-s", "aosp", "enrollment-check"], app)), "reviewed Pixel enrollment");
+  return { ...base, enrollment: {
+    qualificationSha256: stringFrom(admitted.qualificationSha256, sha256, "enrollment approval SHA-256"),
+    productMakefileSha256: stringFrom(admitted.productMakefileSha256, sha256, "enrollment makefile SHA-256"),
+    manifestUrl: stringFrom(admitted.manifestUrl, /^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/os-pilot\/alpha-os-update\.json$/, "enrollment channel"),
+    certificateSha256: stringFrom(admitted.certificateSha256, sha256, "enrolled OS certificate"),
+  } };
 }
 
 function buildNumber(run: Run) {
   return `alpha.${run.run}.${run.attempt}`;
+}
+
+/** Reads the compiled updater resources in the exact target-files archive. */
+async function verifyUpdaterEnrollment(archive: string, work: string, approval: Guest["enrollment"]) {
+  const entries = capture("unzip", ["-Z1", archive, "*/ElizaSystemUpdater.apk"], work).split("\n");
+  const [entry] = entries;
+  if (entries.length !== 1 || entry === undefined || !/^(?:SYSTEM|PRODUCT|SYSTEM_EXT)\/priv-app\/ElizaSystemUpdater\/ElizaSystemUpdater\.apk$/.test(entry)) {
+    throw new Error("Expected one privileged ElizaSystemUpdater APK in the Pixel target files");
+  }
+  const apk = path.join(work, "enrollment-updater.apk");
+  const bytes = execFileSync("unzip", ["-p", archive, entry], { maxBuffer: 16 << 20, stdio: ["ignore", "pipe", "pipe"], env: environment() });
+  await writeFile(apk, bytes, { flag: "wx", mode: 0o600 });
+  try {
+    const table = capture("aapt", ["dump", "--values", "resources", apk], work);
+    const values = [...table.matchAll(/^[ \t]*resource 0x[0-9a-f]+ ai\.eliza\.systemupdater:bool\/os_update_enabled: (.+)$/gm)];
+    const enabled = approval !== undefined;
+    if (values.length !== 1 || !values[0]?.[1]?.startsWith(`t=0x12 d=${enabled ? "0xffffffff" : "0x00000000"} `)) {
+      throw new Error(`The compiled Pixel updater does not have the expected ${enabled ? "enabled" : "disabled"} enrollment`);
+    }
+    if (approval !== undefined) {
+      const identity = [...table.matchAll(/^[ \t]*resource 0x[0-9a-f]+ ai\.eliza\.systemupdater:string\/os_update_(manifest|ota_certificate): ([^\r\n]*)\r?\n([^\r\n]*)$/gm)];
+      const matches = (name: string, expected: string) => identity.some(([, resource, type, value]) =>
+        resource === name && type?.startsWith("t=0x03 ") && /\(string(?:8|16)\) "([^"\r\n]*)"$/.exec(value ?? "")?.[1] === expected);
+      if (identity.length !== 2 || !matches("manifest", approval.manifestUrl) || !matches("ota_certificate", approval.certificateSha256)) {
+        throw new Error("The compiled Pixel updater has different channel or certificate pins");
+      }
+    }
+  } finally {
+    await rm(apk, { force: true });
+  }
+}
+
+async function confirmEnrollmentReceipt(approval: NonNullable<Guest["enrollment"]>, file: string) {
+  const evidence = await readJson(file, "applied enrollment receipt");
+  if (evidence.outcome !== "EnrollmentWritten" || evidence.product !== "alpha_stallion_phone" || evidence.device !== "stallion"
+    || evidence.productMakefileBefore !== approval.productMakefileSha256 || evidence.manifestUrl !== approval.manifestUrl
+    || evidence.otaCertificateSha256 !== approval.certificateSha256) {
+    throw new Error("The applied Pixel enrollment differs from its approved identity");
+  }
 }
 
 async function build(guest: Guest, run: Run, delivery: StoredArtifact, work: string) {
@@ -262,6 +316,12 @@ async function build(guest: Guest, run: Run, delivery: StoredArtifact, work: str
       objectFrom(product.systemUpdater, "staged updater").enabled !== false) {
     throw new Error("Staged product differs from the reviewed release inputs");
   }
+  const applied = path.join(work, "enrollment.json");
+  if (guest.enrollment !== undefined) {
+    runCommand("pnpm", ["-s", "aosp", "enroll", "--checkout", aospRoot, "--certificate", path.join(guest.app, "aosp/signing/public/releasekey.x509.pem"),
+      "--product-makefile-sha256", guest.enrollment.productMakefileSha256, "--receipt", applied, "--execute"], guest.app);
+    await confirmEnrollmentReceipt(guest.enrollment, applied);
+  }
   const dist = path.join(work, "dist");
   await mkdir(dist);
   const number = buildNumber(run);
@@ -270,6 +330,7 @@ async function build(guest: Guest, run: Run, delivery: StoredArtifact, work: str
   const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
   if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
   const targetFiles = path.join(dist, targets[0]);
+  await verifyUpdaterEnrollment(targetFiles, work, guest.enrollment);
   const mapping = pixelReleaseMapping(targetFiles);
   const body: BuildReceipt = {
     schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
@@ -277,6 +338,9 @@ async function build(guest: Guest, run: Run, delivery: StoredArtifact, work: str
     mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
     targetFiles: await upload(targetFiles, `${run.prefix}/build/target-files.zip`),
     product: await upload(productFile, `${run.prefix}/build/physical-product.json`),
+    ...(guest.enrollment === undefined ? {} : { enrollment: {
+      qualificationSha256: guest.enrollment.qualificationSha256, receipt: await upload(applied, `${run.prefix}/build/enrollment.json`),
+    } }),
   };
   return receipt(path.join(workRoot, "build-receipt.json"), `${run.prefix}/build/receipt.json`, body);
 }
@@ -303,6 +367,7 @@ async function readBuild(file: string, request: Extract<Request, { readonly acti
   const mapping = readMapping(raw.mapping);
   const mappingSha256 = stringFrom(raw.mappingSha256, sha256, "signing mapping digest");
   if (pixelReleaseMappingSha256(mapping) !== mappingSha256) throw new Error("Build receipt signing mapping digest mismatch");
+  const enrolled = raw.enrollment === undefined ? undefined : objectFrom(raw.enrollment, "build enrollment");
   return {
     schema, commit: run.commit, run: run.run, attempt: run.attempt, buildNumber: buildNumber(run),
     sdkCommit: stringFrom(raw.sdkCommit, commitSha, "SDK commit"),
@@ -311,12 +376,19 @@ async function readBuild(file: string, request: Extract<Request, { readonly acti
     targetFiles: artifact(objectFrom(raw.targetFiles, "target-files receipt"), `${run.prefix}/build/target-files.zip`),
     product: artifact(objectFrom(raw.product, "product receipt"), `${run.prefix}/build/physical-product.json`),
     mapping, mappingSha256,
+    ...(enrolled === undefined ? {} : { enrollment: {
+      qualificationSha256: stringFrom(enrolled.qualificationSha256, sha256, "build enrollment approval SHA-256"),
+      receipt: artifact(objectFrom(enrolled.receipt, "applied enrollment receipt"), `${run.prefix}/build/enrollment.json`),
+    } }),
   };
 }
 
 async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
   if (built.sdkCommit !== guest.sdkCommit || built.sourceLockSha256 !== guest.sourceLockSha256) {
     throw new Error("Build receipt source differs from the prepared signing guest");
+  }
+  if (built.enrollment?.qualificationSha256 !== guest.enrollment?.qualificationSha256) {
+    throw new Error("Build receipt enrollment differs from the approved main commit");
   }
   const targetFiles = path.join(work, "target-files.zip");
   const productFile = path.join(work, "physical-product.json");
@@ -330,6 +402,12 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
       objectFrom(product.systemUpdater, "staged updater").enabled !== false) {
     throw new Error("Build receipt does not name a disabled Pixel production stage");
   }
+  if (built.enrollment !== undefined && guest.enrollment !== undefined) {
+    const applied = path.join(work, "enrollment.json");
+    await download(built.enrollment.receipt, applied);
+    await confirmEnrollmentReceipt(guest.enrollment, applied);
+  }
+  await verifyUpdaterEnrollment(targetFiles, work, guest.enrollment);
 
   const archive = path.join(otaTools, "otatools.zip");
   const enrolled = (await readFile(path.join(otaTools, "otatools.sha256"), "utf8")).trim().split(/\s+/)[0];
@@ -363,6 +441,7 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
   "pixel-sign", "--request", request, "--scratch", "/dev/shm"], guest.app, { stdin: 0 });
 
   const signedFiles = path.join(output, "signed-target_files.zip");
+  await verifyUpdaterEnrollment(signedFiles, work, guest.enrollment);
   const signedRecordFile = path.join(output, "release-record.json");
   const release = await readJson(signedRecordFile, "signed Pixel release record");
   const releaseBuild = objectFrom(release.build, "signed Pixel build");
@@ -376,6 +455,7 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
   const body = {
     schema: "alpha-pixel-signing/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
     buildNumber: built.buildNumber, fingerprint,
+    ...(built.enrollment === undefined ? {} : { enrollment: built.enrollment }),
     targetFiles: await upload(signedFiles, `${run.prefix}/sign/signed-target-files.zip`),
     image: await upload(signedImage, `${run.prefix}/sign/fastboot-image.zip`),
     avb: await upload(path.join(output, "avb_pkmd.bin"), `${run.prefix}/sign/avb_pkmd.bin`),

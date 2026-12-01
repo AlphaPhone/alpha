@@ -89,6 +89,12 @@ if (checked.state.verdict !== "Match" || checked.problems.length !== 0) {
   throw new Error(`Pixel source lock refused the input snapshot: ${JSON.stringify(checked.problems)}`);
 }
 JS
+git -C "$stage/repo" worktree add --quiet --detach "$stage/offline" "$sha"
+test ! -e /srv/alpha
+test ! -L /srv/alpha
+ln -s "$stage/offline" /srv/alpha
+unshare --net -- bash "$stage/repo/.github/actions/pixel-vm/guest.sh" prepare "$sha"
+rm /srv/alpha
 cd /
 rm -rf "$stage"
 apt-get clean

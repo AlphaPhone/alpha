@@ -1,6 +1,10 @@
 terraform {
   required_version = ">= 1.5"
 
+  backend "gcs" {
+    prefix = "alpha/pixel-release"
+  }
+
   required_providers {
     google = {
       source  = "hashicorp/google"

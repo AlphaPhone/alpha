@@ -11,7 +11,8 @@ commit=$1 ubuntu=$2 ubuntu_id=$3 snapshot=$4 snapshot_id=$5 tools=$6 subnet=$7 i
 project=alpha-aosp-lab-20261024
 zone=us-east1-b
 where=(--project="$project" --zone="$zone")
-name="alpha-pixel-bake-$(date +%s)-$(openssl rand -hex 3)"
+bake_token=$(openssl rand -hex 8)
+name="alpha-pixel-bake-$(date +%s)-$bake_token"
 input="$name-input"
 guest="$(cd "$(dirname "$0")" && pwd)/provision.sh"
 test "$(git rev-parse HEAD)" = "$commit"
@@ -20,22 +21,29 @@ test "$(gcloud projects describe "$project" --format='value(projectNumber)')" = 
 gcloud compute images describe "$ubuntu" --project=ubuntu-os-cloud --format=json |
   jq -e --arg id "$ubuntu_id" '.id == $id and .family == "ubuntu-2404-lts-amd64" and .architecture == "X86_64" and .status == "READY"' >/dev/null
 test "$(gcloud compute snapshots describe "$snapshot" --project="$project" --format='value(id)')" = "$snapshot_id"
-gcloud compute disks create "$input" "${where[@]}" --source-snapshot="$snapshot" --type=pd-balanced
-created=false
+owned() {
+  gcloud compute "$1" describe "$2" "${where[@]}" --format=json 2>/dev/null |
+    jq -e --arg token "$bake_token" '.labels["alpha-pixel-bake"] == $token' >/dev/null
+}
 cleanup() {
-  if [[ "$created" = true ]]; then gcloud compute instances delete "$name" "${where[@]}" --quiet || true; fi
-  if gcloud compute disks describe "$input" "${where[@]}" >/dev/null 2>&1; then gcloud compute disks delete "$input" "${where[@]}" --quiet; fi
+  local result=$?
+  trap - EXIT
+  if owned instances "$name"; then gcloud compute instances delete "$name" "${where[@]}" --quiet || result=1; fi
+  if owned disks "$input"; then gcloud compute disks delete "$input" "${where[@]}" --quiet || result=1; fi
+  exit "$result"
 }
 trap cleanup EXIT
+gcloud compute disks create "$input" "${where[@]}" --source-snapshot="$snapshot" --type=pd-balanced \
+  --labels="alpha-pixel-bake=$bake_token"
 test "$(gcloud compute disks describe "$input" "${where[@]}" --format='value(sourceSnapshotId)')" = "$snapshot_id"
 gcloud compute instances create "$name" "${where[@]}" --machine-type=n2-highmem-32 \
   --image-project=ubuntu-os-cloud --image="$ubuntu" --boot-disk-size=1500GB --boot-disk-type=pd-balanced \
   --disk="name=$input,device-name=pixel-input,mode=ro,auto-delete=yes" \
   --subnet="$subnet" --no-service-account --no-scopes --shielded-secure-boot \
   --no-restart-on-failure --max-run-duration=12h --instance-termination-action=DELETE \
+  --labels="alpha-pixel-bake=$bake_token" \
   --metadata="block-project-ssh-keys=TRUE,enable-oslogin=TRUE,enable-guest-attributes=TRUE,alpha-commit=$commit,alpha-tools-sha=$tools" \
   --metadata-from-file="startup-script=$guest"
-created=true
 test "$(gcloud compute disks describe "$name" "${where[@]}" --format='value(sourceImageId)')" = "$ubuntu_id"
 deadline=$((SECONDS + 42000))
 while (( SECONDS < deadline )); do
