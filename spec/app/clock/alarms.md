@@ -310,12 +310,15 @@ pure def applySync(s: Alarms, synced: List[Alarm], nextIssued: int): Alarms =
 
 The phone merges the alarms and timers deleted on the phone with those the
 agent deleted by the kit's merge rules (`spec/kit/merge.md`), the rules the
-agent merges by, so what each sync carries stays small.
+agent merges by, so what each sync carries stays small. The phone counts its own
+deletions as newer than the agent's, as the agent counts the ones the phone
+sends, so a deletion the phone has not sent yet is never the first to be
+forgotten, and the agent learns of it on the push that follows.
 
 ```quint
 import merge as M from "../../kit/merge"
 
-pure def deletedAfterSync(phone: List[str], agent: List[str]): List[str] = M::remembered(phone, agent)
+pure def deletedAfterSync(phone: List[str], agent: List[str]): List[str] = M::remembered(agent, phone)
 ```
 
 ### Safety invariants hold in every reachable state
