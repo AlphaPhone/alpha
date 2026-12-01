@@ -247,6 +247,34 @@ for name in PIXEL_RELEASE_IMAGE PIXEL_RELEASE_IMAGE_ID; do
 done
 ```
 
+**Recover an interrupted image bake.** The bake prints its instance name, input disk
+and source snapshot ID before allocation. It deletes the tagged input clone on exit.
+If the workstation is lost, the VM expires after 12 hours. Compute Engine retains a
+disk attached read-only when its VM disappears. After confirming the originating
+bake has ended, set `BAKE_INSTANCE` and `SOURCE_SNAPSHOT_ID` from its log and run
+the following on the other computer. It removes only the matching, unattached clone
+after the VM is gone. Repeating it on an already-cleaned bake succeeds.
+
+```bash
+(
+  set -euo pipefail
+  [[ "$BAKE_INSTANCE" =~ ^alpha-pixel-bake-[1-9][0-9]*-([a-f0-9]{16})$ ]]
+  token=${BASH_REMATCH[1]}
+  [[ "$SOURCE_SNAPSHOT_ID" =~ ^[1-9][0-9]*$ ]]
+  clone="$BAKE_INSTANCE-input"
+  scope=(--project=alpha-aosp-lab-20261024 --zones=us-east1-b)
+  gcloud compute instances list "${scope[@]}" --filter="name=$BAKE_INSTANCE" --format=json |
+    jq -e 'length == 0' >/dev/null
+  disks=$(gcloud compute disks list "${scope[@]}" --filter="name=$clone" --format=json)
+  if ! jq -e 'length == 0' <<< "$disks" >/dev/null; then
+    jq -e --arg name "$clone" --arg token "$token" --arg id "$SOURCE_SNAPSHOT_ID" \
+      'length == 1 and (.[0] | .name == $name and .labels["alpha-pixel-bake"] == $token
+        and .sourceSnapshotId == $id and ((.users // []) | length == 0))' <<< "$disks" >/dev/null
+    gcloud compute disks delete "$clone" --project=alpha-aosp-lab-20261024 --zone=us-east1-b --quiet
+  fi
+)
+```
+
 **For each release**, promote the reviewed source to `main` and use the
 [launcher release procedure](../CONTRIBUTING.md#releasing).
 
