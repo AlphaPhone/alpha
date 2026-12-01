@@ -838,7 +838,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     while (saving?.status === "Saving") {
       const { body, to } = saving.edit;
       const edit = { ...(body === undefined ? {} : { body }), ...(to === undefined ? {} : { recipients: to }) };
-      const saved = await runtime.runPromise(editNewMessage(visit, edit, false)).catch(() => false);
+      const saved = await runtime.runPromise(editNewMessage(visit, edit)).catch(() => false);
       const latest = latestTextSaveRef.current;
       if (latest === undefined) return;
       if (!saved) {

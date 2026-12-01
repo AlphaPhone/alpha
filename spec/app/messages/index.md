@@ -891,11 +891,11 @@ waits while To holds typing. Several recipients make one group message, of
 at most ten, the phone's limit.
 
 ```quint
-pure def canEditNewDraft(s: Messages, visit: int, revision: int, thread: int, closePicker: bool): bool =
-  holdsNewDraft(s, visit) and revision > s.newDraft.revision and thread >= 0 and (closePicker implies thread > 0)
+pure def canEditNewDraft(s: Messages, visit: int, revision: int, thread: int): bool =
+  holdsNewDraft(s, visit) and revision > s.newDraft.revision and thread >= 0
 
-pure def editNewDraft(s: Messages, visit: int, revision: int, thread: int, closePicker: bool): Messages =
-  { ...s, newDraft: { ...s.newDraft, revision: revision, recipient: thread, picking: s.newDraft.picking and not(closePicker) } }
+pure def editNewDraft(s: Messages, visit: int, revision: int, thread: int): Messages =
+  { ...s, newDraft: { ...s.newDraft, revision: revision, recipient: thread } }
 
 pure def canOpenNewContacts(s: Messages, visit: int): bool = holdsNewDraft(s, visit) and not(s.newDraft.picking)
 

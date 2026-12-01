@@ -696,7 +696,7 @@ effect function settleSentMessageDraft(clear: Composer.SentDraft): void!!(Drafts
         if (page.pane === "New" && page.newDraft.revision === revision) {
           if (fresh.revision > revision) {
             const recipient = try numberForNew(fresh)
-            try contained(messages.send({ type: "editNewDraft", visit: page.newDraft.visit, revision: fresh.revision, thread: recipient, closePicker: false }), "loading the current New draft")
+            try contained(messages.send({ type: "editNewDraft", visit: page.newDraft.visit, revision: fresh.revision, thread: recipient }), "loading the current New draft")
           } else {
             try contained(messages.send({ type: "back" }), "closing the replaced New draft")
           }
@@ -1034,7 +1034,7 @@ effect function saveMessageHandoff(handoff: NewMessagePrefill): boolean!!NewMess
     store.replace(handoff, undefined)
     return false
   }
-  const saved = try editNewMessage(handoff.visit, { recipients: handoff.address }, false, undefined, undefined, handoff)
+  const saved = try editNewMessage(handoff.visit, { recipients: handoff.address }, undefined, undefined, handoff)
   store.replace(handoff, !saved && (try current) ? { ...handoff, phase: "SaveFailed" } : undefined)
   return saved
 }
@@ -1057,7 +1057,7 @@ export effect function retryMessageHandoff(handoff: NewMessageHandoff): boolean!
 }
 
 /** Put a real edit in the visible New visit, preserving its other fields and retiring any replaced recipient. */
-export effect function editNewMessage(visit: number, edit: NewDraftEdit, closePicker: boolean, expected?: number, picking?: boolean, handoff?: NewMessagePrefill): boolean!!(Messages | Shell | Drafts | Conversations | Composer.Machine) {
+export effect function editNewMessage(visit: number, edit: NewDraftEdit, expected?: number, picking?: boolean, handoff?: NewMessagePrefill): boolean!!(Messages | Shell | Drafts | Conversations | Composer.Machine) {
   const store = try Drafts
   const messages = try Messages
   const shell = try Shell
@@ -1074,8 +1074,8 @@ export effect function editNewMessage(visit: number, edit: NewDraftEdit, closePi
     const draft = { ...before, ...edit, revision: before.revision + 1 }
     if (draft.recipients.length > 230) return false
     const thread = edit.recipients === undefined ? place.newDraft.recipient : try numberForNew(draft)
-    if (!canEditNewDraft(place, visit, draft.revision, thread, closePicker) || !(try store.saveNewDraft(draft))) return false
-    return try contained(messages.send({ type: "editNewDraft", visit, revision: draft.revision, thread, closePicker }), "editing the New message draft")
+    if (!canEditNewDraft(place, visit, draft.revision, thread) || !(try store.saveNewDraft(draft))) return false
+    return try contained(messages.send({ type: "editNewDraft", visit, revision: draft.revision, thread }), "editing the New message draft")
   })
 }
 
@@ -1178,7 +1178,7 @@ effect function openAndroidDraft(port: AndroidDraftPort, offer: IncomingSmsDraft
     }
     if (!(try exactOpening) || !(try store.saveNewDraft(draft))) return false
     if (try onRoute) {
-      const landed = { type: "editNewDraft", visit: opening.visit, revision: draft.revision, thread, closePicker: false } as const
+      const landed = { type: "editNewDraft", visit: opening.visit, revision: draft.revision, thread } as const
       try contained(messages.send(landed, sameVisit), "showing the saved Android text draft")
     }
     return true
@@ -1222,7 +1222,7 @@ export effect function attachNewPictures(visit: number, revision: number, files:
     size += bytes.byteLength
   }
   if (pictures.length > before.pictures.length && (try supported(1, 1))) {
-    try editNewMessage(visit, { pictures }, false, revision)
+    try editNewMessage(visit, { pictures }, revision)
   }
 }
 
@@ -1275,7 +1275,8 @@ export effect function handOffNewMessage(visit: number, revision: number): void!
   try elsewhere(where.newDraft.recipient, draft.body)
 }
 
-/** A receipt clears only the New draft it carried, and only the original visit returns to the list. */
+// spec/app/messages/index.md, "Once a New message is sent and its draft cleared, Messages opens the conversation it went to"
+/** A receipt clears only the New draft it carried; the visit that sent it opens the conversation it went to, and a later visit only clears its To. */
 effect function finishNewMessage(thread: number, visit: number, revision: number): void!!(Drafts | Messages | Shell) {
   const store = try Drafts
   const messages = try Messages
@@ -1287,7 +1288,7 @@ effect function finishNewMessage(thread: number, visit: number, revision: number
   if (place.newDraft.visit === visit) {
     try contained(messages.send({ type: "finishNewDraft", thread, visit, revision }), "finishing the sent New draft")
   } else {
-    try contained(messages.send({ type: "editNewDraft", thread: 0, visit: place.newDraft.visit, revision: draft.revision, closePicker: false }), "clearing the sent New draft")
+    try contained(messages.send({ type: "editNewDraft", thread: 0, visit: place.newDraft.visit, revision: draft.revision }), "clearing the sent New draft")
   }
 }
 
