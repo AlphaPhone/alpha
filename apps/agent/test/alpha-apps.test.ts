@@ -880,6 +880,15 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(ambiguousExact?.text).toContain("Multiple reminders match");
     expect(store.getReminders().items.filter((i) => i.title === "Buy milk" && i.completed)).toHaveLength(0);
 
+    const finished = store.createItem({ title: "Water basil" });
+    store.completeItem(finished.id, "UTC");
+    const upcoming = store.createItem({ title: "Water basil tomorrow" });
+    const removed = await action.handler(runtime, emptyMessage("Delete Water basil"), emptyState, {
+      parameters: { op: "delete", title: "Water basil" },
+    });
+    expect(removed?.success).toBe(true);
+    expect(store.getReminders().items.filter((item) => item.id === finished.id || item.id === upcoming.id).map((item) => item.id)).toEqual([upcoming.id]);
+
     store.createItem({ title: "Buy oat bread" });
     const ambiguousPartial = await action.handler(runtime, emptyMessage("Delete buy"), emptyState, {
       parameters: { op: "delete", title: "Buy" },
