@@ -1,7 +1,6 @@
 import type { ComponentProps, ReactNode } from "react";
 import { ChevronLeft, Clock, Minus, Plus, Search, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
-import { dockClearance } from "../../lib/styles.ts";
 import { CalendarHeaderAction } from "./CalendarHeader.tsx";
 
 type InputProps = Omit<ComponentProps<"input">, "children" | "dangerouslySetInnerHTML">;
@@ -20,7 +19,7 @@ export type CalendarFormPageProps = ComponentProps<"div"> & {
 /** A new or changed event, rising over the days as Alpha's earlier build drew it (v119 45f6bed30 template.html:1362 `class="enter"`): Back and Save, then its fields. */
 export function CalendarFormPage({ onBack, onSave, actions, saving = false, className, children, ...props }: CalendarFormPageProps) {
   return (
-    <div data-alpha-subview="calendar-form" className={cn("absolute inset-0 z-50 flex flex-col bg-background motion-safe:animate-rise", className)} {...props}>
+    <div data-alpha-subview="calendar-form" data-alpha-covers-assistant="" className={cn("absolute inset-0 z-50 flex flex-col bg-background motion-safe:animate-rise", className)} {...props}>
       <div data-host-chrome="" className="flex h-13 shrink-0 items-center gap-0.5 pr-4 pl-2">
         <CalendarHeaderAction aria-label="Back to calendar" onClick={onBack}><ChevronLeft aria-hidden /></CalendarHeaderAction>
         <span className="grow" />
@@ -30,7 +29,7 @@ export function CalendarFormPage({ onBack, onSave, actions, saving = false, clas
               onSave ? "bg-alpha text-alpha-foreground" : "bg-secondary text-muted-foreground")}>Save</button>
         )}
       </div>
-      <div role="region" aria-label="Event details" tabIndex={0} className={cn(focusRing, dockClearance, "min-h-0 grow touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain pt-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden")}>
+      <div role="region" aria-label="Event details" tabIndex={0} className={cn(focusRing, "min-h-0 grow touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain pt-1 pb-[calc(--spacing(6)+var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden")}>
         {children}
       </div>
     </div>
@@ -106,7 +105,7 @@ export function CalendarFormCard({ className, ...props }: ComponentProps<"div">)
 export type CalendarTimeRowProps = {
   /** The row's icon, or nothing to keep its place. */
   icon?: ReactNode;
-  /** Over the field, such as "7:00 PM · 1 h". */
+  /** Over the field, such as "Start" or "End · 1 h". */
   caption: string;
   /** The field's name, read aloud. */
   label: string;
