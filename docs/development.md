@@ -278,6 +278,21 @@ done
    read the public manifest and ZIP back. Use [OS updater enrollment on GCP](#os-updater-enrollment-on-gcp)
    after the recovery, publication and device gates have passed.
 
+If the launcher publication moved the public manifest and then failed while reading it
+back, identify the failed publish run and its exact attempt. Dispatch the protected
+read-only recovery from `main` and approve its **reconcile** job.
+
+```sh
+gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=reconcile \
+  -f publish-run="$FAILED_PUBLISH_RUN" -f attempt="$FAILED_PUBLISH_ATTEMPT"
+```
+
+The recovery reads the archived voice-qualified ledger and the private delivery receipt
+used by that attempt. It verifies the live signed APK and original manifest, records
+the launcher floor and queues the Pixel workflow. Its `release-ledger-<attempt>` artifact contains
+the recorded signer file and the IDs and digests of both original GitHub artifacts.
+Use the successful **reconcile** run ID and attempt for subsequent Pixel builds.
+
 A Pixel build can be dispatched on a reviewed main SHA with
 `gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"`.
 Use a fresh run for a failed or partially stored release. Output writes are create-only.
