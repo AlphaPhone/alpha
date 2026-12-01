@@ -76,6 +76,7 @@ export interface AccountScene {
   emitSignInSettled?: (receipt: unknown) => void;
   emitAgentStatus?: (status: AgentStatus) => void;
   localLlm?: Faked;
+  preferences?: Faked;
 }
 
 /** Builds a default BillingSnapshot for a given plan key, balance, and clock time. */
@@ -598,6 +599,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
 
   return {
     ...(scene.phoneSignIn ? { ElizaSignIn: elizaSignInFake } : {}),
+    ...(scene.preferences ? { AlphaPreferences: scene.preferences } : {}),
     ...(scene.localLlm ? { AlphaLocalLlm: scene.localLlm } : {}),
     ElizaCloud: elizaCloudFake,
     ElizaAgent: elizaAgentFake,

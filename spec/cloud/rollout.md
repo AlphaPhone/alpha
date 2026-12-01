@@ -192,12 +192,12 @@ pure def renderAccepted(problems: List[RenderProblem], namesElizaCloud: bool): b
 > operator reviewed, and to ask a phone to try again rather than serve
 > another.
 
-Once the agent pack carries Telegram's module, which it does not yet
-(`spec/agent/index.md`), the owner's Telegram account is held by the agent on
-the phone, which speaks to Telegram as Alpha’s own Telegram application: the
-agent pack's build takes `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from its
-release configuration, and the agent sends login codes and two-factor proofs
-directly to Telegram. The Cloud already publishes the numeric API ID at
+The agent pack carries Telegram's module (`spec/agent/index.md`): the
+owner's Telegram account is held by the agent on the phone, which speaks to
+Telegram as Alpha’s own Telegram application: the agent pack's build takes
+`TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from its release configuration, and
+the agent sends login codes and two-factor proofs directly to Telegram. The
+Cloud publishes the numeric API ID at
 `GET /.well-known/alpha-telegram` (1 through 2,147,483,647); the Cloud
 deployment takes only `TELEGRAM_API_ID` and returns 503 until it is configured.
 
@@ -206,10 +206,10 @@ registered public Slack client ID, which the agent on the phone reads to sign th
 owner in. Its operator supplies `SLACK_CLIENT_ID` from the Alpha Slack app with
 PKCE enabled. Register `alphaphone://slack/oauth/callback` for the launcher, whose
 browser returns the code to the agent, and `alphaphone://slack/oauth/standalone`
-for the standalone Slack app. The `/slack` page and the `/alpha-slack-return`
-document on the deployment’s `WEB_ORIGIN` now only say that Slack is on the
-owner's phone; the API Worker still serves them and their bundled assets from
-the reviewed deployment.
+for the standalone Slack app. The `/slack` page directs the owner to Slack
+on their Alpha phone. The `/alpha-slack-return` page offers a clean link to
+reopen Alpha on Android. The API Worker serves both pages and their bundled
+assets from the reviewed deployment.
 An absent or malformed ID yields a retryable 503. For live workspace
 notices, the operator enables token rotation and the Slack Events API, subscribes
 on behalf of users to `message.channels`, `message.groups`, `message.im` and
@@ -272,8 +272,9 @@ The web host Worker answers its own health and hands every other address of
 its origin to the API Worker of its environment, through a service binding;
 the API Worker serves the asset links and eliza's return pages. For the Slack
 browser consent return the web host omits the query when forwarding the static
-document request. The browser itself retains the state and result until that
-document delivers them to the opener.
+document request. The page clears the callback parameters from its address
+and offers a fixed launch link to Alpha. Slack consent and token exchange
+belong to the attempt started by the app.
 
 ### The web host answers its own health, hands each other https address of its own origin, without credentials, to the same path on the API origin, preserves the query except for the in-page Slack consent return, and refuses every other address
 

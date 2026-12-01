@@ -27,7 +27,7 @@ export function BrowserQuestion({ source, question, excerpt, ready, status, onQu
         onOpenAutoFocus={(event) => { event.preventDefault(); fieldRef.current?.focus(); }}
         onInteractOutside={(event) => event.preventDefault()}
         overlayClassName="bg-foreground/10 dark:bg-background/10"
-        className="inset-x-auto top-1/2 bottom-auto left-1/2 m-0 max-h-[calc(100dvh-2.375rem)] w-[min(24.25rem,calc(100vw-2.375rem))] max-w-none -translate-1/2 overflow-hidden rounded-action bg-background px-5 pt-8 pb-5 text-md leading-plain text-foreground motion-safe:animate-none">
+        className="inset-x-auto top-1/2 bottom-auto left-1/2 m-0 max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_2.375rem)] w-[min(24.25rem,calc(100vw-2.375rem))] max-w-none -translate-1/2 overflow-hidden rounded-action bg-background px-5 pt-8 pb-5 text-md leading-plain text-foreground motion-safe:animate-none">
         <section tabIndex={0} aria-label="Content question review" className="min-h-0 min-w-0 overflow-auto overscroll-contain wrap-anywhere">
           <DialogTitle className="mb-3 text-review-title leading-plain">Ask Alpha</DialogTitle>
           <p role="note" aria-label="Selected source" className="my-4">{source}</p>

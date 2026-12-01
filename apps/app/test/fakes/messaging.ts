@@ -12,9 +12,11 @@ export interface SlackScene {
   signIn: "available" | "unconfigured";
   /** Whether the owner approves Slack's consent, or leaves the browser without answering, which Android never reports. */
   consent: "approves" | "leaves";
+  holdConsentCancel?: Promise<void>;
   /** Approve the open browser request after the owner returns to it. */
   resumeConsent: (() => void) | undefined;
   accountReads: number;
+  holdActivity?: Promise<void>;
   /** The workspace the next sign-in connects. */
   joins: SlackAccountView;
   accounts: SlackAccountView[];
@@ -46,24 +48,37 @@ export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/ca
 
 /** `AlphaSlackOAuth`: Slack's consent in the phone's browser, which the owner approves, returning the state the agent named and a code. */
 export function slackConsent(scene: SlackScene, answer: (state: string) => { state: string; code: string; error: string } = (state) => ({ state, code: "consented", error: "" })): Faked {
-  let waiting: ((superseded: Error) => void) | undefined;
-  return plugin<{ authorize(options: { url: string }): Promise<unknown> }>(() => ({
+  let waiting: { state: string; reject(error: Error): void } | undefined;
+  const clear = () => {
+    waiting = undefined;
+    scene.resumeConsent = undefined;
+  };
+  return plugin<{ authorize(options: { url: string }): Promise<unknown>; cancel(options: { state: string }): Promise<void> }>(() => ({
     authorize: ({ url }) => {
       const query = new URL(url).searchParams;
       if (query.get("redirect_uri") !== `alphaphone://slack${scene.callbackPath}`) return Promise.reject(new Error("The Slack callback belongs to another app"));
-      waiting?.(new Error("Slack authorization superseded"));
-      waiting = undefined;
-      scene.resumeConsent = undefined;
-      const returned = () => answer(query.get("state") ?? "");
+      waiting?.reject(new Error("Slack authorization superseded"));
+      clear();
+      const state = query.get("state") ?? "";
       if (scene.consent === "leaves") return new Promise((resolve, reject) => {
-        waiting = reject;
+        const opened = { state, reject };
+        waiting = opened;
         scene.resumeConsent = () => {
-          waiting = undefined;
-          scene.resumeConsent = undefined;
-          resolve(returned());
+          if (waiting !== opened) return;
+          clear();
+          resolve(answer(state));
         };
       });
-      return Promise.resolve(returned());
+      return Promise.resolve(answer(state));
+    },
+    cancel: async ({ state }) => {
+      if (waiting?.state !== state) return;
+      const canceled = waiting;
+      clear();
+      canceled.reject(new Error("Slack authorization canceled"));
+      const held = scene.holdConsentCancel;
+      scene.holdConsentCancel = undefined;
+      await held;
     },
   }));
 }
@@ -149,6 +164,11 @@ export function slackRoutes(scene: SlackScene): Route[] {
         if (path[0] === "front") return Response.json(done);
         if (path[0] === "activity") {
           const after = Number(url.searchParams.get("after") ?? "0");
+          const held = scene.holdActivity;
+          if (held !== undefined) {
+            delete scene.holdActivity;
+            await held;
+          }
           return Response.json({ events: scene.events.filter((event) => event.sequence > after), sequence: scene.sequence });
         }
         const owner = account(path[1] ?? "");

@@ -118,7 +118,7 @@ effect function tallied(volumes: ReadonlyArray<string>): Tally!!Files {
     }, { concurrency: 5 }),
     Effect.forEach(volumes.length === 0 ? [primary] : volumes, effect (volume) => {
       const reply = called("storageTrashList", (plugin) => plugin.storageTrashList({ volume })) catch () => undefined
-      return reply?.status === "ready" ? (reply.items ?? []).length : 0
+      return reply?.status === "ready" ? (reply.items ?? []).filter((item) => item.unreadable !== true).length : 0
     }, { concurrency: 4 }),
   ]
   const counts = countsRaw.filter((one): one is Count => one !== undefined)
@@ -587,7 +587,7 @@ effect function volumesOf(): string[]!!Files {
 /** What the Trash of every volume holds. */
 effect function trashed(): Bin.Entry[]!FilesFailed!(Files | Handles | TrashFacts) {
   const numbered = try Handles
-  const read: { volume: string; item: Extract<TrashEntry, { readonly unreadable?: undefined }> }[] = []
+  const read: { volume: string; item: Extract<TrashEntry, { unreadable?: undefined }> }[] = []
   for (const volume of try volumesOf()) {
     const reply = try called("storageTrashList", (plugin) => plugin.storageTrashList({ volume }))
     if (reply.status !== "ready") throw new FilesFailed({ method: "storageTrashList", cause: reply.status })

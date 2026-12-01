@@ -1,0 +1,13 @@
+name: Prepare release tools
+description: Build the pinned SDK, Alpha models and workspace packages used by the release journeys.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        pnpm eliza
+        pnpm gen
+        pnpm --filter @repo/deployment build
+        pnpm --filter @repo/eliza-harness build
+        pnpm --filter @repo/cloud exec vibelang -p tsconfig.build.json

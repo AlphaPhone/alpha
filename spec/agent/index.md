@@ -317,6 +317,7 @@ import merge as Merge from "../kit/merge"
 
 pure def clockRecordReplaced(incoming: Merge::Stamp, kept: Merge::Stamp): bool = Merge::supersedes(incoming, kept)
 pure def clockDeletions(kept: List[str], incoming: List[str]): List[str] = Merge::remembered(kept, incoming)
+pure def clockRecordDeleted(id: str, kept: List[str], incoming: List[str]): bool = kept.includes(id) or incoming.includes(id)
 ```
 
 ### A proposed device step goes through eliza's device-action module, and the phone says which steps it takes

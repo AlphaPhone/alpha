@@ -134,17 +134,14 @@ jobs:
         with:
           job: pixel-enrollment
           verification: 'false'
+      - uses: ./.github/actions/prepare-release-tools
+        if: inputs.purpose == 'qualification' || hashFiles('apps/app/aosp/pixel10a-enrollment.json') != ''
       - name: Verify the qualified baseline and the live production OS channel before enrollment
         if: inputs.purpose == 'qualification' || hashFiles('apps/app/aosp/pixel10a-enrollment.json') != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          pnpm eliza
-          pnpm gen
-          pnpm --filter @repo/deployment build
-          pnpm --filter @repo/eliza-harness build
-          pnpm --filter @repo/cloud exec vibelang -p tsconfig.build.json
           gate=enrollment-check
           if [[ "$PIXEL_PURPOSE" == qualification ]]; then gate=qualification-check; fi
           pnpm --filter @repo/app -s aosp "$gate" > "$RUNNER_TEMP/pixel-enrollment.json"
