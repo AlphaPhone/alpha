@@ -23,6 +23,7 @@ import { apk, manifestDigest, release, signer, tell } from "./fakes/update.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 
 const updateMounts = only("home", "assistant", "view:Settings", "settings/update", "overlay", "notice");
+await Promise.all(updateMounts.map((mount) => mount.load()));
 const open = (world: ReturnType<typeof scene>, mounts = updateMounts) => openAlpha(world, mounts);
 
 underAct();
