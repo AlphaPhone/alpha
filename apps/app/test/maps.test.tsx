@@ -110,6 +110,13 @@ describe("Maps on a phone", () => {
     await press("Directions");
     await until(alpha, runtime, Screen, (s) => s.trip.route !== 0 && s.trip.origin === "MyLocation" && s.link.locator === "Nobody");
     expect(world.maps.asked.at(-1)?.body).toMatchObject({ from: start, to: harbour.coordinate, mode: "drive" });
+    // spec/app/maps/index.md, "While Maps is in front the agent is told what it shows, a place, a route or a search, by a handle that names it on this phone only": a route from where the phone is is told as its destination alone
+    const fromThePhone = await runtime.runPromise(mapsSelected());
+    expect(fromThePhone?.kind).toBe("map-place");
+    // spec/app/maps/index.md, "No place reaches the agent without the owner's approval of that place": the approved read of that route names its destination, never where the phone is
+    const toldPlace = fromThePhone && await runtime.runPromise(readSelected({ type: "maps_read_selected", target: { kind: fromThePhone.kind, id: fromThePhone.id, revision: fromThePhone.revision } }, () => Promise.resolve(true)));
+    expect(toldPlace).toMatchObject({ kind: "applied", result: { fields: { kind: "map-place", coordinate: harbour.coordinate } } });
+    expect(JSON.stringify(toldPlace)).not.toContain("\"from\"");
     // spec/app/maps/index.md, "Maps opens without the disclosure, and the owner's tap for their location shows it": no Recenter floats over directions, as v119 live hid it; "Use my location" on the card stays
     expect([button("Recenter"), Boolean(button("Use my location"))]).toEqual([undefined, true]);
 
@@ -462,6 +469,12 @@ describe("Maps in a browser", () => {
     // spec/app/maps/index.md, "A saved place is renamed in a name field the owner opens on its card": a start found by search, swapped onto the card, offers no Rename, as v119 offered none on an unsaved place it found
     await pickDirectionsOrigin(alpha, runtime, "cafe", "From Harbour Cafe");
     await until(alpha, runtime, Screen, (s) => s.trip.route !== 0 && s.startPlace !== 0);
+    // spec/app/maps/index.md, "While Maps is in front the agent is told what it shows, a place, a route or a search, by a handle that names it on this phone only": a route from another place is told as a route
+    const route = await runtime.runPromise(mapsSelected());
+    expect(route?.kind).toBe("map-route");
+    // spec/app/maps/index.md, "Approving hands the agent the place shown, as a read sent once under its question's number, or starts guidance on the route shown": the route from a place is read as that route
+    const toldRoute = route && await runtime.runPromise(readSelected({ type: "maps_read_selected", target: { kind: route.kind, id: route.id, revision: route.revision } }, () => Promise.resolve(true)));
+    expect(toldRoute).toMatchObject({ kind: "applied", result: { fields: { kind: "map-route" } } });
     await press("Swap starting point and destination");
     await until(alpha, runtime, Screen, (s) => s.place !== pin && s.startPlace === pin && s.trip.route !== 0);
     await hardware("back");

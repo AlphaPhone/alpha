@@ -246,6 +246,28 @@ effect function threadsRead(ticket: number, further: boolean): Event!!(Telephony
   return { type: "threadsRead", ticket, ok: true, grant, count: rows.length, further: more && cursor !== undefined }
 }
 
+/** A conversation the phone reported whole. */
+type WholeThread = Exclude<ThreadRow, { readonly incomplete: unknown }>
+
+// spec/app/messages/index.md, "The phone reports how many conversations are unread, for the list and Home"
+/** Every unread conversation the phone lists, read page by page as the list reads them, or undefined when a page could not be read. */
+export effect function unreadThreads(): (WholeThread[] | undefined)!!Telephony {
+  const seen = new Set<ThreadCursor>()
+  const unread: WholeThread[] = []
+  let cursor: ThreadCursor | undefined
+  for (let pages = 0; pages < maxPages; pages += 1) {
+    const position = cursor
+    const page = telephony("threadPage", (c) => c.messages.threadPage(position)) catch () => undefined
+    if (page === undefined) return undefined
+    for (const row of page.rows) if (!("incomplete" in row) && row.unread) unread.push(row)
+    const next = page.next ?? undefined
+    if (next === undefined || seen.has(next)) break
+    seen.add(next)
+    cursor = next
+  }
+  return unread
+}
+
 /** The phone's thread for a conversation Messages numbered: its own, or the listed one with exactly its numbers. */
 effect function threadOf(conversation: Conversation): Option.Option<ThreadId>!!Telephony {
   if (conversation.id !== "") return Option.some(conversation.id as ThreadId)

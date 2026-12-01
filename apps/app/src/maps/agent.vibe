@@ -5,7 +5,7 @@ import type { Maps as State } from "../../gen/app__maps.effect.vibe"
 import type { Travel } from "../../gen/app__maps__navigation.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Device } from "../platform/index.vibe"
-import { atlas } from "./atlas.vibe"
+import { Atlas, type AtlasStore } from "./atlas.vibe"
 import { degreesOf } from "./geometry.ts"
 import { coverageOf, readsHeld, type Selected, selectedOf } from "./maps.vibe"
 
@@ -21,9 +21,9 @@ effect function inFront(): boolean!!(Device | Shell) {
 }
 
 /** What Maps shows the agent this turn: the place or route on screen by its handle and revision, or nothing outside Maps. */
-export effect function mapsSelected(): (Selected | undefined)!!(Device | Shell | Screen.Machine) {
+export effect function mapsSelected(): (Selected | undefined)!!(Device | Shell | Screen.Machine | Atlas) {
   const front = try inFront()
-  return selectedOf(try (try Screen.Machine).get(), front)
+  return selectedOf(try (try Screen.Machine).get(), front, try Atlas)
 }
 
 function point(at: { readonly lat: number; readonly lng: number }) {
@@ -32,17 +32,19 @@ function point(at: { readonly lat: number; readonly lng: number }) {
 }
 
 // spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app"
-/** The place or route `state` shows, as the agent's read names it, with the provider's own credit: none for a place Google served or a route by transit. */
-function readOf(state: State, operation: ReadSelected): Read | undefined {
-  const spot = atlas.spot(state.place)
-  const coverage = coverageOf(state)
+type Told = Extract<Screen.Effect, { tag: "TellAgent" }>
+
+/** The place or route the approved read `told` names, as the agent's read names it, with the provider's own credit: none for a place Google served or a route by transit. */
+function readOf(state: State, operation: ReadSelected, told: Told, atlas: AtlasStore): Read | undefined {
+  const spot = atlas.spot(told.place)
+  const coverage = coverageOf(state, atlas)
   if (spot === undefined || spot.google || coverage === undefined || !coverage.available) return undefined
   const provider = { providerId: spot.providerId === "" ? coverage.providerId : spot.providerId, providerRevision: coverage.revision, attribution: coverage.attribution }
   if (operation.target.kind === "map-place") {
-    const label = (state.saved.find((entry) => entry.place === state.place)?.name ?? spot.name).trim().slice(0, 300)
+    const label = (state.saved.find((entry) => entry.place === told.place)?.name ?? spot.name).trim().slice(0, 300)
     return readResult<"maps_read_selected">(operation, { kind: "maps_read_selected", version: 1, target: operation.target, fields: { kind: "map-place", ...provider, label, coordinate: point(spot.at) } })
   }
-  const way = atlas.way(state.trip.route, state.chosen)
+  const way = told.route === 0 ? undefined : atlas.way(told.route, state.chosen)
   const mode = modes[state.trip.travel]
   const from = way?.line[0]
   const to = way?.line.at(-1)
@@ -58,7 +60,7 @@ function readOf(state: State, operation: ReadSelected): Read | undefined {
  * screen under the handle and revision the agent was told, approved there with the owner's answer, and its outcome told
  * back to the screen. A selection that changed since, or Maps out of view, is never read.
  */
-export effect function readSelected(operation: ReadSelected, current: () => Promise<boolean>): unknown!!(Device | Shell | Screen.Machine) {
+export effect function readSelected(operation: ReadSelected, current: () => Promise<boolean>): unknown!!(Device | Shell | Screen.Machine | Atlas) {
   const allowed = tryPromise(current) catch () => false
   if (!allowed) return refused
   const screen = try Screen.Machine
@@ -70,14 +72,16 @@ export effect function readSelected(operation: ReadSelected, current: () => Prom
   if (!(try asked)) return refused
   const ticket = (try screen.get()).asked
   readsHeld.add(ticket)
-  const approved = screen.send({ type: "approve" }) |> Effect.as(%, true) |> Effect.orElseSucceed(%, () => false)
-  if (!(try approved)) {
+  const approved = screen.send({ type: "approve" })
+    |> Effect.map(%, (done) => done.out.find((effect): effect is Told => effect.tag === "TellAgent"))
+    |> Effect.orElseSucceed(%, () => undefined)
+  const told = try approved
+  if (told === undefined) {
     readsHeld.delete(ticket)
     try Effect.ignore(screen.send({ type: "decline" }))
     return refused
   }
-  const state = try screen.get()
-  const read = readOf(state, operation)
+  const read = readOf(try screen.get(), operation, told, try Atlas)
   try Effect.ignore(screen.send({ type: "answerTell", ticket, confirmed: read !== undefined, known: true }))
   readsHeld.delete(ticket)
   return read === undefined ? refused : { kind: "applied", result: read }

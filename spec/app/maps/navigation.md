@@ -14,9 +14,10 @@ holds one trip; the location it follows is the
 
 ### A trip holds its starting point, its route request, the route shown, and the guidance along it
 
-A route is named by the ticket of the request that brought it and has a
-number of turns, and is asked for one way of travelling: driving, transit,
-walking or cycling, driving first. Guidance counts the navigations started
+A route is named by the ticket of the request that brought it, has a
+number of turns, says whether it starts where the phone was, and is asked
+for one way of travelling: driving, transit, walking or cycling, driving
+first. Guidance counts the navigations started
 (`journey`), points at the next turn, and keeps the service that guides with
 the screen off, whether Maps is away from the screen, the turn whose
 instruction is being spoken (-1 for none), and how many fixes in a row have
@@ -31,13 +32,13 @@ type Service = Unstarted | Starting | Running
 type Fix = Along | Passed | Beyond | Strayed | There | Unusable
 type Travel = Drive | Transit | Walk | Bicycle
 type Trip = {
-  origin: Origin, travel: Travel, plan: R::Read, route: int, turns: int,
+  origin: Origin, travel: Travel, plan: R::Read, route: int, turns: int, fromThePhone: bool,
   guidance: Guidance, journey: int, turn: int, rerouting: bool,
   service: Service, away: bool, speaking: int, cleared: int,
 }
 
 pure val initial: Trip = {
-  origin: Unset, travel: Drive, plan: R::unread, route: 0, turns: 0,
+  origin: Unset, travel: Drive, plan: R::unread, route: 0, turns: 0, fromThePhone: false,
   guidance: Stopped, journey: 0, turn: 0, rerouting: false,
   service: Unstarted, away: false, speaking: -1, cleared: 0,
 }
@@ -72,7 +73,8 @@ pure def plan(t: Trip, origin: Origin): Trip = { ...t, origin: origin, plan: R::
 ### Only the newest request's answer is taken, and a route has at least one turn
 
 A route found replaces the one shown and guidance on it starts at its
-first turn; a failed request keeps the route already shown.
+first turn, and it starts where the phone was when it was asked from My
+location or as a reroute; a failed request keeps the route already shown.
 
 ```quint
 pure def canAnswerRoute(t: Trip, ticket: int, ok: bool, turns: int): bool =
@@ -80,7 +82,8 @@ pure def canAnswerRoute(t: Trip, ticket: int, ok: bool, turns: int): bool =
 
 pure def answerRoute(t: Trip, ticket: int, ok: bool, turns: int): Trip =
   val answered = { ...t, plan: R::answer(t.plan, ok), rerouting: false }
-  if (ok) { ...answered, route: ticket, turns: turns, turn: 0, speaking: -1, cleared: 0 } else answered
+  if (ok) { ...answered, route: ticket, turns: turns, turn: 0, speaking: -1, cleared: 0, fromThePhone: t.origin == MyLocation or t.rerouting }
+  else answered
 ```
 
 ### A failed request keeps the route already shown
@@ -99,7 +102,7 @@ Forgetting withdraws a request still out. Retiring also ends guidance.
 pure def canForgetRoute(t: Trip): bool = t.guidance == Stopped
 
 pure def forgetRoute(t: Trip): Trip =
-  { ...t, origin: Unset, plan: withdrawn(t.plan), route: 0, turns: 0, turn: 0 }
+  { ...t, origin: Unset, plan: withdrawn(t.plan), route: 0, turns: 0, turn: 0, fromThePhone: false }
 
 pure def retireTrip(t: Trip): Trip = forgetRoute(endGuidance(t))
 ```

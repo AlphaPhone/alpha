@@ -2,7 +2,7 @@
 import { MediaId, type PhotosClient } from "@elizaos/os-bridges"
 import * as Camera from "../../gen/app__camera.effect.vibe"
 import * as Film from "../../gen/app__camera__recording.effect.vibe"
-import { offeringPhoto } from "../../gen/app__camera__agent.effect.vibe"
+import { offeringPhoto, waitMs } from "../../gen/app__camera__agent.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { allows } from "../../gen/kit__permission.effect.vibe"
@@ -292,7 +292,7 @@ const hardware = started(effect {
     const current = try camera.get()
     if (current.preview !== ticket) return
     if (kind !== "preview-lost") {
-      const limitHit = (kind as string) === "size-limit-reached" || (kind === "recording-finished" && signal.size >= Film.maxBytes)
+      const limitHit = kind === "size-limit-reached" || (kind === "recording-finished" && signal.size >= Film.maxBytes)
       try observeSize(limitHit ? Film.maxBytes + 1 : signal.size)
       if (kind === "recording-finished" && (try camera.get()).film.stage === "Running") try tell({ type: "recordingInterrupted", now: untimed })
       return
@@ -311,7 +311,7 @@ const mode = applying(Camera.Machine, (state) => ({ ticket: state.phase === "Rea
 })
 
 const reapplyZoom = applying(Camera.Machine, (state) => ({ ticket: state.phase === "Ready" ? state.preview : 0, zoom: state.zoom }), effect ({ ticket, zoom }: { ticket: number; zoom: number }) => {
-  if (ticket > 0 && zoom !== 10) try (try CameraPort).zoom(zoom)
+  if (ticket > 0 && zoom !== Camera.oneTime) try (try CameraPort).zoom(zoom)
 })
 
 const reapplyFlash = applying(Camera.Machine, (state) => ({
@@ -513,7 +513,7 @@ effect function readCapturedPhoto(media: CameraMedia) {
 
 type CaptureNeeds = Camera.Machine | CameraAssets | Shell.Machine | PhotosPort | Layers.Machine | Device
 
-// spec/app/camera/agent.md, "A confirmed capture can be offered in the same draft for the owner to send"
+// spec/app/camera/agent.md, "A confirmed capture can be offered in the same draft for the owner to send"; spec/app/camera/agent.md, "The agent withdraws a request not yet shot, Camera blocks one for a cause it names, and the Approvals area expires one"
 /** An agent capture opens Camera before entering the viewfinder's own single review and returns its actual outcome. */
 export effect function requestCapture(lens?: "front" | "back", offer?: CapturedPhotoOffer): CaptureAnswer!!CaptureNeeds {
   const machine = try Camera.Machine
@@ -528,7 +528,7 @@ export effect function requestCapture(lens?: "front" | "back", offer?: CapturedP
     if (!state.showing && (sawShowing || state.visit > before.visit)) return true
     return state.showing && (allows(state.permission) || state.permission.asked || state.permission.grant !== "Unasked")
   })
-  const opened = timeout(Stream.runHead(visible), 90000) catch () => Option.none<Camera.Camera>()
+  const opened = timeout(Stream.runHead(visible), waitMs) catch () => Option.none<Camera.Camera>()
   if (Option.isNone(opened)) return { result: "Expired", cause: "NoCause" }
   const state = try machine.get()
   if (!state.showing) return { result: "Blocked", cause: "Left" }
@@ -547,7 +547,7 @@ export effect function requestCapture(lens?: "front" | "back", offer?: CapturedP
   const request = asked.state.agent.request
   const settled = Stream.filter(machine.changes, (next) => next.agent.request >= request && next.agent.stage === "Over")
   const answered = ensuring(
-    timeout(Stream.runHead(settled), 90000),
+    timeout(Stream.runHead(settled), waitMs),
     effect {
       const current = try machine.get()
       if (current.agent.request === request && Camera.canAgentExpired(current, "Phone")) try tell({ type: "agentExpired" })

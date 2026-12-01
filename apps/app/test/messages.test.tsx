@@ -360,13 +360,17 @@ describe("Messages on an Alpha image", () => {
   it("See my conversations from Home's unread card (spec/app/messages/index.md, \"Story: See my conversations\")", async () => {
     const world = image();
     world.telephony.texts.push({ id: 2, thread: 2, address: "+14155550122", box: "inbox", date: 1_700_000_060_000, body: "Lunch?", read: false });
+    world.telephony.threadPageLimit = 1;
     const { alpha } = await openImage(world);
     await ready(alpha.runtime, Shell, "Alpha image admitted", (s) => s.image);
 
     // spec/app/messages/index.md, "The phone reports how many conversations are unread, for the list and Home"; spec/app/messages/index.md, "One tap on Home's unread card opens the conversation when exactly one is unread, and the list filtered to the unread ones when several are"
     await ready(alpha.runtime, Messages, "Messages state", (s) => s.unread === 2);
     await openUnreadCard();
-    await ready(alpha.runtime, Messages, "Messages state", (s) => s.front && s.pane === "Threads" && s.chip === "UnreadThreads" && s.list.status === "Loaded" && s.threads === 2);
+    await ready(alpha.runtime, Messages, "Messages state", (s) => s.front && s.pane === "Threads" && s.chip === "UnreadThreads" && s.list.status === "Loaded" && s.threads === 1 && s.moreThreads);
+    // spec/app/messages/index.md, "\"Older conversations\" reads further only when the phone said there are more"
+    await press("Older conversations");
+    await ready(alpha.runtime, Messages, "Messages state", (s) => s.chip === "UnreadThreads" && s.list.status === "Loaded" && s.threads === 2);
 
     // spec/app/messages/index.md, "Only the newest read of the open conversation is shown, and it marks the shown messages read only where Alpha is the phone's SMS app"
     await press("Ben Ortiz");
