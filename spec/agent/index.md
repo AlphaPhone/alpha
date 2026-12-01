@@ -158,15 +158,16 @@ pure def lawTheWalletRequiresTheLaunchKey(launchKey: bool): bool =
 ### Slack signs the owner in through the phone's browser and Alpha Cloud, and Telegram speaks as the app the build names
 
 Slack's module reads its sign-in from the agent's settings, and the entry
-sets them before it builds the module: Slack returns the owner to the
-phone at `alphaphone://slack/oauth/callback`, which the phone's
-`AlphaSlackOAuth` consent hop hands back to the agent; the Slack app's
-client id comes from Alpha Cloud's registration at
+sets them before it builds the module. Slack returns the owner to the
+launcher at `alphaphone://slack/oauth/callback` or to the standalone Slack
+app at `alphaphone://slack/oauth/standalone`, as that app requested. The
+phone's `AlphaSlackOAuth` consent hop hands back the return to the agent.
+The Slack app's client id comes from Alpha Cloud's registration at
 `/.well-known/alpha-slack`, and the code and each refresh are exchanged
 through Alpha Cloud's broker at `/api/slack/oauth`, both on the cloud of
 the environment the pack is built for. What the module does with them,
 where it reads Slack's events from and how it seals the accounts it keeps,
-is eliza's (`spec/slack/` in eliza); the entry sets nothing more for it.
+is eliza's (`spec/slack/` in eliza).
 Telegram's module speaks to Telegram as the application the build names:
 the entry gives it `TELEGRAM_API_ID`, and
 `TELEGRAM_API_HASH` as a secret, from the build's environment, as the
@@ -176,6 +177,7 @@ value is ever written in the repository.
 
 ```quint
 pure val slackRedirectUri: str = "alphaphone://slack/oauth/callback"
+pure val slackStandaloneRedirectUri: str = "alphaphone://slack/oauth/standalone"
 pure val slackRegistrationPath: str = "/.well-known/alpha-slack"
 pure val slackBrokerPath: str = "/api/slack/oauth"
 pure def telegramIdentityGiven(id: str, hash: str): bool = id != "" and hash != ""
@@ -219,8 +221,8 @@ calculator.
 pure val productPluginName: str = "alpha-apps"
 pure val coreActions: List[str] = List("REPLY", "IGNORE", "NONE")
 pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL")
-pure val allowedActions: List[str] = List(
-  "REPLY", "IGNORE", "NONE",
+pure def concatNames(a: List[str], b: List[str]): List[str] = a.concat(b)
+pure val allowedActions: List[str] = concatNames(coreActions, List(
   "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
   "CALENDAR",
   "INBOX_READ", "INBOX_COMPOSE_EMAIL",
@@ -234,7 +236,7 @@ pure val allowedActions: List[str] = List(
   "WALLET",
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
   "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE"
-)
+))
 pure def lawCoreActionsAreAlwaysAllowed(a: str): bool = coreActions.includes(a) implies allowedActions.includes(a)
 pure def sameNames(a: List[str], b: List[str]): bool =
   a.length() == b.length() and a.every(x => b.includes(x)) and b.every(x => a.includes(x))
@@ -433,8 +435,9 @@ changed since the last event it saw. Telegram (`apps/app/src/telegram/desk.vibe`
 reads the account's status and takes each sign-in step, signs out, lists
 chats by filter, folder and search, reads a chat's history, searches
 messages, sends, edits, deletes, reacts, marks read, mutes, says which chat
-is in front, finds a person by name, reads contacts, and reads and approves
-or declines the agent's proposal. A route an area
+is in front, finds a person by name, and reads and approves or declines
+the agent's proposals. Before an account write reaches Telegram's module,
+the phone applies the module's request body limit in bytes. A route an area
 fakes for want of an agent plugin is not listed: none does today. Each line
 of `apps/agent/host/routes.jsonl` is one route; the pack is refused unless
 that list is this one, and eliza's route gate admits each of its routes.
@@ -636,11 +639,29 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Post, path: "/api/telegram/account/read", stream: false },
   { method: Post, path: "/api/telegram/account/mute", stream: false },
   { method: Get, path: "/api/telegram/account/resolve", stream: false },
-  { method: Get, path: "/api/telegram/account/contacts", stream: false },
   { method: Post, path: "/api/telegram/account/front", stream: false },
   { method: Get, path: "/api/telegram/account/proposals", stream: false },
   { method: Post, path: "/api/telegram/account/proposals/approve", stream: false },
   { method: Post, path: "/api/telegram/account/proposals/decline", stream: false },
+)
+type RequestBodyLimit = { path: str, bytes: int }
+pure val telegramPageBodyLimits: List[RequestBodyLimit] = List(
+  { path: "/api/telegram/account/sign-in/phone", bytes: 1024 },
+  { path: "/api/telegram/account/sign-in/resend", bytes: 1024 },
+  { path: "/api/telegram/account/sign-in/code", bytes: 1024 },
+  { path: "/api/telegram/account/sign-in/password", bytes: 1024 },
+  { path: "/api/telegram/account/sign-in/qr", bytes: 1024 },
+  { path: "/api/telegram/account/sign-in/back", bytes: 1024 },
+  { path: "/api/telegram/account/sign-out", bytes: 64 },
+  { path: "/api/telegram/account/send", bytes: 16384 },
+  { path: "/api/telegram/account/edit", bytes: 16384 },
+  { path: "/api/telegram/account/delete", bytes: 4096 },
+  { path: "/api/telegram/account/react", bytes: 1024 },
+  { path: "/api/telegram/account/read", bytes: 1024 },
+  { path: "/api/telegram/account/mute", bytes: 1024 },
+  { path: "/api/telegram/account/front", bytes: 256 },
+  { path: "/api/telegram/account/proposals/approve", bytes: 256 },
+  { path: "/api/telegram/account/proposals/decline", bytes: 256 }
 )
 pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
 pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), concatRoutes(pageRoutesMessaging, pageRoutesTelegram))

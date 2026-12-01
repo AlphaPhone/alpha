@@ -53,12 +53,20 @@ export function parseSurface({ envSurface, envView, search }: SurfaceInputs): Al
   return { mode: "monolith" };
 }
 
-/** Resolve the active surface for the current page from Vite env and `location.search`. @throws {never} */
-export function currentSurface(): AlphaSurface {
+function observedSurface(search?: string): AlphaSurface {
   const envSurface: unknown = import.meta.env.VITE_ALPHA_SURFACE;
   const envView: unknown = import.meta.env.VITE_ALPHA_VIEW;
-  const search = typeof location !== "undefined" ? location.search : undefined;
   return parseSurface({ envSurface: typeof envSurface === "string" ? envSurface : undefined, envView: typeof envView === "string" ? envView : undefined, search });
+}
+
+/** Resolve the surface named by this build. @throws {never} */
+export function builtSurface(): AlphaSurface {
+  return observedSurface();
+}
+
+/** Resolve the active surface for the current page from Vite env and `location.search`. @throws {never} */
+export function currentSurface(): AlphaSurface {
+  return observedSurface(typeof location !== "undefined" ? location.search : undefined);
 }
 
 /** Lock key scoped to `surface` so multi-surface tabs do not contend with one another. @throws {never} */

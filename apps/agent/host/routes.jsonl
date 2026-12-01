@@ -153,25 +153,24 @@
 { "method": "POST", "path": "/api/slack/drafts/{draftId}/decline" }
 { "method": "GET", "path": "/api/slack/activity", "query": [{ "key": "after", "accepts": { "kind": "pattern", "pattern": "0|[1-9][0-9]{0,14}" } }, { "key": "account", "accepts": { "kind": "any" } }, { "key": "channel", "accepts": { "kind": "any" } }] }
 { "method": "GET", "path": "/api/telegram/account/status" }
-{ "method": "POST", "path": "/api/telegram/account/sign-in/phone" }
-{ "method": "POST", "path": "/api/telegram/account/sign-in/resend" }
-{ "method": "POST", "path": "/api/telegram/account/sign-in/code" }
-{ "method": "POST", "path": "/api/telegram/account/sign-in/password" }
-{ "method": "POST", "path": "/api/telegram/account/sign-in/qr" }
-{ "method": "POST", "path": "/api/telegram/account/sign-in/back" }
-{ "method": "POST", "path": "/api/telegram/account/sign-out" }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/phone", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/resend", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/code", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/password", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/qr", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/back", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/sign-out", "maxBodyBytes": 64 }
 { "method": "GET", "path": "/api/telegram/account/chats", "query": [{ "key": "filter", "accepts": { "kind": "any" } }, { "key": "folder", "accepts": { "kind": "any" } }, { "key": "query", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
 { "method": "GET", "path": "/api/telegram/account/history", "query": [{ "key": "chat", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
 { "method": "GET", "path": "/api/telegram/account/search", "query": [{ "key": "query", "accepts": { "kind": "any" } }, { "key": "chat", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
-{ "method": "POST", "path": "/api/telegram/account/send" }
-{ "method": "POST", "path": "/api/telegram/account/edit" }
-{ "method": "POST", "path": "/api/telegram/account/delete" }
-{ "method": "POST", "path": "/api/telegram/account/react" }
-{ "method": "POST", "path": "/api/telegram/account/read" }
-{ "method": "POST", "path": "/api/telegram/account/mute" }
+{ "method": "POST", "path": "/api/telegram/account/send", "maxBodyBytes": 16384 }
+{ "method": "POST", "path": "/api/telegram/account/edit", "maxBodyBytes": 16384 }
+{ "method": "POST", "path": "/api/telegram/account/delete", "maxBodyBytes": 4096 }
+{ "method": "POST", "path": "/api/telegram/account/react", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/read", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/mute", "maxBodyBytes": 1024 }
 { "method": "GET", "path": "/api/telegram/account/resolve", "query": [{ "key": "name", "accepts": { "kind": "any" } }] }
-{ "method": "GET", "path": "/api/telegram/account/contacts" }
-{ "method": "POST", "path": "/api/telegram/account/front" }
+{ "method": "POST", "path": "/api/telegram/account/front", "maxBodyBytes": 256 }
 { "method": "GET", "path": "/api/telegram/account/proposals" }
-{ "method": "POST", "path": "/api/telegram/account/proposals/approve" }
-{ "method": "POST", "path": "/api/telegram/account/proposals/decline" }
+{ "method": "POST", "path": "/api/telegram/account/proposals/approve", "maxBodyBytes": 256 }
+{ "method": "POST", "path": "/api/telegram/account/proposals/decline", "maxBodyBytes": 256 }
