@@ -74,11 +74,23 @@ export effect function confirmDelete(event: Extract<Event, { readonly type: "con
   const title = shown.lastSeen(id)?.title || "Event"
   if (!(try contained(held.send(event), "confirming a deletion"))) return false
   try reviewWhileShown(id, askedReach)
+  const state = try held.get()
+  const active = state.waiting !== 0 && state.notice && !state.paused ? state.waiting : 0
+  if (active !== id) return true
   const prev = meta.offered()
-  if (prev !== 0 && prev !== id) try withdraw(undoArea, prev)
+  if (prev === id) return true
+  if (prev !== 0) {
+    meta.setOffered(0)
+    try withdraw(undoArea, prev)
+  }
   meta.setOffered(id)
   const undo = try undoOffered()
   try offer(`${title} deleted`, undoArea, id, undo)
+  const after = try held.get()
+  if (!(after.waiting === id && after.notice && !after.paused)) {
+    if (meta.offered() === id) meta.setOffered(0)
+    try withdraw(undoArea, id)
+  }
   return true
 }
 
