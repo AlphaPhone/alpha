@@ -10,6 +10,7 @@ import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, type MessagingHomeCardSnapshot } from "../messaging/bridge.vibe"
 import { Agent, Device, type MessagingSlot, Vault, agentHttp, agentOrigin, authorizeSlack } from "../platform/index.vibe"
 import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
+import { builtSurface } from "../surface.ts"
 
 /** What the Slack screen shows: eliza's screen machine, and what the agent answered for it. */
 export interface SlackShown {
@@ -28,19 +29,39 @@ export interface SlackShown {
   readonly drafts: readonly SlackDraftView[]
   readonly people: readonly SlackUserView[]
   readonly told: SlackSendOutcome | undefined
+  /** The conversations with something unread in each workspace, by the agent's account id. */
+  readonly unreadIn: Readonly<Record<string, readonly SlackConversationView[]>>
   /** What Home's Slack card shows: the unread conversations of every workspace. */
   readonly card: MessagingHomeCardSnapshot
 }
 
 const nothingShown: SlackShown = {
   screen: slackScreenInitial, signIn: "unknown", accounts: [], joining: false, trouble: undefined, conversations: [], more: undefined, matches: [],
-  open: undefined, messages: [], older: undefined, replies: [], drafts: [], people: [], told: undefined,
+  open: undefined, messages: [], older: undefined, replies: [], drafts: [], people: [], told: undefined, unreadIn: {},
   card: { connected: false, unread: 0, mentions: 0, rows: [], current: false },
 }
 
 const sectionNames = {
   SlackAllSection: "all", SlackUnreadSection: "unread", SlackMentionsSection: "mentions", SlackChannelsSection: "channels", SlackDirectSection: "direct",
 } as const satisfies Record<SlackSection, SlackSectionName>
+
+const sectionHolds: Readonly<Record<SlackSection, (conversation: SlackConversationView) => boolean>> = {
+  SlackAllSection: () => true,
+  SlackUnreadSection: () => true,
+  SlackMentionsSection: (conversation) => conversation.mentions > 0 || conversation.threadReplies > 0,
+  SlackChannelsSection: (conversation) => conversation.kind === "channel" || conversation.kind === "private",
+  SlackDirectSection: (conversation) => conversation.kind === "direct" || conversation.kind === "group",
+}
+
+/** How many conversations with something unread each section of the workspace `accountId` holds. */
+export function sectionCounts(shown: SlackShown, accountId: string | undefined): Readonly<Record<SlackSection, number>> {
+  const unread = accountId === undefined ? [] : shown.unreadIn[accountId] ?? []
+  const count = (section: SlackSection) => unread.filter(sectionHolds[section]).length
+  return {
+    SlackAllSection: count("SlackAllSection"), SlackUnreadSection: count("SlackUnreadSection"), SlackMentionsSection: count("SlackMentionsSection"),
+    SlackChannelsSection: count("SlackChannelsSection"), SlackDirectSection: count("SlackDirectSection"),
+  }
+}
 
 /** The owner's Slack workspaces as the agent holds them, and what the Slack screen shows of them. */
 export service SlackDesk {
@@ -51,6 +72,8 @@ export service SlackDesk {
   numberOf(kind: "workspace" | "channel" | "thread", id: string): number
   accountShown(): SlackAccountView | undefined
   connect(): void!!
+  /** Stop waiting for a sign-in the owner left in the browser, so that Slack can be connected again. */
+  stopJoining(): void!!
   signOut(accountId: string): void!!
   loadMore(): void!!
   loadOlder(): void!!
@@ -61,13 +84,15 @@ export service SlackDesk {
   mute(channel: string, muted: boolean): void!!
   findPeople(query: string): void!!
   openDirect(user: string): void!!
-  revise(draftId: string, text: string): void!!
-  approve(draftId: string, revision: number): void!!
+  /** Post the draft as the owner approves it: with `text`, revised to it first when it differs. */
+  approve(draftId: string, revision: number, text: string): void!!
   decline(draftId: string): void!!
   /** Read what changed since the newest change the screen saw, and show it. */
   look(): void!!
   /** Read the workspaces, the drafts and the unread counts again. */
   reload(): void!!
+  /** Slack left the front: the open conversation no longer holds back its notices. */
+  leave(): void!!
 }
 
 /** What Ask Alpha may be told of Slack as it shows now: nothing secret, and only that it is sensitive while connecting. */
@@ -110,6 +135,46 @@ function newestOf(messages: readonly SlackMessageView[]): string | undefined {
   return messages.reduce<string | undefined>((newest, message) => newest === undefined || Number(message.ts) > Number(newest) ? message.ts : newest, undefined)
 }
 
+/** Open and hand back consent only while the phone is waiting for this ticket. */
+effect function signIn(client: SlackAgent, ticket: number, activeTicket: () => number) {
+  const surface = builtSurface()
+  const standalone = surface.mode === "app" && surface.view === "Slack"
+  const started = try client.startSignIn(standalone ? { redirect: "standalone" } : undefined)
+  if (ticket !== activeTicket()) return undefined
+  const returned = try authorizeSlack(started.authorizeUrl)
+  if (!slackHandsBack(ticket, activeTicket(), started.state, returned.state, returned.code)) return undefined
+  return try client.finishSignIn(returned.code, returned.state)
+}
+
+/** Every conversation with something unread in the workspace `accountId`, page after page, or nothing where a page could not be read. */
+effect function unreadOf(client: SlackAgent, accountId: string): (readonly SlackConversationView[] | undefined)!! {
+  let read: readonly SlackConversationView[] = []
+  let cursor: string | undefined = undefined
+  do {
+    const page = client.conversations(accountId, "unread", "", cursor) catch () => undefined
+    if (page === undefined) return undefined
+    read = [...read, ...page.conversations]
+    cursor = page.nextCursor
+  } while (cursor !== undefined)
+  return read
+}
+
+/** Home's Slack card over the unread conversations of each workspace, not up to date where a workspace could not be read. */
+function cardOf(connected: boolean, pages: readonly (readonly SlackConversationView[] | undefined)[]): MessagingHomeCardSnapshot {
+  const read = pages.flatMap((page) => page ?? [])
+  const rows = read.filter((conversation) => conversation.unread > 0).slice(0, 2).map((conversation) => ({
+    title: conversation.kind === "channel" || conversation.kind === "private" ? `#${conversation.name}` : conversation.title,
+    detail: conversation.mentions > 0 ? `${conversation.mentions} mentioned you` : `${conversation.unread} unread`,
+  }))
+  return {
+    connected, rows, current: pages.every((page) => page !== undefined),
+    unread: read.reduce((sum, conversation) => sum + conversation.unread, 0), mentions: read.reduce((sum, conversation) => sum + conversation.mentions, 0),
+  }
+}
+
+/** How long a search waits for the owner to stop typing before it asks Slack. */
+const searchPause = "400 millis"
+
 const made = effect {
   const screen = try SlackScreenMachine
   const http = Layer.provide(agentHttp, Layer.succeed(Agent, try Agent))
@@ -120,6 +185,7 @@ const made = effect {
   const threads = numbering()
   let seen = 0
   let looked = false
+  let attempt = 0
 
   const accountOf = (workspace: number) => workspaces.id(workspace)
   const shownAccount = (): SlackAccountView | undefined => {
@@ -138,15 +204,12 @@ const made = effect {
 
   // spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
   effect function counted(accounts: readonly SlackAccountView[]): void!! {
-    const pages = try all(accounts.map((account) => Effect.orElseSucceed(client.conversations(account.accountId, "unread", ""), () => undefined)))
-    const read = pages.flatMap((page) => page === undefined ? [] : page.conversations)
-    const unread = read.reduce((sum, conversation) => sum + conversation.unread, 0)
-    const mentions = read.reduce((sum, conversation) => sum + conversation.mentions, 0)
-    const rows = read.filter((conversation) => conversation.unread > 0).slice(0, 2).map((conversation) => ({
-      title: conversation.kind === "channel" || conversation.kind === "private" ? `#${conversation.name}` : conversation.title,
-      detail: conversation.mentions > 0 ? `${conversation.mentions} mentioned you` : `${conversation.unread} unread`,
+    const pages = try all(accounts.map<(readonly SlackConversationView[] | undefined)!!>((account) => unreadOf(client, account.accountId)))
+    const unreadIn = Object.fromEntries(accounts.flatMap((account, index) => {
+      const page = pages[index]
+      return page === undefined ? [] : [[account.accountId, page] as const]
     }))
-    try show({ card: { connected: accounts.length > 0, unread, mentions, rows, current: pages.every((page) => page !== undefined) } })
+    try show({ unreadIn: { ...shown.get().unreadIn, ...unreadIn }, card: cardOf(accounts.length > 0, pages) })
   }
 
   effect function reload(): void!! {
@@ -180,6 +243,8 @@ const made = effect {
     if (account === undefined) return
     switch (fx.tag) {
       case "ListSlackConversations": {
+        if (fx.query !== "") try Effect.sleep(searchPause)
+        if (shown.get().screen.listTicket !== fx.ticket) return
         const page = client.conversations(account, sectionNames[fx.section], fx.query) catch () => undefined
         const found = fx.query === "" ? undefined : client.search(account, fx.query) catch () => undefined
         if (shown.get().screen.listTicket !== fx.ticket) return
@@ -237,19 +302,18 @@ const made = effect {
   // spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
   effect function connect(): void!! {
     if (shown.get().joining) return
+    attempt += 1
+    const mine = attempt
     try show({ joining: true, trouble: undefined })
-    const account = effect {
-      const started = try client.startSignIn()
-      const returned = try authorizeSlack(started.authorizeUrl)
-      if (!slackHandsBack(started.state, returned.state, returned.code)) return undefined
-      return try client.finishSignIn(returned.code, returned.state)
-    } catch () => undefined
+    const account = signIn(client, mine, () => attempt) catch () => undefined
+    if (mine !== attempt) return
     try show({ joining: false, trouble: account === undefined ? "Slack sign-in did not finish." : undefined })
     if (account !== undefined) try reload()
   }
 
   // spec/app/slack/index.md, "While Slack is open the phone asks the agent what changed after the newest event it saw, and never goes back"
   effect function look(): void!! {
+    if (shown.get().signIn === "unknown") try reload()
     const account = shownAccount()
     const channel = openChannel()
     const page = client.activity(seen, account === undefined || channel === undefined ? undefined : { accountId: account.accountId, channel }) catch () => undefined
@@ -282,6 +346,10 @@ const made = effect {
     numberOf: (kind, id) => (kind === "workspace" ? workspaces : kind === "channel" ? channels : threads).of(id),
     accountShown: shownAccount,
     connect,
+    effect stopJoining() {
+      attempt += 1
+      try show({ joining: false })
+    },
     effect signOut(accountId) {
       client.signOut(accountId) catch () => false
       try reload()
@@ -347,13 +415,13 @@ const made = effect {
       const number = channels.of(channel)
       if (slackScreenEnabled(shown.get().screen, { type: "openConversation", channel: number })) try carry(try sent({ type: "openConversation", channel: number }))
     },
-    effect revise(draftId, text) {
-      const draft = client.revise(draftId, text) catch () => undefined
-      if (draft !== undefined) try show({ drafts: shown.get().drafts.map((one) => one.id === draft.id ? draft : one) })
-    },
-    effect approve(draftId, revision) {
-      const draft = client.approve(draftId, revision) catch () => undefined
-      if (draft !== undefined) try show({ drafts: shown.get().drafts.map((one) => one.id === draft.id ? draft : one) })
+    effect approve(draftId, revision, text) {
+      const held = shown.get().drafts.find((one) => one.id === draftId)
+      const revised = held === undefined || held.text === text ? undefined : client.revise(draftId, text) catch () => undefined
+      if (held !== undefined && held.text !== text && revised === undefined) return
+      const draft = client.approve(draftId, revised?.revision ?? revision) catch () => undefined
+      const settled = draft ?? revised
+      if (settled !== undefined) try show({ drafts: shown.get().drafts.map((one) => one.id === settled.id ? settled : one) })
       try reread()
     },
     effect decline(draftId) {
@@ -362,6 +430,7 @@ const made = effect {
     },
     look,
     reload,
+    leave: () => Effect.ignore(client.front()),
   }
   return desk
 }
@@ -389,9 +458,15 @@ const watching = started(effect {
     showing(where, "Slack") ? "Front" as const : worthReading(shown) ? "Behind" as const : "Idle" as const))
   const ticks = Stream.switchMap(place, (now) => now === "Front"
     ? Stream.as(Stream.concat(Stream.succeed(undefined), Stream.fromSchedule(Schedule.spaced("4 seconds"))), "look" as const)
-    : now === "Behind" ? Stream.as(Stream.fromSchedule(Schedule.spaced("3 minutes")), "reload" as const) : Stream.empty)
+    : Stream.concat(Stream.succeed("leave" as const), now === "Behind" ? Stream.as(Stream.fromSchedule(Schedule.spaced("3 minutes")), "reload" as const) : Stream.empty))
+  let facing = false
   try Stream.runForEach(ticks, effect (tick) => {
-    if (!(try device.showing())) return
+    if (tick === "leave" || !(try device.showing())) {
+      if (facing) try desk.leave()
+      facing = false
+      return
+    }
+    facing = tick === "look"
     try (tick === "look" ? desk.look() : desk.reload())
   })
 }, "watching Slack")

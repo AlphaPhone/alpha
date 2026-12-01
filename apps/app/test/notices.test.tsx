@@ -156,6 +156,25 @@ describe("the toasts", () => {
     expect((await alpha.runtime.runPromise(Toasts.use((m) => m.get()))).showing).toBe(true);
     expect(toast()).toBe("Second notice");
   });
+
+  it('Withdraw drains duplicate Undo toasts for the same area and id without removing other areas or ids (spec/app/notices/toasts.md, "The area that raised an Undo toast withdraws it, showing or waiting, once its change can no longer be undone")', async () => {
+    const { alpha } = await open(scene(), only("home", "notice"));
+    await alpha.runtime.runPromise(offer("Event deleted", "Calendar", 42, Effect.void));
+    await alpha.runtime.runPromise(offer("Event deleted", "Calendar", 42, Effect.void));
+    await alpha.runtime.runPromise(offer("Note deleted", "notes", 7, Effect.void));
+    await alpha.runtime.runPromise(offer("Other deleted", "Calendar", 99, Effect.void));
+    await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.undos.length === 3);
+
+    await alpha.runtime.runPromise(withdraw("Calendar", 42));
+    await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.current.area === "notes" && t.current.about === 7);
+    const after = await alpha.runtime.runPromise(Toasts.use((m) => m.get()));
+    expect([
+      after.showing,
+      after.current.area,
+      after.current.about,
+      after.undos.map((u) => [u.area, u.about]),
+    ]).toEqual([true, "notes", 7, [["Calendar", 99]]]);
+  });
 });
 
 describe("notices shade, taps, deletions, posting, and reminders", () => {

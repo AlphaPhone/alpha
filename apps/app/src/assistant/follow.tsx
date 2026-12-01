@@ -378,11 +378,28 @@ export function useSheetFollow({ dock, canvas, detent, pill, comms, voice, canLa
  */
 export function ChatScrim({ typing, field, onLower }: { typing: boolean; field: RefObject<HTMLTextAreaElement | null>; onLower: () => void }) {
   const pressRef = useRef<{ pointer: number; x: number; y: number; moved: boolean } | undefined>(undefined);
+  const attachTouchGuard = useCallback((element: HTMLDivElement | null) => {
+    if (!element) return;
+    const blockGhostClick = (event: TouchEvent) => {
+      if (event.cancelable) event.preventDefault();
+    };
+    element.addEventListener("touchstart", blockGhostClick, { passive: false });
+    element.addEventListener("touchend", blockGhostClick, { passive: false });
+    return () => {
+      element.removeEventListener("touchstart", blockGhostClick);
+      element.removeEventListener("touchend", blockGhostClick);
+    };
+  }, []);
   return (
     <div
+      ref={attachTouchGuard}
       aria-hidden
       data-alpha-chat-scrim=""
       className="fixed inset-0 z-dock touch-none"
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
       onPointerDown={(event) => {
         event.preventDefault();
         if (!event.isPrimary) return;

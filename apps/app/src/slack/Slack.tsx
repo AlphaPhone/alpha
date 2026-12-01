@@ -33,7 +33,7 @@ import type { ManagedRuntime } from "effect";
 import { Bell, BellOff, Hash, LogOut, MessageSquare, Plus, SquarePen } from "lucide-react";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { backButton } from "../messaging/back.tsx";
-import { SlackDesk, type SlackShown } from "./desk.vibe";
+import { SlackDesk, type SlackShown, sectionCounts } from "./desk.vibe";
 
 /** The runtime the Slack screen reads: the Slack desk Alpha keeps from launch. */
 export type SlackRuntime = ManagedRuntime.ManagedRuntime<SlackDesk, unknown>;
@@ -96,6 +96,7 @@ function Connect({ runtime, shown, onBack }: { runtime: SlackRuntime; shown: Sla
           disabled: shown.joining || shown.signIn !== "available",
           onClick: () => run(runtime, (desk) => desk.connect()),
         }}
+        secondaryAction={shown.joining ? { label: "Cancel", onClick: () => run(runtime, (desk) => desk.stopJoining()) } : undefined}
       />
     </Screen>
   );
@@ -109,7 +110,6 @@ function Drafts({ runtime, drafts }: { runtime: SlackRuntime; drafts: readonly S
     <div className="flex flex-col gap-2">
       {waitingDrafts.map((draft) => {
         const body = edited[draft.id] ?? draft.text;
-        const changed = body !== draft.text;
         return (
           <AssistantMessageDraftCard
             key={draft.id}
@@ -121,7 +121,7 @@ function Drafts({ runtime, drafts }: { runtime: SlackRuntime; drafts: readonly S
             status={draft.phase === "posting" ? "sending" : draft.phase === "unconfirmed" ? "unknown" : "draft"}
             error={draft.phase === "unconfirmed" ? "Slack didn’t confirm this post. Check the conversation before sending again." : undefined}
             onSend={draft.phase === "open" && body.trim() !== ""
-              ? () => run(runtime, (desk) => changed ? desk.revise(draft.id, body) : desk.approve(draft.id, draft.revision))
+              ? () => run(runtime, (desk) => desk.approve(draft.id, draft.revision, body))
               : undefined}
             onDecline={draft.phase === "open" ? () => run(runtime, (desk) => desk.decline(draft.id)) : undefined}
           />
@@ -305,6 +305,7 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
   const account = desk.accountShown();
   const searching = screen.query !== "";
   const leavingAccount = shown.accounts.find((one) => one.accountId === leaving);
+  const counts = sectionCounts(shown, account?.accountId);
   return (
     <Screen
       title={account?.teamName ?? "Slack"}
@@ -350,7 +351,12 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
         }}
       >
         <TabsList aria-label="Slack sections">
-          {SECTION_TABS.map((tab) => <TabsTrigger key={tab.value} value={tab.value}>{tab.label}</TabsTrigger>)}
+          {SECTION_TABS.map((tab) => (
+            <TabsTrigger key={tab.value} value={tab.value}>
+              {tab.label}
+              {counts[tab.value] > 0 ? <span className="ml-1 tabular-nums text-muted-foreground">{counts[tab.value]}</span> : null}
+            </TabsTrigger>
+          ))}
         </TabsList>
       </Tabs>
       {screen.listing && shown.conversations.length === 0 ? (

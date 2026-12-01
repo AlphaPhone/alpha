@@ -135,6 +135,10 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     // spec/app/platform/index.md, "The agent hears the device headers a request names, on the phone as in a browser"
     expect(await call(HttpClientRequest.setHeader(heard, "x-eliza-device-id", "phone-1"))).toEqual(Exit.succeed({ "x-eliza-device-id": "phone-1" }));
     expect(failed(await call(HttpClientRequest.setHeader(heard, "authorization", "Bearer not-the-page's")))?._tag).toBe("Unsent");
+    // spec/app/platform/index.md, "A route the phone's gate does not carry reads as the agent's own 404"
+    world.platform.unlisted.add("/api/platform/heard");
+    if (phone) expect(failed(await call(heard))).toMatchObject({ _tag: "Refused", status: 404 });
+    world.platform.unlisted.clear();
     // spec/app/platform/index.md, "A request or stream Alpha stops waiting for is withdrawn from the phone, and may still have reached the agent"
     const first = alpha.runtime.runPromise(Effect.flatMap(Agent, (agent) => Stream.runCollect(Stream.take(agent.events(HttpClientRequest.post("/api/platform/drip")), 1))));
     expect(await first).toEqual(["first"]);

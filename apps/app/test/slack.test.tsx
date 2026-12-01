@@ -7,11 +7,13 @@ import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { SlackDesk } from "../src/slack/desk.vibe";
 import { button, choose, closeAll, drawn, fill, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
-import { slackChanged } from "./fakes/messaging.ts";
+import { slackChanged, slackScene } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
 
 underAct();
-afterEach(closeAll);
+afterEach(async () => {
+  try { await closeAll(); } finally { vi.unstubAllEnvs(); }
+});
 
 const conversation = (id: string, patch: Partial<SlackConversationView>): SlackConversationView => ({
   id, kind: "channel", name: id, title: id, latestTs: "1700000002.000100", lastRead: "", counted: true, unread: 0, unreadAtLeast: false, mentions: 0, threadReplies: 0, muted: false, ...patch,
@@ -22,6 +24,8 @@ const message = (ts: string, text: string, patch: Partial<SlackMessageView> = {}
 
 describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it")', () => {
   it("erases the phone's own sign-in, connects through the phone's browser, reads, writes, approves the agent's draft and signs out", async () => {
+    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+    vi.stubEnv("VITE_ALPHA_VIEW", "");
     const world = { ...scene(), phone: true };
     world.secrets.set("messaging-sessions:slack:v2", JSON.stringify("an old grant"));
     world.slack.conversations.set("T1:U1", [
@@ -42,6 +46,18 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Slack" }))));
     await vi.waitFor(() => expect(shownText()).toContain("Connect Slack"));
     // spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
+    world.slack.consent = "leaves";
+    await press("Connect workspace");
+    await vi.waitFor(() => expect(shownText()).toContain("Waiting for Slack"));
+    await vi.waitFor(() => expect(world.slack.resumeConsent).toBeDefined());
+    await press("Cancel");
+    const abandoned = [...world.slack.started];
+    const accountReads = world.slack.accountReads;
+    await drawn(() => world.slack.resumeConsent?.());
+    expect({ pending: [...world.slack.started], accounts: world.slack.accounts, reads: world.slack.accountReads })
+      .toEqual({ pending: abandoned, accounts: [], reads: accountReads });
+    expect(shownText()).toContain("Connect Slack");
+    world.slack.consent = "approves";
     await press("Connect workspace");
     await vi.waitFor(() => expect(shownText()).toContain("Acme"));
     expect(world.slack.accounts.map((account) => account.teamName)).toEqual(["Acme"]);
@@ -71,9 +87,10 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await desk((one) => one.look());
     await desk((one) => one.look());
     await vi.waitFor(() => expect(shownText()).toContain("On my way"));
+    await fill("Message to Acme · Ana Lima", "On my way, 5 min");
     await press("Send");
     await vi.waitFor(() => expect(world.slack.drafts[0]?.phase).toBe("sent"));
-    expect(world.slack.posted.at(-1)).toEqual({ channel: "D1", text: "On my way" });
+    expect(world.slack.posted.at(-1)).toEqual({ channel: "D1", text: "On my way, 5 min" });
 
     await press("New message");
     await fill("Find a person", "ben");
@@ -87,5 +104,16 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(shownText()).toContain("Connect Slack"));
     expect(world.slack.revoked).toEqual(["T1:U1"]);
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+  });
+
+  it("connects from the standalone Slack app through its own native callback", async () => {
+    vi.stubEnv("VITE_ALPHA_SURFACE", "app");
+    vi.stubEnv("VITE_ALPHA_VIEW", "Slack");
+    const world = { ...scene(), phone: true, slack: slackScene("/oauth/standalone") };
+    await open(world, only("view:Slack"));
+    await vi.waitFor(() => expect(button("Connect workspace")).toBeDefined());
+    await press("Connect workspace");
+    await vi.waitFor(() => expect(shownText()).toContain("Acme"));
+    expect(world.slack.accounts).toEqual([world.slack.joins]);
   });
 });

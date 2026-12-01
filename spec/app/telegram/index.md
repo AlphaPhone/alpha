@@ -59,8 +59,10 @@ pure def lawTelegramReadsAgainOnlyForNewer(listed: int, shown: int): bool = tele
 The phone once kept the exported Telegram session in its own secure store.
 The agent holds the session now, so the phone erases that slot whenever
 Alpha starts, which erases nothing once it is gone, and Telegram shows the
-owner the agent's sign-in. Android erases the slot an earlier phone shared
-between Slack and Telegram (`messaging-sessions:v1`) the same way.
+owner the agent's sign-in. The slot an earlier phone shared between Slack
+and Telegram is erased as Slack's spec says
+([Slack](../slack/index.md), "The phone erases the Slack sign-ins it kept
+itself…").
 
 ```quint
 pure val retiredTelegramSignIn: str = "messaging-sessions:telegram:v2"

@@ -17,6 +17,9 @@ the sign-in, when it ends and whether it created the account.
 
 ### The session holds the account signed in, the number of its sign-in, how it was made, when it ends and whether it is new, the read of the phone's store, the change in flight, the sign-out review and what to tell the owner
 
+With the account it keeps the public identifiers of the native credential
+that signed it in (`authority`, "" for none).
+
 ```quint
 import read as R from "../../kit/read"
 import review as V from "../../kit/review"

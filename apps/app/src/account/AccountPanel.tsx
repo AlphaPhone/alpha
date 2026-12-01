@@ -76,7 +76,7 @@ export function AccountPanel({
   const localMode = shelf.aiMode === "local";
 
   return (
-    <div className="space-y-3 overflow-y-auto">
+    <div className="min-h-[min(65dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(73)))] space-y-3 overflow-y-auto">
       <VerifiedProfileSummary profile={profile} aiMode={shelf.aiMode} />
 
       {sesState && sesState.notice === "SignedOut" ? (

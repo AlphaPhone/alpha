@@ -18,16 +18,23 @@ holds only what the phone decides beyond them.
 
 ### The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code
 
-The agent starts each sign-in and names its state. The phone opens
-Slack's consent in the system browser through `AlphaSlackOAuth`, and hands
-the agent the code that comes back with that state. A return that names
-another state, or brings no code, as when the owner declines, is not
-handed over: the phone says the sign-in did not finish.
+The agent starts each sign-in and names its state. The standalone Slack
+build asks for its own return path. The launcher uses the default. The
+phone opens Slack's consent in the system browser through `AlphaSlackOAuth`,
+and hands the agent the code that comes back with the state of the sign-in
+it is still waiting for. For an active attempt, a different state or an
+absent code produces a sign-in failure. Android can leave the phone waiting
+when the owner closes the browser, so the screen offers to stop waiting and
+lets the owner connect again. A late browser return from an abandoned
+attempt starts no exchange. An exchange already sent to the agent can
+finish, and its late reply does not refresh the sign-in screen.
 
 ```quint
-pure def slackHandsBack(started: str, returned: str, code: str): bool = started != "" and returned == started and code != ""
-pure def lawSlackHandsBackOnlyItsOwnSignIn(started: str, returned: str, code: str): bool =
-  slackHandsBack(started, returned, code) implies (returned == started and started != "" and code != "")
+pure def slackHandsBack(ticket: int, activeTicket: int, started: str, returned: str, code: str): bool =
+  ticket == activeTicket and started != "" and returned == started and code != ""
+pure def lawSlackHandsBackOnlyItsOwnSignIn(ticket: int, activeTicket: int, started: str, returned: str, code: str): bool =
+  slackHandsBack(ticket, activeTicket, started, returned, code) implies
+    (ticket == activeTicket and returned == started and started != "" and code != "")
 ```
 
 ## Story: See what changed in Slack while it is open
@@ -58,9 +65,10 @@ The phone once kept each workspace's Slack grant in its own secure store.
 The agent holds them now, so the phone erases that slot whenever Alpha
 starts, which erases nothing once it is gone, and Slack shows the owner
 how to connect a workspace again. Android erases the slot an earlier
-phone shared between Slack and Telegram (`messaging-sessions:v1`) the
-same way, rather than moving its grants on.
+phone shared between Slack and Telegram (`retiredSharedSignIn`) the
+same way, for both apps, rather than moving its grants on.
 
 ```quint
 pure val retiredSlackSignIn: str = "messaging-sessions:slack:v2"
+pure val retiredSharedSignIn: str = "messaging-sessions:v1"
 ```

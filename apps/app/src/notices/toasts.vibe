@@ -60,9 +60,14 @@ export effect function offer(message: string, area: string, about: number, undo:
 // spec/app/notices/toasts.md, "The area that raised an Undo toast withdraws it, showing or waiting, once its change can no longer be undone"
 /** The change `about` of `area` can no longer be undone: its toast goes, wherever it is. */
 export effect function withdraw(area: string, about: number): void!!(Toasts.Machine | Said) {
-  (try Said).undos.delete(nameOf(area, about))
+  const sentences = try Said
   const toasts = try Toasts.Machine
-  if (Toasts.canRetract(try toasts.get(), area, about)) try contained(toasts.send({ type: "retract", area, about }), "withdrawing an Undo")
+  try sentences.turn.withPermits(1)(effect {
+    sentences.undos.delete(nameOf(area, about))
+    while (Toasts.canRetract(try toasts.get(), area, about)) {
+      if (!(try contained(toasts.send({ type: "retract", area, about }), "withdrawing an Undo"))) break
+    }
+  })
 }
 
 // spec/app/notices/toasts.md, "An area keeps a notice under its own name and number, once; at most three are listed, and a fourth pushes out the oldest"

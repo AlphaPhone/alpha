@@ -1,151 +1,63 @@
-// spec/app/update/index.md, "Story: Check for updates"; spec/app/update/index.md, "Story: Install an update"; spec/app/update/index.md, "Story: Allow automatic updates"; spec/app/update/page.md, "Story: Open Alpha while an update is pending"
-
-module held {
-  import { plugin as capacitorPlugin } from "./capacitor.ts"
-
-  interface Listening { remove(): Promise<void> }
-
-  /** `AlphaDevicePlugin.java`, Alpha's own updater: it reads the channel, and verifies, stages and installs a release, Android deciding each install. */
-  export interface AlphaDevicePlugin {
-    snapshot(): Promise<{ appVersionCode?: number; appSigner?: string; appAutomaticUpdates?: "starting" | "permission-required" | "supported" | "unsupported" }>
-    checkForUpdate(): Promise<{ manifest?: string; manifestSha256?: string }>
-    installUpdate(options: { apkUrl: string; sha256: string; sizeBytes: number; versionCode: number; automatic?: boolean; manifestSha256?: string }): Promise<{ status?: "offer-unavailable" | "offer-withdrawn" | "offer-response-changed" | "starting" | "permission-required" | "unsupported" }>
-    updateState(): Promise<{ pending?: boolean; phase?: "preparing" | "paused"; activationId?: string; bridgeId?: string; canContinue?: boolean; automatic?: boolean; outcome?: string; resume?: boolean; idle?: boolean }>
-    activateUpdate(options: { activationId: string; bridgeId: string; ready: boolean; resumeEligible?: boolean }): Promise<void>
-    continueUpdate(options: { activationId: string; bridgeId: string }): Promise<void>
-    openUpdatePermissionSettings(): Promise<{ status: "opened" | "unsupported" }>
-    addListener(event: "alphaUpdateReady" | "alphaUpdateSettled", heard: () => void): Promise<Listening>
-  }
-
-  /** @throws {never} */
-  export function plugin(): AlphaDevicePlugin {
-    return capacitorPlugin<AlphaDevicePlugin>("AlphaDevice")
-  }
-  /** Each time Android says an update is ready to activate or has settled. @throws {never} */
-  export function listen(heard: () => void): () => void {
-    const handles = (["alphaUpdateReady", "alphaUpdateSettled"] as const).map((event) => plugin().addListener(event, heard).catch(() => undefined))
-    return () => { for (const handle of handles) void handle.then((one) => one?.remove().catch(() => undefined)) }
-  }
-}
-import { listen, plugin } from held
+// spec/app/update/index.md, "Story: Check for updates"; spec/app/update/index.md, "Story: Install an update"; spec/app/update/page.md, "While an update is pending or the page holds, Android's activation is read again every second"
+import { BridgeUnavailable, LauncherUpdates, browserLauncherUpdates, phoneLauncherUpdates as nativeLauncherUpdates } from "@elizaos/os-bridges"
 import { registered } from "./device.vibe"
 
-/** Android's install permission for Alpha's own updates, as the phone reports it. */
-export type Permission = "Unsupported" | "Required" | "Starting" | "Supported"
+export { LauncherUpdates, browserLauncherUpdates }
 
-/**
- * How an install Alpha asked for ended, from the page's side: Android took it, put it off for a reason of its own,
- * while it is starting, for its missing permission or because it cannot install Alpha's updates, or found the offer
- * changed or gone.
- */
-export type Ending = "Finished" | "Deferred" | "OfferChanged" | "OfferWithdrawn" | "WhileStarting" | "WithoutPermission" | "WithoutSupport"
+module native {
+  import type { CapacitorInstance } from "@capacitor/core/types/definitions-internal.js"
+  import type { LauncherUpdatePlugin } from "@elizaos/os-bridges"
+  import { plugin } from "./capacitor.ts"
 
-/** What the launcher installed reports of itself: its version, the digest of its signing certificate and Android's permission. */
-export interface Installed {
-  readonly version: number
-  readonly signer: string
-  readonly permission: Permission
-}
+  export const name = "AlphaDevice"
+  export const ready = "alphaUpdateReady"
+  export const settled = "alphaUpdateSettled"
 
-/** One release the updater is asked to install: exactly the bytes the channel described. */
-export interface Release {
-  readonly apkUrl: string
-  readonly sha256: string
-  readonly sizeBytes: number
-  readonly versionCode: number
-}
+  /** The single Capacitor proxy registered for Alpha's updater. @throws {never} */
+  export function updater(): LauncherUpdatePlugin { return plugin<LauncherUpdatePlugin>(name) }
 
-/** The ids that name one activation of Android's: what an answer and a Continue are sent under. */
-export interface Ids {
-  readonly activationId: string
-  readonly bridgeId: string
-}
-
-/**
- * Android's activation of a staged update as it stands: pending, preparing or paused, or settled with its outcome,
- * whether this bridge may reconnect after it, and whether the updater is idle, with nothing pending or paused.
- */
-export interface Activation {
-  readonly pending: boolean
-  readonly paused: boolean
-  readonly automatic: boolean
-  readonly canContinue: boolean
-  readonly outcome: Option.Option<string>
-  readonly resume: boolean
-  readonly idle: boolean
-  readonly ids: Option.Option<Ids>
-}
-
-/** The phone could not be asked: no Alpha updater in this build, or it did not answer. */
-export error UpdaterUnreachable { method: string; cause: unknown }
-
-/** Alpha's own launcher updates, through its `AlphaDevice` plugin. */
-export service LauncherUpdates {
-  installed(): Installed!UpdaterUnreachable
-  /** The manifest's text and the digest Android computed over its bytes; neither where the channel withdrew it. */
-  check(): { readonly manifest: Option.Option<string>; readonly digest: Option.Option<string> }!UpdaterUnreachable
-  install(release: Release, manifest: Option.Option<string>): Ending!!
-  activation(): Activation!UpdaterUnreachable
-  answer(ids: Ids, ready: boolean): void!UpdaterUnreachable
-  continueInstall(ids: Ids): void!UpdaterUnreachable
-  allowAutomatic(): boolean!!
-  /** Each time Android says an update is ready or has settled. */
-  readonly told: Stream.Stream<void>
-}
-
-const permissions = { starting: "Starting", "permission-required": "Required", supported: "Supported", unsupported: "Unsupported" } as const
-const endings = { "offer-unavailable": "Deferred", "offer-withdrawn": "OfferWithdrawn", "offer-response-changed": "OfferChanged", starting: "WhileStarting", "permission-required": "WithoutPermission", unsupported: "WithoutSupport" } as const
-
-/** Nothing pending and nothing settled: what a phone or a browser without Alpha's updater has. */
-const nothing: Activation = { pending: false, paused: false, automatic: false, canContinue: false, outcome: Option.none(), resume: false, idle: true, ids: Option.none() }
-
-/** Alpha's own updater, the `AlphaDevice` plugin, as this build's host registers it. */
-const updater = "AlphaDevice"
-
-function asked<A>(method: string, call: () => Promise<A>): A!UpdaterUnreachable {
-  return tryPromise({ try: call, catch: (cause) => new UpdaterUnreachable({ method, cause }) })
-}
-
-/** On the phone: Alpha's `AlphaDevice` plugin. */
-export const phoneLauncherUpdates = Layer.succeed(LauncherUpdates, {
-  installed: () => effect {
-    const snapshot = try asked("snapshot", () => plugin().snapshot())
-    if (snapshot.appVersionCode === undefined) throw new UpdaterUnreachable({ method: "snapshot", cause: "no version" })
-    return { version: snapshot.appVersionCode, signer: snapshot.appSigner ?? "", permission: snapshot.appAutomaticUpdates === undefined ? "Unsupported" as const : permissions[snapshot.appAutomaticUpdates] }
-  },
-  check: () => Effect.map(asked("checkForUpdate", () => plugin().checkForUpdate()), (reply) => ({ manifest: Option.fromNullishOr(reply.manifest), digest: Option.fromNullishOr(reply.manifestSha256) })),
-  install: (release: Release, manifest: Option.Option<string>) => effect {
-    const reply = asked("installUpdate", () => plugin().installUpdate({ ...release, ...(Option.isSome(manifest) ? { automatic: true, manifestSha256: manifest.value } : {}) })) catch () => undefined
-    if (reply === undefined) return "Deferred" as Ending
-    const status: unknown = reply.status
-    if (status === undefined) return "Finished" as Ending
-    return typeof status === "string" && Object.hasOwn(endings, status) ? endings[status as keyof typeof endings] : "Deferred" as Ending
-  },
-  activation: () => effect {
-    if (!registered(updater)) return nothing
-    const state = try asked("updateState", () => plugin().updateState())
-    const ids = state.activationId !== undefined && state.bridgeId !== undefined ? Option.some({ activationId: state.activationId, bridgeId: state.bridgeId }) : Option.none<Ids>()
-    return {
-      pending: state.pending === true, paused: state.phase === "paused", automatic: state.automatic === true, canContinue: state.canContinue === true,
-      outcome: Option.fromNullishOr(state.outcome), resume: state.resume === true, idle: state.idle === true, ids,
+  /** Capacitor reports native listener errors on the callback and returns a callback ID only after dispatch. @throws {never} */
+  export function listen(wake: () => void, refused: (event: string) => void): () => void {
+    const bridge = (globalThis as { Capacitor?: Partial<Pick<CapacitorInstance, "nativeCallback">> }).Capacitor
+    let observer: { wake: () => void; refused: (event: string) => void } | undefined = { wake, refused }
+    const handles = new Map<string, string>()
+    for (const eventName of [ready, settled]) {
+      try {
+        const callbackId = bridge?.nativeCallback?.(name, "addListener", { eventName }, (_, error) => {
+          if (error) observer?.refused(eventName)
+          else observer?.wake()
+        })
+        if (typeof callbackId !== "string" || callbackId === "" || callbackId === "-1") {
+          refused(eventName)
+          break
+        }
+        handles.set(eventName, callbackId)
+      } catch {
+        refused(eventName)
+        break
+      }
     }
-  },
-  answer: (ids: Ids, ready: boolean) => asked("activateUpdate", () => plugin().activateUpdate({ ...ids, ready, ...(ready ? { resumeEligible: true } : {}) })),
-  continueInstall: (ids: Ids) => asked("continueUpdate", () => plugin().continueUpdate(ids)),
-  allowAutomatic: () => Effect.map(Effect.option(asked("openUpdatePermissionSettings", () => plugin().openUpdatePermissionSettings())), (opened) => Option.isSome(opened) && opened.value.status === "opened"),
-  told: Stream.suspend(() => registered(updater)
-    ? Stream.callback<void>((queue) => Effect.asVoid(Effect.acquireRelease(sync(() => listen(() => Queue.offerUnsafe(queue, undefined))), (stop) => sync(stop))))
-    : Stream.empty),
-})
+    return () => {
+      observer = undefined
+      for (const [eventName, callbackId] of handles) {
+        try { bridge?.nativeCallback?.(name, "removeListener", { eventName, callbackId }) } catch { continue }
+      }
+      handles.clear()
+    }
+  }
+}
+import { listen, name, ready, settled, updater } from native
 
-/** A browser updates nothing: there is no updater to ask, and so no update pending. */
-export const browserLauncherUpdates = Layer.succeed(LauncherUpdates, {
-  installed: () => Effect.fail(new UpdaterUnreachable({ method: "snapshot", cause: "no updater in a browser" })),
-  check: () => Effect.fail(new UpdaterUnreachable({ method: "checkForUpdate", cause: "no updater in a browser" })),
-  install: () => succeed<Ending>("Deferred"),
-  activation: () => succeed(nothing),
-  answer: () => Effect.fail(new UpdaterUnreachable({ method: "activateUpdate", cause: "no updater in a browser" })),
-  continueInstall: () => Effect.fail(new UpdaterUnreachable({ method: "continueUpdate", cause: "no updater in a browser" })),
-  allowAutomatic: () => succeed(false),
-  told: Stream.empty,
+const notifications = Stream.callback<void, BridgeUnavailable>((queue) => Effect.asVoid(acquireRelease(
+  sync(() => listen(() => { Queue.offerUnsafe(queue, undefined) }, (event) => {
+    Queue.failCauseUnsafe(queue, Cause.fail(new BridgeUnavailable({ plugin: name, method: `addListener(${event})` })))
+  })),
+  (stop) => sync(stop),
+)))
+
+/** Bind the SDK to the updater registered in this phone's native host. */
+export const phoneLauncherUpdates = Layer.unwrap(effect {
+  if (!registered(name)) return browserLauncherUpdates
+  return Layer.flatMap(nativeLauncherUpdates({ plugin: updater(), name, ready, settled }), (services) =>
+    Layer.succeed(LauncherUpdates, { ...Context.get(services, LauncherUpdates), told: notifications }))
 })

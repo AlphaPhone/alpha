@@ -78,8 +78,13 @@ public final class AlphaCorePreferencesPlugin extends Plugin {
             call.reject("Preference key not shared", AlphaIpcContract.FAIL_ROUTE_REFUSED);
             return;
         }
+        String launcherValue = call.getString("launcherValue");
+        JSObject reply = new JSObject();
+        if (launcherValue != null) {
+            reply.put("launcherValueSettled", AlphaPreferencesProvider.importLauncherPreference(context, key, launcherValue));
+        }
         String value = AlphaPreferencesProvider.readForCore(context, key);
-        call.resolve(new JSObject()
+        call.resolve(reply
             .put("found", value != null)
             .put("value", value == null ? JSONObject.NULL : value));
     }

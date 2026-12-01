@@ -511,9 +511,11 @@ pure def settleUndo(s: Reminders): Moved = holdEnding(s.undoData.kind, s)
 ### Completing or deleting a reminder is offered while an Undo is held or a write is answered, as the change waits its turn
 
 The owner can check off or delete the next reminder at once: the control is
-offered whenever the change would be allowed once the write in flight is
-answered and the held Undo has ended, which is what the change waits for
-before it is made.
+offered whenever the change would be allowed in the state the reminders
+reach once the write in flight is answered and the held Undo has ended.
+Holding the change until then, and only then sending it, is the phone's:
+these rules decide only when it is offered and, through the change's own
+guard, when it is made.
 
 ```quint
 pure def offersToggleComplete(s: Reminders, itemId: int, nextDueDay: int): bool =
