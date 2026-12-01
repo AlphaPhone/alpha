@@ -381,11 +381,11 @@ describe("Settings", () => {
         return Promise.resolve({ request: 1, attempt: 1, verdict: "code-on-its-way", expiresAt: world.now + 60_000, resendAt: world.now + 10_000 });
       },
       sendFactorCode: ({ attempt }) => Promise.resolve({ attempt }),
-      verify: ({ code, factor }) => {
-        if (code === "123456" && factor === undefined) {
+      verify: ({ code, method }) => {
+        if (code === "123456" && method === undefined) {
           return Promise.resolve({ request: 1, attempt: 1, verdict: "factor-asked", factors: ["totp", "sms"], expiresAt: world.now + 60_000 });
         }
-        if (code !== "654321" || factor !== "sms") return Promise.reject(new Error("Wrong confirmation"));
+        if (code !== "654321" || method !== "sms") return Promise.reject(new Error("Wrong confirmation"));
         world.voice.billingVerified = world.voice.credentialId;
         return Promise.resolve({ request: 1, attempt: 1, verdict: "account-confirmed" });
       },
