@@ -3,7 +3,7 @@ import * as Resident from "../../gen/app__account.effect.vibe"
 import * as Provider from "../../gen/app__account__provider.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import { type Job, answer, contained, due, following, reacting, run, together, untimed } from "../runtime/index.vibe"
-import { AccountShelf, checkOwnKeyFormat } from "./bridge.vibe"
+import { AccountShelf } from "./bridge.vibe"
 
 const keyChanger: Resident.Changer = "KeyChange"
 
@@ -22,31 +22,13 @@ effect function readProviderStatus(check: number): Provider.Event!!AccountShelf 
   return { type: "reported", ticket: check, ok: true, mode: meta.mode, text: meta.text, voice: meta.voice, revision: meta.revision }
 }
 
-effect function checkCandidateKey(ticket: number, kind: Provider.Kind, key: string): Provider.Event!!AccountShelf {
-  const shelf = try AccountShelf
-  const verdict = checkOwnKeyFormat(kind, key)
-  if (verdict === "Accepted") {
-    try shelf.setCandidateKey({ kind, key: key.trim() })
-  } else {
-    try shelf.setCandidateKey(undefined)
-  }
-  return { type: "keyChecked", ticket, verdict }
+/** The phone's sign-in and agent take no provider key from Alpha yet, so no key can be checked with Cerebras, kept, or used: every key typed is answered as one that could not be checked. */
+function uncheckedKey(ticket: number): Provider.Event {
+  return { type: "keyChecked", ticket, verdict: "Unchecked" }
 }
 
-effect function commitCandidateKey(ticket: number, kind: Provider.Kind, select: boolean, expected: number): Provider.Event!!AccountShelf {
-  const shelf = try AccountShelf
-  const candidate = try shelf.candidateKey()
-  const current = try shelf.readProviderMeta()
-  if (candidate === undefined || candidate.kind !== kind || current.revision !== expected) {
-    return { type: "used", ticket, ok: false, revision: current.revision }
-  }
-  const nextRevision = current.revision + 1
-  const next = kind === "TextKey"
-    ? { mode: select ? ("OwnKey" as const) : current.mode, text: true, voice: current.voice, revision: nextRevision }
-    : { mode: current.mode, text: current.text, voice: true, revision: nextRevision }
-  const ok = try shelf.writeProviderMeta(next)
-  try shelf.setCandidateKey(undefined)
-  return { type: "used", ticket, ok, revision: ok ? nextRevision : current.revision }
+effect function unusedKey(ticket: number): Provider.Event!!AccountShelf {
+  return { type: "used", ticket, ok: false, revision: (try (try AccountShelf).readProviderMeta()).revision }
 }
 
 effect function selectProviderMode(ticket: number, mode: Provider.Mode, expected: number): Provider.Event!!AccountShelf {
@@ -91,9 +73,9 @@ effect function releaseForKey(): void!!Resident.Machine {
 function carryProvider(fx: Provider.Effect): Job<Provider.Event, ProviderPorts, []> {
   return match (fx) {
     when { tag: "ReadProvider", let check }: answer("read provider", readProviderStatus(check), { type: "reported", ticket: check, ok: false, mode: "Undecided", text: false, voice: false, revision: 0 });
-    when { tag: "CheckKey", let ticket, let kind, let key }: answer("check key", checkCandidateKey(ticket, kind, key), { type: "keyChecked", ticket, verdict: "Unchecked" });
-    when { tag: "DropKey" }: run("drop candidate key", effect { try (try AccountShelf).setCandidateKey(undefined) });
-    when { tag: "UseKey", let ticket, let kind, let select, let expected }: answer("use key", commitCandidateKey(ticket, kind, select, expected), { type: "used", ticket, ok: false, revision: expected });
+    when { tag: "CheckKey", let ticket }: answer("check key", succeed(uncheckedKey(ticket)), uncheckedKey(ticket));
+    when { tag: "DropKey" }: run("drop candidate key", Effect.void);
+    when { tag: "UseKey", let ticket, let expected }: answer("use key", unusedKey(ticket), { type: "used", ticket, ok: false, revision: expected });
     when { tag: "SelectProvider", let ticket, let mode, let expected }: answer("select provider", selectProviderMode(ticket, mode, expected), { type: "selected", ticket, ok: false, revision: expected });
     when { tag: "RemoveKey", let ticket, let kind, let expected }: answer("remove key", removeSavedKey(ticket, kind, expected), { type: "removed", ticket, ok: false, revision: expected });
     when { tag: "HoldAgent" }: run("provider hold agent", holdForKey());

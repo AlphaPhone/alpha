@@ -52,6 +52,22 @@ export interface ToldReminder { readonly due: number; readonly overdue: boolean;
 export type ToldBrief = { readonly outcome: "Finished"; readonly summary: string; readonly at: number } | { readonly outcome: "RunFailed"; readonly summary?: string; readonly at: number }
 
 /**
+ * What Inbox says of the page it read, for the mail card: nothing yet, reading it again, that the last read failed and
+ * when it last read, or where it read and when.
+ */
+export type MailStatus =
+  | { readonly kind: "Quiet" }
+  | { readonly kind: "Updating" }
+  | { readonly kind: "Failed"; readonly read: string }
+  | {
+    readonly kind: "Read"
+    /** The account Inbox read, or "Recent email" when its page did not see every message. */
+    readonly source: string
+    /** When it read, such as "10:24 PM" or "Wed, Nov 25 10:24 PM"; empty before a read. */
+    readonly read: string
+  }
+
+/**
  * What the cards take from the areas that keep it, as they hold it: the reminders saved on the phone, the calendars
  * Calendar hides, Inbox's summary of unread mail, the rows waiting in Messages and Phone, Workflows' enabled rows and
  * the brief kept for Home. Whether this phone is an Alpha image is the shell's.
@@ -61,8 +77,8 @@ export interface Told {
   readonly hidden: ReadonlyArray<number>
   readonly mail: Mail
   readonly mailMore: boolean
-  /** Which account Inbox read and when, or since when it is not up to date. */
-  readonly mailStatus: string
+  /** Which account Inbox read and when, or that it is reading or failed. */
+  readonly mailStatus: MailStatus
   readonly messages: ReadonlyArray<Row>
   readonly phone: ReadonlyArray<Row>
   /** How many wait in Messages and in Phone, when the newest of each came, and what waits in Phone in words. */
@@ -72,7 +88,7 @@ export interface Told {
 }
 
 const emptyTold = (): Told => ({
-  reminders: [], hidden: [], mail: Cards.quiet, mailMore: false, mailStatus: "", messages: [], phone: [],
+  reminders: [], hidden: [], mail: Cards.quiet, mailMore: false, mailStatus: { kind: "Quiet" }, messages: [], phone: [],
   waiting: { messages: 0, messagesAt: 0, phone: 0, phoneAt: 0, phoneSaid: "" },
   flows: { rows: [], freshness: "UpToDate" }, brief: undefined,
 })
@@ -136,7 +152,7 @@ export const fromAreas = {
   /** The phone's calendars Calendar hides now, by their numbers. */
   hidden(calendars: ReadonlyArray<number>): void { tell({ hidden: [...calendars] }) },
   /** Inbox's summary of the unread mail it loaded: subject and sender, never a body; and which account it read when. */
-  mail(mail: Mail, more = false, status = ""): void { tell({ mail, mailMore: more, mailStatus: status }) },
+  mail(mail: Mail, more = false, status: MailStatus = { kind: "Quiet" }): void { tell({ mail, mailMore: more, mailStatus: status }) },
   /** The rows waiting in Messages: who, over the message; how many conversations are unread and when the newest came. */
   messages(rows: ReadonlyArray<Row>, count = rows.length, at = 0): void {
     toldShelf.update((current) => ({ ...current, messages: [...rows], waiting: { ...current.waiting, messages: count, messagesAt: at } }))

@@ -32,15 +32,21 @@ interface CoordinatorSnapshot {
   readonly killed: boolean;
 }
 
+type CoordinatorPending = NonNullable<CoordinatorSnapshot["pending"]>;
+
+type CoordinatorEffect =
+  | Exclude<ControlEffect, { readonly tag: "DispatchOp" }>
+  | { readonly tag: "DispatchOp"; readonly pending: CoordinatorPending };
+
 interface CoordinatorLike {
   readState(): CoordinatorSnapshot;
   currentLastOpId(): number;
   canKillSwitch(): boolean;
-  setTier(tier: ControlTier, nowMs?: number): { readonly ok: true; readonly effects: readonly ControlEffect[] } | { readonly ok: false };
+  setTier(tier: ControlTier, nowMs?: number): { readonly ok: true; readonly effects: readonly CoordinatorEffect[] } | { readonly ok: false };
   observe(
     input: Record<string, unknown>,
     nowMs: number,
-  ): { readonly ok: true; readonly effects: readonly ControlEffect[] } | { readonly ok: false };
+  ): { readonly ok: true; readonly effects: readonly CoordinatorEffect[] } | { readonly ok: false };
   grantLease(
     input: { readonly leaseId?: number; readonly packageName: string; readonly maxOps: number; readonly durationMs: number },
     nowMs: number,
@@ -49,13 +55,13 @@ interface CoordinatorLike {
     op: Record<string, unknown>,
     nowMs: number,
     overrides?: { readonly opId?: number; readonly snapshotId?: number; readonly expectedPackage?: string },
-  ): { readonly ok: true; readonly pending: { readonly opId: number; readonly boundSnapId: number } } | { readonly ok: false };
+  ): { readonly ok: true; readonly effects: readonly CoordinatorEffect[] } | { readonly ok: false };
   recordReceipt(
     input: Record<string, unknown>,
     nowMs: number,
-  ): { readonly ok: true; readonly effects: readonly ControlEffect[] } | { readonly ok: false };
-  expireLease(nowMs: number): { readonly ok: true; readonly effects: readonly ControlEffect[] } | { readonly ok: false };
-  stop(reason: string, nowMs: number): CoordinatorSnapshot;
+  ): { readonly ok: true; readonly effects: readonly CoordinatorEffect[] } | { readonly ok: false };
+  expireLease(nowMs: number): { readonly ok: true; readonly effects: readonly CoordinatorEffect[] } | { readonly ok: false };
+  stop(reason: string, nowMs: number): { readonly effects: readonly CoordinatorEffect[] };
 }
 
 interface ControlModuleLike {
@@ -152,6 +158,20 @@ function appIdFor(packageName: string): number {
   if (known !== undefined) return known;
   const suffix = /^org\.example\.app(\d+)$/u.exec(packageName);
   return suffix ? Number(suffix[1]) : 0;
+}
+
+function specEffectOf(effect: CoordinatorEffect): ControlEffect {
+  if (effect.tag !== "DispatchOp") return effect;
+  const { pending } = effect;
+  const op = OP_TYPE_TO_SPEC[pending.op.type];
+  if (op === undefined) throw new Error(`The coordinator dispatched an operation the spec does not name: ${pending.op.type}`);
+  return {
+    tag: "DispatchOp",
+    opId: pending.opId,
+    op,
+    snapId: pending.boundSnapId,
+    appId: appIdFor(pending.expectedPackage),
+  };
 }
 
 function payloadFor(op: ControlOp, snapId: number, expectedPackage: string): Record<string, unknown> {
@@ -251,7 +271,7 @@ export const driver: Driver<ObservedControlView> = {
         if (by !== "Phone") return "refused";
         const moved = coordinator.setTier(event.tier, 0);
         if (!moved.ok) return "refused";
-        entry.out = [...moved.effects];
+        entry.out = moved.effects.map(specEffectOf);
         return "accepted";
       }
       case "observe": {
@@ -267,7 +287,7 @@ export const driver: Driver<ObservedControlView> = {
           nodes: [],
         }, 0);
         if (!moved.ok) return "refused";
-        entry.out = [...moved.effects];
+        entry.out = moved.effects.map(specEffectOf);
         return "accepted";
       }
       case "grantLease": {
@@ -290,13 +310,7 @@ export const driver: Driver<ObservedControlView> = {
           { opId: event.opId, snapshotId: event.snapId, expectedPackage },
         );
         if (!moved.ok) return "refused";
-        entry.out = [{
-          tag: "DispatchOp",
-          opId: event.opId,
-          op: event.op,
-          snapId: event.snapId,
-          appId: event.appId,
-        }];
+        entry.out = moved.effects.map(specEffectOf);
         return "accepted";
       }
       case "finish": {
@@ -306,20 +320,19 @@ export const driver: Driver<ObservedControlView> = {
           outcome: OUTCOME_TO_WIRE[event.verdict],
         }, 0);
         if (!moved.ok) return "refused";
-        entry.out = [...moved.effects];
+        entry.out = moved.effects.map(specEffectOf);
         return "accepted";
       }
       case "expireLease": {
         if (by !== "Phone") return "refused";
         const moved = coordinator.expireLease(event.now * TIME_SCALE_MS);
         if (!moved.ok) return "refused";
-        entry.out = [...moved.effects];
+        entry.out = moved.effects.map(specEffectOf);
         return "accepted";
       }
       case "killSwitch": {
         if ((by !== "Owner" && by !== "Phone") || !coordinator.canKillSwitch()) return "refused";
-        coordinator.stop("kill_switch", 0);
-        entry.out = [{ tag: "HaltBridge", reason: "kill_switch" }, { tag: "ClearOverlay" }];
+        entry.out = coordinator.stop("kill_switch", 0).effects.map(specEffectOf);
         return "accepted";
       }
     }

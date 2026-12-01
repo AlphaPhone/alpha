@@ -75,6 +75,11 @@ interface PendingAgentMutation {
   readonly tsStr?: string
 }
 
+interface SlackDraftSuggestion {
+  readonly text: string
+  readonly broadcast: boolean
+}
+
 interface WorkspaceBucket {
   readonly channels: Map<string, SlackChannelSummary>
   readonly users: Map<string, SlackUser>
@@ -93,8 +98,8 @@ interface WorkspaceBucket {
   readonly userNums: Map<string, number>
   nextUserNum: number
   readonly draftTexts: Map<string, string>
-  readonly stagedAlphaDrafts: Map<string, string>
-  readonly pendingAlphaDrafts: Map<string, { readonly text: string; readonly broadcast: boolean }>
+  readonly stagedAlphaDrafts: Map<string, SlackDraftSuggestion>
+  readonly pendingAlphaDrafts: Map<string, SlackDraftSuggestion>
   readonly alphaRequestTexts: Map<string, string>
   readonly pendingEdits: Map<string, string>
   readonly notices: Map<string, SlackNoticeRecord>
@@ -417,15 +422,20 @@ function buildDraftAndNoticeOps(core: LedgerCore) {
       setBucketText(core, target.workspace, (b) => b.draftTexts, targetId(target), text)
     },
     stagedAlphaDraft: (target: TargetKey) => core.buckets.get(target.workspace)?.stagedAlphaDrafts.get(targetId(target)),
-    setStagedAlphaDraft(target: TargetKey, text: string | undefined) {
-      setBucketText(core, target.workspace, (b) => b.stagedAlphaDrafts, targetId(target), text)
+    clearStagedAlphaDraft(target: TargetKey) {
+      if (core.buckets.get(target.workspace)?.stagedAlphaDrafts.delete(targetId(target))) core.notify()
     },
     pendingAlphaDraft: (target: TargetKey) => core.buckets.get(target.workspace)?.pendingAlphaDrafts.get(targetId(target)),
-    setPendingAlphaDraft(target: TargetKey, draft: { readonly text: string; readonly broadcast: boolean } | undefined) {
-      const map = core.bucketOf(target.workspace).pendingAlphaDrafts
+    queueAlphaDraft(target: TargetKey, draft: SlackDraftSuggestion) {
+      core.bucketOf(target.workspace).pendingAlphaDrafts.set(targetId(target), draft)
+      core.notify()
+    },
+    finishAlphaDraft(target: TargetKey, draft: SlackDraftSuggestion, staged: boolean) {
+      const bucket = core.buckets.get(target.workspace)
       const key = targetId(target)
-      if (draft === undefined || draft.text === "") map.delete(key)
-      else map.set(key, draft)
+      if (bucket === undefined || bucket.pendingAlphaDrafts.get(key) !== draft) return
+      bucket.pendingAlphaDrafts.delete(key)
+      if (staged) bucket.stagedAlphaDrafts.set(key, draft)
       core.notify()
     },
     alphaRequestText: (target: TargetKey) => core.buckets.get(target.workspace)?.alphaRequestTexts.get(targetId(target)) ?? "",

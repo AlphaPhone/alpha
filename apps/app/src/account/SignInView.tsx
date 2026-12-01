@@ -6,7 +6,7 @@ import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts
 import type { Method } from "../../gen/app__account__session.ts";
 import { untimed } from "../runtime/index.vibe";
 import { normalizePhoneNumber } from "./phone.ts";
-import { type AccountRuntime, currentMillis, useAccountShelf, useAccountTimed } from "./useAccount.ts";
+import { type AccountRuntime, useAccountShelf, useAccountTimed } from "./useAccount.ts";
 
 const troubleMessages: Partial<Record<Trouble, string>> = {
   WrongCode: "Wrong code",
@@ -32,18 +32,16 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
   if (!state || state.step === "Closed") return null;
 
   const online = shelf.online;
-  const nowMs = currentMillis(runtime);
   const displayedAddress = address === "" && state.prefill ? state.address : address;
   const normalizedPhone = method === "Phone" ? normalizePhoneNumber(displayedAddress) : displayedAddress;
   const troubleText = troubleMessages[state.trouble];
   const smsOffered = offered(state, "Phone");
   const googleOffered = offered(state, "Google");
-  const waitSeconds = Math.ceil(Math.max(0, state.resendAt - nowMs) / 1000);
+  const waitSeconds = Math.ceil(Math.max(0, state.resendAt - shelf.signInClock) / 1000);
   const sendEvent = { type: "sendCode", method, address: displayedAddress, now: untimed, online } as const;
   const googleEvent = { type: "chooseGoogle", now: untimed, online } as const;
   const resendEvent = { type: "resend", now: untimed, online } as const;
   const checkEvent = { type: "checkCode", code, now: untimed, online } as const;
-  const passkeyEvent = { type: "usePasskey", now: untimed, online } as const;
   const cancelEvent = { type: "cancel" } as const;
 
   return (
@@ -183,41 +181,25 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
       {state.step === "Second" ? (
         <div className="space-y-3">
           <p className="text-sm text-muted-foreground">
-            {state.factor === "Passkey"
-              ? "Confirm passkey"
-              : state.factor === "Sms"
-                ? "SMS code"
-                : "Authenticator code"}
+            {state.factor === "Sms" ? "SMS code" : "Authenticator code"}
           </p>
-          {state.factor === "Passkey" ? (
-            <Button
-              loading={state.work === "Verifying"}
-              disabled={!signIn.can(passkeyEvent)}
-              onClick={() => { void signIn.send(passkeyEvent); }}
-            >
-              Use passkey
-            </Button>
-          ) : (
-            <>
-              <div className="space-y-1.5">
-                <Label htmlFor="account-signin-second-code">Second-factor code</Label>
-                <Input
-                  id="account-signin-second-code"
-                  inputMode="numeric"
-                  placeholder="123456"
-                  value={code}
-                  onChange={(event) => setCode(event.target.value)}
-                />
-              </div>
-              <Button
-                loading={state.work === "Verifying"}
-                disabled={code.trim() === "" || !signIn.can(checkEvent)}
-                onClick={() => { void signIn.send(checkEvent); }}
-              >
-                Confirm second factor
-              </Button>
-            </>
-          )}
+          <div className="space-y-1.5">
+            <Label htmlFor="account-signin-second-code">Second-factor code</Label>
+            <Input
+              id="account-signin-second-code"
+              inputMode="numeric"
+              placeholder="123456"
+              value={code}
+              onChange={(event) => setCode(event.target.value)}
+            />
+          </div>
+          <Button
+            loading={state.work === "Verifying"}
+            disabled={code.trim() === "" || !signIn.can(checkEvent)}
+            onClick={() => { void signIn.send(checkEvent); }}
+          >
+            Confirm second factor
+          </Button>
         </div>
       ) : null}
     </Card>

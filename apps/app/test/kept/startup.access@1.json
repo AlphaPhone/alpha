@@ -1,22 +1,14 @@
 {
   "key": "alpha/app/startup/access@1",
   "spec": "spec/app/startup/access.md",
-  "shape": "f0402988af49b9d0",
+  "shape": "7ac681f1c541facb",
   "sealed": {
-    "shape": "f0402988af49b9d0",
-    "state": "bd5725054c4cddf9"
+    "shape": "7ac681f1c541facb",
+    "state": "3661bb580990b857"
   },
   "state": {
-    "begun": true,
-    "steps": [
-      "Notifications",
-      "Microphone",
-      "Camera",
-      "Location",
-      "Calendar",
-      "Photos",
-      "Files"
-    ],
+    "begun": false,
+    "steps": [],
     "pregrants": false,
     "grants": {
       "0": {
@@ -48,60 +40,11 @@
         "asked": false
       }
     },
-    "reads": {
-      "0": {
-        "status": "Loaded",
-        "ticket": 1
-      },
-      "1": {
-        "status": "Loaded",
-        "ticket": 1
-      },
-      "2": {
-        "status": "Loaded",
-        "ticket": 1
-      },
-      "3": {
-        "status": "Loaded",
-        "ticket": 1
-      },
-      "4": {
-        "status": "Loaded",
-        "ticket": 1
-      },
-      "5": {
-        "status": "Loaded",
-        "ticket": 1
-      },
-      "6": {
-        "status": "Loaded",
-        "ticket": 1
-      }
-    },
-    "known": [
-      "Notifications",
-      "Microphone",
-      "Camera",
-      "Location",
-      "Calendar",
-      "Photos",
-      "Files"
-    ],
-    "promptless": [
-      "Location"
-    ],
-    "off": [
-      "Files"
-    ],
-    "stale": [
-      "Notifications",
-      "Microphone",
-      "Camera",
-      "Location",
-      "Calendar",
-      "Photos",
-      "Files"
-    ],
+    "reads": {},
+    "known": [],
+    "promptless": [],
+    "off": [],
+    "stale": [],
     "choices": {
       "0": "Skipped",
       "1": "Skipped"
@@ -111,21 +54,19 @@
       "1": "Skipped"
     },
     "ahead": 0,
-    "acted": [
-      "Camera"
-    ],
-    "prompting": true,
-    "promptFor": "Camera",
-    "since": 1795000003000,
+    "acted": [],
+    "prompting": false,
+    "promptFor": "Notifications",
+    "since": 0,
     "stalled": false,
     "store": {
-      "status": "Loading",
-      "ticket": 3
+      "status": "Idle",
+      "ticket": 0
     },
     "notice": "Quiet",
     "covered": false,
     "finish": {
-      "setUp": true,
+      "setUp": false,
       "created": true,
       "allSet": false,
       "silent": false,
@@ -133,5 +74,145 @@
     },
     "look": "NotLooking",
     "target": "Notifications"
-  }
+  },
+  "kept": [
+    "kept.0",
+    "kept.1",
+    "choices.0",
+    "choices.1"
+  ],
+  "earlier": [
+    {
+      "from": "0bbf8bae0",
+      "until": "0e9a5e7de",
+      "state": {
+        "begun": true,
+        "steps": [
+          "Notifications",
+          "Microphone",
+          "Camera",
+          "Location",
+          "Calendar",
+          "Photos",
+          "Files"
+        ],
+        "pregrants": false,
+        "grants": {
+          "0": {
+            "grant": "Unasked",
+            "asked": false
+          },
+          "1": {
+            "grant": "Granted",
+            "asked": false
+          },
+          "2": {
+            "grant": "Unasked",
+            "asked": false
+          },
+          "3": {
+            "grant": "Denied",
+            "asked": false
+          },
+          "4": {
+            "grant": "Unasked",
+            "asked": false
+          },
+          "5": {
+            "grant": "Limited",
+            "asked": false
+          },
+          "6": {
+            "grant": "Unasked",
+            "asked": false
+          }
+        },
+        "reads": {
+          "0": {
+            "status": "Loaded",
+            "ticket": 1
+          },
+          "1": {
+            "status": "Loaded",
+            "ticket": 1
+          },
+          "2": {
+            "status": "Loaded",
+            "ticket": 1
+          },
+          "3": {
+            "status": "Loaded",
+            "ticket": 1
+          },
+          "4": {
+            "status": "Loaded",
+            "ticket": 1
+          },
+          "5": {
+            "status": "Loaded",
+            "ticket": 1
+          },
+          "6": {
+            "status": "Loaded",
+            "ticket": 1
+          }
+        },
+        "known": [
+          "Notifications",
+          "Microphone",
+          "Camera",
+          "Location",
+          "Calendar",
+          "Photos",
+          "Files"
+        ],
+        "promptless": [
+          "Location"
+        ],
+        "off": [
+          "Files"
+        ],
+        "stale": [
+          "Notifications",
+          "Microphone",
+          "Camera",
+          "Location",
+          "Calendar",
+          "Photos",
+          "Files"
+        ],
+        "choices": {
+          "0": "Skipped",
+          "1": "Skipped"
+        },
+        "kept": {
+          "0": "Skipped",
+          "1": "Skipped"
+        },
+        "ahead": 0,
+        "acted": [
+          "Camera"
+        ],
+        "prompting": true,
+        "promptFor": "Camera",
+        "since": 1795000003000,
+        "stalled": false,
+        "store": {
+          "status": "Loading",
+          "ticket": 3
+        },
+        "notice": "Quiet",
+        "covered": false,
+        "finish": {
+          "setUp": true,
+          "created": true,
+          "allSet": false,
+          "silent": false,
+          "trouble": "NoTrouble"
+        },
+        "look": "NotLooking",
+        "target": "Notifications"
+      }
+    }
+  ]
 }

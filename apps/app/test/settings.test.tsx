@@ -10,6 +10,7 @@ import * as Network from "../gen/app__settings__network.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import * as Reset from "../gen/app__settings__reset.effect.vibe";
 import * as Pages from "../gen/app__settings.effect.vibe";
+import * as Journal from "../gen/app__startup__journal.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
@@ -863,14 +864,20 @@ describe("Settings", () => {
   });
 
   it("Read the problem log (spec/app/settings/developer.md, \"Story: Read the problem log\")", async () => {
-    const world = { ...scene(), phone: true };
-    world.settings.crashes = [{ at: Date.now() - 2000, source: "uncaught", errorClass: "java.lang.IllegalStateException" }, { at: Date.now() - 1000, source: "renderer", kind: "render", errorClass: "TypeError" }];
+    const world = { ...scene(), phone: true, now: Date.now() };
+    world.settings.crashes = [{ at: world.now - 2000, source: "uncaught", errorClass: "java.lang.IllegalStateException" }, { at: world.now - 1000, source: "renderer", kind: "render", errorClass: "TypeError" }];
     const row = (session: number, stage: string, elapsedMs: number) => ({ session, stage, elapsedMs, clock: "monotonic-observed", sentFrames: 0, sentBytes: 0, receivedFrames: 0, receivedBytes: 0 });
     world.voice.streamTiming = {
       format: "alpha-cloud-stream-timing-v1",
       records: [row(4, "start", 0), row(4, "capture-open", 41), row(4, "consent-retry", 300), row(4, "stt-connected", 812), row(4, "first-frame-sent", 815), row(5, "start", 0), row(5, "stt-connected", 390)],
     };
+    // spec/app/startup/journal.md, "Each exit Android reports is recorded once, at the time it happened": the next start reads the same log and records none of it again.
+    const first = await open(world);
+    await until(first.alpha, first.alpha.runtime, Journal.Machine, (s) => s.seen === world.now - 1000);
+    await first.close();
     const { alpha, machines } = await settingsOpen(world);
+    const again = await alpha.runtime.runPromise(Journal.Machine.use((journal) => journal.get()));
+    expect([again.entries, again.seen]).toEqual([[{ at: world.now - 2000, kind: "Crashed" }, { at: world.now - 1000, kind: "Crashed" }], world.now - 1000]);
     await press("Developer");
     await press("Problem log");
     await until(alpha, machines, Developer.Machine, (s) => s.log.read.status === "Loaded" && s.problems === 2);

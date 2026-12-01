@@ -11,6 +11,7 @@ import { CLOUD_ENVIRONMENT, signInAccounts } from "../platform/index.vibe"
 import { contained, started } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
+import { accountIdNumber } from "./clock.vibe"
 
 /** The account sheet's entry in the shell's stack. */
 export const accountLayer = "account"
@@ -175,6 +176,11 @@ export interface Buyer {
   readonly organizationId: string
   readonly credentialId: CredentialId
   readonly expiresAt: number
+}
+
+/** The sign-in a buyer's purchase names to Billing: its credential's number, so a checkout started under one sign-in is refused under another. */
+export function signInOf(buyer: Buyer): number {
+  return accountIdNumber(buyer.credentialId)
 }
 
 export effect function buyerOf(owner: CloudProfile): (Buyer | undefined)!! {

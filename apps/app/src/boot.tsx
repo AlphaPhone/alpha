@@ -24,6 +24,7 @@ import type { Alpha, Area } from "./runtime/area.tsx";
 import { Contained } from "./runtime/contained.tsx";
 import { rooted } from "./runtime/root.vibe";
 import { AppBack } from "./shell/AppBack.tsx";
+import { screenStopped } from "./startup/recovery.vibe";
 import { accessCover, startupAccessLifecycle } from "./startup/settingsAccess.vibe";
 import { startupSignIn, StartupSignIn } from "./startup/signIn.vibe";
 import * as Access from "../gen/app__startup__access.effect.vibe";
@@ -309,6 +310,7 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
       return root.dispose();
     },
   };
+  void import("./account/index.tsx").then((account) => account.accountRuntime(alpha).runPromiseExit(Effect.void), () => undefined);
   if (requireNativeSignIn) alpha.taking("startup/sign-in", () => root.runtime.runPromise(StartupSignIn.use((signIn) => Effect.gen(function* () {
     if (yield* signIn.active()) {
       yield* signIn.back();
@@ -325,7 +327,7 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
     }
     return current() && !access.covered && (!access.begun || !Access.completed(access));
   }))));
-  const stopped = (place: string, cause: unknown) => void root.runtime.runPromiseExit(Effect.logError(`the screen at ${place} stopped`, cause));
+  const stopped = (place: string, cause: unknown) => void root.runtime.runPromiseExit(Effect.andThen(Effect.logError(`the screen at ${place} stopped`, cause), screenStopped(place)));
   const fetched = new Map<Mount, Area>();
   const fetching = new Map<Mount, Promise<Area>>();
   /** `mount`'s chunk, fetched once and never opened here; one that failed is fetched again when next asked. */

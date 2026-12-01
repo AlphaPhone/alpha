@@ -12,7 +12,7 @@ import { SlackLedger, handleSlackFailure, withWorkspaceToken } from "./ledger.vi
 
 effect function recordSend(id: number, target: TargetKey): Event!!SlackLedger {
   const ledger = try SlackLedger
-  const text = (ledger.stagedAlphaDraft(target) ?? ledger.draftText(target)).trim()
+  const text = (ledger.stagedAlphaDraft(target)?.text ?? ledger.draftText(target)).trim()
   if (text === "") return { type: "sendRecorded", id, ok: false }
   ledger.recordSendPayload(id, target, text)
   return { type: "sendRecorded", id, ok: true }
@@ -51,7 +51,7 @@ effect function dispatchSend(
   ledger.setRateLimitNotice(undefined)
   ledger.upsertMessage(target.workspace, channelId, resp.message, false)
   ledger.setDraftText(target, "")
-  ledger.setStagedAlphaDraft(target, undefined)
+  ledger.clearStagedAlphaDraft(target)
   ledger.clearSendPayload(id)
   return { type: "sendAnswered", id, confirmed: true, known: true }
 }
@@ -81,7 +81,7 @@ effect function readBackSend(
   const wasSent = page.messages.some((msg) => msg.user === ownerId && msg.text === recorded.text)
   if (wasSent) {
     ledger.setDraftText(target, "")
-    ledger.setStagedAlphaDraft(target, undefined)
+    ledger.clearStagedAlphaDraft(target)
     ledger.clearSendPayload(id)
   }
   return { type: "readBackAnswered", ticket, ok: true, wasSent }
@@ -97,7 +97,7 @@ function carry(
       run("slack-drop-draft", effect {
         const ledger = try SlackLedger
         ledger.setDraftText(target, "")
-        ledger.setStagedAlphaDraft(target, undefined)
+        ledger.clearStagedAlphaDraft(target)
       }, "Device");
     when { tag: "RecordSend", let id, let target }:
       answer(`slack-record-${id}`, recordSend(id, target), { type: "sendRecorded", id, ok: false }, "Device");

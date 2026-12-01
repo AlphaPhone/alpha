@@ -9,7 +9,7 @@ import { Attempts } from "../runtime/index.vibe"
 import { answer, contained, due, type Job, reacting, run, untimed } from "../runtime/index.vibe"
 import { type BillingVerification, billingSession, BillingSession, reviewedBuyer } from "./change-authority.vibe"
 import { bindCommand, type CommandBinding, CommandBindingSchema, matchesCommand, planTier, type PlanAction, type PlanDirection, readInvoice, readQuote, type ReviewedQuote, sendPlanAction } from "./change-cloud.vibe"
-import { accountIsInFront, AccountWrites, type Buyer, buyerOf, sameBuyer } from "./profile.vibe"
+import { accountIsInFront, AccountWrites, type Buyer, buyerOf, sameBuyer, signInOf } from "./profile.vibe"
 
 type Choice = "Upgrade" | "Downgrade" | "Cancel" | "Keep"
 type Selection = { readonly choice: Choice; readonly buyer: Buyer; readonly subscription: SnapshotSubscription }
@@ -105,7 +105,7 @@ export effect function bindPlanChanges(owner: CloudProfile): void!!(Change.Machi
     try (try BillingSession).retire()
     try shelf.set({})
     try ignore(storage.remove(planCommandKey))
-    try contained(machine.send({ type: "reset", signIn: 1 }), "binding plan changes to the signed-in owner")
+    try contained(machine.send({ type: "reset", signIn: signInOf(buyer) }), "binding plan changes to the signed-in owner")
     try ignore(storage.set(billingAuthorityKey, buyer.credentialId))
   })
 }
@@ -126,7 +126,7 @@ export effect function chooseChange(choice: Choice, subscription: SnapshotSubscr
     const live = try (try ChangeReviewPort).get()
     if (live.selection !== undefined && !sameBuyer(live.selection.buyer, buyer)) {
       try (try BillingSession).retire()
-      try contained(machine.send({ type: "reset", signIn: 1 }), "retiring the previous plan")
+      try contained(machine.send({ type: "reset", signIn: signInOf(buyer) }), "retiring the previous plan")
     }
     if (!(try accountIsInFront) || (try holdingAccount())) return false
     const previousCommand = try pendingCommand()
