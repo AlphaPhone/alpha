@@ -57,7 +57,7 @@ pure def savedFor(chat: int, c: Composer): Author =
 
 pure def sendingBusy(c: Composer): bool = c.sendOp.outcome == A::Recorded or c.sendOp.outcome == A::Sent
 
-pure def sendingUnknown(c: Composer): bool = c.sendOp.outcome == A::Unknown
+pure def sendingUnknown(c: Composer): bool = c.sendChat > 0 and c.sendOp.outcome == A::Unknown
 
 pure def bound(c: Composer): bool =
   c.sendChat == c.chat and (sendingBusy(c) or sendingUnknown(c))
@@ -76,10 +76,11 @@ pure val weight_draftSaved = 4
 pure val weight_readBackAnswered = 4
 ```
 
-### Session authentication opens composing; sign-out or revocation wipes all drafts, requests and active send bindings, and ends a send still in flight or unconfirmed as refused
+### Session authentication opens composing; sign-out or revocation clears drafts, requests and the send binding, and preserves what is known about delivery
 
-The signed-out phone keeps no record of that send to read back, so the next
-session starts with nothing owed.
+An in-flight send becomes unconfirmed. A known delivery or refusal keeps its
+outcome. The next session can start a new send only on an owner tap, with a
+fresh attempt number; it cannot read or settle the previous account's send.
 
 ```quint
 pure def canSessionChanged(c: Composer, authenticated: bool, by: Actor): bool =
@@ -88,10 +89,15 @@ pure def canSessionChanged(c: Composer, authenticated: bool, by: Actor): bool =
 pure def sessionChanged(c: Composer, authenticated: bool, by: Actor): Composer =
   if (authenticated) { ...c, authenticated: true }
   else {
-    ...initial, clock: c.clock, sendChat: c.sendChat,
-    sendOp: if (sendingBusy(c) or sendingUnknown(c)) A::conclude(c.sendOp, false, true) else c.sendOp,
+    ...initial, clock: c.clock,
+    sendOp: if (sendingBusy(c)) A::conclude(c.sendOp, false, false) else c.sendOp,
     readback: R::drop(c.readback),
   }
+
+pure def stepSignOutRetiresOnlyTheBinding(before: Composer, via: str, after: Composer): bool =
+  (via == "sessionChanged" and before.authenticated and not(after.authenticated)) implies
+    (after.sendChat == 0 and not(after.askOwner) and after.sendOp.id == before.sendOp.id
+     and after.sendOp.outcome == (if (sendingBusy(before)) A::Unknown else before.sendOp.outcome))
 ```
 
 ### Opening or closing a chat restores its saved draft and never drops unsaved edits
@@ -300,7 +306,8 @@ pure def alwaysComposerConsistent(c: Composer): bool =
     and (not(c.authenticated) implies (c.chat == 0 and c.slot == emptySlot and c.alphaRequests.length() == 0))
     and (c.chat == 0 implies c.slot == emptySlot)
     and (c.sendOp.id == 0 implies (c.sendOp.outcome == A::Planned and c.sendChat == 0))
-    and (c.sendOp.id > 0 implies c.sendChat > 0)
+    and (c.sendChat > 0 implies c.authenticated)
+    and (sendingBusy(c) implies c.sendChat > 0)
 
 pure def alwaysSeparateAlphaRequests(c: Composer): bool =
   c.alphaRequests.every(r => r.chat > 0 and r.text != "")

@@ -6,7 +6,7 @@ import * as Conversation from "../../gen/app__telegram__conversation.effect.vibe
 import type { MessagingSessions } from "../platform/index.vibe"
 import { Telegram } from "../platform/index.vibe"
 import { Attempts } from "../runtime/index.vibe"
-import { type Job, answer, contained, due, following, reacting, run, together, untimed } from "../runtime/index.vibe"
+import { type Job, answer, contained, due, filledStore, following, reacting, run, together, untimed } from "../runtime/index.vibe"
 import { readBackHistory, reportSessionRevoked } from "./auth.vibe"
 import {
   TelegramStore,
@@ -54,10 +54,11 @@ effect function dispatchSend(
   if ("failed" in res) {
     if (isRevokedFailure(res.failed)) try reportSessionRevoked(token.value)
     const outcome = messagingOutcomeOf(res.failed)
-    if (outcome.known) try store.update((snap) => ({ ...snap, pendingSend: undefined }))
+    if (outcome.known) try store.update((snap) => snap.pendingSend === pending ? { ...snap, pendingSend: undefined } : snap)
     return { type: "sendAnswered", id, confirmed: outcome.confirmed, known: outcome.known }
   }
   try store.update((snap) => {
+    if (snap.pendingSend !== pending) return snap
     const nextHistory = new Map(snap.historyByPeer)
     nextHistory.set(pending.peerKey, mergeTimeline(snap.historyByPeer.get(pending.peerKey) ?? [], [res.message]))
     const nextDrafts = new Map(snap.drafts)
@@ -75,8 +76,8 @@ effect function dispatchSend(
     }
   })
   const conv = try Conversation.Machine
-  if (Conversation.canClearReply(try conv.get())) {
-    try contained(conv.send({ type: "clearReply" }), "clear telegram reply target")
+  if (pending.replyToMsgId !== undefined && Conversation.canClearReply(try conv.get())) {
+    try contained(conv.send({ type: "clearReply" }, (state) => state.chat === chat && state.replyTo === pending.replyToMsgId), "clear telegram reply target")
   }
   return { type: "sendAnswered", id, confirmed: true, known: true }
 }
@@ -94,6 +95,7 @@ effect function readBackSend(
   const { peerKey, page: res } = read.value
   const wasSent = res.messages.some((msg) => msg.out && msg.message === pending.text)
   try store.update((snap) => {
+    if (snap.pendingSend !== pending) return snap
     const nextHistory = new Map(snap.historyByPeer)
     nextHistory.set(peerKey, mergeTimeline(snap.historyByPeer.get(peerKey) ?? [], res.messages))
     const nextDrafts = new Map(snap.drafts)
@@ -136,7 +138,14 @@ function carry(fx: Out): Job<Event, Telegram | MessagingSessions | TelegramStore
   }
 }
 
-const machine = reacting(Composer, {
+// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+function stored(key: string, start = Composer.initial) {
+  return Layer.provide(Composer.stored(key, start), filledStore(key, (kept) => ({
+    askOwner: false, ...kept, sendChat: kept.authenticated === false ? 0 : kept.sendChat,
+  }), Composer.parseState))
+}
+
+const machine = reacting({ ...Composer, stored }, {
   keep: 1,
   open: [{ type: "restart" }, "Device"],
   carry,

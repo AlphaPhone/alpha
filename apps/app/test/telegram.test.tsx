@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { NodeHttpClient } from "@effect/platform-node";
 import { startTelegramProvider, type RunningProvider } from "@repo/eliza-harness";
-import { Clock, Effect, Layer, ManagedRuntime, Stream } from "effect";
+import { Clock, Effect, Exit, Layer, ManagedRuntime, Stream } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { TestClock } from "effect/testing";
 import { act } from "react";
@@ -907,7 +907,7 @@ describe("Telegram on a phone", () => {
     expect(await rt.runPromise(grants)).toEqual([]);
   });
 
-  // spec/app/telegram/composer.md, "Only the owner's tap sends: Recorded before Sent, read-back only on Unknown, confirmed clears the draft"; spec/app/telegram/composer.md, "Session authentication opens composing; sign-out or revocation wipes all drafts, requests and active send bindings, and ends a send still in flight or unconfirmed as refused"; spec/app/telegram/composer.md, "A read-back that finds no record of the unconfirmed send asks the owner whether it arrived, and the owner's answer settles it as confirmed or refused"
+  // spec/app/telegram/composer.md, "Only the owner's tap sends: Recorded before Sent, read-back only on Unknown, confirmed clears the draft"; spec/app/telegram/composer.md, "Session authentication opens composing; sign-out or revocation clears drafts, requests and the send binding, and preserves what is known about delivery"; spec/app/telegram/composer.md, "A read-back that finds no record of the unconfirmed send asks the owner whether it arrived, and the owner's answer settles it as confirmed or refused"
   it.each(["kept", "legacy", "signed out"] as const)('settles a %s send cut off by a restart (spec/app/telegram/composer.md, "Story: Draft and send Telegram messages under my sole authority"; spec/app/telegram/composer.md, "Story: Settle a send Alpha kept no record of")', async (record) => {
     const phone = { ...scene(), phone: true };
     phone.telegram.enabled = true;
@@ -950,7 +950,14 @@ describe("Telegram on a phone", () => {
     await held.promise;
     await first.close();
     release.resolve();
-    if (record === "legacy") localStorage.removeItem(storeKey);
+    if (record === "legacy") {
+      localStorage.removeItem(storeKey);
+      const composerKey = "alpha/app/telegram/composer@1";
+      const earlier = JSON.parse(localStorage.getItem(composerKey) ?? "null");
+      expect(earlier.sendOp.outcome).toBe("Sent");
+      delete earlier.askOwner;
+      localStorage.setItem(composerKey, JSON.stringify(earlier));
+    }
 
     const { alpha } = await open(phone, mounts);
     await untilArea(alpha, alpha.runtime, Auth.Machine, (s) => s.step === "Authenticated");
@@ -960,16 +967,29 @@ describe("Telegram on a phone", () => {
     for (const send of phone.telegram.listeners) send({ _type: "updateNewMessage", pts: ++phone.telegram.pts, date: 1_700_000_000, message });
     await vi.waitFor(async () => expect((await alpha.runtime.runPromise(TelegramStore.use((store) => store.get()))).historyByPeer.has("chat:131")).toBe(true));
     if (record === "signed out") {
-      expect((await composerOf(alpha)).sendOp.outcome).toBe("Unknown");
+      const prior = (await composerOf(alpha)).sendOp;
+      expect(prior.outcome).toBe("Unknown");
       await alpha.runtime.runPromise(Auth.Machine.use((machine) => machine.send({ type: "signOut" })));
       await untilArea(alpha, alpha.runtime, Auth.Machine, (s) => s.step === "SignedOut" && s.work === "Idle");
-      expect((await composerOf(alpha)).sendOp.outcome).toBe("Refused");
+      expect(await composerOf(alpha)).toMatchObject({ sendChat: 0, sendOp: prior, askOwner: false });
       await clickButton("Continue");
       await signInOnPhone(alpha);
       await openChat(alpha, "after-sign-in");
       expect(findButton("Check status")).toBeUndefined();
       await fillField("Message", "First word of the new session");
+      const newReply = Promise.withResolvers<void>();
+      phone.telegram.beforeSendReply = () => newReply.promise;
       await clickButton("Send");
+      await untilArea(alpha, alpha.runtime, Composer.Machine, (state) => state.sendOp.outcome === "Sent");
+      try {
+        const late = await alpha.runtime.runPromiseExit(Composer.Machine.use((machine) => machine.send({
+          type: "sendAnswered", id: prior.id, confirmed: true, known: true,
+        }, "Device")));
+        expect(Exit.isFailure(late)).toBe(true);
+        expect((await composerOf(alpha)).sendOp).toEqual({ id: prior.id + 1, outcome: "Sent" });
+      } finally {
+        newReply.resolve();
+      }
       await untilArea(alpha, alpha.runtime, Composer.Machine, (state) => state.sendOp.outcome === "Confirmed");
       expect(phone.telegram.messages.map((sent) => sent.text)).toEqual(["Sent as Alpha stopped", "First word of the new session"]);
       return;
