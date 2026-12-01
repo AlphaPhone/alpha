@@ -414,25 +414,36 @@ jq -e --arg bucket "$bucket" '.purpose == "qualification" and
   .ota.bucket == $bucket and .manifest.bucket == $bucket' "$receipt" >/dev/null
 lab_url=$(pnpm --filter @repo/app -s aosp qualification-check | jq -er .manifestUrl)
 manifest_path=$(node -e 'process.stdout.write(new URL(process.argv[1]).pathname)' "$lab_url")
-mkdir -p "$LAB_ROOT/ota" "$(dirname "$LAB_ROOT$manifest_path")"
-incoming=$(mktemp -d "$LAB_ROOT/.qual-XXXXXXXX")
-trap 'rm -rf -- "$incoming"' EXIT
+manifest_parent=$(dirname "$LAB_ROOT$manifest_path")
+install -d -m 0755 "$LAB_ROOT/ota" "$manifest_parent"
+incoming=$(mktemp -d "$manifest_parent/.qual-XXXXXXXX")
+ota_stage=$(mktemp -d "$LAB_ROOT/ota/.qual-XXXXXXXX")
+trap 'rm -rf -- "$incoming" "$ota_stage"' EXIT
 for item in ota manifest; do
   source=$(jq -er --arg key "$item" '.[$key] | "gs://\(.bucket)/\(.object)#\(.generation)"' "$receipt")
-  gcloud storage cp "$source" "$incoming/$item"
-  test "$(wc -c < "$incoming/$item" | tr -d ' ')" = "$(jq -er --arg key "$item" '.[$key].bytes' "$receipt")"
+  file="$incoming/$item"
+  if [[ "$item" == ota ]]; then file="$ota_stage/ota"; fi
+  gcloud storage cp "$source" "$file"
+  test "$(wc -c < "$file" | tr -d '[:space:]')" = "$(jq -er --arg key "$item" '.[$key].bytes' "$receipt")"
   expected=$(jq -er --arg key "$item" '.[$key].sha256' "$receipt")
-  printf '%s  %s\n' "$expected" "$incoming/$item" | sha256sum -c -
+  printf '%s  %s\n' "$expected" "$file" | sha256sum -c -
+  chmod 0644 "$file"
 done
 ota_sha=$(jq -er .ota.sha256 "$receipt")
 ota_url=$(node -e 'process.stdout.write(new URL("/ota/"+process.argv[2]+".zip",process.argv[1]).href)' "$lab_url" "$ota_sha")
 jq -e --arg url "$ota_url" --arg sha "$ota_sha" '.url == $url and .sha256 == $sha' "$incoming/manifest" >/dev/null
 if [[ ! -e "$LAB_ROOT/ota/$ota_sha.zip" ]]; then
-  ln "$incoming/ota" "$LAB_ROOT/ota/$ota_sha.zip"
+  ln -T -- "$ota_stage/ota" "$LAB_ROOT/ota/$ota_sha.zip"
 fi
 printf '%s  %s\n' "$ota_sha" "$LAB_ROOT/ota/$ota_sha.zip" | sha256sum -c -
-test "$(curl -fsS -r 0-0 --max-filesize 1 -o /dev/null -w '%{http_code}' "$ota_url")" = 206
-mv -f "$incoming/manifest" "$LAB_ROOT$manifest_path"
+test "$(curl -fsS -H 'Accept-Encoding: identity' -r 0-0 --max-filesize 1 \
+  -D "$incoming/headers" -o "$incoming/first" -w '%{http_code}' "$ota_url")" = 206
+size=$(jq -er .ota.bytes "$receipt")
+tr -d '\r' < "$incoming/headers" | grep -Fxi "Content-Range: bytes 0-0/$size"
+test "$(wc -c < "$incoming/first" | tr -d '[:space:]')" = 1
+cmp -n 1 -- "$incoming/first" "$LAB_ROOT/ota/$ota_sha.zip"
+mv -fT -- "$incoming/manifest" "$LAB_ROOT$manifest_path"
+curl -fsS --max-filesize 65536 "$lab_url" | cmp - "$LAB_ROOT$manifest_path"
 ```
 
 The private lane uses independent Google service accounts and storage. The public
