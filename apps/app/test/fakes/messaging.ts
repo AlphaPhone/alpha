@@ -16,6 +16,7 @@ export interface SlackScene {
   /** Approve the open browser request after the owner returns to it. */
   resumeConsent: (() => void) | undefined;
   accountReads: number;
+  /** Hold the next activity reply until the test records changes at the agent. */
   holdActivity?: Promise<void>;
   /** The workspace the next sign-in connects. */
   joins: SlackAccountView;

@@ -39,10 +39,9 @@ pure def lawTelegramAbsentOnlyForNoRoute(status: int): bool = not(telegramOffere
 
 ### The open chat is read again when its row in the list names a newer message than the chat shows
 
-The list and the open chat are read again while Telegram is open. When
-the chat's row then names a message newer than the newest the chat shows,
-the chat reads its newest page again; otherwise it is left as the owner
-sees it.
+Telegram refreshes the chat list while it is open. When the open chat's row
+names a message newer than the newest one on screen, Telegram reads that
+chat's newest page again.
 
 ```quint
 pure def telegramChatBehind(listed: int, shown: int): bool = listed > shown
@@ -57,10 +56,10 @@ pure def lawTelegramReadsAgainOnlyForNewer(listed: int, shown: int): bool = tele
 ### The phone erases the Telegram session it kept itself, and Telegram asks the owner to sign in through the agent
 
 The phone once kept the exported Telegram session in its own secure store.
-The agent holds the session now, so the phone erases that slot whenever
-Alpha starts, which erases nothing once it is gone, and Telegram shows the
-owner the agent's sign-in. The slot an earlier phone shared between Slack
-and Telegram is erased as Slack's spec says
+The agent holds the session now, so Telegram erases that slot whenever it
+starts, which erases nothing once it is gone, and shows the owner the
+agent's sign-in. The slot an earlier phone shared between Slack and
+Telegram is erased as Slack's spec says
 ([Slack](../slack/index.md), "The phone erases the Slack sign-ins it kept
 itself…").
 

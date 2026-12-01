@@ -139,9 +139,9 @@ pure def lawSlackNeverAsksForOlderEvents(seen: int, answered: int): bool =
 ### The phone erases the Slack sign-ins it kept itself, and Slack asks the owner to connect a workspace through the agent
 
 The phone once kept each workspace's Slack grant in its own secure store.
-The agent holds them now, so the phone erases that slot whenever Alpha
-starts, which erases nothing once it is gone, and Slack shows the owner
-how to connect a workspace again. Android erases the slot an earlier
+The agent holds them now, so Slack erases that slot whenever it starts,
+which erases nothing once it is gone, and shows the owner how to connect a
+workspace again. Android erases the slot an earlier
 phone shared between Slack and Telegram (`retiredSharedSignIn`) the
 same way, for both apps, rather than moving its grants on.
 
