@@ -195,6 +195,10 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
    or trusted tools change, bake a new version and enroll the reviewed image.
 
 ```bash
+ubuntu=$(gcloud compute images describe-from-family ubuntu-2404-lts-amd64 \
+  --project=ubuntu-os-cloud --format=json)
+UBUNTU_IMAGE=$(jq -er '.name' <<< "$ubuntu")
+UBUNTU_IMAGE_ID=$(jq -er '.id' <<< "$ubuntu")
 bash infra/pixel-release/image/bake.sh "$(git rev-parse HEAD)" \
   "$UBUNTU_IMAGE" "$UBUNTU_IMAGE_ID" "$SOURCE_SNAPSHOT" "$SOURCE_SNAPSHOT_ID" \
   "$OTATOOLS_SHA256" "$BAKE_SUBNET" "$NEW_IMAGE_NAME"
@@ -380,6 +384,8 @@ After the change reaches `main`, the next qualified launcher publication starts 
 GCP workflow. The builder applies the enrollment against the reviewed makefile and stores its
 receipt. Both the build and signing steps check the compiled updater state in their archives.
 For an enrolled build they also verify the updater's channel URL and certificate digest.
+A stock or test-key phone first needs physical provisioning onto the production release-key
+baseline. A launcher update changes only the app.
 Install this first signed, enabled image once on the backed-up, release-key pilot under the
 physical operator's control. Build, sign and publish a newer compatible OS release through
 the same workflow, then verify that the enrolled pilot downloads, installs and boots that
