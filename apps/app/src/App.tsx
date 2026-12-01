@@ -449,14 +449,14 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
             const root = node?.ownerDocument.documentElement;
             if (root && root.dataset.alphaCanGoBack !== canGoBack) root.dataset.alphaCanGoBack = canGoBack;
           }}
-          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-auto overscroll-contain in-[main:has([data-alpha-call-strip=over])]:[--alpha-native-inset-top:0px]"
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-auto overscroll-contain in-[main:has([data-alpha-call-strip=over])]:[--alpha-native-inset-top:0px] in-[main:has([data-alpha-call-strip=over])]:[--alpha-safe-top:0px]"
           inert={inert}
         >
           {comms && alpha.slot("phone/stage")}
           {!viewHasHeader(view) && <AppHeader
             title={views[view].label}
             leading={hasStepBack && <AppBack alpha={alpha} />}
-            className="shrink-0"
+            className="mt-[var(--alpha-safe-top)] shrink-0 in-data-[alpha-launcher]:mt-[max(--spacing(11),var(--alpha-safe-top))]"
           />}
           {alpha.slot(`view:${view}`)}
         </div>

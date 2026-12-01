@@ -797,6 +797,89 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect({ sound: syncedAlarm?.sound, label: syncedAlarm?.label, status: syncedTimer?.status, remainingMs: syncedTimer?.remainingMs })
       .toEqual({ sound: "radar", label: "", status: "ready", remainingMs: 60_000 });
   });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("defaults alertMinutes to 0 for dated REMINDERS_MANAGE creates, exposes alertMinutes, clears stale snooze/notified on reschedule, and resolves targets safely", async () => {
+    const nowMs = Date.UTC(2026, 10, 24, 15, 0, 0);
+    const { store, runtime, action, routes } = createRemindersTestHarness(nowMs, []);
+
+    const alertParam = action.parameters?.find((p) => p.name === "alertMinutes");
+    expect(alertParam?.schema).toMatchObject({ type: "integer", minimum: 0 });
+
+    const dated = await action.handler(runtime, emptyMessage("Remind me to pay rent at 6pm"), emptyState, {
+      parameters: { op: "create", title: "Pay rent", dueDate: "2026-11-24", dueMinute: 18 * 60 },
+    });
+    expect(dated?.success).toBe(true);
+    const datedItem = (dated?.data as { item: ReminderItemRecord }).item;
+    expect(datedItem.alertMinutes).toBe(0);
+
+    const early = await action.handler(runtime, emptyMessage("Remind me 15 minutes before standup"), emptyState, {
+      parameters: { op: "create", title: "Standup", dueDate: "2026-11-24", dueMinute: 19 * 60, alertMinutes: 15 },
+    });
+    expect((early?.data as { item: ReminderItemRecord }).item.alertMinutes).toBe(15);
+
+    const silent = await action.handler(runtime, emptyMessage("Silent reminder"), emptyState, {
+      parameters: { op: "create", title: "Silent task", dueDate: "2026-11-24", dueMinute: 20 * 60, alertMinutes: null },
+    });
+    expect((silent?.data as { item: ReminderItemRecord }).item.alertMinutes).toBeNull();
+
+    const undated = await action.handler(runtime, emptyMessage("Undated note"), emptyState, {
+      parameters: { op: "create", title: "Read book" },
+    });
+    const undatedItem = (undated?.data as { item: ReminderItemRecord }).item;
+    expect(undatedItem.alertMinutes).toBeNull();
+
+    const scheduledUndated = await action.handler(runtime, emptyMessage("Schedule book"), emptyState, {
+      parameters: { op: "update", id: undatedItem.id, dueDate: "2026-11-25", dueMinute: 10 * 60 },
+    });
+    expect((scheduledUndated?.data as { item: ReminderItemRecord }).item.alertMinutes).toBe(0);
+
+    store.updateItem(datedItem.id, { snoozedUntilMs: nowMs + 600_000, notifiedAtMs: nowMs - 60_000 });
+    const rescheduledViaTool = await action.handler(runtime, emptyMessage("Move pay rent to tomorrow"), emptyState, {
+      parameters: { op: "update", id: datedItem.id, dueDate: "2026-11-25", dueMinute: 18 * 60 },
+    });
+    expect((rescheduledViaTool?.data as { item: ReminderItemRecord }).item).toMatchObject({ snoozedUntilMs: null, notifiedAtMs: null });
+
+    store.updateItem(datedItem.id, { snoozedUntilMs: nowMs + 600_000, notifiedAtMs: nowMs - 60_000 });
+    const rescheduledViaPatch = await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", {
+      params: { id: datedItem.id },
+      body: { dueMinute: 19 * 60 },
+    });
+    expect(rescheduledViaPatch.status).toBe(200);
+    expect(rescheduledViaPatch.body.item).toMatchObject({ snoozedUntilMs: null, notifiedAtMs: null });
+
+    const doneMilk = store.createItem({ title: "Buy milk" });
+    store.completeItem(doneMilk.id, "UTC");
+    const activeMilk = store.createItem({ title: "Buy milk" });
+
+    const flaggedActive = await action.handler(runtime, emptyMessage("Flag buy milk"), emptyState, {
+      parameters: { op: "flag", title: "Buy milk", flagged: true },
+    });
+    expect(flaggedActive?.success).toBe(true);
+    expect(store.getReminders().items.find((i) => i.id === activeMilk.id)?.flagged).toBe(true);
+    expect(store.getReminders().items.find((i) => i.id === doneMilk.id)?.flagged).toBe(false);
+
+    const reopenedDone = await action.handler(runtime, emptyMessage("Reopen buy milk"), emptyState, {
+      parameters: { op: "reopen", title: "Buy milk" },
+    });
+    expect(reopenedDone?.success).toBe(true);
+    expect(store.getReminders().items.find((i) => i.id === doneMilk.id)?.completed).toBe(false);
+
+    const ambiguousExact = await action.handler(runtime, emptyMessage("Complete buy milk"), emptyState, {
+      parameters: { op: "complete", title: "Buy milk" },
+    });
+    expect(ambiguousExact?.success).toBe(false);
+    expect(ambiguousExact?.text).toContain("Multiple reminders match");
+    expect(store.getReminders().items.filter((i) => i.title === "Buy milk" && i.completed)).toHaveLength(0);
+
+    store.createItem({ title: "Buy oat bread" });
+    const ambiguousPartial = await action.handler(runtime, emptyMessage("Delete buy"), emptyState, {
+      parameters: { op: "delete", title: "Buy" },
+    });
+    expect(ambiguousPartial?.success).toBe(false);
+    expect(ambiguousPartial?.text).toContain("Multiple reminders match");
+    expect(store.getReminders().items.some((i) => i.title === "Buy oat bread")).toBe(true);
+  });
 });
 
 describe("Notes transcription for the local browser", () => {
