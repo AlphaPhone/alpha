@@ -4,7 +4,7 @@ import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { packPrepared } from "@repo/eliza-harness"
+import { isAlphaPackManifest } from "@repo/eliza-harness"
 import { licenceFlags as flagsOf, releaseBlockedByLicences, type Family, type Flag, type FontCheck } from "../gen/app__image__licences.ts"
 
 export const app = resolve(dirname(fileURLToPath(import.meta.url)), "..")
@@ -268,17 +268,9 @@ function androidDrafts(): Draft[] {
 
 export const NODE_ENTRY = "Node.js runtime (libeliza_node.so)"
 
-/** Alpha's own code staged into the agent pack's entry (the entry package and Alpha's product plugin), found by its package.json digest. */
-function alphaOwn(name: string, digest: string): boolean {
-  const alpha = join(packPrepared([]).root, ".alpha")
-  if (!existsSync(alpha)) return false
-  return readdirSync(alpha).filter((entry) => entry.startsWith("pack-entry-")).some((entry) =>
-    [join(alpha, entry, "package.json"), join(alpha, entry, "node_modules", name, "package.json")].some((file) => existsSync(file) && sha256(file) === digest))
-}
-
 /** The packages a built agent bundle names (its manifest.json), found by name, version and package.json digest in the pinned eliza checkout. */
 function bundledPackages(bundle: string): Draft[] {
-  const manifest = json<{ readonly packages: readonly { readonly name: string; readonly version: string; readonly sha256: string }[] }>(join(bundle, "manifest.json"))
+  const manifest = json<{ readonly productPlugin?: string; readonly packages: readonly { readonly name: string; readonly version: string; readonly sha256: string }[] }>(join(bundle, "manifest.json"))
   const store = join(root, ".eliza/node_modules/.pnpm")
   const candidates = (name: string, version: string) => [
     ...readdirSync(store).filter((entry) => entry.startsWith(`${name.replace("/", "+")}@${version}`)).map((entry) => join(store, entry, "node_modules", name)),
@@ -286,7 +278,7 @@ function bundledPackages(bundle: string): Draft[] {
   ]
   const drafts: Draft[] = []
   for (const row of manifest.packages) {
-    if (row.name.startsWith("@elizaos/") || alphaOwn(row.name, row.sha256)) continue
+    if (row.name.startsWith("@elizaos/") || isAlphaPackManifest(row.name, row.sha256, manifest.productPlugin)) continue
     const dir = candidates(row.name, row.version).find((candidate) => existsSync(join(candidate, "package.json")) && sha256(join(candidate, "package.json")) === row.sha256)
     if (dir === undefined) throw new Error(`${row.name}@${row.version}, bundled into the agent, is not in the pinned eliza checkout: run pnpm eliza`)
     drafts.push(packageDraft(dir, json<PackageManifest>(join(dir, "package.json"))))
