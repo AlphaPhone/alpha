@@ -25,6 +25,10 @@ jobs:
     name: Launcher APKs on the emulator
     runs-on: ubuntu-24.04
     timeout-minutes: 240
+    environment: turbo-cache-read
+    env:
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_CACHE: ${{ secrets.TURBO_TOKEN != '' && 'local:rw,remote:r' || 'local:rw' }}
     steps:
       - name: Free disk on the disposable runner
         run: |
