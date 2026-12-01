@@ -145,9 +145,11 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
       method: "POST",
       path: "/api/conversations/conv-actions/messages",
       body: {
-        text: "open notes",
-        viewClientId: "renderer-1",
-        voiceUi: { uiClientId: "renderer-1", uiViews: ["home", "notes", "photos"] },
+        text: "hey alpha can you open notes?",
+        metadata: {
+          viewClientId: "renderer-1",
+          voiceUi: { uiClientId: "renderer-1", uiViews: ["home", "notes", "photos"] },
+        },
       },
     });
     const navData = navReply.data as { text: string; actionResults: Array<{ action: string; data: { values: { navigationBinding: { viewId: string; clientId: string } } } }> };
@@ -155,6 +157,21 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     expect(navData.actionResults[0]?.action).toBe("VIEWS");
     expect(navData.actionResults[0]?.data.values.navigationBinding.viewId).toBe("notes");
     expect(navData.actionResults[0]?.data.values.navigationBinding.clientId).toBe("renderer-1");
+
+    const homeReply = await host.request({
+      method: "POST",
+      path: "/api/conversations/conv-actions/messages",
+      body: {
+        text: "take me home",
+        metadata: {
+          voiceUi: { uiClientId: "renderer-2", uiViews: ["home", "notes", "photos"] },
+        },
+      },
+    });
+    const homeData = homeReply.data as { text: string; actionResults: Array<{ action: string; data: { values: { navigationBinding: { viewId: string; clientId: string } } } }> };
+    expect(homeData.text).toBe("Going Home.");
+    expect(homeData.actionResults[0]?.data.values.navigationBinding.viewId).toBe("home");
+    expect(homeData.actionResults[0]?.data.values.navigationBinding.clientId).toBe("renderer-2");
 
     const noteReply = await host.request({
       method: "POST",

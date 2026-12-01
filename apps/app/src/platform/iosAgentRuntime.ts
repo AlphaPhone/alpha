@@ -91,8 +91,9 @@ export interface IosAgentRuntimeDeps {
 const ALPHA_CHARACTER: Character = {
   name: "Alpha",
   system:
-    "You are Alpha, an on-device ElizaOS personal assistant running privately on the owner's iPhone. " +
-    "Answer concisely, accurately, and naturally using the live context from the owner's Notes, Clock, Reminders, Photo Memory Graph, and Safari Co-Pilot.",
+    "You are Alpha, an on-device ElizaOS (@elizaos/core) personal assistant running privately on this iPhone using Apple FoundationModels (Apple Intelligence on-device). " +
+    "Never claim to be GPT, GPT-4, GPT-5, ChatGPT, OpenAI, or Claude. " +
+    "Answer concisely, accurately, and naturally in voice-friendly sentences using the live context from the owner's Notes, Clock, Reminders, Photo Memory Graph, and Safari Co-Pilot.",
   bio: [
     "Privacy-first ElizaOS assistant running natively on iPhone.",
     "Uses Apple FoundationModels as its on-device model provider inside @elizaos/core.",
@@ -257,16 +258,47 @@ async function runFoundationStream(
   });
 }
 
+function stripConversationalPrefix(text: string): string {
+  let cleaned = text.trim();
+  const patterns = [
+    /^(?:hey|hi|yo|ok|okay|alright|so|well|now)\s+(?:alpha\s*)?[,.!\s]*/i,
+    /^alpha\s*[,.!\s]+/i,
+    /^(?:can|could|would|will)\s+you\s+(?:please\s+)?/i,
+    /^(?:please\s+|just\s+|go\s+ahead\s+and\s+)/i,
+  ];
+  for (let pass = 0; pass < 3; pass += 1) {
+    let changed = false;
+    for (const re of patterns) {
+      const next = cleaned.replace(re, "").trim();
+      if (next !== cleaned) {
+        cleaned = next;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return cleaned.replace(/[?.!]+$/, "").trim();
+}
+
 function matchNavigationView(text: string, availableViews?: readonly string[]): { readonly id: string; readonly label: string } | undefined {
-  const lower = text.trim().toLowerCase();
-  if (!/^(?:please\s+)?(?:open|go\s+to|go|show|switch\s+to|launch|take\s+me\s+to|bring\s+up)\b/.test(lower)) {
+  const raw = text.trim();
+  if (/^(?:how|what|why|when|where|who|which|do\s+i|is\s+there|are\s+there)\b/i.test(raw)) {
+    return undefined;
+  }
+  const normalized = stripConversationalPrefix(raw).toLowerCase();
+  const isHomePhrase = /^(?:go\s+(?:back\s+)?(?:to\s+)?home|take\s+me\s+(?:back\s+)?(?:to\s+)?home|back\s+to\s+home|return\s+(?:to\s+)?home|head\s+home|home\s+screen)\b/.test(normalized);
+  const isNavVerb = /^(?:open(?:\s+up)?|go\s+(?:back\s+)?(?:to\s+)?|show(?:\s+me)?|switch(?:\s+over)?\s+to|launch|take\s+me\s+(?:back\s+)?(?:to\s+)?|bring\s+up|pull\s+up|jump\s+to|navigate\s+to)\b/.test(normalized);
+  if (!isHomePhrase && !isNavVerb) {
     return undefined;
   }
   const allowed = availableViews && availableViews.length > 0 ? new Set(availableViews.map((v) => v.toLowerCase())) : undefined;
+  if (isHomePhrase && (!allowed || allowed.has("home"))) {
+    return { id: "home", label: "Home" };
+  }
   for (const entry of VIEW_ALIASES) {
     if (allowed && !allowed.has(entry.id)) continue;
     for (const pattern of entry.patterns) {
-      if (new RegExp(`\\b${pattern.replace(/\s+/g, "\\s+")}\\b`, "i").test(lower)) {
+      if (new RegExp(`\\b${pattern.replace(/\s+/g, "\\s+")}\\b`, "i").test(normalized)) {
         return { id: entry.id, label: entry.label };
       }
     }
@@ -275,7 +307,8 @@ function matchNavigationView(text: string, availableViews?: readonly string[]): 
 }
 
 function parseCreateNoteText(text: string): { readonly title: string; readonly body: string } | undefined {
-  const match = /^(?:please\s+)?(?:create|add|make|write|take|save)\s+(?:a\s+)?(?:new\s+)?note(?:\s+(?:about|for|titled|saying|that|:))?\s+(.+)$/i.exec(text.trim());
+  const cleaned = stripConversationalPrefix(text);
+  const match = /^(?:create|add|make|write|take|save)\s+(?:a\s+)?(?:new\s+)?note(?:\s+(?:about|for|titled|saying|that|:))?\s+(.+)$/i.exec(cleaned);
   if (!match?.[1]) return undefined;
   const raw = match[1].trim();
   if (!raw) return undefined;
@@ -287,12 +320,14 @@ function parseCreateNoteText(text: string): { readonly title: string; readonly b
 }
 
 function parseCreateReminderText(text: string): string | undefined {
-  const match = /^(?:please\s+)?(?:remind\s+me\s+to|add\s+(?:a\s+)?reminder\s+(?:to|for)?|create\s+(?:a\s+)?reminder\s+(?:to|for)?)\s+(.+)$/i.exec(text.trim());
+  const cleaned = stripConversationalPrefix(text);
+  const match = /^(?:remind\s+me\s+to|add\s+(?:a\s+)?reminder\s+(?:to|for)?|create\s+(?:a\s+)?reminder\s+(?:to|for)?)\s+(.+)$/i.exec(cleaned);
   return match?.[1]?.trim() || undefined;
 }
 
 function parseSetTimerDuration(text: string): { readonly durationMs: number; readonly label: string } | undefined {
-  const match = /^(?:please\s+)?(?:set|start|create)\s+(?:a\s+)?timer\s+(?:for\s+)?(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)(?:\s+(?:for|called|named|labeled)\s+(.+))?$/i.exec(text.trim());
+  const cleaned = stripConversationalPrefix(text);
+  const match = /^(?:set|start|create)\s+(?:a\s+)?timer\s+(?:for\s+)?(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)(?:\s+(?:for|called|named|labeled)\s+(.+))?$/i.exec(cleaned);
   if (!match?.[1] || !match[2]) return undefined;
   const amount = Number.parseInt(match[1], 10);
   if (!Number.isFinite(amount) || amount <= 0) return undefined;
@@ -302,7 +337,8 @@ function parseSetTimerDuration(text: string): { readonly durationMs: number; rea
 }
 
 function parseSetAlarmTime(text: string): { readonly hour: number; readonly minute: number; readonly label: string } | undefined {
-  const match = /^(?:please\s+)?(?:set|add|create)\s+(?:an?\s+)?alarm\s+(?:for\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s+(?:called|labeled|for)\s+(.+))?$/i.exec(text.trim());
+  const cleaned = stripConversationalPrefix(text);
+  const match = /^(?:set|add|create)\s+(?:an?\s+)?alarm\s+(?:for\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s+(?:called|labeled|for)\s+(.+))?$/i.exec(cleaned);
   if (!match?.[1]) return undefined;
   let hour = Number.parseInt(match[1], 10);
   const minute = match[2] ? Number.parseInt(match[2], 10) : 0;
@@ -851,13 +887,21 @@ export class IosElizaAgentHost {
     const userMessageId = `msg-u-${makeUuid().slice(0, 8)}`;
     const assistantMessageId = `msg-a-${makeUuid().slice(0, 8)}`;
 
-    const voiceUi = asRecord(body.voiceUi);
-    const viewClientId = asString(body.viewClientId) ?? asString(voiceUi.uiClientId) ?? asString(body.clientId);
+    const requestMeta = asRecord(body.metadata);
+    const voiceUi = asRecord(requestMeta.voiceUi ?? body.voiceUi);
+    const viewClientId =
+      asString(requestMeta.viewClientId) ??
+      asString(body.viewClientId) ??
+      asString(voiceUi.uiClientId) ??
+      asString(requestMeta.clientId) ??
+      asString(body.clientId);
     const uiViews = Array.isArray(voiceUi.uiViews)
       ? voiceUi.uiViews
-      : Array.isArray(body.availableViews)
-        ? body.availableViews
-        : undefined;
+      : Array.isArray(requestMeta.availableViews)
+        ? requestMeta.availableViews
+        : Array.isArray(body.availableViews)
+          ? body.availableViews
+          : undefined;
     const incomingMemory: Memory = {
       id: makeUuid(),
       entityId: this.ownerEntityId,
@@ -868,7 +912,7 @@ export class IosElizaAgentHost {
       metadata: {
         type: "message",
         clientId: viewClientId,
-        installationId: asString(body.installationId) ?? "alpha-ios-1",
+        installationId: asString(requestMeta.installationId) ?? asString(body.installationId) ?? "alpha-ios-1",
         availableViews: uiViews,
       } as unknown as Memory["metadata"],
     };
