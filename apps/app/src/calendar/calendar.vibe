@@ -224,6 +224,16 @@ export effect function openColumn(id: number, day: number, columns: number): voi
   try contained(view.send({ type: "openColumnEvent", id, day, columns, place: row.place !== "", video: row.video !== "", local: row.source === "Phone", web: row.link !== "" }), "opening an event from its calendar column")
 }
 
+// spec/app/calendar/index.md, "A committed Calendar change in a reply reads the day again once, in front or not"
+/** Refresh Calendar now after a direct Ask Alpha Calendar mutation, without disturbing an open create/edit form or delete review. */
+export effect function syncCalendarNow(): void!!View.Machine {
+  const view = try View.Machine
+  const state = try view.get()
+  if (state.form === "NoFormShown" && !state.review && View.canChangeCommitted(state)) {
+    try contained(view.send({ type: "changeCommitted" }), "refreshing Calendar after agent change")
+  }
+}
+
 // spec/app/calendar/index.md, "When the date changes, a calendar on today moves to the new today, and any other day stays the same date"; spec/app/calendar/index.md, "While Calendar is in front it reads again once a minute, never during a read and never under an open event"
 const kept = reacting(View, {
   open: Effect.map(today(), (event) => [event] as const),

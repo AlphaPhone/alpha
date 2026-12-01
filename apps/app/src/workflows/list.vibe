@@ -244,18 +244,25 @@ const home = applying(List.Machine, (state) => ({ owner: state.owner, read: stat
   fromAreas.flows({ rows: displayed, freshness })
 })
 
+// spec/app/workflows/list.md, "Story: Find a workflow"
+/** Refresh Workflows and Home's Workflows card now when idle on the list, without disturbing an open detail, add form, digests view, or filter sheet. */
+export effect function syncWorkflowsNow(): void!!(Agent | WorkflowsApi | Rows | List.Machine) {
+  const state = try (try List.Machine).get()
+  if (state.owner > 0 && state.place.tag === "ListingRows" && !state.sheet && state.list.status === "Loaded" && List.canReadList(state)) {
+    try refresh()
+  }
+}
+
 const liveSync = started(effect {
   const device = try Device
   const shell = try Shell
-  const list = try List.Machine
   const inFront = Stream.changes(Stream.map(shell.changes, (where) => place(where) === "Workflows" && where.assistant === "Bar"))
   const periodic = Stream.switchMap(inFront, (visible) => visible ? Stream.fromSchedule(Schedule.spaced("30 seconds")) : Stream.empty)
   try Stream.runForEach(periodic, () => effect {
     if (!(try device.showing())) return
     const where = try shell.get()
     if (place(where) !== "Workflows" || where.assistant !== "Bar") return
-    const state = try list.get()
-    if (state.owner > 0 && state.place.tag === "ListingRows" && List.canReadList(state)) try refresh()
+    try syncWorkflowsNow()
   })
 }, "periodic Workflows list sync")
 
