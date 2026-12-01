@@ -234,7 +234,7 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
   const closing: SlackScreenEvent = isThread ? { type: "closeThread" } : { type: "closeConversation" };
   const sendable = draft.trim() !== "" && (editing !== undefined || desk.can({ type: "send" }));
   return (
-    <div data-alpha-slack-conversation className="flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground">
+    <div className="flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground">
       <AppHeader
         title={isThread ? `Thread · ${title}` : title}
         leading={desk.can(closing) ? backButton(() => { setEditing(undefined); run(runtime, (d) => d.act(closing)); }, isThread ? "Back to channel" : "Back to conversations") : undefined}
