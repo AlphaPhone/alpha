@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defineCommand } from "../runner.ts";
+import { pixelReleaseMapping, pixelReleaseMappingSha256, type PixelReleaseMapping } from "./pixel-release-mapping.ts";
 
 const bucket = "alpha-aosp-lab-20261024-private-apks";
 const workRoot = "/srv/alpha-release";
@@ -53,6 +54,8 @@ type BuildReceipt = {
   readonly sourceLockSha256: string;
   readonly targetFiles: StoredArtifact;
   readonly product: StoredArtifact;
+  readonly mapping: PixelReleaseMapping;
+  readonly mappingSha256: string;
 };
 
 function objectFrom(value: unknown, label: string): JsonRecord {
@@ -134,8 +137,9 @@ function capture(program: string, args: readonly string[], cwd: string): string 
   return execFileSync(program, args, { cwd, env: environment(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-function runCommand(program: string, args: readonly string[], cwd: string, extraEnv: NodeJS.ProcessEnv = {}) {
-  execFileSync(program, args, { cwd, env: { ...environment(), ...extraEnv }, stdio: ["ignore", 2, 2] });
+function runCommand(program: string, args: readonly string[], cwd: string, options: { readonly env?: NodeJS.ProcessEnv; readonly stdin?: 0 } = {}) {
+  const { env, stdin = "ignore" } = options;
+  execFileSync(program, args, { cwd, env: { ...environment(), ...env }, stdio: [stdin, 2, 2] });
 }
 
 async function digest(file: string): Promise<string> {
@@ -262,16 +266,31 @@ async function build(guest: Guest, run: Run, delivery: StoredArtifact, work: str
   await mkdir(dist);
   const number = buildNumber(run);
   runCommand("bash", ["-e", "-c", "source build/envsetup.sh; lunch alpha_stallion_phone-cp2a-user; m target-files-package dist"],
-    aospRoot, { BUILD_NUMBER: number, DIST_DIR: dist });
+    aospRoot, { env: { BUILD_NUMBER: number, DIST_DIR: dist } });
   const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
   if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
+  const targetFiles = path.join(dist, targets[0]);
+  const mapping = pixelReleaseMapping(targetFiles);
   const body: BuildReceipt = {
     schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
     buildNumber: number, sourceLockSha256: guest.sourceLockSha256, launcherSha256: delivery.sha256,
-    targetFiles: await upload(path.join(dist, targets[0]), `${run.prefix}/build/target-files.zip`),
+    mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
+    targetFiles: await upload(targetFiles, `${run.prefix}/build/target-files.zip`),
     product: await upload(productFile, `${run.prefix}/build/physical-product.json`),
   };
   return receipt(path.join(workRoot, "build-receipt.json"), `${run.prefix}/build/receipt.json`, body);
+}
+
+function readMapping(value: unknown): PixelReleaseMapping {
+  const raw = objectFrom(value, "reviewed signing mapping");
+  const name = /^[a-z][a-z0-9_]*$/;
+  const keyMap = Object.fromEntries(Object.entries(objectFrom(raw.keyMap, "APK key map")).map(([file, key]) =>
+    [file, stringFrom(key, name, "APK signing key")]));
+  const apexKeys = Object.fromEntries(Object.entries(objectFrom(raw.apexKeys, "APEX key map")).map(([file, value]) => {
+    const keys = objectFrom(value, "APEX keys");
+    return [file, { container: stringFrom(keys.container, name, "APEX container key"), payload: stringFrom(keys.payload, name, "APEX payload key") }];
+  }));
+  return { keyMap, apexKeys };
 }
 
 async function readBuild(file: string, request: Extract<Request, { readonly action: "sign" }>): Promise<BuildReceipt> {
@@ -281,6 +300,9 @@ async function readBuild(file: string, request: Extract<Request, { readonly acti
   if (raw.schema !== schema || raw.commit !== run.commit || raw.run !== run.run || raw.attempt !== run.attempt ||
       raw.buildNumber !== buildNumber(run)) throw new Error("Build receipt is not from this exact Pixel release attempt");
   if (raw.launcherSha256 !== request.launcherSha256) throw new Error("Build receipt does not name the independently admitted launcher");
+  const mapping = readMapping(raw.mapping);
+  const mappingSha256 = stringFrom(raw.mappingSha256, sha256, "signing mapping digest");
+  if (pixelReleaseMappingSha256(mapping) !== mappingSha256) throw new Error("Build receipt signing mapping digest mismatch");
   return {
     schema, commit: run.commit, run: run.run, attempt: run.attempt, buildNumber: buildNumber(run),
     sdkCommit: stringFrom(raw.sdkCommit, commitSha, "SDK commit"),
@@ -288,6 +310,7 @@ async function readBuild(file: string, request: Extract<Request, { readonly acti
     sourceLockSha256: stringFrom(raw.sourceLockSha256, sha256, "build source lock digest"),
     targetFiles: artifact(objectFrom(raw.targetFiles, "target-files receipt"), `${run.prefix}/build/target-files.zip`),
     product: artifact(objectFrom(raw.product, "product receipt"), `${run.prefix}/build/physical-product.json`),
+    mapping, mappingSha256,
   };
 }
 
@@ -298,6 +321,8 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
   const targetFiles = path.join(work, "target-files.zip");
   const productFile = path.join(work, "physical-product.json");
   await download(built.targetFiles, targetFiles);
+  const mapping = pixelReleaseMapping(targetFiles);
+  if (pixelReleaseMappingSha256(mapping) !== built.mappingSha256) throw new Error("Signing mapping differs from the reviewed build receipt");
   await download(built.product, productFile);
   const product = await readJson(productFile, "staged Pixel product");
   if (product.lunch !== "alpha_stallion_phone-cp2a-user" || product.sourceLock !== guest.sourceLockSha256 ||
@@ -311,7 +336,6 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
   if (await digest(archive) !== stringFrom(enrolled, sha256, "enrolled OTA tools SHA-256")) throw new Error("Signing tools do not match the prepared image pin");
   const tools = path.join(work, "tools");
   runCommand("unzip", ["-q", archive, "-d", tools], work);
-  const mapping = await readJson(path.join(otaTools, "key-mapping.json"), "approved APK/APEX mapping");
   const request = path.join(work, "signing-request.json");
   const output = path.join(work, "signed");
   const soong = path.join(guest.root, ".eliza/packages/os/aosp/patches/soong-app-native");
@@ -324,19 +348,19 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
         patchFile: path.join(soong, "soong-app-native.patch") }],
     },
     releasetools: path.join(tools, "bin"), targetFiles, targetFilesSha256: built.targetFiles.sha256, out: output,
-    keyMap: objectFrom(mapping.keyMap, "APK key map"), apexKeys: objectFrom(mapping.apexKeys, "APEX key map"),
+    keyMap: mapping.keyMap, apexKeys: mapping.apexKeys,
   }), { flag: "wx", mode: 0o600 });
   const embedded = capture("bash", ["-e", "-o", "pipefail", "-c",
     'unzip -p "$1" "*/AlphaPhone.apk" | sha256sum', "launcher-digest", targetFiles], work);
   if (embedded.split(/\s+/)[0] !== built.launcherSha256) throw new Error("Packaged launcher differs from the voice-qualified APK");
-  const secrets = Object.fromEntries(signingSecrets.map((name) => [name, process.env[name]]));
   runCommand("unshare", ["--net", "--mount", "--propagation", "private", "--", "bash", "-e", "-c", [
+    "exec 3<&0 </dev/null",
     "ulimit -c 0",
-    "mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp",
-    "mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /var/tmp",
-    'exec setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all "$@"',
+    "mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp 3<&-",
+    "mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /var/tmp 3<&-",
+    'exec setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all "$@" <&3 3<&-',
   ].join("\n"), "pixel-sign", process.execPath, path.join(guest.app, "scripts/release.ts"),
-  "pixel-sign", "--request", request, "--scratch", "/dev/shm"], guest.app, secrets);
+  "pixel-sign", "--request", request, "--scratch", "/dev/shm"], guest.app, { stdin: 0 });
 
   const signedFiles = path.join(output, "signed-target_files.zip");
   const signedRecordFile = path.join(output, "release-record.json");

@@ -27,15 +27,8 @@ case "$1" in
     swapoff -a
     sysctl -qw kernel.core_pattern=core
     test "$(stat -f -c %T /dev/shm)" = tmpfs
-    exec node --input-type=module -e '
-      import { readFileSync } from "node:fs";
-      import { spawnSync } from "node:child_process";
-      const names = ["ALPHA_APP_RELEASE_KEYSTORE_B64","ALPHA_APP_RELEASE_KEYSTORE_PASSWORD","ALPHA_OS_RELEASE_KEYS_PART1_B64","ALPHA_OS_RELEASE_KEYS_PART2_B64","ALPHA_OS_RELEASE_KEYS_PASSPHRASE"];
-      const packet = JSON.parse(readFileSync(0, "utf8"));
-      if (Object.keys(packet).length !== names.length || names.some(k => typeof packet[k] !== "string" || !packet[k])) process.exit(1);
-      const result = spawnSync(process.execPath, ["packages/cli/src/main.ts","pixel-release","sign","--build","/srv/alpha-release/input.json","--build-sha256",process.argv[4],"--launcher-sha256",process.argv[5],"--commit",process.argv[1],"--run",process.argv[2],"--attempt",process.argv[3],"--json"], {env:{...process.env,...packet}, stdio:["ignore","inherit","inherit"]});
-      process.exit(result.status ?? 1);
-    ' "$2" "$3" "$4" "$5" "$6"
+    exec node packages/cli/src/main.ts pixel-release sign --build /srv/alpha-release/input.json \
+      --commit "$2" --run "$3" --attempt "$4" --build-sha256 "$5" --launcher-sha256 "$6" --json
     ;;
   *) exit 2 ;;
 esac

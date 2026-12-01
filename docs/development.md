@@ -152,7 +152,7 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
 `main` commit and approve its `release` deployment to verify the public fingerprints.
 
 1. Prepare a private, reviewed **input snapshot** in the Alpha project. Its ext4 filesystem
-   contains `aosp/`, `otatools.zip` and `key-mapping.json` at its root. The source tree
+   contains `aosp/` and `otatools.zip` at its root. The source tree
    includes the pinned manifest Git repositories, exact project list and local manifests,
    stock vendor inventory and declared overrides. Start from a clean source-only checkout
    with self-contained Git objects and links, with neither build output nor a previous
@@ -161,10 +161,9 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
    Build and review the host OTA tools from the admitted source, then record the archive's
    SHA-256 independently. It must unpack `bin/sign_target_files_apks`,
    `bin/ota_from_target_files` and `bin/img_from_target_files` with their supporting tools.
-   The reviewed JSON map contains `keyMap` from each unsigned APK certificate path
-   (without `.x509.pem`) to an enrolled key name and `apexKeys` from each non-presigned
-   APEX filename to its enrolled `container` and `payload` key names. Keep the delivered
-   launcher presigned. Hash the exact map and record its review with the tools and source.
+   Recover the exact local manifests and project list from the original source archive or
+   a read-only clone. A matching manifest Git commit alone does not reproduce them.
+   The bake compares the inventory with the SDK lock and stops on a mismatch.
 2. From a clean reviewed Alpha `main` checkout, run the bake command below. Supply the
    **name and numeric ID** of a specific Ubuntu 24.04 amd64 image in `ubuntu-os-cloud`
    and of the source snapshot. Choose an existing `us-east1` bake subnet with outbound
@@ -180,15 +179,19 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
    OS Login over IAP, main-workflow identity federation and dedicated Google identities.
    The builder can read delivered APKs and create build artifacts. The signer can read
    those artifacts and create private signed releases. The release machines have no public
-   address. The compiler receives no signing secrets.
+   address. The compiler receives no signing secrets. Set the optional Terraform variable
+   `qa_readers` to named Google users or groups responsible for voice and physical QA.
+   It grants read-by-name access to the delivered APK and signed physical artifacts.
+   A reviewer with the receipt can use `gcloud storage cp 'gs://BUCKET/OBJECT#GENERATION' FILE`
+   and compare the downloaded file against the receipt SHA-256.
 4. Record the exact output image link and ID in the main-only `release` environment.
    Preserve its required reviewers. When the AOSP/Eliza pin, the offline dependencies,
-   trusted tools or key map change, bake a new version and enroll the reviewed image.
+   or trusted tools change, bake a new version and enroll the reviewed image.
 
 ```bash
 bash infra/pixel-release/image/bake.sh "$(git rev-parse HEAD)" \
   "$UBUNTU_IMAGE" "$UBUNTU_IMAGE_ID" "$SOURCE_SNAPSHOT" "$SOURCE_SNAPSHOT_ID" \
-  "$OTATOOLS_SHA256" "$KEY_MAPPING_SHA256" "$BAKE_SUBNET" "$NEW_IMAGE_NAME"
+  "$OTATOOLS_SHA256" "$BAKE_SUBNET" "$NEW_IMAGE_NAME"
 
 terraform -chdir=infra/pixel-release init
 terraform -chdir=infra/pixel-release plan -var="image_name=$NEW_IMAGE_NAME" -out=pixel.tfplan
@@ -210,12 +213,15 @@ done
    Cartesia check in the HTTPS qualification record. Run `publish` on `main` with the
    delivery run ID and evidence URL, approve it, and read back the public launcher manifest.
    Phones on v1174 take this launcher once through **Settings → General → Install update**.
+   Subsequent releases can install in the background when the phone has silent-update
+   authority and meets the [device conditions](../spec/app/update/index.md).
 3. Open the automatically queued **release-pixel** run. It verifies the publication,
    current stable manifest, private receipt, and candidate ancestry. Approve **build** on
    the reviewed main SHA and enrolled image. A longer build may request a **finish-build**
    approval while the original VM is still running. Review the `pixel-build-<attempt>`
-   receipt, including the source lock, launcher digest, target-files digest and storage
-   generation. Approve **sign**. The temporary signer checks these inputs, verifies the
+   receipt, including the source lock, launcher digest, target-files digest, storage
+   generation and the APK and APEX signing map derived from the built packages.
+   Approve **sign**. The temporary signer re-derives the map, checks these inputs, verifies the
    embedded APK, proves custody, and uses the full-image signer. Download
    `pixel-sign-<attempt>` for the production fingerprint, OTA, fastboot image, verified
    boot metadata, signed target-files and release record with their private locations.

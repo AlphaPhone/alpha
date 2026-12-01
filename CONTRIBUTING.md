@@ -134,6 +134,8 @@ errors in subscribers, since Node reports a thrown subscriber error as an uncaug
 
 ## Releasing
 
+Publishing a voice-qualified launcher from `main` queues the private Pixel 10a build and full-image signing workflow. Follow [Cut a Pixel release from GitHub](docs/development.md#cut-a-pixel-release-from-github) for first-time GCP setup, build and signing approvals, and the separate physical QA and OS publication steps.
+
 Alpha's launcher uses the [Release workflow](.github/workflows/release.yml) and the
 [release spec](spec/release/index.md). A push to `main` or `develop` builds an unsigned
 candidate. Use the successful `main` candidate from the exact reviewed commit.
@@ -454,6 +456,7 @@ configured scopes are in `knip.config.js`, `.madgerc`, `.jscpd.json` and
 | PR merged into `main` or `develop` | The retirement workflow cancels any active run of `ci` for that PR. |
 | Nightly | Every check fresh under the fixed nightly profile; saved counterexamples become a pull request into the branch the run checked, or the default branch for a tag run. Beside it, the three `selftest:tools` tasks without the selftest's shared tool runs |
 | Push to `main` or `develop` / dispatch (`release.yml`) | Builds an unsigned Alpha launcher candidate. Manual dispatch in the protected `release` environment signs, delivers, qualifies and publishes it ([Releasing](#releasing)) |
+| Successful launcher publication from `main` | `release-pixel.yml` queues an on-demand GCP build and full-image signature. The private receipt identifies the images for physical qualification. |
 
 GitHub may require a maintainer with write access to approve workflow runs
 from a fork before jobs start. The workflow run page shows when approval is
