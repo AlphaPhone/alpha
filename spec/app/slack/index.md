@@ -21,18 +21,20 @@ holds only what the phone decides beyond them.
 The agent starts each sign-in and names its state. The standalone Slack
 build asks for its own return path. The launcher uses the default. The
 phone opens Slack's consent in the system browser through `AlphaSlackOAuth`,
-and hands the agent the code that comes back with that state. A return that names
-another state, or brings no code, as when the owner declines, is not
-handed over: the phone says the sign-in did not finish. An owner who
-leaves the browser without answering is never reported by Android, so
-while the phone waits it offers to stop waiting, and the owner can
-connect again; a sign-in the owner stopped waiting for no longer changes
-what Slack shows.
+and hands the agent the code that comes back with the state of the sign-in
+it is still waiting for. For an active attempt, a different state or an
+absent code produces a sign-in failure. Android can leave the phone waiting
+when the owner closes the browser, so the screen offers to stop waiting and
+lets the owner connect again. A late browser return from an abandoned
+attempt starts no exchange. An exchange already sent to the agent can
+finish, and its late reply does not refresh the sign-in screen.
 
 ```quint
-pure def slackHandsBack(started: str, returned: str, code: str): bool = started != "" and returned == started and code != ""
-pure def lawSlackHandsBackOnlyItsOwnSignIn(started: str, returned: str, code: str): bool =
-  slackHandsBack(started, returned, code) implies (returned == started and started != "" and code != "")
+pure def slackHandsBack(ticket: int, current: int, started: str, returned: str, code: str): bool =
+  ticket == current and started != "" and returned == started and code != ""
+pure def lawSlackHandsBackOnlyItsOwnSignIn(ticket: int, current: int, started: str, returned: str, code: str): bool =
+  slackHandsBack(ticket, current, started, returned, code) implies
+    (ticket == current and returned == started and started != "" and code != "")
 ```
 
 ## Story: See what changed in Slack while it is open

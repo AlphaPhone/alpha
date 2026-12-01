@@ -49,7 +49,14 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     world.slack.consent = "leaves";
     await press("Connect workspace");
     await vi.waitFor(() => expect(shownText()).toContain("Waiting for Slack"));
+    await vi.waitFor(() => expect(world.slack.resumeConsent).toBeDefined());
     await press("Cancel");
+    const abandoned = [...world.slack.started];
+    const accountReads = world.slack.accountReads;
+    await drawn(() => world.slack.resumeConsent?.());
+    expect({ pending: [...world.slack.started], accounts: world.slack.accounts, reads: world.slack.accountReads })
+      .toEqual({ pending: abandoned, accounts: [], reads: accountReads });
+    expect(shownText()).toContain("Connect Slack");
     world.slack.consent = "approves";
     await press("Connect workspace");
     await vi.waitFor(() => expect(shownText()).toContain("Acme"));

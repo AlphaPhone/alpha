@@ -298,11 +298,13 @@ const made = effect {
       const surface = builtSurface()
       const standalone = surface.mode === "app" && surface.view === "Slack"
       const started = try client.startSignIn(standalone ? { redirect: "standalone" } : undefined)
+      if (mine !== attempt) return undefined
       const returned = try authorizeSlack(started.authorizeUrl)
-      if (!slackHandsBack(started.state, returned.state, returned.code)) return undefined
+      if (!slackHandsBack(mine, attempt, started.state, returned.state, returned.code)) return undefined
       return try client.finishSignIn(returned.code, returned.state)
     } catch () => undefined
-    if (mine === attempt) try show({ joining: false, trouble: account === undefined ? "Slack sign-in did not finish." : undefined })
+    if (mine !== attempt) return
+    try show({ joining: false, trouble: account === undefined ? "Slack sign-in did not finish." : undefined })
     if (account !== undefined) try reload()
   }
 

@@ -12,6 +12,9 @@ export interface SlackScene {
   signIn: "available" | "unconfigured";
   /** Whether the owner approves Slack's consent, or leaves the browser without answering, which Android never reports. */
   consent: "approves" | "leaves";
+  /** Approve the open browser request after the owner returns to it. */
+  resumeConsent: (() => void) | undefined;
+  accountReads: number;
   /** The workspace the next sign-in connects. */
   joins: SlackAccountView;
   accounts: SlackAccountView[];
@@ -33,6 +36,8 @@ export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/ca
     callbackPath,
     signIn: "available",
     consent: "approves",
+    resumeConsent: undefined,
+    accountReads: 0,
     joins: { accountId: "T1:U1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
     accounts: [], conversations: new Map(), messages: new Map(), users: new Map(), drafts: [], events: [], sequence: 0,
     started: new Set(), marked: [], posted: [], revoked: [],
@@ -48,8 +53,17 @@ export function slackConsent(scene: SlackScene, answer: (state: string) => { sta
       if (query.get("redirect_uri") !== `alphaphone://slack${scene.callbackPath}`) return Promise.reject(new Error("The Slack callback belongs to another app"));
       waiting?.(new Error("Slack authorization superseded"));
       waiting = undefined;
-      if (scene.consent === "leaves") return new Promise((_, reject) => { waiting = reject; });
-      return Promise.resolve(answer(query.get("state") ?? ""));
+      scene.resumeConsent = undefined;
+      const returned = () => answer(query.get("state") ?? "");
+      if (scene.consent === "leaves") return new Promise((resolve, reject) => {
+        waiting = reject;
+        scene.resumeConsent = () => {
+          waiting = undefined;
+          scene.resumeConsent = undefined;
+          resolve(returned());
+        };
+      });
+      return Promise.resolve(returned());
     },
   }));
 }
@@ -74,7 +88,10 @@ export function slackRoutes(scene: SlackScene): Route[] {
       const get = request.method === "GET";
       return (async () => {
         const body = get ? {} : await readJsonBody(request);
-        if (get && path[0] === "accounts" && path.length === 1) return Response.json({ accounts: scene.accounts, signIn: scene.signIn });
+        if (get && path[0] === "accounts" && path.length === 1) {
+          scene.accountReads += 1;
+          return Response.json({ accounts: scene.accounts, signIn: scene.signIn });
+        }
         if (!get && path.join("/") === "oauth/start") {
           if (body.redirect !== undefined && body.redirect !== "standalone") return refused(409, "SLACK_REDIRECT_UNCONFIGURED");
           const state = `state-${scene.started.size + 1}`;
