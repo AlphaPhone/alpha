@@ -503,7 +503,7 @@ effect function send(attempt: number, kind: Exclude<Write, "CreateReminder" | "U
     if (route === "AndroidHandoff") return refused
     const creation = phoneCreationId(try (try Attempts).key(attempt))
     const store = try KeyValueStore.KeyValueStore
-    try ignore(store.set(creationKey, creation))
+    if (!((store.set(creationKey, creation) |> Effect.as(%, true)) catch () => false)) return refused
     const separate = (try (try Editor.Machine).get()).separate
     const event = fieldsOf(fields)
     if (fields.noteOrigin !== undefined && !(try keep({ ...fields, noteCreation: creation }, owning))) return refused
@@ -570,15 +570,20 @@ effect function receipts(ticket: number) {
 }
 
 // spec/app/calendar/editor.md, "Letting a create's doubt go first retires its receipt on the phone; the doubt goes only once the phone says the receipt is retired"
-/** Retire the receipt of the create in doubt on the phone, and forget the creation once it is retired; with no phone, or no creation kept, there is nothing to retire. */
+/** Retire the receipt of the create in doubt on the phone, and forget the creation once it is retired, linking its source where the phone saved it after all; with no phone, or no creation kept, there is nothing to retire. */
 effect function retire(ticket: number) {
   const phone = try PhoneCalendar
   const store = try KeyValueStore.KeyValueStore
   const creation = store.get(creationKey) catch () => undefined
-  if (!phone.present || creation === undefined) return { type: "receiptRetired", ticket, ok: true } as Event
-  const ok = phone.dismissCreation(creation) catch () => false
-  if (ok) try ignore(store.remove(creationKey))
-  return { type: "receiptRetired", ticket, ok } as Event
+  if (!phone.present || creation === undefined) return { type: "receiptRetired", ticket, ok: true, saved: false } as Event
+  const retired = phone.dismissCreation(creation) catch () => "held"
+  if (retired === "saved") {
+    const owning = try owner()
+    const draft = try readKept(owning)
+    if (Option.isSome(draft) && draft.value.noteCreation === creation) try linkSource(draft.value, owning, "PhoneEvent", creation)
+  }
+  if (retired !== "held") try ignore(store.remove(creationKey))
+  return { type: "receiptRetired", ticket, ok: retired !== "held", saved: retired === "saved" } as Event
 }
 
 // spec/app/calendar/editor.md, "Such a form is handed to Android Calendar and closes; Alpha writes nothing of it"
@@ -651,7 +656,7 @@ function carry(fx: Out) {
       stream(`answer ${attempt}`, Stream.unwrap(writeAnswers(attempt, "Reply", id, "ThisOne", going, base)), { type: "written", attempt, confirmed: false, known: false, filed: false });
     when { tag: "HandOff" }: run("hand off", Effect.ignore(handOff()));
     when { tag: "CheckReceipts", let ticket }: answer("receipts", receipts(ticket), { type: "receiptsChecked", ticket, found: false });
-    when { tag: "RetireReceipt", let ticket }: answer("retire", retire(ticket), { type: "receiptRetired", ticket, ok: false });
+    when { tag: "RetireReceipt", let ticket }: answer("retire", retire(ticket), { type: "receiptRetired", ticket, ok: false, saved: false });
     when { tag: "ResetSlot" }:
       answer("reset", effect {
         return { type: "slotReset", ok: try resetSlot() } as Event

@@ -2558,6 +2558,24 @@ describe("the agent on a phone", () => {
 
     await saved(4);
     expect(world.calendar.phoneEvents.map((e) => e.title)).toEqual(["Gym", "Phone Event One", "Phone Event Two", "Blocked Event"]);
+
+    // spec/app/calendar/editor.md, "Letting a create's doubt go first retires its receipt on the phone; the doubt goes only once the phone says the receipt is retired": a receipt the phone saved after all closes the unchanged form as saved
+    await openPhoneForm("Saved during recovery");
+    world.calendar.lostWithoutInsert = true;
+    await press("Save event");
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.write.outcome === "Unknown");
+    await press("Check if events were saved");
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.draft.sync === "Edited");
+    const late = [...world.calendar.creations.entries()].find(([, status]) => status === "unknown")?.[0];
+    if (!late) throw new Error("The phone has no pending creation");
+    const recovered = world.calendar.phoneEvents.at(-1);
+    if (!recovered) throw new Error("The phone has no event to recover");
+    world.calendar.phoneEvents.push({ ...recovered, id: "p-late", title: "Saved during recovery" });
+    world.calendar.creations.set(late, "saved");
+    world.calendar.lostWithoutInsert = false;
+    await press("Stop checking");
+    await until(alpha, runtime, Editor, (e) => !e.unknownCreate && e.form === "NoForm");
+    expect(world.calendar.phoneEvents.filter((event) => event.title === "Saved during recovery")).toHaveLength(1);
   });
 
   // spec/app/calendar/agent.md, "A read back that fails leaves a confirmed deletion deleted by its receipt, and any other change sent but unverified"; spec/app/calendar/agent.md, "How a change ended shows until the owner dismisses it or the agent proposes the next; a restart keeps it"

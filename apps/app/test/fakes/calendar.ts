@@ -414,10 +414,11 @@ export function elizaCalendar(scene: CalendarScene): Faked {
       return create(event, creationId, event.allDay, Boolean(event.rrule), separateCreation);
     },
     pendingCreations: () => Promise.resolve({
-      status: "ready",
+      status: reads() ? "ready" : "permission-required",
       creations: [...scene.creations].filter(([creationId]) => !scene.acknowledgedCreations.has(creationId)).map(([creationId, status]) => ({ creationId, status })),
     }),
     acknowledgeCreation({ creationId, resolution }) {
+      if (!reads()) return Promise.resolve({ status: "permission-required" });
       const status = scene.creations.get(creationId);
       const settles = resolution === "dismissed" ? status === "unknown" && !scene.acknowledgedCreations.has(creationId) : status === "saved";
       if (!UUID4_PATTERN.test(creationId) || !settles || scene.acknowledgeFails) return Promise.reject(rejection("Calendar creation receipt could not be acknowledged."));

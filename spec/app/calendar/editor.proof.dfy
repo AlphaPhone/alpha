@@ -59,15 +59,15 @@ lemma ReceiptsRulesUnaware(s: Editor, ticket: int, found: bool)
 }
 
 lemma ReceiptsFoundSaving(s: Editor, ticket: int, found: bool)
-  requires s.unknownCreate && found && s.form.NewEvent? && s.draft.sync.Saving? && !inFlight(s)
+  requires s.unknownCreate && found && receiptClosesForm(s)
   ensures receiptsChecked(s, ticket, found) == withoutForm(s.write, s.(receipts := kit__read_answer(s.receipts, true), unknownCreate := false))
 {
   hide *;
-  reveal receiptsChecked;
+  reveal receiptsChecked, receiptClosesForm, waitingForCreation;
 }
 
 lemma ReceiptsRulesFoundSaving(s: Editor, ticket: int, found: bool)
-  requires s.unknownCreate && found && s.form.NewEvent? && s.draft.sync.Saving? && !inFlight(s)
+  requires s.unknownCreate && found && receiptClosesForm(s)
   requires inv(s)
   ensures inv(receiptsChecked(s, ticket, found))
   ensures stepAWriteTakesTheNextNumber(s, receiptsChecked(s, ticket, found), [])
@@ -76,7 +76,7 @@ lemma ReceiptsRulesFoundSaving(s: Editor, ticket: int, found: bool)
 {
   hide *;
   ReceiptsFoundSaving(s, ticket, found);
-  reveal inv, inFlight, withoutForm, kit__draft_blank, discardable, kit__draft_keepMine, kit__draft_canChoose, kit__draft_unsaved,
+  reveal receiptClosesForm, waitingForCreation, inv, inFlight, kit__attempt_canConclude, withoutForm, kit__draft_blank, discardable, kit__draft_keepMine, kit__draft_canChoose, kit__draft_unsaved,
     alwaysAnEventEndsAfterItStarts, alwaysASaveInFlightIsTheShownForm, alwaysARepeatingChangeSaysWhichOccurrences,
     alwaysEditsBuildOnTheEventAsRead, alwaysNothingWithPeopleOrVideoIsWritten, alwaysSeparateOnlyWhileACreateIsInDoubt,
     alwaysNoBlindDuplicate, alwaysASaveInDoubtHoldsItsForm, alwaysNothingIsSentOverAChangeInDoubt,
@@ -86,15 +86,15 @@ lemma ReceiptsRulesFoundSaving(s: Editor, ticket: int, found: bool)
 }
 
 lemma ReceiptsFoundIdle(s: Editor, ticket: int, found: bool)
-  requires s.unknownCreate && found && !(s.form.NewEvent? && s.draft.sync.Saving? && !inFlight(s))
+  requires s.unknownCreate && found && !(receiptClosesForm(s))
   ensures receiptsChecked(s, ticket, found) == s.(receipts := kit__read_answer(s.receipts, true), unknownCreate := false, separate := false)
 {
   hide *;
-  reveal receiptsChecked;
+  reveal receiptsChecked, receiptClosesForm, waitingForCreation;
 }
 
 lemma ReceiptsRulesFoundIdle(s: Editor, ticket: int, found: bool)
-  requires s.unknownCreate && found && !(s.form.NewEvent? && s.draft.sync.Saving? && !inFlight(s))
+  requires s.unknownCreate && found && !(receiptClosesForm(s))
   requires inv(s)
   ensures inv(receiptsChecked(s, ticket, found))
   ensures stepAWriteTakesTheNextNumber(s, receiptsChecked(s, ticket, found), [])
@@ -103,7 +103,7 @@ lemma ReceiptsRulesFoundIdle(s: Editor, ticket: int, found: bool)
 {
   hide *;
   ReceiptsFoundIdle(s, ticket, found);
-  reveal inv, inFlight, withoutForm, discardable, kit__draft_keepMine, kit__draft_canChoose, kit__draft_unsaved,
+  reveal receiptClosesForm, waitingForCreation, inv, inFlight, kit__attempt_canConclude, withoutForm, discardable, kit__draft_keepMine, kit__draft_canChoose, kit__draft_unsaved,
     alwaysAnEventEndsAfterItStarts, alwaysASaveInFlightIsTheShownForm, alwaysARepeatingChangeSaysWhichOccurrences,
     alwaysEditsBuildOnTheEventAsRead, alwaysNothingWithPeopleOrVideoIsWritten, alwaysSeparateOnlyWhileACreateIsInDoubt,
     alwaysNoBlindDuplicate, alwaysASaveInDoubtHoldsItsForm, alwaysNothingIsSentOverAChangeInDoubt,
@@ -117,7 +117,7 @@ lemma ReceiptsMissingSaving(s: Editor, ticket: int, found: bool)
   ensures receiptsChecked(s, ticket, found) == s.(receipts := kit__read_answer(s.receipts, true), draft := kit__draft_keepMine(s.draft))
 {
   hide *;
-  reveal receiptsChecked;
+  reveal receiptsChecked, waitingForCreation;
 }
 
 lemma ReceiptsRulesMissingSaving(s: Editor, ticket: int, found: bool)
@@ -144,7 +144,7 @@ lemma ReceiptsMissingIdle(s: Editor, ticket: int, found: bool)
   ensures receiptsChecked(s, ticket, found) == s.(receipts := kit__read_answer(s.receipts, true))
 {
   hide *;
-  reveal receiptsChecked;
+  reveal receiptsChecked, waitingForCreation;
 }
 
 lemma ReceiptsRulesMissingIdle(s: Editor, ticket: int, found: bool)
@@ -190,7 +190,7 @@ lemma receiptsChecked_ensures(s: Editor, ticket: int, found: bool)
     if !s.unknownCreate {
       ReceiptsRulesUnaware(s, ticket, found);
     } else if found {
-      if s.form.NewEvent? && s.draft.sync.Saving? && !inFlight(s) {
+      if receiptClosesForm(s) {
         ReceiptsRulesFoundSaving(s, ticket, found);
       } else {
         ReceiptsRulesFoundIdle(s, ticket, found);

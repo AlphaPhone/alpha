@@ -367,8 +367,10 @@ pure def alwaysNothingWithPeopleOrVideoIsWritten(s: Editor): bool =
 
 ### While a create is in doubt its form waits; checking the phone's receipts finds it or not
 
-Found, the event exists and its form closes as saved. Not found, the form
-keeps its edits, and only a separate event the owner asks for can be
+When the phone finds the event, its waiting form closes as saved. After an
+earlier check found nothing, the same form still closes if the owner has
+not edited it since saving. Later edits stay in the form. If no event is
+found, the form keeps its edits, and only a separate event the owner asks for can be
 created, or the owner lets the doubt go.
 
 ```quint
@@ -380,12 +382,18 @@ pure def checkReceipts(s: Editor): Composed =
 
 pure def canReceiptsChecked(s: Editor, ticket: int): bool = R::canAnswer(s.receipts, ticket)
 
+pure def waitingForCreation(s: Editor): bool =
+  s.form == NewEvent and s.draft.sync == D::Saving and not(inFlight(s))
+
+pure def receiptClosesForm(s: Editor): bool =
+  waitingForCreation(s) or (s.form == NewEvent and s.kind == Create and s.write.outcome == A::Unknown
+    and s.draft.carried > 0 and s.draft.edits == s.draft.carried)
+
 pure def receiptsChecked(s: Editor, ticket: int, found: bool): Editor =
   val told = { ...s, receipts: R::answer(s.receipts, true) }
-  val waiting = s.form == NewEvent and s.draft.sync == D::Saving and not(inFlight(s))
   if (not(s.unknownCreate)) told
-  else if (found) (if (waiting) withoutForm(s.write, { ...told, unknownCreate: false }) else { ...told, unknownCreate: false, separate: false })
-  else if (waiting) { ...told, draft: D::keepMine(s.draft) }
+  else if (found) (if (receiptClosesForm(s)) withoutForm(s.write, { ...told, unknownCreate: false }) else { ...told, unknownCreate: false, separate: false })
+  else if (waitingForCreation(s)) { ...told, draft: D::keepMine(s.draft) }
   else told
 
 pure def canReceiptsFailed(s: Editor, ticket: int): bool = R::canAnswer(s.receipts, ticket)
@@ -402,7 +410,9 @@ check is asked meanwhile. Only when the phone says it is retired is the
 doubt let go. Where the phone could not retire it, the doubt stays, and the
 receipt read failed, as a failed check does: the owner checks again or lets
 the doubt go again. A new event's form still waiting on its own save, sent
-or in doubt, keeps the doubt it waits on.
+or in doubt, keeps the doubt it waits on. Where the phone retires the receipt
+of an event it saved after all, the event was found: a form unchanged since
+its save closes as saved, as when a check finds it.
 
 ```quint
 pure def waitsOnACreate(s: Editor): bool = s.form == NewEvent and s.draft.sync == D::Saving
@@ -413,11 +423,12 @@ pure def letDoubtGo(s: Editor): Composed =
   val asked = R::ask(s.receipts)
   { state: { ...s, receipts: asked }, out: List(RetireReceipt({ ticket: asked.ticket })) }
 
-pure def canReceiptRetired(s: Editor, ticket: int, ok: bool): bool = R::canAnswer(s.receipts, ticket)
+pure def canReceiptRetired(s: Editor, ticket: int, ok: bool, saved: bool): bool = R::canAnswer(s.receipts, ticket)
 
-pure def receiptRetired(s: Editor, ticket: int, ok: bool): Editor =
+pure def receiptRetired(s: Editor, ticket: int, ok: bool, saved: bool): Editor =
   val told = { ...s, receipts: R::answer(s.receipts, ok) }
-  if (ok and not(waitsOnACreate(s))) { ...told, unknownCreate: false, separate: false } else told
+  if (ok and saved and receiptClosesForm(s)) withoutForm(s.write, { ...told, unknownCreate: false })
+  else if (ok and not(waitsOnACreate(s))) { ...told, unknownCreate: false, separate: false } else told
 ```
 
 ### "Create a separate event" is offered only beside a create in doubt
