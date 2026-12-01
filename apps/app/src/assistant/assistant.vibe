@@ -569,25 +569,6 @@ function recordEmailDraft(board: Board, seat: DraftSeat, conversation: number, c
   board.change({ emailDrafts: next })
 }
 
-/** Advance `chats.messages` so every numbered message on the shown page stays within `1..chats.messages`. */
-effect function keepUpTo(board: Board, fallback: number, guard?: (now: Chats.Chats) => boolean): void!!Chats.Machine {
-  const chats = try Chats.Machine
-  for (let tries = 0; tries < 4; tries++) {
-    const live = try chats.get()
-    if (live.chosen <= 0 || (guard !== undefined && !guard(live))) return
-    const highest = Math.max(0, ...board.page(live.page.ticket).map((one) => board.numbered(one.id)))
-    const needed = highest - live.messages
-    const delta = needed > 0 ? needed : tries === 0 && highest === 0 ? fallback : 0
-    if (delta <= 0) return
-    const accepted = try contained(
-      chats.send({ type: "kept", messages: delta }, (now) =>
-        now.chosen === live.chosen && now.page.ticket === live.page.ticket && now.messages === live.messages && (guard === undefined || guard(now))),
-      "counting kept messages",
-    )
-    if (accepted) return
-  }
-}
-
 effect function settleSpoken(board: Board, seat: DraftSeat, selected: number, record: ConversationRecord, result: Extract<TurnResult, { kind: "Replied" }>, spoken: string, resent: boolean, current: boolean!!): void!!(Agent | Chats.Machine) {
   const untold = try untoldReplied(record.id, result.reply, resent)
   if (!(try ownsSeat(board, seat)) || !(try current)) return
