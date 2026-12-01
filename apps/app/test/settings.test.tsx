@@ -380,8 +380,12 @@ describe("Settings", () => {
         emailed.push("email" in options ? options.email : "");
         return Promise.resolve({ request: 1, attempt: 1, verdict: "code-on-its-way", expiresAt: world.now + 60_000, resendAt: world.now + 10_000 });
       },
-      verify: ({ code }) => {
-        if (code !== "123456") return Promise.reject(new Error("Wrong confirmation"));
+      sendFactorCode: ({ attempt }) => Promise.resolve({ attempt }),
+      verify: ({ code, factor }) => {
+        if (code === "123456" && factor === undefined) {
+          return Promise.resolve({ request: 1, attempt: 1, verdict: "factor-asked", factors: ["totp", "sms"], expiresAt: world.now + 60_000 });
+        }
+        if (code !== "654321" || factor !== "sms") return Promise.reject(new Error("Wrong confirmation"));
         world.voice.billingVerified = world.voice.credentialId;
         return Promise.resolve({ request: 1, attempt: 1, verdict: "account-confirmed" });
       },
@@ -403,6 +407,11 @@ describe("Settings", () => {
     await available("Verify code");
     await fill("Confirmation code", "123456");
     await press("Verify code");
+    await available("Text me a code");
+    await press("Text me a code");
+    await available("Verify text message code");
+    await fill("Confirmation code", "654321");
+    await drawn(() => document.querySelector<HTMLInputElement>('[aria-label="Confirmation code"]')?.form?.requestSubmit());
     await available("Cancel plan");
     expect(emailed).toEqual([account.email]);
     expect(change.commands).toEqual([]);
