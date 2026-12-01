@@ -56,3 +56,26 @@ export function clockLength(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
+
+/** Whether two numbers reach the same phone: all their digits, or their last ten where at most one names its country with +. */
+export function sameNumber(one: string, other: string): boolean {
+  const a = one.replace(/\D/g, "");
+  const b = other.replace(/\D/g, "");
+  if (a === "" || a === b) return a !== "";
+  const international = one.trim().startsWith("+") && other.trim().startsWith("+");
+  return !international && a.length >= 10 && b.length >= 10 && a.slice(-10) === b.slice(-10);
+}
+
+/** Who a message goes to, as its field says it: one person by first name, two by both, more by how many. */
+export function writingTo(labels: ReadonlyArray<string>): string {
+  const first = (label: string) => /^[+(\d]/.test(label) ? label : (label.split(/\s+/, 1)[0] ?? label);
+  if (labels.length === 0) return "Message";
+  if (labels.length === 1) return `Text ${first(labels[0] ?? "")}`;
+  if (labels.length === 2) return `Text ${first(labels[0] ?? "")} & ${first(labels[1] ?? "")}`;
+  return `Text ${labels.length} people`;
+}
+
+/** A short code, such as a carrier's or a service's: six digits or fewer. */
+export function shortCode(number: string): boolean {
+  return number.replace(/\D/g, "").length <= 6;
+}

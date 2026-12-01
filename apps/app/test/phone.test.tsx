@@ -515,7 +515,7 @@ describe("Phone on an Alpha image", () => {
     await until(alpha, alpha.runtime, Voicemail, (state) => state.open && state.audio.status === "Loaded");
 
     await press("Message");
-    const to = () => document.querySelector<HTMLInputElement>('input[aria-label="To"]')?.value;
+    const to = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[aria-label='Recipients'] button[value]"), (tag) => tag.value).join(", ");
     await vi.waitFor(() => expect(to()).toBe("+14155550100"), { timeout: 12_000 });
     expect(world.telephony.sent).toEqual([]);
   });
