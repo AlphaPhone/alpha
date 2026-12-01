@@ -255,7 +255,7 @@
       "defaultRoles": [],
       "intentFilters": [
         { "action": "android.intent.action.VIEW", "category": "android.intent.category.DEFAULT", "browsable": true, "scheme": "slack" },
-        { "action": "android.intent.action.VIEW", "category": "android.intent.category.DEFAULT", "browsable": true, "scheme": "alphaphone", "host": "slack", "path": "/oauth/callback" }
+        { "action": "android.intent.action.VIEW", "category": "android.intent.category.DEFAULT", "browsable": true, "scheme": "alphaphone", "host": "slack", "path": "/oauth/standalone" }
       ],
       "permissions": [
         "android.permission.INTERNET",

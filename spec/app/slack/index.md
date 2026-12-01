@@ -18,9 +18,10 @@ holds only what the phone decides beyond them.
 
 ### The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code
 
-The agent starts each sign-in and names its state. The phone opens
-Slack's consent in the system browser through `AlphaSlackOAuth`, and hands
-the agent the code that comes back with that state. A return that names
+The agent starts each sign-in and names its state. The standalone Slack
+build asks for its own return path. The launcher uses the default. The
+phone opens Slack's consent in the system browser through `AlphaSlackOAuth`,
+and hands the agent the code that comes back with that state. A return that names
 another state, or brings no code, as when the owner declines, is not
 handed over: the phone says the sign-in did not finish. An owner who
 leaves the browser without answering is never reported by Android, so

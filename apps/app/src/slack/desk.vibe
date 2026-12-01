@@ -10,6 +10,7 @@ import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, type MessagingHomeCardSnapshot } from "../messaging/bridge.vibe"
 import { Agent, Device, type MessagingSlot, Vault, agentHttp, agentOrigin, authorizeSlack } from "../platform/index.vibe"
 import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
+import { builtSurface } from "../surface.ts"
 
 /** What the Slack screen shows: eliza's screen machine, and what the agent answered for it. */
 export interface SlackShown {
@@ -294,7 +295,9 @@ const made = effect {
     const mine = attempt
     try show({ joining: true, trouble: undefined })
     const account = effect {
-      const started = try client.startSignIn()
+      const surface = builtSurface()
+      const standalone = surface.mode === "app" && surface.view === "Slack"
+      const started = try client.startSignIn(standalone ? { redirect: "standalone" } : undefined)
       const returned = try authorizeSlack(started.authorizeUrl)
       if (!slackHandsBack(started.state, returned.state, returned.code)) return undefined
       return try client.finishSignIn(returned.code, returned.state)
