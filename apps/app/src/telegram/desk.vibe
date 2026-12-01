@@ -204,7 +204,7 @@ const watching = started(effect {
   const desk = try TelegramDesk
   const shell = try Shell
   const device = try Device
-  const place = Stream.changes(Stream.map(Stream.zipLatest(shell.changes, shelfValues(desk.shown)), ([where, shown]) =>
+  const place = Stream.changes(Stream.map(Stream.zipLatest(shell.changes, shelfChanges(desk.shown)), ([where, shown]) =>
     showing(where, "Telegram") ? "Front" as const : worthReading(shown) ? "Behind" as const : "Idle" as const))
   const ticks = Stream.switchMap(place, (now) => now === "Idle"
     ? Stream.succeed(false)

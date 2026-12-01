@@ -385,7 +385,7 @@ const watching = started(effect {
   const desk = try SlackDesk
   const shell = try Shell
   const device = try Device
-  const place = Stream.changes(Stream.map(Stream.zipLatest(shell.changes, shelfValues(desk.shown)), ([where, shown]) =>
+  const place = Stream.changes(Stream.map(Stream.zipLatest(shell.changes, shelfChanges(desk.shown)), ([where, shown]) =>
     showing(where, "Slack") ? "Front" as const : worthReading(shown) ? "Behind" as const : "Idle" as const))
   const ticks = Stream.switchMap(place, (now) => now === "Front"
     ? Stream.as(Stream.concat(Stream.succeed(undefined), Stream.fromSchedule(Schedule.spaced("4 seconds"))), "look" as const)
