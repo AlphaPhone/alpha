@@ -3,11 +3,13 @@ import type { ClientMessageId, ConversationRecord } from "@elizaos/agent"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import type { Binding } from "../../gen/app__assistant__composer.effect.vibe"
 import { sameArchiveAuthority, type ArchiveAuthority } from "../../gen/app__assistant__attachments.effect.vibe"
+import * as Chats from "../../gen/app__assistant__chats.effect.vibe"
 import type { MediaCard, MediaNote } from "./media-review.vibe"
 import type { CutOff, Failure, Fix } from "../../gen/app__assistant__reply.ts"
 import type { MailQuestion } from "../inbox/mail-context.vibe"
 import { decodeEmailDraftOffers, type EmailDraftOffer } from "../inbox/handoff.vibe"
 import type { Sighting } from "../platform/index.vibe"
+import { contained } from "../runtime/index.vibe"
 import type { CommsPrompt } from "../comms/index.vibe"
 import type { NoteTranscript } from "../notes/selection.vibe"
 import type { RecordingSummary } from "./recording-summary.vibe"
@@ -244,6 +246,25 @@ export service Talk {
   seat(next: DraftSeat | undefined): boolean!!
   /** Record which verified catalogue the settled numeric Chat state belongs to. */
   markSeat(open: boolean): boolean!!
+}
+
+/** Advance `chats.messages` so every numbered message on the shown page stays within `1..chats.messages`. */
+export effect function keepUpTo(board: Board, fallback: number, guard?: (now: Chats.Chats) => boolean): void!!Chats.Machine {
+  const chats = try Chats.Machine
+  for (let tries = 0; tries < 4; tries++) {
+    const live = try chats.get()
+    if (live.chosen <= 0 || (guard !== undefined && !guard(live))) return
+    const highest = Math.max(0, ...board.page(live.page.ticket).map((one) => board.numbered(one.id)))
+    const needed = highest - live.messages
+    const delta = needed > 0 ? needed : tries === 0 && highest === 0 ? fallback : 0
+    if (delta <= 0) return
+    const accepted = try contained(
+      chats.send({ type: "kept", messages: delta }, (now) =>
+        now.chosen === live.chosen && now.page.ticket === live.page.ticket && now.messages === live.messages && (guard === undefined || guard(now))),
+      "counting kept messages",
+    )
+    if (accepted) return
+  }
 }
 
 /** The selected catalogue is paired with the numerical Chat state. Old anonymous catalogues stay sealed. */
