@@ -1,4 +1,5 @@
 // spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
+// spec/app/slack/index.md, "The web return offers to reopen Alpha without carrying the sign-in"
 module host {
   import { native } from "./device.vibe"
   import { plugin } from "./capacitor.ts"
@@ -8,8 +9,15 @@ module host {
     if (!native()) return undefined
     return plugin<{ authorize(options: { url: string }): Promise<unknown> }>("AlphaSlackOAuth").authorize({ url })
   }
+
+  export function clearCallbackAddress(): void {
+    window.history.replaceState(window.history.state, "", window.location.pathname)
+  }
 }
-import { authorize } from host
+import { authorize, clearCallbackAddress } from host
+
+/** Removes the Slack return query and fragment from the current browser history entry. */
+export const clearSlackBrowserReturn = sync(clearCallbackAddress)
 
 /** What the phone's browser returned from Slack's consent: the state the sign-in named, and its code, or the error Slack gave. */
 schema SlackReturn { readonly state: string; readonly code: string; readonly error: string }
