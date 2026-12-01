@@ -159,6 +159,10 @@ describe("Ship what Alpha is built from, with its licences (spec/app/image/licen
 });
 
 const channelBase = manifestUrl().slice(0, manifestUrl().lastIndexOf("/") + 1);
+const enrolledSigner = JSON.parse(readFileSync(place("aosp/signing/release-signer.json"), "utf8")) as { signerSha256: string };
+const testSignerRecord = (directory: string, versionCode: number | null = null) => write(directory, "release-signer.json", {
+  ...enrolledSigner, lastRelease: { versionCode, versionName: null, recordedAt: null },
+});
 
 /**
  * Alpha's channel on GitHub as a journey keeps it: the stable release's assets by name, and what anyone downloads
@@ -166,7 +170,7 @@ const channelBase = manifestUrl().slice(0, manifestUrl().lastIndexOf("/") + 1);
  */
 function channelAt(
   assets: Record<string, Uint8Array> = {},
-  recordFile = place("aosp/signing/release-signer.json"),
+  recordFile = testSignerRecord(scratch()),
   base = channelBase,
   redirectsFor?: (url: string) => number,
 ) {
@@ -201,7 +205,7 @@ const releasedOver = (port: ChannelPort) => async (...argv: string[]) => {
   const failure = Cause.squash(exit.cause) as { _tag?: string; message?: string };
   return { ok: false as const, tag: failure._tag, said: failure.message ?? "" };
 };
-const released = releasedOver(channelAt().port);
+const released = (...argv: string[]) => releasedOver(channelAt().port)(...argv);
 
 // spec/release/index.md, "Story: Qualify and publish a release"
 describe("Qualify and publish a release", () => {
@@ -262,8 +266,7 @@ describe("Qualify and publish a release", () => {
 
   it("uploads the admitted APK once, moves the manifest only after anyone downloads exactly its bytes, reads it back and records it (spec/release/index.md, \"The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then\")", async () => {
     const directory = scratch();
-    const recordFile = join(directory, "release-signer.json");
-    copyFileSync(place("aosp/signing/release-signer.json"), recordFile);
+    const recordFile = testSignerRecord(directory);
     const channel = channelAt({ "alpha-update-stable.json": json({ versionCode: 121 }), "alpha-phone-121.apk": json("alpha 121") }, recordFile);
     const now = Math.floor(Date.now() / 3_600_000);
     const qualified = (number: number, age = 0) => {
@@ -389,11 +392,11 @@ describe("Qualify and publish a release", () => {
   });
 
   it("reports the channel healthy only for a launcher of Alpha's one key above every floor, kept and served exactly (spec/release/index.md, \"The channel is healthy only while its manifest names a launcher of Alpha's one key, above the retired channel and the last recorded release, at an address it keeps, served with exactly its size and digest\")", async () => {
-    const reviewed = (JSON.parse(readFileSync(place("aosp/signing/release-signer.json"), "utf8")) as { signerSha256: string }).signerSha256;
     const apk = json("alpha 122");
-    const offer = { schema: "alpha-update/v1", variant: "launcher", versionCode: 122, signerSha256: reviewed, apkUrl: apkUrl(122), sha256: digestOf(apk), sizeBytes: apk.length };
-    const status = (manifest: unknown) => releasedOver(channelAt({ "alpha-update-stable.json": json(manifest), "alpha-phone-122.apk": apk }).port)("status");
+    const offer = { schema: "alpha-update/v1", variant: "launcher", versionCode: 122, signerSha256: enrolledSigner.signerSha256, apkUrl: apkUrl(122), sha256: digestOf(apk), sizeBytes: apk.length };
+    const status = (manifest: unknown, recordFile?: string) => releasedOver(channelAt({ "alpha-update-stable.json": json(manifest), "alpha-phone-122.apk": apk }, recordFile).port)("status");
     expect(await status(offer)).toMatchObject({ ok: true, value: { versionCode: 122, kept: true, exact: true } });
+    expect(await status(offer, testSignerRecord(scratch(), 123))).toMatchObject({ ok: false, tag: "ReleaseRefused" });
     for (const unhealthy of [{ signerSha256: digest("another key") }, { variant: "companion" }, { sha256: digest("other bytes") }]) {
       const checked = await status({ ...offer, ...unhealthy });
       expect(checked.ok).toBe(false);
@@ -999,7 +1002,7 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
 describe("Publish a signed OS update", () => {
   const osBase = osManifestUrl().slice(0, osManifestUrl().lastIndexOf("/") + 1);
   const osChannelAt = (assets: Record<string, Uint8Array> = {}, redirectsFor: (url: string) => number = () => 1) =>
-    channelAt(assets, place("aosp/signing/release-signer.json"), osBase, redirectsFor);
+    channelAt(assets, undefined, osBase, redirectsFor);
 
   const signWholeOtaZip = (directory: string, name: string, metadata: string, keyPath: string, certPath: string) => {
     const entriesDir = join(directory, `${name}-src`);
