@@ -900,7 +900,7 @@ describe("Slack user-account client over live HTTP provider", () => {
     await underAct(() => findButton(review, "Send").click());
     await waitFor(app.runtime, Effect.map(ComposerMachine, (m) => m.changes), (s) => s.sendOp.outcome === "Confirmed");
     const reply = (await controlRequests("/api/chat.postMessage")).at(-1)?.body;
-    expect(reply).toMatchObject({ channel: "C01GENERAL", text: "Only this thread sees my reply.", thread_ts: expect.any(String) });
+    expect(reply).toMatchObject({ channel: "C01GENERAL", text: "Only this thread sees my reply.", thread_ts: "1730000100.000100" });
     expect(reply).not.toHaveProperty("reply_broadcast", true);
   });
 });
