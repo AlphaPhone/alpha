@@ -414,8 +414,8 @@ def launcher_command(argv):
 if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1].startswith("launcher-"):
     try:
         launcher_command(sys.argv[1:])
-    except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException, subprocess.SubprocessError):
-        sys.exit("Private launcher admission or storage verification failed.")
+    except (KeyError, TypeError, ValueError, OSError, http.client.HTTPException, subprocess.SubprocessError) as error:
+        sys.exit(f"Private launcher admission or storage verification failed: {type(error).__name__}: {error}")
 elif __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("kind", "github", "download", "signer-record"))
