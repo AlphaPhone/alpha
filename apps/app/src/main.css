@@ -5,6 +5,10 @@
 @custom-variant landscape (&:where([data-alpha-landscape], [data-alpha-landscape] *));
 @custom-variant portrait (&:where(:not([data-alpha-landscape]):not([data-alpha-landscape] *)));
 
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
 html:has([data-alpha-surface="overlay"]),
 body:has([data-alpha-surface="overlay"]) {
   background: transparent !important;
@@ -14,6 +18,12 @@ h1[tabindex="-1"]:focus,
 h1[tabindex="-1"]:focus-visible,
 [data-alpha-shell-page][tabindex="-1"]:focus,
 [data-alpha-shell-page][tabindex="-1"]:focus-visible {
+  outline: none;
+}
+
+/* Programmatic focus targets (screen titles and regions with tabindex="-1") must not draw a focus ring during touch or pointer navigation. */
+html:not([data-alpha-keyboard]) [tabindex="-1"]:focus,
+html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
   outline: none;
 }
 

@@ -45,7 +45,7 @@ export function ApprovalsOverlay({ runtime }: Shown<Resident>) {
       <Sheet open={isTop} onOpenChange={(open) => { if (!open) dismiss(); }}>
         <SheetContent
           title={detail?.title ?? "Emergency call"}
-          className="max-h-dvh max-w-105 gap-3 bg-background px-6 pt-8 pb-7 text-foreground"
+          className="max-w-105 gap-3 bg-background px-6 pt-8 pb-7 text-foreground"
           actions={<Button variant="secondary" onClick={dismiss}>Close</Button>}
         >
           <div className="flex items-start gap-3">
@@ -75,7 +75,7 @@ export function ApprovalsOverlay({ runtime }: Shown<Resident>) {
     }}>
       <SheetContent
         title={summary.title}
-        className="max-h-dvh max-w-105 gap-3 bg-background px-6 pt-8 pb-7 text-foreground"
+        className="max-w-105 gap-3 bg-background px-6 pt-8 pb-7 text-foreground"
         actions={(
           <div className="flex w-full gap-2">
             {can(declineEv, "Owner") ? (
