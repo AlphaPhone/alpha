@@ -4,6 +4,8 @@ import { page, userEvent } from "vitest/browser";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
 import { Machine as Dock } from "../gen/app__assistant__dock.effect.vibe";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
 import type { Shell as ShellState } from "../gen/app__shell.ts";
 import type { Canvas as CanvasState } from "../gen/app__shell__keyboard.ts";
 import { closeAllDocks, mountDock } from "./dock-support.tsx";
@@ -20,6 +22,60 @@ const shellReaches = (runtime: Awaited<ReturnType<typeof mountDock>>["runtime"],
 async function openSheetByMark(runtime: Awaited<ReturnType<typeof mountDock>>["runtime"]) {
   await page.getByRole("button", { name: "Open conversation" }).click();
   await shellReaches(runtime, (s) => s.assistant === "Sheet");
+}
+
+/** Wait until `element` runs no animation of its own and is drawn at the same height twice in a row; that height. */
+async function settled(element: Element) {
+  let last = Number.NaN;
+  await expect.poll(() => {
+    const height = Math.round(element.getBoundingClientRect().height);
+    const still = height === last && element.getAnimations().every((motion) => motion.playState !== "running");
+    last = height;
+    return still;
+  }).toBe(true);
+  return last;
+}
+
+/** A phone at 390 by 844 showing the sheet over a kept conversation of `messages`. */
+async function openPhoneChat(messages: { id: string; role: "user" | "assistant"; text: string }[]) {
+  await page.viewport(390, 844);
+  const world = scene();
+  world.phone = true;
+  world.ask.kept.set("c1", { roomId: "r1", title: "Compact chat", messages });
+  const { runtime } = await mountDock({ view: "Home", over: world });
+  await runtime.runPromise(Effect.flatMap(Chats, (m) => m.send({ type: "browse" })));
+  const listed = await runtime.runPromise(Effect.flatMap(Chats, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.list.status === "Loaded" && s.ids.length > 0))));
+  const first = listed._tag === "Some" ? listed.value.ids[0] ?? 1 : 1;
+  await runtime.runPromise(Effect.flatMap(Chats, (m) => m.send({ type: "choose", conversation: first, replying: false, holding: false })));
+  await runtime.runPromise(Effect.flatMap(Chats, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.page.status === "Loaded"))));
+  await openSheetByMark(runtime);
+  return { runtime, world };
+}
+
+/** On a phone of `width` by `height` in the Browser, where the open sheet is drawn, and where its copy is first drawn as Minimize puts it away. */
+async function minimizedInPlace(width: number, height: number) {
+  await page.viewport(width, height);
+  const { runtime } = await mountDock({ view: "Browser", over: { ...scene(), phone: true } });
+  await openSheetByMark(runtime);
+  const sheet = page.getByRole("region", { name: "Ask Alpha" }).element();
+  await settled(sheet);
+  const bounds = (element: Element) => {
+    const { left, top, right, bottom } = element.getBoundingClientRect();
+    return [left, top, right, bottom].map(Math.round);
+  };
+  const open = bounds(sheet);
+  const closing = Promise.withResolvers<number[]>();
+  const observer = new MutationObserver(() => {
+    const ghost = document.querySelector("[data-alpha-ghost]");
+    if (ghost) closing.resolve(bounds(ghost));
+  });
+  observer.observe(sheet.parentElement ?? document.body, { childList: true });
+  try {
+    await page.getByRole("button", { name: "Minimize chat" }).click();
+    return { open, closing: await closing.promise };
+  } finally {
+    observer.disconnect();
+  }
 }
 
 describe("Ask Alpha dock", () => {
@@ -267,6 +323,16 @@ describe("Ask Alpha dock", () => {
     for (const [ghost] = ghosts; ghost?.isConnected; await Effect.runPromise(Effect.sleep("8 millis"))) closing.push(Math.round(ghost.getBoundingClientRect().height));
     expect(closing[0]).toBeGreaterThan(grown - 40);
     expect(closing.every((height, at) => at === 0 || height <= (closing[at - 1] ?? height) + 1)).toBe(true);
+  });
+
+  it("Put the sheet away over its app column in landscape (spec/app/assistant/dock.md, \"Story: Drag Ask Alpha where I want it\")", async () => {
+    const { open, closing } = await minimizedInPlace(844, 390);
+    expect([(open[0] ?? 0) > 400, closing]).toEqual([true, open]);
+  });
+
+  it("Put the sheet away where it was drawn in portrait (spec/app/assistant/dock.md, \"Story: Drag Ask Alpha where I want it\")", async () => {
+    const { open, closing } = await minimizedInPlace(390, 844);
+    expect(closing).toEqual(open);
   });
 
   const pause = (ms: number) => Effect.runPromise(Effect.sleep(`${ms} millis`));
@@ -519,5 +585,75 @@ describe("Ask Alpha dock", () => {
     await assertDockOnFrame(575);
     await page.viewport(412, 555);
     await assertDockOnFrame(555);
+  });
+
+  it("Message actions fit a 390-point phone (spec/app/assistant/chats.md, \"Story: Reuse words from a message\")", async () => {
+    await openPhoneChat([
+      { id: "m1", role: "user", text: "What is on my schedule?" },
+      { id: "m2", role: "assistant", text: "You have lunch with Ana at 12:30." },
+    ]);
+    await page.getByText("You have lunch with Ana at 12:30.").click();
+    const menu = page.getByRole("menu", { name: "Message actions" });
+    await expect.element(menu).toBeVisible();
+    const row = menu.element();
+    const items = [...row.querySelectorAll<HTMLElement>("[role='menuitem']")];
+    const offered = items.map((item) => item.getAttribute("aria-label") ?? item.textContent?.trim() ?? "");
+    const right = row.getBoundingClientRect().right;
+    expect({
+      forkInRow: offered.includes("New chat from here"),
+      reply: offered.includes("Reply"),
+      copy: offered.includes("Copy"),
+      readAloud: offered.includes("Read aloud"),
+      scrolls: row.scrollWidth > row.clientWidth + 1,
+      outside: items.filter((item) => item.getBoundingClientRect().right > right + 1).length,
+    }).toEqual({ forkInRow: false, reply: true, copy: true, readAloud: true, scrolls: false, outside: 0 });
+  });
+
+  // spec/app/assistant/dock.md, "Story: Type without losing the composer"; spec/app/assistant/dock.md, "A sheet keeps the share of the screen it was left at"; spec/app/assistant/chats.md, "The conversation keeps its newest message in view until the owner scrolls up from it"
+  it("A sheet left small stays readable and steady while typing and sending (spec/app/assistant/dock.md, \"While the keyboard covers the composer, a sheet rests at least 300 points tall, and never taller than the full screen\")", async () => {
+    const { runtime, world } = await openPhoneChat(
+      Array.from({ length: 14 }, (_, at) => ({
+        id: `m-${at + 1}`,
+        role: at % 2 === 0 ? "user" as const : "assistant" as const,
+        text: `History line ${at + 1}: enough text to wrap comfortably across two lines inside a compact mobile sheet.`,
+      })),
+    );
+    const section = page.getByRole("region", { name: "Ask Alpha" }).element();
+    const log = section.querySelector<HTMLElement>("[role='log']");
+    if (!log) throw new Error("The conversation is missing");
+    await settled(section);
+    const scrollToTop = async () => {
+      const scrolled = new Promise<void>((done) => log.addEventListener("scroll", () => done(), { once: true }));
+      log.scrollTop = 0;
+      await scrolled;
+    };
+    const fromEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight;
+    await scrollToTop();
+    expect(fromEnd()).toBeGreaterThan(120);
+
+    await runtime.runPromise(Effect.flatMap(Dock, (m) => m.send({ type: "press", detent: "Sheet", now: 0 })));
+    await runtime.runPromise(Effect.flatMap(Dock, (m) => m.send({ type: "drag" })));
+    await runtime.runPromise(Effect.flatMap(Dock, (m) => m.send({ type: "release", direction: "Down", flick: false, height: 220, floor: 90, full: 844, now: 0 })));
+    await expect.poll(() => Math.round(section.getBoundingClientRect().height)).toBeLessThanOrEqual(240);
+
+    await page.getByRole("textbox", { name: "Message Alpha" }).click();
+    await runtime.runPromise(Effect.flatMap(Canvas, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.field === "Composer"))));
+    await page.viewport(390, 575);
+    await runtime.runPromise(Effect.flatMap(Canvas, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.covered))));
+    await expect.poll(() => Math.round(section.getBoundingClientRect().height)).toBeGreaterThanOrEqual(300);
+    const typing = await settled(section);
+    expect(Math.round(log.getBoundingClientRect().height)).toBeGreaterThanOrEqual(140);
+
+    world.ask.holdAfterTools = true;
+    await page.getByRole("textbox", { name: "Message Alpha" }).fill("Fresh compact check");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect.poll(() => world.ask.turns.size).toBe(1);
+    await expect.poll(fromEnd).toBeLessThan(4);
+    expect(await settled(section)).toBe(typing);
+    await scrollToTop();
+    for (const answer of world.ask.turns.values()) answer();
+    await runtime.runPromise(Effect.flatMap(Conversation, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.turn.reply === "Complete"))));
+    await expect.element(page.getByText("You said: Fresh compact check")).toBeInTheDocument();
+    expect(log.scrollTop).toBe(0);
   });
 });
