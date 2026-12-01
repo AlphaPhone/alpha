@@ -1,7 +1,7 @@
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"; spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/composer.md, "Story: Send what I wrote"; spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"; spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"; spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"; spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"
 import {
-  Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, Button, AssistantConversation, AssistantGrabber, AssistantMessageDraftCard, AssistantNoticeCard, AssistantPhotoPreview, ConfirmDialog, Sheet, SheetContent, SmsReviewCard, Textarea,
-  type AssistantAttachment, type AssistantComposerProps, type AssistantPull, type AssistantDraftNoticeProps, type AssistantMessageProps, type AssistantTranscriptProps, type AssistantTurnNoteProps,
+  Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, Button, AssistantConversation, AssistantGrabber, AssistantNoticeCard, AssistantPhotoPreview, ConfirmDialog, Sheet, SheetContent, SmsReviewCard, Textarea,
+  type AssistantAttachment, type AssistantComposerProps, type AssistantPull, type AssistantDraftNoticeProps, type AssistantTranscriptProps, type AssistantTurnNoteProps,
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import type * as KeyValueStore from "effect/persistence/KeyValueStore";
@@ -45,7 +45,7 @@ import type { Letters } from "../inbox/composer.vibe";
 import type { Mail } from "../inbox/gmail.vibe";
 import type { EmailDraftOffer } from "../inbox/handoff.vibe";
 import { EmailDraftReview } from "./EmailDraftReview.tsx";
-import { MessagingBridge, type MessagingBridgeApi, type MessagingDraftProposal } from "../messaging/bridge.vibe";
+import type { MessagingBridge } from "../messaging/bridge.vibe";
 import { type Backs, home } from "../shell/index.vibe";
 import { isCommsView } from "../shell/views.tsx";
 import { type MediaCard, type MediaNote, MediaReview, namedReviewQuery } from "./media-review.vibe";
@@ -421,53 +421,6 @@ function openLiveAttachments(
   });
 }
 
-function draftMessageCards(
-  drafts: ReadonlyArray<MessagingDraftProposal>,
-  bridge: MessagingBridgeApi,
-  runSend: (id: string) => void,
-  runOpen: (draft: MessagingDraftProposal) => void,
-): (AssistantMessageProps & { id: string })[] {
-  return drafts.map((draft) => ({
-    id: `messaging-draft-${draft.id}`,
-    author: "alpha",
-    text: "",
-    children: (
-      <AssistantMessageDraftCard
-        platform={draft.platform}
-        target={draft.target}
-        replyContext={draft.replyContext}
-        body={draft.body}
-        onBodyChange={(body) => bridge.editDraft(draft.id, body)}
-        status={draft.status}
-        error={draft.error}
-        settled={draft.settled}
-        onSend={() => runSend(draft.id)}
-        onOpenInApp={() => runOpen(draft)}
-        onDecline={() => bridge.declineDraft(draft.id)}
-      />
-    ),
-  }));
-}
-
-function useMessagingDrafts(
-  runtime: AssistantProps["runtime"],
-  shell: ReturnType<typeof useShell>,
-): (AssistantMessageProps & { id: string })[] {
-  const bridge = useMemo(() => runtime.runSync(MessagingBridge), [runtime]);
-  const store = useMemo(() => ({ subscribe: (listener: () => void) => bridge.subscribe(listener), snapshot: () => bridge.snapshot() }), [bridge]);
-  const snap = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
-  return draftMessageCards(
-    snap.drafts,
-    bridge,
-    (id) => { void runtime.runPromise(bridge.sendDraft(id)); },
-    (draft) => {
-      void runtime.runPromise(bridge.openDraftInApp(draft.id));
-      const openView = { type: "openView", view: draft.platform } as const;
-      if (shell.can(openView)) void shell.send(openView);
-    },
-  );
-}
-
 function useExternal<T>(store: { readonly subscribe: (listener: () => void) => () => void; readonly snapshot: () => T }): T {
   const bound = useMemo(() => ({ subscribe: (listener: () => void) => store.subscribe(listener), snapshot: () => store.snapshot() }), [store]);
   return useSyncExternalStore(bound.subscribe, bound.snapshot);
@@ -589,7 +542,6 @@ function useAssistantTranscript({ runtime, board, seen, conversation, chats, wri
   messageActions, onPreview, open, interim, retry, calendarReview, writingNow }: TranscriptOptions): AssistantTranscriptProps | undefined {
   const [talking, shown] = [conversation.state, chats.state];
   const calendar = useSyncExternalStore(asked.subscribe, asked.snapshot);
-  const draftCards = useMessagingDrafts(runtime, shell);
   const holdMessage = useCallback((held: () => void) => {
     const fiber = runtime.runFork(holdMessagePress(held));
     return () => fiber.interruptUnsafe();
@@ -705,7 +657,7 @@ function useAssistantTranscript({ runtime, board, seen, conversation, chats, wri
     messages: under(rows.messages),
     messagesAfterLater: rows.messagesAfterLater && under(rows.messagesAfterLater),
     holdMessage: open ? holdMessage : undefined,
-    liveMessages: [...writingReply, ...draftCards, ...failed, ...mediaCards, ...unplacedEmailDrafts, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary],
+    liveMessages: [...writingReply, ...failed, ...mediaCards, ...unplacedEmailDrafts, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary],
     interim: open && shown.around === 0 && !talking.context.sensitive ? interim : undefined,
     position: { page: `${shown.chosen}/${shown.page.ticket}`, around: board.messageId(shown.around), earlier, later },
     visible: open,

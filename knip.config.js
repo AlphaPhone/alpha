@@ -90,7 +90,6 @@ export default {
     "packages/eliza-harness": {
       "entry": [
         "src/index.ts",
-        "src/providers/cli.ts",
         "scripts/no-bun.ts",
         "test/**/*.test.{ts,vibe}"
       ],

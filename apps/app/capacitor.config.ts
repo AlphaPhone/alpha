@@ -25,7 +25,7 @@ const config: CapacitorConfig = {
   webDir: androidPaths.web,
   loggingBehavior: "none",
   plugins: {
-    AlphaSlackOAuth: { cloudOrigin: production.cloud, callbackPath: "/oauth/callback" },
+    AlphaSlackOAuth: { callbackPath: "/oauth/callback" },
     ElizaSecureStore: {
       nativeOnly: ["device", "device-execution", "action-journal", "assistant-draft"],
       slots: [
