@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isUtf8 } from "node:buffer";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,7 +8,7 @@ import { gunzipSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { cacheDirectory } from "./config.ts";
 import { sha, tokenize } from "./util.ts";
 import { type Evaluator, installedEvaluator, executableDigest, InstallationChanged, LASTING, lasting, packageLocation, packageRoots } from "./installed.ts";
-import { findBin, findDafny, formatStamp, writeWhole } from "./run.ts";
+import { findBin, findDafny, formatStamp, NEEDS_DAFNY, writeWhole } from "./run.ts";
 import {
   cacheCredentials,
   type DafnyInstall,
@@ -42,6 +43,7 @@ type Check = {
   pendingDafny: Map<string, Buffer>;
   pendingCaptures: { dafny: boolean; capture: () => void }[];
   verify: Set<Pick<Program, "unchanged">>;
+  isolatedVerified: Set<Program>;
   solverAt?: string;
   dafnyBytes: number;
   touched: Set<string>;
@@ -138,7 +140,7 @@ function installation(): DafnyInstall | { at: string; files?: undefined } {
 }
 /** Run a check, which reads Dafny's installation once: its final certification checks that installation even after a wholly warm run. */
 export const steady = <T>(run: () => Promise<T>) => {
-  const check: Check = { programs: new Map(), evaluators: new Map(), cacheDirs: new Map(), pending: new Map(), pendingDafny: new Map(), pendingCaptures: [], verify: new Set(), touched: new Set(), bytes: 0, dafnyBytes: 0, lastPublished: -Infinity };
+  const check: Check = { programs: new Map(), evaluators: new Map(), cacheDirs: new Map(), pending: new Map(), pendingDafny: new Map(), pendingCaptures: [], verify: new Set(), isolatedVerified: new Set(), touched: new Set(), bytes: 0, dafnyBytes: 0, lastPublished: -Infinity };
   return checking.run(check, async () => {
     try {
       const result = await run();
@@ -200,7 +202,7 @@ function shimNode(exe: string, text: string, observe: (file: string) => boolean)
   const executable = (file: string) => {
     if (!observe(file)) return false;
     if (windows) return true;
-    try { fs.accessSync(file, fs.constants.X_OK); return true; } catch { return false; }
+    try { fs.accessSync(file, fs.constants.X_OK); return fs.statSync(file).isFile(); } catch { return false; }
   };
   const adjacent = path.join(path.dirname(exe), windows ? "node.exe" : "node");
   let chosen = executable(adjacent) ? adjacent : undefined;
@@ -656,6 +658,15 @@ export function installedProgram(root: string, tool: keyof typeof TOOL_PACKAGES)
   return program;
 }
 
+export function verifyIsolatedProgram(program: Program): boolean {
+  if (!program.verifyIsolated) return true;
+  const check = checking.getStore();
+  if (check?.isolatedVerified.has(program)) return true;
+  if (!program.verifyIsolated()) return false;
+  check?.isolatedVerified.add(program);
+  return true;
+}
+
 export function recoverIsolatedProgram(root: string, tool: keyof typeof TOOL_PACKAGES, current: Program): Program | undefined {
   const meta = programMeta.get(current);
   if (!meta || findBin(tool, root) !== current.exe || !meta.unchangedSource()) {
@@ -664,7 +675,9 @@ export function recoverIsolatedProgram(root: string, tool: keyof typeof TOOL_PAC
   }
   fs.rmSync(meta.index, { force: true });
   latest.delete(meta.latestKey);
-  checking.getStore()?.programs.delete(`${tool}\0${path.resolve(root)}`);
+  const scope = checking.getStore();
+  scope?.programs.delete(`${tool}\0${path.resolve(root)}`);
+  scope?.isolatedVerified.delete(current);
   return installedProgram(root, tool);
 }
 
@@ -701,12 +714,17 @@ function perDafny<T>(read: (inst: DafnyInstall | undefined) => Promise<T>, kept:
 /** The version of Dafny on the PATH, or why it could not be read: asked of Dafny only when its installation changed. */
 export const dafnyVersion = perDafny(readDafnyVersion, (r) => !r.problem);
 
-/** The verifier's launchers, managed assemblies, and any separately installed .NET host, by their bytes. */
-export const dafnyIdentity = perDafny(readDafnyIdentity);
+/** The verifier's version, launchers, managed assemblies, and any separately installed .NET host, by their bytes; read again while its version could not be. */
+export const dafnyIdentity = perDafny(readDafnyIdentity, (identity) => identity.version !== undefined);
 
-/** Dafny, told apart by its installation and the solver it is given. */
+class VersionUnsaid extends Error {}
+/**
+ * Dafny, told apart by its installation and the solver it is given. A Dafny that could not say its version, as a busy
+ * machine can make it, has no identity in this check, rather than another one that names no version.
+ */
 export const verifierIdentity = perCheck(async () => {
   const [dafny, z3] = await Promise.all([dafnyIdentity(), solver()]);
+  if (dafny.version === undefined) throw new VersionUnsaid(`Dafny did not say its version; check again. ${NEEDS_DAFNY}`);
   return JSON.stringify({ dafny, z3: `${z3.version}:${executableDigest(z3.path)}`, platform: `${process.platform}:${process.arch}` });
 });
 export function dafnyLauncher() {
@@ -724,6 +742,31 @@ const ext = path.extname(import.meta.filename);
 const IMPORT = /(?:^(?:import\s+(?!type\b)(?:[^;"']*?\bfrom\s+)?|export\s+(?!type\b)[^;"']*?\bfrom\s+)|\bimport\(\s*)(["'])(\.\.?\/[^"'$]+)\1/gm;
 /** The tools' directories: their commands, the generator, and what a project's tests, stories and design tokens load of them. */
 const TOOL_DIRS = ["", "gen", "testing", "stories", "design"];
+/**
+ * The declarations of run.ts that only find, schedule, watch and stop programs: a run stopped is never kept, and the
+ * program a run used is in its key (action.ts), so none of them changes what a kept run holds. Any other declaration,
+ * a new one included, is part of the code that decides it (`answeringCode`).
+ */
+const SCHEDULING = new Set(["TOOL_TIMEOUT", "WATCH", "ACCOUNTING_TIMEOUT", "onPath", "cachedDafnyDir", "findDafny", "writeWhole", "tryLock", "findBin", "bin",
+  "seconds", "psArgs", "processTable", "processes", "readCounters", "startedBy", "darwinCpu", "linuxTicksPerSecond", "cpuCounters", "CpuReading",
+  "toolCpuSeconds", "CpuRetry", "CpuWatcher", "watched", "watchTimer", "polling", "watchCpu", "signal", "ending", "endAll", "endsWithTheCheck",
+  "startAttached", "Priority", "SLOTS", "busy", "waiting", "abortedTables", "waitForSlot", "releaseSlot", "inSlot", "startGroup", "NEEDS_DAFNY", "run",
+  "KEPT_IDLE", "IDLE_GRACE", "trimming", "trimIdle"]);
+const DECLARES = new Set(["export", "declare", "async", "function", "const", "let", "var", "class", "interface", "type", "enum", "import"]);
+/** A script's code, named as `loadTools` names it, without the top-level declarations `left` names. */
+function codeWithout(text: string, left: ReadonlySet<string>) {
+  const tokens = tokenize(text);
+  if (!tokens) return sha(text);
+  let kept = true;
+  return sha(...tokens.flatMap((t, i) => {
+    if (!t.depth && (t.fresh || !i) && DECLARES.has(t.text)) kept = !left.has(tokens.slice(i).find((next) => !DECLARES.has(next.text))?.text ?? "");
+    return kept ? [`${t.fresh ? "\n" : ""}${t.text}`] : [];
+  }));
+}
+/** The code that decides what a kept run of a tool holds, as `ANSWERS` versions it (action.ts): all of action.ts and run.ts but `SCHEDULING`. */
+export const answeringCode = () => sha(...([[`action${ext}`, new Set<string>()], [`run${ext}`, SCHEDULING]] as const)
+  .map(([f, left]) => codeWithout(fs.readFileSync(path.join(import.meta.dirname, f), "utf8"), left)));
+
 /**
  * The tools' own scripts, as source or as built: `TOOL_DIRS`, never the projects below them (examples, Studio, the
  * tools' own tests), whose checks rewrite their gen/ while this one reads, and every script they import. Read once, as
@@ -773,6 +816,43 @@ const isUnsure = () => unsure;
 const code = (files: string[]) => sha(...files.sort().map((f) => `${f}\0${tools.get(f)?.code}`)).slice(0, 12);
 /** Every tool's script, where it is: a page that runs one of them may run any (explore.ts, `pageInputs`). */
 export const toolScripts = () => [...tools.keys()].map((f) => path.join(import.meta.dirname, f));
+/**
+ * The same tools in their other build, which a page may reach instead of the copy that runs: the package's bin and
+ * exports run the built one while a checkout runs the source. Its scripts are the tools, not page code, and are never
+ * followed. The build may be stale or hold other code, in Vibestack's own package (`src/` and `dist/`) as in a project
+ * that vendors the tools (`vibestack/`, built into its own `dist/`), so a page that reaches it reads all of it: `digest`
+ * gives its bytes, or undefined for a build that is gone or holds anything but files and directories.
+ */
+export function otherToolBuild(): { scripts: Set<string>; digest: () => string | undefined } | undefined {
+  const root = path.dirname(import.meta.dirname);
+  const layer = path.basename(import.meta.dirname);
+  if (layer !== "src" && layer !== "dist" && layer !== "vibestack") return undefined;
+  try {
+    if (JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).name !== "vibestack") return undefined;
+  } catch {
+    return undefined;
+  }
+  const isDirectory = (dir: string) => !!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory();
+  const source = layer === "dist" ? ["src", "vibestack"].find((dir) => isDirectory(path.join(root, dir))) : layer;
+  if (!source) return undefined;
+  const dir = path.join(root, layer === "dist" ? source : "dist");
+  if (!isDirectory(dir)) return undefined;
+  const extension = layer === "dist" ? ".ts" : ".js";
+  const scripts = new Set([...tools.keys()].map((file) => fs.realpathSync(dir) + path.sep + file.slice(0, -ext.length) + extension));
+  const digest = () => {
+    if (!isDirectory(dir)) return undefined;
+    const entries = fs.readdirSync(dir, { recursive: true, withFileTypes: true });
+    if (entries.some((entry) => !entry.isDirectory() && !entry.isFile())) return undefined;
+    const hash = createHash("sha256");
+    for (const file of entries.filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name)).sort()) {
+      const bytes = fs.readFileSync(file);
+      hash.update(`${path.relative(dir, file).split(path.sep).join("/")}\0${bytes.length}\0`).update(bytes);
+    }
+    return hash.digest("hex");
+  };
+  return { scripts, digest };
+}
+
 /** The code of every tool, which such a page reads. */
 export const toolsCode = () => code([...tools.keys()]);
 /** The scripts that run when these do. */
@@ -795,15 +875,17 @@ type Stage = (typeof STAGES)[number];
  * an exploration may run any of these tools, as Studio's do, proofs included, so they depend on the verifier, or on
  * there being none; tests and a driver's run on all the tools' code too, and an exploration on the code that explores:
  * a page that runs the tools has their code in what it reads (explore.ts, `pageInputs`).
- * An action depends only on the code that runs a tool and keeps what it said: its key names the tool and all the tool reads.
+ * An action depends on none of the tools' code: its key names the tool, all the tool reads and the version of what a
+ * kept run holds (action.ts, `ANSWERS`).
  * The versions and the verifier are read for each key, so a process that outlives a reinstall, as `watch` does, keys by
  * what is installed now.
  */
-const toolchains = new Map<string, string>();
-async function toolchainId(root: string, stage: Stage): Promise<string | undefined> {
+const toolchains = new Map<string, Promise<Key | undefined>>();
+async function toolchainId(root: string, stage: Stage): Promise<Key | undefined> {
   const everything = stage === "tests" || stage === "traces" || stage === "explore";
   const proofVerifier = stage === "prove" ? await verifierIdentity() : "";
   const versions = (stage === "action" || stage === "prove" || stage === "simulate" ? []
+    : stage === "types" ? ["typescript", "vibelang"]
     : ["@informalsystems/quint", "typescript", "vibelang", ...everything ? ["lemmascript"] : []]).map(packageVersion);
   for (const tool of ["quint", "lsc"] as const) {
     if (!everything && !(tool === "quint" ? stage === "simulate" : stage === "prove")) continue;
@@ -811,24 +893,24 @@ async function toolchainId(root: string, stage: Stage): Promise<string | undefin
     if (program && !program.id) return undefined;
     versions.push(program?.id ?? `no ${tool} launcher`);
   }
-  const verifier = everything ? await verifierIdentity().catch(() => "no verifier") : proofVerifier;
+  const verifier = everything ? await verifierIdentity().catch((error: unknown) => error instanceof VersionUnsaid ? undefined : "no verifier") : proofVerifier;
   const compiler = stage === "action" || stage === "prove" || stage === "simulate" ? null : await findVibelangBinary();
   const compilerDigest = compiler ? executableDigest(compiler) : "";
   const known = [stage, ...versions, compilerDigest, verifier].join(" ");
   let id = toolchains.get(known);
   if (id) return id;
-  if (stage === "action") id = `${stage} ${code([`action${ext}`, `run${ext}`])}`;
-  else {
+  toolchains.set(known, (id = (async (): Promise<Key> => {
+    if (stage === "action") return {};
     const node = `node@${process.versions.node}:${process.platform}:${process.arch}`;
-    if (stage === "prove") id = [stage, node, code(closure("prove")), ...versions, verifier].join(" ");
-    else if (stage === "simulate") id = [stage, ...versions, node, code(closure("simulate", "units"))].join(" ");
-    else {
-      const [quint, typescript, vibelang, ...rest] = versions;
-      const vibelangId = compiler ? `${vibelang}:${compilerDigest}` : "no vibelang";
-      id = [stage, quint, node, code(stage === "explore" ? closure("explore") : [...tools.keys()]), typescript, vibelangId, ...rest, verifier].filter(Boolean).join(" ");
-    }
-  }
-  toolchains.set(known, id);
+    if (stage === "prove") return { node, code: code(closure("prove")), lsc: versions[0], verifier };
+    if (stage === "simulate") return { quint: versions[0], node, code: code(closure("simulate", "units")) };
+    const vibelang = compiler ? `${versions[stage === "types" ? 1 : 2]}:${compilerDigest}` : "no vibelang";
+    if (stage === "types") return { node, code: code(closure("run", "util")), typescript: versions[0], vibelang };
+    const [quint, typescript, , lemmascript, quintProgram, lscProgram] = versions;
+    return { quint, node, code: code(stage === "explore" ? closure("explore") : [...tools.keys()]), typescript, vibelang, lemmascript, "quint program": quintProgram, "lsc program": lscProgram, verifier };
+  })()));
+  // A failed probe is not remembered: the next check probes again.
+  id.catch(() => toolchains.delete(known));
   return id;
 }
 
@@ -843,8 +925,15 @@ export interface Memory {
   /** Actual receipt bytes, including writes pending installation certification. */
   captureReceipt?: (receipt: { name: string; bytes: Uint8Array }) => void;
 }
-/** An entry of `.spec-cache`: JSON, compressed, since a run of the simulator says megabytes. */
-interface Entry { name: string; file: string; reusable: boolean; evaluator?: Evaluator }
+/** What a key is made of, each part by its name. A part that cannot be known makes the entry one never reused. */
+export type Key = Record<string, string | undefined>;
+/** How an entry was keyed, as `cache why` reads it: what it is for, when it was written, and each part as it was, or a long part by its digest. */
+export interface Why { stage: Stage; subject: string; at: string; parts: Record<string, string> }
+/**
+ * An entry of `.spec-cache`, compressed, since a run of the simulator says megabytes: a line of JSON saying how it was
+ * keyed (`Why`), and the JSON of what it holds.
+ */
+interface Entry { name: string; file: string; reusable: boolean; evaluator?: Evaluator; why: Omit<Why, "at"> }
 const formats = [["zst", zstdDecompressSync], ["gz", gunzipSync]] as const;
 const primaryExtension = `.${formats[0][0]}`;
 const localCache = (root: string) => {
@@ -868,12 +957,27 @@ export async function withFormalCache<T>(directory: string, run: () => Promise<T
   return result;
 }
 
-export async function entry(root: string, stage: Stage, key: (string | undefined)[], evaluates = ["simulate", "tests", "traces", "explore"].includes(stage)): Promise<Entry> {
+const SHOWN_PART = 2048;
+const shownPart = (part: string | undefined) => part === undefined ? "(unknown)"
+  : part.length <= SHOWN_PART ? part : `sha256:${createHash("sha256").update(part).digest("hex").slice(0, 16)}/${part.length}`;
+
+/**
+ * The entry that remembers a result of `stage` for `subject`, under the tools that produce it and `key`. The subject
+ * names what the result is for across changes, a unit or a package, so that `cache why` can tell what changed between
+ * its entries; it is part of the key, which must still hold everything that decides the result.
+ */
+export async function entry(root: string, stage: Stage, subject: string, key: Key, evaluates = ["simulate", "tests", "traces", "explore"].includes(stage)): Promise<Entry> {
   const evaluator = evaluates ? evaluatorForCheck(root) : undefined;
-  const inputs = [await toolchainId(root, stage), ...evaluates ? [evaluator?.id] : [], ...key];
-  const reusable = inputs.every((input) => input !== undefined);
-  const name = `${stage}-${sha(...inputs.map((input) => input ?? "")).slice(0, 24)}.json${primaryExtension}`;
-  return { name, file: cacheFile(root, name), reusable, evaluator };
+  const toolchain = await toolchainId(root, stage);
+  const parts: Key = {
+    ...toolchain ? Object.fromEntries(Object.entries(toolchain).map(([name, part]) => [`toolchain.${name}`, part])) : { toolchain: undefined },
+    ...evaluates ? { evaluator: evaluator?.id } : {},
+    ...key,
+  };
+  const named = Object.entries(parts);
+  const reusable = named.every(([, part]) => part !== undefined);
+  const name = `${stage}-${sha(stage, subject, ...named.flatMap(([n, part]) => [n, part ?? ""])).slice(0, 24)}.json${primaryExtension}`;
+  return { name, file: cacheFile(root, name), reusable, evaluator, why: { stage, subject, parts: Object.fromEntries(named.map(([n, part]) => [n, shownPart(part)])) } };
 }
 const touchedByMemory = new WeakMap<Memory, Set<string>>();
 /** Entries are deleted when unused for a while (see collectGarbage), so a hit says the entry is in use. */
@@ -924,7 +1028,10 @@ function readReceipt<T>(memory: Memory, { name, file }: Entry): T | undefined {
     }
     let value: T;
     try {
-      value = JSON.parse(decompress(bytes).toString("utf8")) as T;
+      const text = decompress(bytes).toString("utf8");
+      const held = text.indexOf("\n");
+      if (held < 0) throw new Error("an entry without its key");
+      value = JSON.parse(text.slice(held + 1)) as T;
     } catch {
       fs.rmSync(stored, { force: true });
       continue;
@@ -949,19 +1056,20 @@ export function store(memory: Memory, raw: Entry, value: unknown, source?: { pro
   }
   const action = source === "dafny" ? undefined : source;
   if (action) {
-    if (!check && !action.program.unchanged()) return;
-    if (action.program.verifyIsolated && !action.program.verifyIsolated()) {
-      if (check) {
+    if (!check) {
+      if (!action.program.unchanged()) return;
+      if (!verifyIsolatedProgram(action.program)) return;
+    } else if (!check.isolatedVerified.has(action.program)) {
+      if (!verifyIsolatedProgram(action.program)) {
         check.changed = true;
         resetPending(check);
         throw new InstallationChanged();
       }
-      return;
     }
   }
   const compact = projected && memory.actionProjection?.encode(value);
   const { name, file } = projected && compact !== undefined ? projected : raw;
-  const bytes = zstdCompressSync(JSON.stringify(compact === undefined ? value : compact));
+  const bytes = zstdCompressSync(`${JSON.stringify({ ...raw.why, at: new Date().toISOString() } satisfies Why)}\n${JSON.stringify(compact === undefined ? value : compact)}`);
   memory.used.add(name);
   memory.wrote = true;
   sharedCache(name)?.used.add(name);
@@ -992,8 +1100,8 @@ export function store(memory: Memory, raw: Entry, value: unknown, source?: { pro
 
 /**
  * `produce()`, or what it returned the last time for the same key, if that was
- * worth keeping. This is what keeps a check proportional to what changed. The
- * cache is a convenience: `accept` never reads it. Every entry read or written is recorded as used, so that a
+ * worth keeping. This is what keeps a check, and an accept, proportional to what changed; only a nightly check
+ * reads none of it. Every entry read or written is recorded as used, so that a
  * full check keeps its results while pruning older branches and profiles. A result also names the entries its
  * producer used, the runs of tools beneath it, and a hit keeps those in use too: a change to these tools asks for the
  * result again, and finds the runs still there. Work delayed by a queue reads the same entry once more on admission.
@@ -1019,7 +1127,118 @@ export async function remembered<T>(memory: Memory, at: Entry | Promise<Entry>, 
 
 const ENTRY = new RegExp(`^(${STAGES.join("|")})-(?:.*-)?[a-f0-9]{24}\\.json\\.(?:${formats.map(([extension]) => extension).join("|")})$`);
 export const isActionEntry = (name: string) => name.startsWith("action-") && ENTRY.test(name);
-/** Keep recent branches and profiles for a month, within 256 MiB; never evict this check's entries. */
+
+/**
+ * The cache directory of a project, made if it is not there. A new one starts with the entries the repository's main
+ * worktree keeps for the same project, each cloned where the disk can (APFS, Btrfs, XFS) and copied elsewhere, as old
+ * as it was there: an entry is named by everything that decides it, and holds no path of the checkout that computed it
+ * (run.ts, `relativeTo`), so one computed there is the entry this checkout would compute. Only entries are taken, never
+ * a lock or a run's modules, and each whole or not at all.
+ */
+export function openCache(root: string, cache = cacheDirectory(root)): string {
+  if (fs.mkdirSync(cache, { recursive: true }) === undefined) return cache;
+  for (const from of mainWorktreeEntries(root, cache)) {
+    const partial = path.join(cache, `${path.basename(from)}.${process.pid}.seed`);
+    try {
+      fs.copyFileSync(from, partial, fs.constants.COPYFILE_FICLONE);
+      const { atime, mtime } = fs.statSync(from);
+      fs.utimesSync(partial, atime, mtime);
+      fs.renameSync(partial, path.join(cache, path.basename(from)));
+    } catch {
+      fs.rmSync(partial, { force: true });
+    }
+  }
+  return cache;
+}
+
+/** The entries the main worktree of the repository that holds `cache` keeps in the same cache, if that is another checkout's. */
+function mainWorktreeEntries(root: string, cache: string): string[] {
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    const [main, kind] = git("worktree", "list", "--porcelain").split("\n");
+    if (!main.startsWith("worktree ") || kind === "bare") return [];
+    const here = fs.realpathSync(cache);
+    const source = path.join(fs.realpathSync(main.slice("worktree ".length)), path.relative(fs.realpathSync(git("rev-parse", "--show-toplevel").trim()), here));
+    return source === here ? [] : fs.readdirSync(source).filter((name) => ENTRY.test(name)).map((name) => path.join(source, name));
+  } catch {
+    return [];
+  }
+}
+
+
+/** A part of a key that differs between two entries for one subject, by its path: a value inside a part that is JSON is told apart by its own path. */
+export interface Changed { part: string; before?: string; after?: string }
+/** An entry written for a subject that already had one: the result was produced again because these parts of its key changed. */
+export interface Miss { stage: Stage; subject: string; at: string; was: string; now: string; changed: Changed[] }
+
+function leaves(parts: Record<string, string>): Map<string, string> {
+  const found = new Map<string, string>();
+  const walk = (at: string, value: unknown) => {
+    if (value !== null && typeof value === "object") for (const [name, inner] of Object.entries(value)) walk(`${at}.${name}`, inner);
+    else found.set(at, typeof value === "string" ? value : JSON.stringify(value));
+  };
+  for (const [name, part] of Object.entries(parts)) {
+    let value: unknown = part;
+    if (/^[[{]/.test(part)) try { value = JSON.parse(part); } catch { /* a part that only looks like JSON is shown whole */ }
+    walk(name, value);
+  }
+  return found;
+}
+
+const isWhy = (value: unknown): value is Why => typeof value === "object" && value !== null
+  && "stage" in value && STAGES.some((stage) => stage === value.stage) && "subject" in value && typeof value.subject === "string"
+  && "at" in value && typeof value.at === "string" && "parts" in value && typeof value.parts === "object" && value.parts !== null
+  && Object.values(value.parts).every((part) => typeof part === "string");
+
+/** How each entry in the project's cache was keyed: its first line, or nothing for an entry that cannot be read. */
+function keyedEntries(root: string): { name: string; why: Why }[] {
+  const directory = cacheDirectory(root);
+  if (!fs.existsSync(directory)) return [];
+  return fs.readdirSync(directory).filter((name) => ENTRY.test(name)).sort().flatMap((name) => {
+    const decompress = formats.find(([extension]) => name.endsWith(`.${extension}`))![1];
+    try {
+      const bytes = decompress(fs.readFileSync(path.join(directory, name)));
+      const why: unknown = JSON.parse(bytes.subarray(0, bytes.indexOf(10)).toString("utf8"));
+      return isWhy(why) ? [{ name, why }] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/**
+ * Why the cache missed: for each entry written for a subject that already had one, the parts of its key that differ
+ * from the nearest earlier entry for that subject, and how often each part differed. A subject whose spec changed shows
+ * its input; one whose tools or verifier changed shows that part, down to the value inside it.
+ */
+export function explainMisses(root: string): { entries: number; misses: Miss[]; parts: Record<string, number> } {
+  const keyed = keyedEntries(root);
+  const subjects = new Map<string, typeof keyed>();
+  for (const e of keyed) {
+    const subject = `${e.why.stage}\0${e.why.subject}`;
+    const group = subjects.get(subject);
+    if (group) group.push(e);
+    else subjects.set(subject, [e]);
+  }
+  const misses: Miss[] = [];
+  for (const group of subjects.values()) {
+    const ordered = group.map((e) => ({ ...e, leaves: leaves(e.why.parts) })).sort((a, b) => a.why.at.localeCompare(b.why.at) || a.name.localeCompare(b.name));
+    for (const [i, later] of ordered.entries()) {
+      if (!i) continue;
+      const nearest = ordered.slice(0, i).map((earlier) => ({ earlier, changed: [...new Set([...earlier.leaves.keys(), ...later.leaves.keys()])]
+        .filter((part) => earlier.leaves.get(part) !== later.leaves.get(part))
+        .map((part) => ({ part, before: earlier.leaves.get(part), after: later.leaves.get(part) })) }))
+        .reduce((best, next) => next.changed.length < best.changed.length ? next : best);
+      misses.push({ stage: later.why.stage, subject: later.why.subject, at: later.why.at, was: nearest.earlier.name, now: later.name, changed: nearest.changed });
+    }
+  }
+  const parts: Record<string, number> = {};
+  for (const { changed } of misses) for (const { part } of changed) parts[part] = (parts[part] ?? 0) + 1;
+  return { entries: keyed.length, misses: misses.sort((a, b) => a.at.localeCompare(b.at)), parts };
+}
+
+
+/** Keep recent branches and profiles for a month, within the larger of 256 MiB and three times what this check uses; never evict this check's entries. */
 export function collectGarbage(memory: Memory) {
   pruneCache(localCache(memory.root), memory.used);
 }
@@ -1042,8 +1261,9 @@ function pruneCache(directory: string, inUse: ReadonlySet<string>, owns?: (name:
   }
   let bytes = retained.reduce((total, entry) => total + entry.size, 0);
   let count = retained.length;
+  const budget = Math.max(256 * 2 ** 20, 3 * retained.reduce((total, entry) => total + (entry.used ? entry.size : 0), 0));
   for (const entry of retained.filter((entry) => !entry.used).sort((a, b) => a.touched - b.touched || a.file.localeCompare(b.file))) {
-    const overBytes = bytes > 256 * 2 ** 20;
+    const overBytes = bytes > budget;
     const overCount = maxEntries !== undefined && count > maxEntries && entry.touched < recentGrace;
     if (!overBytes && !overCount) break;
     fs.rmSync(entry.file, { force: true });

@@ -64,7 +64,7 @@ if (import.meta.main) describe("the standalone examples", { concurrency: Math.mi
       const example = path.join(project, EXAMPLES, name);
       const memory = { root: example, fresh: false, used: new Set<string>() };
       const key = keys?.get(name);
-      const receipt = key ? await entry(example, "tests", ["standalone example check", key]) : undefined;
+      const receipt = key ? await entry(example, "tests", "standalone example check", { inputs: key }) : undefined;
       if (receipt && recall(memory, receipt) === true) {
         context.diagnostic("Reused a complete standalone install and check for these inputs");
         return;
