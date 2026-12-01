@@ -13,7 +13,7 @@ export effect function recordFailure(kind: Journal.Kind): boolean!!Journal.Machi
 }
 
 // spec/app/startup/journal.md, "Each exit Android reports is recorded once, at the time it happened"
-/** Record one numbered Android exit if newer than the last exit recorded. */
+/** Record one Android exit, ordered by when it happened, if newer than the last one recorded. */
 export effect function harvestExit(exit: number, kind: Journal.Kind, at: number): boolean!!Journal.Machine {
   const journal = try Journal.Machine
   const state = try journal.get()
