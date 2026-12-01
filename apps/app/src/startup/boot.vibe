@@ -9,7 +9,7 @@ import { Agent, Device, Launcher, native, testMocks, SystemSettings } from "../p
 import { type Job, type Shelf, answer, contained, due, reacting, run, started, together, untimed, Time } from "../runtime/index.vibe"
 import { startupJournal } from "./journal.vibe"
 import { closeAssistantSurface, startupRecovery } from "./recovery.vibe"
-import { beginWalkthrough, startupReview } from "./settingsAccess.vibe"
+import { beginWalkthrough } from "./settingsAccess.vibe"
 import { StartupSignIn, type FirstRun } from "./signIn.vibe"
 
 /** Phone facts returned by a Startup read. */
@@ -282,6 +282,3 @@ export const startupCore = together(
   startupJournal,
   startupRecovery,
 )
-
-/** Complete Startup resident layer combining boot, journal, recovery, and access walkthrough/review. */
-export const startupResident = together(startupCore, startupReview)

@@ -22,13 +22,13 @@ import {
 } from "../platform/index.vibe";
 import { area, type Alpha, type Area, type Resident, type Shown } from "../runtime/ui.tsx";
 import { AccountPanel } from "./AccountPanel.tsx";
-import { accountCore, accountMachines } from "./account.vibe";
-import { checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
-import { accountAccess, checkCodePlan, codes, readReferral, referralCode, submitCode } from "./codes.vibe";
-import { managePlan } from "./change.vibe";
+import { accountMachines, sheetMachines, usesSheetCommerce } from "./account.vibe";
+import { type checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
+import { checkCodePlan, type codes, readReferral, referralCode, submitCode } from "./codes.vibe";
+import type { managePlan } from "./change.vibe";
 import { ManagePlan } from "./ManagePlan.tsx";
 import { formatUsdAmount } from "./phone.ts";
-import { type AccountWrites, accountLayer, accountWrites, closeCatalog, openCatalog, type Catalog, type Profile, type ProfileShelf, profileLive, profileShelf, settingsIsInFront } from "./profile.vibe";
+import { type AccountWrites, accountLayer, closeCatalog, openCatalog, type Catalog, type Profile, type ProfileShelf, profileLive, profileShelf, settingsIsInFront } from "./profile.vibe";
 
 const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
 const planDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
@@ -492,15 +492,12 @@ function AccountSheet({ runtime, alpha, commerce }: Shown<Resident> & { commerce
   );
 }
 
-const sheetAccount = area(Layer.merge(accountCore, Layer.unwrap(Effect.map(profileShelf, (shelf) => Layer.provideMerge(
-  profileLive(shelf, { checkPurchase: accountAccess, retire: closeCatalog(shelf.publishCatalog) }),
-  Layer.mergeAll(accountWrites, managePlan(shelf.refresh), Layer.provideMerge(codes(shelf.refresh), checkout(shelf.refresh, shelf.publishCatalog))),
-)))), ({ alpha, runtime }) => <AccountSheet alpha={alpha} runtime={runtime} commerce={runtime} />);
+const sheetAccount = area(sheetMachines, ({ alpha, runtime }) => <AccountSheet alpha={alpha} runtime={runtime} commerce={runtime} />);
 
 const profileAccount = area(Layer.unwrap(Effect.map(profileShelf, (shelf) => profileLive(shelf))), AccountSheet);
 
 function hasSheetCommerce(alpha: Alpha) {
-  return alpha.slot("view:Settings") != null && alpha.slot("settings/account") == null;
+  return usesSheetCommerce((place) => alpha.slot(place) != null);
 }
 
 /** Account above Inbox or Settings, sharing the active Settings surface's checkout owner. */

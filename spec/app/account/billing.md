@@ -327,6 +327,9 @@ pure val fair_visitTimedOut = "weak"
 
 ### Cloud's answer to a confirmation is told as it is: paid ends the checkout, not yet paid keeps it for the next return, and an unknown answer holds every new payment until the plan has been checked
 
+A page that did not open stays said: only Cloud's word that the checkout
+was paid takes its place.
+
 ```quint
 pure def canCheckoutConfirmed(b: Billing, attempt: int, signIn: int, command: str): bool =
   A::canConclude(b.confirm, attempt) and signIn > 0 and b.checkout.signIn == signIn
@@ -336,8 +339,8 @@ pure def checkoutConfirmed(b: Billing, attempt: int, signIn: int, command: str, 
   val keep = b.pending and (result == NotPaid or result == NotKnown)
   { state: { ...b, confirm: A::conclude(b.confirm, result == Settled, result != NotKnown),
       pending: keep, checkout: if (keep) b.checkout else noCheckout, unsettled: b.unsettled or result == NotKnown,
-      notice: if (result == Settled) PlanActive else if (result == NotPaid) NotYetPaid
-        else if (result == Expired) CheckoutExpired else ConfirmUnknown },
+      notice: if (result == Settled) PlanActive else if (b.notice == BrowserUnopened) BrowserUnopened
+        else if (result == NotPaid) NotYetPaid else if (result == Expired) CheckoutExpired else ConfirmUnknown },
     out: List(CheckPlan) }
 
 pure def canPlanAnswered(b: Billing): bool = b.unsettled
@@ -352,6 +355,19 @@ pure def stepNothingIsBoughtWhileAnOutcomeIsUnknown(before: Billing, after: Bill
 
 pure def stepOnlyCloudSaysACheckoutWasPaid(before: Billing, via: str, after: Billing): bool =
   (after.notice == PlanActive and before.notice != PlanActive) implies (via == "checkoutConfirmed" and after.confirm.outcome == A::Confirmed)
+```
+
+### A page that did not open is never told as anything but paid by Cloud's answer to its checkout
+
+The confirmation a page that did not open still sends may come back not
+yet paid, expired or unknown. The owner never saw Stripe's page, so they
+are still told that it did not open; only an answer that the same
+checkout was paid tells them their plan is active.
+
+```quint
+pure def stepAnUnopenedPageIsToldUntilPaid(before: Billing, via: str, after: Billing): bool =
+  (via == "checkoutConfirmed" and before.notice == BrowserUnopened) implies
+    (after.notice == BrowserUnopened or (after.notice == PlanActive and after.confirm.outcome == A::Confirmed))
 ```
 
 ### A checkout waiting longer than a day is dropped
@@ -414,6 +430,13 @@ pure def sometimesACheckoutExpired(b: Billing): bool = b.notice == CheckoutExpir
 
 ```quint
 pure def sometimesAPageDidNotOpen(b: Billing): bool = b.notice == BrowserUnopened and not(b.visit.open)
+```
+
+### A checkout whose page did not open can wait for its next check, still said
+
+```quint
+pure def sometimesAnUnopenedCheckoutWaits(b: Billing): bool =
+  b.notice == BrowserUnopened and b.goal == Subscribe and b.pending and b.confirm.outcome == A::Refused
 ```
 
 ### A confirmation's outcome can be unknown until the plan is checked
