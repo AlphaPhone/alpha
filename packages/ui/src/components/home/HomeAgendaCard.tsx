@@ -29,7 +29,9 @@ export type HomeAgendaMark =
   }
   | { kind: "Overdue"; count: number };
 
-export type HomeAgendaCardProps = Omit<ComponentProps<"button">, "children" | "title"> & {
+export type HomeAgendaCardProps = Omit<ComponentProps<"button">, "children" | "title" | "aria-label"> & {
+  /** What a press opens and what waits there, in words. */
+  "aria-label": string;
   /** What the card leads with: the overdue reminder, or else the next item that has not ended. */
   item: HomeAgendaItem;
   /** The item's day, or the number of overdue reminders, in place of the icon. */

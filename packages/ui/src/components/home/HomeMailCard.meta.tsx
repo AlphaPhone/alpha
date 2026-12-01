@@ -2,7 +2,7 @@ import type { ComponentMeta } from "vibestack/stories";
 import type { HomeMailCardProps } from "./HomeMailCard.tsx";
 
 export const meta: ComponentMeta<HomeMailCardProps> = {
-  args: { unread: 3, lines: [{ title: "Lunch on Friday?", detail: "Ana Lima" }, { title: "Your hold is ready", detail: "City library" }], meta: { text: "9:41 AM", tone: "quiet" } },
+  args: { "aria-label": "Open Inbox, 3 unread", unread: 3, lines: [{ title: "Lunch on Friday?", detail: "Ana Lima" }, { title: "Your hold is ready", detail: "City library" }], meta: { text: "9:41 AM", tone: "quiet" } },
   examples: {
     "Read failed": { meta: undefined, foot: "Open to retry · last updated 9:41 AM" },
     Updating: { meta: { text: "Updating…", tone: "quiet" } },

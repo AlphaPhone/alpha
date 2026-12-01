@@ -11,7 +11,9 @@ export type HomeCardTone = "quiet" | "mention" | "warn" | "strong";
 /** The short words beside a card's first title: when, how many more, or why it is not up to date. */
 export type HomeCardMeta = { text: string; tone: HomeCardTone };
 
-export type HomeCardProps = Omit<ComponentProps<"button">, "title"> & {
+export type HomeCardProps = Omit<ComponentProps<"button">, "title" | "aria-label"> & {
+  /** What a press opens and what waits there, in words: the count is a badge no one hears, so the card's text alone does not name it. */
+  "aria-label": string;
   /** The icon of the app the card opens, or the agenda's date; decorative. */
   icon: ReactNode;
   /** How many wait, drawn as a badge on the icon; left out or 0, no badge. */

@@ -5,7 +5,7 @@ import type { HomeAgendaCardProps } from "./HomeAgendaCard.tsx";
 const onClick = fn();
 
 export const meta: ComponentMeta<HomeAgendaCardProps> = {
-  args: { mark: { kind: "Day", weekday: "Tue", day: "24" }, origin: "Work", item: { title: "Design review", when: "3:00 PM – 3:30 PM" }, onClick },
+  args: { "aria-label": "Open calendar event: Design review, Tue, Nov 24, 3:00 PM – 3:30 PM", mark: { kind: "Day", weekday: "Tue", day: "24" }, origin: "Work", item: { title: "Design review", when: "3:00 PM – 3:30 PM" }, onClick },
   examples: {
     "Agent's calendar": { origin: "Alpha", item: { title: "Call the plumber back", when: "5:30 PM – 6:00 PM" } },
     Overdue: {
