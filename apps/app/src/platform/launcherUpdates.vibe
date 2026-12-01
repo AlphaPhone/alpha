@@ -40,7 +40,7 @@ module native {
     return () => {
       observer = undefined
       for (const [eventName, callbackId] of handles) {
-        try { bridge?.nativeCallback?.(name, "removeListener", { eventName, callbackId }) } catch {}
+        try { bridge?.nativeCallback?.(name, "removeListener", { eventName, callbackId }) } catch { continue }
       }
       handles.clear()
     }
