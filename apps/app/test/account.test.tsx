@@ -295,6 +295,25 @@ describe("Account", () => {
     await waitFor(runtime, Plan.Machine, (p) => p.standing === "Member");
     await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
 
+    // spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"
+    const signIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((machine) => machine.get())));
+    const refresh = () => runtime.runPromise(Plan.Machine.use((machine) => machine.send({ type: "checkNow", signIn })));
+    const free = makeSnapshot({ nowMs: scene.now, planKey: "free", source: "free", balanceUsdMicros: 0 });
+    const grant = { complimentaryCompute: { priceMicros: 0, effectiveUntil: null }, sponsoredInference: true } as const;
+    scene.snapshot = { ...free, ...grant };
+    await refresh();
+    await waitFor(runtime, Plan.Machine, (plan) => plan.standing === "Funded" && Plan.aiOn(plan));
+    await waitFor(runtime, Binding.Machine, (binding) => binding.status === "Bound" && binding.cloud);
+    const funded = await runtime.runPromise(AccountShelf.use((shelf) => Effect.sync(() => shelf.snapshot().subscription)));
+    expect([funded?.planKey, funded?.credit.kind, funded?.complimentaryCompute]).toEqual(["free", "zero", grant.complimentaryCompute]);
+    scene.snapshot = free;
+    await refresh();
+    await waitFor(runtime, Binding.Machine, (binding) => binding.status === "Bound" && !binding.cloud);
+    scene.snapshot = { ...makeSnapshot({ nowMs: scene.now, planKey: "pro_monthly", source: "subscription" }), ...grant };
+    await refresh();
+    await waitFor(runtime, Plan.Machine, (plan) => plan.standing === "Member" && plan.tier === "Pro");
+    await waitFor(runtime, Binding.Machine, (binding) => binding.status === "Bound" && binding.cloud);
+
     // spec/app/account/binding.md, "Only the phone's answer binds the agent; a refusal leaves it unbound to be tried again, and an answer that cannot be trusted is shown as unconfirmed"
     const bound = await runtime.runPromise(Binding.Machine.use((m) => m.get()));
     const credential = scene.credentialId;
@@ -304,12 +323,23 @@ describe("Account", () => {
     await waitFor(runtime, Binding.Machine, (b) => b.ticket > bound.ticket && b.status === "Unbound");
     scene.credentialId = credential;
 
+    // spec/app/account/plan.md, "A new sign-in, or signing out, starts the plan from nothing, and a sign-in is checked at once"
+    const beforeExit = Promise.withResolvers<void>();
+    scene.holdSnapshot = beforeExit.promise;
+    const exitingSignIn = Session.currentSignIn(await runtime.runPromise(Session.Machine.use((m) => m.get())));
+    await runtime.runPromise(Plan.Machine.use((m) => m.send({ type: "checkNow", signIn: exitingSignIn })));
+    await vi.waitFor(() => expect(scene.holdSnapshot).toBeUndefined());
+
     // spec/app/account/session.md, "Story: Sign out"
     await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "askSignOut" })));
     await runtime.runPromise(Session.Machine.use((m) => m.send({ type: "confirmSignOut", busy: false, now: untimed })));
     await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "SignedOut" && s.work === "Resting");
     await waitFor(runtime, Binding.Machine, (b) => b.status === "Unbound" && !b.cloud && b.signIn === 0);
     await waitFor(runtime, Google.Machine, (g) => g.links.length === 0);
+    beforeExit.resolve();
+    await drawn(() => runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 5 })));
+    const signedOut = await runtime.runPromise(AccountShelf.use((shelf) => Effect.sync(() => shelf.snapshot())));
+    expect([signedOut.snapshot, signedOut.subscription]).toEqual([undefined, undefined]);
     expect(scene.signOutCalls).toBe(1);
   });
 

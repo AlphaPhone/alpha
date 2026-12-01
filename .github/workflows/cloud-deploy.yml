@@ -9,6 +9,7 @@ run-name: Alpha Cloud ${{ github.event_name == 'push' && 'staging then productio
 #   secret CLOUDFLARE_API_TOKEN   Workers Scripts and Routes, Hyperdrive edit, and Zone DNS edit
 #   secret ALPHA_CLOUD_ENV        the completed secrets file of `pnpm cloud secrets` (run once locally)
 #   secret ALPHA_CLOUD_PROFILE    the operator's completed apps/cloud/profile/candidate.example.json
+#   secrets INFERENCE_CACHE_URL and INFERENCE_CACHE_TOKEN  environment-specific Redis REST binding
 #   secret ALPHA_CLOUD_DB_CA      the dedicated PostgreSQL server CA certificate for this environment
 #   secrets SLACK_CLIENT_ID, SLACK_APP_ID, SLACK_APP_TOKEN, SLACK_SIGNING_SECRET, TELEGRAM_API_ID
 #                                 optional; each one set replaces the same line of ALPHA_CLOUD_ENV
@@ -92,6 +93,8 @@ jobs:
         if: github.event_name == 'push' || inputs.action == 'deploy'
         env:
           ALPHA_CLOUD_ENV: ${{ secrets.ALPHA_CLOUD_ENV }}
+          INFERENCE_CACHE_URL: ${{ secrets.INFERENCE_CACHE_URL }}
+          INFERENCE_CACHE_TOKEN: ${{ secrets.INFERENCE_CACHE_TOKEN }}
           ALPHA_CLOUD_DB_CA: ${{ secrets.ALPHA_CLOUD_DB_CA }}
           SLACK_CLIENT_ID: ${{ secrets.SLACK_CLIENT_ID }}
           SLACK_APP_ID: ${{ secrets.SLACK_APP_ID }}
@@ -148,7 +151,12 @@ jobs:
           const databaseEnv = source.split(/\r?\n/).filter((line) => !/^\s*DATABASE_URL\s*=/.test(line));
           const privateFile = { mode: 0o600 };
           writeFileSync(caPath, `${ca}\n`, privateFile);
-          writeFileSync(join(temp, 'alpha-cloud.env'), `${source}\n`, privateFile);
+          const cacheBindings = ['INFERENCE_CACHE_URL', 'INFERENCE_CACHE_TOKEN'].map((key) => {
+            const value = process.env[key];
+            if (!value || /[\r\n"\\]/.test(value)) reject(`${key} must contain one cache binding value`);
+            return `${key}="${value}"`;
+          });
+          writeFileSync(join(temp, 'alpha-cloud.env'), [source, ...cacheBindings, ''].join('\n'), privateFile);
           writeFileSync(join(temp, 'alpha-cloud-db.env'), [...databaseEnv, `DATABASE_URL=${databaseUrl}`, ''].join('\n'), privateFile);
           JS
       - name: Verify the secrets, never generating one

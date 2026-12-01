@@ -1,7 +1,7 @@
 // spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/plan.md, "Story: Keep my plan up to date"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/codes.md, "Story: Share or apply a referral"
 import {
   CloudError, checkoutFromResponse, commandFromResponse, idempotencyKey, isCredentialInvalid, networkError,
-  normalizeSubscriptionCode, paymentFromResponse, planAdmission, planFromSnapshot, redeemResultFromResponse,
+  normalizeSubscriptionCode, paymentFromResponse, redeemResultFromResponse,
   reviewFromResponse, subscriptionView,
 } from "@elizaos/cloud"
 import * as Billing from "../../gen/app__account__billing.effect.vibe"
@@ -33,7 +33,7 @@ const InvoicePageSchema = Schema.Struct({
   nextCursor: Schema.NullOr(Schema.String),
 })
 
-type PlanPorts = Cloud | AccountShelf | Time | Session.Machine | Billing.Machine | Change.Machine | Codes.Machine
+type PlanPorts = Cloud | AccountShelf | Time | Session.Machine | Plan.Machine | Billing.Machine | Change.Machine | Codes.Machine
 
 function usagePercentOf(granted: number, available: number): number {
   if (granted <= 0) return -1
@@ -59,22 +59,24 @@ effect function checkCloudPlan(ticket: number): Plan.Event!!PlanPorts {
       try: () => cloud.client.snapshot(),
       catch: (cause) => cause instanceof CloudError ? cause : networkError(cause),
     }), "10 seconds")
+    if (Session.currentSignIn(try session.get()) !== signIn || !Plan.canChecked(try (try Plan.Machine).get(), ticket, signIn)) {
+      return { type: "unanswered", ticket, online, signIn, now: untimed } satisfies Plan.Event
+    }
     const view = subscriptionView(snap, nowMs)
-    const planView = planFromSnapshot(snap)
-    const admission = planAdmission(planView)
+    const sponsored = view.complimentaryCompute !== undefined && view.usable
     try shelf.update((now) => ({ ...now, snapshot: snap, subscription: view }))
     const usage = snap.allowance === null ? -1 : usagePercentOf(snap.allowance.granted, snap.allowance.available)
     const tier: Plan.Tier = snap.plan.key === "pro_monthly" ? "Pro" : "Plus"
     const ending = Boolean(snap.subscription?.cancelAtPeriodEnd)
     const revision = snap.subscription?.revision ?? 1
-    if (admission === "Admit" || admission === "AdmitWithWarning") {
-      const paid = planView.tag === "PlanPaid"
+    if (sponsored || view.admission === "Admit" || view.admission === "AdmitWithWarning") {
+      const paid = view.plan.tag === "PlanPaid"
       const rawUntil = snap.plan.effectiveUntil ?? snap.subscription?.periodEnd ?? null
       const untilMs = rawUntil !== null && toMillis(rawUntil) > nowMs ? toMillis(rawUntil) : nowMs + 3_600_000
       const paidToRaw = snap.subscription?.periodEnd ?? snap.plan.effectiveUntil ?? null
       const paidTo = paidToRaw !== null && toMillis(paidToRaw) > nowMs ? toMillis(paidToRaw) : nowMs + Plan.graceWindow
       const verified: Plan.Verified = {
-        kind: paid ? "Signed" : "Credits",
+        kind: paid ? "Signed" : sponsored ? "Sponsored" : "Credits",
         tier,
         until: untilMs,
         paidTo: paid ? paidTo : 0,
