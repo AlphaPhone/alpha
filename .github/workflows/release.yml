@@ -184,6 +184,9 @@ jobs:
       - name: Store and read back the unsigned APK at its exact private generation
         env:
           TOKEN: ${{ steps.storage_auth.outputs.access_token }}
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.candidate }}
+          SOURCE_ATTEMPT: ${{ inputs.attempt }}
         run: |
           python3 "$RUNNER_TEMP/launcher-storage.py" launcher-store "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/candidate"
       - uses: actions/upload-artifact@v5
@@ -326,7 +329,7 @@ jobs:
             "$STORAGE/upload/storage/v1/b/$bucket/o?uploadType=media&name=$encoded_object&ifGenerationMatch=0"
           node -e '
             const fs = require("node:fs");
-            const [receiptFile, storedFile, expectedBucket, expectedObject, candidateRunId, outFile] = process.argv.slice(1);
+            const [receiptFile, storedFile, expectedBucket, expectedObject, candidateRunId, unsignedFile, outFile] = process.argv.slice(1);
             const r = JSON.parse(fs.readFileSync(receiptFile, "utf8"));
             const s = JSON.parse(fs.readFileSync(storedFile, "utf8"));
             if (s.bucket !== expectedBucket || s.name !== expectedObject || Number(s.size) !== r.sizeBytes || typeof s.generation !== "string" || s.generation === "") {
@@ -342,9 +345,10 @@ jobs:
               sha256: r.sha256,
               number: r.number,
               candidateRunId: Number(candidateRunId),
+              unsignedCandidate: JSON.parse(fs.readFileSync(unsignedFile, "utf8")),
             };
             fs.writeFileSync(outFile, JSON.stringify(out, null, 2) + "\n");
-          ' "$receipt" "$RUNNER_TEMP/private-storage.json" "$bucket" "$object_path" "$CANDIDATE_RUN_ID" "$delivered/private-storage-receipt.json"
+          ' "$receipt" "$RUNNER_TEMP/private-storage.json" "$bucket" "$object_path" "$CANDIDATE_RUN_ID" "$RUNNER_TEMP/candidate/unsigned-receipt.json" "$delivered/private-storage-receipt.json"
           receipts_dir="$RUNNER_TEMP/delivery-receipts"
           mkdir -p "$receipts_dir"
           cp "$delivered/private-storage-receipt.json" "$delivered/receipt.json" "$RUNNER_TEMP/candidate/run.json" "$RUNNER_TEMP/candidate/upstream.json" "$receipts_dir/"

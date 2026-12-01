@@ -150,7 +150,9 @@ credential-free inputs for their downloadable APKs.
    Dispatch `operation=deliver` on `main` with the protected prepare run ID, its
    attempt and the reviewed `plan-sha256`. Approve the `release` environment.
    Delivery fetches the verified unsigned bytes, signs them, and records a new private
-   object generation and signed APK digest.
+   object generation and signed APK digest. The signed delivery receipt retains the
+   unsigned receipt, including the source push and protected build attempts, for Pixel
+   provenance checks.
 2. Give the device operator scoped read access to that generation or a private authenticated
    download. Verify the downloaded APK's signer and digest, then qualify its voice on the
    phone. Serve the content-free
