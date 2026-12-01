@@ -691,8 +691,14 @@ describe("Account", () => {
       aiTab?.click();
     });
     expect(document.body.textContent).toContain("On-Device (No Sign-In)");
+    expect(document.body.textContent).toContain("On-Device Chat Models");
+    expect(document.body.textContent).toContain("On-Device Embeddings");
     expect(document.body.textContent).toContain("Gemma 4 E2B IT (Q4_0)");
     expect(document.body.textContent).toContain("Qwen 3.5 4B (Q4_K_M)");
+    expect(document.body.textContent).toContain("Gemma 4 E4B IT (UD-Q2_K_XL)");
+    expect(document.body.textContent).toContain("BGE Small EN v1.5 (F16)");
+    expect(document.body.textContent).toContain("384-d");
+    expect(document.body.textContent).toContain("Photo Graph and Memory Graph");
 
     const localModeBtn = Array.from(document.querySelectorAll("button")).find((btn) => btn.textContent === "On-Device (No Sign-In)");
     await drawn(async () => {

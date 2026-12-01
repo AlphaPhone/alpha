@@ -36,8 +36,23 @@ import type {
   RemindersSnapshot,
   WorldCityRecord,
 } from "@repo/launcher-records";
+import { plugin as capacitorPlugin } from "./capacitor.ts";
 
 const STORAGE_PREFIX = "alpha.ios.eliza.v1.";
+
+/** Optional native iOS SQLite key-value store Capacitor bridge (`ElizaNativeStore`). */
+export interface ElizaNativeStorePlugin {
+  get(options: { readonly key: string }): Promise<{ readonly value: string | null }>;
+  set(options: { readonly key: string; readonly value: string }): Promise<{ readonly ok: boolean }>;
+  remove(options: { readonly key: string }): Promise<{ readonly ok: boolean }>;
+}
+
+/** Result summary returned when hydrating persistent iOS stores from `ElizaNativeStore`. */
+export interface NativeStoreHydrationResult {
+  readonly available: boolean;
+  readonly hydratedKeys: readonly string[];
+  readonly migratedKeys: readonly string[];
+}
 
 /** Persistent mode selecting either the in-process `@elizaos/core` runtime or a paired remote `apps/agent`. */
 export type IosAgentHostMode = "on-device" | "remote";
@@ -70,32 +85,104 @@ export interface IosStoredConversation {
 
 const memoryStorageFallback = new Map<string, string>();
 
-function readStorageJson<T>(key: string, fallback: T): T {
-  const fullKey = `${STORAGE_PREFIX}${key}`;
+function isNativeStoreBridgeAvailable(): boolean {
+  const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean; PluginHeaders?: ReadonlyArray<{ readonly name?: string }> } }).Capacitor;
+  if (!cap?.isNativePlatform?.()) return false;
+  if (Array.isArray(cap.PluginHeaders)) {
+    const headers: ReadonlyArray<{ readonly name?: string }> = cap.PluginHeaders;
+    return headers.some((header) => header.name === "ElizaNativeStore");
+  }
+  return true;
+}
+
+/** Resolve the native iOS `ElizaNativeStore` Capacitor plugin proxy when registered. */
+export function resolveDefaultNativeStore(): ElizaNativeStorePlugin | undefined {
+  if (!isNativeStoreBridgeAvailable()) return undefined;
+  return capacitorPlugin<ElizaNativeStorePlugin>("ElizaNativeStore");
+}
+
+function tryGetLocalStorageItem(fullKey: string): string | null {
   try {
-    const raw = globalThis.localStorage?.getItem(fullKey) ?? memoryStorageFallback.get(fullKey);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    const raw = globalThis.localStorage?.getItem(fullKey);
+    return typeof raw === "string" ? raw : null;
   } catch {
-    const raw = memoryStorageFallback.get(fullKey);
-    if (!raw) return fallback;
-    try {
-      return JSON.parse(raw) as T;
-    } catch {
-      return fallback;
-    }
+    return null;
   }
 }
 
-function writeStorageJson(key: string, value: unknown): void {
-  const fullKey = `${STORAGE_PREFIX}${key}`;
-  const serialized = JSON.stringify(value);
-  memoryStorageFallback.set(fullKey, serialized);
+function trySetLocalStorageItem(fullKey: string, serialized: string): void {
   try {
     globalThis.localStorage?.setItem(fullKey, serialized);
   } catch {
     return;
   }
+}
+
+function parseJsonSafely<T>(raw: string): T | undefined {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+function readStorageJson<T>(key: string, fallback: T, skipMemoryFallback = false): T {
+  const fullKey = `${STORAGE_PREFIX}${key}`;
+  const localRaw = tryGetLocalStorageItem(fullKey);
+  if (localRaw !== null && localRaw !== "") {
+    const parsed = parseJsonSafely<T>(localRaw);
+    if (parsed !== undefined) return parsed;
+  }
+  if (skipMemoryFallback) return fallback;
+  const memRaw = memoryStorageFallback.get(fullKey);
+  if (!memRaw) return fallback;
+  return parseJsonSafely<T>(memRaw) ?? fallback;
+}
+
+function writeStorageJson(key: string, value: unknown, nativeStore?: ElizaNativeStorePlugin): void {
+  const fullKey = `${STORAGE_PREFIX}${key}`;
+  const serialized = JSON.stringify(value);
+  if (!nativeStore) {
+    memoryStorageFallback.set(fullKey, serialized);
+  }
+  trySetLocalStorageItem(fullKey, serialized);
+  const bridge = nativeStore ?? resolveDefaultNativeStore();
+  if (bridge) {
+    void bridge.set({ key: fullKey, value: serialized }).catch(() => undefined);
+  }
+}
+
+async function hydrateStorageKey<T>(
+  key: string,
+  nativeStore: ElizaNativeStorePlugin | undefined,
+  getFallbackPayload: () => unknown,
+): Promise<{ readonly value?: T; readonly hydrated: boolean; readonly migrated: boolean }> {
+  const bridge = nativeStore ?? resolveDefaultNativeStore();
+  if (!bridge) return { hydrated: false, migrated: false };
+  const fullKey = `${STORAGE_PREFIX}${key}`;
+  const remote = await bridge.get({ key: fullKey }).catch(() => ({ value: null }));
+  if (typeof remote.value === "string" && remote.value.trim() !== "") {
+    const parsed = parseJsonSafely<T>(remote.value);
+    if (parsed !== undefined) {
+      if (!nativeStore) {
+        memoryStorageFallback.set(fullKey, remote.value);
+      }
+      trySetLocalStorageItem(fullKey, remote.value);
+      return { value: parsed, hydrated: true, migrated: false };
+    }
+  }
+  const localRaw = tryGetLocalStorageItem(fullKey);
+  if (localRaw !== null && localRaw.trim() !== "") {
+    const saved = await bridge.set({ key: fullKey, value: localRaw }).catch(() => ({ ok: false }));
+    return { hydrated: false, migrated: saved.ok };
+  }
+  const fallbackPayload = getFallbackPayload();
+  if (fallbackPayload !== undefined) {
+    const serialized = JSON.stringify(fallbackPayload);
+    const saved = await bridge.set({ key: fullKey, value: serialized }).catch(() => ({ ok: false }));
+    return { hydrated: false, migrated: saved.ok };
+  }
+  return { hydrated: false, migrated: false };
 }
 
 /** Generate a standards-compliant UUID string without Node dependencies. */
@@ -138,6 +225,7 @@ export class IosElizaDatabaseAdapter {
   db: Record<string, unknown> = {};
 
   private ready = false;
+  private nativeStore: ElizaNativeStorePlugin | undefined;
   private readonly agents = new Map<UUID, Agent>();
   private readonly entities = new Map<UUID, Entity>();
   private readonly components = new Map<UUID, Component>();
@@ -151,15 +239,36 @@ export class IosElizaDatabaseAdapter {
   private readonly tasks = new Map<UUID, Task>();
   private readonly logs: Log[] = [];
 
+  constructor(nativeStore?: ElizaNativeStorePlugin) {
+    this.nativeStore = nativeStore;
+  }
+
   /** Initialize the in-process store and hydrate recent persisted memories. */
   initialize(): Promise<void> {
     if (this.ready) return Promise.resolve();
-    const saved = readStorageJson<Record<string, Memory[]>>("elizaMemories", {});
+    const saved = readStorageJson<Record<string, Memory[]>>("elizaMemories", {}, this.nativeStore !== undefined);
     for (const [table, rows] of Object.entries(saved)) {
       if (Array.isArray(rows)) this.memories.set(table, rows);
     }
     this.ready = true;
     return Promise.resolve();
+  }
+
+  /** Hydrate stored Eliza memories from native SQLite (`ElizaNativeStore`), migrating local data on first run. */
+  async hydrateFromNativeStore(overrideStore?: ElizaNativeStorePlugin): Promise<{ readonly hydrated: boolean; readonly migrated: boolean }> {
+    if (overrideStore !== undefined) this.nativeStore = overrideStore;
+    const outcome = await hydrateStorageKey<Record<string, Memory[]>>(
+      "elizaMemories",
+      this.nativeStore,
+      () => (this.memories.size > 0 ? this.buildSerializableMemories() : undefined),
+    );
+    if (outcome.hydrated && outcome.value && typeof outcome.value === "object") {
+      this.memories.clear();
+      for (const [table, rows] of Object.entries(outcome.value)) {
+        if (Array.isArray(rows)) this.memories.set(table, rows);
+      }
+    }
+    return { hydrated: outcome.hydrated, migrated: outcome.migrated };
   }
 
   /** No-op plugin migrations for the local browser adapter. */
@@ -888,12 +997,16 @@ export class IosElizaDatabaseAdapter {
     return Promise.resolve(list.filter((m) => m.worldId && set.has(m.worldId)).slice(-(params.limit ?? 50)));
   }
 
-  private flushMemories(): void {
+  private buildSerializableMemories(): Record<string, Memory[]> {
     const serializable: Record<string, Memory[]> = {};
     for (const [table, rows] of this.memories.entries()) {
       serializable[table] = rows.slice(-120).map((m) => ({ ...m, embedding: undefined }));
     }
-    writeStorageJson("elizaMemories", serializable);
+    return serializable;
+  }
+
+  private flushMemories(): void {
+    writeStorageJson("elizaMemories", this.buildSerializableMemories(), this.nativeStore);
   }
 }
 
@@ -934,12 +1047,32 @@ export class IosNotesStore {
   private notes: StickyNote[];
   private trash: TrashedNote[];
   private revision: number;
+  private nativeStore: ElizaNativeStorePlugin | undefined;
 
-  constructor() {
-    const saved = readStorageJson<{ notes?: StickyNote[]; trash?: TrashedNote[]; revision?: number }>("notes", {});
+  constructor(nativeStore?: ElizaNativeStorePlugin) {
+    this.nativeStore = nativeStore;
+    const saved = readStorageJson<{ notes?: StickyNote[]; trash?: TrashedNote[]; revision?: number }>("notes", {}, nativeStore !== undefined);
     this.notes = Array.isArray(saved.notes) ? saved.notes : [];
     this.trash = Array.isArray(saved.trash) ? saved.trash : [];
     this.revision = typeof saved.revision === "number" && Number.isFinite(saved.revision) ? saved.revision : 0;
+  }
+
+  /** Hydrate Notes state from native SQLite (`ElizaNativeStore`), migrating local data on first run. */
+  async hydrateFromNativeStore(overrideStore?: ElizaNativeStorePlugin): Promise<{ readonly hydrated: boolean; readonly migrated: boolean }> {
+    if (overrideStore !== undefined) this.nativeStore = overrideStore;
+    const outcome = await hydrateStorageKey<{ notes?: StickyNote[]; trash?: TrashedNote[]; revision?: number }>(
+      "notes",
+      this.nativeStore,
+      () => (this.notes.length > 0 || this.trash.length > 0 || this.revision > 0
+        ? { notes: this.notes, trash: this.trash, revision: this.revision }
+        : undefined),
+    );
+    if (outcome.hydrated && outcome.value) {
+      this.notes = Array.isArray(outcome.value.notes) ? outcome.value.notes : [];
+      this.trash = Array.isArray(outcome.value.trash) ? outcome.value.trash : [];
+      this.revision = typeof outcome.value.revision === "number" && Number.isFinite(outcome.value.revision) ? outcome.value.revision : 0;
+    }
+    return { hydrated: outcome.hydrated, migrated: outcome.migrated };
   }
 
   /** Return the current canonical `NotesSnapshot`. */
@@ -1039,16 +1172,18 @@ export class IosNotesStore {
 
   private bump(): void {
     this.revision += 1;
-    writeStorageJson("notes", { notes: this.notes, trash: this.trash, revision: this.revision });
+    writeStorageJson("notes", { notes: this.notes, trash: this.trash, revision: this.revision }, this.nativeStore);
   }
 }
 
 /** Persistent Clock store matching `@repo/launcher-records` `ClockSnapshot`. */
 export class IosClockStore {
   private state: ClockSnapshot;
+  private nativeStore: ElizaNativeStorePlugin | undefined;
 
-  constructor() {
-    const saved = readStorageJson<Partial<ClockSnapshot>>("clock", {});
+  constructor(nativeStore?: ElizaNativeStorePlugin) {
+    this.nativeStore = nativeStore;
+    const saved = readStorageJson<Partial<ClockSnapshot>>("clock", {}, nativeStore !== undefined);
     this.state = {
       version: typeof saved.version === "number" ? saved.version : 0,
       updatedAtMs: typeof saved.updatedAtMs === "number" ? saved.updatedAtMs : Date.now(),
@@ -1058,6 +1193,31 @@ export class IosClockStore {
       deletedAlarmIds: Array.isArray(saved.deletedAlarmIds) ? saved.deletedAlarmIds : [],
       deletedTimerIds: Array.isArray(saved.deletedTimerIds) ? saved.deletedTimerIds : [],
     };
+  }
+
+  /** Hydrate Clock state from native SQLite (`ElizaNativeStore`), migrating local data on first run. */
+  async hydrateFromNativeStore(overrideStore?: ElizaNativeStorePlugin): Promise<{ readonly hydrated: boolean; readonly migrated: boolean }> {
+    if (overrideStore !== undefined) this.nativeStore = overrideStore;
+    const outcome = await hydrateStorageKey<Partial<ClockSnapshot>>(
+      "clock",
+      this.nativeStore,
+      () => (this.state.alarms.length > 0 || this.state.timers.length > 0 || this.state.world.length > 0 || this.state.version > 0
+        ? this.state
+        : undefined),
+    );
+    if (outcome.hydrated && outcome.value) {
+      const saved = outcome.value;
+      this.state = {
+        version: typeof saved.version === "number" ? saved.version : 0,
+        updatedAtMs: typeof saved.updatedAtMs === "number" ? saved.updatedAtMs : Date.now(),
+        alarms: Array.isArray(saved.alarms) ? saved.alarms : [],
+        timers: Array.isArray(saved.timers) ? saved.timers : [],
+        world: Array.isArray(saved.world) ? saved.world : [],
+        deletedAlarmIds: Array.isArray(saved.deletedAlarmIds) ? saved.deletedAlarmIds : [],
+        deletedTimerIds: Array.isArray(saved.deletedTimerIds) ? saved.deletedTimerIds : [],
+      };
+    }
+    return { hydrated: outcome.hydrated, migrated: outcome.migrated };
   }
 
   /** Return the current canonical `ClockSnapshot`. */
@@ -1175,7 +1335,7 @@ export class IosClockStore {
   }
 
   private persist(): void {
-    writeStorageJson("clock", this.state);
+    writeStorageJson("clock", this.state, this.nativeStore);
   }
 }
 
@@ -1206,10 +1366,12 @@ function defaultReminderList(nowMs: number): ReminderListRecord {
 /** Persistent Reminders store matching `@repo/launcher-records` `RemindersSnapshot`. */
 export class IosRemindersStore {
   private state: RemindersSnapshot;
+  private nativeStore: ElizaNativeStorePlugin | undefined;
 
-  constructor() {
+  constructor(nativeStore?: ElizaNativeStorePlugin) {
+    this.nativeStore = nativeStore;
     const now = Date.now();
-    const saved = readStorageJson<Partial<RemindersSnapshot>>("reminders", {});
+    const saved = readStorageJson<Partial<RemindersSnapshot>>("reminders", {}, nativeStore !== undefined);
     const lists = Array.isArray(saved.lists) && saved.lists.length > 0 ? saved.lists : [defaultReminderList(now)];
     this.state = {
       version: typeof saved.version === "number" ? saved.version : 0,
@@ -1217,6 +1379,28 @@ export class IosRemindersStore {
       lists,
       items: Array.isArray(saved.items) ? saved.items : [],
     };
+  }
+
+  /** Hydrate Reminders state from native SQLite (`ElizaNativeStore`), migrating local data on first run. */
+  async hydrateFromNativeStore(overrideStore?: ElizaNativeStorePlugin): Promise<{ readonly hydrated: boolean; readonly migrated: boolean }> {
+    if (overrideStore !== undefined) this.nativeStore = overrideStore;
+    const outcome = await hydrateStorageKey<Partial<RemindersSnapshot>>(
+      "reminders",
+      this.nativeStore,
+      () => (this.state.items.length > 0 || this.state.lists.length > 1 || this.state.version > 0 ? this.state : undefined),
+    );
+    if (outcome.hydrated && outcome.value) {
+      const now = Date.now();
+      const saved = outcome.value;
+      const lists = Array.isArray(saved.lists) && saved.lists.length > 0 ? saved.lists : [defaultReminderList(now)];
+      this.state = {
+        version: typeof saved.version === "number" ? saved.version : 0,
+        updatedAtMs: typeof saved.updatedAtMs === "number" ? saved.updatedAtMs : now,
+        lists,
+        items: Array.isArray(saved.items) ? saved.items : [],
+      };
+    }
+    return { hydrated: outcome.hydrated, migrated: outcome.migrated };
   }
 
   /** Return the current canonical `RemindersSnapshot`. */
@@ -1460,19 +1644,38 @@ export class IosRemindersStore {
   }
 
   private persist(): void {
-    writeStorageJson("reminders", this.state);
+    writeStorageJson("reminders", this.state, this.nativeStore);
   }
 }
 
 /** Persistent conversation history store for Ask Alpha on iOS. */
 export class IosConversationStore {
   private readonly conversations = new Map<string, IosStoredConversation>();
+  private nativeStore: ElizaNativeStorePlugin | undefined;
 
-  constructor() {
-    const saved = readStorageJson<IosStoredConversation[]>("conversations", []);
+  constructor(nativeStore?: ElizaNativeStorePlugin) {
+    this.nativeStore = nativeStore;
+    const saved = readStorageJson<IosStoredConversation[]>("conversations", [], nativeStore !== undefined);
     for (const conv of saved) {
       if (conv && typeof conv.id === "string") this.conversations.set(conv.id, conv);
     }
+  }
+
+  /** Hydrate conversation history from native SQLite (`ElizaNativeStore`), migrating local data on first run. */
+  async hydrateFromNativeStore(overrideStore?: ElizaNativeStorePlugin): Promise<{ readonly hydrated: boolean; readonly migrated: boolean }> {
+    if (overrideStore !== undefined) this.nativeStore = overrideStore;
+    const outcome = await hydrateStorageKey<IosStoredConversation[]>(
+      "conversations",
+      this.nativeStore,
+      () => (this.conversations.size > 0 ? this.list().slice(0, 40) : undefined),
+    );
+    if (outcome.hydrated && Array.isArray(outcome.value)) {
+      this.conversations.clear();
+      for (const conv of outcome.value) {
+        if (conv && typeof conv.id === "string") this.conversations.set(conv.id, conv);
+      }
+    }
+    return { hydrated: outcome.hydrated, migrated: outcome.migrated };
   }
 
   /** List all conversations sorted newest first. */
@@ -1563,6 +1766,45 @@ export class IosConversationStore {
   }
 
   private persist(): void {
-    writeStorageJson("conversations", this.list().slice(0, 40));
+    writeStorageJson("conversations", this.list().slice(0, 40), this.nativeStore);
   }
+}
+
+/** Hydrate all iOS stores (notes, clock, reminders, conversations, and Eliza memories) from `ElizaNativeStore`. */
+export async function hydrateFromNativeStore(
+  stores: {
+    readonly notes?: IosNotesStore;
+    readonly clock?: IosClockStore;
+    readonly reminders?: IosRemindersStore;
+    readonly conversations?: IosConversationStore;
+    readonly adapter?: IosElizaDatabaseAdapter;
+  },
+  nativeStore?: ElizaNativeStorePlugin,
+): Promise<NativeStoreHydrationResult> {
+  const bridge = nativeStore ?? resolveDefaultNativeStore();
+  if (!bridge) {
+    return { available: false, hydratedKeys: [], migratedKeys: [] };
+  }
+  const tasks: Array<Promise<{ readonly key: string; readonly hydrated: boolean; readonly migrated: boolean }>> = [];
+  if (stores.notes) {
+    tasks.push(stores.notes.hydrateFromNativeStore(bridge).then((r) => ({ key: "notes", ...r })));
+  }
+  if (stores.clock) {
+    tasks.push(stores.clock.hydrateFromNativeStore(bridge).then((r) => ({ key: "clock", ...r })));
+  }
+  if (stores.reminders) {
+    tasks.push(stores.reminders.hydrateFromNativeStore(bridge).then((r) => ({ key: "reminders", ...r })));
+  }
+  if (stores.conversations) {
+    tasks.push(stores.conversations.hydrateFromNativeStore(bridge).then((r) => ({ key: "conversations", ...r })));
+  }
+  if (stores.adapter) {
+    tasks.push(stores.adapter.hydrateFromNativeStore(bridge).then((r) => ({ key: "elizaMemories", ...r })));
+  }
+  const results = await Promise.all(tasks);
+  return {
+    available: true,
+    hydratedKeys: results.filter((r) => r.hydrated).map((r) => r.key),
+    migratedKeys: results.filter((r) => r.migrated).map((r) => r.key),
+  };
 }

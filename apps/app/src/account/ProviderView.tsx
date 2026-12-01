@@ -61,7 +61,7 @@ function formatGigabytes(bytes: number): string {
 }
 
 function fitBadge(model: LocalLlmModel): { readonly status: "ok" | "warn" | "off"; readonly label: string } {
-  if (model.active) return { status: "ok", label: "Active" };
+  if (model.active) return { status: "ok", label: model.role === "embedding" ? "Active Embedding" : "Active Chat" };
   if (model.installPhase === "downloading") return { status: "warn", label: `${model.downloadProgress ?? 0}%` };
   if (model.installPhase === "verifying") return { status: "warn", label: "Verifying" };
   if (model.downloaded) return { status: "ok", label: "Ready" };
@@ -70,7 +70,107 @@ function fitBadge(model: LocalLlmModel): { readonly status: "ok" | "warn" | "off
   return { status: "ok", label: "Fits" };
 }
 
-/** Curated on-device GGUF model catalog and download/activation controls. */
+/** Single model row inside the desktop/Android on-device model catalog. */
+function LocalModelRow({
+  model,
+  runtime,
+  localLlm,
+}: {
+  readonly model: LocalLlmModel;
+  readonly runtime: AccountRuntime;
+  readonly localLlm: LocalLlmController;
+}) {
+  const badge = fitBadge(model);
+  const busy = localLlm.busyModelId === model.id;
+  const downloading = model.installPhase === "downloading" || model.installPhase === "verifying";
+  const detailParts = [
+    formatGigabytes(model.sizeBytes),
+    model.role === "embedding" ? "384-d" : undefined,
+    model.license,
+    model.recommended ? "Recommended" : model.role === "embedding" ? "Runs alongside chat" : undefined,
+    model.fitReason,
+  ].filter(Boolean);
+  return (
+    <div className="border-t border-border first:border-t-0">
+      <ListRow
+        title={model.name}
+        detail={detailParts.join(" · ")}
+        trailing={<StatusDot status={badge.status} label={badge.label} showLabel />}
+      />
+      {downloading ? (
+        <div className="px-4 pb-2">
+          <Progress
+            aria-label={`Downloading ${model.name}`}
+            value={model.installPhase === "verifying" ? null : (model.downloadProgress ?? 0)}
+          />
+        </div>
+      ) : null}
+      {model.lastError ? (
+        <p className="px-4 pb-1 text-caption text-status-error">{model.lastError}</p>
+      ) : null}
+      <div className="flex flex-wrap gap-2 px-4 pb-3">
+        {downloading ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => { void localLlm.cancelDownload(model.id); }}
+          >
+            Cancel download
+          </Button>
+        ) : !model.downloaded ? (
+          <Button
+            size="sm"
+            variant={model.recommended ? "primary" : "secondary"}
+            loading={busy}
+            disabled={busy || model.fit === "insufficient"}
+            onClick={() => { void localLlm.download(model.id, false); }}
+          >
+            {model.installPhase === "partial" || model.installPhase === "cancelled" ? "Resume download" : "Download"}
+          </Button>
+        ) : (
+          <>
+            {!model.active && model.role === "chat" ? (
+              <Button
+                size="sm"
+                loading={busy}
+                disabled={busy}
+                onClick={() => {
+                  void localLlm.activate(model.id).then((ok) => {
+                    if (ok) void setAccountAiMode(runtime, "local", model.id);
+                  });
+                }}
+              >
+                Activate
+              </Button>
+            ) : null}
+            {model.active ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                loading={busy}
+                disabled={busy}
+                onClick={() => { void localLlm.unload(); }}
+              >
+                Unload
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => { void localLlm.remove(model.id); }}
+            >
+              Delete
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Curated on-device GGUF model catalog split into Chat Models and Embeddings. */
 function LocalModelsSection({
   runtime,
   localLlm,
@@ -79,8 +179,10 @@ function LocalModelsSection({
   readonly localLlm: LocalLlmController;
 }) {
   const { status: llmStatus, models } = localLlm.catalog;
+  const chatModels = models.filter((model) => model.role !== "embedding");
+  const embeddingModels = models.filter((model) => model.role === "embedding");
   return (
-    <>
+    <div className="space-y-3">
       {localLlm.notice ? (
         <Banner
           variant={localLlm.meteredPromptModelId ? "warn" : "info"}
@@ -108,7 +210,7 @@ function LocalModelsSection({
         </Banner>
       ) : null}
 
-      <ListGroup heading="On-device models">
+      <ListGroup heading="On-Device Chat Models">
         {llmStatus.totalRamMb > 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-caption text-muted-foreground">
             <span className="flex items-center gap-1.5">
@@ -118,97 +220,22 @@ function LocalModelsSection({
             {llmStatus.metered ? <StatusDot status="warn" label="Metered" showLabel /> : null}
           </div>
         ) : null}
-        {models.map((model) => {
-          const badge = fitBadge(model);
-          const busy = localLlm.busyModelId === model.id;
-          const downloading = model.installPhase === "downloading" || model.installPhase === "verifying";
-          const detailParts = [
-            formatGigabytes(model.sizeBytes),
-            model.license,
-            model.recommended ? "Recommended" : model.role === "embedding" ? "Embeddings" : undefined,
-            model.fitReason,
-          ].filter(Boolean);
-          return (
-            <div key={model.id} className="border-t border-border first:border-t-0">
-              <ListRow
-                title={model.name}
-                detail={detailParts.join(" · ")}
-                trailing={<StatusDot status={badge.status} label={badge.label} showLabel />}
-              />
-              {downloading ? (
-                <div className="px-4 pb-2">
-                  <Progress
-                    aria-label={`Downloading ${model.name}`}
-                    value={model.installPhase === "verifying" ? null : (model.downloadProgress ?? 0)}
-                  />
-                </div>
-              ) : null}
-              {model.lastError ? (
-                <p className="px-4 pb-1 text-caption text-status-error">{model.lastError}</p>
-              ) : null}
-              <div className="flex flex-wrap gap-2 px-4 pb-3">
-                {downloading ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={busy}
-                    onClick={() => { void localLlm.cancelDownload(model.id); }}
-                  >
-                    Cancel download
-                  </Button>
-                ) : !model.downloaded ? (
-                  <Button
-                    size="sm"
-                    variant={model.recommended ? "primary" : "secondary"}
-                    loading={busy}
-                    disabled={busy || model.fit === "insufficient"}
-                    onClick={() => { void localLlm.download(model.id, false); }}
-                  >
-                    {model.installPhase === "partial" || model.installPhase === "cancelled" ? "Resume download" : "Download"}
-                  </Button>
-                ) : (
-                  <>
-                    {!model.active && model.role === "chat" ? (
-                      <Button
-                        size="sm"
-                        loading={busy}
-                        disabled={busy}
-                        onClick={() => {
-                          void localLlm.activate(model.id).then((ok) => {
-                            if (ok) void setAccountAiMode(runtime, "local", model.id);
-                          });
-                        }}
-                      >
-                        Activate
-                      </Button>
-                    ) : null}
-                    {model.active ? (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        loading={busy}
-                        disabled={busy}
-                        onClick={() => { void localLlm.unload(); }}
-                      >
-                        Unload
-                      </Button>
-                    ) : null}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => { void localLlm.remove(model.id); }}
-                    >
-                      Delete
-                    </Button>
-                  </>
-                )}
-              </div>
-            </div>
-          );
-        })}
+        {chatModels.map((model) => (
+          <LocalModelRow key={model.id} model={model} runtime={runtime} localLlm={localLlm} />
+        ))}
       </ListGroup>
-    </>
+
+      {embeddingModels.length > 0 ? (
+        <ListGroup heading="On-Device Embeddings">
+          <p className="px-4 py-2 text-caption text-muted-foreground">
+            Runs alongside your active chat model (67 MB, 384-d) for Photo Graph and Memory Graph semantic search.
+          </p>
+          {embeddingModels.map((model) => (
+            <LocalModelRow key={model.id} model={model} runtime={runtime} localLlm={localLlm} />
+          ))}
+        </ListGroup>
+      ) : null}
+    </div>
   );
 }
 
@@ -369,7 +396,7 @@ function createIosLocalLlmStore() {
         refresh();
       }
     },
-    activate: async (modelId: string, displayName: string): Promise<void> => {
+    activate: async (modelId: string, displayName: string, role: "chat" | "embedding" = "chat"): Promise<void> => {
       const bridge = getIosLocalLlmBridge();
       if (!bridge) return;
       setState({ ...state, busyModelId: modelId, notice: undefined });
@@ -378,7 +405,12 @@ function createIosLocalLlmStore() {
         setState({
           ...state,
           busyModelId: undefined,
-          notice: { variant: "info", text: `Activated ${displayName} on-device.` },
+          notice: {
+            variant: "info",
+            text: role === "embedding"
+              ? `Activated ${displayName} (384-d) alongside your active chat model.`
+              : `Activated ${displayName} on-device.`,
+          },
         });
         refresh();
       } catch (cause) {
@@ -393,14 +425,34 @@ function createIosLocalLlmStore() {
     unload: async (): Promise<void> => {
       const bridge = getIosLocalLlmBridge();
       if (!bridge) return;
-      const activeId = state.status?.activeModelId ?? undefined;
+      const activeId = state.status?.activeModelId ?? state.catalog?.activeModelId ?? undefined;
       setState({ ...state, busyModelId: activeId, notice: undefined });
       try {
-        await bridge.unloadModel();
+        await bridge.unloadModel({ role: "chat" });
         setState({
           ...state,
           busyModelId: undefined,
-          notice: { variant: "info", text: "Unloaded GGUF model. Alpha now uses Apple Intelligence on-device." },
+          notice: { variant: "info", text: "Unloaded chat GGUF model. Alpha now uses Apple Intelligence on-device." },
+        });
+      } finally {
+        refresh();
+      }
+    },
+    unloadEmbedding: async (): Promise<void> => {
+      const bridge = getIosLocalLlmBridge();
+      if (!bridge) return;
+      const activeEmbedId = state.status?.activeEmbeddingModelId ?? state.catalog?.activeEmbeddingModelId ?? undefined;
+      setState({ ...state, busyModelId: activeEmbedId, notice: undefined });
+      try {
+        if (typeof bridge.unloadEmbedding === "function") {
+          await bridge.unloadEmbedding();
+        } else {
+          await bridge.unloadModel({ role: "embedding" });
+        }
+        setState({
+          ...state,
+          busyModelId: undefined,
+          notice: { variant: "info", text: "Unloaded embedding model. Photo Graph and Memory Graph now use Apple NLEmbedding." },
         });
       } finally {
         refresh();
@@ -432,8 +484,12 @@ function createIosLocalLlmStore() {
 
 const iosLocalLlmStore = createIosLocalLlmStore();
 
-function iosLocalModelStatusBadge(model: ElizaLocalLlmModelEntry): { readonly status: "ok" | "warn" | "off"; readonly label: string } {
-  if (model.active || model.state === "active") return { status: "ok", label: "Active" };
+function iosLocalModelStatusBadge(
+  model: ElizaLocalLlmModelEntry,
+  isActive: boolean,
+  isEmbedding: boolean,
+): { readonly status: "ok" | "warn" | "off"; readonly label: string } {
+  if (isActive) return { status: "ok", label: isEmbedding ? "Active Embedding" : "Active Chat" };
   if (model.state === "loading") return { status: "warn", label: "Loading" };
   if (model.state === "downloading") {
     const pct = Math.round((model.progress ?? (model.sizeBytes > 0 ? model.downloadedBytes / model.sizeBytes : 0)) * 100);
@@ -446,6 +502,116 @@ function iosLocalModelStatusBadge(model: ElizaLocalLlmModelEntry): { readonly st
   return { status: "off", label: "Not Downloaded" };
 }
 
+/** Single model row inside the native iOS `ElizaLocalLlm` chat or embedding catalog group. */
+function IOSLocalGgufModelRow({
+  model,
+  isActive,
+  isEmbedding,
+  busy,
+  engineAvailable,
+  onModelChanged,
+}: {
+  readonly model: ElizaLocalLlmModelEntry;
+  readonly isActive: boolean;
+  readonly isEmbedding: boolean;
+  readonly busy: boolean;
+  readonly engineAvailable: boolean;
+  readonly onModelChanged: () => void;
+}) {
+  const badge = iosLocalModelStatusBadge(model, isActive, isEmbedding);
+  const isDownloading = model.state === "downloading" || model.state === "verifying";
+  const isDownloaded = model.state === "downloaded" || model.state === "active" || isActive;
+  const progressPct = Math.round((model.progress ?? (model.sizeBytes > 0 ? model.downloadedBytes / model.sizeBytes : 0)) * 100);
+  const detailParts = [
+    formatGigabytes(model.sizeBytes),
+    isEmbedding ? "384-d" : undefined,
+    model.eligible ? "RAM OK" : `Needs ${formatGigabytes(model.minRamBytes)} RAM`,
+    isEmbedding ? "Runs alongside chat" : model.recommended ? "Recommended" : undefined,
+    model.description,
+  ].filter(Boolean);
+  return (
+    <div className="border-t border-border first:border-t-0">
+      <ListRow
+        title={model.name}
+        detail={detailParts.join(" · ")}
+        trailing={<StatusDot status={badge.status} label={badge.label} showLabel />}
+      />
+      {isDownloading ? (
+        <div className="px-4 pb-2">
+          <Progress
+            aria-label={`Downloading ${model.name}`}
+            value={model.state === "verifying" ? null : progressPct}
+          />
+        </div>
+      ) : null}
+      {model.error ? (
+        <p className="px-4 pb-1 text-caption text-status-error">{model.error}</p>
+      ) : null}
+      <div className="flex flex-wrap gap-2 px-4 pb-3">
+        {isDownloading ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => { void iosLocalLlmStore.cancelDownload(model.id); }}
+          >
+            Cancel
+          </Button>
+        ) : !isDownloaded ? (
+          <Button
+            size="sm"
+            variant={model.recommended ? "primary" : "secondary"}
+            loading={busy}
+            disabled={busy || !model.eligible}
+            onClick={() => { void iosLocalLlmStore.download(model.id); }}
+          >
+            {model.state === "partial" || model.state === "cancelled" ? "Resume Download" : "Download"}
+          </Button>
+        ) : (
+          <>
+            {!isActive ? (
+              <Button
+                size="sm"
+                loading={busy}
+                disabled={busy || !engineAvailable}
+                onClick={() => {
+                  void iosLocalLlmStore.activate(model.id, model.name, isEmbedding ? "embedding" : "chat").then(onModelChanged);
+                }}
+              >
+                {isEmbedding ? "Use Embeddings" : "Use Model"}
+              </Button>
+            ) : null}
+            {isActive ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                loading={busy}
+                disabled={busy}
+                onClick={() => {
+                  const action = isEmbedding ? iosLocalLlmStore.unloadEmbedding() : iosLocalLlmStore.unload();
+                  void action.then(onModelChanged);
+                }}
+              >
+                Unload
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => {
+                void iosLocalLlmStore.deleteModel(model.id).then(onModelChanged);
+              }}
+            >
+              Delete
+            </Button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** Native iOS on-device GGUF model manager backed by `ElizaLocalLlm` (Metal `llama.cpp`). */
 function IOSLocalGgufSection({ onModelChanged }: { readonly onModelChanged: () => void }) {
   const storeState = useSyncExternalStore(
@@ -455,12 +621,16 @@ function IOSLocalGgufSection({ onModelChanged }: { readonly onModelChanged: () =
   );
   const catalog = storeState.catalog;
   const models = catalog?.models ?? [];
+  const chatModels = models.filter((model) => model.role !== "embedding");
+  const embeddingModels = models.filter((model) => model.role === "embedding");
+  const activeChatModelId = storeState.status?.activeModelId ?? catalog?.activeModelId ?? null;
+  const activeEmbeddingModelId = storeState.status?.activeEmbeddingModelId ?? catalog?.activeEmbeddingModelId ?? null;
   const ramGb = catalog && catalog.deviceRamBytes > 0 ? (catalog.deviceRamBytes / (1024 * 1024 * 1024)).toFixed(1) : undefined;
   const freeDiskGb = catalog && catalog.freeDiskBytes > 0 ? (catalog.freeDiskBytes / (1024 * 1024 * 1024)).toFixed(1) : undefined;
   const engineAvailable = catalog?.engineAvailable ?? storeState.status?.engineAvailable ?? false;
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       {storeState.notice ? (
         <Banner
           variant={storeState.notice.variant}
@@ -474,10 +644,10 @@ function IOSLocalGgufSection({ onModelChanged }: { readonly onModelChanged: () =
         </Banner>
       ) : null}
 
-      <ListGroup heading="On-Device GGUF Models">
+      <ListGroup heading="On-Device Chat Models">
         <div className="space-y-1 px-4 py-2 text-caption text-muted-foreground">
           <p>
-            When no GGUF model is active, Alpha automatically uses Apple Intelligence on-device (0 MB download).
+            When no chat GGUF model is active, Alpha automatically uses Apple Intelligence on-device (0 MB download).
           </p>
           {ramGb && freeDiskGb ? (
             <p className="flex items-center gap-1.5">
@@ -489,108 +659,62 @@ function IOSLocalGgufSection({ onModelChanged }: { readonly onModelChanged: () =
             </p>
           ) : null}
         </div>
-        {models.length === 0 ? (
+        {chatModels.length === 0 ? (
           <ListRow
-            title={storeState.loading ? "Loading local model catalog…" : "No GGUF models reported"}
+            title={storeState.loading ? "Loading local model catalog…" : "No GGUF chat models reported"}
             detail="Tap Inspect runtime or reopen this screen to refresh."
             trailing={<StatusDot status="off" label={storeState.loading ? "Loading" : "Empty"} showLabel />}
           />
         ) : (
-          models.map((model) => {
-            const badge = iosLocalModelStatusBadge(model);
-            const busy = storeState.busyModelId === model.id;
-            const isDownloading = model.state === "downloading" || model.state === "verifying";
-            const isDownloaded = model.state === "downloaded" || model.state === "active" || model.active;
-            const progressPct = Math.round((model.progress ?? (model.sizeBytes > 0 ? model.downloadedBytes / model.sizeBytes : 0)) * 100);
-            const detailParts = [
-              formatGigabytes(model.sizeBytes),
-              model.eligible ? "RAM OK" : `Needs ${formatGigabytes(model.minRamBytes)} RAM`,
-              model.recommended ? "Recommended" : model.role === "embedding" ? "Embeddings" : undefined,
-              model.description,
-            ].filter(Boolean);
+          chatModels.map((model) => {
+            const isActive = activeChatModelId !== null
+              ? activeChatModelId === model.id
+              : (model.active || model.state === "active");
             return (
-              <div key={model.id} className="border-t border-border first:border-t-0">
-                <ListRow
-                  title={model.name}
-                  detail={detailParts.join(" · ")}
-                  trailing={<StatusDot status={badge.status} label={badge.label} showLabel />}
-                />
-                {isDownloading ? (
-                  <div className="px-4 pb-2">
-                    <Progress
-                      aria-label={`Downloading ${model.name}`}
-                      value={model.state === "verifying" ? null : progressPct}
-                    />
-                  </div>
-                ) : null}
-                {model.error ? (
-                  <p className="px-4 pb-1 text-caption text-status-error">{model.error}</p>
-                ) : null}
-                <div className="flex flex-wrap gap-2 px-4 pb-3">
-                  {isDownloading ? (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      disabled={busy}
-                      onClick={() => { void iosLocalLlmStore.cancelDownload(model.id); }}
-                    >
-                      Cancel
-                    </Button>
-                  ) : !isDownloaded ? (
-                    <Button
-                      size="sm"
-                      variant={model.recommended ? "primary" : "secondary"}
-                      loading={busy}
-                      disabled={busy || !model.eligible}
-                      onClick={() => { void iosLocalLlmStore.download(model.id); }}
-                    >
-                      {model.state === "partial" || model.state === "cancelled" ? "Resume Download" : "Download"}
-                    </Button>
-                  ) : (
-                    <>
-                      {!model.active && model.role !== "embedding" ? (
-                        <Button
-                          size="sm"
-                          loading={busy}
-                          disabled={busy || !engineAvailable}
-                          onClick={() => {
-                            void iosLocalLlmStore.activate(model.id, model.name).then(onModelChanged);
-                          }}
-                        >
-                          Use Model
-                        </Button>
-                      ) : null}
-                      {model.active ? (
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          loading={busy}
-                          disabled={busy}
-                          onClick={() => {
-                            void iosLocalLlmStore.unload().then(onModelChanged);
-                          }}
-                        >
-                          Unload
-                        </Button>
-                      ) : null}
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() => {
-                          void iosLocalLlmStore.deleteModel(model.id).then(onModelChanged);
-                        }}
-                      >
-                        Delete
-                      </Button>
-                    </>
-                  )}
-                </div>
-              </div>
+              <IOSLocalGgufModelRow
+                key={model.id}
+                model={model}
+                isActive={isActive}
+                isEmbedding={false}
+                busy={storeState.busyModelId === model.id}
+                engineAvailable={engineAvailable}
+                onModelChanged={onModelChanged}
+              />
             );
           })
         )}
       </ListGroup>
+
+      {embeddingModels.length > 0 ? (
+        <ListGroup heading="On-Device Embeddings">
+          <div className="space-y-1 px-4 py-2 text-caption text-muted-foreground">
+            <p>
+              Runs alongside your active chat model (67 MB, 384-d) for Photo Graph and Memory Graph semantic search.
+            </p>
+            {activeEmbeddingModelId ? (
+              <p>
+                Active alongside {activeChatModelId ? "your local chat model" : "Apple Intelligence"} · 384-d Metal vectors enabled.
+              </p>
+            ) : null}
+          </div>
+          {embeddingModels.map((model) => {
+            const isActive = activeEmbeddingModelId !== null
+              ? activeEmbeddingModelId === model.id
+              : (model.active || model.state === "active");
+            return (
+              <IOSLocalGgufModelRow
+                key={model.id}
+                model={model}
+                isActive={isActive}
+                isEmbedding
+                busy={storeState.busyModelId === model.id}
+                engineAvailable={engineAvailable}
+                onModelChanged={onModelChanged}
+              />
+            );
+          })}
+        </ListGroup>
+      ) : null}
     </div>
   );
 }
@@ -599,6 +723,11 @@ function IOSLocalGgufSection({ onModelChanged }: { readonly onModelChanged: () =
 function IOSOnDeviceIntelligenceSection() {
   const engine = iosOnDeviceEngine();
   const initialHost = loadIosAgentHostConfig();
+  const localLlmState = useSyncExternalStore(
+    iosLocalLlmStore.subscribe,
+    iosLocalLlmStore.snapshot,
+    iosLocalLlmStore.snapshot,
+  );
   const [hostMode, setHostMode] = useState(initialHost.mode);
   const [remoteUrl, setRemoteUrl] = useState(initialHost.remoteUrl);
   const [remoteToken, setRemoteToken] = useState("");
@@ -611,6 +740,7 @@ function IOSOnDeviceIntelligenceSection() {
 
   const localLlmBridgePresent = hasIosLocalLlmBridge();
   const qrScannerPresent = hasIosQrScannerBridge();
+  const activeEmbeddingId = localLlmState.status?.activeEmbeddingModelId ?? localLlmState.catalog?.activeEmbeddingModelId ?? null;
 
   const refreshDiagnostics = async () => {
     setBusy(true);
@@ -724,12 +854,16 @@ function IOSOnDeviceIntelligenceSection() {
         />
         <ListRow
           title={overview?.modelEngine ?? engine}
-          detail="Registered as TEXT_SMALL & TEXT_LARGE inside @elizaos/core + Apple NLEmbedding"
+          detail={activeEmbeddingId
+            ? "Registered as TEXT_SMALL & TEXT_LARGE inside @elizaos/core + BGE Small EN v1.5 (384-d)"
+            : "Registered as TEXT_SMALL & TEXT_LARGE inside @elizaos/core + Apple NLEmbedding"}
           trailing={<StatusDot status="ok" label="Model Provider" showLabel />}
         />
         <ListRow
           title="Apple Vision Photo Graph & Safari Co-Pilot"
-          detail="Native iOS SQLite FTS5 + NLEmbedding vectors + Safari Web Extension"
+          detail={activeEmbeddingId
+            ? "Native iOS SQLite FTS5 + BGE Small EN v1.5 (384-d) + Safari Web Extension"
+            : "Native iOS SQLite FTS5 + NLEmbedding vectors + Safari Web Extension"}
           trailing={<StatusDot status="ok" label="Active" showLabel />}
         />
         <div className="flex flex-wrap gap-2 px-4 py-2">

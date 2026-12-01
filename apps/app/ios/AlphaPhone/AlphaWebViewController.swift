@@ -488,6 +488,12 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         OnDeviceVoiceEngine.shared.onEvent = { [weak self] eventName, payload in
             self?.emitEvent(plugin: "AlphaVoiceCloud", event: eventName, payload: payload)
         }
+        syncSemanticVectorEmbedderRegistration()
+        Task { @MainActor [weak self] in
+            if await LocalInferenceCoordinator.shared.ensureEmbeddingModelLoaded(verifyChecksum: false) {
+                self?.syncSemanticVectorEmbedderRegistration()
+            }
+        }
         Task.detached(priority: .background) {
             // Let initial UI load instantly before background maintenance runs.
             try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -562,6 +568,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
     private var localLlmDownloadTasks: [String: Task<Void, Never>] = [:]
     private var localLlmStreamTasks: [String: Task<Void, Never>] = [:]
     private var localLlmLoadingModelId: String?
+    private var localLlmLoadingEmbeddingModelId: String?
     private var localLlmLoadingProgress: Double = 0
     private var lastProgressEmitAt: TimeInterval = 0
     private var lastRecordEmitAt: TimeInterval = 0
@@ -571,6 +578,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
     private static let hostTokenDefaultsKey = "alpha.ios.remoteAgent.token"
     private static let hostNameDefaultsKey = "alpha.ios.remoteAgent.name"
     private static let localLlmActiveModelDefaultsKey = "alpha.ios.localLlm.activeModelId"
+    private static let localLlmActiveEmbeddingDefaultsKey = "alpha.ios.localLlm.activeEmbeddingModelId"
     private let isoFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
@@ -683,6 +691,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             promiseMethods: [
                 "isAvailable",
                 "generate",
+                "generateWithTools",
                 "generateStream",
                 "abort",
                 "embed",
@@ -698,12 +707,40 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 "cancelDownload",
                 "activateModel",
                 "unloadModel",
+                "unloadEmbedding",
                 "deleteModel",
                 "generateStream",
                 "abort",
                 "embed",
             ],
             supportsListeners: true
+        ),
+        PluginDescriptor(
+            name: "ElizaNativeNotifications",
+            promiseMethods: [
+                "requestPermission",
+                "scheduleNotification",
+                "cancelNotification",
+            ],
+            supportsListeners: false
+        ),
+        PluginDescriptor(
+            name: "ElizaNativeCalendar",
+            promiseMethods: [
+                "listEvents",
+                "createEvent",
+            ],
+            supportsListeners: false
+        ),
+        PluginDescriptor(
+            name: "ElizaNativeStore",
+            promiseMethods: [
+                "get",
+                "set",
+                "remove",
+                "listKeys",
+            ],
+            supportsListeners: false
         ),
         PluginDescriptor(
             name: "ElizaQrScanner",
@@ -1339,6 +1376,131 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         activeModelTasks[streamId] = task
     }
 
+    private static func doubleOption(_ options: [String: Any], key: String) -> Double? {
+        if let d = options[key] as? Double, d.isFinite { return d }
+        if let i = options[key] as? Int { return Double(i) }
+        if let i64 = options[key] as? Int64 { return Double(i64) }
+        if let num = options[key] as? NSNumber {
+            let val = num.doubleValue
+            return val.isFinite ? val : nil
+        }
+        if let str = options[key] as? String,
+           let val = Double(str.trimmingCharacters(in: .whitespacesAndNewlines)),
+           val.isFinite {
+            return val
+        }
+        return nil
+    }
+
+    private static func intOption(_ options: [String: Any], key: String) -> Int? {
+        if let i = options[key] as? Int { return i }
+        if let i64 = options[key] as? Int64 { return Int(i64) }
+        if let d = options[key] as? Double, d.isFinite { return Int(d) }
+        if let num = options[key] as? NSNumber { return num.intValue }
+        return nil
+    }
+
+    private func syncSemanticVectorEmbedderRegistration() {
+        if let activeEmbedId = LocalInferenceCoordinator.shared.activeEmbeddingModelId {
+            let label: String
+            if activeEmbedId == LocalLlmCatalog.defaultEmbeddingId {
+                label = "BGE Small EN v1.5"
+            } else if let entry = LocalLlmCatalog.entry(id: activeEmbedId) {
+                label = entry.displayName
+            } else {
+                label = "BGE Small EN v1.5"
+            }
+            SemanticVectorEngine.registerAsyncExternalEmbedder(label: label) { text in
+                let isLoaded = await MainActor.run {
+                    LocalInferenceCoordinator.shared.activeEmbeddingModelId != nil
+                }
+                guard isLoaded else {
+                    SemanticVectorEngine.clearAsyncExternalEmbedder()
+                    return nil
+                }
+                return try? await LocalInferenceCoordinator.shared.embed(text: text)
+            }
+        } else {
+            SemanticVectorEngine.clearAsyncExternalEmbedder()
+        }
+    }
+
+    private func parseIntelligenceChatMessages(from options: [String: Any]) -> [IntelligenceChatMessage] {
+        var messages: [IntelligenceChatMessage] = []
+        if let rawMessages = options["messages"] as? [[String: Any]] {
+            for item in rawMessages {
+                let role = (item["role"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "user"
+                let content = (item["content"] as? String) ?? ""
+                let rawName = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = (rawName?.isEmpty == false) ? rawName : nil
+                let rawToolCallId = (item["toolCallId"] as? String ?? item["tool_call_id"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let toolCallId = (rawToolCallId?.isEmpty == false) ? rawToolCallId : nil
+                var toolCalls: [IntelligenceToolCall] = []
+                if let rawCalls = item["toolCalls"] as? [[String: Any]] {
+                    for call in rawCalls {
+                        guard let callName = (call["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !callName.isEmpty else {
+                            continue
+                        }
+                        let callId = ((call["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+                            .flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
+                        let argsJSON: String
+                        if let jsonStr = call["argumentsJSON"] as? String {
+                            argsJSON = jsonStr
+                        } else if let argsDict = call["arguments"] as? [String: Any] {
+                            argsJSON = Self.safeJSONString(argsDict, fallback: "{}")
+                        } else {
+                            argsJSON = "{}"
+                        }
+                        toolCalls.append(IntelligenceToolCall(id: callId, name: callName, argumentsJSON: argsJSON))
+                    }
+                }
+                messages.append(
+                    IntelligenceChatMessage(
+                        role: role,
+                        content: content,
+                        name: name,
+                        toolCallId: toolCallId,
+                        toolCalls: toolCalls
+                    )
+                )
+            }
+        }
+        let directPrompt = (options["prompt"] as? String) ?? ""
+        if messages.isEmpty && !directPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            messages.append(IntelligenceChatMessage(role: "user", content: directPrompt))
+        }
+        return messages
+    }
+
+    private func parseIntelligenceToolDefinitions(from options: [String: Any]) -> [IntelligenceToolDefinition] {
+        guard let rawTools = options["tools"] as? [[String: Any]] else { return [] }
+        var definitions: [IntelligenceToolDefinition] = []
+        for item in rawTools {
+            let fnObj = (item["function"] as? [String: Any]) ?? item
+            guard let name = (fnObj["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty else {
+                continue
+            }
+            let description = (fnObj["description"] as? String) ?? ""
+            if let paramsJSON = fnObj["parametersJSON"] as? String {
+                definitions.append(
+                    IntelligenceToolDefinition(name: name, description: description, parametersJSON: paramsJSON)
+                )
+            } else if let paramsDict = fnObj["parameters"] as? [String: Any] {
+                definitions.append(
+                    IntelligenceToolDefinition(name: name, description: description, parameters: paramsDict)
+                )
+            } else {
+                definitions.append(
+                    IntelligenceToolDefinition(name: name, description: description, parametersJSON: "{}")
+                )
+            }
+        }
+        return definitions
+    }
+
     private func serializeLocalLlmCatalog() -> [String: Any] {
         let coordinator = LocalInferenceCoordinator.shared
         let snapshot = coordinator.catalog()
@@ -1347,13 +1509,21 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
 
         let serializedModels: [[String: Any]] = snapshot.models.map { info in
             let entry = info.entry
-            let isActive = status.activeModelId == entry.id || status.loadedEmbeddingModelId == entry.id
+            let isActive: Bool
+            let isLoading: Bool
+            if entry.role == .embedding {
+                isActive = status.activeEmbeddingModelId == entry.id || status.loadedEmbeddingModelId == entry.id
+                isLoading = localLlmLoadingEmbeddingModelId == entry.id
+            } else {
+                isActive = status.activeModelId == entry.id
+                isLoading = localLlmLoadingModelId == entry.id
+            }
             let track = localLlmDownloads[entry.id]
 
             let state: String
             if isActive {
                 state = "active"
-            } else if localLlmLoadingModelId == entry.id {
+            } else if isLoading {
                 state = "loading"
             } else if let track, track.phase == "downloading" || track.phase == "verifying" {
                 state = track.phase
@@ -1412,6 +1582,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             ]
         }
 
+        let effectiveEmbeddingStatus = localLlmLoadingEmbeddingModelId != nil ? "loading" : status.activeEmbeddingStatus
         return [
             "defaultModelId": snapshot.defaultModelId,
             "defaultEmbeddingId": snapshot.defaultEmbeddingId,
@@ -1424,6 +1595,9 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             "supportsGPUOffload": status.supportsGPUOffload,
             "engineVersion": status.engineVersion,
             "activeModelId": status.activeModelId ?? NSNull(),
+            "activeEmbeddingModelId": status.activeEmbeddingModelId ?? NSNull(),
+            "activeEmbeddingStatus": effectiveEmbeddingStatus,
+            "loadedEmbeddingModelId": status.loadedEmbeddingModelId ?? NSNull(),
             "models": serializedModels,
         ]
     }
@@ -1439,6 +1613,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             effectiveState = status.activeStatus
             loadingProgress = status.activeModelId != nil ? 1.0 : 0.0
         }
+        let effectiveEmbeddingStatus = localLlmLoadingEmbeddingModelId != nil ? "loading" : status.activeEmbeddingStatus
         return [
             "engineAvailable": status.engineLinked,
             "engineReady": status.engineReady,
@@ -1446,6 +1621,9 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             "engineVersion": status.engineVersion,
             "activeModelId": status.activeModelId ?? NSNull(),
             "savedModelId": UserDefaults.standard.string(forKey: Self.localLlmActiveModelDefaultsKey) ?? NSNull(),
+            "activeEmbeddingModelId": status.activeEmbeddingModelId ?? NSNull(),
+            "activeEmbeddingStatus": effectiveEmbeddingStatus,
+            "savedEmbeddingModelId": UserDefaults.standard.string(forKey: Self.localLlmActiveEmbeddingDefaultsKey) ?? NSNull(),
             "loadedEmbeddingModelId": status.loadedEmbeddingModelId ?? NSNull(),
             "state": effectiveState,
             "loadingProgress": loadingProgress,
@@ -1508,6 +1686,13 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                         ])
                     }
                 }
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    if entry.role == .embedding, let activeEmbedId = LocalInferenceCoordinator.shared.activeEmbeddingModelId {
+                        UserDefaults.standard.set(activeEmbedId, forKey: Self.localLlmActiveEmbeddingDefaultsKey)
+                        self.syncSemanticVectorEmbedderRegistration()
+                    }
+                }
             } catch {
                 await MainActor.run { [weak self] in
                     guard let self else { return }
@@ -1538,7 +1723,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 }
             }
             await MainActor.run { [weak self] in
-                self?.localLlmDownloadTasks.removeValue(forKey: modelId)
+                _ = self?.localLlmDownloadTasks.removeValue(forKey: modelId)
             }
         }
         localLlmDownloadTasks[modelId] = task
@@ -1551,9 +1736,40 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             for item in rawMessages {
                 let role = (item["role"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "user"
                 let content = (item["content"] as? String) ?? ""
-                let name = item["name"] as? String
-                let toolCallId = item["toolCallId"] as? String ?? item["tool_call_id"] as? String
-                messages.append(LocalChatMessage(role: role, content: content, name: name, toolCallId: toolCallId))
+                let rawName = (item["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = (rawName?.isEmpty == false) ? rawName : nil
+                let rawToolCallId = (item["toolCallId"] as? String ?? item["tool_call_id"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let toolCallId = (rawToolCallId?.isEmpty == false) ? rawToolCallId : nil
+                var toolCalls: [LocalToolCall] = []
+                if let rawCalls = item["toolCalls"] as? [[String: Any]] {
+                    for call in rawCalls {
+                        guard let callName = (call["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !callName.isEmpty else {
+                            continue
+                        }
+                        let callId = ((call["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+                            .flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
+                        let argsJSON: String
+                        if let jsonStr = call["argumentsJSON"] as? String {
+                            argsJSON = jsonStr
+                        } else if let argsDict = call["arguments"] as? [String: Any] {
+                            argsJSON = Self.safeJSONString(argsDict, fallback: "{}")
+                        } else {
+                            argsJSON = "{}"
+                        }
+                        toolCalls.append(LocalToolCall(id: callId, name: callName, argumentsJSON: argsJSON))
+                    }
+                }
+                messages.append(
+                    LocalChatMessage(
+                        role: role,
+                        content: content,
+                        name: name,
+                        toolCallId: toolCallId,
+                        toolCalls: toolCalls
+                    )
+                )
             }
         }
         let systemPrompt = (options["systemPrompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1591,8 +1807,8 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
     private func startLocalLlmStream(streamId: String, options: [String: Any]) {
         let messages = parseLocalChatMessages(from: options)
         let tools = parseLocalToolSpecs(from: options)
-        let maxTokens = (options["maxTokens"] as? Int) ?? 1_024
-        let temperature = (options["temperature"] as? Double) ?? 0.2
+        let maxTokens = Self.intOption(options, key: "maxTokens") ?? 1_024
+        let temperature = Self.doubleOption(options, key: "temperature") ?? 0.2
 
         let task = Task { [weak self] in
             let coordinator = LocalInferenceCoordinator.shared
@@ -2372,10 +2588,13 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             let captureId = (options["captureId"] as? String) ?? UUID().uuidString
             let bargeIn = (options["bargeIn"] as? Bool) ?? true
             let res = await OnDeviceVoiceEngine.shared.startLiveCapture(captureId: captureId, bargeIn: bargeIn)
+            let cap = OnDeviceVoiceEngine.shared.voiceCapability
             return [
                 "captureId": res.captureId,
                 "nativeAsr": res.nativeAsr,
                 "echoCancelled": res.echoCancelled,
+                "fullDuplexBargeIn": cap.fullDuplexBargeIn,
+                "hardwareVoiceProcessing": cap.hardwareVoiceProcessing,
             ]
         case ("AlphaVoiceCloud", "stopLiveCapture"):
             let captureId = (options["captureId"] as? String) ?? ""
@@ -2439,8 +2658,8 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         case ("AppleFoundationModel", "generate"):
             let systemPrompt = (options["systemPrompt"] as? String) ?? ""
             let prompt = (options["prompt"] as? String) ?? ""
-            let maxTokens = options["maxTokens"] as? Int
-            let temperature = options["temperature"] as? Double
+            let maxTokens = Self.intOption(options, key: "maxTokens")
+            let temperature = Self.doubleOption(options, key: "temperature")
             let res = await OnDeviceIntelligence.streamModelCompletion(
                 systemPrompt: systemPrompt,
                 prompt: prompt,
@@ -2454,12 +2673,39 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 "available": res.available,
                 "finishReason": res.finishReason,
             ]
+        case ("AppleFoundationModel", "generateWithTools"):
+            let systemPrompt = (options["systemPrompt"] as? String) ?? ""
+            let messages = parseIntelligenceChatMessages(from: options)
+            let tools = parseIntelligenceToolDefinitions(from: options)
+            let maxTokens = Self.intOption(options, key: "maxTokens")
+            let temperature = Self.doubleOption(options, key: "temperature")
+            let res = await OnDeviceIntelligence.generateWithTools(
+                systemPrompt: systemPrompt,
+                messages: messages,
+                tools: tools,
+                maxTokens: maxTokens,
+                temperature: temperature
+            )
+            let serializedCalls: [[String: Any]] = res.toolCalls.map { call in
+                [
+                    "id": call.id,
+                    "name": call.name,
+                    "argumentsJSON": call.argumentsJSON,
+                ]
+            }
+            return [
+                "text": res.text,
+                "toolCalls": serializedCalls,
+                "engine": res.engine,
+                "available": res.available,
+                "finishReason": res.finishReason,
+            ]
         case ("AppleFoundationModel", "generateStream"):
             let streamId = (options["id"] as? String) ?? UUID().uuidString
             let systemPrompt = (options["systemPrompt"] as? String) ?? ""
             let prompt = (options["prompt"] as? String) ?? ""
-            let maxTokens = options["maxTokens"] as? Int
-            let temperature = options["temperature"] as? Double
+            let maxTokens = Self.intOption(options, key: "maxTokens")
+            let temperature = Self.doubleOption(options, key: "temperature")
             startFoundationModelStream(
                 streamId: streamId,
                 systemPrompt: systemPrompt,
@@ -2475,7 +2721,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             return ["aborted": true]
         case ("AppleFoundationModel", "embed"):
             let text = (options["text"] as? String) ?? ""
-            return ["vector": OnDeviceIntelligence.embedText(text)]
+            return ["vector": await OnDeviceIntelligence.embedTextAsync(text)]
 
         case ("ElizaLocalLlm", "getCatalog"):
             return serializeLocalLlmCatalog()
@@ -2502,32 +2748,73 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             return ["ok": true, "cancelled": cancelled, "modelId": modelId]
         case ("ElizaLocalLlm", "activateModel"):
             let modelId = ((options["modelId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            localLlmLoadingModelId = modelId
-            localLlmLoadingProgress = 0.25
+            let entry = LocalLlmCatalog.entry(id: modelId)
+            let isEmbedding = entry?.role == .embedding
+            if isEmbedding {
+                localLlmLoadingEmbeddingModelId = modelId
+            } else {
+                localLlmLoadingModelId = modelId
+                localLlmLoadingProgress = 0.25
+            }
             do {
                 let res = try await LocalInferenceCoordinator.shared.activate(modelId: modelId)
-                localLlmLoadingModelId = nil
-                localLlmLoadingProgress = 1.0
-                if let entry = LocalLlmCatalog.entry(id: modelId), entry.role == .chat {
-                    UserDefaults.standard.set(res.modelId, forKey: Self.localLlmActiveModelDefaultsKey)
+                if isEmbedding {
+                    localLlmLoadingEmbeddingModelId = nil
+                    UserDefaults.standard.set(res.modelId, forKey: Self.localLlmActiveEmbeddingDefaultsKey)
+                    syncSemanticVectorEmbedderRegistration()
+                } else {
+                    localLlmLoadingModelId = nil
+                    localLlmLoadingProgress = 1.0
+                    if entry?.role == .chat {
+                        UserDefaults.standard.set(res.modelId, forKey: Self.localLlmActiveModelDefaultsKey)
+                    }
                 }
                 return [
                     "ok": res.ok,
                     "modelId": res.modelId,
+                    "role": entry?.role.rawValue ?? "chat",
                     "state": res.activeStatus,
                     "contextLength": res.loadedContextLength,
                     "gpuLayers": res.gpuLayers,
                 ]
             } catch {
-                localLlmLoadingModelId = nil
-                localLlmLoadingProgress = 0.0
+                if isEmbedding {
+                    localLlmLoadingEmbeddingModelId = nil
+                } else {
+                    localLlmLoadingModelId = nil
+                    localLlmLoadingProgress = 0.0
+                }
                 throw error
             }
+        case ("ElizaLocalLlm", "unloadEmbedding"):
+            await LocalInferenceCoordinator.shared.unloadEmbedding()
+            localLlmLoadingEmbeddingModelId = nil
+            UserDefaults.standard.removeObject(forKey: Self.localLlmActiveEmbeddingDefaultsKey)
+            syncSemanticVectorEmbedderRegistration()
+            return ["ok": true]
         case ("ElizaLocalLlm", "unloadModel"):
-            await LocalInferenceCoordinator.shared.unload()
-            localLlmLoadingModelId = nil
-            localLlmLoadingProgress = 0.0
-            UserDefaults.standard.removeObject(forKey: Self.localLlmActiveModelDefaultsKey)
+            let roleArg = (options["role"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let modelIdArg = (options["modelId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let requestedEntry = modelIdArg.flatMap { LocalLlmCatalog.entry(id: $0) }
+            if roleArg == "embedding" || requestedEntry?.role == .embedding {
+                await LocalInferenceCoordinator.shared.unloadEmbedding()
+                localLlmLoadingEmbeddingModelId = nil
+                UserDefaults.standard.removeObject(forKey: Self.localLlmActiveEmbeddingDefaultsKey)
+                syncSemanticVectorEmbedderRegistration()
+            } else if roleArg == "all" {
+                await LocalInferenceCoordinator.shared.unload()
+                localLlmLoadingModelId = nil
+                localLlmLoadingEmbeddingModelId = nil
+                localLlmLoadingProgress = 0.0
+                UserDefaults.standard.removeObject(forKey: Self.localLlmActiveModelDefaultsKey)
+                UserDefaults.standard.removeObject(forKey: Self.localLlmActiveEmbeddingDefaultsKey)
+                syncSemanticVectorEmbedderRegistration()
+            } else {
+                await LocalInferenceCoordinator.shared.unloadChat()
+                localLlmLoadingModelId = nil
+                localLlmLoadingProgress = 0.0
+                UserDefaults.standard.removeObject(forKey: Self.localLlmActiveModelDefaultsKey)
+            }
             return ["ok": true]
         case ("ElizaLocalLlm", "deleteModel"):
             let modelId = ((options["modelId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2537,6 +2824,10 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             if UserDefaults.standard.string(forKey: Self.localLlmActiveModelDefaultsKey) == modelId {
                 UserDefaults.standard.removeObject(forKey: Self.localLlmActiveModelDefaultsKey)
             }
+            if UserDefaults.standard.string(forKey: Self.localLlmActiveEmbeddingDefaultsKey) == modelId {
+                UserDefaults.standard.removeObject(forKey: Self.localLlmActiveEmbeddingDefaultsKey)
+            }
+            syncSemanticVectorEmbedderRegistration()
             return ["ok": true, "modelId": modelId]
         case ("ElizaLocalLlm", "generateStream"):
             let streamId = (options["streamId"] as? String) ?? (options["id"] as? String) ?? UUID().uuidString
@@ -2552,7 +2843,86 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         case ("ElizaLocalLlm", "embed"):
             let text = (options["text"] as? String) ?? ""
             let vector = try await LocalInferenceCoordinator.shared.embed(text: text)
+            syncSemanticVectorEmbedderRegistration()
             return ["vector": vector.map { Double($0) }]
+
+        case ("ElizaNativeNotifications", "requestPermission"):
+            let granted = await NativeNotificationScheduler.shared.requestPermission()
+            return ["granted": granted]
+        case ("ElizaNativeNotifications", "scheduleNotification"):
+            let id = (options["id"] as? String) ?? ""
+            let title = (options["title"] as? String) ?? ""
+            let body = (options["body"] as? String) ?? ""
+            let fireAtMs = Self.doubleOption(options, key: "fireAtMs") ?? 0
+            let ok = await NativeNotificationScheduler.shared.scheduleNotification(
+                id: id,
+                title: title,
+                body: body,
+                fireAtMs: fireAtMs
+            )
+            return ["ok": ok]
+        case ("ElizaNativeNotifications", "cancelNotification"):
+            let id = (options["id"] as? String) ?? ""
+            let ok = await NativeNotificationScheduler.shared.cancelNotification(id: id)
+            return ["ok": ok]
+
+        case ("ElizaNativeCalendar", "listEvents"):
+            let nowMs = Date().timeIntervalSince1970 * 1000.0
+            let startMs = Self.doubleOption(options, key: "startMs") ?? nowMs
+            let endMs = Self.doubleOption(options, key: "endMs") ?? (startMs + 30.0 * 86_400_000.0)
+            let limit = Self.intOption(options, key: "limit") ?? 50
+            let res = await NativeCalendarBridge.shared.listEvents(
+                startMs: startMs,
+                endMs: endMs,
+                limit: limit
+            )
+            return [
+                "available": res.available,
+                "events": res.events,
+            ]
+        case ("ElizaNativeCalendar", "createEvent"):
+            let title = (options["title"] as? String) ?? ""
+            let startMs = Self.doubleOption(options, key: "startMs") ?? Double.nan
+            let endMs = Self.doubleOption(options, key: "endMs") ?? Double.nan
+            let location = options["location"] as? String
+            let notes = options["notes"] as? String
+            let res = await NativeCalendarBridge.shared.createEvent(
+                title: title,
+                startMs: startMs,
+                endMs: endMs,
+                location: location,
+                notes: notes
+            )
+            var payload: [String: Any] = ["ok": res.ok]
+            if let id = res.id {
+                payload["id"] = id
+            }
+            if let error = res.error {
+                payload["error"] = error
+            }
+            return payload
+
+        case ("ElizaNativeStore", "get"):
+            let key = (options["key"] as? String) ?? ""
+            guard !key.isEmpty else { return ["value": NSNull()] as [String: Any] }
+            let value = NativeAgentStoreBridge.shared.get(key: key)
+            let payload: [String: Any] = ["value": value ?? NSNull()]
+            return payload
+        case ("ElizaNativeStore", "set"):
+            let key = (options["key"] as? String) ?? ""
+            let value = (options["value"] as? String) ?? ""
+            guard !key.isEmpty else { return ["ok": false] }
+            let ok = NativeAgentStoreBridge.shared.set(key: key, value: value)
+            return ["ok": ok]
+        case ("ElizaNativeStore", "remove"):
+            let key = (options["key"] as? String) ?? ""
+            guard !key.isEmpty else { return ["ok": false] }
+            let ok = NativeAgentStoreBridge.shared.remove(key: key)
+            return ["ok": ok]
+        case ("ElizaNativeStore", "listKeys"):
+            let prefix = (options["prefix"] as? String) ?? ""
+            let keys = NativeAgentStoreBridge.shared.listKeys(prefix: prefix)
+            return ["keys": keys]
 
         case ("ElizaQrScanner", "isAvailable"):
             return ["available": AVCaptureDevice.default(for: .video) != nil]

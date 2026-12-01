@@ -42,6 +42,12 @@
   <string>Alpha transcribes your voice on-device so you can talk naturally to Ask Alpha and dictate notes privately.</string>
   <key>NSCameraUsageDescription</key>
   <string>Alpha uses the camera for photo capture and on-device OCR.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>Alpha reads and creates calendar events privately on-device when you ask about your schedule or book meetings.</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>Alpha reads and creates calendar events privately on-device when you ask about your schedule or book meetings.</string>
+  <key>NSRemindersFullAccessUsageDescription</key>
+  <string>Alpha accesses reminders on-device when you ask to view or manage your tasks.</string>
   <key>UIBackgroundModes</key>
   <array>
     <string>processing</string>

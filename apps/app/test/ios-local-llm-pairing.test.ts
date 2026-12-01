@@ -43,7 +43,10 @@ function createFakeFoundationModel(calls: string[]): AppleFoundationModelPlugin 
       return Promise.resolve({ id: options.id, started: true });
     },
     abort: () => Promise.resolve({ aborted: true }),
-    embed: () => Promise.resolve({ vector: [0.1, 0.2, 0.3] }),
+    embed: () => {
+      calls.push("afm.embed");
+      return Promise.resolve({ vector: [0.1, 0.2, 0.3] });
+    },
     addListener: (eventName, listener) => {
       const set = listeners.get(eventName) ?? new Set();
       set.add(listener);
@@ -61,15 +64,18 @@ function createFakeFoundationModel(calls: string[]): AppleFoundationModelPlugin 
 function createFakeLocalLlm(options: {
   readonly status: ElizaLocalLlmStatusResponse;
   readonly calls: string[];
+  readonly capturedSystems?: string[];
   readonly abortedStreamIds?: string[];
   readonly emitError?: boolean;
   readonly hangUntilAbort?: { onStart?: (streamId: string) => void };
-  readonly toolCalls?: ReadonlyArray<Record<string, unknown>>;
+  readonly toolCallsOnFirstStep?: ReadonlyArray<Record<string, unknown>>;
+  readonly embedVector?: readonly number[];
 }): ElizaLocalLlmPlugin {
   const listeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
   const emit = (event: string, payload: Record<string, unknown>) => {
     for (const fn of listeners.get(event) ?? []) fn(payload);
   };
+  let stepCount = 0;
   return {
     getCatalog: () => Promise.resolve({
       models: [
@@ -99,7 +105,9 @@ function createFakeLocalLlm(options: {
     unloadModel: () => Promise.resolve({ ok: true }),
     deleteModel: () => Promise.resolve({ ok: true }),
     generateStream: (req) => {
+      stepCount += 1;
       options.calls.push(`gguf.stream:${req.streamId}`);
+      if (req.systemPrompt) options.capturedSystems?.push(req.systemPrompt);
       if (options.hangUntilAbort) {
         emit("streamDelta", { streamId: req.streamId, delta: "Metal partial ", text: "Metal partial " });
         options.hangUntilAbort.onStart?.(req.streamId);
@@ -109,14 +117,25 @@ function createFakeLocalLlm(options: {
         emit("streamError", { streamId: req.streamId, error: "Metal context lost" });
         return Promise.resolve({ streamId: req.streamId, started: true });
       }
+      if (stepCount === 1 && options.toolCallsOnFirstStep && options.toolCallsOnFirstStep.length > 0) {
+        emit("streamDone", {
+          streamId: req.streamId,
+          modelId: options.status.activeModelId ?? "qwen3.5-4b-q4",
+          text: "",
+          toolCalls: options.toolCallsOnFirstStep,
+          finishReason: "tool_calls",
+          aborted: false,
+        });
+        return Promise.resolve({ streamId: req.streamId, started: true });
+      }
       emit("streamDelta", { streamId: req.streamId, delta: "Qwen ", text: "Qwen " });
       emit("streamDelta", { streamId: req.streamId, delta: "on Metal.", text: "Qwen on Metal." });
       emit("streamDone", {
         streamId: req.streamId,
         modelId: options.status.activeModelId ?? "qwen3.5-4b-q4",
         text: "Qwen on Metal.",
-        toolCalls: options.toolCalls ?? [],
-        finishReason: options.toolCalls && options.toolCalls.length > 0 ? "tool_calls" : "stop",
+        toolCalls: [],
+        finishReason: "stop",
         aborted: false,
       });
       return Promise.resolve({ streamId: req.streamId, started: true });
@@ -125,7 +144,10 @@ function createFakeLocalLlm(options: {
       options.abortedStreamIds?.push(streamId);
       return Promise.resolve({ aborted: true });
     },
-    embed: () => Promise.resolve({ vector: [0.5, 0.5] }),
+    embed: () => {
+      options.calls.push("gguf.embed");
+      return Promise.resolve({ vector: options.embedVector ?? [0.5, 0.5] });
+    },
     addListener: (eventName, listener) => {
       const set = listeners.get(eventName) ?? new Set();
       set.add(listener);
@@ -141,8 +163,9 @@ function createFakeLocalLlm(options: {
 }
 
 describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
-  it("routes generation and streaming through ElizaLocalLlm when an active GGUF model is loaded", async () => {
+  it("routes generation, tool execution, streaming, and dynamic system prompt through ElizaLocalLlm when an active GGUF model is loaded", async () => {
     const calls: string[] = [];
+    const capturedSystems: string[] = [];
     const localLlm = createFakeLocalLlm({
       status: {
         engineAvailable: true,
@@ -152,12 +175,13 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
         error: null,
       },
       calls,
-      toolCalls: [
+      capturedSystems,
+      toolCallsOnFirstStep: [
         {
           id: "call_local_1",
-          name: "LOOKUP_WEATHER",
-          argumentsJSON: "{\"city\":\"San Francisco\"}",
-          arguments: { city: "San Francisco" },
+          name: "CLOCK_STATE",
+          argumentsJSON: "{}",
+          arguments: {},
         },
       ],
     });
@@ -180,13 +204,15 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
       {
         method: "POST",
         path: "/api/conversations/conv-gguf/messages/stream",
-        body: { text: "What is the weather in San Francisco?" },
+        body: { text: "What time is it?" },
       },
       (chunk) => chunks.push(chunk),
     );
 
     expect(calls.some((entry) => entry.startsWith("gguf.stream:"))).toBe(true);
     expect(calls.some((entry) => entry.startsWith("afm."))).toBe(false);
+    expect(capturedSystems[0]).toContain("Qwen 3.5 4B (Local Metal GGUF)");
+    expect(capturedSystems[0]).not.toContain("Apple FoundationModels");
 
     const events = chunks
       .map((line) => line.replace(/^data:\s*/, "").trim())
@@ -200,11 +226,66 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
     };
     expect(done.fullText).toBe("Qwen on Metal.");
     expect(done.actionResults).toHaveLength(1);
-    expect(done.actionResults[0]?.action).toBe("LOOKUP_WEATHER");
+    expect(done.actionResults[0]?.action).toBe("CLOCK_STATE");
     expect(done.actionResults[0]?.data.toolCallId).toBe("call_local_1");
 
     const catalogRes = await host.request({ method: "GET", path: "/api/alpha/local-llm/catalog" });
     expect((catalogRes.data as { readonly activeModelId: string }).activeModelId).toBe("qwen3.5-4b-q4");
+  });
+
+  it("prefers ElizaLocalLlm.embed (bge-small-en-v1.5) over AppleFoundationModel.embed with clean fallback", async () => {
+    const callsBoth: string[] = [];
+    const bgeVector = Array.from({ length: 8 }, (_, idx) => (idx + 1) * 0.125);
+    const hostPreferBge = new IosElizaAgentHost({
+      foundationModel: createFakeFoundationModel(callsBoth),
+      localLlm: createFakeLocalLlm({
+        status: {
+          engineAvailable: true,
+          activeModelId: "gemma-4-e2b-it-q4",
+          state: "ready",
+          loadingProgress: 1,
+          error: null,
+        },
+        calls: callsBoth,
+        embedVector: bgeVector,
+      }),
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+
+    const rtBge = await hostPreferBge.ensureRuntime();
+    const bgeOut = await rtBge.useModel("TEXT_EMBEDDING", { text: "semantic memory" });
+    expect(bgeOut).toEqual(bgeVector);
+    expect(callsBoth).toContain("gguf.embed");
+    expect(callsBoth).not.toContain("afm.embed");
+
+    const callsFallback: string[] = [];
+    const hostFallbackNl = new IosElizaAgentHost({
+      foundationModel: createFakeFoundationModel(callsFallback),
+      localLlm: createFakeLocalLlm({
+        status: {
+          engineAvailable: true,
+          activeModelId: null,
+          state: "idle",
+          loadingProgress: 0,
+          error: null,
+        },
+        calls: callsFallback,
+        embedVector: [],
+      }),
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+
+    const rtNl = await hostFallbackNl.ensureRuntime();
+    const nlOut = await rtNl.useModel("TEXT_EMBEDDING", { text: "fallback embedding" });
+    expect(nlOut).toEqual([0.1, 0.2, 0.3]);
+    expect(callsFallback).toContain("gguf.embed");
+    expect(callsFallback).toContain("afm.embed");
   });
 
   it("propagates AbortSignal to ElizaLocalLlm.abort during active Metal streaming", async () => {
@@ -301,7 +382,7 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
       },
       (chunk) => chunks.push(chunk),
     );
-    expect(callsNoActive.some((entry) => entry.startsWith("gguf."))).toBe(false);
+    expect(callsNoActive.some((entry) => entry.startsWith("gguf.stream:"))).toBe(false);
     expect(callsNoActive.some((entry) => entry.startsWith("afm.stream:"))).toBe(true);
     expect(chunks.some((c) => c.includes("Apple Intelligence reply."))).toBe(true);
 
@@ -330,7 +411,7 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
       body: { text: "Say hi" },
     });
     expect((replyUnavailable.data as { readonly text: string }).text).toBe("Fallback reply from Apple FoundationModels.");
-    expect(callsUnavailable.some((entry) => entry.startsWith("gguf."))).toBe(false);
+    expect(callsUnavailable.some((entry) => entry.startsWith("gguf.stream:"))).toBe(false);
 
     const callsStreamError: string[] = [];
     const hostStreamError = new IosElizaAgentHost({

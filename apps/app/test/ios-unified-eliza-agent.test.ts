@@ -17,28 +17,40 @@ import {
   type AppleFoundationModelPlugin,
 } from "../src/platform/index.vibe";
 
-function createFakeFoundationModel(capturedPrompts: Array<{ readonly systemPrompt?: string; readonly prompt: string }>): AppleFoundationModelPlugin {
+function createFakeFoundationModel(
+  capturedPrompts: Array<{ readonly systemPrompt?: string; readonly prompt: string }>,
+  options?: {
+    readonly onGenerate?: (prompt: string, systemPrompt?: string) => string | undefined;
+    readonly onStream?: (prompt: string, systemPrompt?: string) => readonly string[] | undefined;
+  },
+): AppleFoundationModelPlugin {
   const listeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
   return {
     isAvailable: () => Promise.resolve({ available: true, engine: "Apple FoundationModels (On-Device)", modelId: "apple-foundation-models" }),
-    generate: (options) => {
-      capturedPrompts.push({ systemPrompt: options.systemPrompt, prompt: options.prompt });
+    generate: (req) => {
+      capturedPrompts.push({ systemPrompt: req.systemPrompt, prompt: req.prompt });
+      const custom = options?.onGenerate?.(req.prompt, req.systemPrompt);
       return Promise.resolve({
-        text: "Grounded reply from Apple FoundationModels via @elizaos/core.",
+        text: custom ?? "Grounded reply from Apple FoundationModels via @elizaos/core.",
         engine: "Apple FoundationModels (On-Device)",
         available: true,
         finishReason: "stop",
       });
     },
-    generateStream: (options) => {
-      capturedPrompts.push({ systemPrompt: options.systemPrompt, prompt: options.prompt });
+    generateStream: (req) => {
+      capturedPrompts.push({ systemPrompt: req.systemPrompt, prompt: req.prompt });
       const emit = (event: string, payload: Record<string, unknown>) => {
         for (const fn of listeners.get(event) ?? []) fn(payload);
       };
-      emit("streamDelta", { id: options.id, delta: "You spent ", text: "You spent " });
-      emit("streamDelta", { id: options.id, delta: "$42 at Blue Bottle.", text: "You spent $42 at Blue Bottle." });
-      emit("streamDone", { id: options.id, text: "You spent $42 at Blue Bottle.", available: true, finishReason: "stop" });
-      return Promise.resolve({ id: options.id, started: true });
+      const customChunks = options?.onStream?.(req.prompt, req.systemPrompt);
+      const chunks = customChunks ?? ["You spent ", "$42 at Blue Bottle."];
+      let full = "";
+      for (const delta of chunks) {
+        full += delta;
+        emit("streamDelta", { id: req.id, delta, text: full });
+      }
+      emit("streamDone", { id: req.id, text: full, available: true, finishReason: "stop" });
+      return Promise.resolve({ id: req.id, started: true });
     },
     abort: () => Promise.resolve({ aborted: true }),
     embed: () => Promise.resolve({ vector: [0.25, 0.5, 0.75] }),
@@ -56,10 +68,13 @@ function createFakeFoundationModel(capturedPrompts: Array<{ readonly systemPromp
   };
 }
 
-function makeFreshHost() {
+function makeFreshHost(modelOptions?: {
+  readonly onGenerate?: (prompt: string, systemPrompt?: string) => string | undefined;
+  readonly onStream?: (prompt: string, systemPrompt?: string) => readonly string[] | undefined;
+}) {
   const capturedPrompts: Array<{ readonly systemPrompt?: string; readonly prompt: string }> = [];
   const host = new IosElizaAgentHost({
-    foundationModel: createFakeFoundationModel(capturedPrompts),
+    foundationModel: createFakeFoundationModel(capturedPrompts, modelOptions),
     photoGraph: {
       searchMemory: () => Promise.resolve({
         records: [
@@ -103,17 +118,54 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
         "alpha-reminders",
         "alpha-photo-memory",
         "alpha-safari-copilot",
+        "alpha-calendar",
       ]),
     );
-    expect(diag.actions).toEqual(expect.arrayContaining(["VIEWS", "CREATE_NOTE", "SET_TIMER", "SET_ALARM", "CREATE_REMINDER"]));
+    expect(diag.actions).toEqual(
+      expect.arrayContaining([
+        "VIEWS",
+        "NOTES_LIST",
+        "NOTES_GET",
+        "NOTES_CREATE",
+        "NOTES_UPDATE",
+        "NOTES_DELETE",
+        "CLOCK_STATE",
+        "CLOCK_TIMER",
+        "CLOCK_ALARM",
+        "REMINDERS_LIST",
+        "REMINDERS_CREATE",
+        "REMINDERS_COMPLETE",
+        "REMINDERS_DELETE",
+        "MEMORY_GRAPH_SEARCH",
+        "MEMORY_GRAPH_INSIGHTS",
+        "MEMORY_GRAPH_ASK",
+        "SAFARI_COPILOT_STATUS",
+        "SAFARI_COPILOT_PAGES",
+        "CALENDAR_LIST",
+        "CALENDAR_CREATE",
+      ]),
+    );
 
     const rt = await host.ensureRuntime();
     const embedding = await rt.useModel("TEXT_EMBEDDING", { text: "espresso" });
     expect(embedding).toEqual([0.25, 0.5, 0.75]);
   });
 
-  it("streams tokens from Apple FoundationModels via @elizaos/core useModel with intent-gated Photo Graph and Safari context", async () => {
-    const { host, capturedPrompts } = makeFreshHost();
+  it("streams tokens from Apple FoundationModels via @elizaos/core useModel and calls Photo Graph and Safari tools on demand", async () => {
+    const { host, capturedPrompts } = makeFreshHost({
+      onStream: (prompt) => {
+        if (!prompt.includes("Tool Result (MEMORY_GRAPH_SEARCH)")) {
+          return [JSON.stringify({ tool_calls: [{ name: "MEMORY_GRAPH_SEARCH", arguments: { query: "coffee" } }] })];
+        }
+        return ["You spent ", "$42 at Blue Bottle."];
+      },
+      onGenerate: (prompt) => {
+        if (!prompt.includes("Tool Result (SAFARI_COPILOT_STATUS)")) {
+          return JSON.stringify({ tool_calls: [{ name: "SAFARI_COPILOT_STATUS", arguments: {} }] });
+        }
+        return "Your active Safari tab is Airbnb Listing.";
+      },
+    });
     const chunks: string[] = [];
     await host.stream(
       {
@@ -124,31 +176,71 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
       (chunk) => chunks.push(chunk),
     );
 
-    expect(capturedPrompts.length).toBeGreaterThan(0);
-    expect(capturedPrompts[0]?.prompt).toContain("Blue Bottle Coffee");
-    expect(capturedPrompts[0]?.prompt).toContain("7469 indexed items");
-    expect(capturedPrompts[0]?.prompt).not.toContain("Airbnb Listing");
+    expect(capturedPrompts.length).toBe(2);
+    expect(capturedPrompts[0]?.prompt).not.toContain("Blue Bottle Coffee");
+    expect(capturedPrompts[1]?.prompt).toContain("Blue Bottle Coffee");
+    expect(capturedPrompts[1]?.prompt).not.toContain("Airbnb Listing");
 
     const events = chunks
       .map((line) => line.replace(/^data:\s*/, "").trim())
       .filter(Boolean)
       .map((json) => JSON.parse(json) as Record<string, unknown>);
+    expect(events.some((e) => e.type === "token" && String(e.text).includes("tool_calls"))).toBe(false);
     expect(events.some((e) => e.type === "token" && e.text === "You spent ")).toBe(true);
     const done = events.find((e) => e.type === "done");
     expect(done?.fullText).toBe("You spent $42 at Blue Bottle.");
     expect(done?.agentName).toBe("Alpha");
 
-    await host.request({
+    const safariRes = await host.request({
       method: "POST",
       path: "/api/conversations/conv-safari/messages",
       body: { text: "Check my active Safari tab for hidden fees" },
     });
-    expect(capturedPrompts[1]?.prompt).toContain("Airbnb Listing");
-    expect(capturedPrompts[1]?.prompt).not.toContain("Blue Bottle Coffee");
+    expect((safariRes.data as { text: string }).text).toBe("Your active Safari tab is Airbnb Listing.");
+    expect(capturedPrompts[3]?.prompt).toContain("Airbnb Listing");
+    expect(capturedPrompts[3]?.prompt).not.toContain("Blue Bottle Coffee");
   });
 
-  it("executes real Eliza VIEWS, Notes, Reminders, and Clock actions and persists canonical snapshots", async () => {
-    const { host } = makeFreshHost();
+  it("executes real Eliza VIEWS, Notes, Reminders, and Clock actions via LLM tool calls and persists canonical snapshots", async () => {
+    const { host } = makeFreshHost({
+      onGenerate: (prompt) => {
+        if (prompt.includes("Tool Result (VIEWS)")) {
+          return prompt.includes("Going Home.") ? "Going Home." : "Opening Notes.";
+        }
+        if (prompt.includes("Tool Result (NOTES_CREATE)")) {
+          return "Created note espresso.";
+        }
+        if (prompt.includes("Tool Result (REMINDERS_CREATE)")) {
+          return "Added reminder to call mom.";
+        }
+        if (prompt.includes("Tool Result (CLOCK_TIMER)")) {
+          return "Started a 5 minute timer.";
+        }
+        if (prompt.includes("Tool Result (CLOCK_ALARM)")) {
+          return "Set an alarm for 7:30 AM.";
+        }
+        const lastUser = prompt.split("\n").filter((l) => l.startsWith("User:")).pop() ?? "";
+        if (lastUser.includes("open notes")) {
+          return JSON.stringify({ tool_calls: [{ name: "VIEWS", arguments: { viewId: "notes" } }] });
+        }
+        if (lastUser.includes("take me home")) {
+          return JSON.stringify({ tool_calls: [{ name: "VIEWS", arguments: { viewId: "home" } }] });
+        }
+        if (lastUser.includes("espresso")) {
+          return JSON.stringify({ tool_calls: [{ name: "NOTES_CREATE", arguments: { title: "espresso", body: "Buy Ethiopian beans" } }] });
+        }
+        if (lastUser.includes("call mom")) {
+          return JSON.stringify({ tool_calls: [{ name: "REMINDERS_CREATE", arguments: { title: "call mom" } }] });
+        }
+        if (lastUser.includes("5 minutes")) {
+          return JSON.stringify({ tool_calls: [{ name: "CLOCK_TIMER", arguments: { action: "create", durationSeconds: 300 } }] });
+        }
+        if (lastUser.includes("7:30 am")) {
+          return JSON.stringify({ tool_calls: [{ name: "CLOCK_ALARM", arguments: { action: "create", hour: 7, minute: 30 } }] });
+        }
+        return "Done.";
+      },
+    });
 
     const navReply = await host.request({
       method: "POST",
@@ -317,10 +409,22 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     expect(reset).toEqual({ mode: "on-device", remoteUrl: "", hasToken: false });
   });
 
-  it("reads flat native Photo Memory Graph getInsights payloads and askMemory engine field", async () => {
+  it("reads flat native Photo Memory Graph getInsights payloads via tools and offline askMemory engine field", async () => {
     const capturedPrompts: Array<{ readonly systemPrompt?: string; readonly prompt: string }> = [];
     const host = new IosElizaAgentHost({
-      foundationModel: createFakeFoundationModel(capturedPrompts),
+      foundationModel: createFakeFoundationModel(capturedPrompts, {
+        onGenerate: (prompt) => {
+          if (!prompt.includes("Tool Result (MEMORY_GRAPH_INSIGHTS)")) {
+            return JSON.stringify({
+              tool_calls: [
+                { name: "MEMORY_GRAPH_INSIGHTS", arguments: {} },
+                { name: "MEMORY_GRAPH_SEARCH", arguments: { query: "Zara" } },
+              ],
+            });
+          }
+          return "You spent $189.00 at Zara across 7,469 indexed items.";
+        },
+      }),
       photoGraph: {
         searchMemory: () => Promise.resolve({
           records: [
@@ -353,8 +457,8 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
       path: "/api/conversations/conv-flat-insights/messages",
       body: { text: "How much did I spend at Zara?" },
     });
-    expect(capturedPrompts[0]?.prompt).toContain("7469 indexed items, receipts total $1,240");
-    expect(capturedPrompts[0]?.prompt).toContain("Zara Order Receipt");
+    expect(capturedPrompts[1]?.prompt).toContain("7469 indexed items, receipts total $1,240");
+    expect(capturedPrompts[1]?.prompt).toContain("Zara Order Receipt");
 
     const fallbackHost = new IosElizaAgentHost({
       photoGraph: {
@@ -384,31 +488,36 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     expect((assistantMem?.metadata as Record<string, unknown> | undefined)?.engine).toBe("Apple FoundationModels (On-Device)");
   });
 
-  it("keeps multi-clause questions out of VIEWS navigation while preserving direct navigation commands", async () => {
+  it("never regex-bypasses an available LLM and preserves deterministic offline navigation only when no LLM is available", async () => {
     const { host, capturedPrompts } = makeFreshHost();
     const metadata = {
       viewClientId: "renderer-nav",
       voiceUi: { uiClientId: "renderer-nav", uiViews: ["home", "notes", "photos", "reminders"] },
     };
 
-    const receiptQuestion = await host.request({
+    const openNotesWithLlm = await host.request({
       method: "POST",
       path: "/api/conversations/conv-nav-strict/messages",
-      body: { text: "Show me my Zara receipt photo", metadata },
+      body: { text: "open notes", metadata },
     });
-    const receiptData = receiptQuestion.data as { text: string; actionResults: ReadonlyArray<Record<string, unknown>> };
-    expect(receiptData.actionResults).toEqual([]);
-    expect(receiptData.text).toBe("Grounded reply from Apple FoundationModels via @elizaos/core.");
+    const openNotesData = openNotesWithLlm.data as { text: string; actionResults: ReadonlyArray<Record<string, unknown>> };
+    expect(openNotesData.actionResults).toEqual([]);
+    expect(openNotesData.text).toBe("Grounded reply from Apple FoundationModels via @elizaos/core.");
+    expect(capturedPrompts).toHaveLength(1);
 
-    const notesQuestion = await host.request({
+    const offlineHost = new IosElizaAgentHost({
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+
+    const notesQuestionOffline = await offlineHost.request({
       method: "POST",
-      path: "/api/conversations/conv-nav-strict/messages",
+      path: "/api/conversations/conv-nav-offline-q/messages",
       body: { text: "Show me my notes about rent", metadata },
     });
-    const notesData = notesQuestion.data as { text: string; actionResults: ReadonlyArray<Record<string, unknown>> };
-    expect(notesData.actionResults).toEqual([]);
-    expect(notesData.text).toBe("Grounded reply from Apple FoundationModels via @elizaos/core.");
-    expect(capturedPrompts.length).toBe(2);
+    expect((notesQuestionOffline.data as { actionResults: ReadonlyArray<Record<string, unknown>> }).actionResults).toEqual([]);
 
     const directCases: ReadonlyArray<{ readonly prompt: string; readonly viewId: string; readonly expectedText: string }> = [
       { prompt: "open notes", viewId: "notes", expectedText: "Opening Notes." },
@@ -418,7 +527,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
       { prompt: "open the photos app", viewId: "photos", expectedText: "Opening Photos." },
     ];
     for (const item of directCases) {
-      const res = await host.request({
+      const res = await offlineHost.request({
         method: "POST",
         path: "/api/conversations/conv-nav-direct/messages",
         body: { text: item.prompt, metadata },
@@ -605,7 +714,14 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
   });
 
   it("deduplicates retried turns by clientMessageId without duplicating messages or re-running side effects", async () => {
-    const { host } = makeFreshHost();
+    const { host } = makeFreshHost({
+      onGenerate: (prompt) => {
+        if (!prompt.includes("Tool Result (REMINDERS_CREATE)")) {
+          return JSON.stringify({ tool_calls: [{ name: "REMINDERS_CREATE", arguments: { title: "buy oat milk" } }] });
+        }
+        return "Added reminder: buy oat milk.";
+      },
+    });
 
     const first = await host.request({
       method: "POST",
@@ -762,8 +878,9 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     expect(resData.text).not.toContain("Airbnb Listing");
     expect(resData.text).not.toContain("Running on-device ElizaOS Core");
     expect(capturedPrompts).toHaveLength(2);
-    expect(capturedPrompts[0]?.prompt).toContain("Airbnb Listing");
+    expect(capturedPrompts[0]?.systemPrompt).toContain("Available tools:");
     expect(capturedPrompts[1]?.prompt).toBe("Check my active Safari tab for hidden fees");
+    expect(capturedPrompts[1]?.systemPrompt).not.toContain("Available tools:");
 
     const streamChunks: string[] = [];
     await host.stream(
@@ -781,8 +898,9 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     const done = streamEvents.find((e) => e.type === "done");
     expect(done?.fullText).toBe("Clean streamed recovery.");
     expect(capturedPrompts).toHaveLength(4);
-    expect(capturedPrompts[2]?.prompt).toContain("Airbnb Listing");
+    expect(capturedPrompts[2]?.systemPrompt).toContain("Available tools:");
     expect(capturedPrompts[3]?.prompt).toBe("Check my active Safari tab for hidden fees");
+    expect(capturedPrompts[3]?.systemPrompt).not.toContain("Available tools:");
   });
 
   it("strips prior poisoned fallback messages from conversation history before building the prompt", async () => {

@@ -3,18 +3,29 @@ import {
   AgentRuntime,
   registerAsyncContextStorageFactory,
   type Action,
+  type ActionParameter,
+  type ActionParameters,
   type ActionResult,
   type AsyncContextStorage,
   type Character,
+  type HandlerOptions,
   type IDatabaseAdapter,
   type IAgentRuntime,
+  type JSONSchema,
   type Memory,
   type Plugin,
   type Provider,
   type State,
   type UUID,
 } from "@elizaos/core";
-import type { ClockSound, ReminderItemRecord, ReminderListColor, ReminderListIcon, ReminderPriority, ReminderRecurrence } from "@repo/launcher-records";
+import type {
+  ClockSound,
+  ReminderItemRecord,
+  ReminderListColor,
+  ReminderListIcon,
+  ReminderPriority,
+  ReminderRecurrence,
+} from "@repo/launcher-records";
 import { plugin as capacitorPlugin } from "./capacitor.ts";
 import {
   IosClockStore,
@@ -22,8 +33,12 @@ import {
   IosElizaDatabaseAdapter,
   IosNotesStore,
   IosRemindersStore,
+  hydrateFromNativeStore,
   makeUuid,
+  resolveDefaultNativeStore,
+  type ElizaNativeStorePlugin,
   type IosStoredMessage,
+  type NativeStoreHydrationResult,
 } from "./iosAgentStores.ts";
 
 /** Pure native Apple FoundationModels & NaturalLanguage inference Capacitor bridge (zero agent logic). */
@@ -35,6 +50,23 @@ export interface AppleFoundationModelPlugin {
     readonly maxTokens?: number;
     readonly temperature?: number;
   }): Promise<{ readonly text: string; readonly engine: string; readonly available: boolean; readonly finishReason: string }>;
+  generateWithTools?(options: {
+    readonly systemPrompt?: string;
+    readonly messages: ReadonlyArray<{ readonly role: string; readonly content: string; readonly name?: string }>;
+    readonly tools: ReadonlyArray<{
+      readonly name: string;
+      readonly description: string;
+      readonly parameters: Record<string, unknown>;
+    }>;
+    readonly maxTokens?: number;
+    readonly temperature?: number;
+  }): Promise<{
+    readonly text: string;
+    readonly toolCalls?: ReadonlyArray<{ readonly id?: string; readonly name: string; readonly argumentsJSON: string }>;
+    readonly engine: string;
+    readonly available: boolean;
+    readonly finishReason: string;
+  }>;
   generateStream(options: {
     readonly id: string;
     readonly systemPrompt?: string;
@@ -48,6 +80,48 @@ export interface AppleFoundationModelPlugin {
     eventName: "streamDelta" | "streamDone",
     listener: (payload: Record<string, unknown>) => void,
   ): Promise<{ remove(): Promise<void> }>;
+}
+
+/** Optional native iOS local notification scheduler Capacitor bridge (`ElizaNativeNotifications`). */
+export interface ElizaNativeNotificationsPlugin {
+  requestPermission(): Promise<{ readonly granted: boolean }>;
+  scheduleNotification(options: {
+    readonly id: string;
+    readonly title: string;
+    readonly body: string;
+    readonly fireAtMs: number;
+  }): Promise<{ readonly ok: boolean }>;
+  cancelNotification(options: { readonly id: string }): Promise<{ readonly ok: boolean }>;
+}
+
+/** Single calendar event returned by the native iOS `ElizaNativeCalendar` Capacitor bridge. */
+export interface ElizaNativeCalendarEvent {
+  readonly id: string;
+  readonly title: string;
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly location?: string;
+  readonly notes?: string;
+  readonly allDay?: boolean;
+}
+
+/** Optional native iOS EventKit calendar Capacitor bridge (`ElizaNativeCalendar`). */
+export interface ElizaNativeCalendarPlugin {
+  listEvents(options: {
+    readonly startMs: number;
+    readonly endMs: number;
+    readonly limit?: number;
+  }): Promise<{
+    readonly available: boolean;
+    readonly events: ReadonlyArray<ElizaNativeCalendarEvent>;
+  }>;
+  createEvent(options: {
+    readonly title: string;
+    readonly startMs: number;
+    readonly endMs: number;
+    readonly location?: string;
+    readonly notes?: string;
+  }): Promise<{ readonly ok: boolean; readonly id?: string; readonly error?: string }>;
 }
 
 /** Optional native Photo Graph plugin methods consumed by the `alpha-photo-memory` Eliza plugin. */
@@ -87,12 +161,27 @@ export interface IosAgentRouteInput {
   readonly headers?: Readonly<Record<string, string>>;
 }
 
-/** Structured tool call returned by `ElizaLocalLlm` on stream completion. */
+/** Structured tool call returned by `ElizaLocalLlm`, `AppleFoundationModel`, or parsed from model output. */
 export interface ElizaLocalLlmToolCall {
   readonly id: string;
   readonly name: string;
   readonly argumentsJSON: string;
   readonly arguments?: Record<string, unknown>;
+}
+
+/** One conversation turn exchanged inside the multi-step Eliza tool-calling planner loop. */
+export interface PlannerMessage {
+  readonly role: "user" | "assistant" | "tool";
+  readonly content: string;
+  readonly name?: string;
+  readonly toolCallId?: string;
+}
+
+/** Canonical JSON Schema tool specification exposed to both Local GGUF and Apple FoundationModels. */
+export interface PlannerToolSpec {
+  readonly name: string;
+  readonly description: string;
+  readonly parameters: Record<string, unknown>;
 }
 
 /** Single model entry returned by the native `ElizaLocalLlm.getCatalog()` Capacitor bridge. */
@@ -134,13 +223,18 @@ export interface ElizaLocalLlmCatalogResponse {
   readonly freeDiskBytes: number;
   readonly engineAvailable: boolean;
   readonly activeModelId?: string | null;
+  readonly activeEmbeddingModelId?: string | null;
+  readonly activeEmbeddingStatus?: string;
   readonly defaultModelId?: string;
+  readonly defaultEmbeddingId?: string;
 }
 
 /** Live status snapshot returned by the native `ElizaLocalLlm.getStatus()` bridge. */
 export interface ElizaLocalLlmStatusResponse {
   readonly engineAvailable: boolean;
   readonly activeModelId: string | null;
+  readonly activeEmbeddingModelId?: string | null;
+  readonly activeEmbeddingStatus?: string;
   readonly state: string;
   readonly loadingProgress: number;
   readonly error: string | null;
@@ -163,11 +257,17 @@ export interface ElizaLocalLlmPlugin {
   downloadModel(options: { readonly modelId: string }): Promise<{ readonly ok: boolean; readonly started?: boolean; readonly error?: string }>;
   cancelDownload(options: { readonly modelId: string }): Promise<{ readonly ok: boolean; readonly cancelled?: boolean }>;
   activateModel(options: { readonly modelId: string }): Promise<{ readonly ok: boolean; readonly modelId?: string; readonly state?: string }>;
-  unloadModel(): Promise<{ readonly ok: boolean }>;
+  unloadModel(options?: { readonly modelId?: string; readonly role?: "chat" | "embedding" | "all" }): Promise<{ readonly ok: boolean }>;
+  unloadEmbedding?(): Promise<{ readonly ok: boolean }>;
   deleteModel(options: { readonly modelId: string }): Promise<{ readonly ok: boolean }>;
   generateStream(options: {
     readonly streamId: string;
-    readonly messages?: ReadonlyArray<{ readonly role: string; readonly content: string }>;
+    readonly messages?: ReadonlyArray<{
+      readonly role: string;
+      readonly content: string;
+      readonly name?: string;
+      readonly toolCallId?: string;
+    }>;
     readonly systemPrompt?: string;
     readonly prompt?: string;
     readonly maxTokens?: number;
@@ -207,26 +307,45 @@ export interface IosAgentRuntimeDeps {
   readonly localLlm?: ElizaLocalLlmPlugin;
   readonly photoGraph?: NativePhotoGraphBridge;
   readonly safari?: NativeSafariBridge;
+  readonly notifications?: ElizaNativeNotificationsPlugin;
+  readonly calendar?: ElizaNativeCalendarPlugin;
+  readonly nativeStore?: ElizaNativeStorePlugin;
   readonly notes?: IosNotesStore;
   readonly clock?: IosClockStore;
   readonly reminders?: IosRemindersStore;
   readonly conversations?: IosConversationStore;
 }
 
+const MAX_PLANNER_STEPS = 6;
+const MAX_TOOL_RESULT_CHARS = 6_000;
+
+const READ_ONLY_TOOL_NAMES = new Set<string>([
+  "NOTES_LIST",
+  "NOTES_GET",
+  "CLOCK_STATE",
+  "REMINDERS_LIST",
+  "MEMORY_GRAPH_SEARCH",
+  "MEMORY_GRAPH_INSIGHTS",
+  "MEMORY_GRAPH_ASK",
+  "SAFARI_COPILOT_STATUS",
+  "SAFARI_COPILOT_PAGES",
+  "CALENDAR_LIST",
+]);
+
 const ALPHA_CHARACTER: Character = {
   name: "Alpha",
   system:
-    "You are Alpha, an on-device ElizaOS (@elizaos/core) personal assistant running privately on this iPhone using Apple FoundationModels (Apple Intelligence on-device). " +
+    "You are Alpha, an on-device ElizaOS (@elizaos/core) personal assistant running privately on this iPhone. " +
     "Never claim to be GPT, GPT-4, GPT-5, ChatGPT, OpenAI, or Claude. " +
-    "Answer concisely, accurately, and naturally in voice-friendly sentences using the live context from the owner's Notes, Clock, Reminders, Photo Memory Graph, and Safari Co-Pilot.",
+    "Use your registered tools to act on or inspect the owner's Notes, Clock, Reminders, Calendar, Photo Memory Graph, and Safari Co-Pilot, then answer concisely in natural voice-friendly sentences.",
   bio: [
     "Privacy-first ElizaOS assistant running natively on iPhone.",
-    "Uses Apple FoundationModels as its on-device model provider inside @elizaos/core.",
+    "Plans and executes multi-step on-device tool workflows inside @elizaos/core.",
   ],
   templates: {},
   messageExamples: [],
   postExamples: [],
-  topics: ["personal memory", "notes", "reminders", "clock", "photos", "safari"],
+  topics: ["personal memory", "notes", "reminders", "clock", "calendar", "photos", "safari"],
   adjectives: ["concise", "helpful", "private", "grounded"],
   plugins: [],
   secrets: {},
@@ -253,6 +372,19 @@ const VIEW_ALIASES: ReadonlyArray<{ readonly id: string; readonly label: string;
   { id: "slack", label: "Slack", patterns: ["slack"] },
 ];
 
+const DEFAULT_AVAILABLE_VIEWS: readonly string[] = VIEW_ALIASES.map((v) => v.id);
+
+const GEMMA_THOUGHT_RE = /<\|thought\|?>[\s\S]*?<\|?thought\|?>/g;
+const QWEN_THINK_RE = /<think>[\s\S]*?<\/think>/g;
+const GEMMA_WRAPPED_CALL_RE = /<\|tool_call>\s*call:([A-Za-z0-9_.-]+)(\{[\s\S]*?\})\s*<tool_call\|>/g;
+const GEMMA_DIRECT_CALL_RE = /<\|call:([A-Za-z0-9_.-]+)(\{[\s\S]*?\})\|>/g;
+const QWEN_TOOL_BLOCK_RE = /<tool_call>([\s\S]*?)<\/tool_call>/g;
+const QWEN_FUNCTION_BLOCK_RE = /^<function=([^>\s]+)>([\s\S]*?)<\/function>$/;
+const QWEN_PARAMETER_RE = /<parameter=([^>\s]+)>([\s\S]*?)<\/parameter>/g;
+const GEMMA_QUOTED_RE = /<\|"\|>([\s\S]*?)<\|"\|>/g;
+const UNQUOTED_KEY_RE = /([{,]\s*)([A-Za-z_][A-Za-z0-9_-]*)\s*:/g;
+const FENCED_BLOCK_RE = /```(?:json)?\s*([\s\S]*?)\s*```/gi;
+
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
@@ -263,6 +395,15 @@ function asString(value: unknown): string | undefined {
 
 function asNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function asCoercedNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
 }
 
 function isNativePluginAvailable(name: string): boolean {
@@ -430,50 +571,213 @@ function resolveDefaultSafari(): NativeSafariBridge | undefined {
   return capacitorPlugin<NativeSafariBridge>("ElizaSafariExtension");
 }
 
-function extractPromptAndSystem(params: unknown): {
-  readonly prompt: string;
-  readonly system: string;
-  readonly messages: ReadonlyArray<{ readonly role: string; readonly content: string }>;
-  readonly tools: ReadonlyArray<Record<string, unknown>>;
-  readonly maxTokens?: number;
-  readonly temperature?: number;
-  readonly signal?: AbortSignal;
-  readonly onStreamChunk?: (chunk: string, messageId?: string) => Promise<void> | void;
-} {
-  const rec = asRecord(params);
-  const directPrompt = typeof rec.prompt === "string" ? rec.prompt : "";
-  const rawMessages = Array.isArray(rec.messages) ? rec.messages : [];
-  let system = typeof rec.system === "string" ? rec.system : "";
-  const parts: string[] = [];
-  const normalizedMessages: Array<{ readonly role: string; readonly content: string }> = [];
-  for (const item of rawMessages) {
-    const row = asRecord(item);
-    const role = typeof row.role === "string" ? row.role : "user";
-    const content = typeof row.content === "string" ? row.content : "";
-    if (!content) continue;
-    if (role === "system") system = system ? `${system}\n${content}` : content;
-    else {
-      parts.push(`${role === "assistant" ? "Assistant" : "User"}: ${content}`);
-      normalizedMessages.push({ role, content });
+function resolveDefaultNotifications(): ElizaNativeNotificationsPlugin | undefined {
+  if (!isNativePluginAvailable("ElizaNativeNotifications")) return undefined;
+  return capacitorPlugin<ElizaNativeNotificationsPlugin>("ElizaNativeNotifications");
+}
+
+function resolveDefaultCalendar(): ElizaNativeCalendarPlugin | undefined {
+  if (!isNativePluginAvailable("ElizaNativeCalendar")) return undefined;
+  return capacitorPlugin<ElizaNativeCalendarPlugin>("ElizaNativeCalendar");
+}
+
+function parseJsonRecord(raw: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseGemmaArgs(raw: string): Record<string, unknown> | undefined {
+  const direct = parseJsonRecord(raw.trim());
+  if (direct !== undefined) return direct;
+  const quoted = raw.trim().replace(GEMMA_QUOTED_RE, (_m, inner: string) => JSON.stringify(inner));
+  const jsonified = quoted.replace(UNQUOTED_KEY_RE, '$1"$2":');
+  return parseJsonRecord(jsonified);
+}
+
+function parsePrimitiveValue(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (trimmed === "true") return true;
+  if (trimmed === "false") return false;
+  if (trimmed === "null") return null;
+  if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+    try {
+      return JSON.parse(trimmed) as unknown;
+    } catch {
+      return raw;
     }
   }
-  const prompt = directPrompt || parts.join("\n");
-  const tools = Array.isArray(rec.tools)
-    ? rec.tools.filter((entry): entry is Record<string, unknown> => typeof entry === "object" && entry !== null && !Array.isArray(entry))
-    : [];
+  if (/^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(trimmed)) {
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return raw;
+}
+
+function normalizeToolArguments(rawArgs: unknown): Record<string, unknown> {
+  if (typeof rawArgs === "string") {
+    return parseJsonRecord(rawArgs) ?? {};
+  }
+  if (typeof rawArgs === "object" && rawArgs !== null && !Array.isArray(rawArgs)) {
+    return rawArgs as Record<string, unknown>;
+  }
+  return {};
+}
+
+function makeToolCall(name: string, args: Record<string, unknown>, id?: string): ElizaLocalLlmToolCall {
   return {
-    prompt,
-    system,
-    messages: normalizedMessages,
-    tools,
-    maxTokens: asNumber(rec.maxTokens),
-    temperature: asNumber(rec.temperature),
-    signal: rec.signal instanceof AbortSignal ? rec.signal : undefined,
-    onStreamChunk: typeof rec.onStreamChunk === "function" ? (rec.onStreamChunk as (chunk: string, messageId?: string) => Promise<void> | void) : undefined,
+    id: id && id.trim() !== "" ? id.trim() : `call_${makeUuid().slice(0, 10)}`,
+    name,
+    argumentsJSON: JSON.stringify(args),
+    arguments: args,
   };
 }
 
-function parseLocalToolCalls(raw: unknown): readonly ElizaLocalLlmToolCall[] {
+function acceptAllowedTool(name: string, allowedToolNames?: ReadonlySet<string>): boolean {
+  if (name === "") return false;
+  if (allowedToolNames === undefined || allowedToolNames.size === 0) return true;
+  return allowedToolNames.has(name);
+}
+
+function extractCallsFromJsonCandidate(
+  candidate: unknown,
+  allowedToolNames?: ReadonlySet<string>,
+): { readonly calls: readonly ElizaLocalLlmToolCall[]; readonly replyText?: string } | undefined {
+  if (Array.isArray(candidate)) {
+    const calls: ElizaLocalLlmToolCall[] = [];
+    for (const entry of candidate) {
+      const rec = asRecord(entry);
+      const name = asString(rec.name) ?? asString(rec.tool) ?? asString(rec.action);
+      if (!name || !acceptAllowedTool(name, allowedToolNames)) return undefined;
+      const args = normalizeToolArguments(rec.arguments ?? rec.parameters ?? rec.args);
+      calls.push(makeToolCall(name, args, asString(rec.id)));
+    }
+    return calls.length > 0 ? { calls } : undefined;
+  }
+  const rec = asRecord(candidate);
+  const listRaw = Array.isArray(rec.tool_calls)
+    ? rec.tool_calls
+    : Array.isArray(rec.toolCalls)
+      ? rec.toolCalls
+      : undefined;
+  if (listRaw !== undefined) {
+    const calls: ElizaLocalLlmToolCall[] = [];
+    for (const entry of listRaw) {
+      const item = asRecord(entry);
+      const fn = asRecord(item.function);
+      const name = asString(item.name) ?? asString(fn.name) ?? asString(item.tool);
+      if (!name || !acceptAllowedTool(name, allowedToolNames)) continue;
+      const args = normalizeToolArguments(item.arguments ?? fn.arguments ?? item.parameters ?? item.args);
+      calls.push(makeToolCall(name, args, asString(item.id)));
+    }
+    const replyText = asString(rec.reply) ?? asString(rec.text) ?? asString(rec.response) ?? asString(rec.message);
+    return { calls, ...(replyText ? { replyText } : {}) };
+  }
+  const singleName = asString(rec.name) ?? asString(rec.tool);
+  if (singleName && acceptAllowedTool(singleName, allowedToolNames)) {
+    const hasArgsKey = "arguments" in rec || "parameters" in rec || "args" in rec;
+    if (hasArgsKey || allowedToolNames?.has(singleName)) {
+      const args = normalizeToolArguments(rec.arguments ?? rec.parameters ?? rec.args);
+      return { calls: [makeToolCall(singleName, args, asString(rec.id))] };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Parse raw model output across Gemma 4, Qwen 3.5, and structured JSON tool-call envelopes,
+ * returning clean user-visible text with zero leaked markup alongside extracted tool calls.
+ */
+export function parsePlannerToolCallsFromText(
+  rawText: string,
+  allowedToolNames?: ReadonlySet<string>,
+): { readonly visibleText: string; readonly toolCalls: readonly ElizaLocalLlmToolCall[] } {
+  let cleaned = rawText
+    .replace(/<end_of_turn>[\s\S]*$/u, "")
+    .replace(/<eos>[\s\S]*$/u, "")
+    .replace(/<\|im_end\|>[\s\S]*$/u, "")
+    .replace(/<\|endoftext\|>[\s\S]*$/u, "")
+    .replace(GEMMA_THOUGHT_RE, "")
+    .replace(QWEN_THINK_RE, "");
+
+  const calls: ElizaLocalLlmToolCall[] = [];
+
+  const replaceGemma = (pattern: RegExp, input: string): string =>
+    input.replace(pattern, (whole, name: string, rawArgs: string) => {
+      const trimmedName = name.trim();
+      if (!acceptAllowedTool(trimmedName, allowedToolNames)) return whole;
+      const args = parseGemmaArgs(rawArgs);
+      if (args === undefined) return whole;
+      calls.push(makeToolCall(trimmedName, args));
+      return "";
+    });
+
+  cleaned = replaceGemma(GEMMA_WRAPPED_CALL_RE, cleaned);
+  cleaned = replaceGemma(GEMMA_DIRECT_CALL_RE, cleaned);
+
+  cleaned = cleaned.replace(QWEN_TOOL_BLOCK_RE, (whole, body: string) => {
+    const inner = body.trim();
+    const fnMatch = QWEN_FUNCTION_BLOCK_RE.exec(inner);
+    if (fnMatch !== null) {
+      const name = fnMatch[1]?.trim() ?? "";
+      if (!acceptAllowedTool(name, allowedToolNames)) return whole;
+      const args: Record<string, unknown> = {};
+      const paramsBody = fnMatch[2] ?? "";
+      paramsBody.replace(QWEN_PARAMETER_RE, (_p, key: string, rawValue: string) => {
+        args[key.trim()] = parsePrimitiveValue(rawValue.replace(/^\r?\n/, "").replace(/\r?\n$/, ""));
+        return "";
+      });
+      calls.push(makeToolCall(name, args));
+      return "";
+    }
+    const parsed = parseJsonRecord(inner);
+    const extracted = parsed ? extractCallsFromJsonCandidate(parsed, allowedToolNames) : undefined;
+    if (extracted && extracted.calls.length > 0) {
+      calls.push(...extracted.calls);
+      return "";
+    }
+    return whole;
+  });
+
+  cleaned = cleaned.replace(FENCED_BLOCK_RE, (whole, blockBody: string) => {
+    const trimmedBody = blockBody.trim();
+    if (!trimmedBody.startsWith("{") && !trimmedBody.startsWith("[")) return whole;
+    try {
+      const parsed: unknown = JSON.parse(trimmedBody);
+      const extracted = extractCallsFromJsonCandidate(parsed, allowedToolNames);
+      if (extracted) {
+        calls.push(...extracted.calls);
+        return extracted.replyText ?? "";
+      }
+    } catch {
+      return whole;
+    }
+    return whole;
+  });
+
+  const trimmed = cleaned.trim();
+  if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      const extracted = extractCallsFromJsonCandidate(parsed, allowedToolNames);
+      if (extracted) {
+        calls.push(...extracted.calls);
+        return { visibleText: (extracted.replyText ?? "").trim(), toolCalls: calls };
+      }
+    } catch {
+      return { visibleText: trimmed, toolCalls: calls };
+    }
+  }
+
+  return { visibleText: trimmed, toolCalls: calls };
+}
+
+function parseStructuredToolCalls(raw: unknown): readonly ElizaLocalLlmToolCall[] {
   if (!Array.isArray(raw)) return [];
   const calls: ElizaLocalLlmToolCall[] = [];
   for (const item of raw) {
@@ -483,7 +787,9 @@ function parseLocalToolCalls(raw: unknown): readonly ElizaLocalLlmToolCall[] {
     const id = asString(rec.id) ?? `call_local_${calls.length + 1}`;
     const argsObj = typeof rec.arguments === "object" && rec.arguments !== null && !Array.isArray(rec.arguments)
       ? (rec.arguments as Record<string, unknown>)
-      : undefined;
+      : typeof rec.argumentsJSON === "string"
+        ? parseJsonRecord(rec.argumentsJSON)
+        : undefined;
     const argumentsJSON = typeof rec.argumentsJSON === "string"
       ? rec.argumentsJSON
       : argsObj
@@ -499,26 +805,292 @@ function parseLocalToolCalls(raw: unknown): readonly ElizaLocalLlmToolCall[] {
   return calls;
 }
 
+function canonicalJsonValue(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map((entry) => canonicalJsonValue(entry)).join(",")}]`;
+  const rec = value as Record<string, unknown>;
+  const keys = Object.keys(rec).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJsonValue(rec[k])}`).join(",")}}`;
+}
+
+function deduplicateToolCalls(calls: readonly ElizaLocalLlmToolCall[]): readonly ElizaLocalLlmToolCall[] {
+  const seen = new Set<string>();
+  const out: ElizaLocalLlmToolCall[] = [];
+  for (const call of calls) {
+    const args = call.arguments ?? parseJsonRecord(call.argumentsJSON) ?? {};
+    const key = `${call.name}:${canonicalJsonValue(args)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: call.id,
+      name: call.name,
+      argumentsJSON: JSON.stringify(args),
+      arguments: args,
+    });
+  }
+  return out;
+}
+
+function mergeStepToolCalls(
+  nativeCalls: readonly ElizaLocalLlmToolCall[],
+  parsedCalls: readonly ElizaLocalLlmToolCall[],
+): readonly ElizaLocalLlmToolCall[] {
+  return deduplicateToolCalls([...nativeCalls, ...parsedCalls]);
+}
+
+function formatActiveEngineDisplayName(localModelId: string | undefined, foundationEngine?: string): string {
+  if (localModelId && localModelId.trim() !== "") {
+    const lower = localModelId.trim().toLowerCase();
+    if (lower.includes("qwen3.5-4b") || (lower.includes("qwen") && lower.includes("4b"))) {
+      return "Qwen 3.5 4B (Local Metal GGUF)";
+    }
+    if (lower.includes("qwen")) {
+      return `${localModelId.trim()} (Local Metal GGUF)`;
+    }
+    if (lower.includes("gemma-4-e2b") || lower.includes("gemma4-e2b")) {
+      return "Gemma 4 E2B (Local Metal GGUF)";
+    }
+    if (lower.includes("gemma-4-e4b") || lower.includes("gemma4-e4b")) {
+      return "Gemma 4 E4B (Local Metal GGUF)";
+    }
+    if (lower.includes("gemma")) {
+      return "Gemma 4 (Local Metal GGUF)";
+    }
+    return `${localModelId.trim()} (Local Metal GGUF)`;
+  }
+  return foundationEngine && foundationEngine.trim() !== ""
+    ? foundationEngine.trim()
+    : "Apple FoundationModels (On-Device)";
+}
+
+function buildDynamicSystemPrompt(options: {
+  readonly activeModelLabel: string;
+  readonly nowDate: Date;
+  readonly availableViews: readonly string[];
+}): string {
+  const nowIso = options.nowDate.toISOString();
+  const localNow = options.nowDate.toLocaleString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  const viewsList = options.availableViews.length > 0 ? options.availableViews.join(", ") : DEFAULT_AVAILABLE_VIEWS.join(", ");
+  return [
+    `You are Alpha, an on-device ElizaOS (@elizaos/core) personal assistant running privately on this iPhone using ${options.activeModelLabel}.`,
+    `When asked what model or engine you are running on, state honestly that you are running on ${options.activeModelLabel}.`,
+    "Never claim to be GPT, GPT-4, GPT-5, ChatGPT, OpenAI, or Claude.",
+    `Current local date/time: ${localNow} (ISO: ${nowIso}).`,
+    `Available AlphaPhone views for the VIEWS tool: ${viewsList}.`,
+    "Tool-calling rules:",
+    "- Call tools whenever the user wants to open a view, or inspect/create/update/delete Notes, Clock timers or alarms, Reminders, Calendar events, Photo Memory Graph items, or Safari Co-Pilot tabs/pages.",
+    "- You may chain multiple tools across steps in one turn (for example, search Photo Memory Graph, then create a reminder and open the Reminders view).",
+    "- Never invent or fabricate tool results, counts, IDs, or user data; always call the relevant read tool first.",
+    "- After tools run, reply concisely in natural voice-friendly sentences with no raw markup or JSON.",
+  ].join("\n");
+}
+
+function formatAppleToolPromptSupplement(tools: readonly PlannerToolSpec[]): string {
+  if (tools.length === 0) return "";
+  const lines = tools.map((tool) => `- ${tool.name}: ${tool.description} | parameters: ${JSON.stringify(tool.parameters)}`);
+  return [
+    "Available tools:",
+    ...lines,
+    "To invoke one or more tools, respond ONLY with a JSON object of the form:",
+    '{"tool_calls":[{"name":"TOOL_NAME","arguments":{}}]}',
+    "If no tool is needed or all required tools have finished, respond directly in plain natural language.",
+  ].join("\n");
+}
+
+function formatMessagesForPrompt(messages: readonly PlannerMessage[]): string {
+  return messages
+    .map((msg) => {
+      if (msg.role === "assistant") return `Alpha: ${msg.content}`;
+      if (msg.role === "tool") return `Tool Result (${msg.name ?? "tool"}): ${msg.content}`;
+      return `User: ${msg.content}`;
+    })
+    .join("\n");
+}
+
+function formatAssistantToolCallsContent(text: string, calls: readonly ElizaLocalLlmToolCall[]): string {
+  if (text.trim() !== "") return text.trim();
+  const payload = calls.map((call) => ({
+    name: call.name,
+    arguments: call.arguments ?? parseJsonRecord(call.argumentsJSON) ?? {},
+  }));
+  return JSON.stringify({ tool_calls: payload });
+}
+
+class ToolSafeStreamGate {
+  private readonly onToken?: (delta: string) => void;
+  private readonly signal?: AbortSignal;
+  private leadingWs = "";
+  private hasNonWhitespace = false;
+  private buffering = false;
+  private emitted = "";
+
+  constructor(onToken?: (delta: string) => void, signal?: AbortSignal) {
+    this.onToken = onToken;
+    this.signal = signal;
+  }
+
+  /** Forward safe natural-language deltas live while suppressing tool-call or thought markup. */
+  push(delta: string): void {
+    if (!this.onToken || !delta || this.signal?.aborted || this.buffering) return;
+    if (!this.hasNonWhitespace) {
+      const combined = this.leadingWs + delta;
+      const trimmedStart = combined.trimStart();
+      if (trimmedStart === "") {
+        this.leadingWs = combined;
+        return;
+      }
+      this.hasNonWhitespace = true;
+      this.leadingWs = "";
+      if (
+        trimmedStart.startsWith("<") ||
+        trimmedStart.startsWith("{") ||
+        trimmedStart.startsWith("[") ||
+        trimmedStart.startsWith("`") ||
+        combined.includes("<") ||
+        combined.includes("```")
+      ) {
+        this.buffering = true;
+        return;
+      }
+      this.emitted += combined;
+      this.onToken(combined);
+      return;
+    }
+    if (delta.includes("<") || delta.includes("`")) {
+      this.buffering = true;
+      return;
+    }
+    this.emitted += delta;
+    this.onToken(delta);
+  }
+
+  /** Emit any remaining clean visible text once a step concludes with zero tool calls. */
+  flushFinal(cleanText: string): void {
+    if (!this.onToken || this.signal?.aborted) return;
+    const trimmed = cleanText.trim();
+    if (trimmed === "") return;
+    if (this.emitted === "") {
+      this.emitted = trimmed;
+      this.onToken(trimmed);
+      return;
+    }
+    if (trimmed.startsWith(this.emitted)) {
+      const suffix = trimmed.slice(this.emitted.length);
+      if (suffix !== "") {
+        this.emitted = trimmed;
+        this.onToken(suffix);
+      }
+      return;
+    }
+    const trimmedEmitted = this.emitted.trim();
+    if (trimmed.startsWith(trimmedEmitted)) {
+      const suffix = trimmed.slice(trimmedEmitted.length);
+      if (suffix !== "") {
+        this.emitted = trimmed;
+        this.onToken(suffix);
+      }
+    }
+  }
+
+  /** Text already streamed to the caller so far. */
+  get streamed(): string {
+    return this.emitted;
+  }
+}
+
+function extractModelParams(params: unknown): {
+  readonly prompt: string;
+  readonly system: string;
+  readonly messages: readonly PlannerMessage[];
+  readonly tools: readonly PlannerToolSpec[];
+  readonly maxTokens?: number;
+  readonly temperature?: number;
+  readonly signal?: AbortSignal;
+  readonly onStreamChunk?: (chunk: string, messageId?: string) => Promise<void> | void;
+} {
+  const rec = asRecord(params);
+  const directPrompt = typeof rec.prompt === "string" ? rec.prompt : "";
+  const rawMessages = Array.isArray(rec.messages) ? rec.messages : [];
+  let system = typeof rec.system === "string" ? rec.system : "";
+  const normalizedMessages: PlannerMessage[] = [];
+  for (const item of rawMessages) {
+    const row = asRecord(item);
+    const roleRaw = typeof row.role === "string" ? row.role.toLowerCase() : "user";
+    const content = typeof row.content === "string" ? row.content : "";
+    if (!content) continue;
+    if (roleRaw === "system") {
+      system = system ? `${system}\n${content}` : content;
+    } else if (roleRaw === "assistant" || roleRaw === "tool" || roleRaw === "user") {
+      normalizedMessages.push({
+        role: roleRaw,
+        content,
+        ...(asString(row.name) ? { name: asString(row.name) } : {}),
+        ...(asString(row.toolCallId) ? { toolCallId: asString(row.toolCallId) } : {}),
+      });
+    }
+  }
+  const prompt = directPrompt || formatMessagesForPrompt(normalizedMessages);
+  const rawTools = Array.isArray(rec.tools) ? rec.tools : [];
+  const tools: PlannerToolSpec[] = [];
+  for (const entry of rawTools) {
+    const t = asRecord(entry);
+    const name = asString(t.name);
+    if (!name) continue;
+    tools.push({
+      name,
+      description: typeof t.description === "string" ? t.description : "",
+      parameters: asRecord(t.parameters),
+    });
+  }
+  return {
+    prompt,
+    system,
+    messages: normalizedMessages,
+    tools,
+    maxTokens: asNumber(rec.maxTokens),
+    temperature: asNumber(rec.temperature),
+    signal: rec.signal instanceof AbortSignal ? rec.signal : undefined,
+    onStreamChunk: typeof rec.onStreamChunk === "function" ? (rec.onStreamChunk as (chunk: string, messageId?: string) => Promise<void> | void) : undefined,
+  };
+}
+
 async function runLocalLlmStream(
   bridge: ElizaLocalLlmPlugin,
   input: {
     readonly prompt: string;
     readonly system: string;
-    readonly messages: ReadonlyArray<{ readonly role: string; readonly content: string }>;
-    readonly tools: ReadonlyArray<Record<string, unknown>>;
+    readonly messages: readonly PlannerMessage[];
+    readonly tools: readonly PlannerToolSpec[];
     readonly maxTokens?: number;
     readonly temperature?: number;
     readonly signal?: AbortSignal;
     readonly onStreamChunk?: (chunk: string) => Promise<void> | void;
   },
-): Promise<{ readonly text: string; readonly toolCalls: readonly ElizaLocalLlmToolCall[]; readonly failed: boolean }> {
+): Promise<{ readonly text: string; readonly toolCalls: readonly ElizaLocalLlmToolCall[]; readonly failed: boolean; readonly finishReason: string }> {
   if (input.signal?.aborted) {
-    return { text: "", toolCalls: [], failed: false };
+    return { text: "", toolCalls: [], failed: false, finishReason: "aborted" };
   }
   const streamId = `gguf-${makeUuid().slice(0, 12)}`;
-  const chatMessages: Array<{ readonly role: string; readonly content: string }> = input.messages.length > 0
-    ? [...input.messages]
+  const chatMessages = input.messages.length > 0
+    ? input.messages.map((m) => ({
+        role: m.role,
+        content: m.content,
+        ...(m.name ? { name: m.name } : {}),
+        ...(m.toolCallId ? { toolCallId: m.toolCallId } : {}),
+      }))
     : [{ role: "user", content: input.prompt }];
+  const toolPayloads: ReadonlyArray<Record<string, unknown>> = input.tools.map((t) => ({
+    name: t.name,
+    description: t.description,
+    parameters: t.parameters,
+  }));
   return new Promise((resolve) => {
     let settled = false;
     let abortSent = false;
@@ -533,18 +1105,18 @@ async function runLocalLlmStream(
       abortSent = true;
       void bridge.abort({ streamId }).catch(() => undefined);
     };
-    const finish = (text: string, toolCalls: readonly ElizaLocalLlmToolCall[], failed: boolean) => {
+    const finish = (text: string, toolCalls: readonly ElizaLocalLlmToolCall[], failed: boolean, finishReason: string) => {
       if (settled) return;
       settled = true;
       input.signal?.removeEventListener("abort", onAbort);
       void deltaHandle?.remove().catch(() => undefined);
       void doneHandle?.remove().catch(() => undefined);
       void errorHandle?.remove().catch(() => undefined);
-      resolve({ text, toolCalls, failed });
+      resolve({ text, toolCalls, failed, finishReason });
     };
     const onAbort = () => {
       sendAbort();
-      finish(accumulated, [], false);
+      finish(accumulated, [], false, "aborted");
     };
     input.signal?.addEventListener("abort", onAbort, { once: true });
     if (input.signal?.aborted) {
@@ -568,8 +1140,9 @@ async function runLocalLlmStream(
         doneHandle = await bridge.addListener("streamDone", (payload) => {
           if (!matchesStream(payload) || settled) return;
           const finalText = typeof payload.text === "string" && payload.text !== "" ? payload.text : accumulated;
-          const toolCalls = parseLocalToolCalls(payload.toolCalls);
-          finish(finalText, toolCalls, false);
+          const toolCalls = parseStructuredToolCalls(payload.toolCalls);
+          const finishReason = asString(payload.finishReason) ?? (toolCalls.length > 0 ? "tool_calls" : "stop");
+          finish(finalText, toolCalls, false, finishReason);
         });
         if (settled) {
           void doneHandle.remove().catch(() => undefined);
@@ -577,7 +1150,7 @@ async function runLocalLlmStream(
         }
         errorHandle = await bridge.addListener("streamError", (payload) => {
           if (!matchesStream(payload) || settled) return;
-          finish(accumulated, [], accumulated === "");
+          finish(accumulated, [], accumulated === "", "error");
         });
         if (settled || input.signal?.aborted) {
           onAbort();
@@ -590,18 +1163,18 @@ async function runLocalLlmStream(
           prompt: input.prompt,
           maxTokens: input.maxTokens,
           temperature: input.temperature,
-          ...(input.tools.length > 0 ? { tools: input.tools } : {}),
+          ...(toolPayloads.length > 0 ? { tools: toolPayloads } : {}),
         });
         if (settled || input.signal?.aborted) {
           sendAbort();
-          finish(accumulated, [], false);
+          finish(accumulated, [], false, "aborted");
           return;
         }
         if (!started.started) {
-          finish("", [], true);
+          finish("", [], true, "error");
         }
       } catch {
-        finish(accumulated, [], accumulated === "");
+        finish(accumulated, [], accumulated === "", "error");
       }
     })();
   });
@@ -617,8 +1190,8 @@ async function runFoundationStream(
     readonly signal?: AbortSignal;
     readonly onStreamChunk?: (chunk: string) => Promise<void> | void;
   },
-): Promise<string> {
-  if (input.signal?.aborted) return "";
+): Promise<{ readonly text: string; readonly finishReason: string }> {
+  if (input.signal?.aborted) return { text: "", finishReason: "aborted" };
   if (!input.onStreamChunk) {
     const res = await bridge.generate({
       systemPrompt: input.system,
@@ -626,10 +1199,10 @@ async function runFoundationStream(
       maxTokens: input.maxTokens,
       temperature: input.temperature,
     });
-    return res.available ? res.text : "";
+    return { text: res.available ? res.text : "", finishReason: res.finishReason };
   }
   const streamId = `afm-${makeUuid().slice(0, 12)}`;
-  return new Promise<string>((resolve) => {
+  return new Promise((resolve) => {
     let settled = false;
     let abortSent = false;
     let accumulated = "";
@@ -640,17 +1213,17 @@ async function runFoundationStream(
       abortSent = true;
       void bridge.abort({ id: streamId }).catch(() => undefined);
     };
-    const onAbort = () => {
-      sendAbort();
-      finish(accumulated);
-    };
-    const finish = (text: string) => {
+    const finish = (text: string, finishReason: string) => {
       if (settled) return;
       settled = true;
       input.signal?.removeEventListener("abort", onAbort);
       void deltaHandle?.remove().catch(() => undefined);
       void doneHandle?.remove().catch(() => undefined);
-      resolve(text);
+      resolve({ text, finishReason });
+    };
+    const onAbort = () => {
+      sendAbort();
+      finish(accumulated, "aborted");
     };
     input.signal?.addEventListener("abort", onAbort, { once: true });
     if (input.signal?.aborted) {
@@ -674,7 +1247,7 @@ async function runFoundationStream(
         doneHandle = await bridge.addListener("streamDone", (payload) => {
           if (payload.id !== streamId || settled) return;
           const finalText = typeof payload.text === "string" && payload.text !== "" ? payload.text : accumulated;
-          finish(finalText);
+          finish(finalText, asString(payload.finishReason) ?? "stop");
         });
         if (settled || input.signal?.aborted) {
           void doneHandle.remove().catch(() => undefined);
@@ -690,7 +1263,7 @@ async function runFoundationStream(
         });
         if (settled || input.signal?.aborted) {
           sendAbort();
-          finish(accumulated);
+          finish(accumulated, "aborted");
           return;
         }
         if (!started.started) {
@@ -701,18 +1274,18 @@ async function runFoundationStream(
             temperature: input.temperature,
           });
           if (settled || input.signal?.aborted) {
-            finish(accumulated);
+            finish(accumulated, "aborted");
             return;
           }
           if (fallback.available && fallback.text) {
             await input.onStreamChunk?.(fallback.text);
-            finish(fallback.text);
+            finish(fallback.text, fallback.finishReason);
           } else {
-            finish("");
+            finish("", fallback.finishReason);
           }
         }
       } catch {
-        finish(accumulated);
+        finish(accumulated, "error");
       }
     })();
   });
@@ -743,7 +1316,24 @@ function stripConversationalPrefix(text: string): string {
 const HOME_PHRASE_RE = /^(?:(?:go\s+(?:back\s+)?(?:to\s+)?|take\s+me\s+(?:back\s+)?(?:to\s+)?|back\s+to\s+|return\s+(?:to\s+)?|head\s+)(?:the\s+)?home(?:\s+screen)?|home\s+screen)(?:\s+(?:please|now))?$/i;
 const NAV_VERB_RE = /^(?:open(?:\s+up)?|go\s+(?:back\s+)?(?:to\s+)?|show(?:\s+me)?|switch(?:\s+over)?\s+to|launch|take\s+me\s+(?:back\s+)?(?:to\s+)?|bring\s+up|pull\s+up|jump\s+to|navigate\s+to)\s+(.+)$/i;
 
-function matchNavigationView(text: string, availableViews?: readonly string[]): { readonly id: string; readonly label: string } | undefined {
+function resolveViewByIdOrAlias(raw: string, availableViews?: readonly string[]): { readonly id: string; readonly label: string } | undefined {
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned) return undefined;
+  const allowed = availableViews && availableViews.length > 0 ? new Set(availableViews.map((v) => v.toLowerCase())) : undefined;
+  for (const entry of VIEW_ALIASES) {
+    if (allowed && !allowed.has(entry.id)) continue;
+    if (entry.id === cleaned || entry.label.toLowerCase() === cleaned || entry.patterns.includes(cleaned)) {
+      return { id: entry.id, label: entry.label };
+    }
+  }
+  if (allowed && allowed.has(cleaned)) {
+    const label = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+    return { id: cleaned, label };
+  }
+  return undefined;
+}
+
+function matchOfflineNavigationView(text: string, availableViews?: readonly string[]): { readonly id: string; readonly label: string } | undefined {
   const raw = text.trim();
   if (/^(?:how|what|why|when|where|who|which|do\s+i|is\s+there|are\s+there)\b/i.test(raw)) {
     return undefined;
@@ -754,9 +1344,7 @@ function matchNavigationView(text: string, availableViews?: readonly string[]): 
     return !allowed || allowed.has("home") ? { id: "home", label: "Home" } : undefined;
   }
   const verbMatch = NAV_VERB_RE.exec(normalized);
-  if (!verbMatch?.[1]) {
-    return undefined;
-  }
+  if (!verbMatch?.[1]) return undefined;
   const target = verbMatch[1]
     .trim()
     .replace(/^(?:the|my)\s+/i, "")
@@ -765,21 +1353,10 @@ function matchNavigationView(text: string, availableViews?: readonly string[]): 
     .replace(/\s+(?:please|now)$/i, "")
     .replace(/\s+/g, " ")
     .trim();
-  if (!target) {
-    return undefined;
-  }
-  for (const entry of VIEW_ALIASES) {
-    if (allowed && !allowed.has(entry.id)) continue;
-    for (const pattern of entry.patterns) {
-      if (target === pattern) {
-        return { id: entry.id, label: entry.label };
-      }
-    }
-  }
-  return undefined;
+  return resolveViewByIdOrAlias(target, availableViews);
 }
 
-function parseCreateNoteText(text: string): { readonly title: string; readonly body: string } | undefined {
+function parseOfflineCreateNoteText(text: string): { readonly title: string; readonly body: string } | undefined {
   const cleaned = stripConversationalPrefix(text);
   const match = /^(?:create|add|make|write|take|save)\s+(?:a\s+)?(?:new\s+)?note(?:\s+(?:about|for|titled|saying|that|:))?\s+(.+)$/i.exec(cleaned);
   if (!match?.[1]) return undefined;
@@ -792,24 +1369,24 @@ function parseCreateNoteText(text: string): { readonly title: string; readonly b
   return { title: raw.slice(0, 60), body: raw.length > 60 ? raw : "" };
 }
 
-function parseCreateReminderText(text: string): string | undefined {
+function parseOfflineCreateReminderText(text: string): string | undefined {
   const cleaned = stripConversationalPrefix(text);
   const match = /^(?:remind\s+me\s+to|add\s+(?:a\s+)?reminder\s+(?:to|for)?|create\s+(?:a\s+)?reminder\s+(?:to|for)?)\s+(.+)$/i.exec(cleaned);
   return match?.[1]?.trim() || undefined;
 }
 
-function parseSetTimerDuration(text: string): { readonly durationMs: number; readonly label: string } | undefined {
+function parseOfflineSetTimerDuration(text: string): { readonly durationSeconds: number; readonly label: string } | undefined {
   const cleaned = stripConversationalPrefix(text);
   const match = /^(?:set|start|create)\s+(?:a\s+)?timer\s+(?:for\s+)?(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)(?:\s+(?:for|called|named|labeled)\s+(.+))?$/i.exec(cleaned);
   if (!match?.[1] || !match[2]) return undefined;
   const amount = Number.parseInt(match[1], 10);
   if (!Number.isFinite(amount) || amount <= 0) return undefined;
   const unit = match[2].toLowerCase();
-  const multiplier = unit.startsWith("h") ? 3_600_000 : unit.startsWith("m") ? 60_000 : 1_000;
-  return { durationMs: amount * multiplier, label: match[3]?.trim() ?? "" };
+  const multiplier = unit.startsWith("h") ? 3_600 : unit.startsWith("m") ? 60 : 1;
+  return { durationSeconds: amount * multiplier, label: match[3]?.trim() ?? "" };
 }
 
-function parseSetAlarmTime(text: string): { readonly hour: number; readonly minute: number; readonly label: string } | undefined {
+function parseOfflineSetAlarmTime(text: string): { readonly hour: number; readonly minute: number; readonly label: string } | undefined {
   const cleaned = stripConversationalPrefix(text);
   const match = /^(?:set|add|create)\s+(?:an?\s+)?alarm\s+(?:for\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s+(?:called|labeled|for)\s+(.+))?$/i.exec(cleaned);
   if (!match?.[1]) return undefined;
@@ -826,20 +1403,81 @@ function isPhotoMemoryQuestion(text: string): boolean {
   return /\b(photo|photos|picture|pictures|pic|pics|image|images|screenshot|screenshots|receipt|receipts|spend|spent|spending|deadline|deadlines|expir|return\s+by|restaurant|cafe|coffee|spot|spots|place|places|saved|memory\s+graph|memories|trip|flight|ticket|tickets|boarding|hotel|airbnb|parking|wifi|password|invoice|order|bought|purchased)\b/i.test(text);
 }
 
-function isSafariQuestion(text: string): boolean {
-  return /\b(safari|tab|tabs|webpage|web\s*page|website|site|browser|link|url|article|listing|zillow|amazon|fee|fees|bs\s*check|captured|reading|page\s+i'?m\s+on)\b/i.test(text);
-}
-
-function isClockQuestion(text: string): boolean {
-  return /\b(time|clock|alarm|alarms|timer|timers|stopwatch|wake|snooze|what\s+day|today'?s\s+date)\b/i.test(text);
-}
-
-function isNotesQuestion(text: string): boolean {
-  return /\b(note|notes|jot|jotted|wrote|written|memo|memos|draft|list)\b/i.test(text);
-}
-
 function isPoisonedFallbackMessage(text: string): boolean {
   return text.startsWith("Running on-device ElizaOS Core");
+}
+
+function readActionParams(options: unknown): Record<string, unknown> {
+  const rec = asRecord(options);
+  return asRecord(rec.parameters);
+}
+
+function formatAlarmDisplayTime(hour: number, minute: number): string {
+  const hh = hour % 12 === 0 ? 12 : hour % 12;
+  const mm = String(minute).padStart(2, "0");
+  const suffix = hour >= 12 ? "PM" : "AM";
+  return `${hh}:${mm} ${suffix}`;
+}
+
+function computeNextAlarmFireAtMs(hour: number, minute: number, nowMs = Date.now()): number {
+  const target = new Date(nowMs);
+  target.setHours(hour, minute, 0, 0);
+  if (target.getTime() <= nowMs) {
+    target.setDate(target.getDate() + 1);
+  }
+  return target.getTime();
+}
+
+function formatDurationLabel(durationMs: number): string {
+  if (durationMs >= 3_600_000 && durationMs % 3_600_000 === 0) {
+    const hrs = Math.round(durationMs / 3_600_000);
+    return `${hrs} ${hrs === 1 ? "hour" : "hours"}`;
+  }
+  if (durationMs >= 60_000 && durationMs % 60_000 === 0) {
+    const mins = Math.round(durationMs / 60_000);
+    return `${mins} ${mins === 1 ? "minute" : "minutes"}`;
+  }
+  const secs = Math.max(1, Math.round(durationMs / 1000));
+  return `${secs} ${secs === 1 ? "second" : "seconds"}`;
+}
+
+function parseTimestampMs(raw: unknown): number | undefined {
+  const num = asCoercedNumber(raw);
+  if (num !== undefined && num > 1_000_000_000) {
+    return Math.trunc(num);
+  }
+  const str = asString(raw);
+  if (!str) return undefined;
+  const parsed = Date.parse(str);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+class NativeNotificationCoordinator {
+  private readonly bridge: ElizaNativeNotificationsPlugin | undefined;
+  private permissionGranted = false;
+
+  constructor(bridge?: ElizaNativeNotificationsPlugin) {
+    this.bridge = bridge;
+  }
+
+  /** Request permission once if needed and schedule a local iOS notification. */
+  async schedule(input: { readonly id: string; readonly title: string; readonly body: string; readonly fireAtMs: number }): Promise<boolean> {
+    if (!this.bridge) return false;
+    if (!this.permissionGranted) {
+      const perm = await this.bridge.requestPermission().catch(() => ({ granted: false }));
+      if (!perm.granted) return false;
+      this.permissionGranted = true;
+    }
+    const res = await this.bridge.scheduleNotification(input).catch(() => ({ ok: false }));
+    return res.ok;
+  }
+
+  /** Cancel a previously scheduled local iOS notification by id. */
+  async cancel(id: string): Promise<boolean> {
+    if (!this.bridge) return false;
+    const res = await this.bridge.cancelNotification({ id }).catch(() => ({ ok: false }));
+    return res.ok;
+  }
 }
 
 function buildAlphaViewsPlugin(): Plugin {
@@ -847,18 +1485,29 @@ function buildAlphaViewsPlugin(): Plugin {
     name: "VIEWS",
     similes: ["OPEN_VIEW", "NAVIGATE_VIEW", "GO_HOME"],
     description: "Navigate AlphaPhone to Home or an admitted Alpha app view using Alpha's canonical navigation binding.",
-    validate: (_runtime: IAgentRuntime, message: Memory) => {
-      const text = message.content.text ?? "";
+    parameters: [
+      {
+        name: "viewId",
+        description: "Target AlphaPhone view identifier (e.g., home, notes, photos, clock, reminders, browser, calendar, settings).",
+        required: true,
+        schema: { type: "string", enum: [...DEFAULT_AVAILABLE_VIEWS] },
+      },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: (_runtime: IAgentRuntime, message: Memory, _state?: State, options?: HandlerOptions | Record<string, unknown>): Promise<ActionResult> => {
+      const params = readActionParams(options);
       const meta = asRecord(message.metadata);
-      const available = Array.isArray(meta.availableViews) ? (meta.availableViews as string[]) : undefined;
-      return Promise.resolve(matchNavigationView(text, available) !== undefined);
-    },
-    handler: (_runtime: IAgentRuntime, message: Memory): Promise<ActionResult> => {
-      const text = message.content.text ?? "";
-      const meta = asRecord(message.metadata);
-      const available = Array.isArray(meta.availableViews) ? (meta.availableViews as string[]) : undefined;
-      const target = matchNavigationView(text, available);
-      if (!target) return Promise.resolve({ success: false, text: "No matching Alpha view." });
+      const available = Array.isArray(meta.availableViews)
+        ? meta.availableViews.filter((v): v is string => typeof v === "string")
+        : undefined;
+      const requested = asString(params.viewId) ?? asString(params.view) ?? "";
+      const target = resolveViewByIdOrAlias(requested, available);
+      if (!target) {
+        return Promise.resolve({
+          success: false,
+          text: requested ? `Unknown or unavailable view "${requested}".` : "Missing required parameter: viewId.",
+        });
+      }
       const clientId = asString(meta.clientId) ?? "ios-renderer";
       const installationId = asString(meta.installationId) ?? "alpha-ios-1";
       const requestId = `ios-nav-${makeUuid().slice(0, 8)}`;
@@ -887,175 +1536,667 @@ function buildAlphaViewsPlugin(): Plugin {
 }
 
 function buildAlphaNotesPlugin(notes: IosNotesStore): Plugin {
+  const listAction: Action = {
+    name: "NOTES_LIST",
+    description: "List saved notes in Alpha Notes, optionally filtered by a search query.",
+    parameters: [
+      { name: "query", description: "Optional search substring matching note title or body.", required: false, schema: { type: "string" } },
+      { name: "limit", description: "Maximum number of notes to return (default 20).", required: false, schema: { type: "number" } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
+      const params = readActionParams(options);
+      const query = asString(params.query)?.toLowerCase();
+      const limit = Math.max(1, Math.min(50, Math.trunc(asCoercedNumber(params.limit) ?? 20)));
+      const all = notes.snapshot().notes;
+      const filtered = query
+        ? all.filter((n) => n.title.toLowerCase().includes(query) || n.body.toLowerCase().includes(query))
+        : all;
+      const sliced = filtered.slice(0, limit).map((n) => ({
+        id: n.id,
+        title: n.title,
+        body: n.body.slice(0, 300),
+        color: n.color,
+        updatedAt: n.updatedAt,
+      }));
+      return Promise.resolve({
+        success: true,
+        text: `Found ${filtered.length} ${filtered.length === 1 ? "note" : "notes"}.`,
+        data: { count: filtered.length, notes: sliced },
+      });
+    },
+  };
+
+  const getAction: Action = {
+    name: "NOTES_GET",
+    description: "Read the full contents of a single note by its ID.",
+    parameters: [
+      { name: "id", description: "The note ID returned by NOTES_LIST or NOTES_CREATE.", required: true, schema: { type: "string" } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
+      const params = readActionParams(options);
+      const id = asString(params.id);
+      if (!id) return Promise.resolve({ success: false, text: "Missing required parameter: id." });
+      const found = notes.snapshot().notes.find((n) => n.id === id || n.title.toLowerCase() === id.toLowerCase());
+      if (!found) return Promise.resolve({ success: false, text: `Note "${id}" not found.` });
+      return Promise.resolve({ success: true, text: `${found.title}: ${found.body}`, data: { note: found } });
+    },
+  };
+
   const createAction: Action = {
-    name: "CREATE_NOTE",
-    similes: ["ADD_NOTE", "SAVE_NOTE", "WRITE_NOTE"],
+    name: "NOTES_CREATE",
+    similes: ["CREATE_NOTE", "ADD_NOTE", "SAVE_NOTE"],
     description: "Create a persistent note in Alpha Notes.",
-    validate: (_runtime: IAgentRuntime, message: Memory) => Promise.resolve(parseCreateNoteText(message.content.text ?? "") !== undefined),
-    handler: (_runtime: IAgentRuntime, message: Memory): Promise<ActionResult> => {
-      const parsed = parseCreateNoteText(message.content.text ?? "");
-      if (!parsed) return Promise.resolve({ success: false, text: "Could not parse note text." });
-      const created = notes.interact("create-note", { title: parsed.title, body: parsed.body, color: "yellow" });
+    parameters: [
+      { name: "title", description: "Short title for the note.", required: true, schema: { type: "string" } },
+      { name: "body", description: "Note body contents.", required: true, schema: { type: "string" } },
+      { name: "color", description: "Optional sticky note color.", required: false, schema: { type: "string", enum: ["yellow", "green", "rose", "slate"] } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
+      const params = readActionParams(options);
+      const title = asString(params.title);
+      const body = typeof params.body === "string" ? params.body : "";
+      if (!title && body.trim() === "") {
+        return Promise.resolve({ success: false, text: "Missing required parameter: title." });
+      }
+      const created = notes.interact("create-note", {
+        title: title ?? body.trim().slice(0, 60),
+        body,
+        ...(asString(params.color) ? { color: asString(params.color) } : { color: "yellow" }),
+      });
       return Promise.resolve({ success: true, text: created.text, data: { note: created.note } });
     },
   };
+
+  const updateAction: Action = {
+    name: "NOTES_UPDATE",
+    description: "Update the title or body of an existing note by ID.",
+    parameters: [
+      { name: "id", description: "The note ID to update.", required: true, schema: { type: "string" } },
+      { name: "title", description: "Optional updated title.", required: false, schema: { type: "string" } },
+      { name: "body", description: "Optional updated body text.", required: false, schema: { type: "string" } },
+      { name: "color", description: "Optional updated sticky note color.", required: false, schema: { type: "string", enum: ["yellow", "green", "rose", "slate"] } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
+      const params = readActionParams(options);
+      const id = asString(params.id);
+      if (!id) return Promise.resolve({ success: false, text: "Missing required parameter: id." });
+      const existing = notes.snapshot().notes.find((n) => n.id === id);
+      if (!existing) return Promise.resolve({ success: false, text: `Note "${id}" not found.` });
+      const updated = notes.interact("update-note", {
+        id,
+        ...(typeof params.title === "string" ? { title: params.title } : {}),
+        ...(typeof params.body === "string" ? { body: params.body } : {}),
+        ...(asString(params.color) ? { color: asString(params.color) } : {}),
+      });
+      return Promise.resolve({ success: true, text: updated.text, data: { note: updated.note } });
+    },
+  };
+
+  const deleteAction: Action = {
+    name: "NOTES_DELETE",
+    description: "Move an existing note to Trash by ID.",
+    parameters: [
+      { name: "id", description: "The note ID to delete.", required: true, schema: { type: "string" } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
+      const params = readActionParams(options);
+      const id = asString(params.id);
+      if (!id) return Promise.resolve({ success: false, text: "Missing required parameter: id." });
+      const existing = notes.snapshot().notes.find((n) => n.id === id);
+      if (!existing) return Promise.resolve({ success: false, text: `Note "${id}" not found.` });
+      const removed = notes.interact("delete-note", { id });
+      return Promise.resolve({ success: true, text: removed.text, data: { note: removed.note } });
+    },
+  };
+
   const provider: Provider = {
     name: "alpha-notes-provider",
-    description: "Recent saved notes from Alpha Notes.",
-    get: (_runtime: IAgentRuntime, message: Memory) => {
-      const list = notes.snapshot().notes.slice(0, 6);
-      if (list.length === 0) return Promise.resolve({ text: "", data: { count: 0 } });
-      const query = (message.content.text ?? "").trim();
-      if (!isNotesQuestion(query) && list.length > 0) {
-        return Promise.resolve({ text: "", data: { count: list.length } });
-      }
-      const summary = list.map((n) => `- ${n.title}${n.body ? `: ${n.body.slice(0, 120)}` : ""}`).join("\n");
-      return Promise.resolve({ text: `Notes (${list.length}):\n${summary}`, data: { count: list.length } });
-    },
+    description: "On-demand Alpha Notes metadata provider (use NOTES_LIST/NOTES_GET tools to read note contents).",
+    get: () => Promise.resolve({ text: "", data: { count: notes.snapshot().notes.length } }),
   };
-  return { name: "alpha-notes", description: "Persistent Alpha Notes plugin.", actions: [createAction], providers: [provider] };
+
+  return {
+    name: "alpha-notes",
+    description: "Persistent Alpha Notes plugin.",
+    actions: [listAction, getAction, createAction, updateAction, deleteAction],
+    providers: [provider],
+  };
 }
 
-function buildAlphaClockPlugin(clock: IosClockStore): Plugin {
+function buildAlphaClockPlugin(clock: IosClockStore, notifier: NativeNotificationCoordinator): Plugin {
+  const stateAction: Action = {
+    name: "CLOCK_STATE",
+    description: "Inspect the current local time, active countdown timers, and configured alarms.",
+    parameters: [],
+    validate: () => Promise.resolve(true),
+    handler: (): Promise<ActionResult> => {
+      const snap = clock.snapshot();
+      const now = new Date();
+      return Promise.resolve({
+        success: true,
+        text: `Local time is ${now.toLocaleTimeString()}. ${snap.alarms.length} alarms, ${snap.timers.length} timers.`,
+        data: {
+          nowIso: now.toISOString(),
+          localTime: now.toLocaleTimeString(),
+          alarms: snap.alarms,
+          timers: snap.timers,
+          world: snap.world,
+        },
+      });
+    },
+  };
+
   const timerAction: Action = {
-    name: "SET_TIMER",
-    similes: ["START_TIMER", "CREATE_TIMER"],
-    description: "Start a persistent countdown timer in Alpha Clock.",
-    validate: (_runtime: IAgentRuntime, message: Memory) => Promise.resolve(parseSetTimerDuration(message.content.text ?? "") !== undefined),
-    handler: (_runtime: IAgentRuntime, message: Memory): Promise<ActionResult> => {
-      const parsed = parseSetTimerDuration(message.content.text ?? "");
-      if (!parsed) return Promise.resolve({ success: false, text: "Could not parse timer duration." });
-      const timer = clock.createTimer({ durationMs: parsed.durationMs, label: parsed.label, startImmediately: true });
-      const mins = Math.round(parsed.durationMs / 60_000);
-      const label = parsed.durationMs >= 60_000 ? `${mins} minute` : `${Math.round(parsed.durationMs / 1000)} second`;
-      return Promise.resolve({ success: true, text: `Started a ${label} timer${parsed.label ? ` (${parsed.label})` : ""}.`, data: { timer } });
+    name: "CLOCK_TIMER",
+    similes: ["SET_TIMER", "START_TIMER", "DELETE_TIMER"],
+    description: "Create and start or delete a countdown timer in Alpha Clock (and sync native iOS notifications).",
+    parameters: [
+      { name: "action", description: "Operation to perform: create or delete.", required: true, schema: { type: "string", enum: ["create", "delete"] } },
+      { name: "durationSeconds", description: "Timer duration in seconds (required when action is create).", required: false, schema: { type: "number" } },
+      { name: "label", description: "Optional timer label.", required: false, schema: { type: "string" } },
+      { name: "id", description: "Timer ID to delete (required when action is delete).", required: false, schema: { type: "string" } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: async (_rt, _msg, _state, options): Promise<ActionResult> => {
+      const params = readActionParams(options);
+      const op = (asString(params.action) ?? "create").toLowerCase();
+      if (op === "delete") {
+        const id = asString(params.id);
+        if (!id) return { success: false, text: "Missing required parameter: id." };
+        const removed = clock.deleteTimer(id);
+        if (!removed) return { success: false, text: `Timer "${id}" not found.` };
+        const cancelled = await notifier.cancel(`timer-${id}`);
+        return { success: true, text: `Deleted timer${removed.label ? ` (${removed.label})` : ""}.`, data: { timer: removed, notificationCancelled: cancelled } };
+      }
+      const durationSeconds = asCoercedNumber(params.durationSeconds);
+      if (durationSeconds === undefined || durationSeconds <= 0) {
+        return { success: false, text: "Missing or invalid durationSeconds (must be > 0)." };
+      }
+      const label = typeof params.label === "string" ? params.label.trim() : "";
+      const durationMs = Math.max(1_000, Math.round(durationSeconds * 1_000));
+      const timer = clock.createTimer({ durationMs, label, startImmediately: true });
+      const durationText = formatDurationLabel(timer.durationMs);
+      const fireAtMs = timer.endAtMs ?? Date.now() + timer.durationMs;
+      const notificationScheduled = await notifier.schedule({
+        id: `timer-${timer.id}`,
+        title: label ? `Timer: ${label}` : "Timer Done",
+        body: `Your ${durationText} timer has finished.`,
+        fireAtMs,
+      });
+      return {
+        success: true,
+        text: `Started a ${durationText} timer${label ? ` (${label})` : ""}.`,
+        data: { timer, notificationScheduled },
+      };
     },
   };
+
   const alarmAction: Action = {
-    name: "SET_ALARM",
-    similes: ["CREATE_ALARM", "ADD_ALARM"],
-    description: "Create a persistent alarm in Alpha Clock.",
-    validate: (_runtime: IAgentRuntime, message: Memory) => Promise.resolve(parseSetAlarmTime(message.content.text ?? "") !== undefined),
-    handler: (_runtime: IAgentRuntime, message: Memory): Promise<ActionResult> => {
-      const parsed = parseSetAlarmTime(message.content.text ?? "");
-      if (!parsed) return Promise.resolve({ success: false, text: "Could not parse alarm time." });
-      const alarm = clock.createAlarm({ hour: parsed.hour, minute: parsed.minute, label: parsed.label });
-      const hh = parsed.hour % 12 === 0 ? 12 : parsed.hour % 12;
-      const mm = String(parsed.minute).padStart(2, "0");
-      const suffix = parsed.hour >= 12 ? "PM" : "AM";
-      return Promise.resolve({ success: true, text: `Set an alarm for ${hh}:${mm} ${suffix}${parsed.label ? ` (${parsed.label})` : ""}.`, data: { alarm } });
+    name: "CLOCK_ALARM",
+    similes: ["SET_ALARM", "CREATE_ALARM", "DELETE_ALARM"],
+    description: "Create or delete an alarm in Alpha Clock (and sync native iOS notifications).",
+    parameters: [
+      { name: "action", description: "Operation to perform: create or delete.", required: true, schema: { type: "string", enum: ["create", "delete"] } },
+      { name: "hour", description: "Alarm hour in 24-hour time (0-23, required when action is create).", required: false, schema: { type: "number" } },
+      { name: "minute", description: "Alarm minute (0-59, default 0).", required: false, schema: { type: "number" } },
+      { name: "label", description: "Optional alarm label.", required: false, schema: { type: "string" } },
+      { name: "id", description: "Alarm ID to delete (required when action is delete).", required: false, schema: { type: "string" } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: async (_rt, _msg, _state, options): Promise<ActionResult> => {
+      const params = readActionParams(options);
+      const op = (asString(params.action) ?? "create").toLowerCase();
+      if (op === "delete") {
+        const id = asString(params.id);
+        if (!id) return { success: false, text: "Missing required parameter: id." };
+        const removed = clock.deleteAlarm(id);
+        if (!removed) return { success: false, text: `Alarm "${id}" not found.` };
+        const cancelled = await notifier.cancel(`alarm-${id}`);
+        return { success: true, text: `Deleted alarm${removed.label ? ` (${removed.label})` : ""}.`, data: { alarm: removed, notificationCancelled: cancelled } };
+      }
+      const hour = asCoercedNumber(params.hour);
+      const minute = asCoercedNumber(params.minute) ?? 0;
+      if (hour === undefined || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+        return { success: false, text: "Invalid alarm time: hour must be 0-23 and minute 0-59." };
+      }
+      const label = typeof params.label === "string" ? params.label.trim() : "";
+      const alarm = clock.createAlarm({ hour: Math.trunc(hour), minute: Math.trunc(minute), label });
+      const displayTime = formatAlarmDisplayTime(alarm.hour, alarm.minute);
+      const fireAtMs = computeNextAlarmFireAtMs(alarm.hour, alarm.minute);
+      const notificationScheduled = await notifier.schedule({
+        id: `alarm-${alarm.id}`,
+        title: label || "Alarm",
+        body: `Alarm for ${displayTime}`,
+        fireAtMs,
+      });
+      return {
+        success: true,
+        text: `Set an alarm for ${displayTime}${label ? ` (${label})` : ""}.`,
+        data: { alarm, notificationScheduled },
+      };
     },
   };
+
   const provider: Provider = {
     name: "alpha-clock-provider",
-    description: "Current alarms and active timers from Alpha Clock.",
-    get: (_runtime: IAgentRuntime, message: Memory) => {
+    description: "On-demand Alpha Clock metadata provider (use CLOCK_STATE tool to inspect alarms and timers).",
+    get: () => {
       const snap = clock.snapshot();
-      const query = (message.content.text ?? "").trim();
-      if (snap.alarms.length === 0 && snap.timers.length === 0 && !isClockQuestion(query)) {
-        return Promise.resolve({ text: "", data: { alarms: 0, timers: 0 } });
-      }
-      const text = `Clock: ${snap.alarms.length} alarms, ${snap.timers.length} timers, current time ${new Date().toLocaleTimeString()}.`;
-      return Promise.resolve({ text, data: { alarms: snap.alarms.length, timers: snap.timers.length } });
+      return Promise.resolve({ text: "", data: { alarms: snap.alarms.length, timers: snap.timers.length } });
     },
   };
-  return { name: "alpha-clock", description: "Persistent Alpha Clock plugin.", actions: [timerAction, alarmAction], providers: [provider] };
+
+  return {
+    name: "alpha-clock",
+    description: "Persistent Alpha Clock plugin.",
+    actions: [stateAction, timerAction, alarmAction],
+    providers: [provider],
+  };
 }
 
 function buildAlphaRemindersPlugin(reminders: IosRemindersStore): Plugin {
+  const listAction: Action = {
+    name: "REMINDERS_LIST",
+    description: "List reminders from Alpha Reminders, optionally filtering by completion status, list, or query.",
+    parameters: [
+      { name: "includeCompleted", description: "Whether to include completed reminders (default false).", required: false, schema: { type: "boolean" } },
+      { name: "listId", description: "Optional list ID to filter by.", required: false, schema: { type: "string" } },
+      { name: "query", description: "Optional search substring matching reminder title or notes.", required: false, schema: { type: "string" } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
+      const params = readActionParams(options);
+      const includeCompleted = params.includeCompleted === true;
+      const listId = asString(params.listId);
+      const query = asString(params.query)?.toLowerCase();
+      const snap = reminders.snapshot();
+      const items = snap.items.filter((item) => {
+        if (!includeCompleted && item.completed) return false;
+        if (listId && item.listId !== listId) return false;
+        if (query && !item.title.toLowerCase().includes(query) && !item.notes.toLowerCase().includes(query)) return false;
+        return true;
+      });
+      return Promise.resolve({
+        success: true,
+        text: `Found ${items.length} ${items.length === 1 ? "reminder" : "reminders"}.`,
+        data: { count: items.length, lists: snap.lists, items },
+      });
+    },
+  };
+
   const createAction: Action = {
-    name: "CREATE_REMINDER",
-    similes: ["ADD_REMINDER", "REMIND_ME"],
+    name: "REMINDERS_CREATE",
+    similes: ["CREATE_REMINDER", "ADD_REMINDER", "REMIND_ME"],
     description: "Create a persistent reminder in Alpha Reminders.",
-    validate: (_runtime: IAgentRuntime, message: Memory) => Promise.resolve(parseCreateReminderText(message.content.text ?? "") !== undefined),
-    handler: (_runtime: IAgentRuntime, message: Memory): Promise<ActionResult> => {
-      const title = parseCreateReminderText(message.content.text ?? "");
-      if (!title) return Promise.resolve({ success: false, text: "Could not parse reminder title." });
-      const item = reminders.createItem({ title });
+    parameters: [
+      { name: "title", description: "Reminder title.", required: true, schema: { type: "string" } },
+      { name: "notes", description: "Optional reminder notes.", required: false, schema: { type: "string" } },
+      { name: "dueDate", description: "Optional due date (e.g. YYYY-MM-DD).", required: false, schema: { type: "string" } },
+      { name: "priority", description: "Optional priority level.", required: false, schema: { type: "string", enum: ["none", "low", "medium", "high"] } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
+      const params = readActionParams(options);
+      const title = asString(params.title);
+      if (!title) return Promise.resolve({ success: false, text: "Missing required parameter: title." });
+      const rawPriority = asString(params.priority);
+      const validPriority: ReminderPriority =
+        rawPriority === "low" || rawPriority === "medium" || rawPriority === "high" ? rawPriority : "none";
+      const item = reminders.createItem({
+        title,
+        notes: typeof params.notes === "string" ? params.notes : "",
+        dueDate: asString(params.dueDate) ?? null,
+        priority: validPriority,
+      });
       return Promise.resolve({ success: true, text: `Added reminder: "${item.title}".`, data: { item } });
     },
   };
-  const provider: Provider = {
-    name: "alpha-reminders-provider",
-    description: "Open reminders from Alpha Reminders.",
-    get: () => {
-      const open = reminders.snapshot().items.filter((item) => !item.completed).slice(0, 6);
-      if (open.length === 0) return Promise.resolve({ text: "", data: { openCount: 0 } });
-      const lines = open.map((item) => `- ${item.title}`).join("\n");
-      return Promise.resolve({ text: `Open Reminders (${open.length}):\n${lines}`, data: { openCount: open.length } });
+
+  const completeAction: Action = {
+    name: "REMINDERS_COMPLETE",
+    description: "Mark an existing reminder as completed by ID.",
+    parameters: [
+      { name: "id", description: "The reminder ID to complete.", required: true, schema: { type: "string" } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
+      const params = readActionParams(options);
+      const id = asString(params.id);
+      if (!id) return Promise.resolve({ success: false, text: "Missing required parameter: id." });
+      const updated = reminders.completeItem(id);
+      if (!updated) return Promise.resolve({ success: false, text: `Reminder "${id}" not found.` });
+      return Promise.resolve({ success: true, text: `Completed reminder: "${updated.title}".`, data: { item: updated } });
     },
   };
-  return { name: "alpha-reminders", description: "Persistent Alpha Reminders plugin.", actions: [createAction], providers: [provider] };
+
+  const deleteAction: Action = {
+    name: "REMINDERS_DELETE",
+    description: "Delete an existing reminder by ID.",
+    parameters: [
+      { name: "id", description: "The reminder ID to delete.", required: true, schema: { type: "string" } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
+      const params = readActionParams(options);
+      const id = asString(params.id);
+      if (!id) return Promise.resolve({ success: false, text: "Missing required parameter: id." });
+      const removed = reminders.deleteItem(id);
+      if (!removed) return Promise.resolve({ success: false, text: `Reminder "${id}" not found.` });
+      return Promise.resolve({ success: true, text: `Deleted reminder: "${removed.title}".`, data: { item: removed } });
+    },
+  };
+
+  const provider: Provider = {
+    name: "alpha-reminders-provider",
+    description: "On-demand Alpha Reminders metadata provider (use REMINDERS_LIST tool to inspect reminders).",
+    get: () => {
+      const openCount = reminders.snapshot().items.filter((item) => !item.completed).length;
+      return Promise.resolve({ text: "", data: { openCount } });
+    },
+  };
+
+  return {
+    name: "alpha-reminders",
+    description: "Persistent Alpha Reminders plugin.",
+    actions: [listAction, createAction, completeAction, deleteAction],
+    providers: [provider],
+  };
 }
 
 function buildPhotoMemoryPlugin(photoGraph: NativePhotoGraphBridge | undefined): Plugin {
-  const provider: Provider = {
-    name: "alpha-photo-memory-provider",
-    description: "Relevant memories and insights from the on-device iOS Photo Graph.",
-    get: async (_runtime: IAgentRuntime, message: Memory) => {
-      if (!photoGraph) return { text: "" };
-      const query = (message.content.text ?? "").trim();
-      if (!query || !isPhotoMemoryQuestion(query)) {
-        return { text: "" };
+  const searchAction: Action = {
+    name: "MEMORY_GRAPH_SEARCH",
+    description: "Search the on-device Photo Memory Graph for receipts, screenshots, places, tickets, deadlines, or saved photos.",
+    parameters: [
+      { name: "query", description: "Search query describing the photo, merchant, place, or topic.", required: true, schema: { type: "string" } },
+      { name: "limit", description: "Maximum matching records to return (default 6).", required: false, schema: { type: "number" } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: async (_rt, _msg, _state, options): Promise<ActionResult> => {
+      if (!photoGraph) {
+        return { success: false, text: "Photo Memory Graph is unavailable on this device.", data: { available: false, records: [] } };
       }
-      try {
-        const [insightsRes, searchRes] = await Promise.all([
-          photoGraph.getInsights().catch((): { readonly insights?: Record<string, unknown> } => ({})),
-          photoGraph.searchMemory({ query, limit: 5 }).catch(() => ({ records: [] })),
-        ]);
-        const ins = asRecord(insightsRes.insights ?? insightsRes);
-        const total = asNumber(ins.totalCount) ?? 0;
-        const spend = asString(ins.totalSpendFormatted);
-        const records = Array.isArray(searchRes.records) ? searchRes.records : [];
-        if (total === 0 && records.length === 0) return { text: "" };
-        const header = `Photo Memory Graph: ${total} indexed items${spend ? `, receipts total ${spend}` : ""}.`;
-        const lines = records.slice(0, 5).map((r) => {
-          const rec = asRecord(r);
-          return `- [${asString(rec.kind) ?? "memory"}] ${asString(rec.title) ?? "Untitled"}${asString(rec.amountText) ? ` (${asString(rec.amountText)})` : ""}${asString(rec.placeName) ? ` @ ${asString(rec.placeName)}` : ""}: ${(asString(rec.summary) ?? "").slice(0, 120)}`;
-        });
-        return { text: lines.length > 0 ? `${header}\nMatching photos:\n${lines.join("\n")}` : header, data: { total, matches: records.length } };
-      } catch {
-        return { text: "" };
-      }
+      const params = readActionParams(options);
+      const query = asString(params.query);
+      if (!query) return { success: false, text: "Missing required parameter: query." };
+      const limit = Math.max(1, Math.min(20, Math.trunc(asCoercedNumber(params.limit) ?? 6)));
+      const res = await photoGraph.searchMemory({ query, limit }).catch(() => ({ records: [] as ReadonlyArray<Record<string, unknown>> }));
+      const records = Array.isArray(res.records) ? res.records : [];
+      return {
+        success: true,
+        text: `Found ${records.length} photo memory ${records.length === 1 ? "record" : "records"} for "${query}".`,
+        data: { available: true, query, count: records.length, records },
+      };
     },
   };
-  return { name: "alpha-photo-memory", description: "On-device Photo Graph context provider.", providers: [provider] };
+
+  const insightsAction: Action = {
+    name: "MEMORY_GRAPH_INSIGHTS",
+    description: "Read aggregate Photo Memory Graph statistics such as total indexed items and receipt spending totals.",
+    parameters: [],
+    validate: () => Promise.resolve(true),
+    handler: async (): Promise<ActionResult> => {
+      if (!photoGraph) {
+        return { success: false, text: "Photo Memory Graph is unavailable on this device.", data: { available: false } };
+      }
+      const raw = await photoGraph.getInsights().catch((): { readonly insights?: Record<string, unknown> } => ({}));
+      const ins = asRecord(raw.insights ?? raw);
+      const totalCount = asNumber(ins.totalCount) ?? 0;
+      const totalSpendFormatted = asString(ins.totalSpendFormatted);
+      return {
+        success: true,
+        text: `Photo Memory Graph: ${totalCount} indexed items${totalSpendFormatted ? `, receipts total ${totalSpendFormatted}` : ""}.`,
+        data: { available: true, totalCount, ...(totalSpendFormatted ? { totalSpendFormatted } : {}), insights: ins },
+      };
+    },
+  };
+
+  const askAction: Action = {
+    name: "MEMORY_GRAPH_ASK",
+    description: "Ask the on-device Photo Memory Graph a question and receive a grounded answer with cited photo records.",
+    parameters: [
+      { name: "question", description: "Natural-language question about the user's indexed photos and screenshots.", required: true, schema: { type: "string" } },
+      { name: "limit", description: "Maximum supporting records to consult (default 6).", required: false, schema: { type: "number" } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: async (_rt, _msg, _state, options): Promise<ActionResult> => {
+      if (!photoGraph) {
+        return { success: false, text: "Photo Memory Graph is unavailable on this device.", data: { available: false } };
+      }
+      const params = readActionParams(options);
+      const question = asString(params.question);
+      if (!question) return { success: false, text: "Missing required parameter: question." };
+      const limit = Math.max(1, Math.min(20, Math.trunc(asCoercedNumber(params.limit) ?? 6)));
+      const res = await photoGraph.askMemory({ question, limit }).catch(() => undefined);
+      const answer = asString(res?.answer);
+      const engine = asString(res?.engineUsed ?? res?.engine);
+      return {
+        success: Boolean(answer),
+        text: answer ?? "No matching photo memories found.",
+        data: {
+          available: true,
+          answer: answer ?? "",
+          ...(engine ? { engine } : {}),
+          citedRecords: Array.isArray(res?.citedRecords) ? res.citedRecords : [],
+        },
+      };
+    },
+  };
+
+  const provider: Provider = {
+    name: "alpha-photo-memory-provider",
+    description: "On-demand Photo Memory Graph provider (use MEMORY_GRAPH_* tools to query indexed photos).",
+    get: () => Promise.resolve({ text: "" }),
+  };
+
+  return {
+    name: "alpha-photo-memory",
+    description: "On-device Photo Memory Graph plugin.",
+    actions: [searchAction, insightsAction, askAction],
+    providers: [provider],
+  };
 }
 
 function buildSafariCopilotPlugin(safari: NativeSafariBridge | undefined): Plugin {
-  const provider: Provider = {
-    name: "alpha-safari-copilot-provider",
-    description: "Active tab and captured pages from the Eliza Safari Web Extension.",
-    get: async (_runtime: IAgentRuntime, message: Memory) => {
-      if (!safari) return { text: "" };
-      const query = (message.content.text ?? "").trim();
-      if (!query || !isSafariQuestion(query)) {
-        return { text: "" };
+  const statusAction: Action = {
+    name: "SAFARI_COPILOT_STATUS",
+    description: "Read the active Safari tab title, URL, and extension status from Safari Co-Pilot.",
+    parameters: [],
+    validate: () => Promise.resolve(true),
+    handler: async (): Promise<ActionResult> => {
+      if (!safari) {
+        return { success: false, text: "Safari Co-Pilot is unavailable on this device.", data: { available: false } };
       }
-      try {
-        const [statusRes, pagesRes] = await Promise.all([
-          safari.getStatus().catch(() => ({})),
-          safari.getCapturedPages({ limit: 4 }).catch(() => ({ pages: [] })),
-        ]);
-        const activeTitle = asString(asRecord(statusRes).activeTabTitle);
-        const activeUrl = asString(asRecord(statusRes).activeTabUrl);
-        const pages = Array.isArray(pagesRes.pages) ? pagesRes.pages : [];
-        if (!activeTitle && pages.length === 0) return { text: "" };
-        const lines = pages.slice(0, 3).map((p) => {
-          const rec = asRecord(p);
-          return `- ${asString(rec.title) ?? asString(rec.domain) ?? "Page"} (${asString(rec.url) ?? ""})`;
-        });
-        const header = activeTitle ? `Safari Active Tab: ${activeTitle} (${activeUrl ?? ""})` : "Safari Co-Pilot:";
-        return {
-          text: lines.length > 0 ? `${header}\nCaptured pages:\n${lines.join("\n")}` : header,
-          data: { recentPages: pages.length },
-        };
-      } catch {
-        return { text: "" };
-      }
+      const status = asRecord(await safari.getStatus().catch(() => ({})));
+      const activeTabTitle = asString(status.activeTabTitle);
+      const activeTabUrl = asString(status.activeTabUrl);
+      return {
+        success: true,
+        text: activeTabTitle ? `Active Safari tab: ${activeTabTitle} (${activeTabUrl ?? ""})` : "No active Safari tab captured.",
+        data: { available: true, status },
+      };
     },
   };
-  return { name: "alpha-safari-copilot", description: "Safari Web Extension Co-Pilot provider.", providers: [provider] };
+
+  const pagesAction: Action = {
+    name: "SAFARI_COPILOT_PAGES",
+    description: "List or search recently captured webpages from the Eliza Safari Co-Pilot extension.",
+    parameters: [
+      { name: "query", description: "Optional search substring matching captured page title, URL, or content.", required: false, schema: { type: "string" } },
+      { name: "limit", description: "Maximum number of captured pages to return (default 6).", required: false, schema: { type: "number" } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: async (_rt, _msg, _state, options): Promise<ActionResult> => {
+      if (!safari) {
+        return { success: false, text: "Safari Co-Pilot is unavailable on this device.", data: { available: false, pages: [] } };
+      }
+      const params = readActionParams(options);
+      const query = asString(params.query);
+      const limit = Math.max(1, Math.min(20, Math.trunc(asCoercedNumber(params.limit) ?? 6)));
+      const res = await safari.getCapturedPages({ ...(query ? { query } : {}), limit }).catch(() => ({ pages: [] as ReadonlyArray<Record<string, unknown>> }));
+      const pages = Array.isArray(res.pages) ? res.pages : [];
+      return {
+        success: true,
+        text: `Found ${pages.length} captured Safari ${pages.length === 1 ? "page" : "pages"}.`,
+        data: { available: true, count: pages.length, pages },
+      };
+    },
+  };
+
+  const provider: Provider = {
+    name: "alpha-safari-copilot-provider",
+    description: "On-demand Safari Co-Pilot provider (use SAFARI_COPILOT_* tools to inspect browser context).",
+    get: () => Promise.resolve({ text: "" }),
+  };
+
+  return {
+    name: "alpha-safari-copilot",
+    description: "Safari Web Extension Co-Pilot plugin.",
+    actions: [statusAction, pagesAction],
+    providers: [provider],
+  };
+}
+
+function buildAlphaCalendarPlugin(calendar: ElizaNativeCalendarPlugin | undefined): Plugin {
+  const listAction: Action = {
+    name: "CALENDAR_LIST",
+    description: "List events from the user's native iOS Calendar within an optional ISO date range.",
+    parameters: [
+      { name: "startIso", description: "Range start in ISO-8601 format (defaults to start of today).", required: false, schema: { type: "string" } },
+      { name: "endIso", description: "Range end in ISO-8601 format (defaults to 7 days after start).", required: false, schema: { type: "string" } },
+      { name: "limit", description: "Maximum events to return (default 20).", required: false, schema: { type: "number" } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: async (_rt, _msg, _state, options): Promise<ActionResult> => {
+      if (!calendar) {
+        return { success: false, text: "Native Calendar access is unavailable on this device.", data: { available: false, events: [] } };
+      }
+      const params = readActionParams(options);
+      const startOfToday = new Date();
+      startOfToday.setHours(0, 0, 0, 0);
+      const startMs = parseTimestampMs(params.startIso) ?? startOfToday.getTime();
+      const endMs = parseTimestampMs(params.endIso) ?? startMs + 7 * 86_400_000;
+      const limit = Math.max(1, Math.min(100, Math.trunc(asCoercedNumber(params.limit) ?? 20)));
+      const res = await calendar.listEvents({ startMs, endMs, limit }).catch(() => ({ available: false, events: [] as readonly ElizaNativeCalendarEvent[] }));
+      if (!res.available) {
+        return { success: false, text: "Calendar access is unavailable or permission was not granted.", data: { available: false, events: [] } };
+      }
+      return {
+        success: true,
+        text: `Found ${res.events.length} calendar ${res.events.length === 1 ? "event" : "events"}.`,
+        data: { available: true, count: res.events.length, events: res.events },
+      };
+    },
+  };
+
+  const createAction: Action = {
+    name: "CALENDAR_CREATE",
+    description: "Create a new event in the user's native iOS Calendar.",
+    parameters: [
+      { name: "title", description: "Event title.", required: true, schema: { type: "string" } },
+      { name: "startIso", description: "Event start timestamp in ISO-8601 format.", required: true, schema: { type: "string" } },
+      { name: "endIso", description: "Event end timestamp in ISO-8601 format.", required: true, schema: { type: "string" } },
+      { name: "location", description: "Optional event location.", required: false, schema: { type: "string" } },
+      { name: "notes", description: "Optional event notes.", required: false, schema: { type: "string" } },
+    ],
+    validate: () => Promise.resolve(true),
+    handler: async (_rt, _msg, _state, options): Promise<ActionResult> => {
+      if (!calendar) {
+        return { success: false, text: "Native Calendar access is unavailable on this device.", data: { ok: false, available: false } };
+      }
+      const params = readActionParams(options);
+      const title = asString(params.title);
+      const startMs = parseTimestampMs(params.startIso);
+      const endMs = parseTimestampMs(params.endIso);
+      if (!title || startMs === undefined || endMs === undefined || endMs <= startMs) {
+        return { success: false, text: "Provide title, valid startIso, and endIso after startIso." };
+      }
+      const res = await calendar.createEvent({
+        title,
+        startMs,
+        endMs,
+        ...(asString(params.location) ? { location: asString(params.location) } : {}),
+        ...(typeof params.notes === "string" ? { notes: params.notes } : {}),
+      }).catch((cause): { readonly ok: boolean; readonly id?: string; readonly error?: string } => ({
+        ok: false,
+        error: cause instanceof Error ? cause.message : String(cause),
+      }));
+      if (!res.ok) {
+        return { success: false, text: res.error ?? "Failed to create calendar event.", data: { ok: false, ...(res.error ? { error: res.error } : {}) } };
+      }
+      return {
+        success: true,
+        text: `Created calendar event "${title}".`,
+        data: { ok: true, ...(res.id ? { id: res.id } : {}), title, startMs, endMs },
+      };
+    },
+  };
+
+  return {
+    name: "alpha-calendar",
+    description: "Native iOS EventKit Calendar plugin.",
+    actions: [listAction, createAction],
+  };
+}
+
+function parameterSchemaToJson(param: ActionParameter, enumOverride?: readonly string[]): Record<string, unknown> {
+  const schema = param.schema;
+  const out: Record<string, unknown> = {
+    type: schema.type ?? "string",
+    description: param.description,
+  };
+  if (enumOverride && enumOverride.length > 0) {
+    out.enum = [...enumOverride];
+  } else if (Array.isArray(schema.enum) && schema.enum.length > 0) {
+    out.enum = [...schema.enum];
+  } else if (Array.isArray(schema.enumValues) && schema.enumValues.length > 0) {
+    out.enum = [...schema.enumValues];
+  }
+  return out;
+}
+
+function buildPlannerToolSpecs(actions: readonly Action[], availableViews: readonly string[]): readonly PlannerToolSpec[] {
+  return actions.map((action) => {
+    const properties: Record<string, unknown> = {};
+    const required: string[] = [];
+    for (const param of action.parameters ?? []) {
+      const override = action.name === "VIEWS" && param.name === "viewId" ? availableViews : undefined;
+      properties[param.name] = parameterSchemaToJson(param, override);
+      if (param.required) required.push(param.name);
+    }
+    return {
+      name: action.name,
+      description: action.description,
+      parameters: {
+        type: "object",
+        properties,
+        ...(required.length > 0 ? { required } : {}),
+        additionalProperties: false,
+      },
+    };
+  });
+}
+
+function serializeToolResultForLlm(result: ActionResult): string {
+  const payload = {
+    ok: result.success,
+    ...(result.text ? { text: result.text } : {}),
+    ...(result.data ? { data: result.data } : {}),
+    ...(result.error ? { error: String(result.error) } : {}),
+  };
+  const encoded = JSON.stringify(payload);
+  if (encoded.length <= MAX_TOOL_RESULT_CHARS) return encoded;
+  return JSON.stringify({
+    ok: result.success,
+    text: (result.text ?? "").slice(0, 600),
+    truncated: true,
+    preview: encoded.slice(0, MAX_TOOL_RESULT_CHARS - 200),
+  });
 }
 
 /** Stack-backed `AsyncContextStorage` for browser/WKWebView hosts without `node:async_hooks`. */
@@ -1129,6 +2270,13 @@ interface TurnExecutionResult {
   readonly actionResults: ReadonlyArray<Record<string, unknown>>;
 }
 
+interface ModelStepOutcome {
+  readonly text: string;
+  readonly toolCalls: readonly ElizaLocalLlmToolCall[];
+  readonly engine: string;
+  readonly finishReason: string;
+}
+
 function sanitizeReminderItemPatch(body: Record<string, unknown>): Partial<ReminderItemRecord> {
   const patch: { -readonly [K in keyof ReminderItemRecord]?: ReminderItemRecord[K] } = {};
   if (typeof body.listId === "string" && body.listId.trim() !== "") patch.listId = body.listId.trim();
@@ -1157,7 +2305,7 @@ function sanitizeReminderItemPatch(body: Record<string, unknown>): Partial<Remin
   return patch;
 }
 
-/** Real in-process `@elizaos/core` agent host with Local GGUF (`ElizaLocalLlm`) and Apple FoundationModels providers. */
+/** Real in-process `@elizaos/core` agent host with multi-step tool-calling planner for Local GGUF and Apple FoundationModels. */
 export class IosElizaAgentHost {
   readonly notes: IosNotesStore;
   readonly clock: IosClockStore;
@@ -1167,6 +2315,9 @@ export class IosElizaAgentHost {
   private readonly localLlm: ElizaLocalLlmPlugin | undefined;
   private readonly photoGraph: NativePhotoGraphBridge | undefined;
   private readonly safari: NativeSafariBridge | undefined;
+  private readonly notifier: NativeNotificationCoordinator;
+  private readonly calendar: ElizaNativeCalendarPlugin | undefined;
+  private readonly nativeStore: ElizaNativeStorePlugin | undefined;
   private readonly adapter: IosElizaDatabaseAdapter;
   private runtime: AgentRuntime | undefined;
   private bootPromise: Promise<AgentRuntime> | undefined;
@@ -1176,7 +2327,7 @@ export class IosElizaAgentHost {
   private readonly turnActionResults = new Map<string, ReadonlyArray<Record<string, unknown>>>();
   private activeModelSignal: AbortSignal | undefined;
   private activeLocalModelId: string | undefined;
-  private pendingLocalToolCalls: readonly ElizaLocalLlmToolCall[] = [];
+  private lastModelStep: ModelStepOutcome = { text: "", toolCalls: [], engine: "", finishReason: "" };
   private modelStatusCache: { readonly available: boolean; readonly engine: string; readonly modelId: string } = {
     available: false,
     engine: "Apple FoundationModels (Checking)",
@@ -1184,16 +2335,33 @@ export class IosElizaAgentHost {
   };
 
   constructor(deps: IosAgentRuntimeDeps = {}) {
-    this.notes = deps.notes ?? new IosNotesStore();
-    this.clock = deps.clock ?? new IosClockStore();
-    this.reminders = deps.reminders ?? new IosRemindersStore();
-    this.conversations = deps.conversations ?? new IosConversationStore();
+    this.nativeStore = deps.nativeStore ?? resolveDefaultNativeStore();
+    this.notes = deps.notes ?? new IosNotesStore(this.nativeStore);
+    this.clock = deps.clock ?? new IosClockStore(this.nativeStore);
+    this.reminders = deps.reminders ?? new IosRemindersStore(this.nativeStore);
+    this.conversations = deps.conversations ?? new IosConversationStore(this.nativeStore);
     this.foundationModel = deps.foundationModel ?? resolveDefaultFoundationModel();
     this.localLlm = deps.localLlm ?? resolveDefaultLocalLlm();
     this.photoGraph = deps.photoGraph ?? resolveDefaultPhotoGraph();
     this.safari = deps.safari ?? resolveDefaultSafari();
-    this.adapter = new IosElizaDatabaseAdapter();
+    this.notifier = new NativeNotificationCoordinator(deps.notifications ?? resolveDefaultNotifications());
+    this.calendar = deps.calendar ?? resolveDefaultCalendar();
+    this.adapter = new IosElizaDatabaseAdapter(this.nativeStore);
     this.ownerEntityId = makeUuid();
+  }
+
+  /** Hydrate all persistent stores from native SQLite (`ElizaNativeStore`) when available. */
+  hydrateFromNativeStore(): Promise<NativeStoreHydrationResult> {
+    return hydrateFromNativeStore(
+      {
+        notes: this.notes,
+        clock: this.clock,
+        reminders: this.reminders,
+        conversations: this.conversations,
+        adapter: this.adapter,
+      },
+      this.nativeStore,
+    );
   }
 
   /** Lazily initialize the real `@elizaos/core` `AgentRuntime`, model providers, and Alpha plugins once. */
@@ -1302,6 +2470,7 @@ export class IosElizaAgentHost {
     if (pathname.startsWith("/api/alpha/reminders")) return this.handleRemindersRoute(method, pathname, parsedUrl.searchParams, body);
     if (pathname.startsWith("/api/alpha/local-llm")) return this.handleLocalLlmRoute(method, pathname);
     if (pathname.startsWith("/api/conversations")) return this.handleConversationRoute(method, pathname, parsedUrl.searchParams, body);
+    if (pathname === "/api/calendar/events") return this.handleCalendarRoute(method, parsedUrl.searchParams, body);
     if (pathname === "/api/views/interact-claim") {
       return { status: 200, data: { claimId: `ios-claim-${makeUuid().slice(0, 10)}` } };
     }
@@ -1313,7 +2482,6 @@ export class IosElizaAgentHost {
     }
     if (pathname === "/api/notifications") return { status: 200, data: { notifications: [] } };
     if (pathname === "/api/workflow/workflows") return { status: 200, data: { workflows: [] } };
-    if (pathname === "/api/calendar/events") return { status: 200, data: { events: [] } };
     if (pathname === "/api/alpha/memory/records") return { status: 200, data: { ok: true } };
     return { status: 200, data: { ok: true } };
   }
@@ -1362,6 +2530,7 @@ export class IosElizaAgentHost {
 
   private async bootRuntime(): Promise<AgentRuntime> {
     ensureIosCoreHostPrimitives();
+    await this.hydrateFromNativeStore().catch(() => undefined);
     await this.adapter.initialize();
     const rt = new AgentRuntime({
       character: ALPHA_CHARACTER,
@@ -1372,67 +2541,24 @@ export class IosElizaAgentHost {
     });
     await this.refreshModelAvailability();
 
-    const textHandler = async (_agent: IAgentRuntime, params: unknown): Promise<string> => {
-      const extracted = extractPromptAndSystem(params);
-      const effectiveSignal = extracted.signal ?? this.activeModelSignal;
-      const effectiveSystem = extracted.system || ALPHA_CHARACTER.system || "";
-      this.pendingLocalToolCalls = [];
+    const textHandler = async (_agent: IAgentRuntime, params: unknown): Promise<string> =>
+      this.handleModelTextGeneration(params);
 
-      if (this.localLlm) {
-        const localStatus = await this.localLlm.getStatus().catch(() => undefined);
-        const activeId = typeof localStatus?.activeModelId === "string" ? localStatus.activeModelId.trim() : "";
-        if (localStatus?.engineAvailable && activeId !== "") {
-          this.activeLocalModelId = activeId;
-          const localResult = await runLocalLlmStream(this.localLlm, {
-            prompt: extracted.prompt,
-            system: effectiveSystem,
-            messages: extracted.messages,
-            tools: extracted.tools,
-            maxTokens: extracted.maxTokens,
-            temperature: extracted.temperature,
-            signal: effectiveSignal,
-            onStreamChunk: extracted.onStreamChunk
-              ? (delta) => extracted.onStreamChunk?.(delta)
-              : undefined,
-          });
-          this.pendingLocalToolCalls = localResult.toolCalls;
-          if (!localResult.failed || localResult.text !== "" || localResult.toolCalls.length > 0 || effectiveSignal?.aborted) {
-            return localResult.text;
-          }
-        } else {
-          this.activeLocalModelId = undefined;
-        }
-      } else {
-        this.activeLocalModelId = undefined;
-      }
-
-      if (!this.foundationModel) return "";
-      return runFoundationStream(this.foundationModel, {
-        prompt: extracted.prompt,
-        system: effectiveSystem,
-        maxTokens: extracted.maxTokens,
-        temperature: extracted.temperature,
-        signal: effectiveSignal,
-        onStreamChunk: extracted.onStreamChunk
-          ? (delta) => extracted.onStreamChunk?.(delta)
-          : undefined,
-      });
-    };
     const embedHandler = async (_agent: IAgentRuntime, params: unknown): Promise<number[]> => {
       const rec = asRecord(params);
       const rawText = typeof params === "string" ? params : asString(rec.text) ?? asString(rec.input) ?? "dimension probe";
-      if (this.foundationModel) {
-        const result = await this.foundationModel.embed({ text: rawText }).catch(() => ({ vector: [] }));
-        if (result.vector.length > 0) return [...result.vector];
-      }
       if (this.localLlm) {
-        const result = await this.localLlm.embed({ text: rawText }).catch(() => ({ vector: [] }));
-        return [...result.vector];
+        const localEmbedding = await this.localLlm.embed({ text: rawText }).catch(() => ({ vector: [] as readonly number[] }));
+        if (localEmbedding.vector.length > 0) return [...localEmbedding.vector];
+      }
+      if (this.foundationModel) {
+        const foundationEmbedding = await this.foundationModel.embed({ text: rawText }).catch(() => ({ vector: [] as readonly number[] }));
+        if (foundationEmbedding.vector.length > 0) return [...foundationEmbedding.vector];
       }
       return [];
     };
 
-    const localMeta = { local: true, streamable: true, displayModel: "apple-foundation-models" };
+    const localMeta = { local: true, streamable: true, displayModel: "ios-on-device" };
     const registerable = rt as unknown as {
       registerModel(
         type: string,
@@ -1442,19 +2568,129 @@ export class IosElizaAgentHost {
         metadata?: Record<string, unknown>,
       ): void;
     };
-    registerable.registerModel("TEXT_SMALL", textHandler, "apple-foundation-models", 100, localMeta);
-    registerable.registerModel("TEXT_LARGE", textHandler, "apple-foundation-models", 100, localMeta);
-    registerable.registerModel("TEXT_EMBEDDING", embedHandler, "apple-natural-language", 100, { local: true });
+    registerable.registerModel("TEXT_SMALL", textHandler, "ios-on-device-llm", 100, localMeta);
+    registerable.registerModel("TEXT_LARGE", textHandler, "ios-on-device-llm", 100, localMeta);
+    registerable.registerModel("TEXT_EMBEDDING", embedHandler, "bge-small-or-nl-embedding", 100, { local: true });
 
     await rt.registerPlugin(buildAlphaViewsPlugin());
     await rt.registerPlugin(buildAlphaNotesPlugin(this.notes));
-    await rt.registerPlugin(buildAlphaClockPlugin(this.clock));
+    await rt.registerPlugin(buildAlphaClockPlugin(this.clock, this.notifier));
     await rt.registerPlugin(buildAlphaRemindersPlugin(this.reminders));
     await rt.registerPlugin(buildPhotoMemoryPlugin(this.photoGraph));
     await rt.registerPlugin(buildSafariCopilotPlugin(this.safari));
+    await rt.registerPlugin(buildAlphaCalendarPlugin(this.calendar));
     await rt.initialize({ skipMigrations: true });
     this.runtime = rt;
     return rt;
+  }
+
+  private async handleModelTextGeneration(params: unknown): Promise<string> {
+    const extracted = extractModelParams(params);
+    const effectiveSignal = extracted.signal ?? this.activeModelSignal;
+    const allowedToolNames = extracted.tools.length > 0 ? new Set(extracted.tools.map((t) => t.name)) : undefined;
+    this.lastModelStep = { text: "", toolCalls: [], engine: "", finishReason: "" };
+
+    if (this.localLlm) {
+      const localStatus = await this.localLlm.getStatus().catch(() => undefined);
+      const activeId = typeof localStatus?.activeModelId === "string" ? localStatus.activeModelId.trim() : "";
+      if (localStatus?.engineAvailable && activeId !== "") {
+        this.activeLocalModelId = activeId;
+        const effectiveSystem = extracted.system || buildDynamicSystemPrompt({
+          activeModelLabel: formatActiveEngineDisplayName(activeId),
+          nowDate: new Date(),
+          availableViews: DEFAULT_AVAILABLE_VIEWS,
+        });
+        const localResult = await runLocalLlmStream(this.localLlm, {
+          prompt: extracted.prompt,
+          system: effectiveSystem,
+          messages: extracted.messages,
+          tools: extracted.tools,
+          maxTokens: extracted.maxTokens,
+          temperature: extracted.temperature,
+          signal: effectiveSignal,
+          onStreamChunk: extracted.onStreamChunk
+            ? (delta) => extracted.onStreamChunk?.(delta)
+            : undefined,
+        });
+        if (!localResult.failed || localResult.text !== "" || localResult.toolCalls.length > 0 || effectiveSignal?.aborted) {
+          const parsed = parsePlannerToolCallsFromText(localResult.text, allowedToolNames);
+          const mergedCalls = mergeStepToolCalls(localResult.toolCalls, parsed.toolCalls);
+          this.lastModelStep = {
+            text: parsed.visibleText,
+            toolCalls: mergedCalls,
+            engine: formatActiveEngineDisplayName(activeId),
+            finishReason: mergedCalls.length > 0 ? "tool_calls" : localResult.finishReason,
+          };
+          return parsed.visibleText;
+        }
+      } else {
+        this.activeLocalModelId = undefined;
+      }
+    } else {
+      this.activeLocalModelId = undefined;
+    }
+
+    if (!this.foundationModel) return "";
+
+    const foundationLabel = formatActiveEngineDisplayName(undefined, this.modelStatusCache.engine);
+    const baseSystem = extracted.system || buildDynamicSystemPrompt({
+      activeModelLabel: foundationLabel,
+      nowDate: new Date(),
+      availableViews: DEFAULT_AVAILABLE_VIEWS,
+    });
+
+    if (extracted.tools.length > 0 && typeof this.foundationModel.generateWithTools === "function") {
+      const res = await this.foundationModel.generateWithTools({
+        systemPrompt: baseSystem,
+        messages: extracted.messages.length > 0
+          ? extracted.messages.map((m) => ({ role: m.role, content: m.content, ...(m.name ? { name: m.name } : {}) }))
+          : [{ role: "user", content: extracted.prompt }],
+        tools: extracted.tools,
+        maxTokens: extracted.maxTokens,
+        temperature: extracted.temperature,
+      }).catch(() => ({
+        text: "",
+        toolCalls: undefined,
+        engine: foundationLabel,
+        available: false,
+        finishReason: "error",
+      }));
+      if (effectiveSignal?.aborted) return "";
+      const nativeCalls = parseStructuredToolCalls(res.toolCalls);
+      const parsed = parsePlannerToolCallsFromText(res.available ? res.text : "", allowedToolNames);
+      const mergedCalls = mergeStepToolCalls(nativeCalls, parsed.toolCalls);
+      this.lastModelStep = {
+        text: parsed.visibleText,
+        toolCalls: mergedCalls,
+        engine: res.engine || foundationLabel,
+        finishReason: mergedCalls.length > 0 ? "tool_calls" : res.finishReason,
+      };
+      if (mergedCalls.length === 0 && parsed.visibleText !== "" && extracted.onStreamChunk) {
+        await extracted.onStreamChunk(parsed.visibleText);
+      }
+      return parsed.visibleText;
+    }
+
+    const toolSupplement = formatAppleToolPromptSupplement(extracted.tools);
+    const promptSystem = toolSupplement ? `${baseSystem}\n\n${toolSupplement}` : baseSystem;
+    const afmRes = await runFoundationStream(this.foundationModel, {
+      prompt: extracted.prompt,
+      system: promptSystem,
+      maxTokens: extracted.maxTokens,
+      temperature: extracted.temperature,
+      signal: effectiveSignal,
+      onStreamChunk: extracted.onStreamChunk
+        ? (delta) => extracted.onStreamChunk?.(delta)
+        : undefined,
+    });
+    const parsed = parsePlannerToolCallsFromText(afmRes.text, allowedToolNames);
+    this.lastModelStep = {
+      text: parsed.visibleText,
+      toolCalls: parsed.toolCalls,
+      engine: foundationLabel,
+      finishReason: parsed.toolCalls.length > 0 ? "tool_calls" : afmRes.finishReason,
+    };
+    return parsed.visibleText;
   }
 
   private async refreshModelAvailability(): Promise<void> {
@@ -1583,13 +2819,17 @@ export class IosElizaAgentHost {
         asString(voiceUi.uiClientId) ??
         asString(requestMeta.clientId) ??
         asString(body.clientId);
-      const uiViews = Array.isArray(voiceUi.uiViews)
+      const rawUiViews = Array.isArray(voiceUi.uiViews)
         ? voiceUi.uiViews
         : Array.isArray(requestMeta.availableViews)
           ? requestMeta.availableViews
           : Array.isArray(body.availableViews)
             ? body.availableViews
             : undefined;
+      const availableViews = rawUiViews && rawUiViews.length > 0
+        ? rawUiViews.filter((v): v is string => typeof v === "string" && v.trim() !== "")
+        : DEFAULT_AVAILABLE_VIEWS;
+
       const incomingMemory: Memory = {
         id: makeUuid(),
         entityId: this.ownerEntityId,
@@ -1601,58 +2841,39 @@ export class IosElizaAgentHost {
           type: "message",
           clientId: viewClientId,
           installationId: asString(requestMeta.installationId) ?? asString(body.installationId) ?? "alpha-ios-1",
-          availableViews: uiViews,
+          availableViews,
         } as unknown as Memory["metadata"],
       };
       await rt.createMemory(incomingMemory, "messages");
 
       const state: State = await rt.composeState(incomingMemory);
-      const actionResults: Record<string, unknown>[] = [];
-      const actionTexts: string[] = [];
+      await this.refreshModelAvailability();
+      const localActive = Boolean(this.activeLocalModelId);
+      const foundationAvailable = Boolean(this.foundationModel && this.modelStatusCache.available);
 
-      for (const action of rt.actions) {
-        const matched = await action.validate(rt, incomingMemory, state).catch(() => false);
-        if (!matched) continue;
-        const result = await action.handler(rt, incomingMemory, state).catch(() => undefined);
-        if (result && result.success) {
-          actionResults.push({
-            action: action.name,
-            data: {
-              ...(result.data ? asRecord(result.data) : {}),
-              ...(result.values ? { values: result.values } : {}),
-              ...(result.text ? { text: result.text } : {}),
-            },
+      const planned = localActive || foundationAvailable
+        ? await this.planTurn({
+            rt,
+            history: conv.messages.slice(-8),
+            userText,
+            incomingMemory,
+            state,
+            availableViews,
+            onToken,
+            signal: turnController.signal,
+          })
+        : await this.runOfflineDeterministicFallback({
+            rt,
+            userText,
+            incomingMemory,
+            state,
+            availableViews,
+            onToken,
+            signal: turnController.signal,
           });
-          if (result.text) actionTexts.push(result.text);
-          break;
-        }
-      }
-
-      const generatedReply = actionTexts.length > 0
-        ? (() => {
-            const joined = actionTexts.join("\n");
-            if (!turnController.signal.aborted) onToken?.(joined);
-            return {
-              text: joined,
-              engine: undefined as string | undefined,
-              toolCalls: [] as readonly ElizaLocalLlmToolCall[],
-            };
-          })()
-        : await this.generateModelReply(rt, conv.messages.slice(-8), userText, state, onToken, turnController.signal);
-      for (const call of generatedReply.toolCalls) {
-        actionResults.push({
-          action: call.name,
-          data: {
-            toolCallId: call.id,
-            argumentsJSON: call.argumentsJSON,
-            ...(call.arguments ? { arguments: call.arguments } : {}),
-          },
-        });
-      }
-      const replyText = generatedReply.text;
 
       if (turnController.signal.aborted) {
-        return { text: replyText, userMessageId, assistantMessageId, actionResults };
+        return { text: planned.text, userMessageId, assistantMessageId, actionResults: planned.actionResults };
       }
 
       const assistantMemory: Memory = {
@@ -1660,10 +2881,10 @@ export class IosElizaAgentHost {
         entityId: rt.agentId,
         agentId: rt.agentId,
         roomId: conv.roomId,
-        content: { text: replyText, source: "alpha-ios" },
+        content: { text: planned.text, source: "alpha-ios" },
         createdAt: nowMs + 1,
-        ...(generatedReply.engine
-          ? { metadata: { type: "message", engine: generatedReply.engine } as unknown as Memory["metadata"] }
+        ...(planned.engine
+          ? { metadata: { type: "message", engine: planned.engine } as unknown as Memory["metadata"] }
           : {}),
       };
       await rt.createMemory(assistantMemory, "messages");
@@ -1671,15 +2892,15 @@ export class IosElizaAgentHost {
         conversationId,
         [
           { id: userMessageId, role: "user", text: userText, timestamp: nowMs, ...(clientMessageId ? { clientMessageId } : {}) },
-          { id: assistantMessageId, role: "assistant", text: replyText, timestamp: nowMs + 1 },
+          { id: assistantMessageId, role: "assistant", text: planned.text, timestamp: nowMs + 1 },
         ],
         userText,
       );
       if (clientMessageId) {
-        this.rememberTurnActionResults(`${conversationId}:${clientMessageId}`, actionResults);
+        this.rememberTurnActionResults(`${conversationId}:${clientMessageId}`, planned.actionResults);
       }
 
-      return { text: replyText, userMessageId, assistantMessageId, actionResults };
+      return { text: planned.text, userMessageId, assistantMessageId, actionResults: planned.actionResults };
     } finally {
       externalSignal?.removeEventListener("abort", onExternalAbort);
       unregisterAbort(roomId);
@@ -1687,95 +2908,442 @@ export class IosElizaAgentHost {
     }
   }
 
-  private async generateModelReply(
-    rt: AgentRuntime,
-    history: readonly IosStoredMessage[],
-    userText: string,
-    state: State,
-    onToken?: (delta: string) => void,
-    signal?: AbortSignal,
-  ): Promise<{ readonly text: string; readonly engine?: string; readonly toolCalls: readonly ElizaLocalLlmToolCall[] }> {
-    const cleanHistory = history
+  private async planTurn(input: {
+    readonly rt: AgentRuntime;
+    readonly history: readonly IosStoredMessage[];
+    readonly userText: string;
+    readonly incomingMemory: Memory;
+    readonly state: State;
+    readonly availableViews: readonly string[];
+    readonly onToken?: (delta: string) => void;
+    readonly signal?: AbortSignal;
+  }): Promise<{ readonly text: string; readonly engine?: string; readonly actionResults: ReadonlyArray<Record<string, unknown>> }> {
+    const toolSpecs = buildPlannerToolSpecs(input.rt.actions, input.availableViews);
+    const actionMap = new Map<string, Action>(input.rt.actions.map((a) => [a.name, a]));
+    const cleanHistory = input.history
       .filter((m) => m.text.trim() !== "" && !isPoisonedFallbackMessage(m.text))
       .slice(-6);
-    const historyLines = cleanHistory
-      .map((m) => `${m.role === "assistant" ? "Alpha" : "User"}: ${m.text.slice(0, 280)}`)
-      .join("\n");
-    const contextBlock = typeof state.text === "string" ? state.text.trim() : "";
-    const promptParts = [
-      contextBlock ? `Device Context:\n${contextBlock.slice(0, 1600)}` : "",
-      historyLines ? `Recent Conversation:\n${historyLines}` : "",
-      `User: ${userText}`,
-    ].filter(Boolean);
+    const messages: PlannerMessage[] = [
+      ...cleanHistory.map((m): PlannerMessage => ({
+        role: m.role === "assistant" ? "assistant" : "user",
+        content: m.text.slice(0, 400),
+      })),
+      { role: "user", content: input.userText },
+    ];
+    const activeLabel = formatActiveEngineDisplayName(this.activeLocalModelId, this.modelStatusCache.engine);
+    const systemPrompt = buildDynamicSystemPrompt({
+      activeModelLabel: activeLabel,
+      nowDate: new Date(),
+      availableViews: input.availableViews,
+    });
 
-    const activeEngineLabel = () =>
-      this.activeLocalModelId ? `Local GGUF (${this.activeLocalModelId})` : this.modelStatusCache.engine;
-
-    const invokeModel = async (prompt: string): Promise<{ readonly text: string; readonly toolCalls: readonly ElizaLocalLlmToolCall[] }> => {
-      let streamed = "";
-      this.pendingLocalToolCalls = [];
-      try {
-        const generated = await rt.useModel("TEXT_LARGE", {
-          prompt,
-          system: ALPHA_CHARACTER.system,
-          stream: onToken !== undefined,
-          onStreamChunk: onToken
-            ? (chunk: string) => {
-                if (signal?.aborted) return;
-                streamed += chunk;
-                onToken(chunk);
-              }
-            : undefined,
-        });
-        const capturedTools = this.pendingLocalToolCalls;
-        this.pendingLocalToolCalls = [];
-        if (signal?.aborted) return { text: streamed.trim(), toolCalls: capturedTools };
-        const text = typeof generated === "string" && generated.trim() !== "" ? generated.trim() : streamed.trim();
-        if (text !== "" && streamed === "" && onToken) onToken(text);
-        return { text, toolCalls: capturedTools };
-      } catch {
-        this.pendingLocalToolCalls = [];
-        return { text: signal?.aborted ? streamed.trim() : "", toolCalls: [] };
-      }
-    };
+    const actionResults: Record<string, unknown>[] = [];
+    const executedSummaries: string[] = [];
+    let usedEngine: string | undefined;
+    let finalReply = "";
+    let reachedNaturalStop = false;
+    let prevStepCallSignature = "";
 
     const prevSignal = this.activeModelSignal;
-    this.activeModelSignal = signal;
+    this.activeModelSignal = input.signal;
     try {
-      const firstReply = await invokeModel(promptParts.join("\n\n"));
-      if (signal?.aborted) return { text: firstReply.text, toolCalls: firstReply.toolCalls };
-      if (firstReply.text !== "" || firstReply.toolCalls.length > 0) {
-        return { text: firstReply.text, engine: activeEngineLabel(), toolCalls: firstReply.toolCalls };
+      for (let step = 0; step < MAX_PLANNER_STEPS; step += 1) {
+        if (input.signal?.aborted) {
+          return { text: finalReply, engine: usedEngine, actionResults };
+        }
+        const gate = new ToolSafeStreamGate(input.onToken, input.signal);
+        const stepOutcome = await this.invokePlannerModelStep({
+          rt: input.rt,
+          systemPrompt,
+          messages,
+          tools: toolSpecs,
+          temperature: 0,
+          stream: input.onToken !== undefined,
+          onDelta: (delta) => gate.push(delta),
+          signal: input.signal,
+        });
+        if (stepOutcome.engine) usedEngine = stepOutcome.engine;
+        if (input.signal?.aborted) {
+          return { text: gate.streamed.trim() || stepOutcome.text, engine: usedEngine, actionResults };
+        }
+
+        if (stepOutcome.toolCalls.length === 0) {
+          if (stepOutcome.text !== "") {
+            gate.flushFinal(stepOutcome.text);
+            finalReply = stepOutcome.text;
+            reachedNaturalStop = true;
+            break;
+          }
+          if (step === 0) {
+            const recovered = await this.runGuardrailCleanRetry(input.rt, systemPrompt, input.userText, input.onToken, input.signal);
+            if (recovered.text !== "") {
+              finalReply = recovered.text;
+              usedEngine = recovered.engine || usedEngine;
+              reachedNaturalStop = true;
+              break;
+            }
+          }
+          break;
+        }
+
+        const dedupedCalls = deduplicateToolCalls(stepOutcome.toolCalls);
+        const stepSignature = dedupedCalls.map((c) => `${c.name}:${c.argumentsJSON}`).join("|");
+        if (stepSignature !== "" && stepSignature === prevStepCallSignature) {
+          break;
+        }
+        prevStepCallSignature = stepSignature;
+        messages.push({
+          role: "assistant",
+          content: formatAssistantToolCallsContent(stepOutcome.text, dedupedCalls),
+        });
+
+        const batchResults = await this.executeToolBatch({
+          rt: input.rt,
+          calls: dedupedCalls,
+          actionMap,
+          incomingMemory: input.incomingMemory,
+          state: input.state,
+          signal: input.signal,
+        });
+        for (const entry of batchResults) {
+          actionResults.push(entry.recorded);
+          if (entry.summaryText) executedSummaries.push(entry.summaryText);
+          messages.push({
+            role: "tool",
+            name: entry.toolName,
+            toolCallId: entry.toolCallId,
+            content: entry.toolContent,
+          });
+        }
       }
-      const hadExtraContext = contextBlock !== "" || historyLines !== "";
-      if (hadExtraContext) {
-        const cleanRetry = await invokeModel(userText);
-        if (signal?.aborted) return { text: cleanRetry.text, toolCalls: cleanRetry.toolCalls };
-        if (cleanRetry.text !== "" || cleanRetry.toolCalls.length > 0) {
-          return { text: cleanRetry.text, engine: activeEngineLabel(), toolCalls: cleanRetry.toolCalls };
+
+      if (!reachedNaturalStop && !input.signal?.aborted && actionResults.length > 0) {
+        const summaryMessages: PlannerMessage[] = [
+          ...messages,
+          { role: "user", content: "Summarize the completed actions and findings above concisely for the user." },
+        ];
+        const summaryGate = new ToolSafeStreamGate(input.onToken, input.signal);
+        const summaryStep = await this.invokePlannerModelStep({
+          rt: input.rt,
+          systemPrompt,
+          messages: summaryMessages,
+          tools: [],
+          temperature: 0.2,
+          stream: input.onToken !== undefined,
+          onDelta: (delta) => summaryGate.push(delta),
+          signal: input.signal,
+        });
+        if (summaryStep.engine) usedEngine = summaryStep.engine;
+        if (summaryStep.text !== "") {
+          summaryGate.flushFinal(summaryStep.text);
+          finalReply = summaryStep.text;
+        } else {
+          finalReply = executedSummaries.join(" ");
+          input.onToken?.(finalReply);
         }
       }
     } finally {
       this.activeModelSignal = prevSignal;
     }
 
-    if (signal?.aborted) {
-      return { text: "", toolCalls: [] };
+    if (input.signal?.aborted) {
+      return { text: finalReply, engine: usedEngine, actionResults };
     }
+    if (finalReply === "") {
+      finalReply = executedSummaries.length > 0
+        ? executedSummaries.join(" ")
+        : "I couldn't answer that directly on-device — try rephrasing or starting a fresh chat.";
+      input.onToken?.(finalReply);
+    }
+    return { text: finalReply, engine: usedEngine, actionResults };
+  }
 
-    if (this.photoGraph && isPhotoMemoryQuestion(userText)) {
-      const asked = await this.photoGraph.askMemory({ question: userText, limit: 6 }).catch(() => undefined);
-      if (asked?.answer && asked.answer.trim() !== "") {
-        const askedEngine = asString(asked.engineUsed ?? asked.engine);
-        onToken?.(asked.answer);
-        return { text: asked.answer, ...(askedEngine ? { engine: askedEngine } : {}), toolCalls: [] };
+  private async invokePlannerModelStep(input: {
+    readonly rt: AgentRuntime;
+    readonly systemPrompt: string;
+    readonly messages: readonly PlannerMessage[];
+    readonly tools: readonly PlannerToolSpec[];
+    readonly temperature: number;
+    readonly stream: boolean;
+    readonly onDelta: (delta: string) => void;
+    readonly signal?: AbortSignal;
+    readonly directPrompt?: string;
+  }): Promise<ModelStepOutcome> {
+    this.lastModelStep = { text: "", toolCalls: [], engine: "", finishReason: "" };
+    try {
+      const generated = await input.rt.useModel("TEXT_LARGE", {
+        prompt: input.directPrompt ?? formatMessagesForPrompt(input.messages),
+        messages: input.messages.map((m) => ({
+          role: m.role,
+          content: m.content,
+          ...(m.name ? { name: m.name } : {}),
+          ...(m.toolCallId ? { toolCallId: m.toolCallId } : {}),
+        })),
+        system: input.systemPrompt,
+        tools: input.tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters as JSONSchema,
+        })),
+        temperature: input.temperature,
+        stream: input.stream,
+        onStreamChunk: input.stream ? (chunk: string) => { input.onDelta(chunk); } : undefined,
+      });
+      const step = this.lastModelStep;
+      const fallbackText = typeof generated === "string" ? generated.trim() : "";
+      return {
+        text: step.text !== "" ? step.text : fallbackText,
+        toolCalls: step.toolCalls,
+        engine: step.engine,
+        finishReason: step.finishReason,
+      };
+    } catch {
+      return { text: "", toolCalls: [], engine: "", finishReason: "error" };
+    }
+  }
+
+  private async runGuardrailCleanRetry(
+    rt: AgentRuntime,
+    systemPrompt: string,
+    userText: string,
+    onToken?: (delta: string) => void,
+    signal?: AbortSignal,
+  ): Promise<{ readonly text: string; readonly engine: string }> {
+    const gate = new ToolSafeStreamGate(onToken, signal);
+    const retryStep = await this.invokePlannerModelStep({
+      rt,
+      systemPrompt,
+      messages: [{ role: "user", content: userText }],
+      directPrompt: userText,
+      tools: [],
+      temperature: 0.2,
+      stream: onToken !== undefined,
+      onDelta: (delta) => gate.push(delta),
+      signal,
+    });
+    if (retryStep.text !== "") {
+      gate.flushFinal(retryStep.text);
+    }
+    return { text: retryStep.text, engine: retryStep.engine };
+  }
+
+  private async executeToolBatch(input: {
+    readonly rt: AgentRuntime;
+    readonly calls: readonly ElizaLocalLlmToolCall[];
+    readonly actionMap: ReadonlyMap<string, Action>;
+    readonly incomingMemory: Memory;
+    readonly state: State;
+    readonly signal?: AbortSignal;
+  }): Promise<ReadonlyArray<{
+    readonly toolName: string;
+    readonly toolCallId: string;
+    readonly toolContent: string;
+    readonly recorded: Record<string, unknown>;
+    readonly summaryText: string;
+  }>> {
+    const results: Array<{
+      readonly toolName: string;
+      readonly toolCallId: string;
+      readonly toolContent: string;
+      readonly recorded: Record<string, unknown>;
+      readonly summaryText: string;
+    }> = [];
+    let idx = 0;
+    while (idx < input.calls.length) {
+      const current = input.calls[idx];
+      if (!current) break;
+      if (READ_ONLY_TOOL_NAMES.has(current.name)) {
+        const readBatch: ElizaLocalLlmToolCall[] = [];
+        while (idx < input.calls.length) {
+          const candidate = input.calls[idx];
+          if (!candidate || !READ_ONLY_TOOL_NAMES.has(candidate.name)) break;
+          readBatch.push(candidate);
+          idx += 1;
+        }
+        const batchOut = await Promise.all(
+          readBatch.map((call) => this.executeSingleToolCall(input.rt, call, input.actionMap, input.incomingMemory, input.state, input.signal)),
+        );
+        results.push(...batchOut);
+      } else {
+        const one = await this.executeSingleToolCall(input.rt, current, input.actionMap, input.incomingMemory, input.state, input.signal);
+        results.push(one);
+        idx += 1;
       }
     }
-    const fallback = this.modelStatusCache.available
-      ? "I couldn't answer that directly on-device — try rephrasing or starting a fresh chat."
-      : "Apple FoundationModels isn't available on this device/simulator. You can still ask me to open any app, take a note, add a reminder, set a timer or alarm, or pair a remote Alpha Agent in Settings → AI Provider.";
-    onToken?.(fallback);
-    return { text: fallback, toolCalls: [] };
+    return results;
+  }
+
+  private async executeSingleToolCall(
+    rt: AgentRuntime,
+    call: ElizaLocalLlmToolCall,
+    actionMap: ReadonlyMap<string, Action>,
+    incomingMemory: Memory,
+    state: State,
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly toolName: string;
+    readonly toolCallId: string;
+    readonly toolContent: string;
+    readonly recorded: Record<string, unknown>;
+    readonly summaryText: string;
+  }> {
+    const parsedArgs = call.arguments ?? parseJsonRecord(call.argumentsJSON) ?? {};
+    const action = actionMap.get(call.name);
+    if (!action) {
+      const errorMsg = `Unknown tool "${call.name}".`;
+      return {
+        toolName: call.name,
+        toolCallId: call.id,
+        toolContent: JSON.stringify({ ok: false, error: errorMsg }),
+        recorded: {
+          action: call.name,
+          data: {
+            toolCallId: call.id,
+            argumentsJSON: call.argumentsJSON,
+            arguments: parsedArgs,
+            success: false,
+            error: errorMsg,
+          },
+        },
+        summaryText: "",
+      };
+    }
+
+    const handlerOptions: HandlerOptions = {
+      abortSignal: signal,
+      parameters: parsedArgs as ActionParameters,
+    };
+    const actionResult = await action.handler(rt, incomingMemory, state, handlerOptions).catch((cause): ActionResult => ({
+      success: false,
+      text: cause instanceof Error ? cause.message : String(cause),
+      error: cause instanceof Error ? cause.message : String(cause),
+    }));
+
+    return {
+      toolName: action.name,
+      toolCallId: call.id,
+      toolContent: serializeToolResultForLlm(actionResult),
+      recorded: {
+        action: action.name,
+        data: {
+          toolCallId: call.id,
+          arguments: parsedArgs,
+          ...(actionResult.data ? asRecord(actionResult.data) : {}),
+          ...(actionResult.values ? { values: actionResult.values } : {}),
+          ...(actionResult.text ? { text: actionResult.text } : {}),
+          success: actionResult.success,
+        },
+      },
+      summaryText: actionResult.success && actionResult.text ? actionResult.text : "",
+    };
+  }
+
+  private async runOfflineDeterministicFallback(input: {
+    readonly rt: AgentRuntime;
+    readonly userText: string;
+    readonly incomingMemory: Memory;
+    readonly state: State;
+    readonly availableViews: readonly string[];
+    readonly onToken?: (delta: string) => void;
+    readonly signal?: AbortSignal;
+  }): Promise<{ readonly text: string; readonly engine?: string; readonly actionResults: ReadonlyArray<Record<string, unknown>> }> {
+    const actionMap = new Map<string, Action>(input.rt.actions.map((a) => [a.name, a]));
+    const offlineCall = this.matchOfflineCommand(input.userText, input.availableViews);
+    if (offlineCall) {
+      const executed = await this.executeSingleToolCall(
+        input.rt,
+        offlineCall,
+        actionMap,
+        input.incomingMemory,
+        input.state,
+        input.signal,
+      );
+      const replyText = executed.summaryText || "Done.";
+      if (!input.signal?.aborted) input.onToken?.(replyText);
+      return { text: replyText, actionResults: [executed.recorded] };
+    }
+
+    if (this.photoGraph && isPhotoMemoryQuestion(input.userText)) {
+      const asked = await this.photoGraph.askMemory({ question: input.userText, limit: 6 }).catch(() => undefined);
+      if (asked?.answer && asked.answer.trim() !== "") {
+        const askedEngine = asString(asked.engineUsed ?? asked.engine);
+        if (!input.signal?.aborted) input.onToken?.(asked.answer);
+        return { text: asked.answer, ...(askedEngine ? { engine: askedEngine } : {}), actionResults: [] };
+      }
+    }
+
+    const fallback =
+      "Apple FoundationModels isn't available on this device/simulator. You can still ask me to open any app, take a note, add a reminder, set a timer or alarm, or pair a remote Alpha Agent in Settings → AI Provider.";
+    if (!input.signal?.aborted) input.onToken?.(fallback);
+    return { text: fallback, actionResults: [] };
+  }
+
+  private matchOfflineCommand(text: string, availableViews: readonly string[]): ElizaLocalLlmToolCall | undefined {
+    const navTarget = matchOfflineNavigationView(text, availableViews);
+    if (navTarget) return makeToolCall("VIEWS", { viewId: navTarget.id });
+
+    const noteParsed = parseOfflineCreateNoteText(text);
+    if (noteParsed) return makeToolCall("NOTES_CREATE", { title: noteParsed.title, body: noteParsed.body, color: "yellow" });
+
+    const reminderTitle = parseOfflineCreateReminderText(text);
+    if (reminderTitle) return makeToolCall("REMINDERS_CREATE", { title: reminderTitle });
+
+    const timerParsed = parseOfflineSetTimerDuration(text);
+    if (timerParsed) {
+      return makeToolCall("CLOCK_TIMER", {
+        action: "create",
+        durationSeconds: timerParsed.durationSeconds,
+        ...(timerParsed.label ? { label: timerParsed.label } : {}),
+      });
+    }
+
+    const alarmParsed = parseOfflineSetAlarmTime(text);
+    if (alarmParsed) {
+      return makeToolCall("CLOCK_ALARM", {
+        action: "create",
+        hour: alarmParsed.hour,
+        minute: alarmParsed.minute,
+        ...(alarmParsed.label ? { label: alarmParsed.label } : {}),
+      });
+    }
+
+    return undefined;
+  }
+
+  private async handleCalendarRoute(
+    method: string,
+    searchParams: URLSearchParams,
+    body: Record<string, unknown>,
+  ): Promise<IosAgentHttpResponse> {
+    if (!this.calendar) {
+      return { status: 200, data: { available: false, events: [] } };
+    }
+    if (method === "GET") {
+      const startOfToday = new Date();
+      startOfToday.setHours(0, 0, 0, 0);
+      const startMs = parseTimestampMs(searchParams.get("startMs") ?? searchParams.get("start")) ?? startOfToday.getTime();
+      const endMs = parseTimestampMs(searchParams.get("endMs") ?? searchParams.get("end")) ?? startMs + 30 * 86_400_000;
+      const limit = Math.max(1, Math.min(200, Math.trunc(asCoercedNumber(searchParams.get("limit")) ?? 50)));
+      const res = await this.calendar.listEvents({ startMs, endMs, limit }).catch(() => ({ available: false, events: [] as readonly ElizaNativeCalendarEvent[] }));
+      return { status: 200, data: { available: res.available, events: res.events } };
+    }
+    if (method === "POST") {
+      const title = asString(body.title);
+      const startMs = parseTimestampMs(body.startMs ?? body.startIso);
+      const endMs = parseTimestampMs(body.endMs ?? body.endIso);
+      if (!title || startMs === undefined || endMs === undefined || endMs <= startMs) {
+        return { status: 400, data: { ok: false, error: "invalid_calendar_event" } };
+      }
+      const res = await this.calendar.createEvent({
+        title,
+        startMs,
+        endMs,
+        ...(asString(body.location) ? { location: asString(body.location) } : {}),
+        ...(typeof body.notes === "string" ? { notes: body.notes } : {}),
+      }).catch((cause) => ({ ok: false, error: cause instanceof Error ? cause.message : String(cause) }));
+      return { status: res.ok ? 201 : 400, data: res };
+    }
+    return { status: 200, data: { available: true, events: [] } };
   }
 
   private handleNotesRoute(method: string, pathname: string, body: Record<string, unknown>): IosAgentHttpResponse {
@@ -1821,11 +3389,20 @@ export class IosElizaAgentHost {
         enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
         snoozeMinutes: asNumber(body.snoozeMinutes),
       });
+      if (alarm.enabled) {
+        void this.notifier.schedule({
+          id: `alarm-${alarm.id}`,
+          title: alarm.label || "Alarm",
+          body: `Alarm for ${formatAlarmDisplayTime(alarm.hour, alarm.minute)}`,
+          fireAtMs: computeNextAlarmFireAtMs(alarm.hour, alarm.minute),
+        }).catch(() => undefined);
+      }
       return { status: 201, data: { alarm, snapshot: this.clock.snapshot() } };
     }
     if (method === "DELETE" && pathname.startsWith("/api/alpha/clock/alarms/")) {
       const id = decodeURIComponent(pathname.slice("/api/alpha/clock/alarms/".length));
       const removed = this.clock.deleteAlarm(id);
+      if (removed) void this.notifier.cancel(`alarm-${id}`).catch(() => undefined);
       return removed ? { status: 200, data: { alarm: removed, snapshot: this.clock.snapshot() } } : { status: 404, data: { error: "alarm_not_found" } };
     }
     if (method === "POST" && pathname === "/api/alpha/clock/timers") {
@@ -1836,11 +3413,20 @@ export class IosElizaAgentHost {
         label: typeof body.label === "string" ? body.label : "",
         startImmediately: typeof body.startImmediately === "boolean" ? body.startImmediately : true,
       });
+      if (timer.status === "running") {
+        void this.notifier.schedule({
+          id: `timer-${timer.id}`,
+          title: timer.label ? `Timer: ${timer.label}` : "Timer Done",
+          body: `Your ${formatDurationLabel(timer.durationMs)} timer has finished.`,
+          fireAtMs: timer.endAtMs ?? Date.now() + timer.durationMs,
+        }).catch(() => undefined);
+      }
       return { status: 201, data: { timer, snapshot: this.clock.snapshot() } };
     }
     if (method === "DELETE" && pathname.startsWith("/api/alpha/clock/timers/")) {
       const id = decodeURIComponent(pathname.slice("/api/alpha/clock/timers/".length));
       const removed = this.clock.deleteTimer(id);
+      if (removed) void this.notifier.cancel(`timer-${id}`).catch(() => undefined);
       return removed ? { status: 200, data: { timer: removed, snapshot: this.clock.snapshot() } } : { status: 404, data: { error: "timer_not_found" } };
     }
     return { status: 200, data: this.clock.snapshot() };
