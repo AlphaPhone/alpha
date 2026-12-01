@@ -1,7 +1,7 @@
 // spec/app/approvals/index.md, "Story: One action at a time"; spec/app/approvals/proposal.md, "Story: Be asked before Alpha acts"; spec/app/approvals/proposal.md, "Story: Decide"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
 import { Banner, Button, Sheet, SheetContent } from "@repo/ui";
 import { Effect } from "effect";
-import { ExternalLink, Eye, PlusCircle, ShieldAlert, X } from "lucide-react";
+import { ExternalLink, Eye, PlusCircle, ShieldAlert } from "lucide-react";
 import { useMemo, useSyncExternalStore } from "react";
 import { useMachine as useApprovals } from "../../gen/app__approvals.react.ts";
 import { entry } from "../../gen/app__approvals.ts";
@@ -75,6 +75,7 @@ export function ApprovalsOverlay({ runtime }: Shown<Resident>) {
     }}>
       <SheetContent
         title={summary.title}
+        closeLabel="Close approval"
         className="max-w-105 gap-3 bg-background px-6 pt-8 pb-7 text-foreground"
         actions={(
           <div className="flex w-full gap-2">
@@ -89,12 +90,6 @@ export function ApprovalsOverlay({ runtime }: Shown<Resident>) {
           </div>
         )}
       >
-        <Button variant="ghost" size="icon" aria-label="Close approval" className="absolute top-6 right-5 size-10" onClick={() => {
-          if (can(declineEv, "Owner")) void send(declineEv, "Owner");
-          else if (layers.can(closeLayer)) void layers.send(closeLayer);
-        }}>
-          <X />
-        </Button>
         {summary.summary ? (
           <div className="flex items-start gap-3">
             <OperationIcon operation={detail.operation} />
