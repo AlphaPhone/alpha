@@ -2,6 +2,7 @@
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { subscribePluginListener } from "./capacitor.ts"
 import { registered } from "./device.vibe"
+import { appearanceDocument, choicesDocument, preferenceKeys } from "./preferenceDocuments.vibe"
 
 /** Keys synchronized across AlphaCore and every standalone Alpha app through `AlphaPreferences`. */
 export const SHARED_PREFERENCE_KEYS = [
@@ -124,22 +125,34 @@ export function sharedStore(
     return Layer.provide(
       Layer.effect(KeyValueStore.KeyValueStore, effect {
         const localStore = try KeyValueStore.KeyValueStore
-        for (const key of ["alpha.localModel", "alpha.aiMode"]) {
-          const launcherValue = localStore.get(key) catch () => undefined
-          if (launcherValue === undefined) continue
-          const settled = tryPromise(() => remote.get({ key, launcherValue }).then((reply) => reply.launcherValueSettled === true)) catch () => false
-          if (settled && (localStore.get(key) catch () => undefined) === launcherValue) try ignore(localStore.remove(key))
+        const unresolved = new Set<string>()
+        for (const key of [preferenceKeys.choices, preferenceKeys.appearance, "alpha.install", "alpha.localModel", "alpha.aiMode"]) {
+          const formerKey = key === preferenceKeys.choices ? preferenceKeys.previousChoices : key === preferenceKeys.appearance ? preferenceKeys.previousAppearance : undefined
+          const current = localStore.get(key) catch () => null
+          const earlier = current === undefined && formerKey !== undefined ? (localStore.get(formerKey) catch () => null) : undefined
+          if (current === null || earlier === null) { unresolved.add(key); continue }
+          if (current === undefined && earlier === undefined) continue
+          const launcherValue = current ?? JSON.stringify((key === preferenceKeys.choices ? choicesDocument(undefined, earlier) : appearanceDocument(undefined, earlier)) ?? null)
+          const receipt = tryPromise(() => remote.get({ key, launcherValue })) catch () => undefined
+          if (receipt?.launcherValueSettled !== true) { unresolved.add(key); continue }
+          if (key === "alpha.install" && receipt.found && receipt.value !== launcherValue) continue
+          const source = current === undefined ? formerKey : key
+          if (source !== undefined && (localStore.get(source) catch () => undefined) === (current ?? earlier)) try ignore(localStore.remove(source))
         }
         const remoteGet = (key: string) => tryPromise({
-          try: () => remote.get({ key }).then((reply) => (reply.found && typeof reply.value === "string" ? reply.value : undefined)),
+          try: () => remote.get({ key }).then((reply) => {
+            if (reply.found && typeof reply.value === "string") return reply.value
+            if (unresolved.has(key)) throw new Error("The launcher's saved preference has not been imported")
+            return undefined
+          }),
           catch: (cause) => storeError("get", key, cause),
         })
         const remoteSet = (key: string, value: string) => tryPromise({
-          try: () => committed(remote.set({ key, value })),
+          try: () => committed(remote.set({ key, value })).then(() => { unresolved.delete(key) }),
           catch: (cause) => storeError("set", key, cause),
         })
         const remoteRemove = (key: string) => tryPromise({
-          try: () => committed(remote.remove({ key })),
+          try: () => committed(remote.remove({ key })).then(() => { unresolved.delete(key) }),
           catch: (cause) => storeError("remove", key, cause),
         })
         const remoteKeys = () => tryPromise({
