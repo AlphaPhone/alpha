@@ -192,16 +192,23 @@ const reading = started(effect {
   try (try TelegramDesk).look()
 }, "reading Telegram")
 
+/** Whether Home may learn something from Telegram while it is closed: an account the agent has signed in, or no answer from the agent yet. */
+const worthReading = (shown: TelegramShown) => shown.status === undefined ? !shown.absent : telegramShowsChats(shown.status.auth.stage)
+
 /**
  * While Telegram is the app on top, the sign-in, the list and the open chat are read every few seconds, and the open
- * chat counts as in front; otherwise they are read every few minutes for Home, and the open chat is not in front.
+ * chat counts as in front; otherwise the open chat is not in front, and they are read every few minutes for Home while
+ * the agent has the account signed in.
  */
 const watching = started(effect {
   const desk = try TelegramDesk
   const shell = try Shell
   const device = try Device
-  const front = Stream.changes(Stream.map(shell.changes, (where) => showing(where, "Telegram")))
-  const ticks = Stream.switchMap(front, (open) => Stream.concat(Stream.succeed(open), Stream.as(Stream.fromSchedule(Schedule.spaced(open ? "5 seconds" : "3 minutes")), open)))
+  const place = Stream.changes(Stream.map(Stream.zipLatest(shell.changes, shelfValues(desk.shown)), ([where, shown]) =>
+    showing(where, "Telegram") ? "Front" as const : worthReading(shown) ? "Behind" as const : "Idle" as const))
+  const ticks = Stream.switchMap(place, (now) => now === "Idle"
+    ? Stream.succeed(false)
+    : Stream.concat(Stream.succeed(now === "Front"), Stream.as(Stream.fromSchedule(Schedule.spaced(now === "Front" ? "5 seconds" : "3 minutes")), now === "Front")))
   try Stream.runForEach(ticks, effect (open) => {
     if (!(try device.showing())) return
     const conversation = desk.shown.get().conversation

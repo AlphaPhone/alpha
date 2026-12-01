@@ -374,15 +374,22 @@ const reading = started(effect {
   try (try SlackDesk).reload()
 }, "reading Slack")
 
-/** While Slack is the app on top, what changed is read every few seconds; otherwise the counts are read every few minutes. */
+/** Whether Home may learn something from Slack while it is closed: a workspace the agent holds, or no answer from the agent yet. */
+const worthReading = (shown: SlackShown) => shown.signIn === "unknown" || shown.accounts.length > 0
+
+/**
+ * While Slack is the app on top, what changed is read every few seconds; otherwise the counts are read every few minutes,
+ * until the agent answers that it holds no workspace.
+ */
 const watching = started(effect {
   const desk = try SlackDesk
   const shell = try Shell
   const device = try Device
-  const front = Stream.changes(Stream.map(shell.changes, (where) => showing(where, "Slack")))
-  const ticks = Stream.switchMap(front, (open) => open
+  const place = Stream.changes(Stream.map(Stream.zipLatest(shell.changes, shelfValues(desk.shown)), ([where, shown]) =>
+    showing(where, "Slack") ? "Front" as const : worthReading(shown) ? "Behind" as const : "Idle" as const))
+  const ticks = Stream.switchMap(place, (now) => now === "Front"
     ? Stream.as(Stream.concat(Stream.succeed(undefined), Stream.fromSchedule(Schedule.spaced("4 seconds"))), "look" as const)
-    : Stream.as(Stream.fromSchedule(Schedule.spaced("3 minutes")), "reload" as const))
+    : now === "Behind" ? Stream.as(Stream.fromSchedule(Schedule.spaced("3 minutes")), "reload" as const) : Stream.empty)
   try Stream.runForEach(ticks, effect (tick) => {
     if (!(try device.showing())) return
     try (tick === "look" ? desk.look() : desk.reload())
