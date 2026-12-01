@@ -202,8 +202,9 @@ pure def stepAlphaNeverOverwritesOwnerDraft(before: Composer, via: str, after: C
 
 ### Only the owner's tap sends: Recorded before Sent, read-back only on Unknown, confirmed clears the draft
 
-The phone does not read a send back while the owner is being asked whether
-it arrived.
+The phone does not start another read while the owner is being asked whether
+a send arrived. A successful read of that send settles the outcome and
+closes the question.
 
 ```quint
 pure def canSend(c: Composer, by: Actor): bool =
@@ -254,7 +255,7 @@ pure def canReadBackAnswered(c: Composer, ticket: int, by: Actor): bool =
 pure def readBackAnswered(c: Composer, ticket: int, ok: bool, wasSent: bool, by: Actor): Moved =
   val rb = R::answer(c.readback, ok)
   if (not(ok)) { state: { ...c, readback: rb }, out: List() }
-  else settledSend({ ...c.sendOp, outcome: if (wasSent) A::Confirmed else A::Refused }, { ...c, readback: rb })
+  else settledSend({ ...c.sendOp, outcome: if (wasSent) A::Confirmed else A::Refused }, { ...c, readback: rb, askOwner: false })
 ```
 
 ### AP-16 split-stage keeps bar target bound to sheet height and Ask Alpha requests strictly separate from chat drafts
