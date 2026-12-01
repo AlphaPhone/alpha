@@ -144,9 +144,12 @@ const autoRefreshPlan = started(effect {
   })
 }, "plan resume refresh watcher")
 
+// spec/app/account/plan.md, "A restart keeps the plan's record for the same sign-in and checks the plan again"
 /** Plan standing, 7-day offline grace window, billing refusal, and automatic renewal machine. */
 export const planMachine = together(
-  reacting(Plan, { keep: 1, open: [{ type: "restart", signIn: 0, now: untimed }], carry: carryPlan, timers: planTimers }),
+  reacting(Plan, { keep: 1, open: effect {
+    return [{ type: "restart", signIn: Session.currentSignIn(try (try Session.Machine).get()), now: untimed }] as const
+  }, carry: carryPlan, timers: planTimers }),
   autoRefreshPlan,
 )
 
@@ -289,7 +292,9 @@ const resumeBillingVisit = started(effect {
   const triggers = Stream.merge(Stream.filter(device.visible, (shown) => shown), billReturned)
   try Stream.runForEach(triggers, effect () => {
     const current = try billing.get()
-    const returned = current.visit.open || current.visit.orphan ? try takeBillingReturn() : null
+    if (!current.visit.open && !current.visit.orphan) return
+    if (current.visit.open && current.goal === "Subscribe" && current.checkout.session !== (try shelf.checkoutSession())) return
+    const returned = try takeBillingReturn()
     if (returned !== null && current.visit.orphan && Billing.canReturnedCold(current, current.visit.number)) {
       try contained(billing.send({ type: "returnedCold", visit: current.visit.number }), "billing visit returned cold")
       return
