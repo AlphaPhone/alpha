@@ -211,6 +211,26 @@ pure def lawAKeptShareIsBelowTheFullScreen(start: S::Detent, direction: Directio
   (0 <= floor and floor < full and l.detent == S::Sheet) implies (0 <= keptShare(l.height, full) and keptShare(l.height, full) < shareScale)
 ```
 
+### While the keyboard covers the composer, a sheet rests at least 300 points tall, and never taller than the full screen
+
+The one exception to "A sheet keeps the share of the screen it was left
+at": while the keyboard covers the composer, a sheet left shorter than 300
+points rests at 300, or at the full height of the frame above the keyboard
+where that is less, so the conversation above the composer stays readable.
+It keeps its share, and goes back to it once the keyboard goes.
+
+```quint
+pure val keyboardFloor = 300
+
+pure def keyboardResting(height: int, full: int): int =
+  val raised = if (height > keyboardFloor) height else keyboardFloor
+  if (raised < full) raised else full
+
+pure def lawTheKeyboardKeepsASheetReadable(height: int, full: int): bool =
+  val rests = keyboardResting(height, full)
+  rests <= full and (full >= keyboardFloor implies rests >= keyboardFloor) and (height <= full implies rests >= height)
+```
+
 ### The dock holds the gesture under the finger, where it started, until when a click is ignored, the height the sheet was left at, whether a resting bar was tucked to the pill, and whether a drag left the bar or pill in place
 
 ```quint

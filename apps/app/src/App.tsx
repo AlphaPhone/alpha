@@ -289,7 +289,7 @@ function OverlaySurface({ alpha }: { readonly alpha: Alpha }) {
         <div
           data-alpha-assistant-host=""
           onClick={dismissBackdrop}
-          className="relative flex min-h-0 flex-1 flex-col justify-end [&>[data-alpha-detent]]:absolute [&>[data-alpha-detent]]:inset-x-0 [&>[data-alpha-detent]]:bottom-0 [&>[data-alpha-detent]]:max-w-none"
+          className="relative flex min-h-0 flex-1 flex-col justify-end [&>:is([data-alpha-detent],[data-alpha-ghost])]:absolute [&>:is([data-alpha-detent],[data-alpha-ghost])]:inset-x-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:bottom-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:max-w-none"
           inert={cause !== undefined || (layers !== undefined && assistantInert(layers))}
         >
           {alpha.slot("assistant")}
@@ -644,11 +644,11 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
             "in-[body:has([data-alpha-covers-assistant])]:invisible",
             comms && "shrink-0",
             sheetBeside && "[&>[data-alpha-chat-scrim]]:hidden",
-            !comms && "[&>[data-alpha-detent]]:absolute [&>[data-alpha-detent]]:inset-x-0 [&>[data-alpha-detent]]:bottom-0 [&>[data-alpha-detent]]:max-w-none",
+            !comms && "[&>:is([data-alpha-detent],[data-alpha-ghost])]:absolute [&>:is([data-alpha-detent],[data-alpha-ghost])]:inset-x-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:bottom-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:max-w-none",
             phone && canvas?.landscape && showing !== undefined && !comms && [
-              "[&&>[data-alpha-detent]]:start-auto [&>[data-alpha-detent]]:w-[min(400px,46%)]",
-              "[&&>[data-alpha-detent]:not([data-alpha-detent=bar])]:h-full [&>[data-alpha-detent]:not([data-alpha-detent=bar])]:max-h-full",
-              "[&>[data-alpha-detent]:not([data-alpha-detent=bar])]:rounded-none [&>[data-alpha-detent]:not([data-alpha-detent=bar])]:shadow-none",
+              "[&&>:is([data-alpha-detent],[data-alpha-ghost])]:start-auto [&>:is([data-alpha-detent],[data-alpha-ghost])]:w-[min(400px,46%)]",
+              "[&&>:is([data-alpha-detent],[data-alpha-ghost]):not([data-alpha-detent=bar])]:h-full [&>:is([data-alpha-detent],[data-alpha-ghost]):not([data-alpha-detent=bar])]:max-h-full",
+              "[&>:is([data-alpha-detent],[data-alpha-ghost]):not([data-alpha-detent=bar])]:rounded-none [&>:is([data-alpha-detent],[data-alpha-ghost]):not([data-alpha-detent=bar])]:shadow-none",
             ],
             inboxLandscapeBar && "[&&>[data-alpha-detent=bar]]:start-auto [&>[data-alpha-detent=bar]]:w-[min(400px,46%)]",
             side && [
