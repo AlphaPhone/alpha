@@ -94,7 +94,7 @@ public final class AlphaPreferencesProviderTest {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, key, "120"));
         assertEquals(initialNotifications + 1, resolver.getNotifiedUris().size());
         assertTrue(AlphaPreferencesProvider.importLauncherPreference(app, AlphaIpcContract.KEY_LOCAL_MODEL, "gemma-4-e2b-it-q4"));
-        assertTrue(Files.readString(file).contains(">gemma-4-e2b-it-q4</string>"));
+        assertTrue(new String(Files.readAllBytes(file), StandardCharsets.UTF_8).contains(">gemma-4-e2b-it-q4</string>"));
         assertTrue(AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_LLM_MODE));
         assertTrue(AlphaPreferencesProvider.importLauncherPreference(app, AlphaIpcContract.KEY_AI_MODE, "local"));
         assertNull(AlphaPreferencesProvider.readForCore(app, AlphaIpcContract.KEY_AI_MODE));
