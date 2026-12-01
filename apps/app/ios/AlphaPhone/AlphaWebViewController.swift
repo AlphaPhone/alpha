@@ -299,10 +299,15 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         OnDeviceVoiceEngine.shared.onEvent = { [weak self] eventName, payload in
             self?.emitEvent(plugin: "AlphaVoiceCloud", event: eventName, payload: payload)
         }
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .background) {
+            // Let initial UI load instantly before background maintenance runs.
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !ScreenshotScanner.shared.isScanningActive else { return }
             _ = try? await MemoryGraphDatabase.shared.repairChromeTitlesIfNeeded()
-            _ = try? await MemoryGraphDatabase.shared.backfillMissingEmbeddings(limit: 1200)
-            await PlaceGeofenceEngine.shared.reverseGeocodeEXIFClusters(database: .shared, maxClusters: 12)
+            guard !ScreenshotScanner.shared.isScanningActive else { return }
+            _ = try? await MemoryGraphDatabase.shared.backfillMissingEmbeddings(limit: 400)
+            guard !ScreenshotScanner.shared.isScanningActive else { return }
+            await PlaceGeofenceEngine.shared.reverseGeocodeEXIFClusters(database: .shared, maxClusters: 8)
         }
     }
 
@@ -864,6 +869,76 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         return conv
     }
 
+    private func detectNavigationIntent(userText: String, bodyDict: [String: Any]) -> (viewId: String, label: String, actionResult: [String: Any])? {
+        let voiceUi = bodyDict["voiceUi"] as? [String: Any]
+        guard let clientId = (bodyDict["viewClientId"] as? String)
+            ?? (voiceUi?["uiClientId"] as? String),
+              !clientId.isEmpty else {
+            return nil
+        }
+        let allowedRaw = (voiceUi?["uiViews"] as? [String]) ?? []
+        let allowed = Set(allowedRaw.map { $0.lowercased() })
+
+        let lower = userText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty, lower.count <= 80 else { return nil }
+        let hasNavVerb = lower.contains("open ") || lower.contains("go to ") || lower.contains("go ")
+            || lower.contains("show ") || lower.contains("take me ") || lower.contains("switch to ")
+            || lower.contains("back home") || lower == "home" || lower == "notes" || lower == "photos"
+            || lower == "settings" || lower == "calendar" || lower == "browser" || lower == "maps"
+        guard hasNavVerb else { return nil }
+
+        let targets: [(viewId: String, label: String, keywords: [String])] = [
+            ("home", "Home", ["go home", "back home", "home screen", "go to home", "open home", "take me home"]),
+            ("notes", "Notes", ["notes", "note"]),
+            ("photos", "Photos", ["photos", "photo graph", "screenshots", "gallery"]),
+            ("browser", "Browser", ["browser", "safari", "web"]),
+            ("calendar", "Calendar", ["calendar", "schedule"]),
+            ("reminders", "Reminders", ["reminders", "reminder", "to-do", "todo"]),
+            ("clock", "Clock", ["clock", "timer", "alarm"]),
+            ("maps", "Maps", ["maps", "map"]),
+            ("settings", "Settings", ["settings", "preferences"]),
+            ("messages", "Messages", ["messages", "texts"]),
+            ("inbox", "Inbox", ["inbox", "email", "mail"]),
+            ("files", "Files", ["files", "documents"]),
+            ("workflows", "Workflows", ["workflows", "automations"]),
+            ("wallet", "Wallet", ["wallet"]),
+            ("camera", "Camera", ["camera"]),
+            ("contacts", "Contacts", ["contacts"]),
+        ]
+
+        var matched: (viewId: String, label: String)?
+        if lower == "home" {
+            matched = ("home", "Home")
+        } else {
+            for target in targets {
+                if target.keywords.contains(where: { lower.contains($0) }) {
+                    matched = (target.viewId, target.label)
+                    break
+                }
+            }
+        }
+        guard let matched else { return nil }
+        if !allowed.isEmpty && !allowed.contains(matched.viewId) {
+            return nil
+        }
+
+        let actionResult: [String: Any] = [
+            "action": "VIEWS",
+            "data": [
+                "values": [
+                    "navigationBinding": [
+                        "requestId": "ios-nav-\(UUID().uuidString.prefix(8).lowercased())",
+                        "clientId": clientId,
+                        "viewId": matched.viewId,
+                        "viewType": "gui",
+                        "installationId": "alpha-ios-1",
+                    ],
+                ],
+            ],
+        ]
+        return (matched.viewId, matched.label, actionResult)
+    }
+
     private func activeTabContextSummary(for question: String) -> String? {
         guard let tab = SafariBridgeStore.loadActiveTab() else { return nil }
         let lower = question.lowercased()
@@ -993,6 +1068,17 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         case ("GET", "/api/notes/state"):
             return ["status": 200, "data": ["notes": []]]
 
+        case ("POST", "/api/views/interact-claim"):
+            return [
+                "status": 200,
+                "data": [
+                    "claimId": "ios-claim-\(UUID().uuidString.prefix(10).lowercased())",
+                ],
+            ]
+
+        case ("POST", "/api/views/interact-complete"):
+            return ["status": 200, "data": ["ok": true]]
+
         case ("GET", "/api/calendar/events"):
             return ["status": 200, "data": ["events": []]]
 
@@ -1021,8 +1107,17 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                     let userText = (bodyDict["text"] as? String) ?? ""
                     let clientMessageId = bodyDict["clientMessageId"] as? String
                     var conv = ensureConversation(id: cid)
-                    let history = conv.messages.suffix(8).map { ChatHistoryTurn(role: $0.role, text: $0.text) }
-                    let answerText = await answerOnDevice(question: userText, history: history, body: bodyDict)
+                    let nav = detectNavigationIntent(userText: userText, bodyDict: bodyDict)
+                    let answerText: String
+                    let actionResults: [[String: Any]]
+                    if let nav {
+                        answerText = nav.viewId == "home" ? "Going Home." : "Opening \(nav.label)."
+                        actionResults = [nav.actionResult]
+                    } else {
+                        let history = conv.messages.suffix(8).map { ChatHistoryTurn(role: $0.role, text: $0.text) }
+                        answerText = await answerOnDevice(question: userText, history: history, body: bodyDict)
+                        actionResults = []
+                    }
                     let nowMs = Int(Date().timeIntervalSince1970 * 1000)
                     let userMsgId = "msg-u-\(UUID().uuidString.prefix(8).lowercased())"
                     let assistantMsgId = "msg-a-\(UUID().uuidString.prefix(8).lowercased())"
@@ -1036,7 +1131,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                             "agentName": "Alpha",
                             "messageId": assistantMsgId,
                             "userMessageId": userMsgId,
-                            "actionResults": [],
+                            "actionResults": actionResults,
                         ],
                     ]
                 }
@@ -1084,8 +1179,7 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             }
 
             var conv = ensureConversation(id: cid)
-            let history = conv.messages.suffix(8).map { ChatHistoryTurn(role: $0.role, text: $0.text) }
-            let tabSummary = activeTabContextSummary(for: userText)
+            let nav = detectNavigationIntent(userText: userText, bodyDict: bodyDict)
 
             emitEvent(plugin: "ElizaAgent", event: "streamData", payload: [
                 "id": streamId,
@@ -1094,24 +1188,43 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 "headers": ["content-type": "text/event-stream"],
             ])
 
-            let reply = await OnDeviceIntelligence.streamAssistantReply(
-                userMessage: userText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? "Summarize my saved places, receipts, and Safari memory."
-                    : userText,
-                history: history,
-                activeTabSummary: tabSummary,
-                database: .shared,
-                onDelta: { [weak self] delta, fullText in
-                    await MainActor.run { [weak self] in
-                        guard let self, self.activeStreams.contains(streamId) else { return }
-                        self.emitSSEObject(streamId: streamId, payload: [
-                            "type": "token",
-                            "text": delta,
-                            "fullText": fullText,
-                        ])
+            let finalText: String
+            let engineUsed: String
+            let actionResults: [[String: Any]]
+            if let nav {
+                finalText = nav.viewId == "home" ? "Going Home." : "Opening \(nav.label)."
+                engineUsed = OnDeviceIntelligence.activeEngineLabel
+                actionResults = [nav.actionResult]
+                emitSSEObject(streamId: streamId, payload: [
+                    "type": "token",
+                    "text": finalText,
+                    "fullText": finalText,
+                ])
+            } else {
+                let history = conv.messages.suffix(8).map { ChatHistoryTurn(role: $0.role, text: $0.text) }
+                let tabSummary = activeTabContextSummary(for: userText)
+                let reply = await OnDeviceIntelligence.streamAssistantReply(
+                    userMessage: userText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? "Summarize my saved places, receipts, and Safari memory."
+                        : userText,
+                    history: history,
+                    activeTabSummary: tabSummary,
+                    database: .shared,
+                    onDelta: { [weak self] delta, fullText in
+                        await MainActor.run { [weak self] in
+                            guard let self, self.activeStreams.contains(streamId) else { return }
+                            self.emitSSEObject(streamId: streamId, payload: [
+                                "type": "token",
+                                "text": delta,
+                                "fullText": fullText,
+                            ])
+                        }
                     }
-                }
-            )
+                )
+                finalText = reply.fullText
+                engineUsed = reply.engineUsed
+                actionResults = []
+            }
 
             guard activeStreams.contains(streamId) else { return }
 
@@ -1120,17 +1233,17 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             let assistantMsgId = "msg-a-\(UUID().uuidString.prefix(8).lowercased())"
             conv = ensureConversation(id: cid)
             conv.messages.append(LocalMessage(id: userMsgId, role: "user", text: userText, timestamp: nowMs, clientMessageId: clientMessageId))
-            conv.messages.append(LocalMessage(id: assistantMsgId, role: "assistant", text: reply.fullText, timestamp: nowMs + 1, clientMessageId: nil))
+            conv.messages.append(LocalMessage(id: assistantMsgId, role: "assistant", text: finalText, timestamp: nowMs + 1, clientMessageId: nil))
             conversations[cid] = conv
 
             emitSSEObject(streamId: streamId, payload: [
                 "type": "done",
-                "fullText": reply.fullText,
+                "fullText": finalText,
                 "messageId": assistantMsgId,
                 "userMessageId": userMsgId,
                 "agentName": "Alpha",
-                "engine": reply.engineUsed,
-                "actionResults": [],
+                "engine": engineUsed,
+                "actionResults": actionResults,
             ])
 
             activeStreams.remove(streamId)
