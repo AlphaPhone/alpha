@@ -73,14 +73,18 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
     const cleanEnv = environment({
       ELIZA_DEV_ALLOW_TEST_MOCKS: "1",
       ALPHA_FAKES: "phone",
+      ALPHA_PHONE: "1",
+      SPEC_TESTS: "1",
       VITE_ALPHA_SURFACE: "overlay",
       VITE_ALPHA_VIEW: "Slack",
     });
     expect([
       cleanEnv.ELIZA_DEV_ALLOW_TEST_MOCKS,
       cleanEnv.ALPHA_FAKES,
+      cleanEnv.ALPHA_PHONE,
+      cleanEnv.SPEC_TESTS,
       cleanEnv.VITE_ALPHA_SURFACE,
       cleanEnv.VITE_ALPHA_VIEW,
-    ]).toEqual([undefined, undefined, undefined, undefined]);
+    ]).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
   });
 });

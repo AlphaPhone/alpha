@@ -91,7 +91,7 @@ jobs:
         run: python3 apps/app/aosp/branding/provision/test_fresh_presets.py
       - name: Require flag-off APKs with packaged runtime
         run: |
-          pnpm --filter @repo/app android audit dist
+          pnpm --filter @repo/app android audit
           node - <<'NODE'
           const fs = require("node:fs");
           const manifest = JSON.parse(fs.readFileSync("apps/app/artifacts/apk-manifest.json", "utf8"));
