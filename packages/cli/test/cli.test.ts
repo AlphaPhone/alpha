@@ -252,8 +252,10 @@ describe("project CLI", () => {
       fs.mkdirSync(path.join(directory, "META"));
       fs.mkdirSync(path.join(directory, "PRODUCT"));
       fs.mkdirSync(path.join(directory, "SYSTEM"));
-      for (const name of ["PRODUCT/AlphaPhone.apk", "SYSTEM/Settings.apk", "SYSTEM/com.android.foo.capex"]) {
-        fs.writeFileSync(path.join(directory, name), "");
+      for (const name of ["PRODUCT/AlphaPhone.apk", "SYSTEM/Settings.apk", "SYSTEM/com.android.foo.capex", "SYSTEM/bin/[", "SYSTEM/framework/oat/arm64/apex@framework.jar@classes.odex"]) {
+        const file = path.join(directory, name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, "");
       }
       const platform = "build/make/target/product/security/platform";
       const inputs = {
@@ -282,6 +284,10 @@ describe("project CLI", () => {
         .toThrow(/unreviewed source certificate/);
       expect(() => pixelReleaseMapping(archive("partial-apex", inputs.apk, inputs.apex.replace("apex/foo.pk8", "PRESIGNED"))))
         .toThrow(/partly presigned/);
+      expect(() => pixelReleaseMapping(archive("nonstandard-key", inputs.apk, inputs.apex.replace("apex/foo.pk8", "apex/foo@bar.pk8"))))
+        .toThrow(/invalid or partly presigned/);
+      fs.writeFileSync(path.join(directory, "SYSTEM/bin/unsafe\npath"), "");
+      expect(() => pixelReleaseMapping(archive("control-path", inputs.apk, inputs.apex))).toThrow(/unsafe ZIP paths/);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
