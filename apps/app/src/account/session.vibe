@@ -2,7 +2,7 @@
 import { signInCode, type SignInAttempt } from "@elizaos/os-bridges"
 import * as Resident from "../../gen/app__account.effect.vibe"
 import * as Access from "../../gen/app__account__access.effect.vibe"
-import * as Billing from "../../gen/app__account__billing.effect.vibe"
+import type * as Billing from "../../gen/app__account__billing.effect.vibe"
 import * as Change from "../../gen/app__account__change.effect.vibe"
 import * as Codes from "../../gen/app__account__codes.effect.vibe"
 import * as Google from "../../gen/app__account__google.effect.vibe"
