@@ -1,8 +1,14 @@
 name: release-pixel
-run-name: Pixel 10a release for launcher publication ${{ inputs.publish_run }}.${{ inputs.publish_attempt }}
+run-name: Pixel 10a ${{ inputs.purpose }} for launcher publication ${{ inputs.publish_run }}.${{ inputs.publish_attempt }}
 on:
   workflow_dispatch:
     inputs:
+      purpose:
+        description: Production release or private physical qualification
+        required: false
+        type: choice
+        default: release
+        options: [release, qualification]
       publish_run:
         description: Main launcher release workflow run that published the qualified APK
         required: true
@@ -24,6 +30,7 @@ permissions: {}
 
 env:
   VM: .github/actions/pixel-vm/transport.sh
+  PIXEL_PURPOSE: ${{ inputs.purpose || 'release' }}
 
 jobs:
   admit:
@@ -99,6 +106,9 @@ jobs:
           source=$(python3 "$GITHUB_WORKSPACE/scripts/ci/app_update_producer.py" launcher-delivery-source private-storage-receipt.json)
           gh api "repos/$GITHUB_REPOSITORY/compare/$source...$GITHUB_SHA" |
             jq -e --arg source "$source" '.merge_base_commit.sha == $source and (.status == "ahead" or .status == "identical")'
+      - name: Check the reviewed eligibility file for a private qualification
+        if: inputs.purpose == 'qualification'
+        run: test -s apps/app/aosp/pixel10a-qualification.json
       - name: Keep reviewed enrollment on subsequent main releases
         if: hashFiles('apps/app/aosp/pixel10a-enrollment.json') == ''
         env:
@@ -108,12 +118,12 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&path=apps/app/aosp/pixel10a-enrollment.json&per_page=1" |
             jq -e 'if length == 0 then true else error("Restore the previously committed Pixel enrollment evidence") end'
       - uses: ./.github/actions/setup
-        if: hashFiles('apps/app/aosp/pixel10a-enrollment.json') != ''
+        if: inputs.purpose == 'qualification' || hashFiles('apps/app/aosp/pixel10a-enrollment.json') != ''
         with:
           job: pixel-enrollment
           verification: 'false'
       - name: Verify the qualified baseline and the live production OS channel before enrollment
-        if: hashFiles('apps/app/aosp/pixel10a-enrollment.json') != ''
+        if: inputs.purpose == 'qualification' || hashFiles('apps/app/aosp/pixel10a-enrollment.json') != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -123,13 +133,23 @@ jobs:
           pnpm --filter @repo/deployment build
           pnpm --filter @repo/eliza-harness build
           pnpm --filter @repo/cloud exec vibelang -p tsconfig.build.json
-          pnpm --filter @repo/app -s aosp enrollment-check > "$RUNNER_TEMP/pixel-enrollment.json"
+          gate=enrollment-check
+          if [[ "$PIXEL_PURPOSE" == qualification ]]; then gate=qualification-check; fi
+          pnpm --filter @repo/app -s aosp "$gate" > "$RUNNER_TEMP/pixel-enrollment.json"
           publication=$(jq -er '"repos/\(env.GITHUB_REPOSITORY)/actions/runs/\(.publishRun)/attempts/\(.publishAttempt)"' "$RUNNER_TEMP/pixel-enrollment.json")
           gh api "$publication" | jq -e --slurpfile enrollment "$RUNNER_TEMP/pixel-enrollment.json" '
             .head_sha == $enrollment[0].publishCommit and .head_branch == "main" and
             .path == ".github/workflows/release-os-ota-publish.yml" and .event == "workflow_dispatch" and
             .head_repository.id == 1396333361 and .conclusion == "success"'
+          commit=$(jq -er '.publishCommit' "$RUNNER_TEMP/pixel-enrollment.json")
+          gh api "repos/$GITHUB_REPOSITORY/compare/$commit...$GITHUB_SHA" |
+            jq -e --arg commit "$commit" '.merge_base_commit.sha == $commit'
           manifest=$(jq -er '.manifestFile | strings' "$RUNNER_TEMP/pixel-enrollment.json")
+          if [[ "$PIXEL_PURPOSE" == qualification ]]; then
+            read -r run attempt < <(jq -r '[.publishRun,.publishAttempt] | @tsv' "$RUNNER_TEMP/pixel-enrollment.json")
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" -n "os-publish-ledger-$run-$attempt" -D "$RUNNER_TEMP/prior-os"
+            jq -en --slurpfile approved "$manifest" --slurpfile published "$RUNNER_TEMP/prior-os/alpha-os-update.json" '$approved == $published'
+          fi
           timestamp=$(jq -er '.buildTimestamp | select(type == "number" and . > 0)' "$manifest")
           id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/os-pilot" --jq '.id')
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" |
@@ -186,7 +206,7 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         if: steps.wait.outputs.ready == 'true'
         with:
-          name: pixel-build-${{ needs.admit.outputs.attempt }}
+          name: ${{ inputs.purpose == 'qualification' && 'pixel-qualification-build' || 'pixel-build' }}-${{ needs.admit.outputs.attempt }}
           path: ${{ runner.temp }}/build-receipt.json
           if-no-files-found: error
       - if: always() && (steps.wait.outputs.ready != 'false' || failure() || cancelled())
@@ -217,7 +237,7 @@ jobs:
           READY: ${{ steps.wait.outputs.ready }}
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
-          name: pixel-build-${{ needs.admit.outputs.attempt }}
+          name: ${{ inputs.purpose == 'qualification' && 'pixel-qualification-build' || 'pixel-build' }}-${{ needs.admit.outputs.attempt }}
           path: ${{ runner.temp }}/build-receipt.json
           if-no-files-found: error
       - if: always()
@@ -243,7 +263,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
-          name: pixel-build-${{ needs.admit.outputs.attempt }}
+          name: ${{ inputs.purpose == 'qualification' && 'pixel-qualification-build' || 'pixel-build' }}-${{ needs.admit.outputs.attempt }}
           path: ${{ runner.temp }}/build
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
         with:
@@ -257,7 +277,7 @@ jobs:
           set -euo pipefail
           test "$BUILT_IMAGE" = "$PIXEL_RELEASE_IMAGE_ID"
           jq -en --slurpfile build "$RUNNER_TEMP/build/build-receipt.json" --slurpfile delivery "$RUNNER_TEMP/delivery/private-storage-receipt.json" \
-            '$build[0].launcherSha256 == $delivery[0].sha256 and ($delivery[0].sha256 | test("^[a-f0-9]{64}$"))'
+            '($build[0].purpose // "release") == env.PIXEL_PURPOSE and $build[0].launcherSha256 == $delivery[0].sha256 and ($delivery[0].sha256 | test("^[a-f0-9]{64}$"))'
           echo "BUILD_SHA=$(sha256sum "$RUNNER_TEMP/build/build-receipt.json" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
           echo "LAUNCHER_SHA=$(jq -er .sha256 "$RUNNER_TEMP/delivery/private-storage-receipt.json")" >> "$GITHUB_ENV"
       - uses: ./.github/actions/pixel-vm
@@ -280,7 +300,7 @@ jobs:
       - run: bash "$VM" receipt
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
-          name: pixel-sign-${{ needs.admit.outputs.attempt }}
+          name: ${{ inputs.purpose == 'qualification' && 'pixel-qualification-sign' || 'pixel-sign' }}-${{ needs.admit.outputs.attempt }}
           path: ${{ runner.temp }}/sign-receipt.json
           if-no-files-found: error
           retention-days: 90

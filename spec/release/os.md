@@ -152,6 +152,24 @@ pure def qualifiedForEnrollment(s: Os, baseline: ImageRecord, published: int): b
     and s.applied.contains(published) and published > baseline.build
 ```
 
+### A private Pixel qualification image requires every disabled-device drill and an applied published release
+
+The release owner's reviewed ledger for the designated spare is replayed
+from the start. A private qualification image is built only when the replay
+ends steady, with enrolment staged and the updater still off, all four drills
+passed, the known-good release being the baseline the owner reviewed, of the
+pinned product, device and keys and wiping nothing, and the published update
+one that the spare applied at or after that baseline's build.
+
+```quint
+pure def qualifiedForPrivateQualification(s: Os, baseline: ImageRecord, published: int): bool =
+  s.staged and not(s.enabled) and allDrillsPassed(s) and s.apply == Steady
+    and baseline.build > 0 and s.knownGood == baseline.build
+    and baseline.product == pinned.product and baseline.device == pinned.device
+    and baseline.certificate == pinned.certificate and baseline.avb == pinned.avb and not(baseline.wipe)
+    and published >= baseline.build and s.applied.contains(published)
+```
+
 ### Physical recovery has passed only with all four drills passed
 
 ```quint

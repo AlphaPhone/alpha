@@ -250,10 +250,11 @@ done
 **For each release**, promote the reviewed source to `main` and use the
 [launcher release procedure](../CONTRIBUTING.md#releasing).
 
-1. Approve the queued `prepare` run on the main push, then review its unsigned receipt
-   and the SHA-256 of its signing plan. Dispatch the
-   launcher workflow's `deliver` operation on `main`, then approve its protected job.
-   Obtain the signed APK through the private storage receipt at its exact generation.
+1. The push to `main` queues a protected `prepare` run for that commit. The release owner
+   approves `prepare`, then reviews its private unsigned candidate receipt and signing plan.
+   Dispatch `deliver` on `main` with the reviewed prepare run, attempt, and plan SHA-256,
+   then approve its protected job. Obtain the signed APK through the private storage receipt
+   at its exact generation.
 2. On a phone, voice-qualify those exact bytes. Record the APK SHA-256 and every required
    Cartesia check in the HTTPS qualification record. Run `publish` on `main` with the
    delivery run ID and evidence URL, approve it, and read back the public launcher manifest.
@@ -381,6 +382,110 @@ bucket. Dispatch the [OS publish workflow](../.github/workflows/release-os-ota-p
 on `main` with `workflow_commit`, `signed_ota_object`, `signed_ota_generation`,
 `signed_ota_sha256` and `asset_name`. Approve the protected `release` job
 and read back the anonymous archive and manifest.
+
+### Qualify the native updater on one spare
+
+Complete all four recovery drills on the disabled production image and publish its
+qualified production OS OTA. The four drills exercise physical recovery. Measuring
+the native updater's cache and its handling of an already-applied update requires a
+spare that actually runs the updater.
+
+1. Reserve a **private lab HTTPS origin** reachable by the spare over a validated
+   unmetered Wi-Fi network. Use a hostname and TLS certificate trusted by the device,
+   restrict access to the lab network, and serve static files with HTTP Range support.
+   The phone reads the manifest and ZIP without a Google login. Only the lab operator
+   needs access to the private GCS bucket. Configure Terraform
+   `qualification_readers` for those Google identities.
+2. Commit a reviewed `apps/app/aosp/pixel10a-qualification.json`. Use the
+   `ledger`, `knownGood`, `manifest`, `sourceLockSha256`, `productMakefileSha256`
+   and `publication` fields documented below. Set `schema` to `1`. Set `manifestUrl`
+   to the spare's HTTPS manifest URL. Supply four `evidence` file/digest references
+   for `signed-update`, `interrupted-update`, `compatible-rollback` and `stock-recovery`.
+   Each report records `schema: 1`, the matching `drill`, `result: "passed"` and
+   observed device results. For a published OTA newer than the retained baseline,
+   also link its release record as `publishedRelease`. Run
+   `pnpm --filter @repo/app -s aosp qualification-check`.
+3. From the reviewed main commit, manually dispatch the private lane. Use the
+   qualified launcher's successful public release run and attempt, as for an OS-only
+   release. A publication that used the original release ledger also needs its
+   `delivery_run`. Approve build and sign separately. Repeat for a newer build.
+   The private signer writes a signed fastboot image, OTA, lab manifest and receipts
+   into the separate bucket under `pixel-qualification/RUN/ATTEMPT/sign/`.
+
+```sh
+gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main \
+  -f purpose=qualification -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"
+gh run download "$PIXEL_RUN" --repo AlphaPhone/alpha \
+  -n "pixel-qualification-sign-$PIXEL_ATTEMPT" -D "$RECEIPT_DIR"
+```
+
+4. Back up the spare and use the signed fastboot baseline from the **first** receipt.
+   For the target from the **second** receipt, fetch its `.manifest` and `.ota`
+   objects by exact generation and compare size and SHA-256 with the receipt.
+   Serve the ZIP at `/ota/<sha256>.zip` and move the manifest to the reviewed
+   private URL after verifying that the spare can retrieve the ZIP. Both images must
+   use the qualification fingerprint and private feed. Preserve the original manifest
+   and all tested binaries. Exercise cache pressure and observe the post-boot journal
+   on this spare. To exercise supersession, offer a reviewed, strictly newer signed
+   C on the isolated feed while B is held. Use the next approved release if a
+   suitable C has not been cut yet.
+5. If B is withdrawn after apply and before reboot, the phone holds automatic
+   reboot for a release-owner recovery decision. If C supersedes B, the owner can
+   authorize finishing the exact applied B. Record the applied digest, update engine
+   state, active and next-boot slot, ordinary reboot outcome and recovery result.
+   Keep device-bound challenges private. Record redacted evidence in
+   [cache retention](https://github.com/AlphaPhone/alpha/issues/890) and
+   [applied-candidate recovery](https://github.com/AlphaPhone/alpha/issues/891).
+
+To stage a target on the lab's static HTTPS server, set `LAB_ROOT` to its document
+root and `RECEIPT_DIR` to the directory holding the downloaded target receipt.
+Run from the reviewed release checkout on the lab operator's Linux workstation.
+The web server should accept requests only from the lab network and support byte ranges.
+
+```bash
+set -euo pipefail
+receipt="$RECEIPT_DIR/sign-receipt.json"
+bucket=alpha-aosp-lab-20261024-pixel-qualification
+jq -e --arg bucket "$bucket" '.purpose == "qualification" and
+  .ota.bucket == $bucket and .manifest.bucket == $bucket' "$receipt" >/dev/null
+lab_url=$(pnpm --filter @repo/app -s aosp qualification-check | jq -er .manifestUrl)
+manifest_path=$(node -e 'process.stdout.write(new URL(process.argv[1]).pathname)' "$lab_url")
+manifest_parent=$(dirname "$LAB_ROOT$manifest_path")
+install -d -m 0755 "$LAB_ROOT/ota" "$manifest_parent"
+incoming=$(mktemp -d "$manifest_parent/.qual-XXXXXXXX")
+ota_stage=$(mktemp -d "$LAB_ROOT/ota/.qual-XXXXXXXX")
+trap 'rm -rf -- "$incoming" "$ota_stage"' EXIT
+for item in ota manifest; do
+  source=$(jq -er --arg key "$item" '.[$key] | "gs://\(.bucket)/\(.object)#\(.generation)"' "$receipt")
+  file="$incoming/$item"
+  if [[ "$item" == ota ]]; then file="$ota_stage/ota"; fi
+  gcloud storage cp "$source" "$file"
+  test "$(wc -c < "$file" | tr -d '[:space:]')" = "$(jq -er --arg key "$item" '.[$key].bytes' "$receipt")"
+  expected=$(jq -er --arg key "$item" '.[$key].sha256' "$receipt")
+  printf '%s  %s\n' "$expected" "$file" | sha256sum -c -
+  chmod 0644 "$file"
+done
+ota_sha=$(jq -er .ota.sha256 "$receipt")
+ota_url=$(node -e 'process.stdout.write(new URL("/ota/"+process.argv[2]+".zip",process.argv[1]).href)' "$lab_url" "$ota_sha")
+jq -e --arg url "$ota_url" --arg sha "$ota_sha" '.url == $url and .sha256 == $sha' "$incoming/manifest" >/dev/null
+if [[ ! -e "$LAB_ROOT/ota/$ota_sha.zip" ]]; then
+  ln -T -- "$ota_stage/ota" "$LAB_ROOT/ota/$ota_sha.zip"
+fi
+printf '%s  %s\n' "$ota_sha" "$LAB_ROOT/ota/$ota_sha.zip" | sha256sum -c -
+test "$(curl -fsS -H 'Accept-Encoding: identity' -r 0-0 --max-filesize 1 \
+  -D "$incoming/headers" -o "$incoming/first" -w '%{http_code}' "$ota_url")" = 206
+size=$(jq -er .ota.bytes "$receipt")
+tr -d '\r' < "$incoming/headers" | grep -Fxi "Content-Range: bytes 0-0/$size"
+test "$(wc -c < "$incoming/first" | tr -d '[:space:]')" = 1
+cmp -n 1 -- "$incoming/first" "$LAB_ROOT/ota/$ota_sha.zip"
+mv -fT -- "$incoming/manifest" "$LAB_ROOT$manifest_path"
+curl -fsS --max-filesize 65536 "$lab_url" | cmp - "$LAB_ROOT$manifest_path"
+```
+
+The private lane uses independent Google service accounts and storage. The public
+publisher refuses its signed build-number prefix `alpha.qual.` even if an archive
+is copied into production storage. Qualifying a spare produces evidence for the
+separate fleet enrollment review below.
 
 ### OS updater enrollment on GCP
 
