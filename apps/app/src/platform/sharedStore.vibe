@@ -44,7 +44,7 @@ module bridge {
   }
 
   interface AlphaPreferencesPlugin {
-    get(options: { readonly key: string }): Promise<{ readonly found: boolean; readonly value: string | null }>
+    get(options: { readonly key: string; readonly launcherValue?: string }): Promise<{ readonly found: boolean; readonly value: string | null; readonly launcherValueSettled?: boolean }>
     set(options: { readonly key: string; readonly value: string }): Promise<WriteReply>
     remove(options: { readonly key: string }): Promise<WriteReply>
     snapshot(): Promise<{ readonly values?: Record<string, string> }>
@@ -124,6 +124,12 @@ export function sharedStore(
     return Layer.provide(
       Layer.effect(KeyValueStore.KeyValueStore, effect {
         const localStore = try KeyValueStore.KeyValueStore
+        for (const key of ["alpha.localModel", "alpha.aiMode"]) {
+          const launcherValue = localStore.get(key) catch () => undefined
+          if (launcherValue === undefined) continue
+          const settled = tryPromise(() => remote.get({ key, launcherValue }).then((reply) => reply.launcherValueSettled === true)) catch () => false
+          if (settled && (localStore.get(key) catch () => undefined) === launcherValue) try ignore(localStore.remove(key))
+        }
         const remoteGet = (key: string) => tryPromise({
           try: () => remote.get({ key }).then((reply) => (reply.found && typeof reply.value === "string" ? reply.value : undefined)),
           catch: (cause) => storeError("get", key, cause),

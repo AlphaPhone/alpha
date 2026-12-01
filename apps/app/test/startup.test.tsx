@@ -262,6 +262,44 @@ describe("startup", () => {
     host.remove();
   });
 
+  it('Keeps a previous launcher’s on-device choice through the upgrade and the next cold start (spec/app/settings/preferences.md, "Story: Keep my preferences through a restart"; spec/app/account/signIn.md, "Story: Sign in when Alpha needs it")', async () => {
+    underAct();
+    const mode = "alpha.aiMode";
+    const model = "alpha.localModel";
+    const before = [[mode, "local"], [model, "gemma-4-e2b-it-q4"]] as const;
+    for (const [key, value] of before) localStorage.setItem(key, value);
+    const kept = new Map<string, string>();
+    let reachable = false;
+    const owner = accountScene({ signedIn: false, preferences: () => ({
+      get: ({ key, launcherValue }: { readonly key: string; readonly launcherValue?: string }) => {
+        const settled = reachable && launcherValue !== undefined;
+        if (settled && !kept.has(key)) kept.set(key, launcherValue);
+        return Promise.resolve({ found: kept.has(key), value: kept.get(key) ?? null, launcherValueSettled: settled });
+      },
+      set: ({ key, value }: { readonly key: string; readonly value: string }) => {
+        kept.set(key, value);
+        return Promise.resolve({ ok: true });
+      },
+      snapshot: () => Promise.resolve({ values: Object.fromEntries(kept) }),
+    }) });
+
+    for (const opening of ["uncommitted", "upgrade", "restart"]) {
+      reachable = opening !== "uncommitted";
+      const { alpha, close } = await openOver(accountPlatform(owner), startupMounts(), { requireNativeSignIn: true });
+      const runtime = startupArea.runtime(alpha);
+      await drawn(() => runtime.runPromise(StartupSignIn.use((service) => service.check())));
+      await vi.waitFor(async () => {
+        const { stage, accountConfirmed } = await runtime.runPromise(Effect.map(signInShelf, (shelf) => shelf.snapshot()));
+        expect({ stage, accountConfirmed }, opening).toEqual({ stage: reachable ? "Admitted" : "Required", accountConfirmed: false });
+      });
+      for (const [key, value] of before) {
+        expect(kept.get(key)).toBe(reachable ? value : undefined);
+        expect(localStorage.getItem(key)).toBe(reachable ? null : value);
+      }
+      await close();
+    }
+  });
+
   // spec/app/startup/index.md, "Story: Wait for the agent"; spec/app/account/signIn.md, "Story: Sign in when Alpha needs it"
   it("Suppresses the unreachable assistant banner during active first-run sign-in, probes once admitted, and still shows it when sign-in is disabled and unreachable", async () => {
     underAct();
