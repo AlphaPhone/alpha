@@ -98,24 +98,22 @@ The owner's own Slack accounts are held by the agent too: eliza's
 `@elizaos/plugin-slack` is in the core group, hosted as the module it
 exports for the owner's accounts (`slackModule`), which keeps their
 sign-ins under the agent's state directory and publishes what changed for
-the page. Telegram's (`telegramAccountModule` of `@elizaos/plugin-telegram`)
-is not in the pack yet: at the pin, eliza's bundle refuses that package,
-because its bot transport's `node-fetch` leaves the optional `encoding`
-import unresolved (`pnpm --filter @repo/agent build` ends with
-`BundleRefused`, refused input `__vite-optional-peer-dep:encoding:node-fetch`).
-Until a pin's bundle admits it, the route list names none of Telegram's
-routes, so the agent answers each as a route it does not have, and offers
-none of Telegram's actions.
+the page. The owner's own Telegram account is held the same way:
+`@elizaos/plugin-telegram` is in the core group, hosted as its account
+module (`telegramAccountModule`), which keeps the account's session and
+cache under the agent's state directory and publishes what changed. That
+module names itself after its subpath (`@elizaos/plugin-telegram/account`),
+and the entry loads it under its package's name, as the pack lists it.
 
 ```quint
-pure val corePlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack")
+pure val corePlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram")
 pure val viewPlugins: List[str] = List("@elizaos/plugin-maps", "@elizaos/plugin-browser")
-pure val hostedPlugins: List[str] = List("@elizaos/plugin-notes", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack")
+pure val hostedPlugins: List[str] = List("@elizaos/plugin-notes", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram")
 pure val notesTrashDays = 3
-pure val packedPlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack")
+pure val packedPlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram")
 pure val bundledPlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser")
 pure val agentModules: List[str] = List("@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications", "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface")
-pure val loadList: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications", "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface")
+pure val loadList: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications", "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface")
 pure def lawPackListsAreConsistent(p: str): bool =
   (packedPlugins.includes(p) iff (corePlugins.includes(p) or viewPlugins.includes(p)))
     and (bundledPlugins.includes(p) iff (packedPlugins.includes(p) and not(hostedPlugins.includes(p))))
@@ -157,7 +155,7 @@ pure def lawTheWalletRequiresTheLaunchKey(launchKey: bool): bool =
   walletGetsKey(launchKey) iff launchKey
 ```
 
-### Slack signs the owner in through the phone's browser and Alpha Cloud, and Telegram would speak as the app the build names
+### Slack signs the owner in through the phone's browser and Alpha Cloud, and Telegram speaks as the app the build names
 
 Slack's module reads its sign-in from the agent's settings, and the entry
 sets them before it builds the module: Slack returns the owner to the
@@ -171,8 +169,8 @@ Alpha Cloud relays Slack's events, the module reads them from the same
 cloud's mailbox, as eliza's module derives it from the broker; otherwise
 it reads Slack itself. The module seals the accounts it keeps with the
 launch's storage key, which the entry passes on as the launch gives it.
-Telegram's module, once the pack carries it, speaks to Telegram as the
-application the build names: the entry gives it `TELEGRAM_API_ID`, and
+Telegram's module speaks to Telegram as the application the build names:
+the entry gives it `TELEGRAM_API_ID`, and
 `TELEGRAM_API_HASH` as a secret, from the build's environment, as the
 phone's build reads them; a build that has not both, as a pull request's
 has not, gives neither, and the module then offers no sign-in. Neither
@@ -186,7 +184,7 @@ pure def telegramIdentityGiven(id: str, hash: str): bool = id != "" and hash != 
 pure def lawTelegramNeedsBoth(id: str, hash: str): bool = telegramIdentityGiven(id, hash) implies (id != "" and hash != "")
 ```
 
-### The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack actions, and every other action the bundle registers is listed as refused with its reason
+### The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason
 
 The old agent had no allowlist: every action its plugins registered could
 run. The pack's plugins register those same actions under the pinned
@@ -204,7 +202,11 @@ transfer and can approve none.
 Slack's module registers `SLACK_LIST_CONVERSATIONS`, `SLACK_READ_MESSAGES`,
 `SLACK_SEARCH_MESSAGES` and `SLACK_SEND_MESSAGE`, which it offers only
 while the owner is signed in to a workspace; a send waits for the owner's
-approval of the exact text before it is posted.
+approval of the exact text before it is posted. Telegram's account module
+registers `TELEGRAM_LIST_CHATS`, `TELEGRAM_READ_MESSAGES`,
+`TELEGRAM_SEARCH_MESSAGES` and `TELEGRAM_SEND_MESSAGE` the same way: offered
+only while the owner's account is signed in, and a send is a proposal the
+owner approves on the phone.
 `BROWSER_OPEN` hands a web page the owner asks for to the screen they asked
 from, where no enrolled phone takes the open as a proposed step; the screen
 shows it for the owner to open, as the old phone did. The
@@ -232,7 +234,8 @@ pure val allowedActions: List[str] = List(
   "PROPOSE_DEVICE_ACTION", "VIEWS",
   "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL",
   "WALLET",
-  "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE"
+  "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
+  "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE"
 )
 pure def lawCoreActionsAreAlwaysAllowed(a: str): bool = coreActions.includes(a) implies allowedActions.includes(a)
 pure def sameNames(a: List[str], b: List[str]): bool =
@@ -428,10 +431,12 @@ and thread replies, marks it read, mutes it, says which conversation is in
 front, finds people and opens a direct message with one, sends, edits,
 deletes and reacts to the owner's own messages, searches messages, reads
 the agent's drafts and revises, approves or declines one, and asks what
-changed since the last event it saw. Telegram's routes are not listed
-while the pack does not carry its module: the Telegram area
-(`apps/app/src/telegram/desk.vibe`) asks for them, and an agent without
-them answers each as a route it does not have. A route an area
+changed since the last event it saw. Telegram (`apps/app/src/telegram/desk.vibe`)
+reads the account's status and takes each sign-in step, signs out, lists
+chats by filter, folder and search, reads a chat's history, searches
+messages, sends, edits, deletes, reacts, marks read, mutes, says which chat
+is in front, finds a person by name, reads contacts, and reads and approves
+or declines the agent's proposal. A route an area
 fakes for want of an agent plugin is not listed: none does today. Each line
 of `apps/agent/host/routes.jsonl` is one route; the pack is refused unless
 that list is this one, and eliza's route gate admits each of its routes.
@@ -613,6 +618,29 @@ pure val pageRoutesMessaging: List[Route] = List(
   { method: Post, path: "/api/slack/drafts/{draftId}/approve", stream: false },
   { method: Post, path: "/api/slack/drafts/{draftId}/decline", stream: false },
   { method: Get, path: "/api/slack/activity", stream: false },
+  { method: Get, path: "/api/telegram/account/status", stream: false },
+  { method: Post, path: "/api/telegram/account/sign-in/phone", stream: false },
+  { method: Post, path: "/api/telegram/account/sign-in/resend", stream: false },
+  { method: Post, path: "/api/telegram/account/sign-in/code", stream: false },
+  { method: Post, path: "/api/telegram/account/sign-in/password", stream: false },
+  { method: Post, path: "/api/telegram/account/sign-in/qr", stream: false },
+  { method: Post, path: "/api/telegram/account/sign-in/back", stream: false },
+  { method: Post, path: "/api/telegram/account/sign-out", stream: false },
+  { method: Get, path: "/api/telegram/account/chats", stream: false },
+  { method: Get, path: "/api/telegram/account/history", stream: false },
+  { method: Get, path: "/api/telegram/account/search", stream: false },
+  { method: Post, path: "/api/telegram/account/send", stream: false },
+  { method: Post, path: "/api/telegram/account/edit", stream: false },
+  { method: Post, path: "/api/telegram/account/delete", stream: false },
+  { method: Post, path: "/api/telegram/account/react", stream: false },
+  { method: Post, path: "/api/telegram/account/read", stream: false },
+  { method: Post, path: "/api/telegram/account/mute", stream: false },
+  { method: Get, path: "/api/telegram/account/resolve", stream: false },
+  { method: Get, path: "/api/telegram/account/contacts", stream: false },
+  { method: Post, path: "/api/telegram/account/front", stream: false },
+  { method: Get, path: "/api/telegram/account/proposals", stream: false },
+  { method: Post, path: "/api/telegram/account/proposals/approve", stream: false },
+  { method: Post, path: "/api/telegram/account/proposals/decline", stream: false },
 )
 pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
 pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), pageRoutesMessaging)
@@ -832,6 +860,19 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/slack/activity", key: "after", kind: PatternQuery, value: "0|[1-9][0-9]{0,14}", example: "0" },
   { method: Get, path: "/api/slack/activity", key: "account", kind: AnyQuery, value: "", example: "T0123ABCD" },
   { method: Get, path: "/api/slack/activity", key: "channel", kind: AnyQuery, value: "", example: "C0123ABCD" },
+  { method: Get, path: "/api/telegram/account/chats", key: "filter", kind: AnyQuery, value: "", example: "Unread" },
+  { method: Get, path: "/api/telegram/account/chats", key: "folder", kind: AnyQuery, value: "", example: "2" },
+  { method: Get, path: "/api/telegram/account/chats", key: "query", kind: AnyQuery, value: "", example: "Alex" },
+  { method: Get, path: "/api/telegram/account/chats", key: "cursor", kind: AnyQuery, value: "", example: "MTcwMDAwMDAwMA" },
+  { method: Get, path: "/api/telegram/account/chats", key: "limit", kind: AnyQuery, value: "", example: "50" },
+  { method: Get, path: "/api/telegram/account/history", key: "chat", kind: AnyQuery, value: "", example: "user:2" },
+  { method: Get, path: "/api/telegram/account/history", key: "cursor", kind: AnyQuery, value: "", example: "120" },
+  { method: Get, path: "/api/telegram/account/history", key: "limit", kind: AnyQuery, value: "", example: "50" },
+  { method: Get, path: "/api/telegram/account/search", key: "query", kind: AnyQuery, value: "", example: "dinner" },
+  { method: Get, path: "/api/telegram/account/search", key: "chat", kind: AnyQuery, value: "", example: "user:2" },
+  { method: Get, path: "/api/telegram/account/search", key: "cursor", kind: AnyQuery, value: "", example: "120" },
+  { method: Get, path: "/api/telegram/account/search", key: "limit", kind: AnyQuery, value: "", example: "20" },
+  { method: Get, path: "/api/telegram/account/resolve", key: "name", kind: AnyQuery, value: "", example: "@sam" },
 )
 pure val nativeDigestQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/workflow/hosted/results", key: "clientId", kind: PatternQuery, value: "[A-Za-z0-9][A-Za-z0-9_-]{0,127}", example: "build-probe" },
