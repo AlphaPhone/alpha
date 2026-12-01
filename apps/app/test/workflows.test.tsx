@@ -938,7 +938,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     expect(world.workflows.tasks.find((task) => task.taskId === "morning-checkin")?.state.status).toBe("fired");
   });
 
-  it('Drops a raced workflow approval notice when DropNotice follows WantNotice immediately (spec/app/workflows/approvals.md, "Story: Answer a run\'s approval on the phone")', async () => {
+  it(`Drops a raced workflow approval notice when DropNotice follows WantNotice immediately (spec/app/workflows/approvals.md, "Story: Answer a run's approval on the phone")`, async () => {
     const { alpha, area } = await launchWorkflows(undefined, true);
     const digest = 91;
 
