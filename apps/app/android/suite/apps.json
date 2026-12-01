@@ -238,7 +238,8 @@
         "/api/messages/reply-draft",
         "/api/telegram/account/",
         "/api/views/",
-        "/api/client-devices/"
+        "/api/client-devices/",
+        "/api/telegram/account/"
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": ["messaging-sessions:telegram:v2"],
@@ -255,7 +256,7 @@
       "defaultRoles": [],
       "intentFilters": [
         { "action": "android.intent.action.VIEW", "category": "android.intent.category.DEFAULT", "browsable": true, "scheme": "slack" },
-        { "action": "android.intent.action.VIEW", "category": "android.intent.category.DEFAULT", "browsable": true, "scheme": "alphaphone", "host": "slack", "path": "/oauth/standalone" }
+        { "action": "android.intent.action.VIEW", "category": "android.intent.category.DEFAULT", "browsable": true, "scheme": "alphaphone", "host": "slack", "path": "/oauth/callback" }
       ],
       "permissions": [
         "android.permission.INTERNET",
@@ -268,7 +269,8 @@
         "/api/messages/reply-draft",
         "/api/slack/",
         "/api/views/",
-        "/api/client-devices/"
+        "/api/client-devices/",
+        "/api/slack/"
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": ["messaging-sessions:slack:v2"],

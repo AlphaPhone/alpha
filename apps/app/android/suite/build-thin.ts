@@ -171,7 +171,7 @@ function stageFlavorAssets(app: SuiteAppEntry, distDir: string): void {
   const capacitorConfig = {
     appId: app.applicationId,
     appName: app.label,
-    ...(app.id === "slack" ? { plugins: { AlphaSlackOAuth: { callbackPath: "/oauth/standalone" } } } : {}),
+    ...(app.id === "slack" ? { plugins: { AlphaSlackOAuth: { callbackPath: "/oauth/callback" } } } : {}),
     webDir: "dist",
     loggingBehavior: "none",
     server: { androidScheme: "https" },
