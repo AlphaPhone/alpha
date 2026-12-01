@@ -35,6 +35,7 @@ effect function releaseForSignIn(): void!!Resident.Machine {
   }
 }
 
+// spec/app/account/session.md, "The store's answer is the account signed in: the same sign-in keeps its number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again"
 effect function readStoredSignIn(check: number): Session.Event!!(Cloud | AccountShelf | Session.Machine) {
   const shelf = try AccountShelf
   const session = try Session.Machine
@@ -62,8 +63,8 @@ effect function readStoredSignIn(check: number): Session.Event!!(Cloud | Account
     name: profile?.name?.trim() ?? base.name,
   }
   const prev = shelf.snapshot().identity
-  const sameCredential = prev !== undefined && prev.id === enriched.id && prev.credentialId === enriched.credentialId && current.account === enriched.id
-  const reportedSignIn = sameCredential ? current.signIn : current.signIn + 1
+  const sameSignIn = current.account === enriched.id && (prev === undefined || (prev.id === enriched.id && prev.credentialId === enriched.credentialId))
+  const reportedSignIn = sameSignIn ? current.signIn : current.signIn + 1
   try shelf.update((now) => ({ ...now, identity: enriched }))
   return { type: "signInRead", ticket: check, ok: true, account: enriched.id, signIn: reportedSignIn, endsAt: enriched.endsAt }
 }
