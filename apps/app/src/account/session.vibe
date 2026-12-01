@@ -12,6 +12,7 @@ import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
 import { Cloud, Device } from "../platform/index.vibe"
 import { type Job, Time, answer, contained, due, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { type AccountIdentity, AccountShelf, type NativeVerdict, identityFromSignInAccount, productionEnvironment, readSignInReadiness, readSignInStatus, signInBridge, verdictFromNative } from "./bridge.vibe"
+import { resetBillingFor } from "./billing.vibe"
 import { nowMillis, toMillis } from "./clock.vibe"
 import { normalizePhoneNumber } from "./phone.ts"
 
@@ -122,13 +123,12 @@ effect function removeStoredSignIn(ticket: number): Session.Event!!(Cloud | Acco
 effect function notifyNewSignIn(signIn: number): void!!(AccountShelf | Plan.Machine | Billing.Machine | Change.Machine | Codes.Machine | Google.Machine | Access.Machine) {
   const shelf = try AccountShelf
   const plan = try Plan.Machine
-  const billing = try Billing.Machine
   const change = try Change.Machine
   const codes = try Codes.Machine
   const google = try Google.Machine
   const access = try Access.Machine
   try contained(plan.send({ type: "reset", signIn, now: untimed }), "plan reset")
-  try contained(billing.send({ type: "reset", signIn }), "billing reset")
+  try resetBillingFor(signIn, shelf.snapshot().identity)
   try contained(change.send({ type: "reset", signIn }), "change reset")
   if (signIn > 0) {
     const authority = shelf.snapshot().identity?.credentialId || String(signIn)
