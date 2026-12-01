@@ -22,6 +22,11 @@ export type Faked = (emit: (event: string, data: unknown) => void, onUnplug?: (c
 /** The fake of a plugin whose definition is `P` and whose events are `Events`: it does not compile once eliza changes either. */
 export const plugin = <P, Events = Record<never, never>>(make: (emit: Emit<Events>, onUnplug?: (cleanup: () => void) => void) => Native<P>): Faked => (emit, onUnplug) => make(emit, onUnplug);
 
+export const unavailableWalletKeys: Pick<ElizaAgentPlugin, "revealWalletPrivateKey" | "importWalletPrivateKey"> = {
+  revealWalletPrivateKey: () => Promise.resolve({ kind: "unavailable" }),
+  importWalletPrivateKey: () => Promise.resolve({ kind: "unavailable" }),
+};
+
 /** What a plugin rejects a call with: Android's `call.reject(message, code)`. */
 export function rejection(message: string, code = message) {
   return Object.assign(new Error(message), { code });
@@ -160,6 +165,7 @@ export function elizaAgent(agent: Answering, platform: Pick<PlatformScene, "abor
         }
       },
       unsubscribeEvents: aborted,
+      ...unavailableWalletKeys,
       reviewRecovery: () => Promise.resolve(recovery !== undefined && state === "failed"
         ? { kind: "reviewable", reviewToken: "1.check", retainedCount: recovery.retained }
         : { kind: "unavailable" }),
