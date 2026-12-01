@@ -11,7 +11,6 @@ import { Device, LauncherUpdates, SystemSettings } from "../platform/index.vibe"
 import { type Job, type Shelf, Time, answer, contained, createShelf, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { type Engagement, Engagements, engagements, notesReported } from "./activity.vibe"
 
-
 const hex64 = /^[0-9a-f]{64}$/
 const isPlainName = (text: string) => ![...text].some((character) => {
   const code = character.charCodeAt(0)
@@ -150,6 +149,7 @@ const phone = started(effect {
   provide LauncherUpdate.Machine = updates, LauncherClock = time { try followLauncher(front) }
 }, "reading what the phone reports for updates")
 
+/** Runtime-scoped reactive shelf recording whether Android exposes a system updater screen on this phone. */
 service SystemUpdater {
   readonly shelf: Shelf<boolean>
 }
