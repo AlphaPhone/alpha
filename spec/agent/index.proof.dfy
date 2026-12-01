@@ -156,6 +156,36 @@ lemma TasksWalletNotNative(route: Route)
   if i < 10 { TasksWalletNotNativeA(i); } else if i < 20 { TasksWalletNotNativeB(i); } else if i < 30 { TasksWalletNotNativeC(i); } else { TasksWalletNotNativeD(i); }
 }
 
+lemma MessagingNotNativeA(i: int)
+  requires 0 <= i < 12
+  ensures pageRoutesMessaging[i] !in nativeSpeechRoutes
+  ensures pageRoutesMessaging[i] !in nativeControlRoutes
+{
+  if i == 0 { NotNativeSpeechOrControl(pageRoutesMessaging[0]); } else if i == 1 { NotNativeSpeechOrControl(pageRoutesMessaging[1]); } else if i == 2 { NotNativeSpeechOrControl(pageRoutesMessaging[2]); } else if i == 3 { NotNativeSpeechOrControl(pageRoutesMessaging[3]); } else if i == 4 { NotNativeSpeechOrControl(pageRoutesMessaging[4]); }
+  else if i == 5 { NotNativeSpeechOrControl(pageRoutesMessaging[5]); } else if i == 6 { NotNativeSpeechOrControl(pageRoutesMessaging[6]); } else if i == 7 { NotNativeSpeechOrControl(pageRoutesMessaging[7]); } else if i == 8 { NotNativeSpeechOrControl(pageRoutesMessaging[8]); } else if i == 9 { NotNativeSpeechOrControl(pageRoutesMessaging[9]); }
+  else if i == 10 { NotNativeSpeechOrControl(pageRoutesMessaging[10]); } else { NotNativeSpeechOrControl(pageRoutesMessaging[11]); }
+}
+
+lemma MessagingNotNativeB(i: int)
+  requires 12 <= i < 23
+  ensures pageRoutesMessaging[i] !in nativeSpeechRoutes
+  ensures pageRoutesMessaging[i] !in nativeControlRoutes
+{
+  if i == 12 { NotNativeSpeechOrControl(pageRoutesMessaging[12]); } else if i == 13 { NotNativeSpeechOrControl(pageRoutesMessaging[13]); } else if i == 14 { NotNativeSpeechOrControl(pageRoutesMessaging[14]); } else if i == 15 { NotNativeSpeechOrControl(pageRoutesMessaging[15]); } else if i == 16 { NotNativeSpeechOrControl(pageRoutesMessaging[16]); }
+  else if i == 17 { NotNativeSpeechOrControl(pageRoutesMessaging[17]); } else if i == 18 { NotNativeSpeechOrControl(pageRoutesMessaging[18]); } else if i == 19 { NotNativeSpeechOrControl(pageRoutesMessaging[19]); } else if i == 20 { NotNativeSpeechOrControl(pageRoutesMessaging[20]); } else if i == 21 { NotNativeSpeechOrControl(pageRoutesMessaging[21]); }
+  else { NotNativeSpeechOrControl(pageRoutesMessaging[22]); }
+}
+
+lemma MessagingNotNative(route: Route)
+  requires route in pageRoutesMessaging
+  ensures route !in nativeSpeechRoutes
+  ensures route !in nativeControlRoutes
+{
+  assert |pageRoutesMessaging| == 23;
+  var i :| 0 <= i < 23 && pageRoutesMessaging[i] == route;
+  if i < 12 { MessagingNotNativeA(i); } else { MessagingNotNativeB(i); }
+}
+
 lemma PageRouteNotNative(route: Route)
   requires route in pageRoutes
   ensures route !in nativeSpeechRoutes
@@ -164,7 +194,8 @@ lemma PageRouteNotNative(route: Route)
   if route in pageRoutesCore { CoreNotNative(route); }
   else if route in pageRoutesApps { AppsNotNative(route); }
   else if route in pageRoutesWorkflows { WorkflowsNotNative(route); }
-  else { TasksWalletNotNative(route); }
+  else if route in pageRoutesTasksWallet { TasksWalletNotNative(route); }
+  else { MessagingNotNative(route); }
 }
 
 lemma lawSpeechRoutesAreAbsentFromThePage_ensures(route: Route)
