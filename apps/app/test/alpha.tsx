@@ -175,6 +175,15 @@ export const press = (name: string | RegExp) => drawn(() => {
   found.click();
 });
 
+/** Choose `item` from the menu `trigger` opens, as a keyboard user does. */
+export async function chooseMenu(trigger: string, item: string) {
+  await drawn(() => button(trigger)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  await drawn(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => one.textContent === item)?.click());
+}
+
+/** Text currently rendered in the document body. */
+export const shownText = () => document.body.textContent ?? "";
+
 /** Choose an item from Chat actions as a keyboard user does. */
 export function chatAction(item: string) {
   act(() => {

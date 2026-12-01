@@ -30,8 +30,9 @@ import {
 } from "@repo/ui";
 import type { SlackConversationView, SlackDraftView, SlackMessageView, SlackScreenEvent, SlackSection } from "@elizaos/plugin-slack-client";
 import type { ManagedRuntime } from "effect";
-import { ArrowLeft, Bell, BellOff, Hash, LogOut, MessageSquare, Plus, SquarePen } from "lucide-react";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { Bell, BellOff, Hash, LogOut, MessageSquare, Plus, SquarePen } from "lucide-react";
+import { useState } from "react";
+import { messagingBackButton, runMessagingDesk, useMessagingDesk } from "../messaging/deskUi.tsx";
 import { SlackDesk, type SlackShown } from "./desk.vibe";
 
 /** The runtime the Slack screen reads: the Slack desk Alpha keeps from launch. */
@@ -70,19 +71,11 @@ function oldestFirst(messages: readonly SlackMessageView[]): readonly SlackMessa
   return [...messages].sort((a, b) => Number(a.ts) - Number(b.ts));
 }
 
-function useDesk(runtime: SlackRuntime): { desk: Desk; shown: SlackShown } {
-  const desk = useMemo(() => runtime.runSync(SlackDesk), [runtime]);
-  const shown = useSyncExternalStore(desk.shown.subscribe, desk.shown.snapshot, desk.shown.snapshot);
-  return { desk, shown };
-}
+const useDesk = (runtime: SlackRuntime) => useMessagingDesk(runtime, SlackDesk);
 
-function run(runtime: SlackRuntime, work: (desk: Desk) => ReturnType<Desk["look"]>): void {
-  void runtime.runPromise(work(runtime.runSync(SlackDesk)));
-}
+const run = (runtime: SlackRuntime, work: (desk: Desk) => ReturnType<Desk["look"]>) => runMessagingDesk(runtime, SlackDesk, work);
 
-function backButton(onBack: (() => void) | undefined, label = "Back") {
-  return onBack ? <Button variant="ghost" size="icon" aria-label={label} onClick={onBack}><ArrowLeft /></Button> : undefined;
-}
+const backButton = messagingBackButton;
 
 function Connect({ runtime, shown, onBack }: { runtime: SlackRuntime; shown: SlackShown; onBack?: (() => void) | undefined }) {
   const unconfigured = shown.signIn === "unconfigured";

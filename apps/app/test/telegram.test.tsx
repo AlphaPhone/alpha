@@ -6,7 +6,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
-import { button, closeAll, drawn, fill, only, open, press, pressOnTop, underAct } from "./alpha.tsx";
+import { chooseMenu, closeAll, drawn, fill, only, open, press, pressOnTop, shownText, underAct } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 
 underAct();
@@ -18,13 +18,6 @@ const chat = (key: string, title: string, patch: Partial<TelegramChat> = {}): Te
 const message = (id: number, key: string, text: string, patch: Partial<TelegramMessage> = {}): TelegramMessage => ({
   id, chat: key, date: 1_700_000_000 + id, text, out: false, mentioned: false, reactions: [], fromName: "Alex", ...patch,
 });
-const shownText = () => document.body.textContent ?? "";
-
-/** Choose `item` from the menu `trigger` opens, as a keyboard user does. */
-const choose = async (trigger: string, item: string) => {
-  await drawn(() => button(trigger)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
-  await drawn(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => one.textContent === item)?.click());
-};
 
 describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram again now that my agent holds it")', () => {
   it("erases the phone's own session, signs in through the agent with a code and a password, reads, writes, decides the agent's proposal and signs out", async () => {
@@ -83,7 +76,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await press("Send");
     await vi.waitFor(() => expect(world.telegram.sent.at(-1)).toEqual({ chat: "user:2", text: "Running late", key: "proposal:1:1" }));
 
-    await choose("Telegram options", "Sign out");
+    await chooseMenu("Telegram options", "Sign out");
     await pressOnTop("Sign out");
     await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
     expect(world.telegram.status.auth.stage).toBe("SignedOut");

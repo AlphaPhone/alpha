@@ -7,9 +7,9 @@ import {
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { retiredSlackSignIn, slackHandsBack, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
-import { MessagingBridge, type MessagingContextSnapshot, type MessagingHomeCardSnapshot } from "../messaging/bridge.vibe"
+import { MessagingBridge, activeWhileVisible, type MessagingContextSnapshot, type MessagingHomeCardSnapshot } from "../messaging/bridge.vibe"
 import { Agent, Device, type MessagingSlot, Vault, agentHttp, agentOrigin, authorizeSlack } from "../platform/index.vibe"
-import { type Shelf, createShelf, started, together } from "../runtime/index.vibe"
+import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 
 /** What the Slack screen shows: eliza's screen machine, and what the agent answered for it. */
 export interface SlackShown {
@@ -374,16 +374,17 @@ const reading = started(effect {
   try (try SlackDesk).reload()
 }, "reading Slack")
 
-/** While Slack is the app on top, what changed is read every few seconds; otherwise the counts are read every few minutes. */
+/** While Slack is the app on top and Alpha is showing, what changed is read every few seconds; resuming Alpha refreshes Home's counts once. */
 const watching = started(effect {
   const desk = try SlackDesk
   const shell = try Shell
   const device = try Device
-  const front = Stream.changes(Stream.map(shell.changes, (where) => showing(where, "Slack")))
-  const ticks = Stream.switchMap(front, (open) => open
+  const active = activeWhileVisible(Stream.map(shell.changes, (where) => showing(where, "Slack")), device.showing(), device.visible)
+  const openTicks = Stream.switchMap(active, (open) => open
     ? Stream.as(Stream.concat(Stream.succeed(undefined), Stream.fromSchedule(Schedule.spaced("4 seconds"))), "look" as const)
-    : Stream.as(Stream.fromSchedule(Schedule.spaced("3 minutes")), "reload" as const))
-  try Stream.runForEach(ticks, effect (tick) => {
+    : Stream.empty)
+  const resumed = Stream.as(Stream.filter(device.visible, (visible) => visible), "reload" as const)
+  try Stream.runForEach(Stream.merge(openTicks, resumed), effect (tick) => {
     if (!(try device.showing())) return
     try (tick === "look" ? desk.look() : desk.reload())
   })
@@ -393,12 +394,7 @@ const watching = started(effect {
 const telling = started(effect {
   const desk = try SlackDesk
   const bridge = try MessagingBridge
-  const changes = Stream.callback<SlackShown>((queue) => effect {
-    Queue.offerUnsafe(queue, desk.shown.get())
-    const stop = desk.shown.subscribe(() => { Queue.offerUnsafe(queue, desk.shown.get()) })
-    try addFinalizer(() => sync(stop))
-  })
-  try Stream.runForEach(changes, (now) => sync(() => {
+  try Stream.runForEach(shelfChanges(desk.shown), (now) => sync(() => {
     bridge.publishContext("Slack", contextOf(now, desk.accountShown()))
     bridge.publishHomeCard("Slack", now.card)
     waiting.tell("Slack", now.card.connected && now.card.unread > 0 ? `${now.card.unread} unread` : undefined)

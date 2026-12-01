@@ -188,3 +188,15 @@ export type MessagingBridgeApi = ReturnType<typeof createMessagingBridge>
 
 /** Default in-memory `MessagingBridge` layer for resident runtimes and tests. */
 export const defaultMessagingBridge: Layer.Layer<MessagingBridge> = Layer.sync(MessagingBridge, createMessagingBridge)
+
+/** Whether a messaging app is open on top while Alpha is showing: emits on launch and on each transition. */
+export function activeWhileVisible(
+  front: Stream.Stream<boolean>,
+  showing: boolean!!,
+  visible: Stream.Stream<boolean>,
+): Stream.Stream<boolean> {
+  return Stream.changes(Stream.map(
+    Stream.zipLatest(front, Stream.concat(Stream.fromEffect(showing), visible)),
+    ([open, onScreen]) => open && onScreen,
+  ))
+}

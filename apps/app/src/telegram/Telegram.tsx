@@ -32,9 +32,10 @@ import {
 } from "@repo/ui";
 import { ConversationMachine, type ChatKind, type Status, type TelegramChat, type TelegramMessage } from "@elizaos/plugin-telegram-client";
 import type { ManagedRuntime } from "effect";
-import { ArrowLeft, Bell, BellOff, LogOut, MessageSquare, MoreVertical, SquarePen } from "lucide-react";
-import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
+import { Bell, BellOff, LogOut, MessageSquare, MoreVertical, SquarePen } from "lucide-react";
+import { type ReactNode, useState } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
+import { messagingBackButton, runMessagingDesk, useMessagingDesk } from "../messaging/deskUi.tsx";
 import { TelegramDesk, type TelegramShown } from "./desk.vibe";
 
 /** The runtime the Telegram screen reads: the Telegram desk Alpha keeps from launch. */
@@ -77,19 +78,11 @@ function timeOf(seconds: number): string {
   return seconds > 0 ? new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
 }
 
-function useDesk(runtime: TelegramRuntime): { desk: Desk; shown: TelegramShown } {
-  const desk = useMemo(() => runtime.runSync(TelegramDesk), [runtime]);
-  const shown = useSyncExternalStore(desk.shown.subscribe, desk.shown.snapshot, desk.shown.snapshot);
-  return { desk, shown };
-}
+const useDesk = (runtime: TelegramRuntime) => useMessagingDesk(runtime, TelegramDesk);
 
-function run(runtime: TelegramRuntime, work: (desk: Desk) => ReturnType<Desk["look"]>): void {
-  void runtime.runPromise(work(runtime.runSync(TelegramDesk)));
-}
+const run = (runtime: TelegramRuntime, work: (desk: Desk) => ReturnType<Desk["look"]>) => runMessagingDesk(runtime, TelegramDesk, work);
 
-function backButton(onBack: (() => void) | undefined, label = "Back") {
-  return onBack ? <Button variant="ghost" size="icon" aria-label={label} onClick={onBack}><ArrowLeft /></Button> : undefined;
-}
+const backButton = messagingBackButton;
 
 function Field({ id, label, children }: { id: string; label: string; children: ReactNode }) {
   return (

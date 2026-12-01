@@ -18,3 +18,12 @@ export function scopedShelf<I, T>(tag: Context.Key<I, Shelf<T>>, initial: () => 
     return shelf
   })
 }
+
+/** Current value of `shelf` followed by each update published to it. */
+export function shelfChanges<T>(shelf: Shelf<T>): Stream.Stream<T> {
+  return Stream.callback<T>((queue) => effect {
+    Queue.offerUnsafe(queue, shelf.get())
+    const stop = shelf.subscribe(() => { Queue.offerUnsafe(queue, shelf.get()) })
+    try addFinalizer(() => sync(stop))
+  })
+}
