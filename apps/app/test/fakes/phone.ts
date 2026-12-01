@@ -45,7 +45,7 @@ const base64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (one) => String.fro
  * its channel admits; `subscribeEvents` answers `{ id }`, then emits each event the agent publishes on the topic as
  * `agentEvent`, until `unsubscribeEvents`.
  */
-export function elizaAgent(agent: Answering, platform: Pick<PlatformScene, "abortFails" | "agentCredentialMissing">, recovery?: RecoveryScene): Faked {
+export function elizaAgent(agent: Answering, platform: Pick<PlatformScene, "abortFails" | "agentCredentialMissing" | "unlisted">, recovery?: RecoveryScene): Faked {
   return plugin<ElizaAgentPlugin, AgentEvents>((emit, onUnplug) => {
     const calls = new Map<string, AbortController>();
     let state: "running" | "stopped" | "failed" = recovery === undefined ? "running" : "failed";
@@ -69,7 +69,7 @@ export function elizaAgent(agent: Answering, platform: Pick<PlatformScene, "abor
     };
     function asked({ method, path, body, headers }: AgentRequest, id: string) {
       if (status().state !== "running") throw rejection("NotReady");
-      if (typeof method !== "string" || typeof path !== "string" || !path.startsWith("/api/")) throw rejection("RouteRefused");
+      if (typeof method !== "string" || typeof path !== "string" || !path.startsWith("/api/") || platform.unlisted.has(path.split("?")[0] ?? "")) throw rejection("RouteRefused");
       if (id === "" || calls.has(id)) throw rejection("IdInUse");
       const serialized = body === undefined ? undefined : JSON.stringify(body);
       if (serialized !== undefined && new TextEncoder().encode(serialized).length > requestBodyLimit) throw rejection("BodyTooLarge");

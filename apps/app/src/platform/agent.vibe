@@ -2,7 +2,7 @@
 import { type RuntimeJsonBridge, type RuntimeRequestHeaders, type RuntimeStatus, type RuntimeStreamFrame, type TurnResult, RuntimeRequestError, createRuntimeJsonClient } from "@elizaos/agent"
 import { BridgeUnavailable } from "@elizaos/os-bridges"
 import type { AgentEvent, AgentMethod, AgentRecoveryArchive, AgentRecoveryReview, AgentRoute, AgentStatus, AgentStreamData, AgentStreamEnd, AgentTopic, ElizaAgentPlugin } from "@elizaos/os-bridges"
-import { type ViewStep, chunkTaken, deliveryOf, fingerprintWritten, replied } from "../../gen/app__platform.effect.vibe"
+import { type ViewStep, agentStatusOf, chunkTaken, deliveryOf, fingerprintWritten, replied } from "../../gen/app__platform.effect.vibe"
 import { Machine as Feed, type FrameKind, machine as feedMachine } from "../../gen/app__platform__feed.effect.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { type Failure, type Listening, type Opened, type Remote, type Wired, Refused, Unreachable, Unsent, parsed, patience, refusal, remoteAt, sse } from "./remote.vibe"
@@ -305,6 +305,13 @@ export function agentAt(base: string) {
 /** The codes `ElizaAgent` rejects a call with before it reaches the agent (`AgentPlugin.java`, `ChannelPolicy.FailCode`): the rest may have reached it. */
 const unsent = ["RouteRefused", "TooLarge", "IdInUse", "TopicInUse", "Busy", "NotReady"]
 
+/** The phone's answer to `route` as the agent gives it: a route its gate refused, since the pack does not list it, is the agent's own 404. */
+function asAgentAnswers(plugin: ElizaAgentPlugin, route: AgentRoute & { readonly id: string }): Promise<{ readonly status: number; readonly data: unknown }> {
+  return plugin.request(route).catch((cause: unknown) => typeof cause === "object" && cause !== null && "code" in cause && cause.code === "RouteRefused"
+    ? { status: agentStatusOf(true, 0), data: { error: "This phone's agent does not carry that route.", code: "RouteRefused" } }
+    : Promise.reject(cause))
+}
+
 function undelivered(cause: unknown): Unsent | Unreachable {
   const code = typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined
   return cause instanceof BridgeUnavailable || (typeof code === "string" && unsent.includes(code)) ? new Unsent({ cause }) : new Unreachable({ cause })
@@ -390,7 +397,7 @@ function plugged(plugin: ElizaAgentPlugin): Remote {
     effect call(request: HttpClientRequest.HttpClientRequest): unknown!Failure {
       const route = try relayed(request)
       const id = fresh()
-      const asked = onInterrupt(tryPromise({ try: () => plugin.request({ ...route, id }), catch: undelivered }), () => ignore(tryPromise(() => plugin.abort({ id }))))
+      const asked = onInterrupt(tryPromise({ try: () => asAgentAnswers(plugin, { ...route, id }), catch: undelivered }), () => ignore(tryPromise(() => plugin.abort({ id }))))
       const answered = timeout(asked, patience) catch effect (cause) => match (cause) {
         when Unsent: throw cause;
         default: throw new Unreachable({ cause });
@@ -436,7 +443,7 @@ function pluginBridge(plugin: ElizaAgentPlugin): RuntimeJsonBridge {
       const id = fresh()
       return runPromise(timeout(
         onInterrupt(
-          tryPromise({ try: () => plugin.request({ ...routed(input), id }), catch: undelivered }),
+          tryPromise({ try: () => asAgentAnswers(plugin, { ...routed(input), id }), catch: undelivered }),
           () => ignore(tryPromise(() => plugin.abort({ id }))),
         ),
         patience,
