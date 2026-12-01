@@ -150,7 +150,9 @@ export function nextAlarmFireAt(hour: number, minute: number, daysMask: number, 
 export function ringsAtItsWallTime(hour: number, minute: number, daysMask: number, fireAt: number): boolean {
   const at = new Date(fireAt);
   const mask = daysMask & DAYS_MASK_EVERY_DAY;
-  return at.getHours() === hour && at.getMinutes() === minute && (mask === 0 || (mask & (1 << at.getDay())) !== 0);
+  if (mask !== 0 && (mask & (1 << at.getDay())) === 0) return false;
+  return (at.getHours() === hour && at.getMinutes() === minute)
+    || resolveDayAlarmInstants(at.getFullYear(), at.getMonth(), at.getDate(), hour, minute).includes(fireAt);
 }
 
 /** Format a compact relative countdown string until an alarm rings. */

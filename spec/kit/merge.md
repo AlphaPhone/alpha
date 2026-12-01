@@ -1,9 +1,8 @@
 # Merge
 
 Records that the phone and the resident agent both change, such as Clock's
-alarms and timers: when both sides hold one, the newer revision wins, and a
-deletion is remembered so a record deleted on one side never comes back
-from the other.
+alarms and timers. Revision and change time decide which copy to keep. A
+deleted record stays out of a sync while either side remembers its ID.
 
 ## Story: Keep one copy of what both sides change
 

@@ -9,6 +9,7 @@ import { Device, clockRecordId } from "../platform/index.vibe"
 import { contained, due, reacting, started, together, untimed } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { activeClockRecords, activeSyncCoordinator, metaStoreKey } from "./shelf.vibe"
+import { localTimeZone } from "./cities.ts"
 import { nextAlarmFireAt, ringsAtItsWallTime } from "./time.ts"
 
 const undoArea = "clock-alarms"
@@ -284,15 +285,24 @@ const followZone = started(effect {
   const machine = try Alarms.Machine
   const time = try Time
   const device = try Device
+  const store = try KeyValueStore.KeyValueStore
+  const zoneKey = "alpha/app/clock/alarm-zone@1"
+  const phoneZone = Effect.orElseSucceed(Effect.try(localTimeZone), () => undefined)
+  let lastZone = store.get(zoneKey) catch () => undefined
   const looks = Stream.merge(Stream.as(machine.changes, undefined), Stream.as(Stream.filter(device.visible, (shown) => shown), undefined))
   try Stream.runForEach(looks, effect () => {
+    const zone = try phoneZone
+    if (zone === undefined || lastZone === zone) return
     const now = try time.now()
-    for (const item of (try machine.get()).items) {
+    if (lastZone !== undefined) for (const item of (try machine.get()).items) {
       if (!item.enabled || item.phase !== "Idle" || item.fireAt <= now || ringsAtItsWallTime(item.hour, item.minute, item.daysMask, item.fireAt)) continue
       const fireAt = nextAlarmFireAt(item.hour, item.minute, item.daysMask, now)
       if (fireAt === item.fireAt) continue
-      try contained(machine.send({ type: "rezone", id: item.id, fireAt, now: untimed }), `moving alarm ${item.id} to the phone's time zone`)
+      const stillWaiting = (state: Alarms.Alarms) => state.items.some((alarm) => alarm.id === item.id && alarm.fireAt === item.fireAt
+        && alarm.hour === item.hour && alarm.minute === item.minute && alarm.daysMask === item.daysMask)
+      if (!(try contained(machine.send({ type: "rezone", id: item.id, fireAt, now: untimed }, stillWaiting), `moving alarm ${item.id} to the phone's time zone`))) return
     }
+    if (zone === (try phoneZone) && (try contained(store.set(zoneKey, zone), "keeping the alarm time zone"))) lastZone = zone
   })
 }, "keeping waiting alarms at their wall time in the phone's time zone")
 
