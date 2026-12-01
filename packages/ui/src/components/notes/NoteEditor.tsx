@@ -53,9 +53,9 @@ const box = (done: boolean) => cn("flex size-5.5 items-center justify-center rou
 /** Writing a text note or a checklist: its title, then its words or its items, under Back, the format, its actions and Done. */
 export function NoteEditor({ title, kind, body = "", items = [], next = "", status, feedback, locked = false, menu, onTitle, onBody, onItem, onRemoveItem, onNext, onAddItem, onFormat, onBack, onDone, className, ...props }: NoteEditorProps) {
   return (
-    <section aria-label={title || "New note"} className={cn("absolute inset-0 z-10 flex flex-col bg-background pb-[calc(6.25rem+var(--alpha-safe-bottom))]", className)} {...props}>
+    <section aria-label={title || "New note"} className={cn("absolute inset-0 z-10 flex flex-col bg-background", className)} {...props}>
       <div className="flex h-13 shrink-0 items-center gap-0.5 px-2">
-        <button type="button" aria-label="Back to notes" onClick={onBack} className={iconButton}><ChevronLeft aria-hidden className="size-5.5" /></button>
+        <button type="button" aria-label="Back to notes" disabled={onBack === undefined} onClick={onBack} className={iconButton}><ChevronLeft aria-hidden className="size-5.5" /></button>
         <div className="grow" />
         {onFormat && (
           <button type="button" aria-label={kind === "list" ? "Turn into text" : "Turn into checklist"} onClick={onFormat} className={cn(iconButton, kind === "list" && "text-primary")}>
@@ -63,7 +63,7 @@ export function NoteEditor({ title, kind, body = "", items = [], next = "", stat
           </button>
         )}
         {menu || <button type="button" aria-label="More" disabled className={iconButton}><Ellipsis aria-hidden className="size-5.5" /></button>}
-        <button type="button" onClick={onDone} className={cn(focusRing, "min-h-11 rounded-full px-3 font-semibold text-foreground active:bg-accent")}>Done</button>
+        <button type="button" disabled={onDone === undefined} onClick={onDone} className={cn(focusRing, "min-h-11 rounded-full px-3 font-semibold text-foreground active:bg-accent disabled:opacity-40")}>Done</button>
       </div>
       {status && <div role="status" aria-live="polite" className="px-6 pb-1 text-xs text-muted-foreground">{status}</div>}
       {feedback == null ? null : <div className="mx-auto w-full max-w-3xl shrink-0 px-6">{feedback}</div>}
@@ -109,7 +109,12 @@ export function NoteEditor({ title, kind, body = "", items = [], next = "", stat
               value={next}
               readOnly={locked}
               onChange={(event) => onNext?.(event.currentTarget.value)}
-              onKeyDown={(event) => { if (event.key === "Enter") onAddItem?.(); }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  onAddItem?.();
+                }
+              }}
               className={cn(focusRing, "h-11.5 min-w-0 grow rounded-sm border-0 bg-transparent px-0.5 text-lg text-foreground")}
             />
           </div>
