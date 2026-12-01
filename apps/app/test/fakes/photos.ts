@@ -1,5 +1,5 @@
 // spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/viewer.md, "Story: Look at a photo or video"
-import type { LibraryAccess, PermittedPhotosPlugin, PhotosPlugin, Reviewed } from "@elizaos/os-bridges";
+import type { DeviceLibraryPlugin, LibraryAccess, PermittedPhotosPlugin, PhotosPlugin, Reviewed } from "@elizaos/os-bridges";
 import { boardingPass } from "./img/boarding-pass.ts";
 import { plugin, rejection, type Faked } from "./phone.ts";
 
@@ -197,6 +197,31 @@ export function alphaPhotos(scene: PhotosScene): Faked {
         const made = { id: `album-${scene.albums.length + 1}`, name: change.name, revision: "1", count: 0, memberIds: [] };
         scene.albums.push(made);
         return Promise.resolve({ status: "saved", id: made.id, revision: made.revision });
+      },
+    };
+  });
+}
+
+/** Android's reviewed photo library, which Alpha's agent reads: the permitted items outside the trash, newest first, narrowed by kind, favourite and date as asked, and one item by id. */
+export function alphaPhotoLibrary(scene: PhotosScene): Faked {
+  return plugin<Pick<DeviceLibraryPlugin, "page" | "inspect">>(() => {
+    const permitted = () => scene.access.scope === "denied" ? [] : scene.rows.filter((item) => item.trashed !== true);
+    const shown = ({ owned: _owned, image: _image, ...item }: FixtureRow) => item;
+    return {
+      page: ({ kind, favorites, from, to, limit = 20 }) => {
+        const items = permitted().filter((item) => (kind === undefined || kind === "all" || item.kind === kind)
+          && (favorites === undefined || (item.favorite === true) === favorites) && (from === undefined || item.date >= from) && (to === undefined || item.date <= to))
+          .sort((a, b) => b.date - a.date);
+        const { scope, images, videos } = scene.access;
+        return Promise.resolve({
+          scope, imageAccess: images, videoAccess: videos, images: images !== "denied", videos: videos !== "denied",
+          canSelectMore: scope !== "full", canEditOthers: scope === "full", locked: false, version: "1",
+          items: items.slice(0, limit).map(shown), next: items.length > limit ? "older" : "",
+        });
+      },
+      inspect: ({ id }) => {
+        const item = permitted().find((row) => row.id === id);
+        return item === undefined ? Promise.reject(rejection("This item is unavailable", "NOT_FOUND")) : Promise.resolve(shown(item));
       },
     };
   });

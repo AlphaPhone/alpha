@@ -11,6 +11,7 @@ import { Incoming } from "../src/inbox/adding.vibe";
 import { Machine as MessageComposer } from "../gen/app__messages__composer.effect.vibe";
 import { Drafts as MessageDrafts } from "../src/messages/composer.vibe";
 import photosArea from "../src/photos/index.tsx";
+import { photoAction as agentAsks } from "../src/photos/agent.vibe";
 import { headingOf } from "../src/runtime/dateHeading.ts";
 import { button, closeAll, drawn, fill, hardware, later, only, open, press, readInboxFirst, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
@@ -198,6 +199,44 @@ it('Recover a photo, let a deletion expire, then delete forever (spec/app/photos
   await until(alpha, runtime, Trash, (bin) => bin.forever.outcome === "Confirmed" && bin.read.status === "Loaded" && bin.rows.length === 0);
   expect([world.photos.rows.map((item) => item.name), world.photos.preparedTrash.size]).toEqual([["Park.jpg", "Camera.jpg"], 0]);
   await drawn(() => expect(document.body.textContent).toContain("Trash empty"));
+});
+
+it('Let Alpha read my favourites, then favourite the photo it proposed once I confirm (spec/app/photos/agent.md, "Story: Let Alpha read my library"; spec/app/photos/agent.md, "Story: Let Alpha change my photos")', async () => {
+  const world = { ...scene(), phone: true };
+  world.photos.access = { scope: "full", images: "full", videos: "denied" };
+  const [park, , original] = world.photos.rows;
+  if (park === undefined || original === undefined) throw new Error("The scene has no Park.jpg or Original.jpg");
+  park.favorite = true;
+  world.photos.changeMany = ({ operation, items }) => Promise.resolve({
+    status: "complete",
+    outcomes: items.map(({ id, revision }) => {
+      const item = world.photos.rows.find((row) => row.id === id && (row.mutationRevision ?? row.revision) === revision);
+      if (item === undefined || operation !== "favorite") return { id, status: "stale" };
+      item.favorite = true;
+      item.mutationRevision = `favorite-${id}`;
+      return { id, status: "favorited", item };
+    }),
+  });
+  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
+  await press("Photos");
+  const runtime = photosArea.runtime(alpha);
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded");
+  await press("Show more");
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.rows.length === 3);
+
+  // spec/app/photos/agent.md, "The agent asks for a search by kind, favourites, dates or the Camera and Screenshots albums, or for one item, reading only identities, revisions, kinds, dates and sizes in pixels, never from the lock screen or without access": the favourite is read without its favourite flag
+  const found = await runtime.runPromise(agentAsks({ type: "photo_library_search", favorites: true, limit: 5 } as Parameters<typeof agentAsks>[0]));
+  expect(found).toEqual({ kind: "photo_library_search", scope: "full", items: [{ id: park.id, revision: park.revision, kind: "image", takenAt: park.date, width: 1, height: 1 }], more: false });
+
+  // spec/app/photos/agent.md, "The agent proposes a favourite, an unfavourite, a move to Recently deleted, a share of at most a hundred, or a new album, of items the owner is looking at, while no change runs; a proposal from an older read opens no review"
+  const proposed = await runtime.runPromise(agentAsks({ type: "photo_library_review", action: "favorite", items: [{ id: original.id, revision: original.revision }] } as Parameters<typeof agentAsks>[0]));
+  expect(proposed).toEqual({ kind: "photo_library_review", status: "review_opened", action: "favorite", count: 1 });
+  await drawn(() => expect(document.body.textContent).toContain("Favorite photos?"));
+  expect(original.favorite).toBeUndefined();
+  // spec/app/photos/agent.md, "The owner confirms the request shown, once; a change goes to Photos only while the library is at the revision proposed, and otherwise is stale"
+  await press("Confirm");
+  await until(alpha, runtime, Library, (state) => state.job.done.length === 1 && state.job.request.outcome === "Confirmed");
+  expect(original.favorite).toBe(true);
 });
 
 it('Use a photo in Messages from its still-open viewer (spec/app/photos/viewer.md, "Use in Messages offers the exact readable original of a permitted photo"; spec/app/messages/index.md, "A picture from Files is offered in a new recipient picker and can join only its chosen empty draft")', async () => {
