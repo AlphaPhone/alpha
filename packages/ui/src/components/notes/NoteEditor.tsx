@@ -47,7 +47,7 @@ export type NoteEditorProps = Omit<ComponentProps<"section">, "title"> & {
   onDone?: () => void;
 };
 
-const iconButton = cn(focusRing, "flex h-13 w-11 shrink-0 items-center justify-center rounded-full active:bg-accent");
+const iconButton = cn(focusRing, "flex h-13 w-11 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40");
 const box = (done: boolean) => cn("flex size-5.5 items-center justify-center rounded-check", done ? "bg-foreground text-background" : "text-transparent inset-ring-[1.5px] inset-ring-muted-foreground");
 
 /** Writing a text note or a checklist: its title, then its words or its items, under Back, the format, its actions and Done. */
