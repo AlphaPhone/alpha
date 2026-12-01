@@ -2,6 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 
 export const SKILL_ROOT = ".agents/skills";
+/** Where `vibestack worktrees add` puts a worktree, under the main worktree's root. */
+export const WORKTREE_DIR = ".worktrees";
+/** The worktree registry, at the main worktree's root and ignored by git. */
+export const REGISTRY = ".worktrees.json";
+export const TOOL_IGNORE_DIRS = ["gen", ".spec-cache", ".studio", "dist", ".vibe", ".cache", ".turbo", ".alchemy", ".wrangler", WORKTREE_DIR] as const;
 export const GENERATED_AGENT_DIRECTORIES = [".claude", ".codex", ".cursor", ".droid", ".factory", ".gemini", ".grok", ".grokbot", ".muse", ".t3"];
 export const GENERATED_AGENT_IGNORES = ["/.claude/", "/CLAUDE.md", ...GENERATED_AGENT_DIRECTORIES.filter((agent) => agent !== ".claude").map((agent) => `/${agent}/skills`)];
 

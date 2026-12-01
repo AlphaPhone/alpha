@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import type * as TS from "typescript";
 import { InstallationChanged } from "../installed.ts";
 import { isStd, type Spec } from "../parse.ts";
-import { exec } from "../run.ts";
+import { exec, relativeTo } from "../run.ts";
 import { fileCitations, HAS_CITATION, indent, isTestFile, manifest, missingCitations, owner, packageCode, packageManager, packageScripts, testInputs, testReceipt, tokenize, tsApi, type Citation, type Remember, type Reported } from "../util.ts";
 import type { TestProfile } from "./profile.ts";
 
@@ -13,7 +13,8 @@ export const VITEST_CONFIG = `import { project } from "vibestack/testing/vitest"
 
 /**
  * The tests stage of one of `codeDirs`: the rules its tests are held to, then its own `test` script, run in its
- * directory. A pass is remembered until something the tests read changes; in a `check` that Turborepo runs, which
+ * directory. A pass is remembered until something the tests read changes, and not at all when it changed while they ran,
+ * as a test that writes the code does; in a `check` that Turborepo runs, which
  * waits for the package's `test`, the script has just run and is not run again.
  */
 export async function tests(checking: string, dir: string, specs: Spec[], remember: Remember, mode: TestProfile = "normal", fresh = false, autoVitest = true): Promise<Reported<"tests">[]> {
@@ -52,14 +53,14 @@ export async function tests(checking: string, dir: string, specs: Spec[], rememb
       const t = await exec(manager.name, ["run", "test", ...nightlyArgs], root, { ...env, SPEC_TESTS: fs.realpathSync(checking) });
       const ok = t.status === 0 && !t.stopped;
       // From the runner's list of failures, Vitest's or Node's, at most 200 lines of it; else the end of what it said.
-      const stdout = stripVTControlCharacters(t.stdout), stderr = stripVTControlCharacters(t.stderr);
+      const stdout = relativeTo(checking, stripVTControlCharacters(t.stdout)), stderr = relativeTo(checking, stripVTControlCharacters(t.stderr));
       const lines = `${stdout}${stderr}`.split("\n");
       const first = lines.findIndex((l) => /✖ failing tests:|⎯.*Failed (?:Suites|Tests) \d+/.test(l));
       const shown = first < 0 ? stdout.split("\n").slice(-80).join("\n") + stderr
         : [...lines.slice(first, first + 200), ...lines.length > first + 200 ? [`… ${lines.length - first - 200} more lines`] : []].join("\n");
       return [ok, "tests", ok ? "pass" : "fail", indent((shown + (t.stopped ? `\n${t.stopped}` : "")).trim()), `${manager.name} run test`];
     };
-    said.push(await (fingerprint === undefined ? runTests() : remember(fingerprint, runTests, ([ok]) => ok)));
+    said.push(await (fingerprint === undefined ? runTests() : remember(fingerprint, runTests, ([ok]) => ok && testInputs(root, mode) === fingerprint)));
   } catch (e) {
     if (e instanceof InstallationChanged) throw e;
     said.push([false, "tests", (e as Error).message]);
@@ -163,10 +164,14 @@ function readTests(text: string, file?: string): { generated: boolean; tests: { 
     blocks.push({ from: i, to });
   });
   const ranges = [...statements, ...blocks];
+  const innerCache = new Map<object, number>();
   /** Where the code of a statement or test that comes before the first test inside it ends. */
   const inner = (r: { from: number; to: number }) => {
-    let end = r.to + 1;
+    let end = innerCache.get(r);
+    if (end !== undefined) return end;
+    end = r.to + 1;
     for (const b of blocks) if (b !== r && b.from >= r.from && b.to <= r.to && b.from < end) end = b.from;
+    innerCache.set(r, end);
     return end;
   };
   const textOf = (from: number, to: number) => text.slice(tokens[from].pos, to < tokens.length ? tokens[to].pos : text.length);
@@ -183,6 +188,33 @@ function readTests(text: string, file?: string): { generated: boolean; tests: { 
     }
     return false;
   };
+  const collectSpan = (from: number, to: number, named: Set<string>, onHelper: (helper: { from: number; to: number }) => void) => {
+    if (outsideNamed(from, to)) named.add("import()");
+    for (let i = from; i < to; i++) {
+      if (!word(i)) continue;
+      const name = tokens[i].text;
+      named.add(name);
+      const helper = helpers.get(name);
+      if (helper) onHelper(helper);
+    }
+  };
+  const helperSummary = new Map<object, Set<string>>();
+  const summarizeHelper = (h: { from: number; to: number }): Set<string> => {
+    const cached = helperSummary.get(h);
+    if (cached) return cached;
+    const named = new Set<string>();
+    const seen = new Set<object>([h]);
+    const walk = (from: number, to: number) => collectSpan(from, to, named, (child) => {
+      if (seen.has(child)) return;
+      seen.add(child);
+      const sub = helperSummary.get(child);
+      if (sub) for (const item of sub) named.add(item);
+      else walk(child.from, child.to + 1);
+    });
+    walk(h.from, h.to + 1);
+    helperSummary.set(h, named);
+    return named;
+  };
   const imported = [...bound.values()];
   return {
     generated: imported.includes("gen") && !imported.includes("outside") && !outsideNamed(0, tokens.length),
@@ -191,17 +223,11 @@ function readTests(text: string, file?: string): { generated: boolean; tests: { 
       // The names the test reaches, through the helpers of the file it calls.
       const named = new Set<string>();
       const seen = new Set<object>();
-      const visit = (from: number, to: number) => {
-        if (outsideNamed(from, to)) named.add("import()");
-        for (let i = from; i < to; i++) {
-          const helper = word(i) && helpers.get(tokens[i].text);
-          if (word(i)) named.add(tokens[i].text);
-          if (helper && !seen.has(helper)) {
-            seen.add(helper);
-            visit(helper.from, helper.to + 1);
-          }
-        }
-      };
+      const visit = (from: number, to: number) => collectSpan(from, to, named, (helper) => {
+        if (seen.has(helper)) return;
+        seen.add(helper);
+        for (const item of summarizeHelper(helper)) named.add(item);
+      });
       visit(b.from, b.to + 1);
       for (const r of around) visit(r.from, inner(r));
       const kinds = [...named].map((n) => n === "import()" ? "outside" : bound.get(n));
