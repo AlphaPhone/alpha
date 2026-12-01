@@ -9,6 +9,7 @@ import { type Failure, type Listening, type Opened, type Remote, Unreachable, Un
 
 module web {
   import { agentClient, type ElizaAgentPlugin } from "@elizaos/os-bridges"
+  import type { IosElizaAgentHost } from "./iosAgentRuntime.ts"
 
   /** Decode base64 bytes emitted by the native remote `ElizaAgent` stream proxy. @throws {never} */
   export function decodeBase64(base64: string): Uint8Array {
@@ -30,13 +31,18 @@ module web {
     return new AbortController()
   }
 
+  /** Subscribe to live domain refresh events emitted by an in-process `IosElizaAgentHost`. @throws {never} */
+  export function subscribeLive(host: IosElizaAgentHost, listener: (event: unknown) => void): () => void {
+    return host.subscribeLiveEvents(listener)
+  }
+
   let cached: ElizaAgentPlugin | undefined
   /** Read the cached native `ElizaAgent` plugin proxy once for remote host forwarding. @throws {never} */
   export function nativeRemotePlugin(): ElizaAgentPlugin {
     return (cached ??= agentClient())
   }
 }
-import { createAbortController, decodeBase64, encodeUtf8, nativeRemotePlugin, nextSignal } from web
+import { createAbortController, decodeBase64, encodeUtf8, nativeRemotePlugin, nextSignal, subscribeLive } from web
 
 const waits = { startupTimeoutMs: 15_000, pollMs: 150, requestTimeoutMs: 30_000 }
 const methods: ReadonlyArray<string> = ["GET", "POST", "PUT", "PATCH", "DELETE"] satisfies ReadonlyArray<AgentMethod>
@@ -270,19 +276,25 @@ function unifiedLife(host: IosElizaAgentHost): Life {
   }
 }
 
-/**
- * Unified iOS `Agent` layer: routes to the real in-process `@elizaos/core` `AgentRuntime`
- * (with Apple `FoundationModels` registered as its `TEXT_SMALL`/`TEXT_LARGE` model provider)
- * when on-device, or forwards transparently to a paired remote `apps/agent` host via native Swift `URLSession`.
- */
-export const iosAgent = Layer.sync(Agent, (): Reached => {
-  const host = getSharedIosElizaAgentHost()
+function liveFeed(host: IosElizaAgentHost, topic: AgentTopic): Stream.Stream<unknown, Unsent> {
+  if (topic !== "view") return Stream.empty
+  return Stream.callback<unknown, Unsent>((queue) => effect {
+    uninterruptible {
+      const unsubscribe = subscribeLive(host, (event) => {
+        Queue.offerUnsafe(queue, event)
+      })
+      try addFinalizer(() => sync(() => { unsubscribe() }))
+    }
+  })
+}
+
+function reachedFor(host: IosElizaAgentHost): Reached {
   const bridge = unifiedBridge(host)
   const direct = unifiedDirect(host)
   const runtime = createRuntimeJsonClient({ bridge: () => bridge, ...waits })
   return {
     runtime,
-    feed: (_topic: AgentTopic) => Stream.empty,
+    feed: (topic: AgentTopic) => liveFeed(host, topic),
     life: unifiedLife(host),
     call(request: HttpClientRequest.HttpClientRequest): unknown!Failure {
       if (request.method === "GET" || request.method === "POST") {
@@ -300,4 +312,16 @@ export const iosAgent = Layer.sync(Agent, (): Reached => {
     },
     events: (request: HttpClientRequest.HttpClientRequest, listening?: Listening) => direct.events(request, listening),
   }
-})
+}
+
+/** Construct an iOS `Agent` layer backed by an explicit `IosElizaAgentHost` instance. */
+export function iosAgentFor(host: IosElizaAgentHost) {
+  return Layer.sync(Agent, (): Reached => reachedFor(host))
+}
+
+/**
+ * Unified iOS `Agent` layer: routes to the real in-process `@elizaos/core` `AgentRuntime`
+ * (with Apple `FoundationModels` registered as its `TEXT_SMALL`/`TEXT_LARGE` model provider)
+ * when on-device, or forwards transparently to a paired remote `apps/agent` host via native Swift `URLSession`.
+ */
+export const iosAgent = Layer.sync(Agent, (): Reached => reachedFor(getSharedIosElizaAgentHost()))

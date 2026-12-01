@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { Capacitor } from "@capacitor/core";
 import { Effect, Layer } from "effect";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
@@ -26,6 +27,14 @@ import notes from "../src/notes/index.tsx";
 import { clock, dated, preview } from "../src/notes/present.ts";
 import { agentAt } from "../src/platform/agent.vibe";
 import { cloudAt } from "../src/platform/cloud.vibe";
+import {
+  IosClockStore,
+  IosConversationStore,
+  IosElizaAgentHost,
+  IosNotesStore,
+  IosRemindersStore,
+  iosAgentFor,
+} from "../src/platform/index.vibe";
 import { pagePlatform } from "../src/platform/platform.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, underAct, until } from "./alpha.tsx";
@@ -1209,5 +1218,44 @@ describe("Notes", () => {
     await rendered(() => expect(emptyNewNote()).toBeDefined());
     await drawn(() => emptyNewNote()?.click());
     await until(alpha, runtime, Editor, (state) => state.showing && state.fresh);
+  });
+
+  it('Live-refreshes an already-open Notes screen on iOS immediately when NOTES_CREATE runs (spec/app/notes/index.md, "Story: See my notes")', async () => {
+    const isNativeSpy = vi.spyOn(Capacitor, "isNativePlatform").mockReturnValue(true);
+    const platformSpy = vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
+    try {
+      const host = new IosElizaAgentHost({
+        notes: new IosNotesStore(),
+        clock: new IosClockStore(),
+        reminders: new IosRemindersStore(),
+        conversations: new IosConversationStore(),
+      });
+      const answer = answering([]);
+      const http = Layer.succeed(HttpClient.HttpClient, HttpClient.make((request, url, signal) => Effect.tryPromise({
+        try: () => fetched(answer, url, { method: request.method, headers: request.headers, body: request.body._tag === "Uint8Array" ? request.body.body : undefined, signal }),
+        catch: (cause) => new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request, cause }) }),
+      }).pipe(Effect.map((response) => HttpClientResponse.fromWeb(request, response)))));
+      const platform = pagePlatform(iosAgentFor(host), Layer.provide(cloudAt("http://cloud.test"), http));
+      const { alpha } = await openOver(platform, only("view:Notes"));
+      const runtime = notes.runtime(alpha);
+
+      await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
+      await until(alpha, runtime, List, (state) => state.read.status === "Loaded");
+      await rendered(() => expect(document.body.textContent).toContain("No notes"));
+
+      await drawn(() => host.request({
+        method: "POST",
+        path: "/api/conversations/conv-notes-live-refresh/messages",
+        body: { text: "Create a note Launch Checklist: milk, eggs, and coffee" },
+      }));
+
+      await rendered(() => {
+        expect(document.body.textContent).toContain("Launch Checklist");
+        expect(document.body.textContent).not.toContain("No notes");
+      });
+    } finally {
+      isNativeSpy.mockRestore();
+      platformSpy.mockRestore();
+    }
   });
 });

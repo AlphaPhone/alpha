@@ -64,6 +64,15 @@ export interface IosAgentHostConfig {
   readonly hasToken: boolean;
 }
 
+/** One persisted tool invocation and outcome recorded on an assistant turn for multi-turn planner replay. */
+export interface IosStoredToolTraceEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly argumentsJSON: string;
+  readonly resultText: string;
+  readonly ok: boolean;
+}
+
 /** One persisted conversation message row returned by `/api/conversations/:id/messages`. */
 export interface IosStoredMessage {
   readonly id: string;
@@ -71,6 +80,7 @@ export interface IosStoredMessage {
   readonly text: string;
   readonly timestamp: number;
   readonly clientMessageId?: string;
+  readonly toolTrace?: ReadonlyArray<IosStoredToolTraceEntry>;
 }
 
 /** One persisted conversation summary returned by `/api/conversations`. */

@@ -1202,4 +1202,28 @@ describe("Account", () => {
       for (const dispose of disposers.splice(0)) await dispose();
     }
   });
+
+  it("keeps AccountPanel at a stable viewport height across tabs so tapping AI never jumps content or triggers Alpha Cloud (spec/app/account/provider.md, \"Story: See where my requests go\")", async () => {
+    const { alpha, runtime } = await bootFreeAccount();
+
+    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
+
+    const panel = document.querySelector<HTMLElement>("[data-alpha-account-panel]");
+    expect(panel).not.toBeNull();
+    expect(panel?.className).toContain("min-h-[min(65dvh");
+    const modeBefore = runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode;
+
+    const aiTab = Array.from(document.querySelectorAll('[role="tab"]')).find((el) => el.textContent === "AI") as HTMLElement | undefined;
+    expect(aiTab).toBeDefined();
+    await drawn(() => {
+      aiTab?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "touch", isPrimary: true }));
+      aiTab?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+      aiTab?.click();
+    });
+
+    expect(document.body.textContent).toContain("AI Mode");
+    expect(document.body.textContent).not.toContain("Switch to Alpha Cloud?");
+    expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode).toBe(modeBefore);
+  });
 });

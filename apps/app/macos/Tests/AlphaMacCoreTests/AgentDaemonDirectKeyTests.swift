@@ -173,4 +173,160 @@ final class AgentDaemonDirectKeyTests: XCTestCase {
         )
         XCTAssertNil(noneFrame["credential"])
     }
+
+    func testBuildLaunchDocumentFiltersUnbundledActionsAgainstRealBundleManifest() throws {
+        let agentDir = alphaRootURL().appendingPathComponent("apps/agent", isDirectory: true)
+        let macPolicyURL = agentDir.appendingPathComponent("host/policy.macos.json")
+        let basePolicyURL = agentDir.appendingPathComponent("host/policy.json")
+        let manifestURL = agentDir.appendingPathComponent("dist/bundle/manifest.json")
+
+        let macPolicyData = try Data(contentsOf: macPolicyURL)
+        let basePolicyJson = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: try Data(contentsOf: basePolicyURL)) as? [String: Any]
+        )
+        let baseAllowed = try XCTUnwrap(
+            (basePolicyJson["actions"] as? [String: Any])?["allowed"] as? [String]
+        )
+        let manifestJson = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: try Data(contentsOf: manifestURL)) as? [String: Any]
+        )
+        let manifestActions = Set(
+            ((manifestJson["actions"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
+        )
+
+        let launchDoc = try AgentDaemonManager.buildLaunchDocument(
+            policyData: macPolicyData,
+            agentDir: agentDir,
+            desktopPolicyPath: macPolicyURL.path,
+            directKey: nil
+        )
+        let policy = try XCTUnwrap(launchDoc["policy"] as? [String: Any])
+        let actionsObj = try XCTUnwrap(policy["actions"] as? [String: Any])
+        let emittedAllowed = try XCTUnwrap(actionsObj["allowed"] as? [String])
+        let pluginsObj = try XCTUnwrap(policy["plugins"] as? [String: Any])
+        let emittedPlugins = try XCTUnwrap(pluginsObj["load"] as? [String])
+
+        XCTAssertFalse(emittedAllowed.isEmpty)
+        XCTAssertEqual(Set(emittedAllowed).count, emittedAllowed.count, "actions.allowed must remain unique")
+
+        // Every emitted allowed action must exist in the bundle manifest so agent-host never exits 78 (StaleAllowlist).
+        let unbundledLeaks = emittedAllowed.filter { !manifestActions.contains($0) }
+        XCTAssertEqual(unbundledLeaks, [], "Launch document leaked unbundled actions: \(unbundledLeaks)")
+
+        // All 13 unbundled desktop-only actions must be filtered out when not in dist/bundle/manifest.json.
+        let unbundledDesktopActions = [
+            "COMPUTER_USE", "WINDOW", "CLIPBOARD", "COMPUTER_USE_AGENT",
+            "READ", "WRITE", "EDIT", "FILE", "SHELL", "WORKTREE",
+            "WEB_FETCH", "WEB_SEARCH", "PTY_SESSION",
+        ]
+        for action in unbundledDesktopActions {
+            XCTAssertFalse(emittedAllowed.contains(action), "Expected unbundled action \(action) to be filtered out")
+        }
+
+        // Unbundled desktop plugins are also filtered out.
+        for plugin in ["@elizaos/plugin-computeruse", "@elizaos/plugin-coding-tools", "@elizaos/plugin-pty"] {
+            XCTAssertFalse(emittedPlugins.contains(plugin), "Expected unbundled plugin \(plugin) to be filtered out")
+        }
+
+        // All bundled actions from base policy remain intact in original order, and refused CALCULATE is never added.
+        XCTAssertEqual(emittedAllowed, baseAllowed)
+        XCTAssertFalse(emittedAllowed.contains("CALCULATE"))
+        for expectedBundled in [
+            "REPLY", "IGNORE", "NONE", "VIEWS",
+            "NOTES_CREATE", "NOTES_LIST", "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD",
+            "REMINDERS_MANAGE", "CALENDAR", "INBOX_READ", "INBOX_COMPOSE_EMAIL",
+            "MAPS_PLACE", "BROWSER", "BROWSER_OPEN", "WORKFLOW", "WALLET",
+            "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT",
+        ] {
+            XCTAssertTrue(emittedAllowed.contains(expectedBundled), "Expected bundled action \(expectedBundled) to be kept")
+        }
+    }
+
+    func testBuildLaunchDocumentActionFilteringBuiltInsAndMissingManifestFallback() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("alpha-manifest-filter-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let policyObj: [String: Any] = [
+            "schema": 1,
+            "actions": [
+                "allowed": ["REPLY", "IGNORE", "VIEWS", "NOTES_CREATE", "COMPUTER_USE", "SHELL"],
+                "refused": [:],
+            ],
+            "plugins": [
+                "load": ["@elizaos/plugin-notes", "@elizaos/plugin-computeruse", "@elizaos/agent/views"],
+                "product": "alpha-apps",
+            ],
+        ]
+        let policyData = try JSONSerialization.data(withJSONObject: policyObj)
+
+        // Case 1: Without dist/bundle/manifest.json, keep policy lists unfiltered.
+        let fallbackDoc = try AgentDaemonManager.buildLaunchDocument(
+            policyData: policyData,
+            agentDir: tempRoot,
+            directKey: nil
+        )
+        let fallbackPolicy = try XCTUnwrap(fallbackDoc["policy"] as? [String: Any])
+        let fallbackAllowed = try XCTUnwrap((fallbackPolicy["actions"] as? [String: Any])?["allowed"] as? [String])
+        let fallbackPlugins = try XCTUnwrap((fallbackPolicy["plugins"] as? [String: Any])?["load"] as? [String])
+        XCTAssertEqual(fallbackAllowed, ["REPLY", "IGNORE", "VIEWS", "NOTES_CREATE", "COMPUTER_USE", "SHELL"])
+        XCTAssertEqual(fallbackPlugins, ["@elizaos/plugin-notes", "@elizaos/plugin-computeruse", "@elizaos/agent/views"])
+
+        // Case 2: With manifest.json listing bundled actions (omitting built-in REPLY/IGNORE/NONE),
+        // keep listed actions + built-ins that were allowed by policy, drop unbundled actions, and do not inject NONE.
+        let bundleDir = tempRoot.appendingPathComponent("dist/bundle", isDirectory: true)
+        try FileManager.default.createDirectory(at: bundleDir, withIntermediateDirectories: true)
+        let manifestObj: [String: Any] = [
+            "schema": 1,
+            "packages": [
+                ["name": "@elizaos/plugin-notes"],
+                ["name": "alpha-apps"],
+            ],
+            "actions": [
+                ["name": "VIEWS"],
+                ["name": "NOTES_CREATE"],
+                ["name": "CALCULATE"],
+            ],
+        ]
+        try JSONSerialization.data(withJSONObject: manifestObj)
+            .write(to: bundleDir.appendingPathComponent("manifest.json"))
+
+        let filteredDoc = try AgentDaemonManager.buildLaunchDocument(
+            policyData: policyData,
+            agentDir: tempRoot,
+            directKey: nil
+        )
+        let filteredPolicy = try XCTUnwrap(filteredDoc["policy"] as? [String: Any])
+        let filteredAllowed = try XCTUnwrap((filteredPolicy["actions"] as? [String: Any])?["allowed"] as? [String])
+        let filteredPlugins = try XCTUnwrap((filteredPolicy["plugins"] as? [String: Any])?["load"] as? [String])
+
+        XCTAssertEqual(filteredAllowed, ["REPLY", "IGNORE", "VIEWS", "NOTES_CREATE"])
+        XCTAssertFalse(filteredAllowed.contains("NONE"), "Built-in actions absent from policy must not be injected")
+        XCTAssertFalse(filteredAllowed.contains("CALCULATE"), "Manifest actions absent from policy must not be injected")
+        XCTAssertEqual(filteredPlugins, ["@elizaos/plugin-notes", "@elizaos/agent/views"])
+    }
+
+    func testEnsurePrivateStateDirectoryCreatesAndTightensPermissionsTo0700() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory
+            .appendingPathComponent("alpha-private-state-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let newStateDir = tempRoot.appendingPathComponent("nested/agent-state", isDirectory: true)
+        try AgentDaemonManager.ensurePrivateStateDirectory(newStateDir)
+
+        let createdAttrs = try fm.attributesOfItem(atPath: newStateDir.path)
+        let createdMode = (createdAttrs[.posixPermissions] as? NSNumber)?.intValue ?? -1
+        XCTAssertEqual(createdMode & 0o777, 0o700, "New state directory must be mode 0700")
+
+        // Simulate a legacy state directory left at 0755 and verify it is tightened back to 0700.
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: newStateDir.path)
+        let loosenedMode = ((try fm.attributesOfItem(atPath: newStateDir.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0) & 0o777
+        XCTAssertEqual(loosenedMode, 0o755)
+
+        try AgentDaemonManager.ensurePrivateStateDirectory(newStateDir)
+        let tightenedMode = ((try fm.attributesOfItem(atPath: newStateDir.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0) & 0o777
+        XCTAssertEqual(tightenedMode, 0o700, "Existing state directory must be tightened to 0700")
+    }
 }

@@ -507,7 +507,7 @@ public final class AgentDaemonManager: ObservableObject {
         resolvedPolicyPath = policyURL.path
 
         do {
-            try FileManager.default.createDirectory(at: configuration.stateDirectory, withIntermediateDirectories: true)
+            try Self.ensurePrivateStateDirectory(configuration.stateDirectory)
             let directKey = DirectKeyLaunchConfig.resolve(
                 override: configuration.directKeyOverride,
                 configFileURL: configuration.directKeyConfigFile,
@@ -673,6 +673,18 @@ public final class AgentDaemonManager: ObservableObject {
         }
     }
 
+    /// Create `stateDirectory` (if needed) and enforce `0700` POSIX permissions so `agent-host`
+    /// `claimDeviceState` accepts it without exiting 74 (`BootFailed { cause: "Storage" }`).
+    nonisolated public static func ensurePrivateStateDirectory(_ directory: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+    }
+
     /// Build a schema-valid `LaunchDocument` dictionary for `alpha/apps/agent`, writing
     /// `model: { backend: "own-key", ownKeyBaseUrl, ownKeySmall, ownKeyLarge }` when Direct-Key
     /// is configured and falling back to `model: { backend: "none" }` otherwise. Never embeds API keys.
@@ -690,20 +702,29 @@ public final class AgentDaemonManager: ObservableObject {
             throw NSError(domain: "AlphaMac", code: 1001, userInfo: [NSLocalizedDescriptionKey: "Invalid policy.macos.json structure"])
         }
 
-        // Filter plugin list to plugins compiled into dist/bundle/manifest.json if present so the
-        // prebuilt bundle boots cleanly while still declaring COMPUTER_USE_ENABLED=1.
-        let bundledPackages = Self.readBundledPackages(agentDir: agentDir)
+        // Filter plugin list and allowed actions against dist/bundle/manifest.json if present so the
+        // prebuilt bundle boots cleanly without StaleAllowlist (exit 78) while still declaring
+        // COMPUTER_USE_ENABLED=1.
+        let manifest = Self.readBundleManifest(agentDir: agentDir)
         let effectivePlugins: [String]
-        if bundledPackages.isEmpty {
+        if manifest.packages.isEmpty {
             effectivePlugins = loadPlugins
         } else {
             effectivePlugins = loadPlugins.filter { name in
-                name.hasPrefix("@elizaos/agent/") || bundledPackages.contains(name)
+                name.hasPrefix("@elizaos/agent/") || manifest.packages.contains(name)
             }
         }
 
+        let effectiveAllowedActions: [String]
+        if manifest.actions.isEmpty {
+            effectiveAllowedActions = allowedActions
+        } else {
+            let supportedActions = manifest.actions.union(Self.builtInMessageActions)
+            effectiveAllowedActions = allowedActions.filter { supportedActions.contains($0) }
+        }
+
         var policyPayload: [String: Any] = [
-            "actions": ["allowed": allowedActions],
+            "actions": ["allowed": effectiveAllowedActions],
             "plugins": [
                 "load": effectivePlugins,
                 "product": pluginsObj["product"] as? String ?? "alpha-apps",
@@ -943,14 +964,30 @@ public final class AgentDaemonManager: ObservableObject {
         }
     }
 
-    nonisolated private static func readBundledPackages(agentDir: URL) -> Set<String> {
+    nonisolated private static let builtInMessageActions: Set<String> = ["REPLY", "IGNORE", "NONE"]
+
+    nonisolated private static func readBundleManifest(agentDir: URL) -> (packages: Set<String>, actions: Set<String>) {
         let manifestURL = agentDir.appendingPathComponent("dist/bundle/manifest.json")
         guard let data = try? Data(contentsOf: manifestURL),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let packages = json["packages"] as? [[String: Any]] else {
-            return []
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ([], [])
         }
-        return Set(packages.compactMap { $0["name"] as? String })
+        var packages = Set<String>()
+        if let packageEntries = json["packages"] as? [[String: Any]] {
+            packages.formUnion(packageEntries.compactMap { ($0["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } })
+        }
+        if let pluginNames = json["plugins"] as? [String] {
+            packages.formUnion(pluginNames.filter { !$0.isEmpty })
+        }
+        if let productPlugin = json["productPlugin"] as? String, !productPlugin.isEmpty {
+            packages.insert(productPlugin)
+        }
+
+        var actions = Set<String>()
+        if let actionEntries = json["actions"] as? [[String: Any]] {
+            actions.formUnion(actionEntries.compactMap { ($0["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } })
+        }
+        return (packages, actions)
     }
 
     nonisolated private static func readCharacter(agentDir: URL) -> [String: Any] {

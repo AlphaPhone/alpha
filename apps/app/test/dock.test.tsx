@@ -376,6 +376,21 @@ describe("Ask Alpha dock and shell navigation", () => {
     expect((await shell()).assistant).toBe("Sheet");
     await on(scrim(), "pointerup", 260);
     await lowered();
+
+    await raise();
+    const scrimEl = scrim();
+    expect(scrimEl).not.toBeNull();
+    const touchStart = new Event("touchstart", { bubbles: true, cancelable: true });
+    const touchEnd = new Event("touchend", { bubbles: true, cancelable: true });
+    await underAct(() => {
+      scrimEl?.dispatchEvent(touchStart);
+      scrimEl?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: 40, clientY: 120, pointerId: 12, pointerType: "touch", isPrimary: true }));
+      scrimEl?.dispatchEvent(touchEnd);
+      scrimEl?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: 40, clientY: 120, pointerId: 12, pointerType: "touch", isPrimary: true }));
+    });
+    expect(touchStart.defaultPrevented).toBe(true);
+    expect(touchEnd.defaultPrevented).toBe(true);
+    await lowered();
   });
 
   // spec/app/assistant/dock.md, "A keyboard closed while typing puts Ask Alpha back on the bar": typing in an app, a tap beside the bar only leaves the field, so Ask Alpha rests once and the app stays

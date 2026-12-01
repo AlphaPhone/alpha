@@ -38,6 +38,7 @@ import {
   resolveDefaultNativeStore,
   type ElizaNativeStorePlugin,
   type IosStoredMessage,
+  type IosStoredToolTraceEntry,
   type NativeStoreHydrationResult,
 } from "./iosAgentStores.ts";
 
@@ -159,6 +160,21 @@ export interface IosAgentRouteInput {
   readonly path: string;
   readonly body?: Record<string, unknown>;
   readonly headers?: Readonly<Record<string, string>>;
+}
+
+/** Live domain refresh event emitted by `IosElizaAgentHost` when Notes, Clock, or Reminders state mutates. */
+export interface IosAgentLiveEvent {
+  readonly stream: "domain-refresh";
+  readonly domain: "notes" | "clock" | "reminders";
+  readonly action: string;
+  readonly timestamp: number;
+}
+
+/** Narrow an unknown `Agent.feed("view")` event to a live domain refresh event matching `domain`. */
+export function isDomainRefreshEvent(event: unknown, domain: IosAgentLiveEvent["domain"]): boolean {
+  if (typeof event !== "object" || event === null) return false;
+  const rec = event as Record<string, unknown>;
+  return rec.stream === "domain-refresh" && rec.domain === domain;
 }
 
 /** Structured tool call returned by `ElizaLocalLlm`, `AppleFoundationModel`, or parsed from model output. */
@@ -1008,8 +1024,65 @@ function buildDynamicSystemPrompt(options: {
   return [
     identityLine,
     `Now: ${localNow} (${isoDate}). Views: ${viewsList}.`,
-    "Use tools to open views or read/edit Notes, Clock, Reminders, Calendar, Photos, and Safari; chain tools when needed. Never fabricate tool data. Reply concisely in plain text with no JSON or markup.",
+    "Use tools for views, Notes, Clock, Reminders, Calendar, Photos, and Safari; chain tools as needed. NEVER claim you opened a view, created/updated a note, timer, alarm, reminder, or event unless you actually invoked that tool in THIS turn. Never fabricate data; reply concisely in plain text with no JSON or markup.",
   ].join("\n");
+}
+
+function buildHistoryPlannerMessages(
+  cleanHistory: readonly IosStoredMessage[],
+  hasLargeContext: boolean,
+  maxHistoryChars: number,
+): PlannerMessage[] {
+  const out: PlannerMessage[] = [];
+  for (const m of cleanHistory) {
+    if (m.role !== "assistant") {
+      out.push({ role: "user", content: m.text.slice(0, maxHistoryChars) });
+      continue;
+    }
+    const trace: readonly IosStoredToolTraceEntry[] = Array.isArray(m.toolTrace) ? m.toolTrace : [];
+    if (trace.length === 0) {
+      out.push({ role: "assistant", content: m.text.slice(0, maxHistoryChars) });
+      continue;
+    }
+    if (hasLargeContext) {
+      const normalizedCalls = trace.map((entry, idx) => ({
+        id: entry.id && entry.id.trim() !== "" ? entry.id.trim() : `hist_${m.id}_${idx}`,
+        name: entry.name,
+        argumentsJSON: entry.argumentsJSON && entry.argumentsJSON.trim() !== "" ? entry.argumentsJSON : "{}",
+      }));
+      out.push({
+        role: "assistant",
+        content: "",
+        toolCalls: normalizedCalls,
+      });
+      for (let idx = 0; idx < trace.length; idx += 1) {
+        const entry = trace[idx];
+        const call = normalizedCalls[idx];
+        if (!entry || !call) continue;
+        out.push({
+          role: "tool",
+          name: call.name,
+          toolCallId: call.id,
+          content: JSON.stringify({ ok: entry.ok, text: entry.resultText.slice(0, 300) }),
+        });
+      }
+      out.push({ role: "assistant", content: m.text.slice(0, maxHistoryChars) });
+    } else {
+      const compactTrace = trace
+        .map((entry) => {
+          const rawArgs = entry.argumentsJSON && entry.argumentsJSON.trim() !== "" ? entry.argumentsJSON : "{}";
+          const compactArgs = rawArgs.length > 60 ? `${rawArgs.slice(0, 57)}...` : rawArgs;
+          return `${entry.name}(${compactArgs}) -> ${entry.ok ? "ok" : "err"}`;
+        })
+        .join("; ")
+        .slice(0, 140);
+      out.push({
+        role: "assistant",
+        content: `[Called ${compactTrace}] ${m.text}`.slice(0, maxHistoryChars),
+      });
+    }
+  }
+  return out;
 }
 
 function formatAppleToolPromptSupplement(tools: readonly PlannerToolSpec[]): string {
@@ -1801,7 +1874,9 @@ function buildAlphaViewsPlugin(): Plugin {
   return { name: "alpha-views", description: "AlphaPhone GUI view navigation actions.", actions: [navigateAction] };
 }
 
-function buildAlphaNotesPlugin(notes: IosNotesStore): Plugin {
+type DomainMutationCallback = (domain: IosAgentLiveEvent["domain"], action: string) => void;
+
+function buildAlphaNotesPlugin(notes: IosNotesStore, onDomainMutated?: DomainMutationCallback): Plugin {
   const listAction: Action = {
     name: "NOTES_LIST",
     description: "List saved notes in Alpha Notes, optionally filtered by a search query.",
@@ -1872,6 +1947,7 @@ function buildAlphaNotesPlugin(notes: IosNotesStore): Plugin {
         body,
         ...(asString(params.color) ? { color: asString(params.color) } : { color: "yellow" }),
       });
+      onDomainMutated?.("notes", "NOTES_CREATE");
       return Promise.resolve({ success: true, text: created.text, data: { note: created.note } });
     },
   };
@@ -1898,6 +1974,7 @@ function buildAlphaNotesPlugin(notes: IosNotesStore): Plugin {
         ...(typeof params.body === "string" ? { body: params.body } : {}),
         ...(asString(params.color) ? { color: asString(params.color) } : {}),
       });
+      onDomainMutated?.("notes", "NOTES_UPDATE");
       return Promise.resolve({ success: true, text: updated.text, data: { note: updated.note } });
     },
   };
@@ -1916,6 +1993,7 @@ function buildAlphaNotesPlugin(notes: IosNotesStore): Plugin {
       const existing = notes.snapshot().notes.find((n) => n.id === id);
       if (!existing) return Promise.resolve({ success: false, text: `Note "${id}" not found.` });
       const removed = notes.interact("delete-note", { id });
+      onDomainMutated?.("notes", "NOTES_DELETE");
       return Promise.resolve({ success: true, text: removed.text, data: { note: removed.note } });
     },
   };
@@ -1934,7 +2012,11 @@ function buildAlphaNotesPlugin(notes: IosNotesStore): Plugin {
   };
 }
 
-function buildAlphaClockPlugin(clock: IosClockStore, notifier: NativeNotificationCoordinator): Plugin {
+function buildAlphaClockPlugin(
+  clock: IosClockStore,
+  notifier: NativeNotificationCoordinator,
+  onDomainMutated?: DomainMutationCallback,
+): Plugin {
   const stateAction: Action = {
     name: "CLOCK_STATE",
     description: "Inspect the current local time, active countdown timers, and configured alarms.",
@@ -1977,6 +2059,7 @@ function buildAlphaClockPlugin(clock: IosClockStore, notifier: NativeNotificatio
         const removed = clock.deleteTimer(id);
         if (!removed) return { success: false, text: `Timer "${id}" not found.` };
         const cancelled = await notifier.cancel(`timer-${id}`);
+        onDomainMutated?.("clock", "CLOCK_TIMER");
         return { success: true, text: `Deleted timer${removed.label ? ` (${removed.label})` : ""}.`, data: { timer: removed, notificationCancelled: cancelled } };
       }
       const durationSeconds = asCoercedNumber(params.durationSeconds);
@@ -1994,6 +2077,7 @@ function buildAlphaClockPlugin(clock: IosClockStore, notifier: NativeNotificatio
         body: `Your ${durationText} timer has finished.`,
         fireAtMs,
       });
+      onDomainMutated?.("clock", "CLOCK_TIMER");
       return {
         success: true,
         text: `Started a ${durationText} timer${label ? ` (${label})` : ""}.`,
@@ -2023,6 +2107,7 @@ function buildAlphaClockPlugin(clock: IosClockStore, notifier: NativeNotificatio
         const removed = clock.deleteAlarm(id);
         if (!removed) return { success: false, text: `Alarm "${id}" not found.` };
         const cancelled = await notifier.cancel(`alarm-${id}`);
+        onDomainMutated?.("clock", "CLOCK_ALARM");
         return { success: true, text: `Deleted alarm${removed.label ? ` (${removed.label})` : ""}.`, data: { alarm: removed, notificationCancelled: cancelled } };
       }
       const hour = asCoercedNumber(params.hour);
@@ -2040,6 +2125,7 @@ function buildAlphaClockPlugin(clock: IosClockStore, notifier: NativeNotificatio
         body: `Alarm for ${displayTime}`,
         fireAtMs,
       });
+      onDomainMutated?.("clock", "CLOCK_ALARM");
       return {
         success: true,
         text: `Set an alarm for ${displayTime}${label ? ` (${label})` : ""}.`,
@@ -2065,7 +2151,7 @@ function buildAlphaClockPlugin(clock: IosClockStore, notifier: NativeNotificatio
   };
 }
 
-function buildAlphaRemindersPlugin(reminders: IosRemindersStore): Plugin {
+function buildAlphaRemindersPlugin(reminders: IosRemindersStore, onDomainMutated?: DomainMutationCallback): Plugin {
   const listAction: Action = {
     name: "REMINDERS_LIST",
     description: "List reminders from Alpha Reminders, optionally filtering by completion status, list, or query.",
@@ -2119,6 +2205,7 @@ function buildAlphaRemindersPlugin(reminders: IosRemindersStore): Plugin {
         dueDate: asString(params.dueDate) ?? null,
         priority: validPriority,
       });
+      onDomainMutated?.("reminders", "REMINDERS_CREATE");
       return Promise.resolve({ success: true, text: `Added reminder: "${item.title}".`, data: { item } });
     },
   };
@@ -2136,6 +2223,7 @@ function buildAlphaRemindersPlugin(reminders: IosRemindersStore): Plugin {
       if (!id) return Promise.resolve({ success: false, text: "Missing required parameter: id." });
       const updated = reminders.completeItem(id);
       if (!updated) return Promise.resolve({ success: false, text: `Reminder "${id}" not found.` });
+      onDomainMutated?.("reminders", "REMINDERS_COMPLETE");
       return Promise.resolve({ success: true, text: `Completed reminder: "${updated.title}".`, data: { item: updated } });
     },
   };
@@ -2153,6 +2241,7 @@ function buildAlphaRemindersPlugin(reminders: IosRemindersStore): Plugin {
       if (!id) return Promise.resolve({ success: false, text: "Missing required parameter: id." });
       const removed = reminders.deleteItem(id);
       if (!removed) return Promise.resolve({ success: false, text: `Reminder "${id}" not found.` });
+      onDomainMutated?.("reminders", "REMINDERS_DELETE");
       return Promise.resolve({ success: true, text: `Deleted reminder: "${removed.title}".`, data: { item: removed } });
     },
   };
@@ -2592,6 +2681,7 @@ export class IosElizaAgentHost {
   private readonly activeTurnAborts = new Map<string, Set<AbortController>>();
   private readonly inflightTurns = new Map<string, Promise<TurnExecutionResult>>();
   private readonly turnActionResults = new Map<string, ReadonlyArray<Record<string, unknown>>>();
+  private readonly liveEventListeners = new Set<(event: IosAgentLiveEvent) => void>();
   private activeModelSignal: AbortSignal | undefined;
   private activeDirectLlmConfig: ElizaDirectLlmConfig | undefined;
   private activeLocalModelId: string | undefined;
@@ -2617,6 +2707,31 @@ export class IosElizaAgentHost {
     this.calendar = deps.calendar ?? resolveDefaultCalendar();
     this.adapter = new IosElizaDatabaseAdapter(this.nativeStore);
     this.ownerEntityId = makeUuid();
+  }
+
+  /** Subscribe to live domain refresh events emitted when Notes, Clock, or Reminders state mutates. */
+  subscribeLiveEvents(listener: (event: IosAgentLiveEvent) => void): () => void {
+    this.liveEventListeners.add(listener);
+    return () => {
+      this.liveEventListeners.delete(listener);
+    };
+  }
+
+  private emitLiveEvent(domain: IosAgentLiveEvent["domain"], action: string): void {
+    if (this.liveEventListeners.size === 0) return;
+    const event: IosAgentLiveEvent = {
+      stream: "domain-refresh",
+      domain,
+      action,
+      timestamp: Date.now(),
+    };
+    for (const listener of [...this.liveEventListeners]) {
+      try {
+        listener(event);
+      } catch {
+        continue;
+      }
+    }
   }
 
   /** Hydrate all persistent stores from native SQLite (`ElizaNativeStore`) when available. */
@@ -2860,10 +2975,13 @@ export class IosElizaAgentHost {
     registerable.registerModel("TEXT_LARGE", textHandler, "ios-on-device-llm", 100, localMeta);
     registerable.registerModel("TEXT_EMBEDDING", embedHandler, "bge-small-or-nl-embedding", 100, { local: true });
 
+    const notifyDomainMutated: DomainMutationCallback = (domain, action) => {
+      this.emitLiveEvent(domain, action);
+    };
     await rt.registerPlugin(buildAlphaViewsPlugin());
-    await rt.registerPlugin(buildAlphaNotesPlugin(this.notes));
-    await rt.registerPlugin(buildAlphaClockPlugin(this.clock, this.notifier));
-    await rt.registerPlugin(buildAlphaRemindersPlugin(this.reminders));
+    await rt.registerPlugin(buildAlphaNotesPlugin(this.notes, notifyDomainMutated));
+    await rt.registerPlugin(buildAlphaClockPlugin(this.clock, this.notifier, notifyDomainMutated));
+    await rt.registerPlugin(buildAlphaRemindersPlugin(this.reminders, notifyDomainMutated));
     await rt.registerPlugin(buildPhotoMemoryPlugin(this.photoGraph));
     await rt.registerPlugin(buildSafariCopilotPlugin(this.safari));
     await rt.registerPlugin(buildAlphaCalendarPlugin(this.calendar));
@@ -3242,7 +3360,13 @@ export class IosElizaAgentHost {
         conversationId,
         [
           { id: userMessageId, role: "user", text: userText, timestamp: nowMs, ...(clientMessageId ? { clientMessageId } : {}) },
-          { id: assistantMessageId, role: "assistant", text: planned.text, timestamp: nowMs + 1 },
+          {
+            id: assistantMessageId,
+            role: "assistant",
+            text: planned.text,
+            timestamp: nowMs + 1,
+            ...(planned.toolTrace && planned.toolTrace.length > 0 ? { toolTrace: planned.toolTrace } : {}),
+          },
         ],
         userText,
       );
@@ -3267,7 +3391,12 @@ export class IosElizaAgentHost {
     readonly availableViews: readonly string[];
     readonly onToken?: (delta: string) => void;
     readonly signal?: AbortSignal;
-  }): Promise<{ readonly text: string; readonly engine?: string; readonly actionResults: ReadonlyArray<Record<string, unknown>> }> {
+  }): Promise<{
+    readonly text: string;
+    readonly engine?: string;
+    readonly actionResults: ReadonlyArray<Record<string, unknown>>;
+    readonly toolTrace?: ReadonlyArray<IosStoredToolTraceEntry>;
+  }> {
     const toolSpecs = buildPlannerToolSpecs(input.rt.actions, input.availableViews);
     const actionMap = new Map<string, Action>(input.rt.actions.map((a) => [a.name, a]));
     const usingDirectKey = Boolean(this.activeDirectLlmConfig);
@@ -3280,10 +3409,7 @@ export class IosElizaAgentHost {
       .slice(-maxHistoryTurns);
     const currentUserMessage: PlannerMessage = { role: "user", content: input.userText };
     const messages: PlannerMessage[] = [
-      ...cleanHistory.map((m): PlannerMessage => ({
-        role: m.role === "assistant" ? "assistant" : "user",
-        content: m.text.slice(0, maxHistoryChars),
-      })),
+      ...buildHistoryPlannerMessages(cleanHistory, hasLargeContext, maxHistoryChars),
       currentUserMessage,
     ];
     let turnStartIdx = messages.length - 1;
@@ -3298,6 +3424,7 @@ export class IosElizaAgentHost {
     });
 
     const actionResults: Record<string, unknown>[] = [];
+    const toolTrace: IosStoredToolTraceEntry[] = [];
     const executedSummaries: string[] = [];
     let hasReadToolExecuted = false;
     let usedEngine: string | undefined;
@@ -3419,6 +3546,13 @@ export class IosElizaAgentHost {
         });
         for (const entry of batchResults) {
           actionResults.push(entry.recorded);
+          toolTrace.push({
+            id: entry.toolCallId,
+            name: entry.toolName,
+            argumentsJSON: entry.argumentsJSON,
+            resultText: entry.resultText.slice(0, 300),
+            ok: entry.success,
+          });
           if (READ_ONLY_TOOL_NAMES.has(entry.toolName)) hasReadToolExecuted = true;
           if (entry.summaryText) executedSummaries.push(entry.summaryText);
           messages.push({
@@ -3477,7 +3611,7 @@ export class IosElizaAgentHost {
     }
 
     if (input.signal?.aborted) {
-      return { text: finalReply, engine: usedEngine, actionResults };
+      return { text: finalReply, engine: usedEngine, actionResults, ...(toolTrace.length > 0 ? { toolTrace } : {}) };
     }
     if (finalReply === "") {
       finalReply = executedSummaries.length > 0
@@ -3485,7 +3619,7 @@ export class IosElizaAgentHost {
         : "I couldn't answer that directly on-device — try rephrasing or starting a fresh chat.";
       input.onToken?.(finalReply);
     }
-    return { text: finalReply, engine: usedEngine, actionResults };
+    return { text: finalReply, engine: usedEngine, actionResults, ...(toolTrace.length > 0 ? { toolTrace } : {}) };
   }
 
   private async invokePlannerModelStep(input: {
@@ -3576,17 +3710,21 @@ export class IosElizaAgentHost {
   }): Promise<ReadonlyArray<{
     readonly toolName: string;
     readonly toolCallId: string;
+    readonly argumentsJSON: string;
     readonly toolContent: string;
     readonly recorded: Record<string, unknown>;
     readonly summaryText: string;
+    readonly resultText: string;
     readonly success: boolean;
   }>> {
     const results: Array<{
       readonly toolName: string;
       readonly toolCallId: string;
+      readonly argumentsJSON: string;
       readonly toolContent: string;
       readonly recorded: Record<string, unknown>;
       readonly summaryText: string;
+      readonly resultText: string;
       readonly success: boolean;
     }> = [];
     let idx = 0;
@@ -3624,9 +3762,11 @@ export class IosElizaAgentHost {
   ): Promise<{
     readonly toolName: string;
     readonly toolCallId: string;
+    readonly argumentsJSON: string;
     readonly toolContent: string;
     readonly recorded: Record<string, unknown>;
     readonly summaryText: string;
+    readonly resultText: string;
     readonly success: boolean;
   }> {
     const parsedArgs = call.arguments ?? parseJsonRecord(call.argumentsJSON) ?? {};
@@ -3636,6 +3776,7 @@ export class IosElizaAgentHost {
       return {
         toolName: call.name,
         toolCallId: call.id,
+        argumentsJSON: call.argumentsJSON,
         toolContent: JSON.stringify({ ok: false, error: errorMsg }),
         recorded: {
           action: call.name,
@@ -3648,6 +3789,7 @@ export class IosElizaAgentHost {
           },
         },
         summaryText: "",
+        resultText: errorMsg,
         success: false,
       };
     }
@@ -3662,9 +3804,11 @@ export class IosElizaAgentHost {
       error: cause instanceof Error ? cause.message : String(cause),
     }));
 
+    const resultText = actionResult.text ?? (actionResult.error ? String(actionResult.error) : "");
     return {
       toolName: action.name,
       toolCallId: call.id,
+      argumentsJSON: call.argumentsJSON,
       toolContent: serializeToolResultForLlm(actionResult),
       recorded: {
         action: action.name,
@@ -3678,6 +3822,7 @@ export class IosElizaAgentHost {
         },
       },
       summaryText: actionResult.success && actionResult.text ? actionResult.text : "",
+      resultText,
       success: actionResult.success,
     };
   }
@@ -3690,7 +3835,12 @@ export class IosElizaAgentHost {
     readonly availableViews: readonly string[];
     readonly onToken?: (delta: string) => void;
     readonly signal?: AbortSignal;
-  }): Promise<{ readonly text: string; readonly engine?: string; readonly actionResults: ReadonlyArray<Record<string, unknown>> }> {
+  }): Promise<{
+    readonly text: string;
+    readonly engine?: string;
+    readonly actionResults: ReadonlyArray<Record<string, unknown>>;
+    readonly toolTrace?: ReadonlyArray<IosStoredToolTraceEntry>;
+  }> {
     const actionMap = new Map<string, Action>(input.rt.actions.map((a) => [a.name, a]));
     const offlineCall = this.matchOfflineCommand(input.userText, input.availableViews);
     if (offlineCall) {
@@ -3704,7 +3854,19 @@ export class IosElizaAgentHost {
       );
       const replyText = executed.summaryText || "Done.";
       if (!input.signal?.aborted) input.onToken?.(replyText);
-      return { text: replyText, actionResults: [executed.recorded] };
+      return {
+        text: replyText,
+        actionResults: [executed.recorded],
+        toolTrace: [
+          {
+            id: executed.toolCallId,
+            name: executed.toolName,
+            argumentsJSON: executed.argumentsJSON,
+            resultText: executed.resultText.slice(0, 300),
+            ok: executed.success,
+          },
+        ],
+      };
     }
 
     if (this.photoGraph && isPhotoMemoryQuestion(input.userText)) {
@@ -3797,6 +3959,14 @@ export class IosElizaAgentHost {
     if (method === "POST" && pathname === "/api/notes/interact") {
       const capability = asString(body.capability) ?? "get-notes";
       const result = this.notes.interact(capability, asRecord(body.params));
+      if (
+        capability === "create-note" ||
+        capability === "update-note" ||
+        capability === "delete-note" ||
+        capability === "restore-note"
+      ) {
+        this.emitLiveEvent("notes", capability);
+      }
       return {
         status: 200,
         data: { requestId: makeUuid(), success: true, result },
@@ -3804,6 +3974,7 @@ export class IosElizaAgentHost {
     }
     if (method === "POST" && pathname === "/api/notes/trash/erase") {
       const erased = this.notes.eraseTrash(body);
+      if (erased.erased > 0) this.emitLiveEvent("notes", "erase-trash");
       return { status: 200, data: { success: true, data: erased } };
     }
     if (method === "GET" && pathname === "/api/notes/trash/recording-cleanup") {
@@ -3841,12 +4012,16 @@ export class IosElizaAgentHost {
           fireAtMs: computeNextAlarmFireAtMs(alarm.hour, alarm.minute),
         }).catch(() => undefined);
       }
+      this.emitLiveEvent("clock", "clock-alarm-create");
       return { status: 201, data: { alarm, snapshot: this.clock.snapshot() } };
     }
     if (method === "DELETE" && pathname.startsWith("/api/alpha/clock/alarms/")) {
       const id = decodeURIComponent(pathname.slice("/api/alpha/clock/alarms/".length));
       const removed = this.clock.deleteAlarm(id);
-      if (removed) void this.notifier.cancel(`alarm-${id}`).catch(() => undefined);
+      if (removed) {
+        void this.notifier.cancel(`alarm-${id}`).catch(() => undefined);
+        this.emitLiveEvent("clock", "clock-alarm-delete");
+      }
       return removed ? { status: 200, data: { alarm: removed, snapshot: this.clock.snapshot() } } : { status: 404, data: { error: "alarm_not_found" } };
     }
     if (method === "POST" && pathname === "/api/alpha/clock/timers") {
@@ -3865,12 +4040,16 @@ export class IosElizaAgentHost {
           fireAtMs: timer.endAtMs ?? Date.now() + timer.durationMs,
         }).catch(() => undefined);
       }
+      this.emitLiveEvent("clock", "clock-timer-create");
       return { status: 201, data: { timer, snapshot: this.clock.snapshot() } };
     }
     if (method === "DELETE" && pathname.startsWith("/api/alpha/clock/timers/")) {
       const id = decodeURIComponent(pathname.slice("/api/alpha/clock/timers/".length));
       const removed = this.clock.deleteTimer(id);
-      if (removed) void this.notifier.cancel(`timer-${id}`).catch(() => undefined);
+      if (removed) {
+        void this.notifier.cancel(`timer-${id}`).catch(() => undefined);
+        this.emitLiveEvent("clock", "clock-timer-delete");
+      }
       return removed ? { status: 200, data: { timer: removed, snapshot: this.clock.snapshot() } } : { status: 404, data: { error: "timer_not_found" } };
     }
     return { status: 200, data: this.clock.snapshot() };
@@ -3894,6 +4073,7 @@ export class IosElizaAgentHost {
         color: asString(body.color) as ReminderListColor | undefined,
         icon: asString(body.icon) as ReminderListIcon | undefined,
       });
+      this.emitLiveEvent("reminders", "reminder-list-create");
       return { status: 201, data: { list, snapshot: this.reminders.snapshot() } };
     }
     if (pathname.startsWith("/api/alpha/reminders/lists/")) {
@@ -3910,6 +4090,7 @@ export class IosElizaAgentHost {
           icon: body.icon,
           order: asNumber(body.order),
         });
+        if (list) this.emitLiveEvent("reminders", "reminder-list-update");
         return list ? { status: 200, data: { list, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "list_not_found" } };
       }
       if (method === "DELETE" && !action) {
@@ -3920,6 +4101,7 @@ export class IosElizaAgentHost {
         }
         const mode = searchParams.get("mode") === "cascade" ? "cascade" : "reassign";
         const list = this.reminders.deleteList(id, mode);
+        if (list) this.emitLiveEvent("reminders", "reminder-list-delete");
         return list ? { status: 200, data: { list, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "list_not_found" } };
       }
     }
@@ -3939,6 +4121,7 @@ export class IosElizaAgentHost {
         flagged: typeof body.flagged === "boolean" ? body.flagged : false,
         subtasks: Array.isArray(body.subtasks) ? (body.subtasks as readonly { readonly id: string; readonly title: string; readonly done: boolean }[]) : undefined,
       });
+      this.emitLiveEvent("reminders", "reminder-item-create");
       return { status: 201, data: { item, snapshot: this.reminders.snapshot() } };
     }
     if (pathname.startsWith("/api/alpha/reminders/items/")) {
@@ -3947,6 +4130,7 @@ export class IosElizaAgentHost {
       const id = decodeURIComponent(rawId ?? "");
       if (method === "POST" && action === "complete") {
         const item = this.reminders.completeItem(id);
+        if (item) this.emitLiveEvent("reminders", "reminder-item-complete");
         return item ? { status: 200, data: { item, nextItem: null, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "reminder_not_found" } };
       }
       if (method === "POST" && action === "reopen") {
@@ -3957,26 +4141,31 @@ export class IosElizaAgentHost {
             : {}),
         };
         const item = this.reminders.reopenItem(id, Object.keys(reopenPatch).length > 0 ? reopenPatch : undefined);
+        if (item) this.emitLiveEvent("reminders", "reminder-item-reopen");
         return item ? { status: 200, data: { item, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "reminder_not_found" } };
       }
       if (method === "POST" && action === "restore") {
         const rawItem = asRecord(body.item);
         const sanitized = Object.keys(rawItem).length > 0 ? sanitizeReminderItemPatch(rawItem) : undefined;
         const item = this.reminders.restoreItem(id, sanitized);
+        if (item) this.emitLiveEvent("reminders", "reminder-item-restore");
         return item ? { status: 200, data: { item, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "reminder_not_found" } };
       }
       if (method === "POST" && action === "snooze") {
         const snoozedUntilMs = body.snoozedUntilMs === null ? null : asNumber(body.snoozedUntilMs);
         if (snoozedUntilMs === undefined) return { status: 400, data: { error: "invalid_snooze_until" } };
         const item = this.reminders.snoozeItem(id, snoozedUntilMs);
+        if (item) this.emitLiveEvent("reminders", "reminder-item-snooze");
         return item ? { status: 200, data: { item, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "reminder_not_found" } };
       }
       if (method === "PATCH" && !action) {
         const item = this.reminders.updateItem(id, sanitizeReminderItemPatch(body));
+        if (item) this.emitLiveEvent("reminders", "reminder-item-update");
         return item ? { status: 200, data: { item, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "reminder_not_found" } };
       }
       if (method === "DELETE" && !action) {
         const item = this.reminders.deleteItem(id);
+        if (item) this.emitLiveEvent("reminders", "reminder-item-delete");
         return item ? { status: 200, data: { item, snapshot: this.reminders.snapshot() } } : { status: 404, data: { error: "reminder_not_found" } };
       }
     }

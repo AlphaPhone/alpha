@@ -8,10 +8,7 @@ import * as Editor from "../../gen/app__reminders__editor.effect.vibe"
 import * as Toasts from "../../gen/app__notices__toasts.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import { Said, offer, say, withdraw } from "../notices/index.vibe"
-import { Agent } from "../platform/index.vibe"
-import { Device } from "../platform/index.vibe"
-import { PhoneReminders } from "../platform/index.vibe"
-import { ask, attempted, attemptedWith, outcomeOf } from "../platform/index.vibe"
+import { Agent, Device, PhoneReminders, ask, attempted, attemptedWith, isDomainRefreshEvent, isIOS, outcomeOf } from "../platform/index.vibe"
 import { Attempts, fresh } from "../runtime/index.vibe"
 import { type Job, answer, applying, contained, due, hearing, reacting, started, stop, together, untimed } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
@@ -1126,6 +1123,7 @@ effect function refreshIfIdle(): void!!(Reminders.Machine | Alerts.Machine) {
 const remindersAutoSync = started(effect {
   const device = try Device
   const shell = try Shell.Machine
+  const agent = try Agent
   const store = (try RemindersShelf).store
   const visibleStream = Stream.concat(Stream.succeed(try device.showing()), device.visible)
   const active = Stream.changes(
@@ -1136,13 +1134,19 @@ const remindersAutoSync = started(effect {
   )
   try Stream.runDrain(Stream.switchMap(active, (open) => {
     if (!open) return Stream.empty
-    return Stream.fromEffectDrain(effect {
+    const periodic = Stream.fromEffectDrain(effect {
       try refreshIfIdle()
       for (;;) {
         try sleep(store.snapshot().syncError !== null ? 15_000 : 30_000)
         try refreshIfIdle()
       }
     })
+    if (!isIOS()) return periodic
+    const liveEvents = Stream.mapEffect(
+      Stream.filter(Stream.catch(agent.feed("view"), () => Stream.empty), (event) => isDomainRefreshEvent(event, "reminders")),
+      () => refreshIfIdle(),
+    )
+    return Stream.merge(periodic, liveEvents)
   }))
 }, "auto-polling reminders while open")
 

@@ -15,10 +15,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Machine as Layers, pageInert } from "../../gen/app__shell__layers.effect.vibe"
 import { Machine as Toasts, duration } from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, offer, say, withdraw } from "../notices/index.vibe"
-import type { Agent } from "../platform/index.vibe"
-import { Device } from "../platform/index.vibe"
-import { NoteStore, noteStore } from "../platform/index.vibe"
-import { ownerAt } from "../platform/index.vibe"
+import { Agent, Device, NoteStore, isDomainRefreshEvent, isIOS, noteStore, ownerAt } from "../platform/index.vibe"
 import { type Job, answer, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { actions } from "./actions.vibe"
@@ -362,6 +359,7 @@ const liveRefresh = started(effect {
   const shell = try Shell
   const device = try Device
   const list = try Notes.Machine
+  const agent = try Agent
   const active = Stream.changes(Stream.map(
     Stream.zipLatest(
       Stream.map(shell.changes, (state) => showing(state, "Notes")),
@@ -369,20 +367,28 @@ const liveRefresh = started(effect {
     ),
     ([onNotes, visible]) => onNotes && visible,
   ))
-  try Stream.runDrain(Stream.switchMap(active, (live) =>
-    live
-      ? Stream.mapEffect(Stream.fromSchedule(Schedule.spaced("30 seconds")), effect () => {
-          if (!(try inFront())) return
-          const state = try list.get()
-          const editingNow = (try (try Editor.Machine).get()).showing
-          const binOpen = (try (try Trash.Machine).get()).showing
-          const linkOpen = (try (try Link.Machine).get()).showing
-          const voiceOpen = (try (try Voice.Machine).get()).showing
-          if (!editingNow && !binOpen && !linkOpen && !voiceOpen && state.selection === "NoSelection" && state.read.status === "Loaded" && Notes.canRefresh(state)) {
-            try ignore(list.send({ type: "refresh" }, phone))
-          }
-        })
-      : Stream.empty))
+  const refreshNotes = (fromLiveEvent: boolean) => effect {
+    if (!(try inFront())) return
+    const state = try list.get()
+    const editingNow = (try (try Editor.Machine).get()).showing
+    const binOpen = (try (try Trash.Machine).get()).showing
+    const linkOpen = (try (try Link.Machine).get()).showing
+    const voiceOpen = (try (try Voice.Machine).get()).showing
+    const ready = fromLiveEvent ? state.read.status !== "Idle" : state.read.status === "Loaded"
+    if (!editingNow && !binOpen && !linkOpen && !voiceOpen && state.selection === "NoSelection" && ready && Notes.canRefresh(state)) {
+      try ignore(list.send({ type: "refresh" }, phone))
+    }
+  }
+  try Stream.runDrain(Stream.switchMap(active, (live) => {
+    if (!live) return Stream.empty
+    const periodic = Stream.mapEffect(Stream.fromSchedule(Schedule.spaced("30 seconds")), () => refreshNotes(false))
+    if (!isIOS()) return periodic
+    const liveEvents = Stream.mapEffect(
+      Stream.filter(Stream.catch(agent.feed("view"), () => Stream.empty), (event) => isDomainRefreshEvent(event, "notes")),
+      () => refreshNotes(true),
+    )
+    return Stream.merge(periodic, liveEvents)
+  }))
 }, "auto-refreshing Notes")
 
 /** The Notes view observes these resident machines. The agent's store is opened only when Notes is requested; Ask Alpha waits here on the agent's open of a note. */

@@ -1,13 +1,17 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
+import { Effect, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 import { delivery, preparedIn } from "../src/assistant/views.vibe";
 import {
+  Agent,
   IosClockStore,
   IosConversationStore,
   IosElizaAgentHost,
   IosNotesStore,
   IosRemindersStore,
   hydrateFromNativeStore,
+  iosAgentFor,
+  isDomainRefreshEvent,
   parsePlannerToolCallsFromText,
   type AppleFoundationModelPlugin,
   type ElizaDirectLlmConfig,
@@ -16,6 +20,7 @@ import {
   type ElizaNativeCalendarPlugin,
   type ElizaNativeNotificationsPlugin,
   type ElizaNativeStorePlugin,
+  type IosAgentLiveEvent,
 } from "../src/platform/index.vibe";
 
 interface ScriptedLocalStep {
@@ -1176,5 +1181,294 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     ]);
     expect(preparedIn(done.actionResults, "renderer-direct")?.navigationBinding.viewId).toBe("notes");
     expect(host.notes.snapshot().notes.some((n) => n.title === "Tokyo Flight" && n.color === "green")).toBe(true);
+  });
+
+  it("persists toolTrace on assistant turns and replays structured tool calls for Direct-Key and compact annotations for Apple FoundationModels", async () => {
+    interface CapturedDirectReq {
+      readonly systemPrompt?: string;
+      readonly messages: ReadonlyArray<{
+        readonly role: string;
+        readonly content: string;
+        readonly name?: string;
+        readonly toolCallId?: string;
+        readonly toolCalls?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly argumentsJSON: string }>;
+      }>;
+    }
+
+    const capturedDirect: CapturedDirectReq[] = [];
+    const directListeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
+    const emitDirect = (event: string, payload: Record<string, unknown>) => {
+      for (const fn of directListeners.get(event) ?? []) fn(payload);
+    };
+    const directConfig: ElizaDirectLlmConfig = {
+      enabled: true,
+      configured: true,
+      provider: "cerebras",
+      baseUrl: "https://api.cerebras.ai/v1",
+      model: "qwen-3.8-27b",
+      maskedKey: "csk-...4242",
+    };
+
+    const scriptedDirectSteps: ReadonlyArray<{
+      readonly text: string;
+      readonly toolCalls: ReadonlyArray<{ readonly id: string; readonly name: string; readonly argumentsJSON: string }>;
+    }> = [
+      { text: "", toolCalls: [{ id: "call_t1_views", name: "VIEWS", argumentsJSON: JSON.stringify({ viewId: "notes" }) }] },
+      { text: "Notes is open.", toolCalls: [] },
+      { text: "", toolCalls: [{ id: "call_t2_note", name: "NOTES_CREATE", argumentsJSON: JSON.stringify({ title: "Launch Checklist", body: "milk, eggs, and coffee" }) }] },
+      { text: 'Created "Launch Checklist" with milk, eggs, and coffee.', toolCalls: [] },
+      {
+        text: "",
+        toolCalls: [
+          { id: "call_t3_timer", name: "CLOCK_TIMER", argumentsJSON: JSON.stringify({ action: "create", durationSeconds: 300, label: "Pasta" }) },
+          { id: "call_t3_views", name: "VIEWS", argumentsJSON: JSON.stringify({ viewId: "clock" }) },
+        ],
+      },
+      { text: "5-minute pasta timer is running and Clock is open.", toolCalls: [] },
+    ];
+    let directStepIdx = 0;
+
+    const directLlm: ElizaDirectLlmPlugin = {
+      getConfig: () => Promise.resolve(directConfig),
+      saveConfig: () => Promise.resolve({ ok: true, config: directConfig }),
+      clearConfig: () => Promise.resolve({ ok: true, config: { ...directConfig, enabled: false, configured: false, maskedKey: "" } }),
+      testConnection: () => Promise.resolve({ ok: true, latencyMs: 25, models: ["qwen-3.8-27b"] }),
+      generateStream: (req) => {
+        capturedDirect.push({ systemPrompt: req.systemPrompt, messages: req.messages });
+        const step = scriptedDirectSteps[Math.min(directStepIdx, scriptedDirectSteps.length - 1)] ?? { text: "Done.", toolCalls: [] };
+        directStepIdx += 1;
+        emitDirect("streamDone", {
+          streamId: req.streamId,
+          text: step.text,
+          toolCalls: step.toolCalls,
+          finishReason: step.toolCalls.length > 0 ? "tool_calls" : "stop",
+        });
+        return Promise.resolve({ streamId: req.streamId, started: true });
+      },
+      abort: () => Promise.resolve({ aborted: true }),
+      addListener: (eventName, listener) => {
+        const set = directListeners.get(eventName) ?? new Set();
+        set.add(listener);
+        directListeners.set(eventName, set);
+        return Promise.resolve({
+          remove: () => {
+            set.delete(listener);
+            return Promise.resolve();
+          },
+        });
+      },
+    };
+
+    const fakeSql = createFakeNativeStore();
+    const conversations = new IosConversationStore(fakeSql.bridge);
+    const host = new IosElizaAgentHost({
+      directLlm,
+      nativeStore: fakeSql.bridge,
+      notes: new IosNotesStore(fakeSql.bridge),
+      clock: new IosClockStore(fakeSql.bridge),
+      reminders: new IosRemindersStore(fakeSql.bridge),
+      conversations,
+    });
+
+    await host.request({
+      method: "POST",
+      path: "/api/conversations/conv-multiturn-trace/messages",
+      body: { text: "Open notes", metadata: delivery("renderer-mt", ["home", "notes", "clock"]) },
+    });
+    await host.request({
+      method: "POST",
+      path: "/api/conversations/conv-multiturn-trace/messages",
+      body: { text: "Create a note called Launch Checklist saying milk, eggs, and coffee" },
+    });
+    await host.request({
+      method: "POST",
+      path: "/api/conversations/conv-multiturn-trace/messages",
+      body: { text: "Set a 5 minute timer for pasta and open clock", metadata: delivery("renderer-mt", ["home", "notes", "clock"]) },
+    });
+
+    const stored = conversations.ensure("conv-multiturn-trace").messages;
+    expect(stored).toHaveLength(6);
+    expect(stored[1]?.toolTrace).toEqual([
+      {
+        id: "call_t1_views",
+        name: "VIEWS",
+        argumentsJSON: JSON.stringify({ viewId: "notes" }),
+        resultText: "Opening Notes.",
+        ok: true,
+      },
+    ]);
+    expect(stored[3]?.toolTrace?.[0]).toMatchObject({
+      id: "call_t2_note",
+      name: "NOTES_CREATE",
+      ok: true,
+    });
+    expect(fakeSql.data.get("alpha.ios.eliza.v1.conversations")).toContain("call_t1_views");
+
+    const turn3Step0 = capturedDirect[4];
+    expect(turn3Step0?.systemPrompt).toContain(
+      "NEVER claim you opened a view, created/updated a note, timer, alarm, reminder, or event unless you actually invoked that tool in THIS turn.",
+    );
+    expect(turn3Step0?.messages.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "user",
+    ]);
+    expect(turn3Step0?.messages[1]).toEqual({
+      role: "assistant",
+      content: "",
+      toolCalls: [{ id: "call_t1_views", name: "VIEWS", argumentsJSON: JSON.stringify({ viewId: "notes" }) }],
+    });
+    expect(turn3Step0?.messages[2]).toMatchObject({
+      role: "tool",
+      name: "VIEWS",
+      toolCallId: "call_t1_views",
+      content: JSON.stringify({ ok: true, text: "Opening Notes." }),
+    });
+    expect(turn3Step0?.messages[3]).toEqual({ role: "assistant", content: "Notes is open." });
+    expect(turn3Step0?.messages[5]?.toolCalls?.[0]?.name).toBe("NOTES_CREATE");
+    expect(turn3Step0?.messages[6]).toMatchObject({ role: "tool", name: "NOTES_CREATE", toolCallId: "call_t2_note" });
+    expect(host.clock.snapshot().timers.some((t) => t.label === "Pasta" && t.durationMs === 300_000)).toBe(true);
+
+    const afmCaptured: Array<ReadonlyArray<{ readonly role: string; readonly content: string }>> = [];
+    const afmModel: AppleFoundationModelPlugin = {
+      isAvailable: () => Promise.resolve({ available: true, engine: "Apple FoundationModels (On-Device)", modelId: "apple-foundation-models" }),
+      generate: () => Promise.resolve({ text: "unused", engine: "Apple FoundationModels (On-Device)", available: true, finishReason: "stop" }),
+      generateWithTools: (options) => {
+        afmCaptured.push(options.messages);
+        const lastUser = options.messages[options.messages.length - 1]?.content ?? "";
+        if (lastUser === "Open notes") {
+          return Promise.resolve({
+            text: "",
+            toolCalls: [{ id: "afm_nav_1", name: "VIEWS", argumentsJSON: JSON.stringify({ viewId: "notes" }) }],
+            engine: "Apple FoundationModels (On-Device)",
+            available: true,
+            finishReason: "tool_calls",
+          });
+        }
+        return Promise.resolve({
+          text: "Okay.",
+          toolCalls: [],
+          engine: "Apple FoundationModels (On-Device)",
+          available: true,
+          finishReason: "stop",
+        });
+      },
+      generateStream: () => Promise.resolve({ id: "unused", started: false }),
+      abort: () => Promise.resolve({ aborted: true }),
+      embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
+      addListener: () => Promise.resolve({ remove: () => Promise.resolve() }),
+    };
+
+    const afmHost = new IosElizaAgentHost({
+      foundationModel: afmModel,
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+    await afmHost.request({
+      method: "POST",
+      path: "/api/conversations/conv-afm-trace/messages",
+      body: { text: "Open notes" },
+    });
+    await afmHost.request({
+      method: "POST",
+      path: "/api/conversations/conv-afm-trace/messages",
+      body: { text: "Now go home" },
+    });
+    const afmTurn2HistoryAssistant = afmCaptured[1]?.[1];
+    expect(afmTurn2HistoryAssistant?.role).toBe("assistant");
+    expect(afmTurn2HistoryAssistant?.content).toBe('[Called VIEWS({"viewId":"notes"}) -> ok] Opening Notes.');
+    expect((afmTurn2HistoryAssistant?.content ?? "").length).toBeLessThanOrEqual(240);
+  });
+
+  it("emits live domain refresh events through IosElizaAgentHost and iosAgentFor().feed('view') on Notes, Clock, and Reminders mutations", async () => {
+    const captured: CapturedLocalRequest[] = [];
+    const localLlm = createScriptedLocalLlm({
+      modelId: "qwen3.5-4b-q4",
+      captured,
+      steps: [
+        {
+          text: "",
+          toolCalls: [
+            { id: "ev_note", name: "NOTES_CREATE", argumentsJSON: JSON.stringify({ title: "Live Note", body: "Instant UI refresh" }) },
+            { id: "ev_timer", name: "CLOCK_TIMER", argumentsJSON: JSON.stringify({ action: "create", durationSeconds: 120, label: "Tea" }) },
+            { id: "ev_rem", name: "REMINDERS_CREATE", argumentsJSON: JSON.stringify({ title: "Ship fix" }) },
+          ],
+        },
+        { text: "Created your note, timer, and reminder.", toolCalls: [] },
+      ],
+    });
+
+    const host = new IosElizaAgentHost({
+      localLlm,
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+
+    const directEvents: IosAgentLiveEvent[] = [];
+    const unsubscribe = host.subscribeLiveEvents((event) => {
+      directEvents.push(event);
+    });
+
+    const feedPromise = Effect.runPromise(
+      Effect.provide(
+        Effect.flatMap(Agent, (agent) => Stream.runCollect(Stream.take(agent.feed("view"), 3))),
+        iosAgentFor(host),
+      ),
+    );
+    const voiceEmpty = await Effect.runPromise(
+      Effect.provide(
+        Effect.flatMap(Agent, (agent) => Stream.runCollect(agent.feed("voice"))),
+        iosAgentFor(host),
+      ),
+    );
+    expect([...voiceEmpty]).toEqual([]);
+
+    await host.request({
+      method: "POST",
+      path: "/api/conversations/conv-live-events/messages",
+      body: { text: "Create a note, set a 2 minute timer, and add a reminder" },
+    });
+
+    const streamedEvents = [...(await feedPromise)];
+    expect(directEvents.map((e) => [e.domain, e.action])).toEqual([
+      ["notes", "NOTES_CREATE"],
+      ["clock", "CLOCK_TIMER"],
+      ["reminders", "REMINDERS_CREATE"],
+    ]);
+    expect(streamedEvents).toHaveLength(3);
+    expect(isDomainRefreshEvent(streamedEvents[0], "notes")).toBe(true);
+    expect(isDomainRefreshEvent(streamedEvents[1], "clock")).toBe(true);
+    expect(isDomainRefreshEvent(streamedEvents[2], "reminders")).toBe(true);
+    expect(isDomainRefreshEvent(streamedEvents[0], "clock")).toBe(false);
+
+    directEvents.length = 0;
+    await host.request({ method: "PUT", path: "/api/alpha/clock", body: { timers: [], alarms: [] } });
+    expect(directEvents).toHaveLength(0);
+
+    await host.request({
+      method: "POST",
+      path: "/api/notes/interact",
+      body: { capability: "create-note", params: { title: "REST Note", body: "via route" } },
+    });
+    expect(directEvents.map((e) => [e.domain, e.action])).toEqual([["notes", "create-note"]]);
+
+    unsubscribe();
+    directEvents.length = 0;
+    await host.request({
+      method: "POST",
+      path: "/api/notes/interact",
+      body: { capability: "create-note", params: { title: "After Unsub", body: "" } },
+    });
+    expect(directEvents).toHaveLength(0);
   });
 });
