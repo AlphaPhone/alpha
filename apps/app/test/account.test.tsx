@@ -1311,7 +1311,7 @@ describe("Account", () => {
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Qwen 3.5 4B · Local Metal");
         expect(document.querySelector('[data-testid="ios-voice-toggle"]')?.getAttribute("aria-expanded")).toBe("false");
-        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Apple Neural Voice");
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Apple Voice");
       });
       expect(document.querySelector('[data-testid="ios-voice-panel"]')).toBeNull();
       expect(document.body.textContent).not.toContain("db6b0ed5-d5d3-463d-ae85-518a07d3c2b4");
@@ -1389,7 +1389,8 @@ describe("Account", () => {
       await drawn(() => { voiceToggle.click(); });
       const voicePanel = document.querySelector('[data-testid="ios-voice-panel"]') as HTMLElement;
       expect(voicePanel).not.toBeNull();
-      const cartesiaBtn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent === "Cartesia Sonic");
+      const voicePicker = voicePanel.querySelector('[data-testid="ios-voice-engine-picker"]') as HTMLElement;
+      const cartesiaBtn = Array.from(voicePicker.querySelectorAll("button")).find((btn) => btn.textContent === "Cartesia");
       await drawn(() => { cartesiaBtn?.click(); });
       expect(voicePanel.textContent).toContain("Alpha Default");
       expect(document.getElementById("ios-direct-voice-id")).toBeNull();
@@ -1410,6 +1411,8 @@ describe("Account", () => {
       });
       expect(savedVoicePayloads[0]).toMatchObject({
         enabled: true,
+        provider: "cartesia",
+        preferredProvider: "cartesia",
         apiKey: "sk_car_secret_voice_4321",
         modelId: "sonic-3.6",
         voiceId: "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4",
@@ -1432,11 +1435,490 @@ describe("Account", () => {
 
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Qwen 3.5 4B · Local Metal");
-        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Apple Neural Voice");
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Apple Voice");
       });
     } finally {
       await drawn(() => statusRoot.unmount());
       statusHost.remove();
+      if (prevAlphaIos === undefined) delete cap.__alphaIOS;
+      else cap.__alphaIOS = prevAlphaIos;
+      if (prevHeaders === undefined) delete cap.PluginHeaders;
+      else cap.PluginHeaders = prevHeaders;
+      if (prevPromise === undefined) delete cap.nativePromise;
+      else cap.nativePromise = prevPromise;
+      if (prevCallback === undefined) delete cap.nativeCallback;
+      else cap.nativeCallback = prevCallback;
+      for (const dispose of disposers.splice(0)) await dispose();
+    }
+  });
+
+  it("manages iOS 4-way Voice settings across Neural (download, progress, cancel, voice pills, preview, delete), Apple compact hint, Cartesia, and OpenAI TTS (spec/app/account/provider.md, \"Story: Use my own key\")", async () => {
+    saveIosAgentHostConfig({ mode: "on-device", remoteUrl: "", hasToken: false });
+    saveIosPairedMacName("");
+
+    const { alpha } = await bootAccount({ signedIn: false });
+
+    const cap = (globalThis as {
+      Capacitor?: {
+        __alphaIOS?: boolean;
+        PluginHeaders?: { name: string; methods: { name: string; rtype?: string }[] }[];
+        nativePromise?: (plugin: string, method: string, args: unknown) => Promise<unknown>;
+        nativeCallback?: (plugin: string, method: string, args: { eventName?: string; callbackId?: string }, hear?: (data: unknown) => void) => string;
+      };
+    }).Capacitor!;
+    const prevAlphaIos = cap.__alphaIOS;
+    const prevHeaders = cap.PluginHeaders;
+    const prevPromise = cap.nativePromise;
+    const prevCallback = cap.nativeCallback;
+
+    let localVoiceProgressListener: ((data: unknown) => void) | undefined;
+    let localVoiceStatus = {
+      available: true,
+      installed: false,
+      downloading: false,
+      progress: 0,
+      statusText: "Not downloaded",
+      activeEngine: "none",
+      activeVoiceId: "af_heart",
+      voices: [
+        { id: "af_heart", label: "Heart (Warm US Female)", downloaded: false, sizeBytes: 522_240 },
+        { id: "af_bella", label: "Bella (Clear US Female)", downloaded: false, sizeBytes: 522_240 },
+        { id: "af_sarah", label: "Sarah (Calm US Female)", downloaded: false, sizeBytes: 522_240 },
+        { id: "af_sky", label: "Sky (Bright US Female)", downloaded: false, sizeBytes: 522_240 },
+        { id: "am_puck", label: "Puck (Natural US Male)", downloaded: false, sizeBytes: 522_240 },
+        { id: "am_michael", label: "Michael (Warm US Male)", downloaded: false, sizeBytes: 522_240 },
+        { id: "am_adam", label: "Adam (Deep US Male)", downloaded: false, sizeBytes: 522_240 },
+      ],
+      sileroVadInstalled: false,
+      totalInstalledBytes: 0,
+      bundleSizeBytes: 169_789_682,
+    };
+    let voiceConfig = {
+      enabled: false,
+      configured: false,
+      provider: "apple" as "auto" | "local_neural" | "apple" | "cartesia" | "openai",
+      preferredProvider: "auto" as "auto" | "local_neural" | "apple" | "cartesia" | "openai",
+      modelId: "sonic-3.5",
+      voiceId: "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4",
+      maskedKey: "",
+      openaiVoice: "coral",
+      openAiVoiceId: "coral",
+      openAiModelId: "gpt-4o-mini-tts",
+      openAiFallbackKeyAvailable: true,
+      activeVoiceQuality: "compact" as "premium" | "enhanced" | "compact",
+      appleVoiceName: "Samantha",
+      sileroVadActive: false,
+      vadEngine: "rms",
+      highFidelityPlayback: true,
+      localNeuralAvailable: true,
+      localNeuralDownloaded: false,
+      localNeuralEngine: "",
+    };
+
+    const downloadedVoiceIds: string[] = [];
+    const selectedVoiceIds: string[] = [];
+    const previewedVoiceIds: string[] = [];
+    let cancelCount = 0;
+    let deleteCount = 0;
+    const savedVoicePayloads: Array<Record<string, unknown>> = [];
+
+    cap.__alphaIOS = true;
+    cap.PluginHeaders = [
+      ...(prevHeaders ?? []).filter((header) => !["ElizaLocalLlm", "ElizaDirectLlm", "ElizaDirectVoice", "AlphaLocalVoice"].includes(header.name)),
+      {
+        name: "ElizaLocalLlm",
+        methods: [
+          { name: "getCatalog", rtype: "promise" },
+          { name: "getStatus", rtype: "promise" },
+          { name: "addListener" },
+          { name: "removeListener" },
+        ],
+      },
+      {
+        name: "ElizaDirectLlm",
+        methods: [
+          { name: "getConfig", rtype: "promise" },
+        ],
+      },
+      {
+        name: "ElizaDirectVoice",
+        methods: [
+          { name: "getVoiceConfig", rtype: "promise" },
+          { name: "saveVoiceConfig", rtype: "promise" },
+          { name: "getDirectVoiceConfig", rtype: "promise" },
+          { name: "setDirectVoiceConfig", rtype: "promise" },
+        ],
+      },
+      {
+        name: "AlphaLocalVoice",
+        methods: [
+          { name: "getLocalVoiceStatus", rtype: "promise" },
+          { name: "downloadLocalVoice", rtype: "promise" },
+          { name: "cancelLocalVoiceDownload", rtype: "promise" },
+          { name: "selectLocalVoice", rtype: "promise" },
+          { name: "previewLocalVoice", rtype: "promise" },
+          { name: "deleteLocalVoice", rtype: "promise" },
+          { name: "addListener" },
+          { name: "removeListener" },
+        ],
+      },
+    ];
+
+    cap.nativePromise = (pluginName, method, args) => {
+      const payload = (typeof args === "object" && args !== null ? args : {}) as Record<string, unknown>;
+      if (pluginName === "ElizaLocalLlm") {
+        if (method === "getCatalog") {
+          return Promise.resolve({
+            models: [],
+            deviceRamBytes: 8 * 1024 * 1024 * 1024,
+            freeDiskBytes: 32 * 1024 * 1024 * 1024,
+            engineAvailable: true,
+            activeModelId: null,
+            activeEmbeddingModelId: null,
+          });
+        }
+        if (method === "getStatus") {
+          return Promise.resolve({
+            engineAvailable: true,
+            activeModelId: null,
+            activeEmbeddingModelId: null,
+            state: "idle",
+            loadingProgress: 0,
+            error: null,
+          });
+        }
+        return Promise.resolve({ ok: true });
+      }
+      if (pluginName === "ElizaDirectLlm") {
+        return Promise.resolve({
+          enabled: false,
+          configured: false,
+          provider: "openai",
+          baseUrl: "https://api.openai.com/v1",
+          model: "gpt-4o-mini",
+          maskedKey: "",
+        });
+      }
+      if (pluginName === "AlphaLocalVoice") {
+        if (method === "getLocalVoiceStatus") {
+          return Promise.resolve({ ...localVoiceStatus, voices: [...localVoiceStatus.voices] });
+        }
+        if (method === "downloadLocalVoice") {
+          const voiceId = typeof payload.voiceId === "string" ? payload.voiceId : "af_heart";
+          downloadedVoiceIds.push(voiceId);
+          localVoiceStatus = {
+            ...localVoiceStatus,
+            downloading: true,
+            progress: 0.12,
+            statusText: "Downloading Kokoro-82M (12%)...",
+          };
+          return Promise.resolve({ ok: true, started: true, voiceId, status: { ...localVoiceStatus } });
+        }
+        if (method === "cancelLocalVoiceDownload") {
+          cancelCount += 1;
+          localVoiceStatus = {
+            ...localVoiceStatus,
+            downloading: false,
+            progress: 0.12,
+            statusText: "Download paused",
+          };
+          return Promise.resolve({ ok: true, cancelled: true, status: { ...localVoiceStatus } });
+        }
+        if (method === "selectLocalVoice") {
+          const voiceId = typeof payload.voiceId === "string" ? payload.voiceId : "af_heart";
+          selectedVoiceIds.push(voiceId);
+          localVoiceStatus = {
+            ...localVoiceStatus,
+            installed: true,
+            downloading: false,
+            activeEngine: "kokoro",
+            activeVoiceId: voiceId,
+            voices: localVoiceStatus.voices.map((v) => (v.id === voiceId ? { ...v, downloaded: true } : v)),
+          };
+          voiceConfig = {
+            ...voiceConfig,
+            configured: true,
+            provider: "local_neural",
+            preferredProvider: "local_neural",
+            modelId: "kokoro-82m-v1.0",
+            voiceId,
+            sileroVadActive: true,
+            vadEngine: "silero-vad-v5",
+            localNeuralDownloaded: true,
+            localNeuralEngine: "kokoro-82m",
+          };
+          return Promise.resolve({ ok: true, status: { ...localVoiceStatus }, config: { ...voiceConfig } });
+        }
+        if (method === "previewLocalVoice") {
+          const voiceId = typeof payload.voiceId === "string" ? payload.voiceId : "af_heart";
+          previewedVoiceIds.push(voiceId);
+          return Promise.resolve({ ok: true, playbackId: "preview-1", status: { ...localVoiceStatus } });
+        }
+        if (method === "deleteLocalVoice") {
+          deleteCount += 1;
+          localVoiceStatus = {
+            ...localVoiceStatus,
+            installed: false,
+            downloading: false,
+            progress: 0,
+            statusText: "Not downloaded",
+            activeEngine: "none",
+            sileroVadInstalled: false,
+            totalInstalledBytes: 0,
+            voices: localVoiceStatus.voices.map((v) => ({ ...v, downloaded: false })),
+          };
+          voiceConfig = {
+            ...voiceConfig,
+            configured: false,
+            provider: "apple",
+            preferredProvider: "auto",
+            sileroVadActive: false,
+            vadEngine: "rms",
+            localNeuralDownloaded: false,
+            localNeuralEngine: "",
+          };
+          return Promise.resolve({ ok: true, status: { ...localVoiceStatus }, config: { ...voiceConfig } });
+        }
+      }
+      if (pluginName === "ElizaDirectVoice") {
+        if (method === "getVoiceConfig" || method === "getDirectVoiceConfig") {
+          return Promise.resolve({ ...voiceConfig });
+        }
+        if (method === "saveVoiceConfig" || method === "setDirectVoiceConfig") {
+          savedVoicePayloads.push(payload);
+          const clearKey = payload.clearKey === true;
+          const nextKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
+          const nextPref = (typeof payload.preferredProvider === "string"
+            ? payload.preferredProvider
+            : typeof payload.provider === "string"
+              ? payload.provider
+              : voiceConfig.preferredProvider) as typeof voiceConfig.preferredProvider;
+          const nextEnabled = clearKey ? false : (typeof payload.enabled === "boolean" ? payload.enabled : voiceConfig.enabled);
+          const nextOpenAiVoice = typeof payload.openaiVoice === "string" && payload.openaiVoice.trim() !== ""
+            ? payload.openaiVoice.trim()
+            : (nextPref === "openai" && typeof payload.voiceId === "string" && payload.voiceId.trim() !== ""
+                ? payload.voiceId.trim()
+                : voiceConfig.openaiVoice);
+          const nextMasked = clearKey
+            ? ""
+            : nextKey !== ""
+              ? `${nextKey.slice(0, 4)}...${nextKey.slice(-4)}`
+              : voiceConfig.maskedKey;
+          const nextProvider: typeof voiceConfig.provider = nextPref === "apple"
+            ? "apple"
+            : nextPref === "openai" && nextEnabled && (nextKey !== "" || voiceConfig.openAiFallbackKeyAvailable || nextMasked.startsWith("sk-"))
+              ? "openai"
+              : nextPref === "cartesia" && nextEnabled && (nextKey !== "" || (nextMasked !== "" && !nextMasked.startsWith("sk-")))
+                ? "cartesia"
+                : nextPref === "local_neural" && localVoiceStatus.installed
+                  ? "local_neural"
+                  : localVoiceStatus.installed
+                    ? "local_neural"
+                    : "apple";
+          voiceConfig = {
+            ...voiceConfig,
+            enabled: nextEnabled,
+            configured: nextProvider === "local_neural" || nextProvider === "openai" || nextProvider === "cartesia",
+            provider: nextProvider,
+            preferredProvider: nextPref,
+            modelId: typeof payload.modelId === "string" && payload.modelId.trim() !== "" ? payload.modelId : voiceConfig.modelId,
+            voiceId: nextProvider === "openai"
+              ? nextOpenAiVoice
+              : typeof payload.voiceId === "string" && payload.voiceId.trim() !== ""
+                ? payload.voiceId
+                : voiceConfig.voiceId,
+            maskedKey: nextMasked,
+            openaiVoice: nextOpenAiVoice,
+            openAiVoiceId: nextOpenAiVoice,
+          };
+          return Promise.resolve({ ok: true, config: { ...voiceConfig } });
+        }
+      }
+      return prevPromise ? prevPromise(pluginName, method, args) : Promise.reject(new Error(`${pluginName}.${method} unimplemented`));
+    };
+    cap.nativeCallback = (pluginName, method, args, hear) => {
+      if (pluginName === "AlphaLocalVoice" && args?.eventName === "localVoiceDownloadProgress") {
+        localVoiceProgressListener = hear;
+        return "ios-local-voice-progress-listener";
+      }
+      if (pluginName === "ElizaLocalLlm" || pluginName === "ElizaDirectLlm") return "ios-voice-test-listener";
+      return prevCallback ? prevCallback(pluginName, method, args, hear) : "";
+    };
+
+    try {
+      await drawn(() => alpha.runtime.runPromise(openAccount()));
+      await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
+
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-voice-toggle"]')?.getAttribute("aria-expanded")).toBe("false");
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Apple Voice");
+      });
+
+      const voiceToggle = document.querySelector('[data-testid="ios-voice-toggle"]') as HTMLElement;
+      await drawn(() => { voiceToggle.click(); });
+      const voicePanel = document.querySelector('[data-testid="ios-voice-panel"]') as HTMLElement;
+      const picker = voicePanel.querySelector('[data-testid="ios-voice-engine-picker"]') as HTMLElement;
+      const segmentLabels = Array.from(picker.querySelectorAll("button")).map((btn) => btn.textContent);
+      expect(segmentLabels).toEqual(["Neural", "Apple", "Cartesia", "OpenAI"]);
+
+      expect(document.querySelector('[data-testid="ios-voice-apple-panel"]')?.textContent).toContain("Wideband AVSpeechSynthesizer");
+      expect(document.querySelector('[data-testid="ios-voice-apple-compact-tip"]')?.textContent).toContain(
+        "For richer offline speech, use Neural (Local) or install a Premium voice in iOS Settings → Accessibility → Spoken Content.",
+      );
+
+      const neuralTab = Array.from(picker.querySelectorAll("button")).find((btn) => btn.textContent === "Neural");
+      const appleTab = Array.from(picker.querySelectorAll("button")).find((btn) => btn.textContent === "Apple");
+      const openAiTab = Array.from(picker.querySelectorAll("button")).find((btn) => btn.textContent === "OpenAI");
+
+      await drawn(() => { neuralTab?.click(); });
+      expect(document.querySelector('[data-testid="ios-voice-neural-install"]')?.textContent).toContain("Offline · 24 kHz · Zero API key");
+      const downloadBtn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent === "Download Neural Voice");
+      expect(downloadBtn).toBeDefined();
+      await drawn(() => { downloadBtn?.click(); });
+      expect(downloadedVoiceIds).toEqual(["af_heart"]);
+
+      await drawn(() => {
+        localVoiceProgressListener?.({
+          progress: 0.42,
+          percent: 42,
+          statusText: "Downloading Kokoro-82M (42%)...",
+          state: "downloading",
+          phase: "downloading",
+        });
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-voice-neural-downloading"]')?.textContent).toContain("42%");
+      });
+
+      const cancelDownloadBtn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent === "Cancel");
+      await drawn(() => { cancelDownloadBtn?.click(); });
+      await vi.waitFor(() => {
+        expect(cancelCount).toBe(1);
+        expect(document.querySelector('[data-testid="ios-voice-neural-install"]')).not.toBeNull();
+      });
+
+      const downloadAgainBtn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent === "Download Neural Voice");
+      await drawn(() => { downloadAgainBtn?.click(); });
+      localVoiceStatus = {
+        ...localVoiceStatus,
+        installed: true,
+        downloading: false,
+        progress: 1,
+        statusText: "Ready (Kokoro-82M)",
+        activeEngine: "kokoro",
+        activeVoiceId: "af_heart",
+        sileroVadInstalled: true,
+        totalInstalledBytes: 169_789_682,
+        voices: localVoiceStatus.voices.map((v) => (v.id === "af_heart" ? { ...v, downloaded: true } : v)),
+      };
+      voiceConfig = {
+        ...voiceConfig,
+        configured: true,
+        provider: "local_neural",
+        preferredProvider: "local_neural",
+        modelId: "kokoro-82m-v1.0",
+        voiceId: "af_heart",
+        sileroVadActive: true,
+        vadEngine: "silero-vad-v5",
+        localNeuralDownloaded: true,
+        localNeuralEngine: "kokoro-82m",
+      };
+      await drawn(() => {
+        localVoiceProgressListener?.({
+          progress: 1,
+          percent: 100,
+          statusText: "Ready (Kokoro-82M)",
+          state: "completed",
+          phase: "completed",
+          status: { ...localVoiceStatus },
+          voiceConfig: { ...voiceConfig },
+        });
+      });
+
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Kokoro Neural · Heart");
+        const installedPanel = document.querySelector('[data-testid="ios-voice-neural-installed"]');
+        expect(installedPanel).not.toBeNull();
+        for (const voiceName of ["Heart", "Bella", "Sarah", "Sky", "Puck", "Michael", "Adam"]) {
+          expect(installedPanel?.textContent).toContain(voiceName);
+        }
+      });
+
+      const bellaBtn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent === "Bella");
+      await drawn(() => { bellaBtn?.click(); });
+      await vi.waitFor(() => {
+        expect(selectedVoiceIds).toContain("af_bella");
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Kokoro Neural · Bella");
+      });
+
+      const previewBtn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent?.includes("Preview"));
+      await drawn(() => { previewBtn?.click(); });
+      await vi.waitFor(() => {
+        expect(previewedVoiceIds).toContain("af_bella");
+      });
+
+      await drawn(() => { openAiTab?.click(); });
+      const openAiPanel = document.querySelector('[data-testid="ios-voice-openai-panel"]') as HTMLElement;
+      expect(openAiPanel).not.toBeNull();
+      for (const chip of ["coral", "marin", "alloy", "nova"]) {
+        expect(openAiPanel.textContent).toContain(chip);
+      }
+      const openAiKeyInput = document.getElementById("ios-direct-voice-openai-key") as HTMLInputElement;
+      expect(openAiKeyInput.placeholder).toBe("Optional if OpenAI LLM key is saved");
+      expect(openAiPanel.textContent).toContain("Using saved OpenAI LLM key");
+
+      const novaBtn = Array.from(openAiPanel.querySelectorAll("button")).find((btn) => btn.textContent === "nova");
+      await drawn(() => { novaBtn?.click(); });
+      const saveOpenAiBtn = Array.from(openAiPanel.querySelectorAll("button")).find((btn) => btn.textContent === "Save");
+      await drawn(() => { saveOpenAiBtn?.click(); });
+
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("OpenAI · nova");
+      });
+      expect(savedVoicePayloads.at(-1)).toMatchObject({
+        enabled: true,
+        provider: "openai",
+        preferredProvider: "openai",
+        modelId: "gpt-4o-mini-tts",
+        voiceId: "nova",
+        openaiVoice: "nova",
+      });
+
+      await fill("OpenAI Voice API Key", "sk-openai-voice-secret-8888");
+      const marinBtn = Array.from(openAiPanel.querySelectorAll("button")).find((btn) => btn.textContent === "marin");
+      await drawn(() => { marinBtn?.click(); });
+      const saveOpenAiAgainBtn = Array.from(openAiPanel.querySelectorAll("button")).find((btn) => btn.textContent === "Save");
+      await drawn(() => { saveOpenAiAgainBtn?.click(); });
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("OpenAI · marin");
+        expect(openAiPanel.textContent).toContain("Saved in Keychain: sk-o...8888");
+      });
+
+      const allStorage = Array.from({ length: globalThis.localStorage.length }, (_, idx) => {
+        const key = globalThis.localStorage.key(idx);
+        return key ? (globalThis.localStorage.getItem(key) ?? "") : "";
+      }).join("\n");
+      expect(allStorage).not.toContain("sk-openai-voice-secret-8888");
+
+      const clearOpenAiBtn = Array.from(openAiPanel.querySelectorAll("button")).find((btn) => btn.textContent === "Clear");
+      await drawn(() => { clearOpenAiBtn?.click(); });
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Kokoro Neural · Bella");
+      });
+
+      await drawn(() => { neuralTab?.click(); });
+      const deleteNeuralBtn = voicePanel.querySelector<HTMLButtonElement>('button[aria-label="Delete Neural Voice"]');
+      expect(deleteNeuralBtn).not.toBeNull();
+      await drawn(() => { deleteNeuralBtn?.click(); });
+      await vi.waitFor(() => {
+        expect(deleteCount).toBe(1);
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Apple Voice");
+        expect(document.querySelector('[data-testid="ios-voice-neural-install"]')).not.toBeNull();
+      });
+
+      await drawn(() => { appleTab?.click(); });
+      expect(document.querySelector('[data-testid="ios-voice-apple-compact-tip"]')).not.toBeNull();
+    } finally {
       if (prevAlphaIos === undefined) delete cap.__alphaIOS;
       else cap.__alphaIOS = prevAlphaIos;
       if (prevHeaders === undefined) delete cap.PluginHeaders;

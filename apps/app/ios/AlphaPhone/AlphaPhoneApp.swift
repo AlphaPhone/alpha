@@ -3,6 +3,7 @@ import WebKit
 import ElizaMemoryGraphCore
 import ElizaPhotoGraphCore
 import ElizaSafariExtensionCore
+import ElizaLocalVoice
 
 @MainActor
 final class AlphaAppearanceStore: ObservableObject {
@@ -29,6 +30,9 @@ struct AlphaPhoneIOSApp: App {
         self.demoSeed = isDemoSeed
         PlaceGeofenceEngine.shared.registerBackgroundTask()
         PlaceGeofenceEngine.shared.scheduleOvernightScan()
+        Task {
+            _ = await ElizaLocalVoiceManager.shared.bootstrapIfInstalled()
+        }
         if isDemoSeed {
             Task {
                 _ = try? await ScreenshotScanner.shared.runLiveVisionOCRSamplePack()

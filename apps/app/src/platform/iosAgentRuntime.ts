@@ -351,26 +351,141 @@ export interface ElizaDirectLlmPlugin {
   ): Promise<{ remove(): Promise<void> }>;
 }
 
-/** Keychain-backed Direct-Key Cartesia neural TTS configuration returned by `ElizaDirectVoice.getVoiceConfig()`. */
+/** Voice synthesis provider identifier supported by native iOS `OnDeviceVoiceEngine`. */
+export type ElizaVoiceProvider = "auto" | "local_neural" | "apple" | "cartesia" | "openai";
+
+/** Active Apple speech synthesis voice quality tier reported by `OnDeviceVoiceEngine`. */
+export type ElizaAppleVoiceQuality = "premium" | "enhanced" | "compact";
+
+/** Keychain-backed multi-provider voice configuration returned by `ElizaDirectVoice.getVoiceConfig()`. */
 export interface ElizaDirectVoiceConfig {
   readonly enabled: boolean;
   readonly configured: boolean;
-  readonly provider: "cartesia" | "apple";
+  readonly provider: ElizaVoiceProvider;
+  readonly preferredProvider?: ElizaVoiceProvider;
   readonly modelId: string;
   readonly voiceId: string;
   readonly maskedKey: string;
+  readonly openaiVoice?: string;
+  readonly openAiVoiceId?: string;
+  readonly openAiModelId?: string;
+  readonly openAiFallbackKeyAvailable?: boolean;
+  readonly activeVoiceQuality?: ElizaAppleVoiceQuality;
+  readonly appleVoiceName?: string;
+  readonly sileroVadActive?: boolean;
+  readonly vadEngine?: string;
+  readonly highFidelityPlayback?: boolean;
+  readonly localNeuralAvailable?: boolean;
+  readonly localNeuralDownloaded?: boolean;
+  readonly localNeuralEngine?: string;
+  readonly modernSpeechAvailable?: boolean;
 }
 
-/** Native iOS Direct-Key Cartesia Voice Keychain Capacitor bridge (`ElizaDirectVoice`). */
+/** Options accepted by `ElizaDirectVoice.saveVoiceConfig()` and `setDirectVoiceConfig()`. */
+export interface ElizaDirectVoiceSaveOptions {
+  readonly enabled?: boolean;
+  readonly provider?: ElizaVoiceProvider;
+  readonly preferredProvider?: ElizaVoiceProvider;
+  readonly apiKey?: string;
+  readonly clearKey?: boolean;
+  readonly modelId?: string;
+  readonly voiceId?: string;
+  readonly openaiVoice?: string;
+  readonly openAiVoiceId?: string;
+  readonly highFidelityPlayback?: boolean;
+}
+
+/** Native iOS Multi-Provider Voice Keychain Capacitor bridge (`ElizaDirectVoice`). */
 export interface ElizaDirectVoicePlugin {
   getVoiceConfig(): Promise<ElizaDirectVoiceConfig>;
-  saveVoiceConfig(options: {
-    readonly enabled?: boolean;
-    readonly apiKey?: string;
-    readonly clearKey?: boolean;
-    readonly modelId?: string;
+  saveVoiceConfig(options: ElizaDirectVoiceSaveOptions): Promise<{
+    readonly ok: boolean;
+    readonly config: ElizaDirectVoiceConfig;
+    readonly error?: string;
+  }>;
+  getDirectVoiceConfig?(): Promise<ElizaDirectVoiceConfig>;
+  setDirectVoiceConfig?(options: ElizaDirectVoiceSaveOptions): Promise<{
+    readonly ok: boolean;
+    readonly config: ElizaDirectVoiceConfig;
+    readonly error?: string;
+  }>;
+}
+
+/** Single Kokoro or Paradee voice preset entry inside `ElizaLocalVoiceStatus.voices`. */
+export interface ElizaLocalVoicePresetEntry {
+  readonly id: string;
+  readonly label: string;
+  readonly downloaded: boolean;
+  readonly sizeBytes: number;
+}
+
+/** On-device Kokoro-82M neural TTS and Silero VAD status returned by `AlphaLocalVoice.getLocalVoiceStatus()`. */
+export interface ElizaLocalVoiceStatus {
+  readonly available: boolean;
+  readonly installed: boolean;
+  readonly downloading: boolean;
+  readonly progress: number;
+  readonly statusText: string;
+  readonly activeEngine: string;
+  readonly activeVoiceId: string;
+  readonly voices: ReadonlyArray<ElizaLocalVoicePresetEntry>;
+  readonly sileroVadInstalled: boolean;
+  readonly totalInstalledBytes: number;
+  readonly bundleSizeBytes: number;
+}
+
+/** Live download progress event emitted on `AlphaLocalVoice` (`localVoiceDownloadProgress`). */
+export interface ElizaLocalVoiceDownloadProgressEvent {
+  readonly progress?: number;
+  readonly percent?: number;
+  readonly statusText?: string;
+  readonly bytesDownloaded?: number;
+  readonly totalBytes?: number;
+  readonly currentAssetId?: string;
+  readonly state?: string;
+  readonly phase?: string;
+  readonly error?: string | null;
+  readonly status?: ElizaLocalVoiceStatus;
+  readonly voiceConfig?: ElizaDirectVoiceConfig;
+}
+
+/** Native iOS on-device Kokoro-82M neural voice Capacitor bridge (`AlphaLocalVoice`). */
+export interface AlphaLocalVoicePlugin {
+  getLocalVoiceStatus(): Promise<ElizaLocalVoiceStatus>;
+  downloadLocalVoice(options?: { readonly voiceId?: string }): Promise<{
+    readonly ok: boolean;
+    readonly started?: boolean;
     readonly voiceId?: string;
-  }): Promise<{ readonly ok: boolean; readonly config: ElizaDirectVoiceConfig; readonly error?: string }>;
+    readonly status?: ElizaLocalVoiceStatus;
+    readonly error?: string;
+  }>;
+  cancelLocalVoiceDownload(): Promise<{
+    readonly ok: boolean;
+    readonly cancelled?: boolean;
+    readonly status?: ElizaLocalVoiceStatus;
+  }>;
+  selectLocalVoice(options: { readonly voiceId: string }): Promise<{
+    readonly ok: boolean;
+    readonly status?: ElizaLocalVoiceStatus;
+    readonly config?: ElizaDirectVoiceConfig;
+    readonly error?: string;
+  }>;
+  previewLocalVoice(options: { readonly voiceId: string; readonly text?: string }): Promise<{
+    readonly ok: boolean;
+    readonly playbackId?: string;
+    readonly status?: ElizaLocalVoiceStatus;
+    readonly error?: string;
+  }>;
+  deleteLocalVoice(): Promise<{
+    readonly ok: boolean;
+    readonly status?: ElizaLocalVoiceStatus;
+    readonly config?: ElizaDirectVoiceConfig;
+    readonly error?: string;
+  }>;
+  addListener(
+    eventName: "localVoiceDownloadProgress",
+    listener: (payload: ElizaLocalVoiceDownloadProgressEvent) => void,
+  ): Promise<{ remove(): Promise<void> }>;
 }
 
 /** Optional native iOS QR code scanner Capacitor bridge (`ElizaQrScanner`). */
@@ -507,6 +622,28 @@ function isNativePluginAvailable(name: string): boolean {
   return true;
 }
 
+function hasNativePluginMethod(pluginName: string, methodName: string): boolean {
+  const cap = (globalThis as {
+    Capacitor?: {
+      isNativePlatform?: () => boolean;
+      PluginHeaders?: ReadonlyArray<{
+        readonly name?: string;
+        readonly methods?: ReadonlyArray<{ readonly name?: string }>;
+      }>;
+    };
+  }).Capacitor;
+  if (!cap?.isNativePlatform?.()) return false;
+  if (!Array.isArray(cap.PluginHeaders)) return false;
+  const headers: ReadonlyArray<{
+    readonly name?: string;
+    readonly methods?: ReadonlyArray<{ readonly name?: string }>;
+  }> = cap.PluginHeaders;
+  const header = headers.find((item) => item.name === pluginName);
+  if (!header || !Array.isArray(header.methods)) return false;
+  const methods: ReadonlyArray<{ readonly name?: string }> = header.methods;
+  return methods.some((method) => method.name === methodName);
+}
+
 const PAIRED_MAC_NAME_STORAGE_KEY = "alpha.ios.eliza.v1.pairedMacName";
 let pairedMacNameMemory = "";
 
@@ -630,6 +767,22 @@ export function hasIosDirectVoiceBridge(): boolean {
 export function getIosDirectVoiceBridge(): ElizaDirectVoicePlugin | undefined {
   if (!hasIosDirectVoiceBridge()) return undefined;
   return capacitorPlugin<ElizaDirectVoicePlugin>("ElizaDirectVoice");
+}
+
+/** Returns true when the native iOS `AlphaLocalVoice` bridge (or local voice methods on `AlphaVoiceCloud`) is registered. */
+export function hasIosLocalVoiceBridge(): boolean {
+  return isNativePluginAvailable("AlphaLocalVoice") || hasNativePluginMethod("AlphaVoiceCloud", "getLocalVoiceStatus");
+}
+
+/** Returns the native iOS `AlphaLocalVoice` Capacitor plugin proxy when available. */
+export function getIosLocalVoiceBridge(): AlphaLocalVoicePlugin | undefined {
+  if (isNativePluginAvailable("AlphaLocalVoice")) {
+    return capacitorPlugin<AlphaLocalVoicePlugin>("AlphaLocalVoice");
+  }
+  if (hasNativePluginMethod("AlphaVoiceCloud", "getLocalVoiceStatus")) {
+    return capacitorPlugin<AlphaLocalVoicePlugin>("AlphaVoiceCloud");
+  }
+  return undefined;
 }
 
 /** Format a clean display label for an active Direct-Key LLM provider and model. */
@@ -1001,8 +1154,31 @@ function formatActiveEngineDisplayName(localModelId: string | undefined, foundat
     : "Apple FoundationModels (On-Device)";
 }
 
+const MODEL_IDENTITY_QUESTION_RE =
+  /\b(?:what|which)\s+(?:(?:is|are)\s+(?:your|the)\s+)?(?:ai\s+)?(?:model|llm|engine|backend|provider)\b|\bwhat(?:'s|s)?\s+(?:your|the)\s+(?:ai\s+)?(?:model|llm|engine|backend|provider)\b|\bpowered\s+by\b|\bwhat\s+(?:are\s+you|model\s+are\s+you)\s+running\b|\b(?:what|which)\s+ai\s+powers\b/i;
+
+const MODEL_IDENTITY_LEAK_RE = /apple\s+foundation\s*models?|foundationmodels|\bfoundation\s+model\b/i;
+
+/** Returns true only when `text` explicitly asks which AI model, LLM, engine, backend, or provider powers Alpha. */
+export function isModelIdentityQuestion(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed === "") return false;
+  return MODEL_IDENTITY_QUESTION_RE.test(trimmed);
+}
+
+function latestUserPromptText(messages: readonly PlannerMessage[], fallbackPrompt: string): string {
+  for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
+    const entry = messages[idx];
+    if (entry?.role === "user" && entry.content.trim() !== "") {
+      return entry.content;
+    }
+  }
+  return fallbackPrompt;
+}
+
 function buildDynamicSystemPrompt(options: {
-  readonly activeModelLabel: string;
+  readonly activeModelLabel?: string;
+  readonly includeModelIdentity?: boolean;
   readonly nowDate: Date;
   readonly availableViews: readonly string[];
 }): string {
@@ -1016,14 +1192,16 @@ function buildDynamicSystemPrompt(options: {
     minute: "2-digit",
   });
   const viewsList = options.availableViews.length > 0 ? options.availableViews.join(",") : DEFAULT_AVAILABLE_VIEWS.join(",");
-  const backendRule =
-    `Only if asked what model or engine you use, answer that you are using ${options.activeModelLabel}; otherwise never mention the model or backend.`;
-  return [
+  const lines = [
     "You are Alpha, the personal assistant on Alpha Phone by Alpha Compute. Be direct, warm, and concise in plain text (no JSON/markup).",
     `Now: ${localNow} (${isoDate}). Views: ${viewsList}.`,
     "Use tools for views, Notes, Clock, Reminders, Calendar, Photos, and Safari. Only confirm actions whose tools ran this turn; never fabricate data.",
-    backendRule,
-  ].join("\n");
+  ];
+  const label = options.activeModelLabel?.trim() ?? "";
+  if (options.includeModelIdentity === true && label !== "") {
+    lines.push(`If asked what AI model powers you, answer that you are using ${label}.`);
+  }
+  return lines.join("\n");
 }
 
 function buildHistoryPlannerMessages(
@@ -1123,19 +1301,25 @@ function formatAssistantToolCallsContent(
 class ToolSafeStreamGate {
   private readonly onToken?: (delta: string) => void;
   private readonly signal?: AbortSignal;
+  private readonly blockModelIdentityLeak: boolean;
   private leadingWs = "";
   private hasNonWhitespace = false;
   private buffering = false;
   private emitted = "";
 
-  constructor(onToken?: (delta: string) => void, signal?: AbortSignal) {
+  constructor(onToken?: (delta: string) => void, signal?: AbortSignal, blockModelIdentityLeak = false) {
     this.onToken = onToken;
     this.signal = signal;
+    this.blockModelIdentityLeak = blockModelIdentityLeak;
   }
 
-  /** Forward safe natural-language deltas live while suppressing tool-call or thought markup. */
+  /** Forward safe natural-language deltas live while suppressing tool-call, thought, or leaked model-identity markup. */
   push(delta: string): void {
     if (!this.onToken || !delta || this.signal?.aborted || this.buffering) return;
+    if (this.blockModelIdentityLeak && MODEL_IDENTITY_LEAK_RE.test(this.emitted + this.leadingWs + delta)) {
+      this.buffering = true;
+      return;
+    }
     if (!this.hasNonWhitespace) {
       const combined = this.leadingWs + delta;
       const trimmedStart = combined.trimStart();
@@ -1736,13 +1920,40 @@ function isGenericGreetingOnly(text: string): boolean {
   return GENERIC_GREETING_ONLY_RE.test(trimmed);
 }
 
-function isPoisonedFallbackMessage(text: string): boolean {
-  return (
+function isPoisonedFallbackMessage(text: string, pairedUserText?: string): boolean {
+  if (
     text.startsWith("Running on-device ElizaOS Core") ||
     text.startsWith("I couldn't answer that directly") ||
     text.startsWith("Apple FoundationModels isn't available on this device/simulator.") ||
     text.startsWith("On-device AI isn't available on this device right now.")
-  );
+  ) {
+    return true;
+  }
+  if (MODEL_IDENTITY_LEAK_RE.test(text)) {
+    return !(pairedUserText !== undefined && isModelIdentityQuestion(pairedUserText));
+  }
+  return false;
+}
+
+function filterCleanHistory(history: readonly IosStoredMessage[], maxHistoryTurns: number): readonly IosStoredMessage[] {
+  const clean: IosStoredMessage[] = [];
+  for (let idx = 0; idx < history.length; idx += 1) {
+    const entry = history[idx];
+    if (!entry || entry.text.trim() === "") continue;
+    if (entry.role === "assistant") {
+      const prev = idx > 0 ? history[idx - 1] : undefined;
+      const pairedUserText = prev?.role === "user" ? prev.text : undefined;
+      if (isPoisonedFallbackMessage(entry.text, pairedUserText)) {
+        const lastClean = clean[clean.length - 1];
+        if (lastClean && lastClean === prev) {
+          clean.pop();
+        }
+        continue;
+      }
+    }
+    clean.push(entry);
+  }
+  return clean.slice(-maxHistoryTurns);
 }
 
 function readActionParams(options: unknown): Record<string, unknown> {
@@ -3000,8 +3211,10 @@ export class IosElizaAgentHost {
       if (directConfig && directConfig.enabled && directConfig.configured) {
         this.activeDirectLlmConfig = directConfig;
         const directLabel = formatDirectLlmEngineLabel(directConfig);
+        const includeDirectModelIdentity = isModelIdentityQuestion(latestUserPromptText(extracted.messages, extracted.prompt));
         const effectiveSystem = extracted.system || buildDynamicSystemPrompt({
           activeModelLabel: directLabel,
+          includeModelIdentity: includeDirectModelIdentity,
           nowDate: new Date(),
           availableViews: DEFAULT_AVAILABLE_VIEWS,
         });
@@ -3046,8 +3259,10 @@ export class IosElizaAgentHost {
       const activeId = typeof localStatus?.activeModelId === "string" ? localStatus.activeModelId.trim() : "";
       if (localStatus?.engineAvailable && activeId !== "") {
         this.activeLocalModelId = activeId;
+        const includeLocalModelIdentity = isModelIdentityQuestion(latestUserPromptText(extracted.messages, extracted.prompt));
         const effectiveSystem = extracted.system || buildDynamicSystemPrompt({
           activeModelLabel: formatActiveEngineDisplayName(activeId),
+          includeModelIdentity: includeLocalModelIdentity,
           nowDate: new Date(),
           availableViews: DEFAULT_AVAILABLE_VIEWS,
         });
@@ -3090,8 +3305,10 @@ export class IosElizaAgentHost {
     if (!this.foundationModel) return "";
 
     const foundationLabel = formatActiveEngineDisplayName(undefined, this.modelStatusCache.engine);
+    const includeFoundationModelIdentity = isModelIdentityQuestion(latestUserPromptText(extracted.messages, extracted.prompt));
     const baseSystem = extracted.system || buildDynamicSystemPrompt({
       activeModelLabel: foundationLabel,
+      includeModelIdentity: includeFoundationModelIdentity,
       nowDate: new Date(),
       availableViews: DEFAULT_AVAILABLE_VIEWS,
     });
@@ -3320,7 +3537,7 @@ export class IosElizaAgentHost {
       const planned = directActive || localActive || foundationAvailable
         ? await this.planTurn({
             rt,
-            history: conv.messages.slice(-12),
+            history: conv.messages.slice(-24),
             userText,
             incomingMemory,
             state,
@@ -3402,20 +3619,20 @@ export class IosElizaAgentHost {
     const hasLargeContext = usingDirectKey || usingLocalGguf;
     const maxHistoryTurns = hasLargeContext ? 8 : 4;
     const maxHistoryChars = hasLargeContext ? 400 : 240;
-    const cleanHistory = input.history
-      .filter((m) => m.text.trim() !== "" && !isPoisonedFallbackMessage(m.text))
-      .slice(-maxHistoryTurns);
+    const cleanHistory = filterCleanHistory(input.history, maxHistoryTurns);
     const currentUserMessage: PlannerMessage = { role: "user", content: input.userText };
     const messages: PlannerMessage[] = [
       ...buildHistoryPlannerMessages(cleanHistory, hasLargeContext, maxHistoryChars),
       currentUserMessage,
     ];
     let turnStartIdx = messages.length - 1;
+    const askModelIdentity = isModelIdentityQuestion(input.userText);
     const activeLabel = this.activeDirectLlmConfig
       ? formatDirectLlmEngineLabel(this.activeDirectLlmConfig)
       : formatActiveEngineDisplayName(this.activeLocalModelId, this.modelStatusCache.engine);
     const systemPrompt = buildDynamicSystemPrompt({
       activeModelLabel: activeLabel,
+      includeModelIdentity: askModelIdentity,
       nowDate: new Date(),
       availableViews: input.availableViews,
     });
@@ -3428,6 +3645,7 @@ export class IosElizaAgentHost {
     let finalReply = "";
     let reachedNaturalStop = false;
     let prevStepCallSignature = "";
+    let leakRetryUsed = false;
 
     const prevSignal = this.activeModelSignal;
     this.activeModelSignal = input.signal;
@@ -3437,13 +3655,14 @@ export class IosElizaAgentHost {
           return { text: finalReply, engine: usedEngine, actionResults };
         }
         const deferMutationReplyStream = step > 0 && executedSummaries.length > 0 && !hasReadToolExecuted;
-        const gate = new ToolSafeStreamGate(input.onToken, input.signal);
+        const stepTemperature = step === 0 && toolSpecs.length > 0 ? 0 : 0.25;
+        const gate = new ToolSafeStreamGate(input.onToken, input.signal, !askModelIdentity);
         let stepOutcome = await this.invokePlannerModelStep({
           rt: input.rt,
           systemPrompt,
           messages,
           tools: toolSpecs,
-          temperature: 0,
+          temperature: stepTemperature,
           stream: input.onToken !== undefined,
           onDelta: deferMutationReplyStream ? () => undefined : (delta) => gate.push(delta),
           signal: input.signal,
@@ -3463,13 +3682,13 @@ export class IosElizaAgentHost {
             }
             break;
           }
-          const compactGate = new ToolSafeStreamGate(input.onToken, input.signal);
+          const compactGate = new ToolSafeStreamGate(input.onToken, input.signal, !askModelIdentity);
           const compactOutcome = await this.invokePlannerModelStep({
             rt: input.rt,
             systemPrompt,
             messages: [currentUserMessage],
             tools: toolSpecs,
-            temperature: 0,
+            temperature: toolSpecs.length > 0 ? 0 : 0.25,
             stream: input.onToken !== undefined,
             onDelta: (delta) => compactGate.push(delta),
             signal: input.signal,
@@ -3483,8 +3702,21 @@ export class IosElizaAgentHost {
           if (compactOutcome.toolCalls.length > 0) {
             stepOutcome = compactOutcome;
           } else if (compactOutcome.text !== "") {
-            compactGate.flushFinal(compactOutcome.text);
-            finalReply = compactOutcome.text;
+            const guarded = await this.finalizeTextWithLeakGuard({
+              rt: input.rt,
+              systemPrompt,
+              candidateText: compactOutcome.text,
+              gate: compactGate,
+              askModelIdentity,
+              leakRetryUsed,
+              retryMessages: [currentUserMessage],
+              retryDirectPrompt: input.userText,
+              onToken: input.onToken,
+              signal: input.signal,
+            });
+            leakRetryUsed = guarded.leakRetryUsed;
+            if (guarded.engine) usedEngine = guarded.engine;
+            finalReply = guarded.text;
             reachedNaturalStop = true;
             break;
           } else if (compactOutcome.finishReason === "guardrail") {
@@ -3508,8 +3740,22 @@ export class IosElizaAgentHost {
               reachedNaturalStop = true;
               break;
             }
-            gate.flushFinal(stepOutcome.text);
-            finalReply = stepOutcome.text;
+            const guarded = await this.finalizeTextWithLeakGuard({
+              rt: input.rt,
+              systemPrompt,
+              candidateText: stepOutcome.text,
+              gate,
+              askModelIdentity,
+              leakRetryUsed,
+              retryMessages: actionResults.length > 0 ? messages.slice(turnStartIdx) : [currentUserMessage],
+              retryDirectPrompt: actionResults.length > 0 ? undefined : input.userText,
+              deterministicFallback: deferMutationReplyStream ? executedSummaries.join(" ") : undefined,
+              onToken: input.onToken,
+              signal: input.signal,
+            });
+            leakRetryUsed = guarded.leakRetryUsed;
+            if (guarded.engine) usedEngine = guarded.engine;
+            finalReply = guarded.text;
             reachedNaturalStop = true;
             break;
           }
@@ -3576,32 +3822,21 @@ export class IosElizaAgentHost {
       }
 
       if (!reachedNaturalStop && !input.signal?.aborted && actionResults.length > 0) {
-        const turnMessages = messages.slice(turnStartIdx);
-        const summaryContext = hasLargeContext ? messages : turnMessages;
-        const summaryMessages: PlannerMessage[] = [
-          ...summaryContext,
-          { role: "user", content: "Summarize the completed actions and findings above concisely for the user." },
-        ];
-        const deferSummaryStream = executedSummaries.length > 0 && !hasReadToolExecuted;
-        const summaryGate = new ToolSafeStreamGate(input.onToken, input.signal);
-        const summaryStep = await this.invokePlannerModelStep({
+        const summarized = await this.runPostLoopSummaryStep({
           rt: input.rt,
           systemPrompt,
-          messages: summaryMessages,
-          tools: [],
-          temperature: 0.2,
-          stream: input.onToken !== undefined,
-          onDelta: deferSummaryStream ? () => undefined : (delta) => summaryGate.push(delta),
+          messages,
+          turnStartIdx,
+          hasLargeContext,
+          executedSummaries,
+          hasReadToolExecuted,
+          askModelIdentity,
+          leakRetryUsed,
+          onToken: input.onToken,
           signal: input.signal,
         });
-        if (summaryStep.engine) usedEngine = summaryStep.engine;
-        if (summaryStep.text !== "" && !(deferSummaryStream && isGenericGreetingOnly(summaryStep.text))) {
-          summaryGate.flushFinal(summaryStep.text);
-          finalReply = summaryStep.text;
-        } else if (executedSummaries.length > 0) {
-          finalReply = executedSummaries.join(" ");
-          input.onToken?.(finalReply);
-        }
+        if (summarized.engine) usedEngine = summarized.engine;
+        finalReply = summarized.text;
       }
     } finally {
       this.activeModelSignal = prevSignal;
@@ -3617,6 +3852,96 @@ export class IosElizaAgentHost {
       input.onToken?.(finalReply);
     }
     return { text: finalReply, engine: usedEngine, actionResults, ...(toolTrace.length > 0 ? { toolTrace } : {}) };
+  }
+
+  private async finalizeTextWithLeakGuard(input: {
+    readonly rt: AgentRuntime;
+    readonly systemPrompt: string;
+    readonly candidateText: string;
+    readonly gate: ToolSafeStreamGate;
+    readonly askModelIdentity: boolean;
+    readonly leakRetryUsed: boolean;
+    readonly retryMessages: readonly PlannerMessage[];
+    readonly retryDirectPrompt?: string;
+    readonly deterministicFallback?: string;
+    readonly onToken?: (delta: string) => void;
+    readonly signal?: AbortSignal;
+  }): Promise<{ readonly text: string; readonly engine?: string; readonly leakRetryUsed: boolean }> {
+    if (!input.askModelIdentity && !input.leakRetryUsed && MODEL_IDENTITY_LEAK_RE.test(input.candidateText)) {
+      if (input.deterministicFallback && input.deterministicFallback !== "") {
+        if (input.gate.streamed === "") input.onToken?.(input.deterministicFallback);
+        return { text: input.deterministicFallback, leakRetryUsed: true };
+      }
+      const retryOnToken = input.gate.streamed === "" ? input.onToken : undefined;
+      const recovered = await this.runModelIdentityLeakCleanRetry(
+        input.rt,
+        input.systemPrompt,
+        input.retryMessages,
+        input.retryDirectPrompt,
+        retryOnToken,
+        input.signal,
+      );
+      if (recovered.text !== "") {
+        return { text: recovered.text, ...(recovered.engine ? { engine: recovered.engine } : {}), leakRetryUsed: true };
+      }
+      input.gate.flushFinal(input.candidateText);
+      return { text: input.candidateText, ...(recovered.engine ? { engine: recovered.engine } : {}), leakRetryUsed: true };
+    }
+    input.gate.flushFinal(input.candidateText);
+    return { text: input.candidateText, leakRetryUsed: input.leakRetryUsed };
+  }
+
+  private async runPostLoopSummaryStep(input: {
+    readonly rt: AgentRuntime;
+    readonly systemPrompt: string;
+    readonly messages: readonly PlannerMessage[];
+    readonly turnStartIdx: number;
+    readonly hasLargeContext: boolean;
+    readonly executedSummaries: readonly string[];
+    readonly hasReadToolExecuted: boolean;
+    readonly askModelIdentity: boolean;
+    readonly leakRetryUsed: boolean;
+    readonly onToken?: (delta: string) => void;
+    readonly signal?: AbortSignal;
+  }): Promise<{ readonly text: string; readonly engine?: string }> {
+    const turnMessages = input.messages.slice(input.turnStartIdx);
+    const summaryContext = input.hasLargeContext ? input.messages : turnMessages;
+    const summaryPrompt: PlannerMessage = { role: "user", content: "Summarize the completed actions and findings above concisely for the user." };
+    const deferSummaryStream = input.executedSummaries.length > 0 && !input.hasReadToolExecuted;
+    const summaryGate = new ToolSafeStreamGate(input.onToken, input.signal, !input.askModelIdentity);
+    const summaryStep = await this.invokePlannerModelStep({
+      rt: input.rt,
+      systemPrompt: input.systemPrompt,
+      messages: [...summaryContext, summaryPrompt],
+      tools: [],
+      temperature: 0.25,
+      stream: input.onToken !== undefined,
+      onDelta: deferSummaryStream ? () => undefined : (delta) => summaryGate.push(delta),
+      signal: input.signal,
+    });
+    let engine = summaryStep.engine || undefined;
+    if (summaryStep.text !== "" && !(deferSummaryStream && isGenericGreetingOnly(summaryStep.text))) {
+      const guarded = await this.finalizeTextWithLeakGuard({
+        rt: input.rt,
+        systemPrompt: input.systemPrompt,
+        candidateText: summaryStep.text,
+        gate: summaryGate,
+        askModelIdentity: input.askModelIdentity,
+        leakRetryUsed: input.leakRetryUsed,
+        retryMessages: [...turnMessages, summaryPrompt],
+        deterministicFallback: deferSummaryStream ? input.executedSummaries.join(" ") : undefined,
+        onToken: input.onToken,
+        signal: input.signal,
+      });
+      if (guarded.engine) engine = guarded.engine;
+      return { text: guarded.text, ...(engine ? { engine } : {}) };
+    }
+    if (input.executedSummaries.length > 0) {
+      const joined = input.executedSummaries.join(" ");
+      input.onToken?.(joined);
+      return { text: joined, ...(engine ? { engine } : {}) };
+    }
+    return { text: "", ...(engine ? { engine } : {}) };
   }
 
   private async invokePlannerModelStep(input: {
@@ -3686,7 +4011,33 @@ export class IosElizaAgentHost {
       messages: [{ role: "user", content: userText }],
       directPrompt: userText,
       tools: [],
-      temperature: 0.2,
+      temperature: 0.25,
+      stream: onToken !== undefined,
+      onDelta: (delta) => gate.push(delta),
+      signal,
+    });
+    if (retryStep.text !== "") {
+      gate.flushFinal(retryStep.text);
+    }
+    return { text: retryStep.text, engine: retryStep.engine };
+  }
+
+  private async runModelIdentityLeakCleanRetry(
+    rt: AgentRuntime,
+    systemPrompt: string,
+    messages: readonly PlannerMessage[],
+    directPrompt: string | undefined,
+    onToken?: (delta: string) => void,
+    signal?: AbortSignal,
+  ): Promise<{ readonly text: string; readonly engine: string }> {
+    const gate = new ToolSafeStreamGate(onToken, signal);
+    const retryStep = await this.invokePlannerModelStep({
+      rt,
+      systemPrompt,
+      messages,
+      ...(directPrompt !== undefined ? { directPrompt } : {}),
+      tools: [],
+      temperature: 0.25,
       stream: onToken !== undefined,
       onDelta: (delta) => gate.push(delta),
       signal,

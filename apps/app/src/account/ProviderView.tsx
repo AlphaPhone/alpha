@@ -1,6 +1,6 @@
 // spec/app/account/provider.md, "Story: See where my requests go"; spec/app/account/provider.md, "Story: Use my own key"; spec/app/account/provider.md, "Story: Choose Cloud or my key"
 import { Banner, Button, Card, CardTitle, cn, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, StatusDot } from "@repo/ui";
-import { Check, ChevronDown, ChevronRight, Cpu, HardDrive, QrCode, Trash2, Volume2 } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Cpu, HardDrive, Play, QrCode, Trash2, Volume2 } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 import { sends, shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
@@ -10,8 +10,10 @@ import {
   getIosDirectLlmBridge,
   getIosDirectVoiceBridge,
   getIosLocalLlmBridge,
+  getIosLocalVoiceBridge,
   hasIosDirectLlmBridge,
   hasIosDirectVoiceBridge,
+  hasIosLocalVoiceBridge,
   hasIosQrScannerBridge,
   isIOS,
   loadIosAgentHostConfig,
@@ -27,9 +29,13 @@ import {
   type ElizaDirectLlmConfig,
   type ElizaDirectLlmProvider,
   type ElizaDirectVoiceConfig,
+  type ElizaDirectVoiceSaveOptions,
   type ElizaLocalLlmCatalogResponse,
   type ElizaLocalLlmModelEntry,
   type ElizaLocalLlmStatusResponse,
+  type ElizaLocalVoiceDownloadProgressEvent,
+  type ElizaLocalVoicePresetEntry,
+  type ElizaLocalVoiceStatus,
   type IosAgentHostConfig,
   type LocalLlmModel,
 } from "../platform/index.vibe";
@@ -377,6 +383,43 @@ const DEFAULT_CARTESIA_MODEL_ID = "sonic-3.5";
 const CARTESIA_MODEL_PRESETS: readonly string[] = ["sonic-3.5", "sonic-3.6", "sonic-3"];
 const DEFAULT_CARTESIA_VOICE_ID = "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4";
 
+const DEFAULT_OPENAI_TTS_MODEL_ID = "gpt-4o-mini-tts";
+const DEFAULT_OPENAI_TTS_VOICE_ID = "coral";
+const OPENAI_TTS_VOICES: readonly string[] = ["coral", "marin", "alloy", "nova"];
+
+const DEFAULT_LOCAL_NEURAL_VOICE_ID = "af_heart";
+const DEFAULT_LOCAL_NEURAL_BUNDLE_MB = 161;
+const LOCAL_NEURAL_VOICES: ReadonlyArray<{ readonly id: string; readonly label: string }> = [
+  { id: "af_heart", label: "Heart" },
+  { id: "af_bella", label: "Bella" },
+  { id: "af_sarah", label: "Sarah" },
+  { id: "af_sky", label: "Sky" },
+  { id: "am_puck", label: "Puck" },
+  { id: "am_michael", label: "Michael" },
+  { id: "am_adam", label: "Adam" },
+];
+
+type IosVoiceEngineTab = "local_neural" | "apple" | "cartesia" | "openai";
+
+const IOS_VOICE_SEGMENTS: ReadonlyArray<{ readonly id: IosVoiceEngineTab; readonly label: string }> = [
+  { id: "local_neural", label: "Neural" },
+  { id: "apple", label: "Apple" },
+  { id: "cartesia", label: "Cartesia" },
+  { id: "openai", label: "OpenAI" },
+];
+
+function shortLocalVoiceLabel(voiceId: string, voices?: ReadonlyArray<ElizaLocalVoicePresetEntry>): string {
+  const lower = voiceId.trim().toLowerCase();
+  const known = LOCAL_NEURAL_VOICES.find((voice) => voice.id === lower);
+  if (known) return known.label;
+  const fromStatus = voices?.find((voice) => voice.id.toLowerCase() === lower);
+  if (fromStatus) {
+    const stripped = fromStatus.label.replace(/\s*\([^)]*\)\s*/g, "").trim();
+    if (stripped !== "") return stripped;
+  }
+  return "Heart";
+}
+
 interface DirectKeyNotice {
   readonly variant: "info" | "warn" | "destructive";
   readonly text: string;
@@ -564,13 +607,10 @@ function createIosDirectKeyStore() {
         });
       }
     },
-    saveVoiceConfig: async (options: {
-      readonly enabled?: boolean;
-      readonly apiKey?: string;
-      readonly clearKey?: boolean;
-      readonly modelId?: string;
-      readonly voiceId?: string;
-    }): Promise<boolean> => {
+    syncVoiceConfig: (voiceConfig: ElizaDirectVoiceConfig): void => {
+      setState({ ...state, voiceConfig, voiceLoading: false });
+    },
+    saveVoiceConfig: async (options: ElizaDirectVoiceSaveOptions): Promise<boolean> => {
       const bridge = getIosDirectVoiceBridge();
       if (!bridge) return false;
       setState({ ...state, voiceBusy: true, voiceNotice: undefined });
@@ -581,7 +621,7 @@ function createIosDirectKeyStore() {
             ...state,
             voiceBusy: false,
             voiceConfig: res.config,
-            voiceNotice: { variant: "destructive", text: res.error ?? "Couldn’t save Cartesia key." },
+            voiceNotice: { variant: "destructive", text: res.error ?? "Couldn’t save voice settings." },
           });
           return false;
         }
@@ -605,6 +645,322 @@ function createIosDirectKeyStore() {
 }
 
 const iosDirectKeyStore = createIosDirectKeyStore();
+
+interface IosLocalVoiceStoreState {
+  readonly status: ElizaLocalVoiceStatus | undefined;
+  readonly loading: boolean;
+  readonly busy: boolean;
+  readonly selectingVoiceId: string | undefined;
+  readonly previewingVoiceId: string | undefined;
+  readonly notice: DirectKeyNotice | undefined;
+}
+
+const initialIosLocalVoiceState: IosLocalVoiceStoreState = {
+  status: undefined,
+  loading: false,
+  busy: false,
+  selectingVoiceId: undefined,
+  previewingVoiceId: undefined,
+  notice: undefined,
+};
+
+function makeOptimisticLocalVoiceStatus(
+  current: ElizaLocalVoiceStatus | undefined,
+  voiceId: string,
+): ElizaLocalVoiceStatus {
+  if (current) {
+    return { ...current, downloading: true, statusText: "Preparing neural voice pack…" };
+  }
+  return {
+    available: true,
+    installed: false,
+    downloading: true,
+    progress: 0,
+    statusText: "Preparing neural voice pack…",
+    activeEngine: "none",
+    activeVoiceId: voiceId,
+    voices: [],
+    sileroVadInstalled: false,
+    totalInstalledBytes: 0,
+    bundleSizeBytes: DEFAULT_LOCAL_NEURAL_BUNDLE_MB * 1024 * 1024,
+  };
+}
+
+function reduceLocalVoiceProgress(
+  state: IosLocalVoiceStoreState,
+  raw: ElizaLocalVoiceDownloadProgressEvent,
+): { readonly nextState: IosLocalVoiceStoreState; readonly isTerminal: boolean } {
+  const phase = typeof raw.phase === "string"
+    ? raw.phase
+    : typeof raw.state === "string"
+      ? raw.state
+      : "downloading";
+  const progressVal = typeof raw.progress === "number" && Number.isFinite(raw.progress)
+    ? Math.max(0, Math.min(1, raw.progress))
+    : typeof raw.percent === "number" && Number.isFinite(raw.percent)
+      ? Math.max(0, Math.min(1, raw.percent / 100))
+      : (state.status?.progress ?? 0);
+  const statusText = typeof raw.statusText === "string" && raw.statusText.trim() !== ""
+    ? raw.statusText
+    : (state.status?.statusText ?? "Downloading neural voice…");
+  const errorText = typeof raw.error === "string" && raw.error.trim() !== "" ? raw.error : undefined;
+  const isTerminal = phase === "completed" || phase === "cancelled" || phase === "failed";
+
+  if (raw.status) {
+    return {
+      isTerminal,
+      nextState: {
+        ...state,
+        status: raw.status,
+        busy: false,
+        ...(errorText ? { notice: { variant: "destructive", text: errorText } } : {}),
+      },
+    };
+  }
+
+  const baseStatus: ElizaLocalVoiceStatus = state.status ?? {
+    available: true,
+    installed: false,
+    downloading: !isTerminal,
+    progress: progressVal,
+    statusText,
+    activeEngine: phase === "completed" ? "kokoro" : "none",
+    activeVoiceId: DEFAULT_LOCAL_NEURAL_VOICE_ID,
+    voices: [],
+    sileroVadInstalled: phase === "completed",
+    totalInstalledBytes: 0,
+    bundleSizeBytes: DEFAULT_LOCAL_NEURAL_BUNDLE_MB * 1024 * 1024,
+  };
+  return {
+    isTerminal,
+    nextState: {
+      ...state,
+      status: {
+        ...baseStatus,
+        installed: phase === "completed" ? true : baseStatus.installed,
+        downloading: !isTerminal,
+        progress: phase === "completed" ? 1 : progressVal,
+        statusText,
+      },
+      ...(errorText ? { notice: { variant: "destructive", text: errorText } } : {}),
+    },
+  };
+}
+
+function createIosLocalVoiceStore() {
+  const listeners = new Set<() => void>();
+  let state: IosLocalVoiceStoreState = initialIosLocalVoiceState;
+  let hydrated = false;
+  let progressHandle: { remove(): Promise<void> } | undefined;
+
+  const setState = (next: IosLocalVoiceStoreState) => {
+    state = next;
+    for (const listener of listeners) listener();
+  };
+
+  const refresh = (notifyLoading = true) => {
+    const bridge = getIosLocalVoiceBridge();
+    if (!bridge) return;
+    if (notifyLoading) {
+      setState({ ...state, loading: true });
+    } else {
+      state = { ...state, loading: true };
+    }
+    void bridge.getLocalVoiceStatus().then((status) => {
+      if (listeners.size === 0) return;
+      setState({ ...state, status, loading: false });
+    }, () => {
+      if (listeners.size === 0) return;
+      setState({ ...state, loading: false });
+    });
+  };
+
+  const attachListener = () => {
+    const bridge = getIosLocalVoiceBridge();
+    if (!bridge || progressHandle) return;
+    void bridge.addListener("localVoiceDownloadProgress", (raw) => {
+      if (raw.voiceConfig) {
+        iosDirectKeyStore.syncVoiceConfig(raw.voiceConfig);
+      }
+      const { nextState, isTerminal } = reduceLocalVoiceProgress(state, raw);
+      setState(nextState);
+      if (isTerminal) {
+        refresh(false);
+        iosDirectKeyStore.refresh(false);
+      }
+    }).then((handle) => {
+      if (listeners.size === 0) {
+        void handle.remove().catch(() => undefined);
+      } else {
+        progressHandle = handle;
+      }
+    }).catch(() => undefined);
+  };
+
+  const detachListener = () => {
+    const handle = progressHandle;
+    progressHandle = undefined;
+    void handle?.remove().catch(() => undefined);
+  };
+
+  return {
+    subscribe: (listener: () => void): (() => void) => {
+      listeners.add(listener);
+      if (listeners.size === 1) {
+        attachListener();
+        if (!hydrated) {
+          hydrated = true;
+          refresh(false);
+        }
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          detachListener();
+          hydrated = false;
+          state = initialIosLocalVoiceState;
+        }
+      };
+    },
+    snapshot: (): IosLocalVoiceStoreState => state,
+    refresh,
+    dismissNotice: (): void => {
+      setState({ ...state, notice: undefined });
+    },
+    download: async (voiceId = DEFAULT_LOCAL_NEURAL_VOICE_ID): Promise<boolean> => {
+      const bridge = getIosLocalVoiceBridge();
+      if (!bridge) return false;
+      setState({ ...state, status: makeOptimisticLocalVoiceStatus(state.status, voiceId), busy: true, notice: undefined });
+      try {
+        const res = await bridge.downloadLocalVoice({ voiceId });
+        if (!res.ok) {
+          setState({
+            ...state,
+            ...(res.status ? { status: res.status } : {}),
+            busy: false,
+            notice: { variant: "destructive", text: res.error ?? "Couldn’t start neural voice download." },
+          });
+          return false;
+        }
+        setState({
+          ...state,
+          ...(res.status ? { status: { ...res.status, downloading: !res.status.installed } } : {}),
+          busy: false,
+        });
+        return true;
+      } catch (cause) {
+        setState({
+          ...state,
+          busy: false,
+          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
+        });
+        refresh(false);
+        return false;
+      }
+    },
+    cancelDownload: async (): Promise<void> => {
+      const bridge = getIosLocalVoiceBridge();
+      if (!bridge) return;
+      setState({ ...state, busy: true, notice: undefined });
+      try {
+        const res = await bridge.cancelLocalVoiceDownload();
+        setState({ ...state, ...(res.status ? { status: res.status } : {}), busy: false });
+      } catch (cause) {
+        setState({
+          ...state,
+          busy: false,
+          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
+        });
+      } finally {
+        refresh(false);
+      }
+    },
+    selectVoice: async (voiceId: string): Promise<boolean> => {
+      const bridge = getIosLocalVoiceBridge();
+      if (!bridge) return false;
+      setState({ ...state, selectingVoiceId: voiceId, notice: undefined });
+      try {
+        const res = await bridge.selectLocalVoice({ voiceId });
+        if (res.config) iosDirectKeyStore.syncVoiceConfig(res.config);
+        else iosDirectKeyStore.refresh(false);
+        if (!res.ok) {
+          setState({
+            ...state,
+            ...(res.status ? { status: res.status } : {}),
+            selectingVoiceId: undefined,
+            notice: { variant: "destructive", text: res.error ?? "Couldn’t switch voice." },
+          });
+          return false;
+        }
+        setState({ ...state, ...(res.status ? { status: res.status } : {}), selectingVoiceId: undefined, notice: undefined });
+        return true;
+      } catch (cause) {
+        setState({
+          ...state,
+          selectingVoiceId: undefined,
+          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
+        });
+        return false;
+      }
+    },
+    previewVoice: async (voiceId: string): Promise<boolean> => {
+      const bridge = getIosLocalVoiceBridge();
+      if (!bridge) return false;
+      setState({ ...state, previewingVoiceId: voiceId, notice: undefined });
+      try {
+        const res = await bridge.previewLocalVoice({ voiceId });
+        if (!res.ok) {
+          setState({
+            ...state,
+            ...(res.status ? { status: res.status } : {}),
+            previewingVoiceId: undefined,
+            notice: { variant: "destructive", text: res.error ?? "Couldn’t preview voice." },
+          });
+          return false;
+        }
+        setState({ ...state, ...(res.status ? { status: res.status } : {}), previewingVoiceId: undefined, notice: undefined });
+        return true;
+      } catch (cause) {
+        setState({
+          ...state,
+          previewingVoiceId: undefined,
+          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
+        });
+        return false;
+      }
+    },
+    deleteVoicePack: async (): Promise<boolean> => {
+      const bridge = getIosLocalVoiceBridge();
+      if (!bridge) return false;
+      setState({ ...state, busy: true, notice: undefined });
+      try {
+        const res = await bridge.deleteLocalVoice();
+        if (res.config) iosDirectKeyStore.syncVoiceConfig(res.config);
+        else iosDirectKeyStore.refresh(false);
+        if (!res.ok) {
+          setState({
+            ...state,
+            ...(res.status ? { status: res.status } : {}),
+            busy: false,
+            notice: { variant: "destructive", text: res.error ?? "Couldn’t delete neural voice." },
+          });
+          return false;
+        }
+        setState({ ...state, ...(res.status ? { status: res.status } : {}), busy: false, notice: undefined });
+        return true;
+      } catch (cause) {
+        setState({
+          ...state,
+          busy: false,
+          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
+        });
+        return false;
+      }
+    },
+  };
+}
+
+const iosLocalVoiceStore = createIosLocalVoiceStore();
 
 interface IosHostStoreState {
   readonly host: IosAgentHostConfig;
@@ -1658,56 +2014,559 @@ function IOSCloudPanel({
   );
 }
 
-/** Compact collapsible Voice settings row (Apple Neural Voice vs Cartesia Sonic) at the bottom of the iOS AI tab. */
+/** On-device Kokoro-82M neural TTS + Silero VAD download, voice selection, preview, and delete controls. */
+function IOSNeuralVoicePanel({
+  localVoiceState,
+  localInstalled,
+  localDownloading,
+  localVoiceBridgePresent,
+  effectiveLocalVoiceId,
+  bundleSizeMb,
+  sileroVadReady,
+}: {
+  readonly localVoiceState: IosLocalVoiceStoreState;
+  readonly localInstalled: boolean;
+  readonly localDownloading: boolean;
+  readonly localVoiceBridgePresent: boolean;
+  readonly effectiveLocalVoiceId: string;
+  readonly bundleSizeMb: number;
+  readonly sileroVadReady: boolean;
+}) {
+  const localVoiceStatus = localVoiceState.status;
+  const progressPct = Math.round((localVoiceStatus?.progress ?? 0) * 100);
+  const localBusy = localVoiceState.busy
+    || localVoiceState.selectingVoiceId !== undefined
+    || localVoiceState.previewingVoiceId !== undefined;
+
+  return (
+    <div className="space-y-2.5" data-testid="ios-voice-neural-panel">
+      {localDownloading ? (
+        <div className="space-y-2" data-testid="ios-voice-neural-downloading">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-xs font-medium text-foreground">
+              {localVoiceStatus?.statusText || "Downloading Neural Voice…"}
+            </span>
+            <span className="shrink-0 text-xs font-medium text-muted-foreground">
+              {progressPct}%
+            </span>
+          </div>
+          <Progress aria-label="Downloading Neural Voice" value={progressPct} />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-muted-foreground">Offline · 24 kHz · Zero API key</span>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="h-8 px-3 text-xs"
+              disabled={localVoiceState.busy}
+              onClick={() => { void iosLocalVoiceStore.cancelDownload(); }}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : !localInstalled ? (
+        <div className="space-y-2.5" data-testid="ios-voice-neural-install">
+          <div className="min-w-0">
+            <p className="text-sm font-medium leading-snug text-foreground">
+              Kokoro-82M + Silero VAD · {bundleSizeMb} MB
+            </p>
+            <p className="mt-0.5 text-xs leading-snug text-muted-foreground">
+              Offline · 24 kHz · Zero API key
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="primary"
+            className="h-9 w-full text-xs"
+            loading={localVoiceState.busy}
+            disabled={!localVoiceBridgePresent || localVoiceState.busy || localVoiceStatus?.available === false}
+            onClick={() => { void iosLocalVoiceStore.download(effectiveLocalVoiceId); }}
+          >
+            Download Neural Voice
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-2.5" data-testid="ios-voice-neural-installed">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted-foreground">
+              Kokoro-82M · 24 kHz
+            </span>
+            <StatusDot
+              status="ok"
+              label={sileroVadReady ? "Silero VAD" : "Offline"}
+              showLabel
+              className="text-xs font-medium text-muted-foreground"
+            />
+          </div>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Neural voice">
+            {LOCAL_NEURAL_VOICES.map((voice) => {
+              const isSelected = effectiveLocalVoiceId.toLowerCase() === voice.id;
+              return (
+                <Button
+                  key={voice.id}
+                  size="sm"
+                  className="h-8 px-3 text-xs"
+                  variant={isSelected ? "primary" : "secondary"}
+                  aria-pressed={isSelected}
+                  loading={localVoiceState.selectingVoiceId === voice.id}
+                  disabled={!localVoiceBridgePresent || localBusy}
+                  onClick={() => { void iosLocalVoiceStore.selectVoice(voice.id); }}
+                >
+                  {voice.label}
+                </Button>
+              );
+            })}
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <Button
+              size="sm"
+              variant="secondary"
+              className="h-8 px-3 text-xs"
+              loading={localVoiceState.previewingVoiceId !== undefined}
+              disabled={!localVoiceBridgePresent || localBusy}
+              onClick={() => { void iosLocalVoiceStore.previewVoice(effectiveLocalVoiceId); }}
+            >
+              <Play aria-hidden className="size-3.5" />
+              Preview
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label="Delete Neural Voice"
+              className="size-8 rounded-full text-muted-foreground hover:text-destructive [&_svg:not([class*='size-'])]:size-3.5"
+              disabled={!localVoiceBridgePresent || localBusy}
+              onClick={() => { void iosLocalVoiceStore.deleteVoicePack(); }}
+            >
+              <Trash2 aria-hidden />
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Built-in wideband Apple AVSpeechSynthesizer status row with compact-tier guidance. */
+function IOSAppleVoicePanel({
+  voiceConfig,
+}: {
+  readonly voiceConfig: ElizaDirectVoiceConfig | undefined;
+}) {
+  const appleQuality = voiceConfig?.activeVoiceQuality;
+  const appleQualityLabel = appleQuality === "premium"
+    ? "Premium"
+    : appleQuality === "enhanced"
+      ? "Enhanced"
+      : appleQuality === "compact"
+        ? "Compact"
+        : "Wideband";
+
+  return (
+    <div className="space-y-2" data-testid="ios-voice-apple-panel">
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-sm font-medium leading-snug text-foreground">
+            {voiceConfig?.appleVoiceName ? `Apple Voice · ${voiceConfig.appleVoiceName}` : "Apple Voice"}
+          </p>
+          <p className="mt-0.5 text-xs leading-snug text-muted-foreground">
+            Wideband AVSpeechSynthesizer · Offline · 0 MB
+          </p>
+        </div>
+        <StatusDot
+          status={appleQuality === "compact" ? "warn" : "ok"}
+          label={appleQualityLabel}
+          showLabel
+          className="shrink-0 text-xs font-medium text-muted-foreground"
+        />
+      </div>
+      {appleQuality === "compact" ? (
+        <p className="text-xs leading-relaxed text-muted-foreground" data-testid="ios-voice-apple-compact-tip">
+          For richer offline speech, use Neural (Local) or install a Premium voice in iOS Settings → Accessibility → Spoken Content.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Keychain-backed Cartesia Sonic TTS settings form with collapsed Advanced voice ID. */
+function IOSCartesiaVoicePanel({
+  voiceConfig,
+  cartesiaKeySaved,
+  effectiveModelId,
+  effectiveVoiceId,
+  apiKeyInput,
+  advancedOpen,
+  busy,
+  canSave,
+  onApiKeyChange,
+  onSelectModel,
+  onToggleAdvanced,
+  onVoiceIdChange,
+  onSave,
+  onClear,
+}: {
+  readonly voiceConfig: ElizaDirectVoiceConfig | undefined;
+  readonly cartesiaKeySaved: boolean;
+  readonly effectiveModelId: string;
+  readonly effectiveVoiceId: string;
+  readonly apiKeyInput: string;
+  readonly advancedOpen: boolean;
+  readonly busy: boolean;
+  readonly canSave: boolean;
+  readonly onApiKeyChange: (value: string) => void;
+  readonly onSelectModel: (modelId: string) => void;
+  readonly onToggleAdvanced: () => void;
+  readonly onVoiceIdChange: (value: string) => void;
+  readonly onSave: () => void;
+  readonly onClear: () => void;
+}) {
+  const isDefaultVoice = effectiveVoiceId.trim() === "" || effectiveVoiceId.trim() === DEFAULT_CARTESIA_VOICE_ID;
+  return (
+    <div className="space-y-3" data-testid="ios-voice-cartesia-panel">
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor="ios-direct-voice-api-key" className="text-xs font-medium text-muted-foreground">
+            API Key
+          </Label>
+          {cartesiaKeySaved && voiceConfig?.maskedKey ? (
+            <span className="truncate text-xs text-muted-foreground">
+              Saved in Keychain: {voiceConfig.maskedKey}
+            </span>
+          ) : null}
+        </div>
+        <Input
+          id="ios-direct-voice-api-key"
+          aria-label="Cartesia API Key"
+          type="password"
+          className="h-10 text-sm"
+          placeholder={cartesiaKeySaved ? "Enter new key to replace" : "sk_car_..."}
+          value={apiKeyInput}
+          onChange={(event) => onApiKeyChange(event.target.value)}
+        />
+      </div>
+
+      <div className="space-y-1.5">
+        <span className="block text-xs font-medium text-muted-foreground">Model</span>
+        <div className="flex flex-wrap gap-1.5">
+          {CARTESIA_MODEL_PRESETS.map((modelId) => (
+            <Button
+              key={modelId}
+              size="sm"
+              className="h-8 px-3 text-xs"
+              variant={effectiveModelId === modelId ? "primary" : "secondary"}
+              disabled={busy}
+              onClick={() => onSelectModel(modelId)}
+            >
+              {modelId}
+            </Button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" className="h-9 px-4 text-xs" loading={busy} disabled={!canSave} onClick={onSave}>
+          Save
+        </Button>
+        {cartesiaKeySaved ? (
+          <Button size="sm" variant="ghost" className="h-9 px-3 text-xs text-muted-foreground" disabled={busy} onClick={onClear}>
+            Clear
+          </Button>
+        ) : null}
+      </div>
+
+      <div className="border-t border-border pt-2">
+        <button
+          type="button"
+          aria-expanded={advancedOpen}
+          className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+          onClick={onToggleAdvanced}
+        >
+          <ChevronDown aria-hidden className={cn("size-3.5 transition-transform duration-fast", advancedOpen && "rotate-180")} />
+          <span>Advanced · Voice: {isDefaultVoice ? "Alpha Default" : "Custom"}</span>
+        </button>
+        {advancedOpen ? (
+          <div className="mt-2 space-y-1">
+            <Label htmlFor="ios-direct-voice-id" className="text-xs font-medium text-muted-foreground">
+              Custom Voice ID
+            </Label>
+            <Input
+              id="ios-direct-voice-id"
+              aria-label="Cartesia Voice ID"
+              className="h-10 text-sm"
+              placeholder={DEFAULT_CARTESIA_VOICE_ID}
+              value={effectiveVoiceId}
+              onChange={(event) => onVoiceIdChange(event.target.value)}
+            />
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** Keychain-backed OpenAI `gpt-4o-mini-tts` voice picker with optional LLM key reuse. */
+function IOSOpenAiVoicePanel({
+  voiceConfig,
+  effectiveVoice,
+  apiKeyInput,
+  dedicatedKeySaved,
+  llmFallbackSaved,
+  showClear,
+  busy,
+  canSave,
+  onSelectVoice,
+  onApiKeyChange,
+  onSave,
+  onClear,
+}: {
+  readonly voiceConfig: ElizaDirectVoiceConfig | undefined;
+  readonly effectiveVoice: string;
+  readonly apiKeyInput: string;
+  readonly dedicatedKeySaved: boolean;
+  readonly llmFallbackSaved: boolean;
+  readonly showClear: boolean;
+  readonly busy: boolean;
+  readonly canSave: boolean;
+  readonly onSelectVoice: (voice: string) => void;
+  readonly onApiKeyChange: (value: string) => void;
+  readonly onSave: () => void;
+  readonly onClear: () => void;
+}) {
+  return (
+    <div className="space-y-3" data-testid="ios-voice-openai-panel">
+      <div className="space-y-1.5">
+        <span className="block text-xs font-medium text-muted-foreground">Voice</span>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="OpenAI voice">
+          {OPENAI_TTS_VOICES.map((voice) => {
+            const selected = effectiveVoice === voice;
+            return (
+              <Button
+                key={voice}
+                size="sm"
+                className="h-8 px-3 text-xs"
+                variant={selected ? "primary" : "secondary"}
+                aria-pressed={selected}
+                disabled={busy}
+                onClick={() => onSelectVoice(voice)}
+              >
+                {voice}
+              </Button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor="ios-direct-voice-openai-key" className="text-xs font-medium text-muted-foreground">
+            API Key
+          </Label>
+          {dedicatedKeySaved && voiceConfig?.maskedKey ? (
+            <span className="truncate text-xs text-muted-foreground">
+              Saved in Keychain: {voiceConfig.maskedKey}
+            </span>
+          ) : llmFallbackSaved ? (
+            <span className="truncate text-xs text-muted-foreground">
+              Using saved OpenAI LLM key
+            </span>
+          ) : null}
+        </div>
+        <Input
+          id="ios-direct-voice-openai-key"
+          aria-label="OpenAI Voice API Key"
+          type="password"
+          className="h-10 text-sm"
+          placeholder="Optional if OpenAI LLM key is saved"
+          value={apiKeyInput}
+          onChange={(event) => onApiKeyChange(event.target.value)}
+        />
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" className="h-9 px-4 text-xs" loading={busy} disabled={!canSave} onClick={onSave}>
+          Save
+        </Button>
+        {showClear ? (
+          <Button size="sm" variant="ghost" className="h-9 px-3 text-xs text-muted-foreground" disabled={busy} onClick={onClear}>
+            Clear
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+interface IosVoiceRowDerived {
+  readonly localInstalled: boolean;
+  readonly localDownloading: boolean;
+  readonly activeEngine: IosVoiceEngineTab;
+  readonly activeOpenAi: boolean;
+  readonly effectiveLocalVoiceId: string;
+  readonly bundleSizeMb: number;
+  readonly sileroVadReady: boolean;
+  readonly storedCartesiaModel: string;
+  readonly storedCartesiaVoice: string;
+  readonly storedOpenAiVoice: string;
+  readonly cartesiaKeySaved: boolean;
+  readonly openAiLlmFallbackSaved: boolean;
+  readonly openAiDedicatedKeySaved: boolean;
+  readonly openAiConfigured: boolean;
+  readonly summarySubtitle: string;
+  readonly summaryDotLabel: string;
+}
+
+function deriveIosVoiceRow(
+  directKeyState: IosDirectKeyStoreState,
+  localVoiceState: IosLocalVoiceStoreState,
+): IosVoiceRowDerived {
+  const voiceConfig = directKeyState.voiceConfig;
+  const localVoiceStatus = localVoiceState.status;
+  const localInstalled = Boolean(localVoiceStatus?.installed || voiceConfig?.localNeuralDownloaded);
+  const localDownloading = Boolean(localVoiceStatus?.downloading);
+  const resolvedProvider = voiceConfig?.provider;
+  const activeNeural = resolvedProvider === "local_neural"
+    || (localInstalled && voiceConfig?.preferredProvider === "local_neural");
+  const activeCartesia = !activeNeural
+    && Boolean(voiceConfig?.enabled && voiceConfig.configured && resolvedProvider === "cartesia");
+  const activeOpenAi = !activeNeural && !activeCartesia && resolvedProvider === "openai";
+  const activeEngine: IosVoiceEngineTab = activeNeural
+    ? "local_neural"
+    : activeCartesia
+      ? "cartesia"
+      : activeOpenAi
+        ? "openai"
+        : "apple";
+
+  const effectiveLocalVoiceId = localVoiceStatus?.activeVoiceId
+    || (resolvedProvider === "local_neural" && voiceConfig?.voiceId ? voiceConfig.voiceId : DEFAULT_LOCAL_NEURAL_VOICE_ID);
+  const localVoiceShortName = shortLocalVoiceLabel(effectiveLocalVoiceId, localVoiceStatus?.voices);
+  const localEngineTitle = localVoiceStatus?.activeEngine === "paradee" ? "Paradee Neural" : "Kokoro Neural";
+  const bundleSizeMb = localVoiceStatus && localVoiceStatus.bundleSizeBytes > 0
+    ? Math.floor(localVoiceStatus.bundleSizeBytes / (1024 * 1024))
+    : DEFAULT_LOCAL_NEURAL_BUNDLE_MB;
+  const sileroVadReady = Boolean(localVoiceStatus?.sileroVadInstalled || voiceConfig?.sileroVadActive);
+
+  const storedCartesiaModel = voiceConfig?.modelId && voiceConfig.modelId.toLowerCase().startsWith("sonic")
+    ? voiceConfig.modelId
+    : DEFAULT_CARTESIA_MODEL_ID;
+  const storedCartesiaVoice = voiceConfig?.provider === "cartesia" && voiceConfig.voiceId
+    ? voiceConfig.voiceId
+    : (voiceConfig?.voiceId && voiceConfig.voiceId.includes("-") ? voiceConfig.voiceId : DEFAULT_CARTESIA_VOICE_ID);
+  const storedOpenAiVoice = voiceConfig?.openaiVoice
+    || voiceConfig?.openAiVoiceId
+    || (resolvedProvider === "openai" && voiceConfig?.voiceId ? voiceConfig.voiceId : DEFAULT_OPENAI_TTS_VOICE_ID);
+
+  const hasMaskedKey = Boolean(voiceConfig?.maskedKey && voiceConfig.maskedKey.trim() !== "");
+  const cartesiaKeySaved = Boolean(resolvedProvider === "cartesia" && voiceConfig?.configured)
+    || Boolean(hasMaskedKey && !voiceConfig?.maskedKey.startsWith("sk-") && voiceConfig?.preferredProvider !== "openai");
+  const openAiLlmFallbackSaved = Boolean(
+    voiceConfig?.openAiFallbackKeyAvailable
+    || (directKeyState.llmConfig?.configured && directKeyState.llmConfig.provider === "openai"),
+  );
+  const openAiDedicatedKeySaved = Boolean(resolvedProvider === "openai" && voiceConfig?.configured && hasMaskedKey)
+    || Boolean(hasMaskedKey && voiceConfig?.maskedKey.startsWith("sk-"));
+  const openAiConfigured = openAiDedicatedKeySaved || openAiLlmFallbackSaved;
+
+  const summarySubtitle = activeNeural
+    ? `${localEngineTitle} · ${localVoiceShortName}`
+    : activeCartesia
+      ? `Cartesia · ${storedCartesiaModel}`
+      : activeOpenAi
+        ? `OpenAI · ${storedOpenAiVoice}`
+        : "Apple Voice";
+  const summaryDotLabel = activeNeural
+    ? "Neural"
+    : activeCartesia
+      ? "Cartesia"
+      : activeOpenAi
+        ? "OpenAI"
+        : "Built-in";
+
+  return {
+    localInstalled,
+    localDownloading,
+    activeEngine,
+    activeOpenAi,
+    effectiveLocalVoiceId,
+    bundleSizeMb,
+    sileroVadReady,
+    storedCartesiaModel,
+    storedCartesiaVoice,
+    storedOpenAiVoice,
+    cartesiaKeySaved,
+    openAiLlmFallbackSaved,
+    openAiDedicatedKeySaved,
+    openAiConfigured,
+    summarySubtitle,
+    summaryDotLabel,
+  };
+}
+
+/** Compact collapsible 4-way Voice settings row (Neural, Apple, Cartesia, OpenAI) at the bottom of the iOS AI tab. */
 function IOSCollapsibleVoiceRow({
   directKeyState,
+  localVoiceState,
 }: {
   readonly directKeyState: IosDirectKeyStoreState;
+  readonly localVoiceState: IosLocalVoiceStoreState;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [selectedEngineOverride, setSelectedEngineOverride] = useState<"apple" | "cartesia" | undefined>(undefined);
+  const [selectedEngineOverride, setSelectedEngineOverride] = useState<IosVoiceEngineTab | undefined>(undefined);
   const [modelIdOverride, setModelIdOverride] = useState<string | undefined>(undefined);
   const [voiceIdOverride, setVoiceIdOverride] = useState<string | undefined>(undefined);
   const [apiKeyInput, setApiKeyInput] = useState("");
+  const [openAiVoiceOverride, setOpenAiVoiceOverride] = useState<string | undefined>(undefined);
+  const [openAiApiKeyInput, setOpenAiApiKeyInput] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const voiceConfig = directKeyState.voiceConfig;
-  const activeCartesia = Boolean(voiceConfig?.enabled && voiceConfig.configured && voiceConfig.provider === "cartesia");
-  const configured = voiceConfig?.configured ?? false;
-  const effectiveModelId = modelIdOverride ?? (voiceConfig?.modelId ? voiceConfig.modelId : DEFAULT_CARTESIA_MODEL_ID);
-  const effectiveVoiceId = voiceIdOverride ?? (voiceConfig?.voiceId ? voiceConfig.voiceId : DEFAULT_CARTESIA_VOICE_ID);
-  const selectedEngine: "apple" | "cartesia" = selectedEngineOverride ?? (activeCartesia ? "cartesia" : "apple");
-  const busy = directKeyState.voiceBusy;
+  const localVoiceBridgePresent = hasIosLocalVoiceBridge();
   const voiceBridgePresent = hasIosDirectVoiceBridge();
-  const isDefaultVoice = effectiveVoiceId.trim() === "" || effectiveVoiceId.trim() === DEFAULT_CARTESIA_VOICE_ID;
+  const busy = directKeyState.voiceBusy;
+  const derived = deriveIosVoiceRow(directKeyState, localVoiceState);
+  const selectedEngine: IosVoiceEngineTab = selectedEngineOverride ?? derived.activeEngine;
+  const effectiveCartesiaModelId = modelIdOverride ?? derived.storedCartesiaModel;
+  const effectiveCartesiaVoiceId = voiceIdOverride ?? derived.storedCartesiaVoice;
+  const effectiveOpenAiVoice = openAiVoiceOverride ?? derived.storedOpenAiVoice;
 
-  const summarySubtitle = activeCartesia
-    ? `Cartesia · ${voiceConfig?.modelId || DEFAULT_CARTESIA_MODEL_ID}`
-    : "Apple Neural Voice";
-
-  const handleSelectApple = async () => {
-    setSelectedEngineOverride("apple");
-    if (voiceBridgePresent && voiceConfig?.enabled) {
-      await iosDirectKeyStore.saveVoiceConfig({ enabled: false });
-    }
-  };
-
-  const handleSelectCartesia = async () => {
-    setSelectedEngineOverride("cartesia");
-    if (voiceBridgePresent && configured && !voiceConfig?.enabled) {
+  const handleSelectEngine = async (engine: IosVoiceEngineTab) => {
+    setSelectedEngineOverride(engine);
+    if (engine === "local_neural" && derived.localInstalled && voiceBridgePresent && derived.activeEngine !== "local_neural") {
+      await iosDirectKeyStore.saveVoiceConfig({
+        enabled: false,
+        provider: "local_neural",
+        preferredProvider: "local_neural",
+        voiceId: derived.effectiveLocalVoiceId,
+      });
+    } else if (engine === "apple" && voiceBridgePresent && (derived.activeEngine !== "apple" || voiceConfig?.enabled)) {
+      await iosDirectKeyStore.saveVoiceConfig({ enabled: false, provider: "apple", preferredProvider: "apple" });
+    } else if (engine === "cartesia" && voiceBridgePresent && derived.cartesiaKeySaved && derived.activeEngine !== "cartesia") {
       await iosDirectKeyStore.saveVoiceConfig({
         enabled: true,
-        modelId: effectiveModelId.trim() || DEFAULT_CARTESIA_MODEL_ID,
-        voiceId: effectiveVoiceId.trim() || DEFAULT_CARTESIA_VOICE_ID,
+        provider: "cartesia",
+        preferredProvider: "cartesia",
+        modelId: effectiveCartesiaModelId.trim() || DEFAULT_CARTESIA_MODEL_ID,
+        voiceId: effectiveCartesiaVoiceId.trim() || DEFAULT_CARTESIA_VOICE_ID,
+      });
+    } else if (engine === "openai" && voiceBridgePresent && derived.openAiDedicatedKeySaved && derived.activeEngine !== "openai") {
+      await iosDirectKeyStore.saveVoiceConfig({
+        enabled: true,
+        provider: "openai",
+        preferredProvider: "openai",
+        modelId: DEFAULT_OPENAI_TTS_MODEL_ID,
+        voiceId: effectiveOpenAiVoice,
+        openaiVoice: effectiveOpenAiVoice,
       });
     }
   };
 
-  const handleSave = async () => {
+  const handleSaveCartesia = async () => {
     const ok = await iosDirectKeyStore.saveVoiceConfig({
       enabled: true,
-      modelId: effectiveModelId.trim() || DEFAULT_CARTESIA_MODEL_ID,
-      voiceId: effectiveVoiceId.trim() || DEFAULT_CARTESIA_VOICE_ID,
+      provider: "cartesia",
+      preferredProvider: "cartesia",
+      modelId: effectiveCartesiaModelId.trim() || DEFAULT_CARTESIA_MODEL_ID,
+      voiceId: effectiveCartesiaVoiceId.trim() || DEFAULT_CARTESIA_VOICE_ID,
       ...(apiKeyInput.trim() ? { apiKey: apiKeyInput.trim() } : {}),
     });
     if (!ok) return;
@@ -1717,16 +2576,42 @@ function IOSCollapsibleVoiceRow({
     setSelectedEngineOverride(undefined);
   };
 
-  const handleClear = async () => {
-    const ok = await iosDirectKeyStore.saveVoiceConfig({ enabled: false, clearKey: true });
+  const handleClearCartesia = async () => {
+    const ok = await iosDirectKeyStore.saveVoiceConfig({ enabled: false, clearKey: true, preferredProvider: "auto" });
     if (!ok) return;
     setApiKeyInput("");
     setModelIdOverride(undefined);
     setVoiceIdOverride(undefined);
-    setSelectedEngineOverride("apple");
+    setSelectedEngineOverride(derived.localInstalled ? "local_neural" : "apple");
   };
 
-  const canSave = voiceBridgePresent && !busy && (apiKeyInput.trim() !== "" || configured);
+  const handleSaveOpenAi = async () => {
+    const ok = await iosDirectKeyStore.saveVoiceConfig({
+      enabled: true,
+      provider: "openai",
+      preferredProvider: "openai",
+      modelId: DEFAULT_OPENAI_TTS_MODEL_ID,
+      voiceId: effectiveOpenAiVoice,
+      openaiVoice: effectiveOpenAiVoice,
+      ...(openAiApiKeyInput.trim() ? { apiKey: openAiApiKeyInput.trim() } : {}),
+    });
+    if (!ok) return;
+    setOpenAiApiKeyInput("");
+    setOpenAiVoiceOverride(undefined);
+    setSelectedEngineOverride(undefined);
+  };
+
+  const handleClearOpenAi = async () => {
+    const ok = await iosDirectKeyStore.saveVoiceConfig({ enabled: false, clearKey: true, preferredProvider: "auto" });
+    if (!ok) return;
+    setOpenAiApiKeyInput("");
+    setOpenAiVoiceOverride(undefined);
+    setSelectedEngineOverride(derived.localInstalled ? "local_neural" : "apple");
+  };
+
+  const canSaveCartesia = voiceBridgePresent && !busy && (apiKeyInput.trim() !== "" || derived.cartesiaKeySaved);
+  const canSaveOpenAi = voiceBridgePresent && !busy && (openAiApiKeyInput.trim() !== "" || derived.openAiConfigured);
+  const voiceNotice = localVoiceState.notice ?? directKeyState.voiceNotice;
 
   return (
     <Card className="gap-0 overflow-hidden p-0" data-testid="ios-direct-voice-card">
@@ -1741,16 +2626,11 @@ function IOSCollapsibleVoiceRow({
           <Volume2 aria-hidden className="size-4 shrink-0 text-muted-foreground" />
           <div className="min-w-0">
             <p className="text-sm font-medium leading-snug text-foreground">Voice</p>
-            <p className="truncate text-xs leading-snug text-muted-foreground">{summarySubtitle}</p>
+            <p className="truncate text-xs leading-snug text-muted-foreground">{derived.summarySubtitle}</p>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <StatusDot
-            status="ok"
-            label={activeCartesia ? "Cartesia" : "Built-in"}
-            showLabel
-            className="text-xs font-medium text-muted-foreground"
-          />
+          <StatusDot status="ok" label={derived.summaryDotLabel} showLabel className="text-xs font-medium text-muted-foreground" />
           {expanded
             ? <ChevronDown aria-hidden className="size-4 text-muted-foreground" />
             : <ChevronRight aria-hidden className="size-4 text-muted-foreground" />}
@@ -1759,146 +2639,104 @@ function IOSCollapsibleVoiceRow({
 
       {expanded ? (
         <div className="space-y-3 border-t border-border px-3.5 py-3" data-testid="ios-voice-panel">
-          {directKeyState.voiceNotice ? (
+          {voiceNotice ? (
             <Banner
-              variant={directKeyState.voiceNotice.variant}
+              variant={voiceNotice.variant}
               action={(
-                <Button size="sm" variant="ghost" onClick={iosDirectKeyStore.dismissVoiceNotice}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    iosLocalVoiceStore.dismissNotice();
+                    iosDirectKeyStore.dismissVoiceNotice();
+                  }}
+                >
                   Dismiss
                 </Button>
               )}
             >
-              {directKeyState.voiceNotice.text}
+              {voiceNotice.text}
             </Banner>
           ) : null}
 
-          <div role="group" aria-label="Voice engine" className="grid grid-cols-2 gap-1 rounded-segment bg-muted/60 p-1">
-            <button
-              type="button"
-              aria-pressed={selectedEngine === "apple"}
-              className={cn(
-                "flex h-9 items-center justify-center rounded-segment-option px-2 text-xs font-semibold transition-colors duration-fast ease-standard",
-                selectedEngine === "apple"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-              onClick={() => { void handleSelectApple(); }}
-            >
-              Apple Voice
-            </button>
-            <button
-              type="button"
-              aria-pressed={selectedEngine === "cartesia"}
-              disabled={!voiceBridgePresent}
-              className={cn(
-                "flex h-9 items-center justify-center rounded-segment-option px-2 text-xs font-semibold transition-colors duration-fast ease-standard disabled:opacity-50",
-                selectedEngine === "cartesia"
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-              onClick={() => { void handleSelectCartesia(); }}
-            >
-              Cartesia Sonic
-            </button>
+          <div
+            role="group"
+            aria-label="Voice engine"
+            className="grid grid-cols-4 gap-1 rounded-segment bg-muted/60 p-1"
+            data-testid="ios-voice-engine-picker"
+          >
+            {IOS_VOICE_SEGMENTS.map((segment) => {
+              const selected = selectedEngine === segment.id;
+              const disabled = (segment.id === "cartesia" || segment.id === "openai") && !voiceBridgePresent;
+              return (
+                <button
+                  key={segment.id}
+                  type="button"
+                  aria-pressed={selected}
+                  disabled={disabled}
+                  className={cn(
+                    "flex h-8 items-center justify-center rounded-segment-option px-1.5 text-xs font-semibold whitespace-nowrap transition-colors duration-fast ease-standard disabled:opacity-50",
+                    selected
+                      ? "bg-background text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                  onClick={() => { void handleSelectEngine(segment.id); }}
+                >
+                  {segment.label}
+                </button>
+              );
+            })}
           </div>
 
-          {selectedEngine === "apple" ? (
-            <p className="text-xs text-muted-foreground">
-              Built-in Apple Neural Voice · 0 MB · Works offline.
-            </p>
-          ) : (
-            <div className="space-y-3">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <Label htmlFor="ios-direct-voice-api-key" className="text-xs font-medium text-muted-foreground">
-                    API Key
-                  </Label>
-                  {configured && voiceConfig?.maskedKey ? (
-                    <span className="truncate text-xs text-muted-foreground">
-                      Saved in Keychain: {voiceConfig.maskedKey}
-                    </span>
-                  ) : null}
-                </div>
-                <Input
-                  id="ios-direct-voice-api-key"
-                  aria-label="Cartesia API Key"
-                  type="password"
-                  className="h-10 text-sm"
-                  placeholder={configured ? "Enter new key to replace" : "sk_car_..."}
-                  value={apiKeyInput}
-                  onChange={(event) => setApiKeyInput(event.target.value)}
-                />
-              </div>
+          {selectedEngine === "local_neural" ? (
+            <IOSNeuralVoicePanel
+              localVoiceState={localVoiceState}
+              localInstalled={derived.localInstalled}
+              localDownloading={derived.localDownloading}
+              localVoiceBridgePresent={localVoiceBridgePresent}
+              effectiveLocalVoiceId={derived.effectiveLocalVoiceId}
+              bundleSizeMb={derived.bundleSizeMb}
+              sileroVadReady={derived.sileroVadReady}
+            />
+          ) : null}
 
-              <div className="space-y-1.5">
-                <span className="block text-xs font-medium text-muted-foreground">Model</span>
-                <div className="flex flex-wrap gap-1.5">
-                  {CARTESIA_MODEL_PRESETS.map((modelId) => (
-                    <Button
-                      key={modelId}
-                      size="sm"
-                      className="h-8 px-3 text-xs"
-                      variant={effectiveModelId === modelId ? "primary" : "secondary"}
-                      disabled={busy}
-                      onClick={() => setModelIdOverride(modelId)}
-                    >
-                      {modelId}
-                    </Button>
-                  ))}
-                </div>
-              </div>
+          {selectedEngine === "apple" ? <IOSAppleVoicePanel voiceConfig={voiceConfig} /> : null}
 
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  className="h-9 px-4 text-xs"
-                  loading={busy}
-                  disabled={!canSave}
-                  onClick={() => { void handleSave(); }}
-                >
-                  Save
-                </Button>
-                {configured ? (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-9 px-3 text-xs text-muted-foreground"
-                    disabled={busy}
-                    onClick={() => { void handleClear(); }}
-                  >
-                    Clear
-                  </Button>
-                ) : null}
-              </div>
+          {selectedEngine === "cartesia" ? (
+            <IOSCartesiaVoicePanel
+              voiceConfig={voiceConfig}
+              cartesiaKeySaved={derived.cartesiaKeySaved}
+              effectiveModelId={effectiveCartesiaModelId}
+              effectiveVoiceId={effectiveCartesiaVoiceId}
+              apiKeyInput={apiKeyInput}
+              advancedOpen={advancedOpen}
+              busy={busy}
+              canSave={canSaveCartesia}
+              onApiKeyChange={setApiKeyInput}
+              onSelectModel={setModelIdOverride}
+              onToggleAdvanced={() => setAdvancedOpen((prev) => !prev)}
+              onVoiceIdChange={setVoiceIdOverride}
+              onSave={() => { void handleSaveCartesia(); }}
+              onClear={() => { void handleClearCartesia(); }}
+            />
+          ) : null}
 
-              <div className="border-t border-border pt-2">
-                <button
-                  type="button"
-                  aria-expanded={advancedOpen}
-                  className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
-                  onClick={() => setAdvancedOpen((prev) => !prev)}
-                >
-                  <ChevronDown aria-hidden className={cn("size-3.5 transition-transform duration-fast", advancedOpen && "rotate-180")} />
-                  <span>Advanced · Voice: {isDefaultVoice ? "Alpha Default" : "Custom"}</span>
-                </button>
-                {advancedOpen ? (
-                  <div className="mt-2 space-y-1">
-                    <Label htmlFor="ios-direct-voice-id" className="text-xs font-medium text-muted-foreground">
-                      Custom Voice ID
-                    </Label>
-                    <Input
-                      id="ios-direct-voice-id"
-                      aria-label="Cartesia Voice ID"
-                      className="h-10 text-sm"
-                      placeholder={DEFAULT_CARTESIA_VOICE_ID}
-                      value={effectiveVoiceId}
-                      onChange={(event) => setVoiceIdOverride(event.target.value)}
-                    />
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          )}
+          {selectedEngine === "openai" ? (
+            <IOSOpenAiVoicePanel
+              voiceConfig={voiceConfig}
+              effectiveVoice={effectiveOpenAiVoice}
+              apiKeyInput={openAiApiKeyInput}
+              dedicatedKeySaved={derived.openAiDedicatedKeySaved}
+              llmFallbackSaved={derived.openAiLlmFallbackSaved}
+              showClear={derived.activeOpenAi || derived.openAiDedicatedKeySaved}
+              busy={busy}
+              canSave={canSaveOpenAi}
+              onSelectVoice={setOpenAiVoiceOverride}
+              onApiKeyChange={setOpenAiApiKeyInput}
+              onSave={() => { void handleSaveOpenAi(); }}
+              onClear={() => { void handleClearOpenAi(); }}
+            />
+          ) : null}
         </div>
       ) : null}
     </Card>
@@ -1940,6 +2778,11 @@ function IOSProviderExperience({
     iosDirectKeyStore.subscribe,
     iosDirectKeyStore.snapshot,
     iosDirectKeyStore.snapshot,
+  );
+  const localVoiceState = useSyncExternalStore(
+    iosLocalVoiceStore.subscribe,
+    iosLocalVoiceStore.snapshot,
+    iosLocalVoiceStore.snapshot,
   );
   const hostState = useSyncExternalStore(
     iosHostStore.subscribe,
@@ -2058,7 +2901,7 @@ function IOSProviderExperience({
         />
       ) : null}
 
-      <IOSCollapsibleVoiceRow directKeyState={directKeyState} />
+      <IOSCollapsibleVoiceRow directKeyState={directKeyState} localVoiceState={localVoiceState} />
 
       <ConfirmDialog
         open={providerChoiceOpen}

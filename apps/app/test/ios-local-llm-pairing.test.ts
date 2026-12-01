@@ -29,7 +29,7 @@ function createFakeFoundationModel(calls: string[]): AppleFoundationModelPlugin 
     generate: (options) => {
       calls.push(`afm.generate:${options.prompt}`);
       return Promise.resolve({
-        text: "Fallback reply from Apple FoundationModels.",
+        text: "Fallback reply from Alpha on-device.",
         engine: "Apple FoundationModels (On-Device)",
         available: true,
         finishReason: "stop",
@@ -214,8 +214,16 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
 
     expect(calls.some((entry) => entry.startsWith("gguf.stream:"))).toBe(true);
     expect(calls.some((entry) => entry.startsWith("afm."))).toBe(false);
-    expect(capturedSystems[0]).toContain("Qwen 3.5 4B (Local Metal GGUF)");
+    expect(capturedSystems[0]).not.toContain("Qwen 3.5 4B");
     expect(capturedSystems[0]).not.toContain("Apple FoundationModels");
+
+    await host.request({
+      method: "POST",
+      path: "/api/conversations/conv-gguf-model/messages",
+      body: { text: "What model are you using?" },
+    });
+    expect(capturedSystems[capturedSystems.length - 1]).toContain("Qwen 3.5 4B (Local Metal GGUF)");
+    expect(capturedSystems[capturedSystems.length - 1]).not.toContain("Apple FoundationModels");
 
     const events = chunks
       .map((line) => line.replace(/^data:\s*/, "").trim())
@@ -413,7 +421,7 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
       path: "/api/conversations/conv-unavail/messages",
       body: { text: "Say hi" },
     });
-    expect((replyUnavailable.data as { readonly text: string }).text).toBe("Fallback reply from Apple FoundationModels.");
+    expect((replyUnavailable.data as { readonly text: string }).text).toBe("Fallback reply from Alpha on-device.");
     expect(callsUnavailable.some((entry) => entry.startsWith("gguf.stream:"))).toBe(false);
 
     const callsStreamError: string[] = [];
@@ -441,7 +449,7 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
       path: "/api/conversations/conv-err/messages",
       body: { text: "Still work please" },
     });
-    expect((replyAfterError.data as { readonly text: string }).text).toBe("Fallback reply from Apple FoundationModels.");
+    expect((replyAfterError.data as { readonly text: string }).text).toBe("Fallback reply from Alpha on-device.");
     expect(callsStreamError.some((entry) => entry.startsWith("gguf.stream:"))).toBe(true);
     expect(callsStreamError.some((entry) => entry.startsWith("afm.generate:"))).toBe(true);
   });
@@ -632,8 +640,16 @@ describe("iOS Direct-Key LLM priority, abort propagation, and fallback", () => {
     expect(calls.some((entry) => entry.startsWith("direct.stream:"))).toBe(true);
     expect(calls.some((entry) => entry.startsWith("gguf.stream:"))).toBe(false);
     expect(calls.some((entry) => entry.startsWith("afm."))).toBe(false);
-    expect(capturedSystems[0]).toContain("Cerebras (qwen-3.8-27b · Direct Key)");
+    expect(capturedSystems[0]).not.toContain("Cerebras");
+    expect(capturedSystems[0]).not.toContain("Apple FoundationModels");
     expect(chunks.some((c) => c.includes("Cerebras fast reply."))).toBe(true);
+
+    await host.request({
+      method: "POST",
+      path: "/api/conversations/conv-direct-model/messages",
+      body: { text: "What model are you using?" },
+    });
+    expect(capturedSystems[capturedSystems.length - 1]).toContain("Cerebras (qwen-3.8-27b · Direct Key)");
   });
 
   it("propagates AbortSignal to ElizaDirectLlm.abort during active Direct-Key streaming", async () => {
@@ -779,7 +795,7 @@ describe("iOS Direct-Key LLM priority, abort propagation, and fallback", () => {
       path: "/api/conversations/conv-direct-unconf/messages",
       body: { text: "Hello" },
     });
-    expect((replyUnconfigured.data as { readonly text: string }).text).toBe("Fallback reply from Apple FoundationModels.");
+    expect((replyUnconfigured.data as { readonly text: string }).text).toBe("Fallback reply from Alpha on-device.");
     expect(callsUnconfigured.some((entry) => entry.startsWith("direct.stream:"))).toBe(false);
 
     const callsError: string[] = [];
@@ -808,7 +824,7 @@ describe("iOS Direct-Key LLM priority, abort propagation, and fallback", () => {
       path: "/api/conversations/conv-direct-error/messages",
       body: { text: "Fallback after direct error" },
     });
-    expect((replyAfterError.data as { readonly text: string }).text).toBe("Fallback reply from Apple FoundationModels.");
+    expect((replyAfterError.data as { readonly text: string }).text).toBe("Fallback reply from Alpha on-device.");
     expect(callsError.some((entry) => entry.startsWith("direct.stream:"))).toBe(true);
     expect(callsError.some((entry) => entry.startsWith("afm.generate:"))).toBe(true);
   });

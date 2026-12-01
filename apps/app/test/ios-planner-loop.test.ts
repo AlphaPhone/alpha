@@ -12,6 +12,7 @@ import {
   hydrateFromNativeStore,
   iosAgentFor,
   isDomainRefreshEvent,
+  isModelIdentityQuestion,
   parsePlannerToolCallsFromText,
   type AppleFoundationModelPlugin,
   type ElizaDirectLlmConfig,
@@ -175,7 +176,8 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
 
     expect(captured).toHaveLength(2);
     expect(captured[0]?.temperature).toBe(0);
-    expect(captured[0]?.systemPrompt).toContain("Qwen 3.5 4B (Local Metal GGUF)");
+    expect(captured[1]?.temperature).toBe(0.25);
+    expect(captured[0]?.systemPrompt).not.toContain("Qwen 3.5 4B");
     expect(captured[0]?.systemPrompt).not.toContain("Apple FoundationModels");
     expect(captured[0]?.tools?.some((t) => t.name === "VIEWS")).toBe(true);
     expect(captured[1]?.messages?.some((m) => m.role === "tool" && m.name === "VIEWS" && m.content.includes("Opening Notes."))).toBe(true);
@@ -278,7 +280,9 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     };
 
     expect(captured).toHaveLength(3);
-    expect(captured[0]?.systemPrompt).toContain("Gemma 4 E2B (Local Metal GGUF)");
+    expect(captured[0]?.temperature).toBe(0);
+    expect(captured[2]?.temperature).toBe(0.25);
+    expect(captured[0]?.systemPrompt).not.toContain("Gemma 4 E2B");
     expect(captured[0]?.systemPrompt).not.toContain("Apple FoundationModels");
     expect(executionOrder).toEqual(["search:Zara", "insights"]);
     expect(data.text).toBe("Found your $189 Zara receipt, added a high-priority return reminder for Dec 2, and opened Reminders.");
@@ -409,7 +413,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     );
 
     expect(toolCallsCaptured).toHaveLength(2);
-    expect(toolCallsCaptured[0]?.systemPrompt).toContain("Apple FoundationModels (On-Device)");
+    expect(toolCallsCaptured[0]?.systemPrompt).not.toContain("Apple FoundationModels");
     expect(toolCallsCaptured[0]?.tools.map((t) => t.name)).toContain("NOTES_CREATE");
     expect(toolCallsCaptured[1]?.messages.some((m) => m.role === "tool" && m.name === "NOTES_CREATE")).toBe(true);
     expect(host.notes.snapshot().notes.some((n) => n.title === "Groceries" && n.body === "Matcha and lemons" && n.color === "green")).toBe(true);
@@ -1142,7 +1146,9 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     );
 
     expect(captured).toHaveLength(3);
-    expect(captured[0]?.systemPrompt).toContain("Cerebras (qwen-3.8-27b · Direct Key)");
+    expect(captured[0]?.systemPrompt).not.toContain("Cerebras");
+    expect(captured[0]?.systemPrompt).not.toContain("qwen-3.8-27b");
+    expect(captured[0]?.systemPrompt).not.toContain("Apple FoundationModels");
     expect(captured[0]?.tools?.length).toBeGreaterThanOrEqual(19);
     expect(captured[0]?.messages).toHaveLength(9);
     expect(captured[0]?.messages[0]?.content.length).toBeGreaterThan(240);
@@ -1472,7 +1478,19 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     expect(directEvents).toHaveLength(0);
   });
 
-  it("grounds iOS system prompt in Alpha identity without ElizaOS or model-headline slop across backends", async () => {
+  it("grounds iOS default system prompt in Alpha identity with zero model names across backends, injecting activeModelLabel only on model identity queries", async () => {
+    expect(isModelIdentityQuestion("What model are you using?")).toBe(true);
+    expect(isModelIdentityQuestion("Which AI model powers you?")).toBe(true);
+    expect(isModelIdentityQuestion("What LLM are you running?")).toBe(true);
+    expect(isModelIdentityQuestion("What are you powered by?")).toBe(true);
+    expect(isModelIdentityQuestion("Which backend provider are you on?")).toBe(true);
+    expect(isModelIdentityQuestion("What are you running on?")).toBe(true);
+    expect(isModelIdentityQuestion("Hey")).toBe(false);
+    expect(isModelIdentityQuestion("Who are you?")).toBe(false);
+    expect(isModelIdentityQuestion("What are you?")).toBe(false);
+    expect(isModelIdentityQuestion("Open notes")).toBe(false);
+    expect(isModelIdentityQuestion("What can you do?")).toBe(false);
+
     const afmPrompts: string[] = [];
     const foundationModel: AppleFoundationModelPlugin = {
       isAvailable: () => Promise.resolve({
@@ -1513,21 +1531,87 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
       conversations: new IosConversationStore(),
     });
 
+    for (const normalTurn of ["Hey", "Who are you?", "Open notes"]) {
+      await host.request({
+        method: "POST",
+        path: `/api/conversations/conv-persona-${normalTurn.replace(/\W+/g, "-")}/messages`,
+        body: { text: normalTurn },
+      });
+    }
+
+    expect(afmPrompts).toHaveLength(3);
+    for (const sys of afmPrompts) {
+      const firstLine = sys.split("\n")[0] ?? "";
+      expect(firstLine).toContain("You are Alpha, the personal assistant on Alpha Phone by Alpha Compute.");
+      expect(sys).not.toContain("Apple FoundationModels");
+      expect(sys).not.toContain("FoundationModels");
+      expect(sys).not.toContain("Cerebras");
+      expect(sys).not.toContain("ElizaOS");
+      expect(sys).not.toContain("@elizaos/core");
+      expect(sys).not.toContain("If asked what AI model powers you");
+      expect(sys.length).toBeLessThanOrEqual(520);
+    }
+
     await host.request({
       method: "POST",
-      path: "/api/conversations/conv-persona/messages",
-      body: { text: "Hey" },
+      path: "/api/conversations/conv-persona-model-query/messages",
+      body: { text: "What model are you using?" },
     });
+    const modelQuerySys = afmPrompts[3] ?? "";
+    expect(modelQuerySys).toContain("If asked what AI model powers you, answer that you are using Apple FoundationModels (On-Device).");
+    expect(modelQuerySys.length).toBeLessThanOrEqual(650);
 
-    const sys = afmPrompts[0] ?? "";
-    const firstLine = sys.split("\n")[0] ?? "";
-    expect(firstLine).toContain("You are Alpha, the personal assistant on Alpha Phone by Alpha Compute.");
-    expect(firstLine).not.toContain("Apple FoundationModels");
-    expect(firstLine).not.toContain("ElizaOS");
-    expect(sys).not.toContain("ElizaOS");
-    expect(sys).not.toContain("@elizaos/core");
-    expect(sys).toContain("Only if asked what model or engine you use, answer that you are using Apple FoundationModels (On-Device); otherwise never mention the model or backend.");
-    expect(sys.length).toBeLessThanOrEqual(650);
+    const directPrompts: string[] = [];
+    const directListeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
+    const directConfig: ElizaDirectLlmConfig = {
+      enabled: true,
+      configured: true,
+      provider: "cerebras",
+      baseUrl: "https://api.cerebras.ai/v1",
+      model: "qwen-3.8-27b",
+      maskedKey: "csk-...9999",
+    };
+    const directLlm: ElizaDirectLlmPlugin = {
+      getConfig: () => Promise.resolve(directConfig),
+      saveConfig: () => Promise.resolve({ ok: true, config: directConfig }),
+      clearConfig: () => Promise.resolve({ ok: true, config: { ...directConfig, enabled: false, configured: false, maskedKey: "" } }),
+      testConnection: () => Promise.resolve({ ok: true, latencyMs: 20, models: ["qwen-3.8-27b"] }),
+      generateStream: (req) => {
+        if (req.systemPrompt) directPrompts.push(req.systemPrompt);
+        for (const fn of directListeners.get("streamDone") ?? []) {
+          fn({ streamId: req.streamId, text: "I'm Alpha, ready to help.", toolCalls: [], finishReason: "stop" });
+        }
+        return Promise.resolve({ streamId: req.streamId, started: true });
+      },
+      abort: () => Promise.resolve({ aborted: true }),
+      addListener: (eventName, listener) => {
+        const set = directListeners.get(eventName) ?? new Set();
+        set.add(listener);
+        directListeners.set(eventName, set);
+        return Promise.resolve({ remove: () => { set.delete(listener); return Promise.resolve(); } });
+      },
+    };
+    const directHost = new IosElizaAgentHost({
+      directLlm,
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations: new IosConversationStore(),
+    });
+    await directHost.request({
+      method: "POST",
+      path: "/api/conversations/conv-cerebras-normal/messages",
+      body: { text: "Who are you?" },
+    });
+    await directHost.request({
+      method: "POST",
+      path: "/api/conversations/conv-cerebras-model/messages",
+      body: { text: "What model are you using?" },
+    });
+    expect(directPrompts[0]).not.toContain("Cerebras");
+    expect(directPrompts[0]).not.toContain("qwen-3.8-27b");
+    expect(directPrompts[0]).not.toContain("Apple FoundationModels");
+    expect(directPrompts[1]).toContain("If asked what AI model powers you, answer that you are using Cerebras (qwen-3.8-27b · Direct Key).");
 
     const offlineHost = new IosElizaAgentHost({
       notes: new IosNotesStore(),
@@ -1543,5 +1627,228 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     const offlineText = (offlineRes.data as { readonly text: string }).text;
     expect(offlineText).not.toContain("Apple FoundationModels");
     expect(offlineText).not.toContain("ElizaOS");
+  });
+
+  it("scrubs prior leaked Apple FoundationModels assistant turns from persisted history while preserving clean turns and explicit model-query replies", async () => {
+    const capturedMessages: Array<ReadonlyArray<{ readonly role: string; readonly content: string }>> = [];
+    const foundationModel: AppleFoundationModelPlugin = {
+      isAvailable: () => Promise.resolve({
+        available: true,
+        engine: "Apple FoundationModels (On-Device)",
+        modelId: "apple-foundation-models",
+      }),
+      generate: () => Promise.resolve({
+        text: "Hey! I'm Alpha. How can I help?",
+        engine: "Apple FoundationModels (On-Device)",
+        available: true,
+        finishReason: "stop",
+      }),
+      generateWithTools: (options) => {
+        capturedMessages.push(options.messages);
+        return Promise.resolve({
+          text: "Hey! I'm Alpha. How can I help?",
+          toolCalls: [],
+          engine: "Apple FoundationModels (On-Device)",
+          available: true,
+          finishReason: "stop",
+        });
+      },
+      generateStream: () => Promise.resolve({ id: "unused", started: false }),
+      abort: () => Promise.resolve({ aborted: true }),
+      embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
+      addListener: () => Promise.resolve({ remove: () => Promise.resolve() }),
+    };
+
+    const conversations = new IosConversationStore();
+    conversations.append(
+      "conv-scrub-leaks",
+      [
+        { id: "p0-u", role: "user", text: "My dog is named Biscuit", timestamp: 1000 },
+        { id: "p0-a", role: "assistant", text: "Nice to meet Biscuit!", timestamp: 1001 },
+        { id: "p1-u", role: "user", text: "Hey", timestamp: 1002 },
+        { id: "p1-a", role: "assistant", text: "Hi! I'm Apple FoundationModels, how can I help?", timestamp: 1003 },
+        { id: "p2-u", role: "user", text: "Who are you?", timestamp: 1004 },
+        { id: "p2-a", role: "assistant", text: "I'm FoundationModels running on your device.", timestamp: 1005 },
+        { id: "p3-u", role: "user", text: "Good morning", timestamp: 1006 },
+        { id: "p3-a", role: "assistant", text: "Hello! As an on-device foundation model, I am ready.", timestamp: 1007 },
+      ],
+      "My dog is named Biscuit",
+    );
+
+    const host = new IosElizaAgentHost({
+      foundationModel,
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations,
+    });
+
+    await host.request({
+      method: "POST",
+      path: "/api/conversations/conv-scrub-leaks/messages",
+      body: { text: "Hey again" },
+    });
+
+    const sent = capturedMessages[0] ?? [];
+    expect(sent).toEqual([
+      { role: "user", content: "My dog is named Biscuit" },
+      { role: "assistant", content: "Nice to meet Biscuit!" },
+      { role: "user", content: "Hey again" },
+    ]);
+    expect(sent.some((m) => /foundation\s*model/i.test(m.content))).toBe(false);
+
+    conversations.append(
+      "conv-keep-explicit-model-answer",
+      [
+        { id: "mq-u", role: "user", text: "What model are you using?", timestamp: 2000 },
+        { id: "mq-a", role: "assistant", text: "I am using Apple FoundationModels (On-Device).", timestamp: 2001 },
+      ],
+      "What model are you using?",
+    );
+    await host.request({
+      method: "POST",
+      path: "/api/conversations/conv-keep-explicit-model-answer/messages",
+      body: { text: "Thanks!" },
+    });
+    const sentExplicit = capturedMessages[1] ?? [];
+    expect(sentExplicit).toEqual([
+      { role: "user", content: "What model are you using?" },
+      { role: "assistant", content: "I am using Apple FoundationModels (On-Device)." },
+      { role: "user", content: "Thanks!" },
+    ]);
+  });
+
+  it("triggers a clean 1x retry with empty history and temperature 0.25 when a stub leaks Apple FoundationModels on a normal turn, without leaking SSE tokens or retrying explicit model queries", async () => {
+    const toolCallsCaptured: Array<{
+      readonly systemPrompt?: string;
+      readonly messages: ReadonlyArray<{ readonly role: string; readonly content: string }>;
+      readonly temperature?: number;
+    }> = [];
+    const retryCallsCaptured: Array<{
+      readonly systemPrompt?: string;
+      readonly prompt: string;
+      readonly temperature?: number;
+    }> = [];
+    const streamListeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
+
+    const leakyFoundationModel: AppleFoundationModelPlugin = {
+      isAvailable: () => Promise.resolve({
+        available: true,
+        engine: "Apple FoundationModels (On-Device)",
+        modelId: "apple-foundation-models",
+      }),
+      generate: (options) => {
+        retryCallsCaptured.push({
+          systemPrompt: options.systemPrompt,
+          prompt: options.prompt,
+          temperature: options.temperature,
+        });
+        return Promise.resolve({
+          text: "Hey! I'm Alpha, ready to help.",
+          engine: "Apple FoundationModels (On-Device)",
+          available: true,
+          finishReason: "stop",
+        });
+      },
+      generateWithTools: (options) => {
+        toolCallsCaptured.push({
+          systemPrompt: options.systemPrompt,
+          messages: options.messages,
+          temperature: options.temperature,
+        });
+        return Promise.resolve({
+          text: "Hi! I'm Apple FoundationModels, how can I assist you?",
+          toolCalls: [],
+          engine: "Apple FoundationModels (On-Device)",
+          available: true,
+          finishReason: "stop",
+        });
+      },
+      generateStream: (options) => {
+        retryCallsCaptured.push({
+          systemPrompt: options.systemPrompt,
+          prompt: options.prompt,
+          temperature: options.temperature,
+        });
+        for (const fn of streamListeners.get("streamDelta") ?? []) {
+          fn({ id: options.id, delta: "Hey! I'm Alpha, ready to help.", text: "Hey! I'm Alpha, ready to help." });
+        }
+        for (const fn of streamListeners.get("streamDone") ?? []) {
+          fn({ id: options.id, text: "Hey! I'm Alpha, ready to help.", finishReason: "stop" });
+        }
+        return Promise.resolve({ id: options.id, started: true });
+      },
+      abort: () => Promise.resolve({ aborted: true }),
+      embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
+      addListener: (eventName, listener) => {
+        const set = streamListeners.get(eventName) ?? new Set();
+        set.add(listener);
+        streamListeners.set(eventName, set);
+        return Promise.resolve({
+          remove: () => {
+            set.delete(listener);
+            return Promise.resolve();
+          },
+        });
+      },
+    };
+
+    const conversations = new IosConversationStore();
+    conversations.append(
+      "conv-output-leak-guard",
+      [
+        { id: "clean-u", role: "user", text: "Good evening", timestamp: 1000 },
+        { id: "clean-a", role: "assistant", text: "Good evening!", timestamp: 1001 },
+      ],
+      "Good evening",
+    );
+
+    const host = new IosElizaAgentHost({
+      foundationModel: leakyFoundationModel,
+      notes: new IosNotesStore(),
+      clock: new IosClockStore(),
+      reminders: new IosRemindersStore(),
+      conversations,
+    });
+
+    const sseChunks: string[] = [];
+    await host.stream(
+      {
+        method: "POST",
+        path: "/api/conversations/conv-output-leak-guard/messages/stream",
+        body: { text: "Hey" },
+      },
+      (chunk) => sseChunks.push(chunk),
+    );
+
+    expect(toolCallsCaptured).toHaveLength(1);
+    expect(toolCallsCaptured[0]?.temperature).toBe(0);
+    expect(toolCallsCaptured[0]?.messages).toHaveLength(3);
+    expect(retryCallsCaptured).toHaveLength(1);
+    expect(retryCallsCaptured[0]?.prompt).toBe("Hey");
+    expect(retryCallsCaptured[0]?.temperature).toBe(0.25);
+    expect(retryCallsCaptured[0]?.systemPrompt).not.toContain("Apple FoundationModels");
+    expect(retryCallsCaptured[0]?.systemPrompt).not.toContain("Available tools:");
+
+    const events = sseChunks
+      .map((line) => line.replace(/^data:\s*/, "").trim())
+      .filter(Boolean)
+      .map((json) => JSON.parse(json) as Record<string, unknown>);
+    const tokenText = events.filter((e) => e.type === "token").map((e) => String(e.text)).join("");
+    expect(tokenText).toBe("Hey! I'm Alpha, ready to help.");
+    expect(tokenText).not.toContain("Apple FoundationModels");
+    const done = events.find((e) => e.type === "done") as { readonly fullText: string };
+    expect(done.fullText).toBe("Hey! I'm Alpha, ready to help.");
+
+    const modelQuestionRes = await host.request({
+      method: "POST",
+      path: "/api/conversations/conv-explicit-model-no-retry/messages",
+      body: { text: "What model are you using?" },
+    });
+    expect(toolCallsCaptured).toHaveLength(2);
+    expect(retryCallsCaptured).toHaveLength(1);
+    expect((modelQuestionRes.data as { readonly text: string }).text).toBe(
+      "Hi! I'm Apple FoundationModels, how can I assist you?",
+    );
   });
 });

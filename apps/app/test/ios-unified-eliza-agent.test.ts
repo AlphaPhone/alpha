@@ -31,7 +31,7 @@ function createFakeFoundationModel(
       capturedPrompts.push({ systemPrompt: req.systemPrompt, prompt: req.prompt });
       const custom = options?.onGenerate?.(req.prompt, req.systemPrompt);
       return Promise.resolve({
-        text: custom ?? "Grounded reply from Apple FoundationModels via @elizaos/core.",
+        text: custom ?? "Grounded reply from Alpha.",
         engine: "Apple FoundationModels (On-Device)",
         available: true,
         finishReason: "stop",
@@ -377,7 +377,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     const bufferedResult = await controller.send({ text: "Summarize my notes." });
     expect(bufferedResult.kind).toBe("Replied");
     if (bufferedResult.kind === "Replied") {
-      expect(bufferedResult.reply.text).toBe("Grounded reply from Apple FoundationModels via @elizaos/core.");
+      expect(bufferedResult.reply.text).toBe("Grounded reply from Alpha.");
     }
   });
 
@@ -502,7 +502,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     });
     const openNotesData = openNotesWithLlm.data as { text: string; actionResults: ReadonlyArray<Record<string, unknown>> };
     expect(openNotesData.actionResults).toEqual([]);
-    expect(openNotesData.text).toBe("Grounded reply from Apple FoundationModels via @elizaos/core.");
+    expect(openNotesData.text).toBe("Grounded reply from Alpha.");
     expect(capturedPrompts).toHaveLength(1);
 
     const offlineHost = new IosElizaAgentHost({
@@ -790,6 +790,9 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     }
 
     expect(capturedPrompts).toHaveLength(casualMessages.length);
+    expect(capturedPrompts[0]?.systemPrompt).not.toContain("Apple FoundationModels");
+    expect(capturedPrompts[1]?.systemPrompt).not.toContain("Apple FoundationModels");
+    expect(capturedPrompts[2]?.systemPrompt).toContain("Apple FoundationModels (On-Device)");
     for (const entry of capturedPrompts) {
       expect(entry.prompt).not.toContain("Photo Memory Graph");
       expect(entry.prompt).not.toContain("Blue Bottle Coffee");

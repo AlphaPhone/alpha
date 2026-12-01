@@ -13,6 +13,7 @@ import ElizaPhotoGraphCore
 import ElizaSafariExtensionCore
 import ElizaOSBridges
 import ElizaLocalInference
+import ElizaLocalVoice
 
 private let webViewLogger = Logger(subsystem: "ai.alphacompute.alphaphone", category: "WebView")
 
@@ -494,6 +495,9 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 self?.syncSemanticVectorEmbedderRegistration()
             }
         }
+        Task {
+            _ = await ElizaLocalVoiceManager.shared.bootstrapIfInstalled()
+        }
         Task.detached(priority: .background) {
             // Let initial UI load instantly before background maintenance runs.
             try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -566,6 +570,8 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
     private var activeRemoteStreamTasks: [String: Task<Void, Never>] = [:]
     private var localLlmDownloads: [String: LocalDownloadTrack] = [:]
     private var localLlmDownloadTasks: [String: Task<Void, Never>] = [:]
+    private var localVoiceDownloadTask: Task<Void, Never>?
+    private var lastLocalVoiceProgressEmitAt: TimeInterval = 0
     private var localLlmStreamTasks: [String: Task<Void, Never>] = [:]
     private var directLlmStreamTasks: [String: Task<Void, Never>] = [:]
     private var localLlmLoadingModelId: String?
@@ -733,8 +739,22 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             promiseMethods: [
                 "getVoiceConfig",
                 "saveVoiceConfig",
+                "getDirectVoiceConfig",
+                "setDirectVoiceConfig",
             ],
             supportsListeners: false
+        ),
+        PluginDescriptor(
+            name: "AlphaLocalVoice",
+            promiseMethods: [
+                "getLocalVoiceStatus",
+                "downloadLocalVoice",
+                "cancelLocalVoiceDownload",
+                "selectLocalVoice",
+                "previewLocalVoice",
+                "deleteLocalVoice",
+            ],
+            supportsListeners: true
         ),
         PluginDescriptor(
             name: "ElizaNativeNotifications",
@@ -833,6 +853,12 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
                 "transcribeSavedNote",
                 "transcribeVoicemail",
                 "cancelVoicemailTranscription",
+                "getLocalVoiceStatus",
+                "downloadLocalVoice",
+                "cancelLocalVoiceDownload",
+                "selectLocalVoice",
+                "previewLocalVoice",
+                "deleteLocalVoice",
             ],
             supportsListeners: true
         ),
@@ -1956,6 +1982,195 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
         directLlmStreamTasks[streamId] = task
     }
 
+    private func serializeDirectVoiceConfig(_ snapshot: DirectVoiceConfigSnapshot) -> [String: Any] {
+        var dict = snapshot.toDictionary()
+        dict["openaiVoice"] = snapshot.openAiVoiceId
+        dict["sileroVadActive"] = snapshot.vadEngine.lowercased().contains("silero")
+        return dict
+    }
+
+    private func emitLocalVoiceProgress(_ payload: [String: Any]) {
+        emitEvent(plugin: "AlphaLocalVoice", event: "localVoiceDownloadProgress", payload: payload)
+        emitEvent(plugin: "AlphaVoiceCloud", event: "localVoiceDownloadProgress", payload: payload)
+    }
+
+    private func startLocalVoiceDownload(voiceId: String) async -> [String: Any] {
+        let trimmed = voiceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveVoiceId = trimmed.isEmpty ? LocalVoiceCatalog.defaultVoiceId : trimmed
+        if localVoiceDownloadTask != nil {
+            let status = await ElizaLocalVoiceManager.shared.statusJSON()
+            return ["ok": true, "started": true, "voiceId": effectiveVoiceId, "status": status]
+        }
+
+        lastLocalVoiceProgressEmitAt = 0
+        emitLocalVoiceProgress([
+            "progress": 0.0,
+            "percent": 0,
+            "statusText": "Preparing neural voice pack...",
+            "bytesDownloaded": 0,
+            "totalBytes": ElizaLocalVoiceManager.defaultBundleSizeBytes,
+            "currentAssetId": LocalVoiceCatalog.kokoro82mV10.id,
+            "state": "downloading",
+            "phase": "downloading",
+            "error": NSNull(),
+        ])
+
+        let task = Task { [weak self] in
+            do {
+                let onPackProgress: ElizaLocalVoiceManager.PackProgressHandler = { [weak self] progress in
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        let now = Date().timeIntervalSinceReferenceDate
+                        let isIntermediateDownload = progress.state == .downloading && progress.progress < 0.99
+                        if isIntermediateDownload && (now - self.lastLocalVoiceProgressEmitAt) < 0.12 {
+                            return
+                        }
+                        self.lastLocalVoiceProgressEmitAt = now
+                        var payload = progress.toDictionary()
+                        payload["percent"] = Int((progress.progress * 100.0).rounded())
+                        payload["phase"] = progress.state.rawValue
+                        payload["error"] = NSNull()
+                        self.emitLocalVoiceProgress(payload)
+                    }
+                }
+                let snapshot = try await ElizaLocalVoiceManager.shared.downloadVoicePack(
+                    voiceId: effectiveVoiceId,
+                    onProgress: onPackProgress
+                )
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.localVoiceDownloadTask = nil
+                    let voiceConfig = self.serializeDirectVoiceConfig(OnDeviceVoiceEngine.shared.getVoiceConfig())
+                    self.emitLocalVoiceProgress([
+                        "progress": 1.0,
+                        "percent": 100,
+                        "statusText": snapshot.statusText,
+                        "bytesDownloaded": snapshot.totalInstalledBytes,
+                        "totalBytes": snapshot.bundleSizeBytes,
+                        "currentAssetId": LocalVoiceCatalog.kokoro82mV10.id,
+                        "state": "completed",
+                        "phase": "completed",
+                        "error": NSNull(),
+                        "status": snapshot.toDictionary(),
+                        "voiceConfig": voiceConfig,
+                    ])
+                }
+            } catch {
+                let status = await ElizaLocalVoiceManager.shared.statusJSON()
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.localVoiceDownloadTask = nil
+                    let isCancelled = Task.isCancelled || (error is CancellationError)
+                    let stateStr = isCancelled ? "cancelled" : "failed"
+                    let errMessage: Any = isCancelled ? NSNull() : error.localizedDescription
+                    let progressVal = (status["progress"] as? Double) ?? 0.0
+                    self.emitLocalVoiceProgress([
+                        "progress": progressVal,
+                        "percent": Int((progressVal * 100.0).rounded()),
+                        "statusText": isCancelled ? "Download paused" : error.localizedDescription,
+                        "state": stateStr,
+                        "phase": stateStr,
+                        "error": errMessage,
+                        "status": status,
+                    ])
+                }
+            }
+        }
+        localVoiceDownloadTask = task
+        let status = await ElizaLocalVoiceManager.shared.statusJSON()
+        return ["ok": true, "started": true, "voiceId": effectiveVoiceId, "status": status]
+    }
+
+    private func dispatchLocalVoice(method: String, options: [String: Any]) async -> [String: Any] {
+        switch method {
+        case "getLocalVoiceStatus":
+            return await ElizaLocalVoiceManager.shared.statusJSON()
+        case "downloadLocalVoice":
+            let voiceId = (options["voiceId"] as? String) ?? LocalVoiceCatalog.defaultVoiceId
+            return await startLocalVoiceDownload(voiceId: voiceId)
+        case "cancelLocalVoiceDownload":
+            await ElizaLocalVoiceManager.shared.cancelDownload()
+            localVoiceDownloadTask?.cancel()
+            localVoiceDownloadTask = nil
+            let status = await ElizaLocalVoiceManager.shared.statusJSON()
+            let progressVal = (status["progress"] as? Double) ?? 0.0
+            emitLocalVoiceProgress([
+                "progress": progressVal,
+                "percent": Int((progressVal * 100.0).rounded()),
+                "statusText": (status["statusText"] as? String) ?? "Download paused",
+                "state": "cancelled",
+                "phase": "cancelled",
+                "error": NSNull(),
+                "status": status,
+            ])
+            return ["ok": true, "cancelled": true, "status": status]
+        case "selectLocalVoice":
+            let voiceId = ((options["voiceId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !voiceId.isEmpty else {
+                let status = await ElizaLocalVoiceManager.shared.statusJSON()
+                return ["ok": false, "error": "Missing voiceId.", "status": status]
+            }
+            do {
+                let snapshot = try await ElizaLocalVoiceManager.shared.selectVoice(voiceId: voiceId)
+                return [
+                    "ok": true,
+                    "status": snapshot.toDictionary(),
+                    "config": serializeDirectVoiceConfig(OnDeviceVoiceEngine.shared.getVoiceConfig()),
+                ]
+            } catch {
+                let status = await ElizaLocalVoiceManager.shared.statusJSON()
+                return [
+                    "ok": false,
+                    "error": error.localizedDescription,
+                    "status": status,
+                ]
+            }
+        case "previewLocalVoice":
+            let rawVoiceId = ((options["voiceId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let voiceId = rawVoiceId.isEmpty ? LocalVoiceCatalog.defaultVoiceId : rawVoiceId
+            let rawText = ((options["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            do {
+                let playbackId: String
+                if rawText.isEmpty {
+                    playbackId = try await ElizaLocalVoiceManager.shared.previewVoice(voiceId: voiceId)
+                } else {
+                    playbackId = try await ElizaLocalVoiceManager.shared.previewVoice(voiceId: voiceId, text: rawText)
+                }
+                let status = await ElizaLocalVoiceManager.shared.statusJSON()
+                return [
+                    "ok": true,
+                    "playbackId": playbackId,
+                    "status": status,
+                ]
+            } catch {
+                return [
+                    "ok": false,
+                    "error": error.localizedDescription,
+                ]
+            }
+        case "deleteLocalVoice":
+            localVoiceDownloadTask?.cancel()
+            localVoiceDownloadTask = nil
+            do {
+                let snapshot = try await ElizaLocalVoiceManager.shared.deleteVoicePack()
+                return [
+                    "ok": true,
+                    "status": snapshot.toDictionary(),
+                    "config": serializeDirectVoiceConfig(OnDeviceVoiceEngine.shared.getVoiceConfig()),
+                ]
+            } catch {
+                let status = await ElizaLocalVoiceManager.shared.statusJSON()
+                return [
+                    "ok": false,
+                    "error": error.localizedDescription,
+                    "status": status,
+                ]
+            }
+        default:
+            return ["ok": false, "error": "Unknown local voice method: \(method)"]
+        }
+    }
+
     private func scanQrCode() async -> [String: Any] {
         guard AVCaptureDevice.default(for: .video) != nil else {
             return [
@@ -2660,8 +2875,10 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             return ["ok": true]
         case ("AlphaVoiceCloud", "localSpeechStatus"):
             let ttsOnly = (options["ttsOnly"] as? Bool) ?? false
-            let status = OnDeviceVoiceEngine.shared.localSpeechStatus(ttsOnly: ttsOnly)
-            return ["ready": status.ready, "ttsReady": status.ttsReady]
+            var details = OnDeviceVoiceEngine.shared.localSpeechStatusDetails(ttsOnly: ttsOnly)
+            let vadEngine = (details["vadEngine"] as? String) ?? ""
+            details["sileroVadActive"] = vadEngine.lowercased().contains("silero")
+            return details
         case ("AlphaVoiceCloud", "holdSpeechEngine"):
             return ["held": true]
         case ("AlphaVoiceCloud", "releaseSpeechEngineHold"):
@@ -2732,6 +2949,19 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
              ("AlphaVoiceCloud", "transcribeVoicemail"),
              ("AlphaVoiceCloud", "cancelVoicemailTranscription"):
             return ["text": ""]
+        case ("AlphaVoiceCloud", "getLocalVoiceStatus"),
+             ("AlphaVoiceCloud", "downloadLocalVoice"),
+             ("AlphaVoiceCloud", "cancelLocalVoiceDownload"),
+             ("AlphaVoiceCloud", "selectLocalVoice"),
+             ("AlphaVoiceCloud", "previewLocalVoice"),
+             ("AlphaVoiceCloud", "deleteLocalVoice"),
+             ("AlphaLocalVoice", "getLocalVoiceStatus"),
+             ("AlphaLocalVoice", "downloadLocalVoice"),
+             ("AlphaLocalVoice", "cancelLocalVoiceDownload"),
+             ("AlphaLocalVoice", "selectLocalVoice"),
+             ("AlphaLocalVoice", "previewLocalVoice"),
+             ("AlphaLocalVoice", "deleteLocalVoice"):
+            return await dispatchLocalVoice(method: method, options: options)
 
         case ("AppleFoundationModel", "isAvailable"):
             let info = OnDeviceIntelligence.modelAvailability()
@@ -3019,31 +3249,45 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             }
             return ["aborted": aborted, "streamId": streamId]
 
-        case ("ElizaDirectVoice", "getVoiceConfig"):
-            return OnDeviceVoiceEngine.shared.getVoiceConfig().toDictionary()
-        case ("ElizaDirectVoice", "saveVoiceConfig"):
+        case ("ElizaDirectVoice", "getVoiceConfig"),
+             ("ElizaDirectVoice", "getDirectVoiceConfig"):
+            return serializeDirectVoiceConfig(OnDeviceVoiceEngine.shared.getVoiceConfig())
+        case ("ElizaDirectVoice", "saveVoiceConfig"),
+             ("ElizaDirectVoice", "setDirectVoiceConfig"):
             let enabled = options["enabled"] as? Bool
             let apiKey = options["apiKey"] as? String
             let clearKey = (options["clearKey"] as? Bool) ?? false
             let modelId = options["modelId"] as? String
-            let voiceId = options["voiceId"] as? String
+            let preferredProvider = (options["preferredProvider"] as? String) ?? (options["provider"] as? String)
+            let openaiVoice = (options["openaiVoice"] as? String) ?? (options["openAiVoiceId"] as? String)
+            let explicitVoiceId = options["voiceId"] as? String
+            let voiceId: String?
+            if let openaiVoice, !openaiVoice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               (preferredProvider?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "openai" || explicitVoiceId == nil) {
+                voiceId = openaiVoice
+            } else {
+                voiceId = explicitVoiceId
+            }
+            let highFidelityPlayback = options["highFidelityPlayback"] as? Bool
             do {
                 let snapshot = try OnDeviceVoiceEngine.shared.saveVoiceConfig(
                     enabled: enabled,
                     apiKey: apiKey,
                     clearKey: clearKey,
                     modelId: modelId,
-                    voiceId: voiceId
+                    voiceId: voiceId,
+                    preferredProvider: preferredProvider,
+                    highFidelityPlayback: highFidelityPlayback
                 )
                 return [
                     "ok": true,
-                    "config": snapshot.toDictionary(),
+                    "config": serializeDirectVoiceConfig(snapshot),
                 ]
             } catch {
                 let current = OnDeviceVoiceEngine.shared.getVoiceConfig()
                 return [
                     "ok": false,
-                    "config": current.toDictionary(),
+                    "config": serializeDirectVoiceConfig(current),
                     "error": error.localizedDescription,
                 ]
             }

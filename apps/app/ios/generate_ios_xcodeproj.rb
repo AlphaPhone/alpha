@@ -147,7 +147,7 @@ configure_settings(
   entitlements: app_ent,
   is_extension: false
 )
-['ElizaMemoryGraphCore', 'ElizaPhotoGraphCore', 'ElizaSafariExtensionCore', 'ElizaOSBridges', 'ElizaLocalInference'].each do |prod|
+['ElizaMemoryGraphCore', 'ElizaPhotoGraphCore', 'ElizaSafariExtensionCore', 'ElizaOSBridges', 'ElizaLocalInference', 'ElizaLocalVoice'].each do |prod|
   add_package_product(project, app_target, local_pkg_ref, prod)
 end
 

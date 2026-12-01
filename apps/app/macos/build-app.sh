@@ -14,7 +14,12 @@ APP_BUNDLE="${OUTPUT_DIR}/${APP_NAME}.app"
 BUNDLE_ID="ai.alphacompute.alphamac"
 APP_VERSION="${ELIZAOS_VERSION_NAME:-0.1.0}"
 
-export PATH="/Users/nubs/Library/pnpm/nodejs/26.13.0/bin:${PATH}"
+if [[ -d "${HOME}/Library/pnpm/nodejs" ]]; then
+  LATEST_PNPM_NODE_BIN="$(find "${HOME}/Library/pnpm/nodejs" -maxdepth 2 -type d -name bin 2>/dev/null | sort -V | tail -n 1 || true)"
+  if [[ -n "${LATEST_PNPM_NODE_BIN}" ]]; then
+    export PATH="${LATEST_PNPM_NODE_BIN}:${PATH}"
+  fi
+fi
 
 if [[ ! -f "${DIST_DIR}/index.html" ]]; then
   echo "==> ${DIST_DIR}/index.html missing; building @repo/app web bundle..."
