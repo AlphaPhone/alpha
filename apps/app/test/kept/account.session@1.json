@@ -39,10 +39,10 @@
   "earlier": [
     {
       "from": "8ae522356",
-      "until": "this credential-bound Session",
+      "until": "3b0b0b743 (#2015)",
       "state": {
         "account": 913957304,
-        "signIn": 3,
+        "signIn": 1,
         "how": "Email",
         "restored": true,
         "endsAt": 4102444800000,
@@ -50,7 +50,7 @@
         "known": true,
         "store": {
           "status": "Loaded",
-          "ticket": 3
+          "ticket": 1
         },
         "work": "Resting",
         "deferred": false,
@@ -59,10 +59,10 @@
         "pendingHow": "Email",
         "pendingCreated": false,
         "ending": "ByOwner",
-        "ticket": 4,
+        "ticket": 0,
         "leave": {
           "showing": false,
-          "revision": 0,
+          "revision": 1,
           "shown": 0
         },
         "notice": "Quiet",
@@ -71,7 +71,7 @@
       },
       "reads": {
         "account": 913957304,
-        "signIn": 4,
+        "signIn": 2,
         "authority": "[\"org-1\",\"user-1\",\"cred-1\"]",
         "how": "Email",
         "restored": true,
@@ -80,7 +80,7 @@
         "known": true,
         "store": {
           "status": "Loaded",
-          "ticket": 4
+          "ticket": 2
         },
         "work": "Resting",
         "deferred": false,
@@ -89,10 +89,10 @@
         "pendingHow": "Email",
         "pendingCreated": false,
         "ending": "ByOwner",
-        "ticket": 4,
+        "ticket": 0,
         "leave": {
           "showing": false,
-          "revision": 2,
+          "revision": 3,
           "shown": 0
         },
         "notice": "Quiet",

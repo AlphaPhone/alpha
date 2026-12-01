@@ -40,7 +40,8 @@ function authorityOf(identity: Pick<AccountIdentity, "organizationId" | "userId"
   return JSON.stringify([identity.organizationId, identity.userId, identity.credentialId])
 }
 
-effect function readStoredSignIn(check: number): Session.Event!!(Cloud | AccountShelf | Session.Machine) {
+// spec/app/account/session.md, "The store's answer is the account signed in: the same sign-in keeps its number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again"; spec/app/account/codes.md, "Redemption belongs to one native credential, including between restarts"
+effect function readStoredSignIn(check: number): Session.Event!!(Cloud | AccountShelf | Session.Machine | Codes.Machine) {
   const shelf = try AccountShelf
   const session = try Session.Machine
   const status = try readSignInStatus()
@@ -62,8 +63,18 @@ effect function readStoredSignIn(check: number): Session.Event!!(Cloud | Account
     phone: profile?.phone?.trim() ?? base.phone,
     name: profile?.name?.trim() ?? base.name,
   }
-  if (Session.canSignInRead(try session.get(), check, enriched.id)) try shelf.update((now) => ({ ...now, identity: enriched }))
-  return { type: "signInRead", ticket: check, ok: true, account: enriched.id, authority: authorityOf(enriched), endsAt: enriched.endsAt }
+  const authority = authorityOf(enriched)
+  const current = try session.get()
+  if (Session.canSignInRead(current, check, enriched.id)) {
+    try shelf.update((now) => ({ ...now, identity: enriched }))
+    if (current.account === enriched.id && current.authority === authority) {
+      const codes = try Codes.Machine
+      if (Codes.canBind(try codes.get(), enriched.credentialId)) {
+        try contained(codes.send({ type: "bind", authority: enriched.credentialId }), "bind codes to the restored sign-in")
+      }
+    }
+  }
+  return { type: "signInRead", ticket: check, ok: true, account: enriched.id, authority, endsAt: enriched.endsAt }
 }
 
 effect function storeVerifiedSignIn(ticket: number): Session.Event!!(Cloud | AccountShelf | Time) {
