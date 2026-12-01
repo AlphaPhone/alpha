@@ -35,7 +35,7 @@ export const dialogPanel = cn("fixed inset-x-4 bottom-30 z-dialog mx-auto flex m
 export const aboveDock = "in-[body:has([data-alpha-assistant-host]:not([hidden])>[data-alpha-detent])]:bottom-27";
 
 /** The panel of a sheet: it rises from the foot of the dimmed page with rounded top corners; add `aboveDock` to stop it above Ask Alpha. */
-export const sheetPanel = cn("fixed inset-x-0 bottom-0 z-sheet mx-auto flex max-h-[min(85dvh,calc(100dvh_-_--spacing(35)))] max-w-xl flex-col rounded-t-sheet outline-none motion-safe:animate-rise");
+export const sheetPanel = cn("fixed inset-x-0 bottom-0 z-sheet mx-auto flex max-h-[min(85dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(35)))] max-w-xl flex-col rounded-t-sheet outline-none motion-safe:animate-rise");
 
 /** The grab handle at the top of a sheet, drawn before its content so it adds nothing to the content's layout; decorative. */
 export const sheetHandle = cn("before:absolute before:top-3 before:left-1/2 before:h-1 before:w-10 before:-translate-x-1/2 before:rounded-full before:bg-muted-foreground/40");
