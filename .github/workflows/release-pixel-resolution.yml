@@ -72,9 +72,6 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm eliza
           pnpm gen
-          pnpm --filter @repo/deployment build
-          pnpm --filter @repo/eliza-harness build
-          pnpm --filter @repo/cloud exec vibelang -p tsconfig.build.json
       - name: Prepare private memory for the request and signature
         run: |
           set -euo pipefail
