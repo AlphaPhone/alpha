@@ -41,7 +41,7 @@ export function fakeWorld(world: Scene, options?: Partial<Pick<ReturnType<typeof
   const agent = options?.agent ?? defaults.agent
   const cloud = options?.cloud ?? defaults.cloud
   const platform = world.phone
-    ? Layer.provide(phonePlatform(), Layer.effectDiscard(acquireRelease(sync(() => plugIn(plugins(world, { agent, cloud }))), (unplug) => sync(unplug))))
+    ? Layer.provide(phonePlatform(), Layer.effectDiscard(acquireRelease(sync(() => plugIn(plugins(world, { agent, cloud }), world.platform.unavailableListener)), (unplug) => sync(unplug))))
     : pagePlatform(Layer.provide(agentAt("http://agent.test"), fetching(agent)), Layer.provide(cloudAt("http://cloud.test"), fetching(cloud)))
   return Layer.provideMerge(platform, clockAt(world))
 }
