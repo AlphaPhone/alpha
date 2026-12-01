@@ -34,7 +34,6 @@ effect function agentReply(request: HttpClientRequest.HttpClientRequest): AgentR
   }
 }
 
-
 /** The base a plugin's own client is given for the agent: `agentHttp` carries its path and query through the page's agent service. */
 export const agentOrigin = "http://agent.invalid"
 
