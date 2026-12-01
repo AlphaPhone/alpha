@@ -135,6 +135,17 @@ function newestOf(messages: readonly SlackMessageView[]): string | undefined {
   return messages.reduce<string | undefined>((newest, message) => newest === undefined || Number(message.ts) > Number(newest) ? message.ts : newest, undefined)
 }
 
+/** Open and hand back consent only while the phone is waiting for this ticket. */
+effect function signIn(client: SlackAgent, ticket: number, activeTicket: () => number) {
+  const surface = builtSurface()
+  const standalone = surface.mode === "app" && surface.view === "Slack"
+  const started = try client.startSignIn(standalone ? { redirect: "standalone" } : undefined)
+  if (ticket !== activeTicket()) return undefined
+  const returned = try authorizeSlack(started.authorizeUrl)
+  if (!slackHandsBack(ticket, activeTicket(), started.state, returned.state, returned.code)) return undefined
+  return try client.finishSignIn(returned.code, returned.state)
+}
+
 /** Every conversation with something unread in the workspace `accountId`, page after page, or nothing where a page could not be read. */
 effect function unreadOf(client: SlackAgent, accountId: string): (readonly SlackConversationView[] | undefined)!! {
   let read: readonly SlackConversationView[] = []
@@ -294,15 +305,7 @@ const made = effect {
     attempt += 1
     const mine = attempt
     try show({ joining: true, trouble: undefined })
-    const account = effect {
-      const surface = builtSurface()
-      const standalone = surface.mode === "app" && surface.view === "Slack"
-      const started = try client.startSignIn(standalone ? { redirect: "standalone" } : undefined)
-      if (mine !== attempt) return undefined
-      const returned = try authorizeSlack(started.authorizeUrl)
-      if (!slackHandsBack(mine, attempt, started.state, returned.state, returned.code)) return undefined
-      return try client.finishSignIn(returned.code, returned.state)
-    } catch () => undefined
+    const account = signIn(client, mine, () => attempt) catch () => undefined
     if (mine !== attempt) return
     try show({ joining: false, trouble: account === undefined ? "Slack sign-in did not finish." : undefined })
     if (account !== undefined) try reload()
