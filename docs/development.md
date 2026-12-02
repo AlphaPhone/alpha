@@ -208,8 +208,9 @@ the key's first 40 hex digits, and its description ends with the whole key. A `R
 image with that key is reused; otherwise a bake VM on the bake network clones the input
 snapshot read-only, installs the toolchain, builds `/srv/eliza` at the pin, fills the pnpm
 store for both lockfiles, verifies the snapshot against the SDK's physical-source lock, and
-proves an offline `guest.sh prepare` for each commit. The default run reads the reviewed [host inputs](../infra/pixel-release/image/inputs.json)
-from its controller commit and checks the source lock against the product. A dispatch with
+proves an offline `guest.sh prepare` for each commit. The first compiler and each independent signer use the reviewed [host inputs](../infra/pixel-release/image/inputs.json)
+from the controller commit. Later compilers retain the matching compiler family’s snapshot,
+OTA tools and recorded Ubuntu image. A new physical lock uses its reviewed inputs. A dispatch with
 all five explicit coordinates can exercise a new input set before its reviewed promotion. The builder checks the image's numeric ID before and after allocation. The signer
 compares that ID with the resolved compiler image and verifies its own distinct boot image ID.
 It accepts the authenticated target files and runs preinstalled signer software. It checks

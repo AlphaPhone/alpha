@@ -46,6 +46,24 @@ publish() {
   emit image_id "$(jq -er .id <<< "$1")"
 }
 
+builder_inputs() {
+  local lock=$1 previous desc alpha ubuntu
+  previous=$(gcloud compute images list --project="$project" --filter="family=$family AND status=READY" --sort-by=~creationTimestamp --limit=1 --format=json)
+  if [[ "$(jq -er length <<< "$previous")" == 0 ]]; then return; fi
+  desc=$(jq -er '.[0] | select(.name|test("^alpha-pixel-builder-[0-9a-f]{40}$")) | .description' <<< "$previous")
+  [[ "$desc" =~ ^Pixel\ release\ host:\ Alpha\ ([0-9a-f]{40}),\ source\ snapshot\ ([1-9][0-9]*),\ OTA\ tools\ ([0-9a-f]{64}), ]]
+  alpha=${BASH_REMATCH[1]} SNAPSHOT_ID=${BASH_REMATCH[2]} OTATOOLS_SHA256=${BASH_REMATCH[3]}
+  have "$alpha"
+  if [[ "$(source_lock "$alpha")" != "$lock" ]]; then SNAPSHOT_ID= OTATOOLS_SHA256=; return; fi
+  if [[ "$desc" =~ ,\ Ubuntu\ (ubuntu-2404-[a-z0-9-]+)\ ([1-9][0-9]*), ]]; then
+    UBUNTU_IMAGE=${BASH_REMATCH[1]} UBUNTU_IMAGE_ID=${BASH_REMATCH[2]}
+  else
+    ubuntu=$(gcloud compute images describe-from-family ubuntu-2404-lts-amd64 --project=ubuntu-os-cloud --format=json)
+    UBUNTU_IMAGE=$(jq -er .name <<< "$ubuntu") UBUNTU_IMAGE_ID=$(jq -er .id <<< "$ubuntu")
+  fi
+  SNAPSHOT=$(gcloud compute snapshots list --project="$project" --filter="id=$SNAPSHOT_ID" --format='value(name)')
+}
+
 resolve() {
   local commits lock sdk node pm recipe guest locks key image found
   test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -62,6 +80,9 @@ resolve() {
   recipe=$(git rev-parse "$GITHUB_SHA:infra/pixel-release/image")
   guest=$(git rev-parse "$GITHUB_SHA:.github/actions/pixel-vm/guest.sh")
   locks=$(for commit in "${commits[@]}"; do git rev-parse "$commit:pnpm-lock.yaml"; done | LC_ALL=C sort -u)
+  if [[ -z "${SNAPSHOT_ID:-}${SNAPSHOT:-}${OTATOOLS_SHA256:-}${UBUNTU_IMAGE:-}${UBUNTU_IMAGE_ID:-}" ]]; then
+    if [[ "${1:-}" != signer ]]; then builder_inputs "$lock"; fi
+  fi
   if [[ -z "${SNAPSHOT_ID:-}${SNAPSHOT:-}${OTATOOLS_SHA256:-}${UBUNTU_IMAGE:-}${UBUNTU_IMAGE_ID:-}" ]]; then
     local inputs
     inputs=$(git show "$GITHUB_SHA:infra/pixel-release/image/inputs.json")
@@ -87,7 +108,7 @@ resolve() {
   emit plan "$(jq -cn --arg key "$key" --arg image "$image" --arg role "${1:-build}" --arg ubuntu "$UBUNTU_IMAGE" --arg ubuntuId "$UBUNTU_IMAGE_ID" \
     --arg snapshot "$SNAPSHOT" --arg snapshotId "$SNAPSHOT_ID" --arg tools "$OTATOOLS_SHA256" --arg commits "${commits[*]}" \
     '{$key, $image, $role, $ubuntu, $ubuntuId, $snapshot, $snapshotId, $tools, $commits,
-      description: "Pixel release host: Alpha \(env.GITHUB_SHA), source snapshot \($snapshotId), OTA tools \($tools), key \($key)"}')"
+      description: "Pixel release host: Alpha \(env.GITHUB_SHA), source snapshot \($snapshotId), OTA tools \($tools), Ubuntu \($ubuntu) \($ubuntuId), key \($key)"}')"
   if [[ "${1:-}" != signer ]] && found=$(existing "$image" "$key"); then publish "$found"; fi
 }
 
