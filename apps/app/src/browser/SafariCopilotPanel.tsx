@@ -163,6 +163,7 @@ export function SafariCopilotPanel({ runtime }: SafariCopilotPanelProps) {
 
   const status = snap.status;
   const activeDomain = hostOf(status?.activeTabUrl);
+  const analysis = state.analyzed && snap.analysis?.ticket === state.analyzeTicket ? snap.analysis : undefined;
   const canCheckFees = copilot.can({ type: "analyzeTab" }, "Owner");
   const canPropose = copilot.can({ type: "proposeAction", actionId: 1 }, "Owner");
   const needle = searchQuery.trim().toLowerCase();
@@ -245,10 +246,10 @@ export function SafariCopilotPanel({ runtime }: SafariCopilotPanelProps) {
               </Button>
             </div>
           )}
-          {snap.analysis !== undefined && (
+          {analysis !== undefined && (
             <div className="rounded-md bg-secondary p-3 text-sm leading-details text-foreground">
-              <p>{snap.analysis.answer}</p>
-              <p className="mt-1 text-caption text-muted-foreground">{snap.analysis.engine}</p>
+              <p>{analysis.answer}</p>
+              <p className="mt-1 text-caption text-muted-foreground">{analysis.engine}</p>
             </div>
           )}
           {snap.lastActionMessage !== "" && (
@@ -305,7 +306,7 @@ export function SafariCopilotPanel({ runtime }: SafariCopilotPanelProps) {
       <SafariPageDetailSheet
         page={selectedPage}
         activeTabUrl={status?.activeTabUrl}
-        analysis={snap.analysis}
+        analysis={analysis}
         canCheckFees={canCheckFees}
         analyzing={state.analyzing}
         runtime={runtime}

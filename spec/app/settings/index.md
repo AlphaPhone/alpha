@@ -24,7 +24,10 @@ other apps' notifications, their history and recovering notification data
 (the notices area); Google Calendar and its saved-event backups (the
 calendar area); the conversations (Ask Alpha); and each phone action's custody (the
 approvals area). Account opens over the first page as a page of its own, with
-Back in its header as every other page has, never as a sheet to drag.
+Back in its header as every other page has, never as a sheet to drag. Like
+every other page it covers the pages under it and leaves Ask Alpha in reach:
+the owner asks Ask Alpha about the account section in front, and touching
+Ask Alpha never closes it.
 
 Each page rises over the one it was opened from, as Alpha's earlier build
 drew it, and the pages on the way to it stay under it; Back takes the page

@@ -14,7 +14,7 @@ export effect function showSection(section: AccountSection) {
   if ((try pages.get()).page !== "Top"
     && !(try contained(pages.send({ type: "openSection", page: "Top" }), "showing the Account entry"))) return false
   shownSection.set(section)
-  try openAccount()
+  try openAccount("Settings")
   if (section === "billing") try openBillingOffers()
   return Layers.top(try (try Layers.Machine).get()).id === accountLayer
 }

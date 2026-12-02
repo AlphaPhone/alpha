@@ -12,13 +12,13 @@ import {
   type SafariPageSummary,
   type SafariTabAnalysis,
 } from "../platform/index.vibe"
-import { From, type Job, type SentBy, Time, answer, contained, createShelf, reacting, run, started, together } from "../runtime/index.vibe"
+import { From, type Job, type SentBy, Time, contained, createShelf, reacting, run, started, together } from "../runtime/index.vibe"
 
 /** Snapshot of Safari Web Extension status, captured pages, active-tab analysis, and pending action detail. */
 export interface SafariCopilotSnapshot {
   readonly status?: SafariExtensionStatus
   readonly pages: readonly SafariPageSummary[]
-  readonly analysis?: SafariTabAnalysis
+  readonly analysis?: SafariTabAnalysis & { readonly ticket: number }
   readonly pendingAction?: SafariActionPayload
   readonly lastActionMessage: string
 }
@@ -28,21 +28,29 @@ const emptySnapshot: SafariCopilotSnapshot = {
   lastActionMessage: "",
 }
 
+interface HeldSafariAction {
+  readonly payload: SafariActionPayload
+  readonly result: Deferred.Deferred<ApprovalResult>
+}
+
 /** Reactive shelf holding Safari Co-Pilot data beside the verified state machine. */
 export service SafariCopilotShelf {
+  readonly observations: Semaphore.Semaphore
   readonly snapshot: () => SafariCopilotSnapshot
   readonly subscribe: (listener: () => void) => () => void
   set(next: Partial<SafariCopilotSnapshot>): void
   nextActionId(): number
-  holdAction(id: number, payload: SafariActionPayload): void
-  takeAction(id: number): SafariActionPayload | undefined
+  holdAction(id: number, action: HeldSafariAction): void
+  takeAction(id: number): HeldSafariAction | undefined
+  clearPage(): void!!
 }
 
 const shelfLayer = Layer.sync(SafariCopilotShelf, () => {
   const shelf = createShelf<SafariCopilotSnapshot>(emptySnapshot, { reset: () => emptySnapshot })
-  const actions = new Map<number, SafariActionPayload>()
+  const actions = new Map<number, HeldSafariAction>()
   let sequence = 1000
   return {
+    observations: Semaphore.makeUnsafe(1),
     snapshot: shelf.snapshot,
     subscribe: shelf.subscribe,
     set: (next: Partial<SafariCopilotSnapshot>) => {
@@ -52,9 +60,15 @@ const shelfLayer = Layer.sync(SafariCopilotShelf, () => {
       sequence += 1
       return sequence
     },
-    holdAction: (id: number, payload: SafariActionPayload) => {
-      actions.set(id, payload)
-      shelf.set({ ...shelf.snapshot(), pendingAction: payload })
+    holdAction: (id: number, action: HeldSafariAction) => {
+      actions.set(id, action)
+      shelf.set({ ...shelf.snapshot(), pendingAction: action.payload })
+    },
+    clearPage: () => effect {
+      const cleared = [...actions.values()]
+      actions.clear()
+      shelf.set({ ...shelf.snapshot(), analysis: undefined, pendingAction: undefined, lastActionMessage: "" })
+      for (const { result } of cleared) try Deferred.succeed(result, "Failed")
     },
     takeAction: (id: number) => {
       const held = actions.get(id)
@@ -66,28 +80,43 @@ const shelfLayer = Layer.sync(SafariCopilotShelf, () => {
 
 type CopilotWorld = SafariExtension | SafariCopilotShelf | Copilot.Machine
 
+effect function observePage(): void!!CopilotWorld {
+  const service = try SafariExtension
+  const machine = try Copilot.Machine
+  const shelf = try SafariCopilotShelf
+  const read = service.present ? (service.status() catch () => undefined) : undefined
+  const status = read?.ok ? read : undefined
+  const previous = shelf.snapshot().status
+  const url = status?.activeTabUrl ?? ""
+  const hasTab = url !== "" && URL.canParse(url)
+  const sensitive = hasTab && isSensitiveSafariUrl(url)
+  const changed = url !== (previous?.activeTabUrl ?? "")
+  const available = status !== undefined
+  const state = try machine.get()
+  if (!available || changed || state.sensitiveTab !== sensitive) try shelf.clearPage()
+  shelf.set({ status, ...(!available ? { pages: [] } : {}) })
+  if (Copilot.canBind(state, available, "Phone")) {
+    try contained(machine.send({ type: "bind", present: available }, From.phone), "binding Safari extension")
+  }
+  if (available && Copilot.canSyncTab(try machine.get(), hasTab, sensitive, changed, "Phone")) {
+    try contained(machine.send({ type: "syncTab", hasTab, sensitive, changed }, From.phone), "syncing active Safari tab")
+  }
+}
+
 effect function syncFromExtension(): void!!CopilotWorld {
   const service = try SafariExtension
   const machine = try Copilot.Machine
   const shelf = try SafariCopilotShelf
-  if (Copilot.canBind(try machine.get(), service.present, "Phone")) {
-    try contained(machine.send({ type: "bind", present: service.present }, From.phone), "binding Safari extension")
-  }
-  if (!service.present) return
-  const status = service.status() catch () => undefined
-  const pages = service.capturedPages("", 30) catch () => [] as readonly SafariPageSummary[]
-  shelf.set({ status, pages })
-  if (status !== undefined) {
-    const hasTab = status.activeTabUrl !== null && status.activeTabUrl !== ""
-    const sensitive = isSensitiveSafariUrl(status.activeTabUrl)
-    if (Copilot.canSyncTab(try machine.get(), hasTab, sensitive, "Phone")) {
-      try contained(machine.send({ type: "syncTab", hasTab, sensitive }, From.phone), "syncing active Safari tab")
-    }
+  try Semaphore.withPermit(shelf.observations, effect {
+    try observePage()
+    if (shelf.snapshot().status === undefined) return
+    const pages = service.capturedPages("", 30) catch () => [] as readonly SafariPageSummary[]
+    shelf.set({ pages })
     const current = try machine.get()
     if (pages.length > current.captured && Copilot.canCapturePage(current, false, "Phone")) {
       try contained(machine.send({ type: "capturePage", sensitive: false }, From.phone), "recording captured Safari pages")
     }
-  }
+  })
 }
 
 effect function savePolicy(passiveCapture: boolean, overlayPill: boolean): void!!CopilotWorld {
@@ -100,34 +129,51 @@ effect function savePolicy(passiveCapture: boolean, overlayPill: boolean): void!
   }
 }
 
-effect function runTabAnalysis(ticket: number): Event!!CopilotWorld {
+effect function runTabAnalysis(ticket: number): void!!CopilotWorld {
   const service = try SafariExtension
+  const machine = try Copilot.Machine
   const shelf = try SafariCopilotShelf
   const reply = service.analyzeActiveTab("Check this page for hidden fees, fine print, and conflicts with my saved memory.") catch () => undefined
-  if (reply === undefined) return { type: "finishAnalysis", ticket, ok: false }
-  shelf.set({ analysis: reply })
-  return { type: "finishAnalysis", ticket, ok: reply.ok }
+  try Semaphore.withPermit(shelf.observations, effect {
+    try observePage()
+    const accepted = try contained(machine.send({ type: "finishAnalysis", ticket, ok: reply?.ok === true }, From.phone), "settling Safari analysis")
+    if (accepted && reply?.ok) shelf.set({ analysis: { ...reply, ticket } })
+  })
 }
 
-effect function runApprovedAction(actionId: number): Event!!CopilotWorld {
+effect function runApprovedAction(actionId: number): void!!CopilotWorld {
   const service = try SafariExtension
   const shelf = try SafariCopilotShelf
-  const held = shelf.takeAction(actionId)
-  if (held === undefined) return { type: "completeAction", actionId, ok: false }
-  const reply = service.enqueueAction({ ...held, approvedByOwner: true }) catch () => undefined
-  const ok = reply?.ok === true
-  shelf.set({
-    pendingAction: undefined,
-    lastActionMessage: ok ? `Queued in Safari: ${held.reason}` : "Could not queue Safari action",
-  })
-  return { type: "completeAction", actionId, ok }
+  const machine = try Copilot.Machine
+  const held: HeldSafariAction | undefined = shelf.takeAction(actionId)
+  if (held === undefined) return
+  const queue: ApprovalResult!!CopilotWorld = effect {
+    const current = try Semaphore.withPermit(shelf.observations, effect {
+      try observePage()
+      return (try machine.get()).approvedAction === actionId
+    })
+    if (!current) return "Failed"
+    const reply = timeout(service.enqueueAction({ ...held.payload, approvedByOwner: true }), "10 seconds") catch () => undefined
+    const ok = reply?.ok === true
+    try Semaphore.withPermit(shelf.observations, effect {
+      try observePage()
+      if ((try machine.get()).approvedAction !== actionId) return
+      const accepted = try contained(machine.send({ type: "completeAction", actionId, ok }, From.phone), "settling Safari action")
+      if (accepted) shelf.set({
+        pendingAction: undefined,
+        lastActionMessage: ok ? `Queued in Safari: ${held.payload.reason}` : "Could not queue Safari action",
+      })
+    })
+    return reply === undefined ? "Lost" : ok ? "Done" : "Failed"
+  }
+  try Effect.onExit(queue, (settled) => Effect.asVoid(Deferred.succeed(held.result, Exit.isSuccess(settled) ? settled.value : "Lost")))
 }
 
 function carry(fx: Out): Job<Event, CopilotWorld, SentBy<Actor>> {
   return match (fx) {
     when { tag: "SavePolicy", let passiveCapture, let overlayPill }: run("safari-save-policy", savePolicy(passiveCapture, overlayPill), From.phone);
-    when { tag: "AnalyzeTab", let ticket }: answer(`safari-analyze-${ticket}`, runTabAnalysis(ticket), { type: "finishAnalysis", ticket, ok: false }, From.phone);
-    when { tag: "ExecuteSafariAction", let actionId }: answer(`safari-exec-${actionId}`, runApprovedAction(actionId), { type: "completeAction", actionId, ok: false }, From.phone);
+    when { tag: "AnalyzeTab", let ticket }: run(`safari-analyze-${ticket}`, runTabAnalysis(ticket), From.phone);
+    when { tag: "ExecuteSafariAction", let actionId }: run(`safari-exec-${actionId}`, runApprovedAction(actionId), From.phone);
   }
 }
 
@@ -158,8 +204,14 @@ export const updateSafariPolicy = (passiveCapture: boolean, overlayPill: boolean
 /** Run an on-device BS and fee check on the active non-sensitive Safari tab. */
 export const analyzeSafariActiveTab = effect {
   const machine = try Copilot.Machine
-  if (!Copilot.canAnalyzeTab(try machine.get(), "Owner")) return false
-  return try contained(machine.send({ type: "analyzeTab" }, From.owner), "analyzing active Safari tab")
+  const shelf = try SafariCopilotShelf
+  return try Semaphore.withPermit(shelf.observations, effect {
+    try observePage()
+    if (!Copilot.canAnalyzeTab(try machine.get(), "Owner")) return false
+    const accepted = try contained(machine.send({ type: "analyzeTab" }, From.owner), "analyzing active Safari tab")
+    if (accepted) shelf.set({ analysis: undefined })
+    return accepted
+  })
 }
 
 /**
@@ -174,11 +226,14 @@ export const proposeSafariAction = (
   const service = try SafariExtension
   const time = try Time
   const actionId = shelf.nextActionId()
-  if (!Copilot.canProposeAction(try machine.get(), actionId, actor)) return false
-  const proposed = try contained(machine.send({ type: "proposeAction", actionId }, actor), "proposing Safari action")
+  const result = try Deferred.make<ApprovalResult>()
+  const proposed = try Semaphore.withPermit(shelf.observations, effect {
+    if (!Copilot.canProposeAction(try machine.get(), actionId, actor)) return false
+    const accepted = try contained(machine.send({ type: "proposeAction", actionId }, actor), "proposing Safari action")
+    if (accepted) shelf.holdAction(actionId, { payload: { ...payload, approvedByOwner: false }, result })
+    return accepted
+  })
   if (!proposed) return false
-  const fullPayload: SafariActionPayload = { ...payload, approvedByOwner: false }
-  shelf.holdAction(actionId, fullPayload)
   const now = try time.now()
   const expires = now + 120_000
   const queued = try submitProposal(
@@ -193,19 +248,18 @@ export const proposeSafariAction = (
         const current = await Effect.runPromise(machine.get())
         if (!Copilot.canApproveAction(current, actionId, "Owner")) return "Failed"
         const approved = await Effect.runPromise(contained(machine.send({ type: "approveAction", actionId }, From.owner), "approving Safari action"))
-        return approved ? "Done" : "Failed"
+        return approved ? await Effect.runPromise(Deferred.await(result)) : "Failed"
       },
     },
     expires,
     { presentNow: true },
   )
-  if (!queued) {
-    shelf.takeAction(actionId)
-    shelf.set({ pendingAction: undefined })
+  if (!queued) try Semaphore.withPermit(shelf.observations, effect {
+    if (shelf.takeAction(actionId) !== undefined) shelf.set({ pendingAction: undefined })
     if (Copilot.canDeclineAction(try machine.get(), actionId, "Owner")) {
       try contained(machine.send({ type: "declineAction", actionId }, From.owner), "clearing unqueued Safari action")
     }
-  }
+  })
   return queued
 }
 
