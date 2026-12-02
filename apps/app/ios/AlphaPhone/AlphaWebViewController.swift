@@ -1236,8 +1236,14 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let normalizedMode = (mode == "remote" && !normalizedUrl.isEmpty) ? "remote" : "on-device"
+        let previousUrl = (defaults.string(forKey: Self.hostUrlDefaultsKey) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         defaults.set(normalizedMode, forKey: Self.hostModeDefaultsKey)
         defaults.set(normalizedUrl, forKey: Self.hostUrlDefaultsKey)
+        if token == nil && normalizedUrl != previousUrl {
+            defaults.removeObject(forKey: Self.hostTokenDefaultsKey)
+        }
         if let token {
             let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmedToken.isEmpty {
@@ -1289,8 +1295,11 @@ final class AlphaCapacitorBridge: NSObject, WKScriptMessageHandler, WKNavigation
 
     private func testRemoteHostConnection(remoteUrl: String, token: String?) async -> [String: Any] {
         let started = Date()
+        let saved = readRemoteHostConfig()
+        let cleanRemoteUrl = remoteUrl.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let savedTokenForUrl = cleanRemoteUrl == saved.remoteUrl ? saved.token : ""
         let effectiveToken = (token?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-            ?? (UserDefaults.standard.string(forKey: Self.hostTokenDefaultsKey) ?? "")
+            ?? savedTokenForUrl
         guard let req = buildRemoteURLRequest(baseUrl: remoteUrl, token: effectiveToken, method: "GET", path: "/api/health", options: [:]) else {
             return ["ok": false, "status": 0, "latencyMs": 0, "error": "Invalid agent URL."]
         }
