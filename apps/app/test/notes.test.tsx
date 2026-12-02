@@ -27,19 +27,13 @@ import notes from "../src/notes/index.tsx";
 import { clock, dated, preview } from "../src/notes/present.ts";
 import { agentAt } from "../src/platform/agent.vibe";
 import { cloudAt } from "../src/platform/cloud.vibe";
-import {
-  IosClockStore,
-  IosConversationStore,
-  IosElizaAgentHost,
-  IosNotesStore,
-  IosRemindersStore,
-  iosAgentFor,
-} from "../src/platform/index.vibe";
+import { IosElizaAgentHost, iosAgentFor } from "../src/platform/index.vibe";
 import { pagePlatform } from "../src/platform/platform.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, underAct, until } from "./alpha.tsx";
 import { note, notesRoutes, prepared } from "./fakes/notes.ts";
-import { answering, fetched } from "./fakes/routes.ts";
+import { freshIosStores } from "./fakes/ios.ts";
+import { type Answering, answering, fetched } from "./fakes/routes.ts";
 import type * as Ui from "@repo/ui";
 import { type Scene, alphaImage, scene } from "./fakes/scene.ts";
 import * as From from "../src/runtime/senders.auth.vibe";
@@ -52,6 +46,12 @@ vi.mock("@repo/ui", async (original) => {
   const ui = await original<typeof Ui>();
   return { ...ui, NoteRow: (props: Parameters<typeof ui.NoteRow>[0]) => { rowDrawn(); return <ui.NoteRow {...props} />; } };
 });
+
+/** An HttpClient handing each request to the fake services `answer` stands for, as fetch would. */
+const fetchingHttp = (answer: Answering) => Layer.succeed(HttpClient.HttpClient, HttpClient.make((request, url, signal) => Effect.tryPromise({
+  try: () => fetched(answer, url, { method: request.method, headers: request.headers, body: request.body._tag === "Uint8Array" ? request.body.body : undefined, signal }),
+  catch: (cause) => new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request, cause }) }),
+}).pipe(Effect.map((response) => HttpClientResponse.fromWeb(request, response)))));
 
 const listed = () => [...document.querySelectorAll("[aria-label=Notes] button")].flatMap((row) => row.getAttribute("aria-label")?.startsWith("Open ") ? [row.getAttribute("aria-label")] : []);
 
@@ -1184,10 +1184,7 @@ describe("Notes", () => {
       },
       ...notesRoutes(world.notes, () => world.now),
     ]);
-    const http = Layer.succeed(HttpClient.HttpClient, HttpClient.make((request, url, signal) => Effect.tryPromise({
-      try: () => fetched(answer, url, { method: request.method, headers: request.headers, body: request.body._tag === "Uint8Array" ? request.body.body : undefined, signal }),
-      catch: (cause) => new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request, cause }) }),
-    }).pipe(Effect.map((response) => HttpClientResponse.fromWeb(request, response)))));
+    const http = fetchingHttp(answer);
     const platform = Layer.provideMerge(
       pagePlatform(Layer.provide(agentAt("http://agent.test"), http), Layer.provide(cloudAt("http://cloud.test"), http)),
       Layer.provideMerge(Layer.effectDiscard(TestClock.setTime(world.now)), TestClock.layer()),
@@ -1256,17 +1253,9 @@ describe("Notes", () => {
     const isNativeSpy = vi.spyOn(Capacitor, "isNativePlatform").mockReturnValue(true);
     const platformSpy = vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
     try {
-      const host = new IosElizaAgentHost({
-        notes: new IosNotesStore(),
-        clock: new IosClockStore(),
-        reminders: new IosRemindersStore(),
-        conversations: new IosConversationStore(),
-      });
+      const host = new IosElizaAgentHost(freshIosStores());
       const answer = answering([]);
-      const http = Layer.succeed(HttpClient.HttpClient, HttpClient.make((request, url, signal) => Effect.tryPromise({
-        try: () => fetched(answer, url, { method: request.method, headers: request.headers, body: request.body._tag === "Uint8Array" ? request.body.body : undefined, signal }),
-        catch: (cause) => new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request, cause }) }),
-      }).pipe(Effect.map((response) => HttpClientResponse.fromWeb(request, response)))));
+      const http = fetchingHttp(answer);
       const platform = pagePlatform(iosAgentFor(host), Layer.provide(cloudAt("http://cloud.test"), http));
       const { alpha } = await openOver(platform, only("view:Notes"));
       const runtime = notes.runtime(alpha);

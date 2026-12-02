@@ -1,7 +1,5 @@
 // spec/app/platform/index.md, "On-device Safari co-pilot and Photo Graph stay gated to hosts that register their native plugins"; spec/app/photos/memoryGraph.md, "Story: Index screenshots on device for Photo Graph"; spec/app/browser/safariCopilot.md, "Story: Co-pilot Safari with privacy controls and owner-approved actions"
 import { describe, expect, it } from "@effect/vitest"
-import * as HttpClient from "effect/http/HttpClient"
-import * as HttpClientResponse from "effect/http/HttpClientResponse"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Approvals from "../gen/app__approvals.effect.vibe"
 import * as Copilot from "../gen/app__browser__safariCopilot.effect.vibe"
@@ -41,7 +39,6 @@ import {
   Device,
   PhotoGraph,
   SafariExtension,
-  agentAt,
   browserDevice,
   isSensitiveSafariUrl,
   type PhotoGraphMemoryChanged,
@@ -52,6 +49,7 @@ import {
   type SafariPageSummary,
 } from "../src/platform/index.vibe"
 import { From, install, timeOver, together, whole } from "../src/runtime/index.vibe"
+import { agentAnswering, jsonResponse } from "./fakes/agentHttp.ts"
 
 const sampleRecords: readonly PhotoGraphRecord[] = [
   {
@@ -293,22 +291,7 @@ function makeSafariLayer(
   })
 }
 
-module testHttpWire {
-  /** Build an in-memory JSON response for agent test transport. @throws {never} */
-  export function jsonReply(body: unknown, status = 200): Response {
-    return new Response(JSON.stringify(body), {
-      status,
-      headers: { "content-type": "application/json" },
-    })
-  }
-}
-import { jsonReply } from testHttpWire
-
-const testHttp = Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) => sync(() =>
-  HttpClientResponse.fromWeb(request, jsonReply({ ok: true, ready: true, proposals: [], approvals: [] })),
-)))
-
-const testAgent = Layer.provide(agentAt("http://agent.test"), testHttp)
+const testAgent = agentAnswering(() => jsonResponse({ ok: true, ready: true, proposals: [], approvals: [] }))
 
 describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
   // spec/app/platform/index.md, "On-device Safari co-pilot and Photo Graph stay gated to hosts that register their native plugins"
