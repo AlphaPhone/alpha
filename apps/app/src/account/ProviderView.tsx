@@ -102,11 +102,56 @@ const initialIosLocalLlmState: IosLocalLlmStoreState = {
   notice: undefined,
 };
 
+/**
+ * The subscribers of a store kept from a native bridge, and the bridge's progress listener held while any subscribe:
+ * the first subscriber attaches it and hydrates, the last removes it and resets.
+ */
+function bridgeSubscription(
+  listeners: Set<() => void>,
+  attach: () => Promise<{ remove(): Promise<void> }> | undefined,
+  hydrate: () => void,
+  reset: () => void,
+): (listener: () => void) => () => void {
+  let hydrated = false;
+  let progressHandle: { remove(): Promise<void> } | undefined;
+  const attachListener = () => {
+    if (progressHandle) return;
+    void attach()?.then((handle) => {
+      if (listeners.size === 0) {
+        void handle.remove().catch(() => undefined);
+      } else {
+        progressHandle = handle;
+      }
+    }).catch(() => undefined);
+  };
+  const detachListener = () => {
+    const handle = progressHandle;
+    progressHandle = undefined;
+    void handle?.remove().catch(() => undefined);
+  };
+  return (listener) => {
+    listeners.add(listener);
+    if (listeners.size === 1) {
+      attachListener();
+      if (!hydrated) {
+        hydrated = true;
+        hydrate();
+      }
+    }
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0) {
+        detachListener();
+        hydrated = false;
+        reset();
+      }
+    };
+  };
+}
+
 function createIosLocalLlmStore() {
   const listeners = new Set<() => void>();
   let state: IosLocalLlmStoreState = initialIosLocalLlmState;
-  let hydrated = false;
-  let progressHandle: { remove(): Promise<void> } | undefined;
 
   const setState = (next: IosLocalLlmStoreState) => {
     state = next;
@@ -135,81 +180,50 @@ function createIosLocalLlmStore() {
     });
   };
 
-  const attachListener = () => {
-    const bridge = getIosLocalLlmBridge();
-    if (!bridge || progressHandle) return;
-    void bridge.addListener("downloadProgress", (raw) => {
-      const modelId = typeof raw.modelId === "string" ? raw.modelId : "";
-      if (!modelId) return;
-      const downloadedBytes = typeof raw.downloadedBytes === "number" && Number.isFinite(raw.downloadedBytes) ? raw.downloadedBytes : 0;
-      const totalBytes = typeof raw.totalBytes === "number" && Number.isFinite(raw.totalBytes) ? raw.totalBytes : 0;
-      const rawProgress = typeof raw.progress === "number" && Number.isFinite(raw.progress) ? raw.progress : 0;
-      const phase = typeof raw.phase === "string" ? raw.phase : "downloading";
-      const errorText = typeof raw.error === "string" && raw.error.trim() !== "" ? raw.error : null;
+  const attachProgress = () => getIosLocalLlmBridge()?.addListener("downloadProgress", (raw) => {
+    const modelId = typeof raw.modelId === "string" ? raw.modelId : "";
+    if (!modelId) return;
+    const downloadedBytes = typeof raw.downloadedBytes === "number" && Number.isFinite(raw.downloadedBytes) ? raw.downloadedBytes : 0;
+    const totalBytes = typeof raw.totalBytes === "number" && Number.isFinite(raw.totalBytes) ? raw.totalBytes : 0;
+    const rawProgress = typeof raw.progress === "number" && Number.isFinite(raw.progress) ? raw.progress : 0;
+    const phase = typeof raw.phase === "string" ? raw.phase : "downloading";
+    const errorText = typeof raw.error === "string" && raw.error.trim() !== "" ? raw.error : null;
 
-      if (state.catalog) {
-        const nextModels: ElizaLocalLlmModelEntry[] = state.catalog.models.map((model) => {
-          if (model.id !== modelId) return model;
-          const nextState: ElizaLocalLlmModelEntry["state"] = phase === "verifying"
-            ? "verifying"
-            : phase === "completed" || phase === "installed"
-              ? "downloaded"
-              : phase === "failed"
-                ? "failed"
-                : phase === "cancelled"
-                  ? "cancelled"
-                  : "downloading";
-          return {
-            ...model,
-            state: nextState,
-            downloadedBytes: totalBytes > 0 && nextState === "downloaded" ? totalBytes : downloadedBytes,
-            progress: nextState === "downloaded" ? 1 : rawProgress,
-            error: errorText,
-          };
-        });
-        setState({
-          ...state,
-          catalog: { ...state.catalog, models: nextModels },
-          ...(errorText ? { notice: { variant: "destructive", text: errorText } } : {}),
-        });
-      }
-      if (phase === "completed" || phase === "installed" || phase === "failed" || phase === "cancelled") {
-        refresh();
-      }
-    }).then((handle) => {
-      if (listeners.size === 0) {
-        void handle.remove().catch(() => undefined);
-      } else {
-        progressHandle = handle;
-      }
-    }).catch(() => undefined);
-  };
-
-  const detachListener = () => {
-    const handle = progressHandle;
-    progressHandle = undefined;
-    void handle?.remove().catch(() => undefined);
-  };
+    if (state.catalog) {
+      const nextModels: ElizaLocalLlmModelEntry[] = state.catalog.models.map((model) => {
+        if (model.id !== modelId) return model;
+        const nextState: ElizaLocalLlmModelEntry["state"] = phase === "verifying"
+          ? "verifying"
+          : phase === "completed" || phase === "installed"
+            ? "downloaded"
+            : phase === "failed"
+              ? "failed"
+              : phase === "cancelled"
+                ? "cancelled"
+                : "downloading";
+        return {
+          ...model,
+          state: nextState,
+          downloadedBytes: totalBytes > 0 && nextState === "downloaded" ? totalBytes : downloadedBytes,
+          progress: nextState === "downloaded" ? 1 : rawProgress,
+          error: errorText,
+        };
+      });
+      setState({
+        ...state,
+        catalog: { ...state.catalog, models: nextModels },
+        ...(errorText ? { notice: { variant: "destructive", text: errorText } } : {}),
+      });
+    }
+    if (phase === "completed" || phase === "installed" || phase === "failed" || phase === "cancelled") {
+      refresh();
+    }
+  });
 
   return {
-    subscribe: (listener: () => void): (() => void) => {
-      listeners.add(listener);
-      if (listeners.size === 1) {
-        attachListener();
-        if (!hydrated) {
-          hydrated = true;
-          refresh(false);
-        }
-      }
-      return () => {
-        listeners.delete(listener);
-        if (listeners.size === 0) {
-          detachListener();
-          hydrated = false;
-          state = initialIosLocalLlmState;
-        }
-      };
-    },
+    subscribe: bridgeSubscription(listeners, attachProgress, () => refresh(false), () => {
+      state = initialIosLocalLlmState;
+    }),
     snapshot: (): IosLocalLlmStoreState => state,
     refresh,
     dismissNotice: (): void => {
@@ -232,11 +246,7 @@ function createIosLocalLlmStore() {
         setState({ ...state, busyModelId: undefined });
         refresh();
       } catch (cause) {
-        setState({
-          ...state,
-          busyModelId: undefined,
-          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
-        });
+        setState({ ...state, busyModelId: undefined, notice: failureNotice(cause) });
       }
     },
     cancelDownload: async (modelId: string): Promise<void> => {
@@ -305,11 +315,7 @@ function createIosLocalLlmStore() {
         await bridge.deleteModel({ modelId });
         setState({ ...state, busyModelId: undefined, notice: undefined });
       } catch (cause) {
-        setState({
-          ...state,
-          busyModelId: undefined,
-          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
-        });
+        setState({ ...state, busyModelId: undefined, notice: failureNotice(cause) });
       } finally {
         refresh();
       }
@@ -425,6 +431,11 @@ interface DirectKeyNotice {
   readonly text: string;
 }
 
+/** What a native bridge call that threw tells the owner. */
+function failureNotice(cause: unknown): DirectKeyNotice {
+  return { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) };
+}
+
 interface DirectLlmTestResult {
   readonly ok: boolean;
   readonly latencyMs?: number;
@@ -466,6 +477,15 @@ function createIosDirectKeyStore() {
   const setState = (next: IosDirectKeyStoreState) => {
     state = next;
     for (const listener of listeners) listener();
+  };
+
+  const llmSettled = (llmConfig: ElizaDirectLlmConfig): true => {
+    setState({ ...state, llmBusy: false, llmConfig, llmNotice: undefined });
+    return true;
+  };
+  const llmFailed = (cause: unknown): false => {
+    setState({ ...state, llmBusy: false, llmNotice: failureNotice(cause) });
+    return false;
   };
 
   const refresh = (notifyLoading = true) => {
@@ -542,20 +562,9 @@ function createIosDirectKeyStore() {
           });
           return false;
         }
-        setState({
-          ...state,
-          llmBusy: false,
-          llmConfig: res.config,
-          llmNotice: undefined,
-        });
-        return true;
+        return llmSettled(res.config);
       } catch (cause) {
-        setState({
-          ...state,
-          llmBusy: false,
-          llmNotice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
-        });
-        return false;
+        return llmFailed(cause);
       }
     },
     clearLlmConfig: async (): Promise<boolean> => {
@@ -564,20 +573,9 @@ function createIosDirectKeyStore() {
       setState({ ...state, llmBusy: true, llmNotice: undefined, lastTestResult: undefined });
       try {
         const res = await bridge.clearConfig();
-        setState({
-          ...state,
-          llmBusy: false,
-          llmConfig: res.config,
-          llmNotice: undefined,
-        });
-        return true;
+        return llmSettled(res.config);
       } catch (cause) {
-        setState({
-          ...state,
-          llmBusy: false,
-          llmNotice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
-        });
-        return false;
+        return llmFailed(cause);
       }
     },
     testLlmConnection: async (options: {
@@ -633,11 +631,7 @@ function createIosDirectKeyStore() {
         });
         return true;
       } catch (cause) {
-        setState({
-          ...state,
-          voiceBusy: false,
-          voiceNotice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
-        });
+        setState({ ...state, voiceBusy: false, voiceNotice: failureNotice(cause) });
         return false;
       }
     },
@@ -645,6 +639,12 @@ function createIosDirectKeyStore() {
 }
 
 const iosDirectKeyStore = createIosDirectKeyStore();
+
+/** Takes the voice settings a local voice reply carries, or reads them again where it carries none. */
+function syncVoiceConfigFrom(reply: { readonly config?: Parameters<typeof iosDirectKeyStore.syncVoiceConfig>[0] }): void {
+  if (reply.config) iosDirectKeyStore.syncVoiceConfig(reply.config);
+  else iosDirectKeyStore.refresh(false);
+}
 
 interface IosLocalVoiceStoreState {
   readonly status: ElizaLocalVoiceStatus | undefined;
@@ -750,12 +750,19 @@ function reduceLocalVoiceProgress(
 function createIosLocalVoiceStore() {
   const listeners = new Set<() => void>();
   let state: IosLocalVoiceStoreState = initialIosLocalVoiceState;
-  let hydrated = false;
-  let progressHandle: { remove(): Promise<void> } | undefined;
 
   const setState = (next: IosLocalVoiceStoreState) => {
     state = next;
     for (const listener of listeners) listener();
+  };
+
+  const refused = (
+    res: { readonly status?: ElizaLocalVoiceStatus; readonly error?: string },
+    settled: Partial<IosLocalVoiceStoreState>,
+    fallback: string,
+  ): false => {
+    setState({ ...state, ...(res.status ? { status: res.status } : {}), ...settled, notice: { variant: "destructive", text: res.error ?? fallback } });
+    return false;
   };
 
   const refresh = (notifyLoading = true) => {
@@ -775,53 +782,22 @@ function createIosLocalVoiceStore() {
     });
   };
 
-  const attachListener = () => {
-    const bridge = getIosLocalVoiceBridge();
-    if (!bridge || progressHandle) return;
-    void bridge.addListener("localVoiceDownloadProgress", (raw) => {
-      if (raw.voiceConfig) {
-        iosDirectKeyStore.syncVoiceConfig(raw.voiceConfig);
-      }
-      const { nextState, isTerminal } = reduceLocalVoiceProgress(state, raw);
-      setState(nextState);
-      if (isTerminal) {
-        refresh(false);
-        iosDirectKeyStore.refresh(false);
-      }
-    }).then((handle) => {
-      if (listeners.size === 0) {
-        void handle.remove().catch(() => undefined);
-      } else {
-        progressHandle = handle;
-      }
-    }).catch(() => undefined);
-  };
-
-  const detachListener = () => {
-    const handle = progressHandle;
-    progressHandle = undefined;
-    void handle?.remove().catch(() => undefined);
-  };
+  const attachProgress = () => getIosLocalVoiceBridge()?.addListener("localVoiceDownloadProgress", (raw) => {
+    if (raw.voiceConfig) {
+      iosDirectKeyStore.syncVoiceConfig(raw.voiceConfig);
+    }
+    const { nextState, isTerminal } = reduceLocalVoiceProgress(state, raw);
+    setState(nextState);
+    if (isTerminal) {
+      refresh(false);
+      iosDirectKeyStore.refresh(false);
+    }
+  });
 
   return {
-    subscribe: (listener: () => void): (() => void) => {
-      listeners.add(listener);
-      if (listeners.size === 1) {
-        attachListener();
-        if (!hydrated) {
-          hydrated = true;
-          refresh(false);
-        }
-      }
-      return () => {
-        listeners.delete(listener);
-        if (listeners.size === 0) {
-          detachListener();
-          hydrated = false;
-          state = initialIosLocalVoiceState;
-        }
-      };
-    },
+    subscribe: bridgeSubscription(listeners, attachProgress, () => refresh(false), () => {
+      state = initialIosLocalVoiceState;
+    }),
     snapshot: (): IosLocalVoiceStoreState => state,
     refresh,
     dismissNotice: (): void => {
@@ -834,13 +810,7 @@ function createIosLocalVoiceStore() {
       try {
         const res = await bridge.downloadLocalVoice({ voiceId });
         if (!res.ok) {
-          setState({
-            ...state,
-            ...(res.status ? { status: res.status } : {}),
-            busy: false,
-            notice: { variant: "destructive", text: res.error ?? "Couldn’t start neural voice download." },
-          });
-          return false;
+          return refused(res, { busy: false }, "Couldn’t start neural voice download.");
         }
         setState({
           ...state,
@@ -849,11 +819,7 @@ function createIosLocalVoiceStore() {
         });
         return true;
       } catch (cause) {
-        setState({
-          ...state,
-          busy: false,
-          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
-        });
+        setState({ ...state, busy: false, notice: failureNotice(cause) });
         refresh(false);
         return false;
       }
@@ -866,11 +832,7 @@ function createIosLocalVoiceStore() {
         const res = await bridge.cancelLocalVoiceDownload();
         setState({ ...state, ...(res.status ? { status: res.status } : {}), busy: false });
       } catch (cause) {
-        setState({
-          ...state,
-          busy: false,
-          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
-        });
+        setState({ ...state, busy: false, notice: failureNotice(cause) });
       } finally {
         refresh(false);
       }
@@ -881,25 +843,14 @@ function createIosLocalVoiceStore() {
       setState({ ...state, selectingVoiceId: voiceId, notice: undefined });
       try {
         const res = await bridge.selectLocalVoice({ voiceId });
-        if (res.config) iosDirectKeyStore.syncVoiceConfig(res.config);
-        else iosDirectKeyStore.refresh(false);
+        syncVoiceConfigFrom(res);
         if (!res.ok) {
-          setState({
-            ...state,
-            ...(res.status ? { status: res.status } : {}),
-            selectingVoiceId: undefined,
-            notice: { variant: "destructive", text: res.error ?? "Couldn’t switch voice." },
-          });
-          return false;
+          return refused(res, { selectingVoiceId: undefined }, "Couldn’t switch voice.");
         }
         setState({ ...state, ...(res.status ? { status: res.status } : {}), selectingVoiceId: undefined, notice: undefined });
         return true;
       } catch (cause) {
-        setState({
-          ...state,
-          selectingVoiceId: undefined,
-          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
-        });
+        setState({ ...state, selectingVoiceId: undefined, notice: failureNotice(cause) });
         return false;
       }
     },
@@ -910,22 +861,12 @@ function createIosLocalVoiceStore() {
       try {
         const res = await bridge.previewLocalVoice({ voiceId });
         if (!res.ok) {
-          setState({
-            ...state,
-            ...(res.status ? { status: res.status } : {}),
-            previewingVoiceId: undefined,
-            notice: { variant: "destructive", text: res.error ?? "Couldn’t preview voice." },
-          });
-          return false;
+          return refused(res, { previewingVoiceId: undefined }, "Couldn’t preview voice.");
         }
         setState({ ...state, ...(res.status ? { status: res.status } : {}), previewingVoiceId: undefined, notice: undefined });
         return true;
       } catch (cause) {
-        setState({
-          ...state,
-          previewingVoiceId: undefined,
-          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
-        });
+        setState({ ...state, previewingVoiceId: undefined, notice: failureNotice(cause) });
         return false;
       }
     },
@@ -935,25 +876,14 @@ function createIosLocalVoiceStore() {
       setState({ ...state, busy: true, notice: undefined });
       try {
         const res = await bridge.deleteLocalVoice();
-        if (res.config) iosDirectKeyStore.syncVoiceConfig(res.config);
-        else iosDirectKeyStore.refresh(false);
+        syncVoiceConfigFrom(res);
         if (!res.ok) {
-          setState({
-            ...state,
-            ...(res.status ? { status: res.status } : {}),
-            busy: false,
-            notice: { variant: "destructive", text: res.error ?? "Couldn’t delete neural voice." },
-          });
-          return false;
+          return refused(res, { busy: false }, "Couldn’t delete neural voice.");
         }
         setState({ ...state, ...(res.status ? { status: res.status } : {}), busy: false, notice: undefined });
         return true;
       } catch (cause) {
-        setState({
-          ...state,
-          busy: false,
-          notice: { variant: "destructive", text: cause instanceof Error ? cause.message : String(cause) },
-        });
+        setState({ ...state, busy: false, notice: failureNotice(cause) });
         return false;
       }
     },
