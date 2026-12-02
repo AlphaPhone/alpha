@@ -1,19 +1,20 @@
 # Release
 
 A successful CI run for a push to `main` opens a draft download page for
-that source and launcher version. The unsigned launcher is mirrored privately,
-signed under a reviewed plan and qualified for voice. Its stable channel
-serves the APK and verifies its anonymous download before moving the manifest
-read by [Updates](../app/update/). A pilot operator can also update by cable.
-The versioned download page brings the signed launcher and the qualified
-Pixel build together. [Pilot](./pilot.md) · [OS release and enrollment](./os.md)
+that source and launcher version. The unsigned launcher is mirrored privately
+and signed under a reviewed plan, and the signed delivery is published at
+once, with no person in between. Its stable channel serves the APK and
+verifies its anonymous download before moving the manifest read by
+[Updates](../app/update/). A pilot operator can also update by cable. The
+versioned download page brings the signed launcher and the signed Pixel
+build together. [Pilot](./pilot.md) · [OS release and enrollment](./os.md)
 
 ## Story: Build a candidate
 
 > As the release owner, I want every candidate numbered so that phones only
 > ever move forward, and built without any signing authority.
 
-### A release in flight is built, mirrored, planned, signed, delivered, qualified, uploaded, verified, published and recorded, or abandoned
+### A release in flight is built, mirrored, planned, signed, delivered, uploaded, verified, published and recorded, or abandoned
 
 A candidate's version is the run number of the main push it is built from
 plus the fixed launcher version base. Rebuilding that push keeps that version. The floor is the last
@@ -24,12 +25,12 @@ says it was read back naming this release. Time is in hours.
 
 ```quint
 type Stage =
-  | NoCandidate | Built | Mirrored | Planned | Signed | Delivered | Qualified
+  | NoCandidate | Built | Mirrored | Planned | Signed | Delivered
   | Uploaded | Verified | Published | Recorded | Abandoned
 type Channel = {
   stage: Stage, number: int, attempt: int, lastNumber: int, floor: int, pointer: int,
   plan: int, reviewed: bool, signers: int, rotation: bool,
-  deliveredAt: int, qualifiedAt: int, uploadedAt: int, reused: bool, apkVerified: bool, pointerRead: bool,
+  deliveredAt: int, uploadedAt: int, reused: bool, apkVerified: bool, pointerRead: bool,
 }
 
 pure val legacyFloor = 75
@@ -37,15 +38,15 @@ pure val receiptHours = 24
 pure val initial: Channel = {
   stage: NoCandidate, number: 0, attempt: 0, lastNumber: 0, floor: legacyFloor, pointer: 0,
   plan: 0, reviewed: false, signers: 0, rotation: false,
-  deliveredAt: 0, qualifiedAt: 0, uploadedAt: 0, reused: false, apkVerified: false, pointerRead: false,
+  deliveredAt: 0, uploadedAt: 0, reused: false, apkVerified: false, pointerRead: false,
 }
 
 pure def rank(stage: Stage): int =
   if (stage == Built) 1 else if (stage == Mirrored) 2 else if (stage == Planned) 3 else if (stage == Signed) 4
-  else if (stage == Delivered) 5 else if (stage == Qualified) 6 else if (stage == Uploaded) 7
-  else if (stage == Verified) 8 else if (stage == Published) 9 else if (stage == Recorded) 10 else 0
+  else if (stage == Delivered) 5 else if (stage == Uploaded) 6
+  else if (stage == Verified) 7 else if (stage == Published) 8 else if (stage == Recorded) 9 else 0
 
-pure def inFlight(s: Channel): bool = rank(s.stage) >= 1 and rank(s.stage) <= 9
+pure def inFlight(s: Channel): bool = rank(s.stage) >= 1 and rank(s.stage) <= 8
 ```
 
 ### A candidate is built only when none is in flight, numbered by a run above every run before it, the floor and the published version
@@ -60,7 +61,7 @@ pure def canBuild(s: Channel, number: int, attempt: int, blockers: Blockers): bo
 
 pure def build(s: Channel, number: int, attempt: int, blockers: Blockers): Channel =
   { ...s, stage: Built, number: number, attempt: attempt, lastNumber: number, plan: 0, reviewed: false, signers: 0,
-    rotation: false, deliveredAt: 0, qualifiedAt: 0, uploadedAt: 0, reused: false, apkVerified: false, pointerRead: false }
+    rotation: false, deliveredAt: 0, uploadedAt: 0, reused: false, apkVerified: false, pointerRead: false }
 ```
 
 ### A build its verification found not distributable is no candidate, and its run number is spent
@@ -226,11 +227,11 @@ pure def lawARepeatedKeyIsNoCustody(custody: Custody): bool = not(custodyProven(
 pure def sometimesAStalePlan(s: Channel): bool = s.stage == Planned and s.reviewed and s.plan != s.attempt
 ```
 
-## Story: Qualify and publish a release
+## Story: Publish a release
 
-> As the release owner, I want a release published only after its signed
-> bytes passed voice qualification, and phones told about it only once
-> anyone can download exactly those bytes.
+> As the release owner, I want every signed delivery published without
+> waiting on me, and phones told about it only once anyone can download
+> exactly those bytes.
 
 ### Signing delivers the release privately with a receipt that expires after a day
 
@@ -240,15 +241,6 @@ pure def canDeliver(s: Channel): bool = s.stage == Signed
 pure def deliver(s: Channel, now: int): Channel = { ...s, stage: Delivered, deliveredAt: now }
 
 pure def receiptValid(s: Channel, now: int): bool = now >= s.deliveredAt and now < s.deliveredAt + receiptHours
-```
-
-### Voice qualification of the exact signed APK is recorded while the receipt is valid; a failure abandons the release
-
-```quint
-pure def canQualify(s: Channel, now: int): bool = s.stage == Delivered and receiptValid(s, now)
-
-pure def qualify(s: Channel, now: int, passed: bool): Channel =
-  if (passed) { ...s, stage: Qualified, qualifiedAt: now } else { ...s, stage: Abandoned }
 ```
 
 ### An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold
@@ -268,16 +260,17 @@ pure def admitted(a: Apk, number: int): bool =
 pure def lawADebuggableApkIsRefused(apk: Apk, number: int): bool = apk.debuggable implies not(admitted(apk, number))
 ```
 
-### The APK is uploaded while the receipt is valid, above the floor and the published version; one already on the channel is never overwritten, only reused
+### The delivered APK is uploaded while the receipt is valid, above the floor and the published version; one already on the channel is never overwritten, only reused
 
-A delivery that failed half way is retried with the same candidate: the APK
-it left is reused, never uploaded again or replaced, and read back like a
-new one, so a damaged one never verifies and that release is abandoned for
-a higher version. Only an admitted APK is uploaded.
+No qualification or approval stands between delivery and upload. A
+delivery that failed half way is retried with the same candidate: the APK it
+left is reused, never uploaded again or replaced, and read back like a new
+one, so a damaged one never verifies and that release is abandoned for a
+higher version. Only an admitted APK is uploaded.
 
 ```quint
 pure def canUpload(s: Channel, now: int, existing: bool, apk: Apk): bool =
-  s.stage == Qualified and receiptValid(s, now) and s.number > s.floor and s.number > s.pointer and admitted(apk, s.number)
+  s.stage == Delivered and receiptValid(s, now) and s.number > s.floor and s.number > s.pointer and admitted(apk, s.number)
 
 pure def upload(s: Channel, now: int, existing: bool, apk: Apk): Channel = { ...s, stage: Uploaded, uploadedAt: now, reused: existing }
 ```
@@ -285,15 +278,14 @@ pure def upload(s: Channel, now: int, existing: bool, apk: Apk): Channel = { ...
 ### An APK the channel already kept is verified like a new upload before the manifest names it
 
 ```quint
-pure def alwaysAReusedApkIsVerifiedFirst(s: Channel): bool = (s.reused and rank(s.stage) >= 9) implies s.apkVerified
+pure def alwaysAReusedApkIsVerifiedFirst(s: Channel): bool = (s.reused and rank(s.stage) >= 8) implies s.apkVerified
 ```
 
-### Qualification and upload both happen before the receipt expires
+### The upload happens before the receipt expires
 
 ```quint
 pure def alwaysWithinTheReceipt(s: Channel): bool =
-  (rank(s.stage) >= 6 implies (s.qualifiedAt >= s.deliveredAt and s.qualifiedAt < s.deliveredAt + receiptHours))
-    and (rank(s.stage) >= 7 implies (s.uploadedAt >= s.deliveredAt and s.uploadedAt < s.deliveredAt + receiptHours))
+  rank(s.stage) >= 6 implies (s.uploadedAt >= s.deliveredAt and s.uploadedAt < s.deliveredAt + receiptHours)
 ```
 
 ### The anonymous download must return the exact size and digest before anything else moves
@@ -364,7 +356,7 @@ pure def confirmPublication(s: Channel, priorMove: bool, exact: bool): Channel =
 
 ```quint
 pure def alwaysThePointerFollowsTheDownload(s: Channel): bool =
-  rank(s.stage) >= 8 implies s.apkVerified
+  rank(s.stage) >= 7 implies s.apkVerified
 ```
 
 ### The published version only advances, and this release moves it only from above the floor and the published version
@@ -490,7 +482,7 @@ pure def sometimesOvertaken(s: Channel): bool = s.stage == Abandoned and s.point
 
 > As a phone owner, I want one GitHub release where I can download the
 > signed APK and Pixel image for a version, verify their bytes and find
-> the qualified OS update for that build.
+> the OS update for that build.
 
 ### A successful main push CI run opens or resumes the draft for its exact source and launcher version
 
@@ -519,18 +511,18 @@ pure def lawAnExistingTagCannotChangeSource(wanted: VersionSource, found: Versio
   wanted != found implies versionDraft(wanted, check, PageDraft, found) == RefuseVersion
 ```
 
-### The versioned release opens to downloads only for the signed launcher and qualified production Pixel files it identifies
+### The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies
 
 The recorded launcher version and original commit identify the tag. The
 production Pixel signing receipt identifies the actual OS source, which
 has its own successful main-push CI and may be a later commit. The APK
-inside the signed image must match the voice-qualified public launcher.
-Private qualification images cannot satisfy this check.
+inside the signed image must match the published launcher. Private
+qualification images cannot satisfy this check.
 
-Before the bundle becomes public, the protected OS publication and recovery
-requirements must have been met. The operator can download the APK, complete
-fastboot image and AVB public key, and follow the qualified OTA URL to one
-whole archive on GitHub. If the signed whole OTA reaches 2 GiB, publication
+Before the bundle becomes public, the OS update must have been published to
+its channel; no recovery drill or other person's step is waited on. The
+operator can download the APK, complete fastboot image and AVB public key,
+and follow the published OTA URL to one whole archive on GitHub. If the signed whole OTA reaches 2 GiB, publication
 stops before the public OS channel changes. A large factory image may have
 numbered parts, each with a digest, and a whole-image digest after reassembly.
 The bundle index records both sources, expected sizes and digests. A retry
@@ -541,7 +533,7 @@ launcher channel and the OS pilot keep their own publication and enrollment rule
 
 ```quint
 type PixelDownloads = {
-  osCommit: str, embeddedApk: str, productionSigned: bool, recoveryQualified: bool,
+  osCommit: str, embeddedApk: str, productionSigned: bool,
   publishedOta: str, signedOta: str, otaBytes: int, assetsMatch: bool,
 }
 type BundlePage = LauncherVersion | PixelBuildNumber
@@ -551,24 +543,24 @@ pure def bundlePage(page: DownloadPage, sameBuild: bool): BundlePage =
   if (page == PagePublic and not(sameBuild)) PixelBuildNumber else LauncherVersion
 
 pure def readyForDownload(wanted: VersionSource, found: VersionSource, launcherCheck: MainCheck,
-  page: DownloadPage, recorded: int, qualifiedApk: str, pixelCheck: MainCheck, pixel: PixelDownloads): bool =
+  page: DownloadPage, recorded: int, publishedApk: str, pixelCheck: MainCheck, pixel: PixelDownloads): bool =
   page != PageAbsent and versionDraft(wanted, launcherCheck, page, found) == ReuseVersion
-  and recorded == wanted.version and qualifiedApk != "" and pixel.embeddedApk == qualifiedApk
-  and checkedMain(pixel.osCommit, pixelCheck) and pixel.productionSigned and pixel.recoveryQualified
+  and recorded == wanted.version and publishedApk != "" and pixel.embeddedApk == publishedApk
+  and checkedMain(pixel.osCommit, pixelCheck) and pixel.productionSigned
   and pixel.signedOta != "" and pixel.publishedOta == pixel.signedOta and O::osGithubBytesFit(pixel.otaBytes) and pixel.assetsMatch
 
 pure def lawTwoGreenSourcesCanCompleteTheSameRelease(wanted: VersionSource, osSource: str): bool =
   (wanted.version > 0 and wanted.commit != "" and osSource != "") implies
     readyForDownload(wanted, wanted, { commit: wanted.commit, successfulMainPush: true }, PageDraft, wanted.version,
       "apk", { commit: osSource, successfulMainPush: true }, { osCommit: osSource, embeddedApk: "apk",
-        productionSigned: true, recoveryQualified: true, publishedOta: "ota", signedOta: "ota", otaBytes: 1, assetsMatch: true })
+        productionSigned: true, publishedOta: "ota", signedOta: "ota", otaBytes: 1, assetsMatch: true })
 
 pure def lawOnlyAnotherBuildOfAPublishedLauncherGetsAnOsTag(page: DownloadPage, sameBuild: bool): bool =
   (bundlePage(page, sameBuild) == PixelBuildNumber) == (page == PagePublic and not(sameBuild))
 
 pure def lawAConflictingFileCannotCompleteTheRelease(wanted: VersionSource, found: VersionSource, launcherCheck: MainCheck,
-  page: DownloadPage, recorded: int, qualifiedApk: str, pixelCheck: MainCheck, pixel: PixelDownloads): bool =
-  not(readyForDownload(wanted, found, launcherCheck, page, recorded, qualifiedApk, pixelCheck, { ...pixel, assetsMatch: false }))
+  page: DownloadPage, recorded: int, publishedApk: str, pixelCheck: MainCheck, pixel: PixelDownloads): bool =
+  not(readyForDownload(wanted, found, launcherCheck, page, recorded, publishedApk, pixelCheck, { ...pixel, assetsMatch: false }))
 ```
 
 ## Story: Read back a phone that updated itself
@@ -604,10 +596,10 @@ pure val launcherCheckValues = checkValues
 pure val pixelCheckValues = checkValues.union(Set({ commit: "second", successfulMainPush: true }))
 pure val pageValues = Set(PageAbsent, PageDraft, PagePublic)
 pure val recordedValues = Set(77, 78)
-pure val qualifiedApkValues = Set("", "apk")
+pure val publishedApkValues = Set("", "apk")
 pure val osSourceValues = Set("", "first", "second")
 pure val pixelValues = Set({ osCommit: "second", embeddedApk: "apk", productionSigned: true,
-  recoveryQualified: true, publishedOta: "ota", signedOta: "ota", otaBytes: 1, assetsMatch: true })
+  publishedOta: "ota", signedOta: "ota", otaBytes: 1, assetsMatch: true })
 pure val numberValues = Set(70, 76, 77, 78)
 pure val blockersValues = Set(clear).union(Set({ ...clear, mocks: true })).union(Set({ ...clear, voice: true }))
 pure val apkValues =
@@ -631,7 +623,6 @@ pure val weight_makePlan = 4
 pure val weight_review = 4
 pure val weight_sign = 6
 pure val weight_deliver = 4
-pure val weight_qualify = 6
 pure val weight_upload = 6
 pure val weight_verifyDownload = 4
 pure val weight_movePointer = 4

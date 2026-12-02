@@ -1,19 +1,17 @@
 name: release
 run-name: ${{ inputs.ci-run && format('Launcher {0} for CI {1}', inputs.operation, inputs.ci-run) || (github.event_name == 'push' && format('Reserve launcher version for {0}', github.sha)) || format('Launcher {0}', inputs.operation) }}
 
-# Alpha's launcher release (spec/release/index.md, `pnpm release` in apps/app). A main push queues
-# a version reservation. Successful main CI queues its versioned draft, protected build and signing. The unsigned APK stays in private storage. Its version is
-# the push run number plus 1000. The release owner reads the plan and
-# dispatches `operation: deliver` on main with the candidate's run and the plan's digest:
-# the protected `release` environment signs exactly that plan's APK with Alpha's one key, verifies it
-# (`pnpm android verify --release-only`), delivers it with a receipt, stores the signed APK privately
-# in GCS without overwriting existing objects, and uploads only non-secret receipts and the run ledger.
-# After voice qualification on that exact signed APK, the release owner dispatches `operation: publish`
-# on main with `delivery-run`, `qualification`, and optional `notes`: the protected `release`
-# environment fetches the delivered APK by exact generation from private GCS, re-verifies it, records
-# qualification, publishes the APK first, verifies its anonymous download before the manifest phones
-# read moves, verifies live channel health (`release status`), and records the release floor
-# (`release record`). The run's ledger travels across runs and refuses every step the spec does not allow.
+# Alpha's launcher release (spec/release/index.md, `pnpm release` in apps/app). A main push reserves
+# a version: the push run number plus 1000. Successful main CI cuts its versioned draft, builds the
+# unsigned APK into private storage with a signing plan, and queues `operation: deliver` with the
+# plan's digest. The protected `release` environment signs exactly that plan's APK with Alpha's one
+# key, verifies it (`pnpm android verify --release-only`) and stores it privately in GCS without
+# overwriting existing objects. The same run then publishes it: it fetches the delivered APK by exact
+# generation, re-verifies it, uploads the APK first, verifies its anonymous download before the
+# manifest phones read moves, verifies live channel health (`release status`), records the release
+# floor (`release record`) and queues the Pixel build. `operation: publish` with `delivery-run`
+# retries a delivery whose publication did not finish. The run's ledger travels across runs and
+# refuses every step the spec does not allow.
 on:
   push:
     branches: [main]
@@ -29,7 +27,7 @@ on:
         default: '1'
         type: string
       operation:
-        description: Cut, prepare, deliver, publish or reconcile a qualified publication
+        description: Cut, prepare, deliver and publish, publish a delivery again, or reconcile a publication
         type: choice
         options:
           - cut
@@ -56,12 +54,8 @@ on:
         description: The SHA-256 of the signing plan you reviewed (required for deliver)
         required: false
         type: string
-      qualification:
-        description: The voice qualification evidence file, as an https URL the runner can read (required for publish)
-        required: false
-        type: string
       delivery-run:
-        description: The run id of a completed deliver run whose privately stored signed APK is being qualified and published (required for publish)
+        description: The run id of a completed deliver run whose privately stored signed APK is published again (required for publish)
         required: false
         type: string
       notes:
@@ -503,7 +497,8 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.operation == 'publish'
+    needs: deliver
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && (inputs.operation == 'publish' || needs.deliver.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     environment: release
@@ -511,17 +506,16 @@ jobs:
       contents: write
       actions: read
       id-token: write
+    env:
+      DELIVERY_RUN: ${{ inputs.operation == 'publish' && inputs.delivery-run || github.run_id }}
     steps:
       - name: Validate publish inputs
         shell: bash
         env:
-          DELIVERY_RUN: ${{ inputs.delivery-run }}
-          QUALIFICATION: ${{ inputs.qualification }}
           CANDIDATE: ${{ inputs.candidate }}
         run: |
           set -euo pipefail
           [[ "$DELIVERY_RUN" =~ ^[1-9][0-9]*$ ]] || { echo 'The delivery-run input must be the positive workflow run id of a completed deliver run.' >&2; exit 1; }
-          [[ "$QUALIFICATION" == https://* ]] || { echo 'The qualification input must be a non-empty https:// URL.' >&2; exit 1; }
           if [[ -n "$CANDIDATE" && ! "$CANDIDATE" =~ ^[1-9][0-9]*$ ]]; then
             echo 'When provided, the candidate input must be a positive workflow run id.' >&2
             exit 1
@@ -547,9 +541,9 @@ jobs:
           pnpm eliza
       - uses: actions/download-artifact@v5
         with:
-          pattern: release-delivery-${{ inputs.delivery-run }}-*
+          pattern: release-delivery-${{ env.DELIVERY_RUN }}-*
           path: ${{ runner.temp }}/delivery
-          run-id: ${{ inputs.delivery-run }}
+          run-id: ${{ env.DELIVERY_RUN }}
           github-token: ${{ github.token }}
       - id: storage_auth
         uses: google-github-actions/auth@v3
@@ -566,7 +560,6 @@ jobs:
         shell: bash
         env:
           TOKEN: ${{ steps.storage_auth.outputs.access_token }}
-          DELIVERY_RUN: ${{ inputs.delivery-run }}
           CANDIDATE: ${{ inputs.candidate }}
         run: |
           set -euo pipefail
@@ -636,19 +629,16 @@ jobs:
             rm -f "apps/app/artifacts/launcher-release.apk"
             exit 1
           }
-      - name: Verify, qualify, publish, check channel health and record
+      - name: Verify, publish, check channel health and record
         working-directory: apps/app
         env:
           GH_TOKEN: ${{ github.token }}
-          QUALIFICATION: ${{ inputs.qualification }}
           RELEASE_NOTES: ${{ inputs.notes }}
         run: |
           set -euo pipefail
           ledger_dir="$RUNNER_TEMP/ledger"
           run="$ledger_dir/run.json"
           pnpm android verify --release-only
-          curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 -o "$RUNNER_TEMP/qualification.json" "$QUALIFICATION"
-          pnpm -s release qualify --run "$run" --apk artifacts/launcher-release.apk --evidence "$RUNNER_TEMP/qualification.json"
           number=$(node -p 'require(process.argv[1]).state.number' "$run")
           manifest="$ledger_dir/alpha-update-stable.json"
           if [ -n "$RELEASE_NOTES" ]; then
@@ -754,7 +744,7 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Queue the Pixel build for this qualified main release
+      - name: Queue the Pixel build for this published main release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

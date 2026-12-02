@@ -447,20 +447,18 @@ or conversation text.
 
 ### Releases
 
-Each successful main-push CI run opens a GitHub release draft for the exact
-launcher source, named `alpha-v<version>`. Protected jobs build and sign
-`ai.alphacompute.alphaphone`. The release owner qualifies the signed APK on a
-phone before the launcher feed can advance. After the protected production OS
-publication and recovery checks, the public GitHub release provides the APK,
-Pixel 10a fastboot image, AVB public key and bundle index. The index gives
-the SHA-256 for each download and the qualified whole OS OTA URL.
+Every push to `main` is released automatically. Its successful CI run opens a
+GitHub release draft for the exact launcher source, named `alpha-v<version>`.
+Protected jobs build, sign and publish `ai.alphacompute.alphaphone` to the
+[stable manifest](https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json),
+which phones install from, once its anonymous download matches the signed
+bytes. They then build and sign the Pixel 10a image around that APK, publish
+its OTA to the OS channel, and open the GitHub release with the APK, Pixel 10a
+fastboot image, AVB public key and bundle index. The index gives the SHA-256
+for each download and the whole OS OTA URL. No qualification or approval step
+waits on a person.
 [GitHub Releases](https://github.com/AlphaPhone/alpha/releases) ·
 [Release procedure](CONTRIBUTING.md#releasing)
-
-Record the content-free Cartesia checks for consent, session, acoustic
-input, the listening indicator, transcript, audible reply, mute, unmute
-and stop. Verify the public download and the
-[stable manifest](https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json).
 
 Phones without the background updater take one normal install through
 **Settings → General**. To qualify automatic updates, record the next

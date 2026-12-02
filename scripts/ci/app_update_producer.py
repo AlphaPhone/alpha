@@ -419,12 +419,11 @@ def automatic_run(stage, source, runs):
                 "Unexpected automatic launcher stage")
         if run["status"] != "completed":
             return run
-        if run["conclusion"] == "success":
-            attempt = launcher_run(str(run["id"]), str(run["run_attempt"]), "workflow_dispatch")
-            jobs = github_rows(f"actions/runs/{run['id']}/attempts/{attempt['run_attempt']}/jobs", "jobs")
-            if any(j["name"] == ("candidate" if stage == "prepare" else "deliver") and j["conclusion"] == "success"
-                   for j in jobs):
-                return run
+        attempt = launcher_run(str(run["id"]), str(run["run_attempt"]), "workflow_dispatch", run["conclusion"])
+        jobs = github_rows(f"actions/runs/{run['id']}/attempts/{attempt['run_attempt']}/jobs", "jobs")
+        if any(j["name"] == ("candidate" if stage == "prepare" else "deliver") and j["conclusion"] == "success"
+               for j in jobs):
+            return run
     return None
 
 
@@ -725,7 +724,7 @@ def publication_inputs(run_id, attempt, directory):
     job = release_job(original, "publish", "failure")
     outcomes = {step["name"]: step["conclusion"] for step in job["steps"]}
     require(outcomes.get("Pull the delivered signed APK from private storage and verify its receipt") == "success" and
-            outcomes.get("Verify, qualify, publish, check channel health and record") == "failure",
+            outcomes.get("Verify, publish, check channel health and record") == "failure",
             "Publication did not fail after fetching the verified private APK")
     check_id = job["check_run_url"].rsplit("/", 1)[-1]
     require(positive_id(check_id), "Missing publication check run")
@@ -736,14 +735,10 @@ def publication_inputs(run_id, attempt, directory):
     deployment = check["deployment"]["id"]
     statuses = gh_json(f"repos/{REPOSITORY}/deployments/{deployment}/statuses?per_page=100")
     released = [s["state"] for s in reversed(statuses) if s["log_url"] == job_url]
-    require("waiting" in released and "in_progress" in released[released.index("waiting") + 1:],
-            "No release environment gate opened for this publication attempt")
-    approvals = gh_json(f"repos/{REPOSITORY}/actions/runs/{run_id}/approvals")
-    require(any(a["state"] == "approved" and any(e["name"] == "release" for e in a["environments"])
-                for a in approvals), "Original protected release approval is missing")
+    require("in_progress" in released, "The release environment never ran this publication attempt")
     delivery_id, delivery_attempt, artifact_id, digest = published_artifact_record(job, "download")
     ledger_id, = published_artifact_record(job, "upload")
-    delivery = launcher_run(delivery_id, delivery_attempt, "workflow_dispatch")
+    delivery = launcher_run(delivery_id, delivery_attempt, "workflow_dispatch", "failure" if delivery_id == run_id else "success")
     release_job(delivery, "deliver", "success")
     release_ancestor(delivery["head_sha"], original["head_sha"])
     ledger, publication_pin = release_artifact(original, ledger_id, "release-ledger",
