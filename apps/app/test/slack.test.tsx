@@ -439,4 +439,63 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await press("Decline");
     await vi.waitFor(() => expect(shownText()).not.toContain("Slack didn’t send this message."));
   });
+
+  it("shows waiting drafts while a conversation or thread is open, approves or declines them in place, and keeps dismissed failures hidden across back navigation", async () => {
+    const world = { ...scene(), phone: true };
+    const camilla = conversation("D1", { kind: "direct", name: "camilla", title: "Camilla" });
+    const threadMessages = [
+      message("1700000003.000100", "Thread reply 1", { threadTs: "1700000002.000100" }),
+      message("1700000002.000100", "Mockups ready", { replyCount: 1, latestReply: "1700000003.000100" }),
+    ];
+    world.slack.messages.set("T1/C1", threadMessages);
+    world.slack.conversations.set("T1", [camilla, conversation("C1", { name: "design", title: "design" })]);
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
+    const { alpha } = await openSlackOnPhone(world, () => expect(shownText()).toContain("Camilla"));
+
+    await press(/^#design/);
+    await vi.waitFor(() => expect(button("Back to conversations")).toBeDefined());
+    expect(shownText()).toContain("Mockups ready");
+
+    world.slack.drafts = [
+      { id: "d-conv", accountId: "T1", teamName: "Acme", channel: "D1", destination: "Camilla", text: "hello", revision: 1, phase: "open" },
+    ];
+    slackChanged(world.slack, { kind: "draft", accountId: "T1" });
+    await later(alpha, 4500);
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-slack-conversation] [data-alpha-review="d-conv"]')).not.toBeNull());
+    await fill("Message to Acme · Camilla", "hello from channel");
+    await drawn(() => document.querySelector<HTMLButtonElement>('[data-alpha-review="d-conv"] [data-alpha-review-send]')?.click());
+    await vi.waitFor(() => expect(world.slack.drafts.find((one) => one.id === "d-conv")?.phase).toBe("sent"));
+    expect(world.slack.posted.at(-1)).toEqual({ channel: "D1", text: "hello from channel" });
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-review="d-conv"]')).toBeNull());
+    expect(shownText()).toContain("Mockups ready");
+
+    await press(/1 repl/);
+    await vi.waitFor(() => expect(shownText()).toContain("Thread reply 1"));
+    world.slack.drafts = [
+      ...world.slack.drafts,
+      { id: "d-thread", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: "Joining thread", threadTs: "1700000002.000100", revision: 1, phase: "open" },
+    ];
+    slackChanged(world.slack, { kind: "draft", accountId: "T1" });
+    await later(alpha, 4500);
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-slack-conversation] [data-alpha-review="d-thread"]')).not.toBeNull());
+    await press("Decline");
+    await vi.waitFor(() => expect(world.slack.drafts.find((one) => one.id === "d-thread")?.phase).toBe("declined"));
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-review="d-thread"]')).toBeNull());
+
+    await press("Back to channel");
+    await vi.waitFor(() => expect(shownText()).toContain("Mockups ready"));
+    world.slack.drafts = [
+      ...world.slack.drafts,
+      { id: "d-failed", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: "Retry later", revision: 1, phase: "not_sent" },
+    ];
+    slackChanged(world.slack, { kind: "draft", accountId: "T1" });
+    await later(alpha, 4500);
+    await vi.waitFor(() => expect(shownText()).toContain("Slack didn’t send this message."));
+    await press("Decline");
+    await vi.waitFor(() => expect(shownText()).not.toContain("Slack didn’t send this message."));
+    await press("Back to conversations");
+    await vi.waitFor(() => expect(shownText()).toContain("#design"));
+    expect(shownText()).not.toContain("Slack didn’t send this message.");
+    expect(shownText()).not.toContain("Retry later");
+  });
 });
