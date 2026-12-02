@@ -82,19 +82,14 @@ function waitOf(failure: unknown, now: number): { readonly wait: Wait; readonly 
 }
 
 // spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute"
-effect function held(failure: unknown, account: number): void!!(Time | Screen.Machine | Atlas) {
-  if (failure instanceof CloudError && failure.failure.tag === "CloudInsufficientCredits") {
-    (try Atlas).setInsufficientCredits(true)
-    try ignore((try Screen.Machine).send({ type: "cloudWaits", wait: "Unnamed", seconds: 60, now: untimed, account }))
-    return
-  }
+effect function held(failure: unknown, account: number): void!!(Time | Screen.Machine) {
   const named = waitOf(failure, try (try Time).now())
   if (named === undefined) return
   try ignore((try Screen.Machine).send({ type: "cloudWaits", wait: named.wait, seconds: named.seconds, now: untimed, account }))
 }
 
 /** A call of eliza's cloud client for Maps under `signal`, refused while a wait Cloud named still holds. */
-effect function askedUnder<A>(call: (client: CloudClient, signal: AbortSignal) => Promise<A>, signal?: AbortSignal): A!Unanswered!(Cloud | Time | Screen.Machine | Atlas) {
+effect function askedUnder<A>(call: (client: CloudClient, signal: AbortSignal) => Promise<A>, signal?: AbortSignal): A!Unanswered!(Cloud | Time | Screen.Machine) {
   const { link } = try (try Screen.Machine).get()
   if (holding(link)) throw new Unanswered({ cause: "Cloud asked Alpha to wait" })
   const { client } = try Cloud
@@ -123,27 +118,16 @@ export function coverageOf(state: State, store: AtlasStore): Coverage | undefine
 effect function covered(ticket: number): Ev!!(Cloud | Time | Screen.Machine | Atlas) {
   const { client } = try Cloud
   const store = try Atlas
-  store.setInsufficientCredits(false)
+  const { link } = try (try Screen.Machine).get()
   return effect {
     const found = try tryPromise({ try: (signal) => client.mapsCapabilities({ signal }), catch: (cause) => new Unanswered({ cause }) })
     store.covered(ticket, found)
     if (!found.available) return { type: "answerCoverage", ticket, ok: true, covered: false, google: false, offer: noOffer }
     if (found.capabilities.map && found.tiles !== undefined) {
       const z = Math.max(0, found.tiles.minZoom)
-      const probe = effect {
-        const answer = try tryPromise({ try: (signal) => client.mapsTile({ z, x: 0, y: 0 }, { signal }), catch: (cause) => new Unanswered({ cause }) })
-        return { ok: true as const, bytes: answer.bytes }
-      } catch (failed) => ({ ok: false as const, cause: failed.cause })
-      if (probe.ok) {
-        store.putTile(`${z}/0/0`, probe.bytes)
-      } else if (probe.cause instanceof CloudError && probe.cause.failure.tag === "CloudInsufficientCredits") {
-        store.setInsufficientCredits(true)
-        return { type: "answerCoverage", ticket, ok: true, covered: false, google: false, offer: noOffer }
-      } else {
-        const account = (try (try Screen.Machine).get()).link.account
-        if (account !== 0) try held(probe.cause, account)
-        return { type: "answerCoverage", ticket, ok: false, covered: false, google: false, offer: noOffer }
-      }
+      const probe: Awaited<ReturnType<CloudClient["mapsTile"]>>!Unanswered = tryPromise({ try: (signal) => client.mapsTile({ z, x: 0, y: 0 }, { signal }), catch: (cause) => new Unanswered({ cause }) })
+      const tile = try Effect.tapError(probe, (failure) => held(failure.cause, link.account))
+      store.putTile(`${z}/0/0`, tile.bytes)
     }
     return { type: "answerCoverage", ticket, ok: true, covered: found.capabilities.map, google: isGoogle(found), offer: offerOf(found) }
   } catch () => ({ type: "answerCoverage", ticket, ok: false, covered: false, google: false, offer: noOffer })
