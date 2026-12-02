@@ -97,7 +97,7 @@ function seedBrowser(world: Scene) {
 }
 
 /** The keys of a case's `setup` the lever seeds; any other key is reported as not set up. */
-export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "phoneStatus"] as const;
+export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "photoAlbum", "phoneStatus"] as const;
 
 /**
  * Seed what a case's `setup` asks for, on the fake phone and in the agent's own stores, before the page opens:
@@ -105,7 +105,7 @@ export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "
  * log first), `texts` (`name` or `number`, `mine`, `body`, `at`), `events` (`title`, `at`, `minutes`, `day`;
  * `onlyEvents` empties the phone's calendar first), `alarms` (`hour`, `minute`, `label`, `daysMask`), `reminders`
  * (`title`, `at`, `day`), `camera` (the fields of the fake camera to set), `browser` (`"wikipedia-google"` for the
- * Browser conversation) and `phoneStatus` (`battery` with `percent`
+ * Browser conversation), `photoAlbum` (the name of an album containing the first fixture photo) and `phoneStatus` (`battery` with `percent`
  * and `charging`, `volumes` with `stream` and `current`). A time is `"HH:MM"` today, `day` days
  * on, or a number of minutes ago. It answers what it could not seed.
  */
@@ -150,6 +150,12 @@ export async function seed(world: Scene, agentSays: AgentSays, setup: Readonly<R
   Object.assign(world.camera, record(setup.camera));
   if (setup.browser === "wikipedia-google") seedBrowser(world);
   else if (setup.browser !== undefined) unmet.push("setup.browser must name the wikipedia-google fixture");
+  if (setup.photoAlbum !== undefined) {
+    const name = words(setup.photoAlbum).trim();
+    const memberIds = world.photos.rows.slice(0, 1).map(({ id }) => id);
+    if (name === "") unmet.push("setup.photoAlbum must name the album to create");
+    else world.photos.albums.push({ id: "qa-album", name, memberIds, count: memberIds.length, revision: "1" });
+  }
   const status = record(setup.phoneStatus);
   const battery = record(status.battery);
   if (typeof battery.percent === "number") world.settings.facts = { ...world.settings.facts, batteryPercent: battery.percent, ...(typeof battery.charging === "boolean" ? { charging: battery.charging } : {}) };

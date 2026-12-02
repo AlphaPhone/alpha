@@ -239,17 +239,22 @@ function Connect({ runtime, shown, onBack }: { runtime: SlackRuntime; shown: Sla
   );
 }
 
-function Drafts({ runtime, drafts }: { runtime: SlackRuntime; drafts: readonly SlackDraftView[] }) {
+function Drafts({ runtime, drafts, dismissed, onDismiss, className }: {
+  runtime: SlackRuntime;
+  drafts: readonly SlackDraftView[];
+  dismissed: ReadonlySet<string>;
+  onDismiss: (id: string) => void;
+  className?: string;
+}) {
   const [edited, setEdited] = useState<Readonly<Record<string, string>>>({});
   const [approving, setApproving] = useState<ReadonlySet<string>>(() => new Set());
-  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const waitingDrafts = drafts.filter((draft) =>
     !dismissed.has(draft.id)
     && (draft.phase === "open" || draft.phase === "posting" || draft.phase === "unconfirmed" || draft.phase === "not_sent")
   );
   if (waitingDrafts.length === 0) return null;
   return (
-    <div className="flex flex-col gap-2">
+    <div className={className === undefined ? "flex flex-col gap-2" : `flex flex-col gap-2 ${className}`}>
       {waitingDrafts.map((draft) => {
         const body = edited[draft.id] ?? draft.text;
         const sending = draft.phase === "posting" || (draft.phase === "open" && approving.has(draft.id));
@@ -289,7 +294,7 @@ function Drafts({ runtime, drafts }: { runtime: SlackRuntime; drafts: readonly S
             onDecline={draft.phase === "open" && !sending
               ? () => run(runtime, (desk) => desk.decline(draft.id))
               : draft.phase === "not_sent" || draft.phase === "unconfirmed"
-                ? () => setDismissed((current) => new Set(current).add(draft.id))
+                ? () => onDismiss(draft.id)
                 : undefined}
           />
         );
@@ -428,7 +433,13 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, direc
   );
 });
 
-function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: Desk; shown: SlackShown }) {
+function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
+  runtime: SlackRuntime;
+  desk: Desk;
+  shown: SlackShown;
+  dismissed: ReadonlySet<string>;
+  onDismiss: (id: string) => void;
+}) {
   const [draft, setDraft] = useState("");
   const [broadcast, setBroadcast] = useState(false);
   const [editing, setEditing] = useState<Editing | undefined>(undefined);
@@ -473,6 +484,13 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
           </Menu>
         ) : null}
       </AppHeader>
+      <Drafts
+        runtime={runtime}
+        drafts={shown.drafts}
+        dismissed={dismissed}
+        onDismiss={onDismiss}
+        className="mx-auto max-h-[45%] w-full max-w-(--breakpoint-md) shrink-0 overflow-y-auto px-3 pt-2"
+      />
       <div
         key={conversationKey}
         ref={bindScroll}
@@ -535,7 +553,14 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
   );
 }
 
-function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; desk: Desk; shown: SlackShown; onBack?: (() => void) | undefined }) {
+function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
+  runtime: SlackRuntime;
+  desk: Desk;
+  shown: SlackShown;
+  dismissed: ReadonlySet<string>;
+  onDismiss: (id: string) => void;
+  onBack?: (() => void) | undefined;
+}) {
   const [switching, setSwitching] = useState(false);
   const [writing, setWriting] = useState(false);
   const [leaving, setLeaving] = useState<string | undefined>(undefined);
@@ -598,7 +623,7 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
       )}
     >
       {shown.trouble ? <Banner variant="destructive">{shown.trouble}</Banner> : null}
-      <Drafts runtime={runtime} drafts={shown.drafts} />
+      <Drafts runtime={runtime} drafts={shown.drafts} dismissed={dismissed} onDismiss={onDismiss} />
       <SearchField
         aria-label="Search Slack"
         placeholder="Search"
@@ -726,6 +751,10 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
  */
 export function SlackScreen({ runtime, onBack }: SlackScreenProps) {
   const { desk, shown } = useDesk(runtime);
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const dismissDraft = useCallback((id: string) => {
+    setDismissed((current) => (current.has(id) ? current : new Set(current).add(id)));
+  }, []);
   if (shown.signIn === "unknown" && shown.accounts.length === 0) {
     return (
       <Screen as="div" title="Slack" leading={backButton(onBack)} className={launcherTop}>
@@ -735,7 +764,16 @@ export function SlackScreen({ runtime, onBack }: SlackScreenProps) {
   }
   if (shown.accounts.length === 0 || shown.joining) return <Connect runtime={runtime} shown={shown} onBack={onBack} />;
   if (shown.screen.channel > 0) {
-    return <Conversation key={`${shown.screen.workspace}:${shown.screen.channel}:${shown.screen.thread}`} runtime={runtime} desk={desk} shown={shown} />;
+    return (
+      <Conversation
+        key={`${shown.screen.workspace}:${shown.screen.channel}:${shown.screen.thread}`}
+        runtime={runtime}
+        desk={desk}
+        shown={shown}
+        dismissed={dismissed}
+        onDismiss={dismissDraft}
+      />
+    );
   }
-  return <Workspace key={shown.screen.workspace} runtime={runtime} desk={desk} shown={shown} onBack={onBack} />;
+  return <Workspace key={shown.screen.workspace} runtime={runtime} desk={desk} shown={shown} dismissed={dismissed} onDismiss={dismissDraft} onBack={onBack} />;
 }
