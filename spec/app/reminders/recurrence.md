@@ -1,22 +1,24 @@
 # Reminder recurrence
 
 Pure civil-date recurrence rules for reminders: daily, weekdays (Monday through
-Friday), weekly, monthly with end-of-month clamping (for example, January 31
-advances to February 28 or February 29), and yearly with leap-day clamping
-(February 29 advances to February 28 in a non-leap year).
+Friday), weekends (Saturday and Sunday), weekly, every two weeks, monthly,
+every three months and every six months with end-of-month clamping (for
+example, January 31 advances to February 28 or February 29), and yearly with
+leap-day clamping (February 29 advances to February 28 in a non-leap year).
 
 ## Story: Repeat reminders cleanly across months and leap years
 
 > As the owner, I want a repeating reminder to advance to its next real calendar
 > date when I complete it, never skipping a month because a shorter month has
-> fewer days and never landing on a weekend for a weekday repeat.
+> fewer days, never landing on a weekend for a weekday repeat and never on a
+> weekday for a weekend repeat.
 
-### A civil date is a Gregorian year, month and day, and a reminder repeats daily, on weekdays, weekly, monthly, yearly or not at all
+### A civil date is a Gregorian year, month and day, and a reminder repeats daily, on weekdays, on weekends, weekly, every two weeks, monthly, every three months, every six months, yearly or not at all
 
 Days of the week are numbered 0 (Sunday) through 6 (Saturday).
 
 ```quint
-type Repeat = NoRepeat | Daily | Weekdays | Weekly | Monthly | Yearly
+type Repeat = NoRepeat | Daily | Weekdays | Weekends | Weekly | Biweekly | Monthly | Quarterly | HalfYearly | Yearly
 type CivilDate = { year: int, month: int, day: int }
 
 pure def isLeapYear(year: int): bool =
@@ -43,6 +45,7 @@ pure val dValues = Set(
   { year: 2026, month: 8, day: 31 },
 )
 pure val dowValues = Set(0, 1, 2, 3, 4, 5, 6)
+pure val spanValues = Set(1, 3, 6)
 ```
 
 ### Adding one day moves to the next calendar day, rolling months and years cleanly
@@ -85,16 +88,28 @@ pure def lawWeekdaysNeverLandsOnWeekend(dow: int): bool =
   (0 <= dow and dow <= 6) implies (landed >= 1 and landed <= 5)
 ```
 
-### Monthly and yearly repeats advance by one month or one year and clamp the day to the target month's length
+### A weekend repeat moves to the next Saturday or Sunday
+
+```quint
+pure def weekendStep(dow: int): int =
+  if (dow == 6) 1 else if (dow == 0) 6 else 6 - dow
+
+pure def lawWeekendsNeverLandsOnWeekday(dow: int): bool =
+  val landed = (dow + weekendStep(dow)) % 7
+  (0 <= dow and dow <= 6) implies ((landed == 0 or landed == 6) and weekendStep(dow) >= 1 and weekendStep(dow) <= 6)
+```
+
+### Monthly, three-monthly, six-monthly and yearly repeats advance by that many months or one year and clamp the day to the target month's length
 
 ```quint
 pure def clampDay(year: int, month: int, day: int): int =
   val dim = daysInMonth(year, month)
   if (day > dim) dim else day
 
-pure def nextMonthly(d: CivilDate): CivilDate =
-  val ny = if (d.month == 12) d.year + 1 else d.year
-  val nm = if (d.month == 12) 1 else d.month + 1
+pure def nextMonths(d: CivilDate, span: int): CivilDate =
+  val target = d.month + span
+  val ny = if (target > 12) d.year + 1 else d.year
+  val nm = if (target > 12) target - 12 else target
   { year: ny, month: nm, day: clampDay(ny, nm, d.day) }
 
 pure def nextYearly(d: CivilDate): CivilDate =
@@ -106,21 +121,25 @@ pure def nextOccurrence(d: CivilDate, dow: int, repeat: Repeat): CivilDate =
     | NoRepeat => d
     | Daily => addOneDay(d)
     | Weekdays => addSmallDays(d, weekdayStep(dow))
+    | Weekends => addSmallDays(d, weekendStep(dow))
     | Weekly => addSmallDays(d, 7)
-    | Monthly => nextMonthly(d)
+    | Biweekly => addSmallDays(addSmallDays(d, 7), 7)
+    | Monthly => nextMonths(d, 1)
+    | Quarterly => nextMonths(d, 3)
+    | HalfYearly => nextMonths(d, 6)
     | Yearly => nextYearly(d)
   }
 ```
 
-### Monthly advancement moves exactly one calendar month forward and clamps to valid days
+### Monthly, three-monthly and six-monthly advancement moves exactly that many calendar months forward and clamps to valid days
 
 ```quint
-pure def lawMonthlyAdvancesOneMonthClamped(d: CivilDate): bool =
-  val nxt = nextMonthly(d)
-  (validDate(d) and d.year < 9999) implies (
+pure def lawMonthsAdvanceClamped(d: CivilDate, span: int): bool =
+  val nxt = nextMonths(d, span)
+  (validDate(d) and d.year < 9999 and span >= 1 and span <= 11) implies (
     validDate(nxt)
-      and nxt.year == (if (d.month == 12) d.year + 1 else d.year)
-      and nxt.month == (if (d.month == 12) 1 else d.month + 1)
+      and nxt.year == (if (d.month + span > 12) d.year + 1 else d.year)
+      and nxt.month == (if (d.month + span > 12) d.month + span - 12 else d.month + span)
       and nxt.day <= d.day
       and dateOrd(nxt) > dateOrd(d))
 ```

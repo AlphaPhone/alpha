@@ -1,21 +1,21 @@
 # Reminders
 
-The owner's reminders: built-in smart lists (Today, Scheduled, All, Flagged,
-Overdue, Completed), custom lists with safe deletion (reassign to the default
-Reminders list or cascade), rich reminder items (due date, optional time,
-recurrence, priority, flag, completion, snooze), search, filter, sort, a
+The owner's reminders: built-in smart lists (Today, Scheduled, All, Overdue,
+Completed), custom lists with safe deletion (reassign to the default
+Reminders list or cascade), reminder items (date, optional time, repeat,
+priority, completion, snooze), search, filter, sort, a
 five-second Undo window for both completion and deletion, and bidirectional
 synchronization with the resident agent.
 
-- [Editor](./editor.md): creating and editing a reminder with draft recovery
+- [Editor](./editor.md): creating and editing a reminder on a page of its own, with draft recovery
 - [Alerts](./alerts.md): resident due-time alerting, snooze and banner actions
-- [Recurrence](./recurrence.md): pure calendar advancement for daily, weekday, weekly, monthly and yearly repeats
+- [Recurrence](./recurrence.md): pure calendar advancement for daily, weekday, weekend, weekly, two-weekly, monthly, three-monthly, six-monthly and yearly repeats
 
 ## Story: Organize reminders across smart views and custom lists
 
-> As the owner, I want smart views for Today, Scheduled, All, Flagged, Overdue
-> and Completed alongside my own custom lists, with accurate counts and safe
-> list deletion, so I can find and manage every task effortlessly.
+> As the owner, I want smart views for Today, Scheduled, All, Overdue and
+> Completed alongside my own custom lists, with accurate counts and safe list
+> deletion, so I can find and manage every task effortlessly.
 
 ### Reminders holds the owner, sync read, write attempt, lists, items, active view, sort, filter, search, selection and a five-second Undo hold
 
@@ -29,7 +29,7 @@ import attempt as A from "../../kit/attempt"
 import undo as U from "../../kit/undo"
 import recurrence.* from "./recurrence"
 
-type SmartView = TodayView | ScheduledView | AllView | FlaggedView | OverdueView | CompletedView
+type SmartView = TodayView | ScheduledView | AllView | OverdueView | CompletedView
 type ActiveView = Overview | Smart({ view: SmartView }) | CustomList({ listId: int })
 type SortKey = SortDue | SortPriority | SortTitle | SortCreated
 type Priority = NoPriority | LowPriority | MediumPriority | HighPriority
@@ -46,7 +46,6 @@ type ItemEntry = {
   dueMinute: int,
   repeat: Repeat,
   priority: Priority,
-  flagged: bool,
   completed: bool,
   snoozedUntil: int,
   revision: int,
@@ -59,7 +58,7 @@ type UndoSnapshot = {
   prevSnoozedUntil: int,
   attemptId: int,
 }
-type Filter = { showCompleted: bool, flaggedOnly: bool, priority: Priority }
+type Filter = { showCompleted: bool, priority: Priority }
 type Clock = { day: int, minute: int, at: int }
 type ItemSpec = {
   listId: int,
@@ -69,7 +68,6 @@ type ItemSpec = {
   dueMinute: int,
   repeat: Repeat,
   priority: Priority,
-  flagged: bool,
 }
 
 type Effect =
@@ -107,12 +105,12 @@ pure val defaultList: ListEntry = { id: defaultListId, isDefault: true, revision
 pure val blankList: ListEntry = { id: 0, isDefault: false, revision: 0 }
 pure val blankItem: ItemEntry = {
   id: 0, listId: defaultListId, hasDue: false, dueDay: 0, hasDueTime: false, dueMinute: 0,
-  repeat: NoRepeat, priority: NoPriority, flagged: false, completed: false, snoozedUntil: 0, revision: 0,
+  repeat: NoRepeat, priority: NoPriority, completed: false, snoozedUntil: 0, revision: 0,
 }
 pure val noUndoData: UndoSnapshot = {
   kind: NoUndo, itemId: 0, prevCompleted: false, prevDueDay: 0, prevSnoozedUntil: 0, attemptId: 0,
 }
-pure val defaultFilter: Filter = { showCompleted: false, flaggedOnly: false, priority: NoPriority }
+pure val defaultFilter: Filter = { showCompleted: false, priority: NoPriority }
 
 pure val initial: Reminders = {
   owner: 1,
@@ -150,7 +148,6 @@ pure def isOverdue(it: ItemEntry, clock: Clock): bool =
     and (it.dueDay < clock.day or (it.dueDay == clock.day and it.hasDueTime and it.dueMinute <= clock.minute))
 pure def isToday(it: ItemEntry, clock: Clock): bool = not(it.completed) and it.hasDue and it.dueDay <= clock.day
 pure def isScheduled(it: ItemEntry): bool = not(it.completed) and it.hasDue
-pure def isFlagged(it: ItemEntry): bool = not(it.completed) and it.flagged
 pure def isActive(it: ItemEntry): bool = not(it.completed)
 
 pure def inSmartView(it: ItemEntry, v: SmartView, clock: Clock): bool =
@@ -158,7 +155,6 @@ pure def inSmartView(it: ItemEntry, v: SmartView, clock: Clock): bool =
     | OverdueView => isOverdue(it, clock)
     | TodayView => isToday(it, clock)
     | ScheduledView => isScheduled(it)
-    | FlaggedView => isFlagged(it)
     | AllView => isActive(it)
     | CompletedView => it.completed
   }
@@ -176,13 +172,13 @@ pure val ticketValues = Set(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
 pure val attemptIdValues = Set(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
 pure val ownerValues = Set(1, 2)
 pure val specValues: Set[ItemSpec] = Set(
-  { listId: 1, hasDue: false, dueDay: 0, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: NoPriority, flagged: false },
-  { listId: 1, hasDue: true, dueDay: 9, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: HighPriority, flagged: true },
-  { listId: 1, hasDue: true, dueDay: 10, hasDueTime: true, dueMinute: 540, repeat: Daily, priority: MediumPriority, flagged: false },
-  { listId: 2, hasDue: true, dueDay: 10, hasDueTime: false, dueMinute: 0, repeat: Weekdays, priority: LowPriority, flagged: false },
-  { listId: 2, hasDue: true, dueDay: 11, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: HighPriority, flagged: true },
+  { listId: 1, hasDue: false, dueDay: 0, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: NoPriority },
+  { listId: 1, hasDue: true, dueDay: 9, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: HighPriority },
+  { listId: 1, hasDue: true, dueDay: 10, hasDueTime: true, dueMinute: 540, repeat: Daily, priority: MediumPriority },
+  { listId: 2, hasDue: true, dueDay: 10, hasDueTime: false, dueMinute: 0, repeat: Weekdays, priority: LowPriority },
+  { listId: 2, hasDue: true, dueDay: 11, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: HighPriority },
 )
-pure val criteriaValues = Set(defaultFilter, { showCompleted: true, flaggedOnly: false, priority: NoPriority }, { showCompleted: false, flaggedOnly: true, priority: HighPriority })
+pure val criteriaValues = Set(defaultFilter, { showCompleted: true, priority: NoPriority }, { showCompleted: false, priority: HighPriority })
 pure val syncedListsValues: Set[List[ListEntry]] = Set(
   List(defaultList),
   List(defaultList, { id: 2, isDefault: false, revision: 1 }),
@@ -190,8 +186,8 @@ pure val syncedListsValues: Set[List[ListEntry]] = Set(
 pure val nextListIdValues = Set(2, 3)
 pure val syncedItemsValues: Set[List[ItemEntry]] = Set(
   List(),
-  List({ id: 1, listId: 1, hasDue: true, dueDay: 10, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: HighPriority, flagged: true, completed: false, snoozedUntil: 0, revision: 1 }),
-  List({ id: 1, listId: 2, hasDue: false, dueDay: 0, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: NoPriority, flagged: false, completed: true, snoozedUntil: 0, revision: 2 }),
+  List({ id: 1, listId: 1, hasDue: true, dueDay: 10, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: HighPriority, completed: false, snoozedUntil: 0, revision: 1 }),
+  List({ id: 1, listId: 2, hasDue: false, dueDay: 0, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: NoPriority, completed: true, snoozedUntil: 0, revision: 2 }),
 )
 pure val nextItemIdValues = Set(1, 2)
 ```
@@ -299,13 +295,14 @@ pure def deleteList(s: Reminders, listId: int, mode: DeleteMode): Moved =
     out: List(WriteList({ attemptId: attemptId, listId: listId })) }
 ```
 
-## Story: Create, update, flag, move, complete and delete reminders with Undo
+## Story: Create, update, move, complete and delete reminders with Undo
 
 > As the owner, I want to create and edit reminders with dates, times,
-> recurrence and priorities, complete recurring reminders onto their next due
-> date, and undo a completion or deletion within five seconds.
+> repeats and priorities, have a dated reminder with no time come due in the
+> morning, complete recurring reminders onto their next due date, and undo a
+> completion or deletion within five seconds.
 
-### Creating, updating, flagging and moving a reminder validates its list, due time and recurrence and sends one write at a time
+### Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time
 
 ```quint
 pure def validTiming(hasDue: bool, hasDueTime: bool, dueMinute: int, repeat: Repeat): bool =
@@ -322,7 +319,7 @@ pure def createItem(s: Reminders, spec: ItemSpec): Moved =
   val created: ItemEntry = {
     id: id, listId: spec.listId, hasDue: spec.hasDue, dueDay: if (spec.hasDue) spec.dueDay else 0,
     hasDueTime: spec.hasDueTime, dueMinute: if (spec.hasDueTime) spec.dueMinute else 0,
-    repeat: spec.repeat, priority: spec.priority, flagged: spec.flagged, completed: false, snoozedUntil: 0, revision: 1,
+    repeat: spec.repeat, priority: spec.priority, completed: false, snoozedUntil: 0, revision: 1,
   }
   { state: { ...s, items: s.items.append(created), nextItemId: id + 1, write: A::dispatch(A::record(A::plan(attemptId))) },
     out: List(WriteItem({ attemptId: attemptId, itemId: id })) }
@@ -337,18 +334,8 @@ pure def updateItem(s: Reminders, itemId: int, spec: ItemSpec): Moved =
   val updated: ItemEntry = {
     ...cur, listId: spec.listId, hasDue: spec.hasDue, dueDay: if (spec.hasDue) spec.dueDay else 0,
     hasDueTime: spec.hasDueTime, dueMinute: if (spec.hasDueTime) spec.dueMinute else 0,
-    repeat: spec.repeat, priority: spec.priority, flagged: spec.flagged, revision: cur.revision + 1,
+    repeat: spec.repeat, priority: spec.priority, revision: cur.revision + 1,
   }
-  { state: { ...s, items: putItem(s.items, updated), write: A::dispatch(A::record(A::plan(attemptId))) },
-    out: List(WriteItem({ attemptId: attemptId, itemId: itemId })) }
-
-pure def canToggleFlag(s: Reminders, itemId: int): bool =
-  not(writing(s)) and hasItem(s.items, itemId) and itemId != s.hiddenId
-
-pure def toggleFlag(s: Reminders, itemId: int): Moved =
-  val cur = itemOf(s.items, itemId)
-  val attemptId = s.write.id + 1
-  val updated: ItemEntry = { ...cur, flagged: not(cur.flagged), revision: cur.revision + 1 }
   { state: { ...s, items: putItem(s.items, updated), write: A::dispatch(A::record(A::plan(attemptId))) },
     out: List(WriteItem({ attemptId: attemptId, itemId: itemId })) }
 
@@ -372,6 +359,23 @@ pure def clearCompleted(s: Reminders): Moved =
   val nextSelected = if (s.selectedId != 0 and hasItem(remaining, s.selectedId)) s.selectedId else 0
   { state: { ...s, items: remaining, selectedId: nextSelected, write: A::dispatch(A::record(A::plan(attemptId))) },
     out: List(WriteItem({ attemptId: attemptId, itemId: 0 })) }
+```
+
+### A dated reminder with no time comes due at nine in the morning of its date
+
+Its alert, when it has one, rings then, and its alert lead time counts back
+from then.
+
+```quint
+pure val morningMinute = 540
+
+pure def dueMinuteOf(hasDueTime: bool, dueMinute: int): int =
+  if (hasDueTime) dueMinute else morningMinute
+
+pure def lawUntimedComesDueInTheMorning(hasDueTime: bool, dueMinute: int): bool =
+  (hasDueTime implies (dueMinute >= 0 and dueMinute < 1440)) implies (
+    dueMinuteOf(hasDueTime, dueMinute) >= 0 and dueMinuteOf(hasDueTime, dueMinute) < 1440
+      and (not(hasDueTime) implies dueMinuteOf(hasDueTime, dueMinute) == morningMinute))
 ```
 
 ### Completing a reminder holds a five-second Undo snapshot and advances a repeating reminder to its next due day
@@ -657,7 +661,7 @@ pure def takeItem(s: Reminders, itemId: int, spec: ItemSpec, completed: bool): R
   val taken: ItemEntry = {
     id: itemId, listId: spec.listId, hasDue: spec.hasDue, dueDay: if (spec.hasDue) spec.dueDay else 0,
     hasDueTime: spec.hasDueTime, dueMinute: if (spec.hasDueTime) spec.dueMinute else 0,
-    repeat: spec.repeat, priority: spec.priority, flagged: spec.flagged, completed: completed,
+    repeat: spec.repeat, priority: spec.priority, completed: completed,
     snoozedUntil: prior.snoozedUntil, revision: prior.revision + 1,
   }
   if (hasItem(s.items, itemId)) { ...s, items: putItem(s.items, taken) }
@@ -721,7 +725,7 @@ pure def alwaysActiveCustomListExists(s: Reminders): bool =
   }
 ```
 
-### Smart-list counts stay mathematically consistent across Overdue, Today, Scheduled, Flagged, All and Completed
+### Smart-list counts stay mathematically consistent across Overdue, Today, Scheduled, All and Completed
 
 A reminder is overdue once its due day has passed, or on its due day once
 its due time has come, unless it is snoozed past now; it is in Today from its
@@ -732,15 +736,14 @@ pure def lawSmartCountsConsistent(items: List[ItemEntry], clock: Clock): bool =
   smartCount(items, OverdueView, clock) <= smartCount(items, TodayView, clock)
     and smartCount(items, TodayView, clock) <= smartCount(items, ScheduledView, clock)
     and smartCount(items, ScheduledView, clock) <= smartCount(items, AllView, clock)
-    and smartCount(items, FlaggedView, clock) <= smartCount(items, AllView, clock)
     and smartCount(items, AllView, clock) + smartCount(items, CompletedView, clock) == items.length()
 
 pure val itemsValues: Set[List[ItemEntry]] = Set(
   List(),
   List(
-    { id: 1, listId: 1, hasDue: true, dueDay: 10, hasDueTime: true, dueMinute: 540, repeat: NoRepeat, priority: NoPriority, flagged: true, completed: false, snoozedUntil: 0, revision: 1 },
-    { id: 2, listId: 1, hasDue: true, dueDay: 9, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: NoPriority, flagged: false, completed: false, snoozedUntil: 7000, revision: 1 },
-    { id: 3, listId: 1, hasDue: false, dueDay: 0, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: NoPriority, flagged: true, completed: true, snoozedUntil: 0, revision: 2 },
+    { id: 1, listId: 1, hasDue: true, dueDay: 10, hasDueTime: true, dueMinute: 540, repeat: NoRepeat, priority: NoPriority, completed: false, snoozedUntil: 0, revision: 1 },
+    { id: 2, listId: 1, hasDue: true, dueDay: 9, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: NoPriority, completed: false, snoozedUntil: 7000, revision: 1 },
+    { id: 3, listId: 1, hasDue: false, dueDay: 0, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: NoPriority, completed: true, snoozedUntil: 0, revision: 2 },
   ),
 )
 pure val clockValues: Set[Clock] = Set({ day: 9, minute: 600, at: 5000 }, { day: 10, minute: 480, at: 5000 }, { day: 10, minute: 600, at: 9000 })
@@ -792,11 +795,11 @@ pure val fair_writeAnswered = "weak"
 pure val fair_expireUndo = "weak"
 ```
 
-### Key workflows are reachable: overdue flagged reminders, recurring completion, undone delete, list deletion with reassign and cascade, sync failure and agent updates
+### Key workflows are reachable: overdue reminders, recurring completion, undone delete, list deletion with reassign and cascade, sync failure and agent updates
 
 ```quint
-pure def sometimesOverdueAndFlagged(s: Reminders): bool =
-  visibleItems(s).some(it => isFlagged(it) and isOverdue(it, { day: it.dueDay + 1, minute: 0, at: it.snoozedUntil }))
+pure def sometimesOverdue(s: Reminders): bool =
+  visibleItems(s).some(it => isOverdue(it, { day: it.dueDay + 1, minute: 0, at: it.snoozedUntil }))
 
 pure def sometimesRecurringCompleted(s: Reminders): bool =
   undoHeld(s) and s.undoData.kind == UndoComplete and itemOf(s.items, s.undoData.itemId).repeat != NoRepeat

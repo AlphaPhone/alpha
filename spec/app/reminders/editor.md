@@ -1,27 +1,33 @@
 # Reminder editor
 
-The form for creating a new reminder or editing an existing one, built on the
+The page for creating a new reminder or editing an existing one, built on the
 kit's [draft](../../kit/draft.md). It validates the title, notes, list choice,
-due date, optional due time, optional recurrence and bounded subtasks, enables
-Save only when the draft is both valid and dirty, and recovers an unsaved draft
-after a restart.
+date, optional time and optional repeat, opens each choice (repeat, alert, list
+and priority) as a page of its own, enables Save only when the draft is both
+valid and dirty, and recovers an unsaved draft after a restart.
 
 ## Story: Create and edit a reminder safely
 
-> As the owner, I want the reminder editor to validate my title, date, time,
-> repeat rule and subtasks before saving, keep my unsaved edits across a
-> restart, and handle conflicts without overwriting newer changes.
+> As the owner, I want the reminder editor to be a page of its own with Back
+> in its header, to validate my title, date, time and repeat rule before
+> saving, to open each choice as a page with Back, keep my unsaved edits across
+> a restart, and handle conflicts without overwriting newer changes.
 
-### The editor holds whether it is open, which reminder it edits, its draft state, validity flags, list, date, time, repeat and subtask count
+### The editor holds whether it is open, which reminder it edits, which of its pages shows, its draft state, validity flags, list, date, time and repeat
 
-Item id 0 is a new reminder; any positive id is an existing reminder.
+Item id 0 is a new reminder; any positive id is an existing reminder. The
+editor shows its form, or one of the pages of choices it opens from the form:
+repeat, alert, list or priority.
 
 ```quint
 import draft as D from "../../kit/draft"
 
+type EditorPage = FormPage | RepeatPage | AlertPage | ListPage | PriorityPage
+
 type Editor = {
   open: bool,
   itemId: int,
+  page: EditorPage,
   draft: D::Draft,
   titleValid: bool,
   notesValid: bool,
@@ -31,16 +37,15 @@ type Editor = {
   hasDueTime: bool,
   dueMinute: int,
   hasRepeat: bool,
-  subtaskCount: int,
   savedCount: int,
 }
 
-pure val maxSubtasks = 50
 pure val defaultListId = 1
 
 pure val initial: Editor = {
   open: false,
   itemId: 0,
+  page: FormPage,
   draft: D::blank,
   titleValid: false,
   notesValid: true,
@@ -50,7 +55,6 @@ pure val initial: Editor = {
   hasDueTime: false,
   dueMinute: 0,
   hasRepeat: false,
-  subtaskCount: 0,
   savedCount: 0,
 }
 
@@ -59,7 +63,6 @@ pure def valid(e: Editor): bool =
     and (e.hasDueTime implies e.hasDueDate)
     and (e.hasRepeat implies e.hasDueDate)
     and (e.hasDueTime implies (e.dueMinute >= 0 and e.dueMinute < 1440))
-    and e.subtaskCount >= 0 and e.subtaskCount <= maxSubtasks
 
 pure def dirty(e: Editor): bool = D::unsaved(e.draft)
 
@@ -67,12 +70,11 @@ pure val itemIdValues = Set(1, 2)
 pure val listIdValues = Set(1, 2)
 pure val dueDayValues = Set(0, 1, 2)
 pure val dueMinuteValues = Set(0, 540, 900, 1439)
-pure val subtaskCountValues = Set(0, 1, 2)
 pure val baseValues = Set(1, 2)
 pure val heldValues = Set(2, 3)
 ```
 
-### Opening the editor for a new or existing reminder resets its draft onto that item's base revision
+### Opening the editor for a new or existing reminder shows its form and resets its draft onto that item's base revision
 
 ```quint
 pure def canOpenNew(e: Editor, listId: int): bool = not(e.open) and listId >= 1
@@ -81,26 +83,27 @@ pure def openNew(e: Editor, listId: int): Editor = {
   ...initial,
   open: true,
   itemId: 0,
+  page: FormPage,
   listId: listId,
   savedCount: e.savedCount,
 }
 
 pure def canOpenExisting(
   e: Editor, itemId: int, base: int, listId: int,
-  hasDueDate: bool, dueDay: int, hasDueTime: bool, dueMinute: int, hasRepeat: bool, subtaskCount: int
+  hasDueDate: bool, dueDay: int, hasDueTime: bool, dueMinute: int, hasRepeat: bool
 ): bool =
   not(e.open) and itemId > 0 and base >= 1 and listId >= 1
     and (hasDueTime implies hasDueDate)
     and (hasRepeat implies hasDueDate)
     and (hasDueTime implies (dueMinute >= 0 and dueMinute < 1440))
-    and subtaskCount >= 0 and subtaskCount <= maxSubtasks
 
 pure def openExisting(
   e: Editor, itemId: int, base: int, listId: int,
-  hasDueDate: bool, dueDay: int, hasDueTime: bool, dueMinute: int, hasRepeat: bool, subtaskCount: int
+  hasDueDate: bool, dueDay: int, hasDueTime: bool, dueMinute: int, hasRepeat: bool
 ): Editor = {
   open: true,
   itemId: itemId,
+  page: FormPage,
   draft: { ...D::blank, base: base },
   titleValid: true,
   notesValid: true,
@@ -110,14 +113,29 @@ pure def openExisting(
   hasDueTime: hasDueTime,
   dueMinute: if (hasDueTime) dueMinute else 0,
   hasRepeat: hasRepeat,
-  subtaskCount: subtaskCount,
   savedCount: e.savedCount,
 }
 ```
 
-### Editing any field marks the draft edited and keeps due-time and recurrence dependent on a due date
+### Each choice opens from the form as a page of its own, Back returns to the form, and the repeat and alert pages need a date
 
-Turning off the due date clears any due time and recurrence at once.
+```quint
+pure def canOpenPage(e: Editor, page: EditorPage): bool =
+  e.open and e.page == FormPage and page != FormPage
+    and ((page == RepeatPage or page == AlertPage) implies e.hasDueDate)
+
+pure def openPage(e: Editor, page: EditorPage): Editor = { ...e, page: page }
+
+pure def canClosePage(e: Editor): bool = e.open and e.page != FormPage
+
+pure def closePage(e: Editor): Editor = { ...e, page: FormPage }
+```
+
+### Editing any field marks the draft edited and keeps the time and repeat dependent on a date
+
+Turning off the date clears any time and repeat at once and returns to the
+form. Turning on a time while there is no date turns the date on too, for the
+day the phone passes in: today.
 
 ```quint
 pure def canEditTitle(e: Editor): bool = e.open
@@ -144,18 +162,19 @@ pure def canToggleDueDate(e: Editor, on: bool): bool = e.open and on != e.hasDue
 
 pure def toggleDueDate(e: Editor, on: bool, dueDay: int): Editor =
   if (on) { ...e, hasDueDate: true, dueDay: dueDay, draft: D::edit(e.draft) }
-  else { ...e, hasDueDate: false, dueDay: 0, hasDueTime: false, dueMinute: 0, hasRepeat: false, draft: D::edit(e.draft) }
+  else { ...e, hasDueDate: false, dueDay: 0, hasDueTime: false, dueMinute: 0, hasRepeat: false, page: FormPage, draft: D::edit(e.draft) }
 
 pure def canSetDueDay(e: Editor, dueDay: int): bool = e.open and e.hasDueDate and dueDay != e.dueDay
 
 pure def setDueDay(e: Editor, dueDay: int): Editor =
   { ...e, dueDay: dueDay, draft: D::edit(e.draft) }
 
-pure def canToggleDueTime(e: Editor, on: bool): bool = e.open and e.hasDueDate and on != e.hasDueTime
+pure def canToggleDueTime(e: Editor, on: bool): bool = e.open and on != e.hasDueTime
 
-pure def toggleDueTime(e: Editor, on: bool, dueMinute: int): Editor =
+pure def toggleDueTime(e: Editor, on: bool, dueMinute: int, dueDay: int): Editor =
   val clamped = if (dueMinute >= 0 and dueMinute < 1440) dueMinute else 540
-  if (on) { ...e, hasDueTime: true, dueMinute: clamped, draft: D::edit(e.draft) }
+  if (on and e.hasDueDate) { ...e, hasDueTime: true, dueMinute: clamped, draft: D::edit(e.draft) }
+  else if (on) { ...e, hasDueDate: true, dueDay: dueDay, hasDueTime: true, dueMinute: clamped, draft: D::edit(e.draft) }
   else { ...e, hasDueTime: false, dueMinute: 0, draft: D::edit(e.draft) }
 
 pure def canSetDueMinute(e: Editor, dueMinute: int): bool =
@@ -168,20 +187,6 @@ pure def canToggleRepeat(e: Editor, on: bool): bool = e.open and e.hasDueDate an
 
 pure def toggleRepeat(e: Editor, on: bool): Editor =
   { ...e, hasRepeat: on, draft: D::edit(e.draft) }
-```
-
-### Subtasks are added up to the limit and removed one at a time
-
-```quint
-pure def canAddSubtask(e: Editor): bool = e.open and e.subtaskCount < maxSubtasks
-
-pure def addSubtask(e: Editor): Editor =
-  { ...e, subtaskCount: e.subtaskCount + 1, draft: D::edit(e.draft) }
-
-pure def canRemoveSubtask(e: Editor): bool = e.open and e.subtaskCount > 0
-
-pure def removeSubtask(e: Editor): Editor =
-  { ...e, subtaskCount: e.subtaskCount - 1, draft: D::edit(e.draft) }
 ```
 
 ### Save is enabled only while open, valid and dirty, and resolves as landed or conflicted
@@ -199,7 +204,8 @@ pure def canLanded(e: Editor): bool = e.open and D::canLand(e.draft)
 
 pure def landed(e: Editor): Editor =
   val after = D::land(e.draft)
-  { ...e, draft: after, open: D::unsaved(after), savedCount: e.savedCount + 1 }
+  val stays = D::unsaved(after)
+  { ...e, draft: after, open: stays, page: if (stays) e.page else FormPage, savedCount: e.savedCount + 1 }
 
 pure def canConflicted(e: Editor, held: int): bool = e.open and D::canLand(e.draft) and held > e.draft.base
 
@@ -215,7 +221,7 @@ pure def canTakeSaved(e: Editor): bool = e.open and D::canChoose(e.draft)
 pure def takeSaved(e: Editor): Editor = { ...e, draft: D::takeSaved(e.draft) }
 ```
 
-### Closing discards the open editor, and reopening after a restart keeps an open unsaved draft editable
+### Closing discards the open editor from any of its pages, and reopening after a restart keeps an open unsaved draft editable
 
 ```quint
 pure def canClose(e: Editor): bool = e.open and e.draft.sync != D::Saving
@@ -227,7 +233,7 @@ pure def reopen(e: Editor): Editor =
   else e
 ```
 
-### Due time and recurrence always require a due date, due minutes stay in range, list id is valid and subtasks stay bounded
+### The time and repeat always require a date, due minutes stay in range, the list id is valid, and the repeat and alert pages show only with a date
 
 ```quint
 pure def alwaysDueTimeRequiresDueDate(e: Editor): bool = e.hasDueTime implies e.hasDueDate
@@ -236,7 +242,10 @@ pure def alwaysRepeatRequiresDueDate(e: Editor): bool = e.hasRepeat implies e.ha
 
 pure def alwaysDueMinuteInRange(e: Editor): bool = e.hasDueTime implies (e.dueMinute >= 0 and e.dueMinute < 1440)
 
-pure def alwaysSubtasksBounded(e: Editor): bool = e.subtaskCount >= 0 and e.subtaskCount <= maxSubtasks
+pure def alwaysDatePagesNeedDueDate(e: Editor): bool =
+  (e.page == RepeatPage or e.page == AlertPage) implies (e.open and e.hasDueDate)
+
+pure def alwaysClosedEditorShowsForm(e: Editor): bool = not(e.open) implies e.page == FormPage
 
 pure def alwaysValidList(e: Editor): bool = e.listId >= 1
 
@@ -260,14 +269,14 @@ pure val fair_landed = "weak"
 pure val fair_conflicted = "weak"
 ```
 
-### An editor can save, hit a conflict, add subtasks and recover an unsaved draft after a restart
+### An editor can save, hit a conflict, set a time with no date first, open the repeat page and recover an unsaved draft after a restart
 
 ```quint
 pure def sometimesSaved(e: Editor): bool = e.savedCount > 0 and not(e.open)
 
 pure def sometimesConflicted(e: Editor): bool = e.open and e.draft.sync == D::Conflicted
 
-pure def sometimesSubtasksAdded(e: Editor): bool = e.open and e.subtaskCount >= 2
+pure def sometimesRepeatPageOpen(e: Editor): bool = e.open and e.page == RepeatPage and e.hasDueTime
 
 pure def sometimesDraftRecoveredAfterRestart(e: Editor): bool = e.open and e.draft.sync == D::Edited and e.draft.carried > 0
 ```

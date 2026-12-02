@@ -5,7 +5,7 @@ export type ReminderListColor = "accent" | "blue" | "green" | "amber" | "rose" |
 export type ReminderListIcon = "list" | "home" | "work" | "shopping" | "heart" | "star" | "bookmark" | "bolt";
 
 /** Recurrence rules for reminders. */
-export type ReminderRecurrence = "none" | "daily" | "weekdays" | "weekly" | "monthly" | "yearly";
+export type ReminderRecurrence = "none" | "daily" | "weekdays" | "weekends" | "weekly" | "biweekly" | "monthly" | "quarterly" | "halfyearly" | "yearly";
 
 /** Priority levels for reminders. */
 export type ReminderPriority = "none" | "low" | "medium" | "high";
