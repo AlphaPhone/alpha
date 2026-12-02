@@ -171,7 +171,7 @@ const adoptOfflineSignIn = started(effect {
     const state = try session.get()
     const auth = try signIn.get()
     const pending = try shelf.pendingSignIn()
-    return state.work === "Resting" && state.store.status !== "Loading" && auth.step === "Closed" && pending === undefined
+    return Session.canAdopt(state) && auth.step === "Closed" && pending === undefined
   }
   const check = effect {
     if (!(try canAdopt)) return
@@ -182,12 +182,12 @@ const adoptOfflineSignIn = started(effect {
     const next = identityFromSignInAccount(status.value.account)
     if (next === undefined) {
       if (registered("ElizaSignIn") && state.account > 0 && state.known) {
-        try contained(session.send({ type: "restart" }), "adopt external sign-out")
+        try contained(session.send({ type: "adopt" }), "adopt external sign-out")
       }
       return
     }
     if (state.account !== next.id || state.authority !== authorityOf(next)) {
-      try contained(session.send({ type: "restart" }), "adopt offline sign-in")
+      try contained(session.send({ type: "adopt" }), "adopt offline sign-in")
     }
   }
   const onResume = Stream.filter(device.visible, (shown) => shown)

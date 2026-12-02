@@ -1169,16 +1169,27 @@ describe("Account", () => {
     expect(groupHeading?.className).toContain("text-caption");
   });
 
-  it("completes interactive email OTP sign-in when native signInSettled fires before verify resolves, keeping Resident unheld for subsequent sign-out (spec/app/account/session.md, \"Story: Store a new sign-in\"; spec/app/account/session.md, \"Story: Sign out\")", async () => {
+  it("completes interactive email OTP sign-in when native signInSettled fires before verify resolves, and while a read of the phone's sign-in started before it is still unanswered, keeping Resident unheld for subsequent sign-out (spec/app/account/session.md, \"Story: Store a new sign-in\"; spec/app/account/session.md, \"Story: Sign out\"; spec/app/account/session.md, \"Adopting a sign-in made outside Alpha never ends what is under way\")", async () => {
     const { alpha, scene, runtime } = await bootAccount({
       signedIn: false,
       emitSignInSettledOnVerify: true,
     });
     await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0 && s.work === "Resting");
+    const statusGate = Promise.withResolvers<void>();
+    const stopGate = Promise.withResolvers<void>();
+    scene.holdSignInStatus = statusGate.promise;
+    await seen(false);
+    await seen(true);
+    await vi.waitFor(() => expect(scene.holdSignInStatus).toBeUndefined());
     await openAccountSheet(alpha);
 
+    scene.holdAgentStop = stopGate.promise;
     await completeEmailOtpSignIn(runtime, "owner@alpha.test", "123456");
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
+    await waitFor(runtime, Session.Machine, (s) => s.work === "Holding" && !s.deferred);
+    statusGate.resolve();
+    await drawn(() => statusGate.promise);
+    stopGate.resolve();
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting" && s.how === "Email");
     await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && !r.forSignIn);
     expect((await runtime.runPromise(Session.Machine.use((m) => m.get()))).trouble).toBe("Fine");

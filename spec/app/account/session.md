@@ -176,9 +176,20 @@ pure def canSignInStored(s: Session, ticket: int): bool = s.work == Storing and 
 pure def signInStored(s: Session, ticket: int, ok: bool, revoked: bool, endsAt: int, authority: str): Moved =
   if (ok)
     { state: { ...s, account: s.pending, signIn: s.signIn + 1, authority: authority, how: s.pendingHow, restored: false, endsAt: endsAt, created: s.pendingCreated,
-        known: true, work: Resting, pending: 0, notice: Quiet, devices: s.devices or (s.account > 0 and not(revoked)), leave: V::revise(s.leave) },
+        known: true, store: R::drop(s.store), work: Resting, pending: 0, notice: Quiet, devices: s.devices or (s.account > 0 and not(revoked)), leave: V::revise(s.leave) },
       out: List(ReleaseAgent, NewSignIn({ signIn: s.signIn + 1 })) }
   else { state: { ...s, work: Resting, pending: 0, trouble: NotStored }, out: List(ReleaseAgent) }
+```
+
+### A read of the phone's store asked before a sign-in was stored takes no answer after it
+
+Found in review: the read answers with the account the phone held when it
+was asked, so taking its answer would put the earlier account back over the
+sign-in just stored.
+
+```quint
+pure def stepAStoredSignInRefusesAnEarlierRead(before: Session, via: str, after: Session): bool =
+  (via == "signInStored" and after.signIn != before.signIn) implies after.store.status != R::Loading
 ```
 
 ### A change the agent or the phone never answers is given up after two minutes: the agent is let go, a sign-in not yet stored is dropped, and one the phone may have stored or removed is read back
@@ -434,6 +445,33 @@ reopened with Alpha, so no hold is left to let go.
 pure def restart(s: Session): Moved =
   { state: { ...s, work: Resting, deferred: false, pending: 0, leave: V::dismiss(V::revise(s.leave)), trouble: Fine, store: R::ask(s.store) },
     out: List(ReadSignIn({ check: s.store.ticket + 1 })) }
+```
+
+### A sign-in or sign-out the phone made outside Alpha is read back only while nothing is under way
+
+The phone can sign in or out while Alpha runs: in its own settings, or a
+sign-in that settled while Alpha was offline. Alpha reads the phone's store
+again only while no change is under way or waiting and the store is not
+already being read; only the store's answer then changes the account. What
+Alpha last told the owner had gone wrong is about the sign-in the owner has
+since changed, so it is cleared, as a restart clears it.
+
+```quint
+pure def canAdopt(s: Session): bool = s.work == Resting and s.store.status != R::Loading
+
+pure def adopt(s: Session): Moved = { state: { ...s, trouble: Fine, store: R::ask(s.store) }, out: List(ReadSignIn({ check: s.store.ticket + 1 })) }
+```
+
+### Adopting a sign-in made outside Alpha never ends what is under way
+
+Found on the phone: reading the phone's store the way a restart does, in
+the middle of a sign-in, ended the sign-in without letting the agent go, so
+the agent stayed held and Alpha could not be reached until it was opened
+again.
+
+```quint
+pure def stepAdoptingNeverEndsWhatIsUnderWay(before: Session, via: str, after: Session): bool =
+  via == "adopt" implies (before.work == Resting and after.work == before.work)
 ```
 
 ### The store's answer is the account signed in: the same native credential keeps its sign-in number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again

@@ -72,6 +72,8 @@ export interface AccountScene {
   agentStartFailuresLeft: number;
   agentStopRefused: boolean;
   holdAgentStop?: Promise<void>;
+  /** Holds the next answer to the phone's sign-in status read until it settles. */
+  holdSignInStatus?: Promise<void>;
   emitSignInSettledOnVerify?: boolean;
   retainedRecords: number;
   archivedRecords: number;
@@ -480,15 +482,20 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         scene.signedIn = false;
         return Promise.resolve({ account: { signedIn: false } });
       },
-      status: ({ environment }) => Promise.resolve({
-        environment,
-        methodsKnown: true,
-        email: scene.methods.email,
-        sms: scene.methods.sms,
-        google: scene.methods.google,
-        googleMode: "browser",
-        account: currentAccount(),
-      }),
+      status: async ({ environment }) => {
+        const held = scene.holdSignInStatus;
+        scene.holdSignInStatus = undefined;
+        await held;
+        return {
+          environment,
+          methodsKnown: true,
+          email: scene.methods.email,
+          sms: scene.methods.sms,
+          google: scene.methods.google,
+          googleMode: "browser",
+          account: currentAccount(),
+        };
+      },
       serviceInfo: ({ environment }) => Promise.resolve({ environment, outcome: "service_unavailable" }),
     };
   });
