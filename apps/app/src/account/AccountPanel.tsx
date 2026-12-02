@@ -53,11 +53,9 @@ function VerifiedProfileSummary({ profile }: { readonly profile: Profile }) {
 export function AccountPanel({
   runtime,
   profile,
-  onRefresh,
 }: {
   readonly runtime: AccountRuntime;
   readonly profile: Profile;
-  readonly onRefresh?: () => void;
 }) {
   const session = useTimed(runtime, useSession);
   const signIn = useTimed(runtime, useSignIn);

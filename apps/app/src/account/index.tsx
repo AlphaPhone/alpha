@@ -452,7 +452,7 @@ export default {
 /** The full Account panel, over the profile the store holds now. */
 function ShelvedPanel({ runtime, shelf }: { runtime: AccountRuntime; shelf: ProfileStore }) {
   const profile = useStore(shelf);
-  return <AccountPanel runtime={runtime} profile={profile} onRefresh={shelf.refresh} />;
+  return <AccountPanel runtime={runtime} profile={profile} />;
 }
 
 const accountAreaMap = new WeakMap<Alpha, ReturnType<typeof area<Layer.Success<typeof accountMachines>, never>>>();
