@@ -2,7 +2,7 @@
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenDescription } from "@elizaos/agent"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
 import { describesScreen, screenStepAllowed, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
-import { describeScreen, fillElement, frontDocument, pressElement, screenWithheld, seeScreen, type SeenControl } from "./screen-dom.ts"
+import { describeScreen, fillElement, frontDocument, isScreenTargetProtected, pressElement, screenWithheld, seeScreen, type SeenControl } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -56,11 +56,11 @@ export function screenWords(operation: ScreenOperation): { readonly title: strin
 
 /** Presses or fills the one control `operation` names in the view in front, while the owner's request is still `current`: never on a sensitive or withheld view, and a consequential control only when `reviewed`. */
 export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: boolean) {
-  const { context } = try (try Conversation).get()
   const still = tryPromise(current) catch () => false
+  const { context } = try (try Conversation).get()
   if (!screenStepAllowed(context.sensitive, shownAs(viewNamed(context.showing)), still)) return refused
   const target = named(operation)
-  if (target === undefined || screenControlRun(target.control, reviewed) !== "ControlRunsNow") return refused
+  if (target === undefined || isScreenTargetProtected(target.element) || screenControlRun(target.control, reviewed) !== "ControlRunsNow") return refused
   if (operation.type === "screen_fill") {
     if (!fillElement(target.element, operation.value)) return refused
   } else {

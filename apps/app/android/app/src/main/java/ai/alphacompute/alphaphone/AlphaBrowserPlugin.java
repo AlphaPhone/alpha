@@ -944,16 +944,21 @@ public class AlphaBrowserPlugin extends Plugin {
   t.find=new ActiveFind(navigation,ticket);t.web.findAllAsync(query);
  }); }
  /** Searches the site a normal tab shows with the page's own search field, for the owner's words the agent's approved search carries. */
- @PluginMethod public void searchSite(PluginCall call) { onUi(call, () -> {
+ @PluginMethod public void searchSite(PluginCall call) { onUi(call, () -> runSearchSite(call)); }
+ void runSearchSite(PluginCall call) {
   String query=call.getString("query","");
   Tab t=Objects.equals(session,call.getString("session"))?tabs.get(call.getString("id")):null;
   if(t==null||t.dead||t.priv||!SiteSearch.valid(query)){call.reject("Browser tab is unavailable");return;}
   if(!t.committed||!t.error.isEmpty()||t.url==null||!t.url.startsWith("https://")){call.reject("Browser page is not ready");return;}
+  String expectedUrl=call.getString("url");
+  String expectedNav=call.getString("navigation");
+  if((expectedUrl!=null&&!Objects.equals(t.url,expectedUrl))||(expectedNav!=null&&!Objects.equals(String.valueOf(t.navigation),expectedNav))){call.reject("Browser page changed","page-changed");return;}
+  if(BrowserPageReading.sensitiveUrl(t.url)){call.reject("Browser page is sensitive","sensitive-page");return;}
   t.web.evaluateJavascript(SiteSearch.script(query), raw -> {
    String answer=SiteSearch.answer(raw);
    JSObject out=new JSObject();out.put("submitted",SiteSearch.SUBMITTED.equals(answer));out.put("ready",!SiteSearch.LOADING.equals(answer));call.resolve(out);
   });
- }); }
+ }
  @PluginMethod public void findNext(PluginCall call) { run(call,t->{ if(t.find!=null)t.web.findNext(!Boolean.FALSE.equals(call.getBoolean("forward",true))); }); }
  @PluginMethod public void clearFind(PluginCall call) { run(call,this::clearFind); }
  /** Once per install, when the first tab opens: say plainly that passkeys are unsupported and

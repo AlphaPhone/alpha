@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "@effect/vitest";
 import { type RunningProvider, scratch, startSlackProvider } from "../src/index.ts";
+import { googleMapsFake, qaHere, qaMaps } from "../src/providers/google-maps.ts";
 
 interface SseEvent {
   readonly id?: string;
@@ -473,5 +474,18 @@ describe("Provider persistence", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Google Maps QA fake", () => {
+  it("ranks seeded places around qaHere by distance and rejects requests without the key", () => {
+    const fake = googleMapsFake(qaMaps, "qa-maps-key");
+    const url = new URL("https://local.test/places.googleapis.com/v1/places:searchText");
+    const body = JSON.stringify({ textQuery: "starbucks", rankPreference: "DISTANCE", locationBias: { circle: { center: qaHere, radius: 2000 } } });
+    expect(fake("POST", url, {}, body)?.status).toBe(403);
+    const ok = fake("POST", url, { "x-goog-api-key": "qa-maps-key" }, body);
+    expect(ok?.status).toBe(200);
+    const parsed = JSON.parse(Buffer.from(ok!.body).toString("utf8")) as { places: { id: string }[] };
+    expect(parsed.places[0]?.id).toBe("qa-starbucks-16th-k");
   });
 });
