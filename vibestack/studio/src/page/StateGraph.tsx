@@ -1,5 +1,5 @@
 // Interactive state machine viewer, live simulator and structural transition composer for a spec's model graph.
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, EmptyState, Input, Label, cn, focusRing } from "@repo/ui";
 import type { GraphEdge, GraphNode, SimResult, SpecModelGraph } from "../graph.ts";
 import { itemsOf, ruleKey } from "../markdown.ts";
@@ -589,13 +589,16 @@ export function StateGraphCanvas({
   const showInvariants = showOverlays?.invariants ?? true;
   const showLiveness = showOverlays?.liveness ?? true;
 
-  if (!graph.nodes.length) {
+  const layout = useMemo(
+    () => graph.nodes.length ? layoutGraph(graph, {
+      selectedEdge, highlightTransitions, showGuards, showInvariants, showLiveness, draftEdge, compact,
+    }) : undefined,
+    [graph, selectedEdge, highlightTransitions, showGuards, showInvariants, showLiveness, draftEdge, compact],
+  );
+
+  if (!layout) {
     return <EmptyState title="No state nodes in this spec" className="py-12" />;
   }
-
-  const layout = layoutGraph(graph, {
-    selectedEdge, highlightTransitions, showGuards, showInvariants, showLiveness, draftEdge, compact,
-  });
 
   const markerFor = (tone: PositionedEdge["tone"]) =>
     tone === "selected" || tone === "draft" ? `url(#${uid}-pri)` : tone === "liveness" ? `url(#${uid}-warn)` : `url(#${uid}-arr)`;

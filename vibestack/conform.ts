@@ -213,6 +213,50 @@ export const driver: Driver = {
 };
 `;
 
+type DriverVerdict = { summary: string; problem?: never } | { problem: string; summary?: never };
+
+function problemText(text: string): string {
+  return text.trim() ? text : "the driver failed without an error message";
+}
+
+function errorDetail(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  try {
+    const text = JSON.stringify(value);
+    return text && text.length <= 160 ? text : `${(text ?? String(value)).slice(0, 157)}...`;
+  } catch {
+    return String(value);
+  }
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) {
+    if (error.message.trim()) return error.message;
+    const tag = "_tag" in error && typeof error._tag === "string" && error._tag.trim() ? error._tag.trim() : "";
+    const label = tag || (error.name && error.name !== "Error" ? error.name : "");
+    if (!label) return "";
+    const details = Object.entries(error)
+      .filter(([key, value]) => key !== "_tag" && key !== "message" && !(key === "name" && (!tag || value === tag || value === "Error")) && value !== undefined)
+      .slice(0, 4)
+      .map(([key, value]) => `${key}=${errorDetail(value)}`)
+      .join(", ");
+    return details ? `${label}: ${details}` : label;
+  }
+  return String(error);
+}
+
+function readDriverVerdict(stdout: string): DriverVerdict | undefined {
+  const terminal = stdout.trimEnd().split("\n").at(-1) ?? "";
+  try {
+    const value: unknown = JSON.parse(terminal);
+    if (!value || typeof value !== "object" || Object.keys(value).length !== 1) return;
+    const fields = value as Record<string, unknown>;
+    if (Object.hasOwn(fields, "problem") && typeof fields.problem === "string") return { problem: problemText(fields.problem) };
+    if (Object.hasOwn(fields, "summary") && typeof fields.summary === "string" && fields.summary.trim()) return { summary: fields.summary };
+  } catch { /* no terminal verdict */ }
+}
+
 function resolveVibeRegister(root: string): string | undefined {
   try {
     return createRequire(path.join(root, "package.json")).resolve("vibelang/register");
@@ -222,20 +266,23 @@ function resolveVibeRegister(root: string): string | undefined {
   }
 }
 
-async function driven(root: string, name: string, machine: Machine, mode: TestProfile, wrote: Map<string, string>): Promise<{ problem?: string; summary?: string }> {
+async function driven(root: string, name: string, machine: Machine, mode: TestProfile, wrote: Map<string, string>): Promise<DriverVerdict> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "spec-driver-")), found = path.join(dir, "found.json"), saved = `${COUNTEREXAMPLES}/${name}`;
   const before = new Set(filesUnder(root, saved));
-  fs.writeFileSync(found, JSON.stringify(machine.found));
-  const vibeRegister = resolveVibeRegister(root);
-  const nodeArgs = [...(vibeRegister ? ["--import", pathToFileURL(vibeRegister).href] : []), import.meta.filename, name, found, mode];
-  const r = await exec(process.execPath, nodeArgs, root).finally(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const file of filesUnder(root, saved).filter((file) => !before.has(file))) wrote.set(path.join(root, file), fs.readFileSync(path.join(root, file), "utf8"));
-  let verdict: { problem?: string; summary?: string } | undefined;
-  if (!r.stopped) {
-    const said = r.stdout.trimEnd().split("\n").at(-1) ?? "";
-    try { verdict = JSON.parse(said); } catch { /* not the last line it writes, so the driver never finished */ }
+  let r: Awaited<ReturnType<typeof exec>>;
+  try {
+    fs.writeFileSync(found, JSON.stringify(machine.found));
+    const vibeRegister = resolveVibeRegister(root);
+    const nodeArgs = [...(vibeRegister ? ["--import", pathToFileURL(vibeRegister).href] : []), import.meta.filename, name, found, mode];
+    r = await exec(process.execPath, nodeArgs, root);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
-  return verdict ?? { problem: `${DRIVERS}/${name}.ts did not finish${r.stopped ? `: ${r.stopped}` : ""}\n${`${r.stdout}${r.stderr}`.trim().split("\n").slice(-40).join("\n")}` };
+  for (const file of filesUnder(root, saved).filter((file) => !before.has(file))) wrote.set(path.join(root, file), fs.readFileSync(path.join(root, file), "utf8"));
+  const verdict = r.stopped ? undefined : readDriverVerdict(r.stdout);
+  if (verdict && (verdict.problem !== undefined || r.status === 0)) return verdict;
+  const reason = r.stopped ?? (r.status !== 0 ? `exited with status ${r.status}` : "invalid or missing terminal verdict");
+  return { problem: `${DRIVERS}/${name}.ts did not finish: ${reason}\n${`${r.stdout}${r.stderr}`.trim().split("\n").slice(-40).join("\n")}` };
 }
 
 /** In the driver's own Node, in its package: replay what was saved, then check; a new disagreement is saved. */
@@ -260,7 +307,7 @@ async function main(name: string, foundFile: string, mode: TestProfile) {
     const cov = coverage.total
       ? `(${coverage.accepted.length}/${coverage.total} transitions accepted, ${coverage.refused.length}/${coverage.total} refused${coverage.uncovered.length ? `; uncovered: ${coverage.uncovered.join(", ")}` : ""})`
       : "";
-    return [parts.join(", "), cov].filter(Boolean).join(" ");
+    return [parts.join(", "), cov].filter(Boolean).join(" ") || "driver comparisons";
   } catch (error) {
     if (!(error instanceof ConformanceError) || error.origin === "replay") throw error;
     const file = `${saved}/${createHash("sha256").update(JSON.stringify(error.trace)).digest("hex").slice(0, 12)}.json`;
@@ -273,7 +320,8 @@ async function main(name: string, foundFile: string, mode: TestProfile) {
 }
 
 if (import.meta.main) {
-  const verdict = await main(process.argv[2], process.argv[3], process.argv[4] === "nightly" ? "nightly" : "normal").then((summary) => ({ summary }), (error) => ({ problem: error instanceof Error ? error.message : String(error) }));
+  const verdict = await main(process.argv[2], process.argv[3], process.argv[4] === "nightly" ? "nightly" : "normal").then((summary) => ({ summary }), (error) => ({ problem: problemText(errorText(error)) }));
+  if ("problem" in verdict) process.exitCode ||= 1;
   // The last line is the verdict, whatever the driver wrote; a driver may leave a server or a timer running.
   process.stdout.write(`\n${JSON.stringify(verdict)}\n`, () => process.exit());
 }
@@ -281,7 +329,7 @@ if (import.meta.main) {
 /**
  * Every driver, configured program and recorded trace of the package `root`. A driver's pass is remembered until what
  * its run reads changes: the package's tests, drivers, counterexamples and code (util.ts, `testInputs`), and the
- * events the simulator found; a failure runs again. A `driver:` program may be anything, so it runs every time. A shell
+ * events the simulator found; a failure, or a run during which what it reads changed, runs again. A `driver:` program may be anything, so it runs every time. A shell
  * with no driver gets one to fill in; what the stage writes is added to `wrote`.
  */
 export async function conformance(root: string, machines: Map<string, Machine>, scripts: Record<string, string>, remember: Remember, wrote: Map<string, string>, mode: TestProfile = "normal"): Promise<Reported<"traces">[]> {
@@ -300,13 +348,14 @@ export async function conformance(root: string, machines: Map<string, Machine>, 
   }
   const drivers = filesUnder(root, DRIVERS).filter((f) => /^test\/drivers\/\w+\.ts$/.test(f));
   const inputs = drivers.length ? testInputs(root, mode) : undefined;
-  for (const file of drivers) {
+  const driverOutcomes = await Promise.all(drivers.map(async (file) => {
     const name = path.basename(file, ".ts"), machine = machines.get(name);
-    if (!machine) { add(file, undefined, "no state-machine spec has this name", ""); continue; }
+    if (!machine) return { file, machine: undefined, problem: "no state-machine spec has this name", summary: "" };
     const run = () => driven(root, name, machine, mode, wrote);
-    const { problem, summary } = await (inputs === undefined ? run() : remember(JSON.stringify([name, inputs, sha(JSON.stringify(machine.found))]), run, (r) => !r.problem));
-    add(file, machine, problem, summary!);
-  }
+    const { problem, summary } = await (inputs === undefined ? run() : remember(JSON.stringify([name, inputs, sha(JSON.stringify(machine.found))]), run, (r) => !r.problem && testInputs(root, mode) === inputs));
+    return { file, machine, problem, summary: summary ?? "" };
+  }));
+  for (const { file, machine, problem, summary } of driverOutcomes) add(file, machine, problem, summary);
   const dir = path.join(root, TRACES);
   for (const file of fs.existsSync(dir) ? fs.readdirSync(dir).filter((file) => file.endsWith(".jsonl")).sort() : []) {
     const machine = machines.get(file.split(".")[0]);

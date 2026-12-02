@@ -21,6 +21,10 @@ _apalache-out/
 .turbo/
 .cache/
 .alpha-custody/
+.alchemy/
+.wrangler/
+.worktrees/
+/.worktrees.json*
 generated/
 storybook-static/
 .vibe/

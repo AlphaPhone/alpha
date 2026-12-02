@@ -357,8 +357,14 @@ export const locate = (r: Result): { file: string; key?: string } | undefined =>
   const file = specOf(r);
   return r.rules?.[0] ?? (file ? { file } : undefined);
 };
-/** A check's failing results that stop the work: all but review's. */
-export const failing = (results: Result[] = []) => results.filter((r) => !r.ok && r.stage !== "review" && r.stage !== "skipped");
+/**
+ * A check's failing results that stop the work: all but review's, which wait on them or on a sign-off. Where the project
+ * needs no sign-off, review's are what stop it once nothing else fails.
+ */
+export function failing(results: Result[] = []): Result[] {
+  const stopped = results.filter((r) => !r.ok && r.stage !== "review" && r.stage !== "skipped");
+  return stopped.length || S.snap?.signOff !== false ? stopped : results.filter((r) => !r.ok && r.stage === "review");
+}
 
 /** Failing check results by the rules they concern (`nodeId`), and by the specs they concern. */
 export const failures = once(() => S.snap?.check, () => {
