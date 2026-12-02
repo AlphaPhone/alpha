@@ -496,6 +496,21 @@ pure def addNumber(s: Contacts): Contacts = { ...compose(s), sheet: { ...blankSh
 pure def sometimesANumberHandedOver(s: Contacts): bool = s.brought and s.form == Adding and s.sheet.phones == 1 and s.sheet.names == 0
 ```
 
+### A new contact the agent proposed opens the form holding what the owner gave
+
+Once the owner approves the agent's new contact, Contacts comes to the front
+and the form opens on a new contact holding the name, numbers and addresses
+the owner gave the agent, any of them or none, for the owner to check,
+complete and save as any new contact. Nothing is saved until the owner saves
+it. Where the phone does not let Alpha write contacts, the phone's own contact
+editor opens on a new contact instead. The agent learns only that the form
+opened.
+
+```quint
+pure def sometimesANewContactOpensFilledIn(s: Contacts): bool =
+  s.form == Adding and not(s.brought) and s.dirty and s.sheet.names == 1 and s.sheet.phones >= 1
+```
+
 ### The form takes a name, several numbers and addresses, and notes only where the contact's notes are available
 
 Nothing is typed while a change is being written.

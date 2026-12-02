@@ -1,11 +1,12 @@
 // spec/app/contacts/index.md, "Story: Browse my contacts"; spec/app/contacts/index.md, "Story: Look at one contact"; spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/contacts/index.md, "Story: Delete a contact"; spec/app/contacts/index.md, "Story: Know what happened to my change"
+import { NOT_DISPATCHED, readResult, type DeviceOperation } from "@elizaos/agent"
 import { type AddressBookContact, type ContactCursor, type ContactDetail, type ContactDraft, type ContactDraftProblem, contactDraftProblem, isContactId } from "@elizaos/os-bridges"
 import * as Contacts from "../../gen/app__contacts.effect.vibe"
 import type { Change, Effect as Out, Event, Sheet } from "../../gen/app__contacts.effect.vibe"
 import type { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import * as Comms from "../../gen/app__phone__comms.effect.vibe"
-import { SystemSettings } from "../platform/index.vibe"
+import { Device, SystemSettings } from "../platform/index.vibe"
 import { type Telephony, type TelephonyAbsent, TelephonyRefused, readAddressBook, telephony } from "../platform/index.vibe"
 import { type Job, answer, applying, contained, externalStore, hearing, reacting, run, together } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
@@ -274,6 +275,51 @@ effect function editor(fresh: boolean): void!!(Telephony | Rows | Contacts.Machi
   const contact = (try (try Contacts.Machine).get()).contact
   const row = (try (try Rows).get()).rows.find((one) => one.id === contact)
   if (row !== undefined) try ignore(telephony("edit", (c) => c.contacts.edit(row)))
+}
+
+type NewContact = Extract<DeviceOperation, { type: "contact_create" }>
+
+/** The form a new contact the agent proposed opens with: its name split into given and family name, and the numbers and addresses the owner gave. */
+function formOf({ contact }: NewContact): Form {
+  const [given = "", ...family] = (contact.displayName ?? "").trim().split(/\s+/)
+  const slots = (values: ReadonlyArray<string> | undefined) => values === undefined || values.length === 0 ? [""] : values.slice(0, Contacts.maxEach)
+  return { givenName: given, familyName: family.join(" "), phones: slots(contact.phoneNumbers), emails: slots(contact.emailAddresses), notes: "" }
+}
+
+/** Bring Contacts to the front with a new contact holding `form`, or the phone's own editor where Alpha may not write contacts. Answers whether it opened. */
+effect function openNewContact(form: Form, current: () => Promise<boolean>): boolean!!(Device | Shell | Contacts.Machine | Rows) {
+  const approved = tryPromise(current) catch () => false
+  if (!approved || !(try (try Device).showing())) return false
+  const shell = try Shell
+  if (!showing(try shell.get(), "Contacts") && !(try contained(shell.send({ type: "agentOpenView", view: "Contacts" }), "opening Contacts for the new contact"))) return false
+  if ((try shell.get()).assistant === "Full" && !(try contained(shell.send({ type: "goBack" }), "showing the new contact beside Ask Alpha"))) return false
+  const contacts = try Contacts.Machine
+  const settled = (state: Contacts.Contacts) => state.form !== "Shut" || Contacts.canCloseContact(state) || Contacts.canCompose(state) || Contacts.canComposeElsewhere(state)
+  if (!settled(try contacts.get())) {
+    const ready = timeout(Stream.runHead(Stream.filter(contacts.changes, settled)), "5 seconds") catch () => Option.none()
+    if (Option.isNone(ready)) return false
+  }
+  if (!showing(try shell.get(), "Contacts")) return false
+  if (Contacts.canCloseContact(try contacts.get()) && !(try contained(contacts.send({ type: "closeContact" }), "closing the open contact for the new one"))) return false
+  const state = try contacts.get()
+  if (Contacts.canComposeElsewhere(state)) return try contained(contacts.send({ type: "composeElsewhere" }), "opening the phone's own contact editor")
+  if (!Contacts.canCompose(state)) return false
+  try (try Rows).set({ form, editBase: undefined, problem: undefined })
+  if (!(try contained(contacts.send({ type: "compose" }), "opening the new contact"))) return false
+  const sheet = sheetOf(form)
+  for (const [part, count] of [["Names", sheet.names], ["Phones", sheet.phones], ["Emails", sheet.emails]] as const) {
+    if (count > 0 && !(try contained(contacts.send({ type: "fill", part, count }), "filling the new contact"))) return false
+  }
+  return true
+}
+
+// spec/app/contacts/index.md, "A new contact the agent proposed opens the form holding what the owner gave"
+/** The agent's approved new contact: Contacts' form opens holding what the owner gave, and the owner saves it there. */
+export effect function draftContact(operation: NewContact, current: () => Promise<boolean>): unknown!!(Device | Shell | Contacts.Machine | Rows) {
+  const opened = try openNewContact(formOf(operation), current)
+  const result = readResult(operation, { kind: "contact-draft", status: opened ? "opened" : "unavailable" })
+  if (result === undefined) return undefined
+  return opened ? { kind: "applied", result } : { kind: "refused", code: NOT_DISPATCHED, result }
 }
 
 // spec/app/contacts/index.md, "A contact named by Messages opens on its card, and closing what Messages brought hands back to it"

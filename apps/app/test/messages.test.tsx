@@ -1562,5 +1562,14 @@ describe("Messages search", () => {
     await until(alpha, runtime, Messages, (state) => state.pane === "Threads" && !state.searching && !state.sought);
     await vi.waitFor(() => expect(searchField()).toBeNull());
     expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()))).trail.at(-1)).toBe("Messages");
+
+    // spec/app/messages/index.md, "Asking Alpha from the bar drops the search it typed and reads the whole list at once"
+    await fill("Search or ask", "wtf?");
+    await later(alpha, typingPause);
+    await until(alpha, runtime, Messages, (state) => state.sought && state.list.status === "Loaded" && state.threads === 0);
+    await press("Ask Alpha");
+    await until(alpha, runtime, Messages, (state) => !state.sought && state.list.status === "Loaded" && state.threads === everyone);
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    expect(button("Clear the search")).toBeUndefined();
   });
 });

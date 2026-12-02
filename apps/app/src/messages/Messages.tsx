@@ -171,6 +171,11 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
     return send(event);
   };
   const [query, typeQuery] = useTyped(state?.sought ? sought : "", search);
+  const dropSearch = () => {
+    if (!can({ type: "searchAsked" })) return;
+    runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" })));
+    void send({ type: "searchAsked" });
+  };
   const open = useCallback((row: ThreadRow) => {
     clearChoice(runtime);
     const thread = runtime.runSync(Effect.flatMap(Conversations, (numbering) => numbering.of({ id: row.id, addresses: "incomplete" in row ? [] : row.addresses })));
@@ -247,7 +252,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
         </>
       )}
       <CommsBar runtime={runtime} closed={smsNeeded(state) ? undefined : (ask, talk) => (
-        <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => { event.preventDefault(); ask(query.trim()); }}>
+        <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => { event.preventDefault(); const asked = query.trim(); dropSearch(); ask(asked); }}>
           <Input data-alpha-composer aria-label="Search or ask" placeholder="Search or ask" value={query} onChange={(event) => typeQuery(event.target.value)} className="h-11 min-w-0 flex-1 rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 shadow-none focus-visible:outline-none" />
           {query.trim() !== "" ? <Button size="icon" variant="ghost" type="submit" aria-label="Ask Alpha"><ArrowUp /></Button>
             : talk && <Button size="icon" variant="ghost" type="button" aria-label="Talk" onClick={talk}><Mic /></Button>}

@@ -109,6 +109,18 @@ describe("Multi-surface parser, mount filtering, OCR gating, and lock scoping", 
     expect(settingsPlaces).toContain("view:Settings");
     expect(settingsPlaces.some((place) => place.startsWith("settings/"))).toBe(true);
 
+    const launcher = parseSurface({ envSurface: "launcher" });
+    expect([launcher, lockNameFor(launcher), needsLocalOcr(launcher)]).toEqual([{ mode: "launcher" }, "alpha.page", true]);
+    const launcherPlaces = mountsFor(launcher, mounts).map((entry) => entry.at);
+    expect([launcherPlaces.includes("home"), launcherPlaces.includes("assistant"), launcherPlaces.some((place) => place.startsWith("view:") || place.startsWith("settings/"))]).toEqual([true, true, false]);
+    const task = parseSurface({ envSurface: "launcher", search: "?surface=task&view=notes" });
+    expect([task, lockNameFor(task), needsLocalOcr(task)]).toEqual([{ mode: "task", view: "Notes" }, "alpha.page:task:Notes", false]);
+    const taskPlaces = mountsFor(task, mounts).map((entry) => entry.at);
+    expect(taskPlaces.every((place) => ["view:Notes", "assistant", "assistant/calendar", "overlay", "notice"].includes(place))).toBe(true);
+    expect([taskPlaces.includes("view:Notes"), taskPlaces.includes("assistant"), taskPlaces.includes("home")]).toEqual([true, true, false]);
+    expect([mountsFor(task, mounts).some((entry) => entry.launcherOnly), mountsFor(launcher, mounts).filter((entry) => entry.launcherOnly).length]).toEqual([false, 3]);
+    expect(parseSurface({ envSurface: "launcher", search: "?surface=task&view=Nope" })).toEqual({ mode: "launcher" });
+
     expect(parseSurface({ search: "?surface=overlay" })).toEqual({ mode: "overlay" });
     expect(parseSurface({ envSurface: "overlay", search: "?surface=app&view=Notes" })).toEqual({ mode: "overlay" });
     expect(parseSurface({ search: "?surface=app&view=NotARealView" })).toEqual({ mode: "monolith" });
