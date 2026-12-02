@@ -1,0 +1,63 @@
+// spec/app/shell/index.md, "Story: Open each app in its own task"
+import * as Shell from "../../gen/app__shell.effect.vibe"
+import type { View } from "../../gen/app__shell.ts"
+import { finishAppTask, openViewTask } from "../platform/index.vibe"
+import { contained } from "../runtime/index.vibe"
+import type { AlphaSurface } from "../surface.ts"
+
+/** Where the shell of a launcher that opens each app in its own task goes next: what it opens, and what it shows after. */
+type Handoff =
+  | { readonly kind: "Stay" }
+  | { readonly kind: "Home"; readonly open?: View }
+  | { readonly kind: "Leave"; readonly own: View }
+  | { readonly kind: "Return"; readonly open: View }
+  | { readonly kind: "Reopen"; readonly open: View; readonly own: View }
+
+function handoff(surface: AlphaSurface, trail: readonly View[], starting: boolean): Handoff {
+  const opened = trail.at(-1)
+  if (surface.mode === "launcher") {
+    if (opened === undefined) return { kind: "Stay" }
+    return starting ? { kind: "Home" } : { kind: "Home", open: opened }
+  }
+  if (surface.mode !== "task" || opened === surface.view) return { kind: "Stay" }
+  if (opened === undefined || starting) return { kind: "Leave", own: surface.view }
+  return trail.at(-2) === surface.view ? { kind: "Return", open: opened } : { kind: "Reopen", open: opened, own: surface.view }
+}
+
+/**
+ * The shell of a launcher that opens each app in its own task. The launcher's page stays on Home and opens each app that
+ * would rise over it in that app's own task; at its start it shows Home, whatever trail it kept. A task's page keeps
+ * its own app showing: an app opened over it opens in that app's task, and where the monolith would go Home the task
+ * steps back out of the way, to Home or to the app it was opened from.
+ */
+export effect function handOffTasks(surface: AlphaSurface): void!!Shell.Machine {
+  if (surface.mode !== "launcher" && surface.mode !== "task") return
+  const shell = try Shell.Machine
+  const settle = effect (starting: boolean) => {
+    const next = handoff(surface, (try shell.get()).trail, starting)
+    switch (next.kind) {
+      case "Stay":
+        return
+      case "Home":
+        try contained(shell.send({ type: "goHome" }), "keeping the launcher on Home")
+        if (next.open !== undefined) try openViewTask(next.open)
+        return
+      case "Leave":
+        if (!starting) try sync(finishAppTask)
+        try contained(shell.send({ type: "goHome" }), "clearing the task's trail")
+        try contained(shell.send({ type: "openView", view: next.own }), "showing the task's own app")
+        return
+      case "Return":
+        try openViewTask(next.open)
+        try contained(shell.send({ type: "goBack" }), "returning to the task's own app")
+        return
+      case "Reopen":
+        try openViewTask(next.open)
+        try contained(shell.send({ type: "goHome" }), "clearing the task's trail")
+        try contained(shell.send({ type: "openView", view: next.own }), "showing the task's own app")
+        return
+    }
+  }
+  try settle(true)
+  try Stream.runForEach(Stream.drop(shell.changes, 1), () => settle(false))
+}

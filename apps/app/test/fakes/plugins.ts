@@ -50,7 +50,11 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     AlphaCarrierSetup: alphaCarrierSetup(world.settings),
     AlphaMapsTransport: alphaMapsTransport(world.maps),
     ...(world.image ? telephonyPlugins(world.telephony, () => world.now) : {}),
-    AlphaDevice: (emit, onUnplug) => ({ ...alphaDevice(world.update, () => world.now)(emit, onUnplug), ...settingsHost(world.settings), ...alphaAgentConsent(world.settings), ...cameraKeys(world.camera), takeBillingReturn: () => {
+    AlphaDevice: (emit, onUnplug) => ({ ...alphaDevice(world.update, () => world.now)(emit, onUnplug), ...settingsHost(world.settings), ...alphaAgentConsent(world.settings), ...cameraKeys(world.camera),
+      openViewTask: ({ view }: { view: string }) => { world.launcher.tasks.push(view); return Promise.resolve({ opened: true }); },
+      finishTask: () => { world.launcher.leftTasks += 1; return Promise.resolve({}); },
+      settleViewTask: () => { world.launcher.settledTasks += 1; return Promise.resolve({}); },
+      takeBillingReturn: () => {
       const session = world.checkout?.returned ?? null;
       if (world.checkout) world.checkout.returned = null;
       return Promise.resolve({ session });

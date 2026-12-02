@@ -38,6 +38,7 @@
    <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
    <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
   </activity>
+  <activity android:name=".AlphaViewTaskActivity" android:screenOrientation="portrait" tools:replace="android:screenOrientation" />
   <receiver android:name=".AlphaSmsSendReceiver" android:exported="false" />
   <receiver android:name=".AlphaTelephonyDeletionWakeup" android:exported="false" />
   <receiver android:name=".AlphaTelephonySetupReceiver" android:exported="true" android:permission="android.permission.MANAGE_ROLE_HOLDERS" />

@@ -5,8 +5,11 @@ import { Machine as Focus } from "../gen/app__shell__focus.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
 import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import type { Event as LayerEvent } from "../gen/app__shell__layers.ts";
-import { button, closeAll, drawn, hardware, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
+import { mounts as every } from "../src/areas.ts";
+import { type AlphaSurface, currentSurface, mountsFor } from "../src/surface.ts";
+import { button, closeAll, drawn, hardware, later, only, open, openOver, press, seen, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 import { Effect } from "effect";
 
 underAct();
@@ -179,6 +182,40 @@ describe("the shell", () => {
     expect((await alpha.runtime.runPromise(Shell.use((s) => s.get()))).trail).toEqual(["Notes"]);
     await swiped({ x: 200, y: height - 10 }, { x: 200, y: height - 100 });
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
+  });
+
+  it('Open each app in its own task (spec/app/shell/index.md, "Story: Open each app in its own task")', async () => {
+    const world = { ...scene(), phone: true };
+    const launcher: AlphaSurface = { mode: "launcher" };
+    const home = await openOver(fakeWorld(world), mountsFor(launcher, every), { world, surface: launcher });
+    await press("Notes");
+    await until(home.alpha, home.alpha.runtime, Shell, (s) => s.trail.length === 0 && world.launcher.tasks.length === 1);
+    expect([world.launcher.tasks, document.querySelector("[data-alpha-home-layer]")?.hasAttribute("inert")]).toEqual([["Notes"], false]);
+    await home.close();
+    localStorage.clear();
+
+    history.replaceState(null, "", "/?surface=task&view=Notes");
+    try {
+      const task = await openOver(fakeWorld(world), mountsFor(currentSurface(), every), { world });
+      const trail = () => task.alpha.runtime.runPromise(Shell.use((s) => s.get())).then((s) => s.trail);
+      await until(task.alpha, task.alpha.runtime, Shell, (s) => s.trail.join() === "Notes");
+      const rising = document.querySelector("[data-alpha-home-layer]")?.nextElementSibling;
+      expect([document.querySelector("main")?.classList.contains("bg-transparent"), world.launcher.settledTasks]).toEqual([true, 0]);
+      await drawn(() => rising?.dispatchEvent(new Event("animationend", { bubbles: true })));
+      expect([document.querySelector("main")?.classList.contains("bg-transparent"), world.launcher.settledTasks]).toEqual([false, 1]);
+      // spec/app/shell/index.md, "A task shows its own app again after stepping out of the way"
+      await hardware("back");
+      await until(task.alpha, task.alpha.runtime, Shell, (s) => s.route > 2 && s.trail.join() === "Notes");
+      await later(task.alpha, 0);
+      expect([world.launcher.leftTasks, await trail()]).toEqual([1, ["Notes"]]);
+      await drawn(() => task.alpha.runtime.runPromise(Shell.use((s) => s.send({ type: "openView", view: "Calendar" }))));
+      await until(task.alpha, task.alpha.runtime, Shell, (s) => s.trail.join() === "Notes" && world.launcher.tasks.length === 2);
+      expect([world.launcher.tasks, await trail()]).toEqual([["Notes", "Calendar"], ["Notes"]]);
+      const kept = Object.keys(localStorage).filter((key) => key.includes("app/shell"));
+      expect(kept.length > 0 && kept.every((key) => key.startsWith("alpha.page:task:Notes/"))).toBe(true);
+    } finally {
+      history.replaceState(null, "", "/");
+    }
   });
 
   // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises"

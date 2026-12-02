@@ -27,6 +27,10 @@ export interface LauncherScene {
   /** Each package Home asked Android to open, and each it asked App info for. */
   readonly opened: string[];
   readonly infos: string[];
+  /** Each app the launcher opened in a task of its own, and how often a task's page stepped out of the way. */
+  readonly tasks: string[];
+  leftTasks: number;
+  settledTasks: number;
   shades: number;
   /** Tell the page the apps changed, as Android's package listener does. */
   changed: () => void;
@@ -34,7 +38,7 @@ export interface LauncherScene {
 
 export function launcherScene(): LauncherScene {
   return {
-    launcher: true, assistant: false, unlisted: false, refusing: new Map(), shade: "opened", opened: [], infos: [], shades: 0, changed: () => {},
+    launcher: true, assistant: false, unlisted: false, refusing: new Map(), shade: "opened", opened: [], infos: [], tasks: [], leftTasks: 0, settledTasks: 0, shades: 0, changed: () => {},
     apps: [
       { packageName: "org.fixture.clock", activityName: "org.fixture.clock.Main", label: "Clock" },
       { packageName: "org.fixture.mail", activityName: "org.fixture.mail.Main", label: "Mail" },

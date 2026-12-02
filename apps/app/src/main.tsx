@@ -3,6 +3,7 @@ import { Alert, StartupFailureScreen, StartupMark } from "@repo/ui";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { single } from "./runtime/single.ts";
+import { currentSurface } from "./surface.ts";
 import "./main.css";
 
 if (typeof URL.parse !== "function") {
@@ -17,10 +18,19 @@ if (typeof URL.parse !== "function") {
 
 const root = createRoot(document.getElementById("root")!);
 
-/** Alpha's code, fetched once the mark is drawn: what the page loads before anything else shows is only the mark. */
-const opening = () => Promise.all([import("./App.tsx"), import("./boot.tsx"), import("./platform/device.vibe"), import("./platform/platform.vibe")]);
+const surface = currentSurface();
 
-root.render(<StrictMode><StartupMark className="fixed inset-0 z-sheet" /></StrictMode>);
+/** An app's own task fetches its app's screen before it draws, so the app rises over Home already drawn. */
+const ownScreen = () => surface.mode === "task"
+  ? import("./areas.ts").then(({ mounts }) => mounts.find((mount) => mount.at === `view:${surface.view}`)?.load())
+  : undefined;
+
+/** Alpha's code, fetched once the mark is drawn: what the page loads before anything else shows is only the mark. */
+const opening = () => Promise.all([import("./App.tsx"), import("./boot.tsx"), import("./platform/device.vibe"), import("./platform/platform.vibe"), ownScreen()]);
+
+const rising = surface.mode === "task";
+document.documentElement.toggleAttribute("data-alpha-task-rising", rising);
+root.render(<StrictMode>{rising ? null : <StartupMark className="fixed inset-0 z-sheet" />}</StrictMode>);
 if (await single()) {
   try {
     const [{ App }, { boot }, { native }, { browserPlatform, phonePlatform }] = await opening();

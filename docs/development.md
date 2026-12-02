@@ -89,6 +89,7 @@ pnpm --filter @repo/app android inputs
 ```sh
 pnpm --filter @repo/app android build              # Debug + instrumentation APKs
 pnpm --filter @repo/app android build --release    # Debug, instrumentation, and release APKs + mapping + SBOM
+pnpm --filter @repo/app android build --view-tasks # The launcher that opens each app in its own Android task
 pnpm --filter @repo/app android verify             # Verify APKs and write apps/app/artifacts/apk-manifest.json
 ```
 

@@ -120,6 +120,25 @@
   </activity>
   <activity android:name=".AlphaPowerVoiceActivity" android:enabled="false" android:exported="true" android:permission="android.permission.STATUS_BAR_SERVICE" android:taskAffinity="${applicationId}.assistant" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
   <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:screenOrientation="${appOrientation}" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|navigation" android:theme="@style/AppTheme.Launch" />
+  <activity android:name=".AlphaViewTaskActivity" android:exported="false" android:documentLaunchMode="intoExisting" android:screenOrientation="${appOrientation}" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|navigation" android:theme="@style/Theme.Alpha.ViewTask" />
+  <activity-alias android:name=".views.Phone" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Phone" />
+  <activity-alias android:name=".views.Messages" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Messages" />
+  <activity-alias android:name=".views.Contacts" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Contacts" />
+  <activity-alias android:name=".views.Browser" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Browser" />
+  <activity-alias android:name=".views.Inbox" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Inbox" />
+  <activity-alias android:name=".views.Telegram" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Telegram" />
+  <activity-alias android:name=".views.Slack" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Slack" />
+  <activity-alias android:name=".views.Calendar" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Calendar" />
+  <activity-alias android:name=".views.Clock" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Clock" />
+  <activity-alias android:name=".views.Reminders" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Reminders" />
+  <activity-alias android:name=".views.Camera" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Camera" />
+  <activity-alias android:name=".views.Photos" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Photos" />
+  <activity-alias android:name=".views.Maps" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Maps" />
+  <activity-alias android:name=".views.Notes" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Notes" />
+  <activity-alias android:name=".views.Files" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Files" />
+  <activity-alias android:name=".views.Workflows" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Workflows" />
+  <activity-alias android:name=".views.Wallet" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Wallet" />
+  <activity-alias android:name=".views.Settings" android:targetActivity=".AlphaViewTaskActivity" android:exported="false" android:label="Settings" />
   <activity android:name=".AlphaCoreSignInActivity" android:exported="false" android:excludeFromRecents="true" android:noHistory="true" android:theme="@style/Theme.Alpha.Translucent" />
   <activity android:name=".AlphaBillingReturnActivity" android:exported="false" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
   <activity android:name=".AlphaGoogleReturnActivity" android:exported="false" android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
