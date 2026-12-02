@@ -424,6 +424,17 @@ back once, it ends as sent, not sent, or unknown, and nothing is sent
 again. A contact deletion that Android queues waits for that deletion's
 receipt before Alpha reports whether it happened.
 
+A change or deletion of a contact reaches the phone as a request once the
+owner approved its card in Ask Alpha, which names the contact as the owner
+said it and what was asked. The phone then finds the contact and shows the
+exact change over whatever is in front, and the agent is answered as that
+request ended: saved or deleted when done; not found; unchanged, where the
+contact already held those details; cancelled, where the owner declined or
+left the review unanswered for two minutes, after which it is withdrawn;
+failed where the phone refused the write; and unavailable where the search
+failed. An unsure ending answers nothing, so the action stays unsettled in
+the agent's history and is never repeated.
+
 ```quint
 pure def canActed(r: Request, id: int, by: Actor): bool = by == Device and r.stage == Acting and A::canConclude(r.attempt, id)
 
@@ -499,6 +510,8 @@ search, learning only whether a contact matched: only the owner's tap then
 calls or changes anything. The keypad, empty or filled in, and the new-contact
 form the owner asked for open at once, with no card to approve in Ask Alpha,
 once the reply that offered them is complete; placing a call keeps its card.
+The recent texts the owner asks Alpha about are [Messages](../messages/)'
+own read, which needs nothing open.
 
 ```quint
 type Opened = NothingOpen | OpenUnread | OpenRead

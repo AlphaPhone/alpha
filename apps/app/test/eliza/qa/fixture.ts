@@ -1,0 +1,177 @@
+import { type Scene, scene } from "../../fakes/scene.ts";
+import { developTelephony } from "../../fakes/telephony.ts";
+
+/** The owner's contact every QA line names: on the phone with this number, and no email. */
+export const shaw = { id: "11", name: "Shaw Walters", number: "+14153024399" } as const;
+
+const minute = 60_000;
+
+/** The time of day `hour`:`minutes` on the day of `now`, in the phone's own zone. */
+function todayAt(now: number, hour: number, minutes = 0): number {
+  const day = new Date(now);
+  day.setHours(hour, minutes, 0, 0);
+  return day.getTime();
+}
+
+/**
+ * The fake phone a QA case starts on: an Alpha image whose clock is the real one, holding the reference people, calls,
+ * voicemail and conversations (`developTelephony`) with the owner's own contact "Shaw Walters" among them, a
+ * conversation with Shaw from today, a call with Shaw earlier today and one missed, the phone's own calendar granted
+ * with a "test event" at 5 PM today, and its photos, files and location granted. Nothing here calls, texts or writes
+ * anything outside the run.
+ */
+export function seededWorld(): Scene {
+  const now = Date.now();
+  const telephony = developTelephony(now);
+  telephony.people.push({
+    id: shaw.id, displayName: shaw.name, givenName: "Shaw", familyName: "Walters", phoneNumbers: [{ number: shaw.number, type: "mobile" }], emailAddresses: [], notes: "", starred: true, revision: 1,
+  });
+  const earlier = Math.max(todayAt(now, 0, 5), now - 95 * minute);
+  telephony.calls.unshift(
+    { id: 21, number: shaw.number, name: shaw.name, date: now - 25 * minute, type: "missed", seconds: 0 },
+    { id: 22, number: shaw.number, name: shaw.name, date: earlier, type: "outgoing", seconds: 312 },
+  );
+  const texts: ReadonlyArray<readonly [boolean, string, number]> = [
+    [false, "Are you free for lunch tomorrow?", 80], [true, "Yes, noon works", 78], [false, "Great. Bring the Alpha phone, I want to see the new build", 40],
+  ];
+  const last = Math.max(0, ...telephony.texts.map((text) => text.id));
+  telephony.texts.push(...texts.map(([mine, body, ago], index) => ({
+    id: last + index + 1, thread: 6, address: shaw.number, box: mine ? "sent" as const : "inbox" as const, date: Math.max(todayAt(now, 0, 1) + index, now - ago * minute), body, read: mine || index < texts.length - 1,
+  })));
+  const world: Scene = { ...scene(), phone: true, image: true, telephony };
+  Object.defineProperty(world, "now", { get: () => Date.now(), set: () => undefined, enumerable: true, configurable: true });
+  world.calendar.granted = true;
+  world.calendar.calendars.splice(0, world.calendar.calendars.length, { id: "local", name: "On this phone", writable: true, local: true });
+  world.calendar.phoneEvents = [
+    { id: "101", calendarId: "local", title: "test event", begin: todayAt(now, 17), end: todayAt(now, 18), allDay: false, recurring: false },
+    { id: "102", calendarId: "local", title: "Standup", begin: todayAt(now, 9, 30), end: todayAt(now, 9, 45), allDay: false, recurring: false },
+  ];
+  world.photos.access = { scope: "full", images: "full", videos: "full" };
+  world.files.drawsPages = true;
+  world.files.now = now;
+  world.files.stored.forEach((one, at) => { one.modified = now - at * 26 * 3_600_000; });
+  return world;
+}
+
+/** What the lever needs of a started agent to seed its stores: one JSON call under the launch's token. */
+export type AgentSays = (route: string, body?: unknown) => Promise<unknown>;
+
+const record = (value: unknown): Record<string, unknown> => (typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {});
+const list = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.map(record) : []);
+const words = (value: unknown) => (typeof value === "string" ? value : "");
+
+/** A time a case's setup names: `"17:30"` on the day `day` days from today, or a number of minutes ago. */
+function timeOf(now: number, at: unknown, day: unknown): number {
+  if (typeof at === "number") return now - at * minute;
+  const found = /^(\d{1,2}):(\d{2})$/.exec(words(at));
+  const base = todayAt(now, found === null ? 12 : Number(found[1]), found === null ? 0 : Number(found[2]));
+  return base + (typeof day === "number" ? day : 0) * 24 * 60 * minute;
+}
+
+const isoDay = (at: number) => {
+  const day = new Date(at);
+  return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+};
+
+/** The one owner the lever's cloud signs in (`packages/eliza-harness/src/qa.ts`). */
+const owner = "owner@alpha.test";
+
+/** The keys of a case's `setup` the lever seeds; any other key is reported as not set up. */
+export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "phoneStatus"] as const;
+
+/**
+ * Seed what a case's `setup` asks for, on the fake phone and in the agent's own stores, before the page opens:
+ * `contacts` (`name`, `number`, `email`), `calls` (`name` or `number`, `type`, `at`, `seconds`; `onlyCalls` empties the
+ * log first), `texts` (`name` or `number`, `mine`, `body`, `at`), `events` (`title`, `at`, `minutes`, `day`;
+ * `onlyEvents` empties the phone's calendar first), `alarms` (`hour`, `minute`, `label`, `daysMask`), `reminders`
+ * (`title`, `at`, `day`), `camera` (the fields of the fake camera to set) and `phoneStatus` (`battery` with `percent`
+ * and `charging`, `volumes` with `stream` and `current`). A time is `"HH:MM"` today, `day` days
+ * on, or a number of minutes ago. It answers what it could not seed.
+ */
+export async function seed(world: Scene, agentSays: AgentSays, setup: Readonly<Record<string, unknown>>): Promise<string[]> {
+  const now = Date.now();
+  const unmet = Object.keys(setup).filter((key) => !(setupKeys as readonly string[]).includes(key)).map((key) => `setup.${key} is not a key the lever seeds`);
+  const numberOf = (entry: Record<string, unknown>) => words(entry.number) || world.telephony.people.find((one) => one.displayName === words(entry.name))?.phoneNumbers[0]?.number || "";
+  for (const entry of list(setup.contacts)) {
+    const name = words(entry.name);
+    const [givenName = "", ...rest] = name.split(" ");
+    world.telephony.people.push({
+      id: String(100 + world.telephony.people.length), displayName: name, givenName, familyName: rest.join(" "),
+      phoneNumbers: words(entry.number) === "" ? [] : [{ number: words(entry.number), type: "mobile" }],
+      emailAddresses: words(entry.email) === "" ? [] : [{ address: words(entry.email), type: "home" }], notes: "", starred: false, revision: 1,
+    });
+  }
+  if (setup.onlyCalls === true) world.telephony.calls = [];
+  for (const [index, entry] of list(setup.calls).entries()) {
+    const type = entry.type === "missed" || entry.type === "incoming" || entry.type === "outgoing" ? entry.type : "incoming";
+    world.telephony.calls.unshift({ id: 500 + index, number: numberOf(entry), name: words(entry.name) || null, date: timeOf(now, entry.at, entry.day), type, seconds: typeof entry.seconds === "number" ? entry.seconds : type === "missed" ? 0 : 60 });
+  }
+  world.telephony.calls.sort((left, right) => right.date - left.date);
+  for (const [index, entry] of list(setup.texts).entries()) {
+    const address = numberOf(entry);
+    const thread = world.telephony.texts.find((text) => text.address === address)?.thread ?? 900 + index;
+    world.telephony.texts.push({ id: 5000 + index, thread, address, box: entry.mine === true ? "sent" : "inbox", date: timeOf(now, entry.at, entry.day), body: words(entry.body), read: entry.mine === true || entry.read === true });
+  }
+  if (setup.onlyEvents === true) world.calendar.phoneEvents = [];
+  for (const [index, entry] of list(setup.events).entries()) {
+    const begin = timeOf(now, entry.at, entry.day);
+    world.calendar.phoneEvents.push({ id: String(700 + index), calendarId: "local", title: words(entry.title), begin, end: begin + (typeof entry.minutes === "number" ? entry.minutes : 60) * minute, allDay: false, recurring: false });
+  }
+  Object.assign(world.camera, record(setup.camera));
+  const status = record(setup.phoneStatus);
+  const battery = record(status.battery);
+  if (typeof battery.percent === "number") world.settings.facts = { ...world.settings.facts, batteryPercent: battery.percent, ...(typeof battery.charging === "boolean" ? { charging: battery.charging } : {}) };
+  for (const asked of list(status.volumes)) {
+    const held = world.settings.volumes.find((one) => one.stream === asked.stream);
+    if (held !== undefined && typeof asked.current === "number") held.current = asked.current;
+  }
+  const contact = words(record(status.account).contact);
+  if (contact !== "" && contact !== owner) unmet.push(`setup.phoneStatus.account: the lever's cloud signs in ${owner}, not ${contact}`);
+  for (const key of Object.keys(status).filter((name) => !["battery", "volumes", "account"].includes(name))) unmet.push(`setup.phoneStatus.${key} is not seeded`);
+  for (const entry of list(setup.alarms)) {
+    await agentSays("/api/alpha/clock/alarms", { hour: entry.hour, minute: entry.minute ?? 0, label: words(entry.label), daysMask: typeof entry.daysMask === "number" ? entry.daysMask : 0 })
+      .catch((cause: unknown) => { unmet.push(`the alarm ${JSON.stringify(entry)} was refused: ${String(cause)}`); });
+  }
+  for (const entry of list(setup.reminders)) {
+    const due = timeOf(now, entry.at, entry.day);
+    const at = new Date(due);
+    await agentSays("/api/alpha/reminders/items", { title: words(entry.title), ...(entry.at === undefined ? {} : { dueDate: isoDay(due), dueMinute: at.getHours() * 60 + at.getMinutes() }) })
+      .catch((cause: unknown) => { unmet.push(`the reminder ${JSON.stringify(entry)} was refused: ${String(cause)}`); });
+  }
+  return unmet;
+}
+
+/** The clauses of a case's `fixture` that the seeded phone and a fresh agent already meet, as their words begin. */
+const met = [
+  /^none$/i, /^telephony image$/i, /access granted/i, /permission granted/i, /^no call live$/i, /^contact Shaw Walters \+14153024399( with no email( address saved)?)?$/i,
+  /^no (alarms|timers|reminders|workflows|scheduled prompts)$/i, /^stopwatch reset to zero$/i, /^signed[- ]in( owner| to Alpha Cloud)$/i, /^no contact (named Test User|holds 4159611510)$/i,
+  /^Notes holds no (note and no folder|folder)$/i, /^an open conversation$/i, /^no draft open/i, /^(Telegram|Slack) signed out$/i, /signed out: either way the view opens$/i,
+  /^no Gmail account connected$/i, /^the agent's scheduled task 'Morning check-in'/i, /^Location for Alpha on/i,
+];
+
+/** A clause a case carries over from the case it follows, in the same conversation. */
+const carried = [/^as left by /i, /^the same /i, /of the case before/i];
+
+/**
+ * What of a case's `fixture`, clause by clause, the lever did not set up: every clause but those the seeded phone
+ * already meets, those a case it follows left behind, and the time of day it asks for, which is checked against the
+ * real clock. `skip` says the clock does not allow the case now.
+ */
+export function unmetOf(fixture: string, follows: boolean, setup: Readonly<Record<string, unknown>>): { readonly unmet: string[]; readonly skip?: string } {
+  const unmet: string[] = [];
+  let skip: string | undefined;
+  const seeded = Object.keys(setup).length > 0;
+  for (const clause of fixture.split(";").map((one) => one.trim()).filter((one) => one !== "")) {
+    const timed = /local time is (before|after) (\d{1,2}):(\d{2}) ?([AP]M)/i.exec(clause);
+    if (timed !== null) {
+      const hour = (Number(timed[2]) % 12) + (timed[4]?.toUpperCase() === "PM" ? 12 : 0);
+      const now = new Date();
+      const past = now.getHours() * 60 + now.getMinutes() >= hour * 60 + Number(timed[3]);
+      if (past !== (timed[1]?.toLowerCase() === "after")) skip = `its fixture needs "${clause}", and the clock here reads ${now.toTimeString().slice(0, 5)}`;
+      continue;
+    }
+    if (met.some((known) => known.test(clause)) || (follows && carried.some((known) => known.test(clause)))) continue;
+    if (!seeded) unmet.push(clause);
+  }
+  return { unmet, ...(skip === undefined ? {} : { skip }) };
+}

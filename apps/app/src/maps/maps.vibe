@@ -13,6 +13,7 @@ import type { Offer, Origin, Travel } from "../../gen/app__maps__navigation.effe
 import { type Saved, maxSaved } from "../../gen/app__maps__places.effect.vibe"
 import type { Grant as Allowed } from "../../gen/kit__permission.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
+import { AccountSections } from "../account/sections.vibe"
 import { type CloudClient, Cloud, Device, type LocationGrant as Grant, Location, Navigation, NetworkLocation, type Sighting } from "../platform/index.vibe"
 import { type Job, Time, answer, due, following, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
 import { Atlas, type AtlasStore, type Coverage, type Spot, type View, type Way, atlasLayer, withoutDetails } from "./atlas.vibe"
@@ -110,7 +111,7 @@ function offerOf(coverage: Coverage): Offer {
   return { drive: modes.includes("drive"), transit: modes.includes("transit"), walk: modes.includes("walk"), bicycle: modes.includes("bicycle") }
 }
 
-function isGoogle(coverage: Coverage): boolean {
+export function isGoogle(coverage: Coverage): boolean {
   return coverage.available && (isGoogleProvider(coverage.providerId) || coverage.sources.data === "Google Maps")
 }
 
@@ -291,7 +292,7 @@ function located(session: number, once: boolean): Stream.Stream<Ev, never, Locat
       |> Stream.mapEffect(%, ({ fix, ageMs, fresh }) => effect {
         const at: Point = { lat: fix.lat, lng: fix.lng }
         if (once || (fresh && (fix.accuracy <= 250 || store.snapshot().here === undefined))) {
-          store.located({ at, accuracy: fix.accuracy, approximate: !fix.precise })
+          store.located({ at, accuracy: fix.accuracy, approximate: !fix.precise }, fix.taken)
         }
         if (once) return { type: "locationFix", session, fix: "Along" } satisfies Ev
         const { trip, chosen } = try screen.get()
@@ -839,6 +840,13 @@ export effect function handedOver(query: string, meeting: number): boolean!!(Scr
   const words = query.trim()
   try ignore((try Shell).send({ type: "openView", view: "Maps" }))
   return try (((try Screen.Machine).send({ type: "handOver", query: words, chars: [...words].length, meeting })) |> Effect.as(%, true) |> Effect.orElseSucceed(%, () => false))
+}
+
+// spec/app/maps/connection.md, "The world map shows exactly when no provider is working"
+/** The owner asks for credits from Maps: Settings comes forward on the account's billing, where credits are added. */
+export effect function billingShown(): void!!Shell {
+  try ignore((try Shell).send({ type: "openView", view: "Settings" }))
+  try ignore((try AccountSections).show("billing"))
 }
 
 /** What Maps shows, as the agent's turn names it: the place or route on screen by its handle and revision, or nothing. */

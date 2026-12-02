@@ -1,0 +1,325 @@
+// spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+import type { ScreenControl, ScreenDescription } from "@elizaos/agent";
+
+/** A control the view in front draws, with the element a press or fill reaches and whether it lies in the visible part of the screen. */
+export interface SeenControl {
+  readonly control: ScreenControl;
+  readonly element: HTMLElement;
+  readonly near: boolean;
+}
+
+/** What the view in front draws: the chosen tab, the layer in front of the view, its labeled controls in screen order and its visible text. */
+export interface SeenScreen {
+  readonly tab?: string;
+  readonly layer?: string;
+  readonly controls: readonly SeenControl[];
+  readonly text: string;
+}
+
+const withheldViews: ReadonlySet<string> = new Set(["passwords", "wallet", "approvals"]);
+const outside = "[data-alpha-assistant-host],[data-alpha-top-alerts],[data-screen-withheld],[data-alpha-review],[data-alpha-review-send]";
+const unseen = `${outside},[aria-hidden='true'],[hidden],script,style,template,noscript,iframe,svg,canvas,video,audio,object,embed`;
+const layers = "[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbox']";
+const blocks = new Set(["ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "BR", "DD", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION", "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "TD", "TH", "TR", "UL", "LABEL"]);
+const typed = new Set(["", "text", "search", "email", "url", "tel", "number", "date", "time", "datetime-local", "month", "week"]);
+const pressed = new Set(["button", "submit", "reset", "image"]);
+const secretFill = /password|one-time-code|cc-number|cc-csc|cc-exp/i;
+const outwardWords = /^(?:send|call|dial|pay|buy|purchase|order|post|publish|share|forward|transfer|approve|allow|grant|authorize|submit|place call|reply all|invite|subscribe|upgrade|check ?out)\b/i;
+const destructiveWords = /^(?:delete|remove|erase|wipe|clear all|empty|trash|move to trash|discard|uninstall|sign out|log out|disconnect|revoke|reset|factory reset|block|unsend|end call|hang up|cancel subscription|forget)\b/i;
+const labelUnits = 120;
+const valueUnits = 200;
+const textUnits = 2000;
+const controlsMost = 80;
+const screenBytes = 8192;
+
+/** The document Alpha draws in, or nothing where there is none. @throws {never} */
+export function frontDocument(): Document | undefined {
+  return typeof document === "undefined" ? undefined : document;
+}
+
+/** Whether `view` is one Alpha never describes or acts on for the agent. @throws {never} */
+export function screenWithheld(view: string): boolean {
+  return withheldViews.has(view.toLowerCase());
+}
+
+function plain(text: string): string {
+  return text.toWellFormed().replace(/[\p{Cc}\u2028\u2029]+/gu, " ").replace(/\s+/g, " ").trim();
+}
+
+function cut(text: string, units: number): string {
+  return text.length <= units ? text : `${text.slice(0, units - 1).trimEnd()}…`;
+}
+
+function rendered(element: Element): boolean {
+  if (typeof element.checkVisibility === "function") return element.checkVisibility({ checkVisibilityCSS: true });
+  const view = element.ownerDocument.defaultView;
+  for (let at: Element | null = element; at !== null; at = at.parentElement) {
+    const style = view?.getComputedStyle(at);
+    if (style?.display === "none" || (at === element && style?.visibility === "hidden")) return false;
+  }
+  return true;
+}
+
+function boxed(element: Element): boolean {
+  if (typeof element.checkVisibility === "function") return element.checkVisibility();
+  return element.ownerDocument.defaultView?.getComputedStyle(element).display !== "none";
+}
+
+function inViewport(element: Element): boolean {
+  const view = element.ownerDocument.defaultView;
+  const box = element.getBoundingClientRect();
+  if (view === null || (box.width === 0 && box.height === 0)) return true;
+  return box.bottom > 0 && box.right > 0 && box.top < view.innerHeight && box.left < view.innerWidth;
+}
+
+function wordsIn(node: Node): string {
+  if (node.nodeType === 3) return node.nodeValue ?? "";
+  if (node.nodeType !== 1) return "";
+  const element = node as Element;
+  if (element.matches(unseen) || element.hasAttribute("inert")) return "";
+  if (element.tagName === "IMG") return element.getAttribute("alt") ?? "";
+  return Array.from(element.childNodes, wordsIn).join(" ");
+}
+
+function referenced(element: Element, attribute: string): string {
+  const ids = element.getAttribute(attribute)?.split(/\s+/).filter(Boolean) ?? [];
+  return plain(ids.map((id) => element.ownerDocument.getElementById(id)?.textContent ?? "").join(" "));
+}
+
+function secret(element: Element): boolean {
+  return (element instanceof HTMLInputElement && (element.type === "password" || element.type === "hidden" || element.type === "file"))
+    || secretFill.test(element.getAttribute("autocomplete") ?? "") || element.hasAttribute("data-secret");
+}
+
+type Role = ScreenControl["role"];
+
+function roleOf(element: Element): Role | undefined {
+  const role = element.getAttribute("role");
+  if (role === "switch" || role === "checkbox" || role === "menuitemcheckbox" || element.hasAttribute("aria-pressed")) return "toggle";
+  if (role === "tab") return "tab";
+  if (role === "option" || role === "radio" || role === "menuitemradio") return "option";
+  if (role === "textbox" || role === "searchbox" || role === "combobox" || role === "spinbutton" || role === "slider") return "field";
+  if (role === "button" || role === "menuitem") return "button";
+  if (role === "link") return "link";
+  if (element instanceof HTMLInputElement) {
+    if (element.type === "checkbox") return "toggle";
+    if (element.type === "radio") return "option";
+    if (pressed.has(element.type)) return "button";
+    return typed.has(element.type) || element.type === "range" ? "field" : undefined;
+  }
+  if (element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) return "field";
+  if (element instanceof HTMLButtonElement || element.tagName === "SUMMARY") return "button";
+  if (element instanceof HTMLAnchorElement && element.hasAttribute("href")) return "link";
+  if (element instanceof HTMLElement && element.isContentEditable && element.parentElement?.isContentEditable !== true) return "field";
+  return undefined;
+}
+
+function labelled(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement): string {
+  return plain(Array.from(element.labels ?? [], (label) => wordsIn(label)).join(" "));
+}
+
+function labelOf(element: Element, role: Role): string {
+  const stated = referenced(element, "aria-labelledby") || plain(element.getAttribute("aria-label") ?? "");
+  if (stated !== "") return cut(stated, labelUnits);
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) {
+    const hint = "placeholder" in element ? plain(element.placeholder) : "";
+    const shown = role === "button" ? plain(element.value) : "";
+    return cut(labelled(element) || shown || hint || plain(element.title) || plain(element.name), labelUnits);
+  }
+  if (element instanceof HTMLButtonElement && labelled(element) !== "") return cut(labelled(element), labelUnits);
+  const hinted = element.getAttribute("aria-placeholder") ?? element.getAttribute("data-placeholder") ?? element.getAttribute("placeholder") ?? "";
+  return cut(plain(role === "field" ? hinted : wordsIn(element)) || plain(element.getAttribute("title") ?? ""), labelUnits);
+}
+
+function chosen(element: Element): boolean {
+  return element.getAttribute("aria-selected") === "true" || element.getAttribute("aria-checked") === "true"
+    || (element.getAttribute("aria-current") ?? "false") !== "false" || element.getAttribute("data-state") === "active"
+    || (element instanceof HTMLInputElement && element.checked);
+}
+
+function valueOf(element: Element, role: Role): string | undefined {
+  if (role === "toggle") {
+    const stated = element.getAttribute("aria-checked") ?? element.getAttribute("aria-pressed");
+    if (stated === "mixed") return "mixed";
+    return stated === "true" || (stated === null && element instanceof HTMLInputElement && element.checked) ? "on" : "off";
+  }
+  if (role === "tab" || role === "option") return chosen(element) ? "selected" : undefined;
+  if (role !== "field") return undefined;
+  if (element instanceof HTMLSelectElement) return cut(plain(element.selectedOptions[0]?.textContent ?? ""), valueUnits);
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) return cut(plain(element.value), valueUnits);
+  return cut(plain(element.getAttribute("aria-valuetext") ?? element.getAttribute("aria-valuenow") ?? wordsIn(element)), valueUnits);
+}
+
+function disabledOf(element: Element): boolean {
+  return element.matches(":disabled") || element.getAttribute("aria-disabled") === "true" || element.closest("[aria-disabled='true']") !== null;
+}
+
+function consequenceOf(element: Element, role: Role, label: string): ScreenControl["consequence"] {
+  const marked = element.closest("[data-consequence]")?.getAttribute("data-consequence");
+  if (marked === "outward" || marked === "destructive") return marked;
+  if (role !== "button" && role !== "link") return undefined;
+  if (destructiveWords.test(label)) return "destructive";
+  if (outwardWords.test(label)) return "outward";
+  const address = element instanceof HTMLAnchorElement ? URL.parse(element.href) : null;
+  return address !== null && address.origin !== element.ownerDocument.location?.origin && /^(?:https?|mailto|tel|sms):$/.test(address.protocol) ? "outward" : undefined;
+}
+
+function controlOf(element: Element): SeenControl | undefined {
+  const role = roleOf(element);
+  if (role === undefined || !(element instanceof HTMLElement) || !rendered(element)) return undefined;
+  const label = labelOf(element, role);
+  if (label === "") return undefined;
+  const value = valueOf(element, role);
+  const consequence = consequenceOf(element, role, label);
+  return {
+    element, near: inViewport(element),
+    control: {
+      role, label,
+      ...(value === undefined ? {} : { value }),
+      ...(disabledOf(element) ? { disabled: true as const } : {}),
+      ...(consequence === undefined ? {} : { consequence }),
+    },
+  };
+}
+
+interface Reading {
+  readonly controls: SeenControl[];
+  readonly lines: string[];
+  line: string;
+}
+
+function breakLine(reading: Reading): void {
+  const line = plain(reading.line);
+  if (line !== "" && reading.lines.at(-1) !== line) reading.lines.push(line);
+  reading.line = "";
+}
+
+function readFrame(frame: HTMLIFrameElement, reading: Reading, quiet: boolean): void {
+  const body = frame.contentDocument?.body;
+  if (quiet || body === null || body === undefined || frame.matches("[aria-hidden='true'],[hidden],[inert],[data-screen-withheld]") || !rendered(frame)) return;
+  breakLine(reading);
+  reading.line += wordsIn(body);
+  breakLine(reading);
+}
+
+function read(node: Node, root: Element, reading: Reading, quiet: boolean): void {
+  if (node.nodeType === 3) {
+    if (!quiet) reading.line += ` ${node.nodeValue ?? ""}`;
+    return;
+  }
+  if (node.nodeType !== 1) return;
+  const element = node as Element;
+  if (element instanceof HTMLIFrameElement && element !== root) return readFrame(element, reading, quiet);
+  if (element !== root && (element.matches(unseen) || element.hasAttribute("inert"))) return;
+  if (secret(element) || !boxed(element)) return;
+  const block = blocks.has(element.tagName);
+  if (block && !quiet) breakLine(reading);
+  const control = controlOf(element);
+  if (control !== undefined) reading.controls.push(control);
+  const silent = quiet || control !== undefined || !rendered(element);
+  if (element.tagName === "IMG" && !silent) reading.line += ` ${element.getAttribute("alt") ?? ""} `;
+  const leaf = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement || control?.control.role === "field";
+  if (!leaf) for (const child of element.childNodes) read(child, root, reading, silent);
+  if (block && !quiet) breakLine(reading);
+}
+
+function layerName(layer: Element): string {
+  const stated = referenced(layer, "aria-labelledby") || plain(layer.getAttribute("aria-label") ?? "");
+  return cut(stated || plain(layer.querySelector("h1,h2,h3,[role='heading']")?.textContent ?? "") || (layer.getAttribute("role") === "menu" ? "Menu" : "Dialog"), labelUnits);
+}
+
+/** What the view in front of `doc` draws now, or nothing while no page is mounted. @throws {never} */
+export function seeScreen(doc: Document): SeenScreen | undefined {
+  const page = doc.querySelector("[data-alpha-shell-page]");
+  if (page === null) return undefined;
+  const front = Array.from(doc.querySelectorAll(layers))
+    .filter((layer) => !page.contains(layer) && layer.closest(outside) === null && layer.closest("[inert],[aria-hidden='true'],[hidden]") === null && rendered(layer)).at(-1);
+  const root = front ?? page;
+  const reading: Reading = { controls: [], lines: [], line: "" };
+  read(root, root, reading, false);
+  breakLine(reading);
+  const tab = reading.controls.find(({ control }) => control.role === "tab" && control.value === "selected")?.control.label;
+  return {
+    ...(tab === undefined ? {} : { tab }),
+    ...(front === undefined ? {} : { layer: layerName(front) }),
+    controls: reading.controls,
+    text: reading.lines.join("\n"),
+  };
+}
+
+function bytes(description: ScreenDescription): number {
+  return new TextEncoder().encode(JSON.stringify(description)).byteLength;
+}
+
+/** The bounded description of `seen` a turn carries for `view` at `revision`: controls on the visible part of the screen first when there are too many, then text, cut until it fits. @throws {never} */
+export function describeScreen(seen: SeenScreen, view: string, revision: number): ScreenDescription {
+  const kept = seen.controls.length <= controlsMost ? seen.controls
+    : [...seen.controls.filter(({ near }) => near), ...seen.controls.filter(({ near }) => !near)].slice(0, controlsMost);
+  const ordered = seen.controls.filter((control) => kept.includes(control)).map(({ control }) => control);
+  const fitted = (controls: readonly ScreenControl[], text: string, truncated: boolean): ScreenDescription => ({
+    view, revision,
+    ...(seen.tab === undefined ? {} : { tab: seen.tab }),
+    ...(seen.layer === undefined ? {} : { layer: seen.layer }),
+    controls, text, truncated,
+  });
+  const whole = seen.text.toWellFormed();
+  let controls = ordered;
+  let text = whole.length <= textUnits ? whole : `${whole.slice(0, textUnits - 6).trimEnd()} [...]`;
+  let description = fitted(controls, text, controls.length < seen.controls.length || text !== whole);
+  while (bytes(description) > screenBytes && (text.length > 200 || controls.length > 8)) {
+    if (text.length > 200) text = `${text.slice(0, Math.floor(text.length / 2)).trimEnd()} [...]`;
+    else controls = controls.slice(0, Math.floor(controls.length * 3 / 4));
+    description = fitted(controls, text, true);
+  }
+  return bytes(description) <= screenBytes ? description : fitted([], "", true);
+}
+
+function pointer(element: HTMLElement, type: string): void {
+  const view = element.ownerDocument.defaultView;
+  const box = element.getBoundingClientRect();
+  const init = { bubbles: true, cancelable: true, composed: true, button: 0, buttons: type.endsWith("down") ? 1 : 0, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2, view };
+  const Pointer = view?.PointerEvent;
+  element.dispatchEvent(type.startsWith("pointer") && Pointer !== undefined
+    ? new Pointer(type, { ...init, pointerId: 1, pointerType: "mouse", isPrimary: true })
+    : new MouseEvent(type, init));
+}
+
+/** Presses `element` as a tap does: the pointer goes down and up on it, then it is clicked, so its own handlers decide what happens. @throws {never} */
+export function pressElement(element: HTMLElement): void {
+  pointer(element, "pointerdown");
+  pointer(element, "mousedown");
+  element.focus({ preventScroll: true });
+  pointer(element, "pointerup");
+  pointer(element, "mouseup");
+  element.click();
+}
+
+function sameWords(one: string, other: string): boolean {
+  return plain(one).toLowerCase() === plain(other).toLowerCase();
+}
+
+/** Types `value` into `element` in place of what it held, as typing does, and tells whether the field took it: its own input handlers decide what is kept, and nothing is submitted. @throws {never} */
+export function fillElement(element: HTMLElement, value: string): boolean {
+  const view = element.ownerDocument.defaultView;
+  if (view === null) return false;
+  element.focus({ preventScroll: true });
+  if (element instanceof HTMLSelectElement) {
+    const option = Array.from(element.options).find((one) => sameWords(one.textContent ?? "", value) || one.value === value);
+    if (option === undefined) return false;
+    Object.getOwnPropertyDescriptor(view.HTMLSelectElement.prototype, "value")?.set?.call(element, option.value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  }
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+    const proto = element instanceof HTMLInputElement ? view.HTMLInputElement.prototype : view.HTMLTextAreaElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  }
+  if (!element.isContentEditable) return false;
+  element.textContent = value;
+  element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
+  return true;
+}

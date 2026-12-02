@@ -493,6 +493,14 @@ pure def setDensity(s: Photos, density: Density, by: Actor): Photos = { ...s, de
 
 ### Switching between Library and Albums lists the new tab afresh and ends the selection
 
+The two are drawn as tabs named Library and Albums, the chosen one marked
+selected, so a screen reader, and Alpha pressing one for the owner, is told
+which tab shows and presses the other by its name. When Alpha opens Photos
+on one of its tabs, from wherever the owner asked, the phone shows that tab
+as the owner's press would, once the library shows unlocked, and closes an
+album open on it; with a photo open over Photos or a dialog of Photos in the
+owner's hands it changes nothing and tells Alpha the tab did not show.
+
 ```quint
 pure def canShowTab(s: Photos, tab: Tab, by: Actor): bool =
   by == Owner and unlocked(s) and tab != s.tab and s.shelf.dialog == AL::NoDialog

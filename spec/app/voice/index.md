@@ -953,9 +953,15 @@ playback that reference was empty, so Alpha's own reply could interrupt it.
 Discovered on the owner's Pixel: Alpha sometimes heard its own reply and
 answered it, again and again. The phone's echo canceller does not promise
 to take all of Alpha's voice out of the microphone, and the last of a reply
-can still sound as the microphone reopens. So words heard while Alpha speaks, or
-within a moment of its last audio, that are mostly Alpha's own words in
-order are its echo: they never interrupt it and never become a turn. A
+can still sound as the microphone reopens. So words that began while Alpha
+spoke, or within a moment of its last audio, that are mostly Alpha's own
+words in order, with at least three of them word for word as Alpha said
+them, are its echo: they never interrupt it and never become a turn. One or
+two words are echo only when they are among the last words Alpha said, so
+the owner's short "no" or "wait" still interrupts. When they began is when
+the speech started, not when the recognizer's final arrived after its
+end-of-speech silence; and the phone's own voice, which does not report its
+end, is taken to say each sentence after the ones queued before it. A
 capture that does not cancel Alpha's voice hears only echo while Alpha
 speaks. Over the Cloud speech relay the owner interrupts once their first
 words are heard, so the relay's words can be compared; on the phone's own

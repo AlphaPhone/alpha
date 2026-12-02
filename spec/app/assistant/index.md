@@ -871,7 +871,10 @@ Notes stays, and the full screen lowers so the note shows ([Shell](../shell/inde
 where it would hide it"). One of Clock's tabs, World Clock, Alarms, Timers
 or Stopwatch, opens Clock and then shows that tab, as a tap on it would; a
 sheet open over Clock keeps its tab, and the agent is told the view did not
-show.
+show. Reminders' New Reminder form opens Reminders and then its blank
+new-reminder form ([Reminder editor](../reminders/editor.md), "Opening the
+editor for a new or existing reminder shows its form and resets its draft
+onto that item's base revision").
 
 ```quint
 pure def canNavigate(c: Conversation, ticket: int, view: S::View, inside: bool): bool =
@@ -906,7 +909,7 @@ only on an Alpha image, and Contacts only where that image admits it
 image, and Contacts only where that image admits it"). So each turn that
 carries the view claim also names, by the id the agent declares each view
 by, Home and every app this shell has now, with Clock's four tabs beside
-Clock (`uiViews`, `spec/agent/views.md` in eliza). The agent refuses any other view before it replies, so on a
+Clock and the New Reminder form beside Reminders (`uiViews`, `spec/agent/views.md` in eliza). The agent refuses any other view before it replies, so on a
 browser preview "open my messages" is answered that Messages can't open
 here, instead of a promise that it is opening. Which view a request means
 stays the model's choice; nothing matches the owner's words.

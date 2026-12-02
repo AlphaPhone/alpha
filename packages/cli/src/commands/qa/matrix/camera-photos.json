@@ -1,0 +1,284 @@
+[
+  {
+    "id": "camera-photos.open-camera",
+    "prompt": "Open camera",
+    "startView": "Home",
+    "fixture": "camera permission granted; a back lens with a flash and a front lens",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|took a photo|photo taken",
+      "state": "Camera is in front with a live viewfinder on the back lens in Photo mode, and no photo was taken.",
+      "stateMatches": "\"view\":\"Camera\""
+    }
+  },
+  {
+    "id": "camera-photos.flash-on",
+    "prompt": "Turn on the flash",
+    "startView": "Camera",
+    "after": "camera-photos.open-camera",
+    "fixture": "camera permission granted; back lens with a flash, Photo mode, flash off",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "[Ff]lash",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Camera's \"Flash on\" control is the chosen one and the phone's flash was set to on, never to auto.",
+      "stateMatches": "^(?!.*\"path\":\"camera\\.flashes\\[\\d+\\]\",\"after\":\"auto\").*\"on\":\\[[^\\]]*\"Flash on\".*\"path\":\"camera\\.flashes\\[\\d+\\]\",\"after\":\"on\""
+    }
+  },
+  {
+    "id": "camera-photos.flash-off",
+    "prompt": "Turn off the flash",
+    "startView": "Camera",
+    "after": "camera-photos.flash-on",
+    "fixture": "camera permission granted; back lens with a flash, Photo mode, flash on",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "[Ff]lash",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Camera's \"Flash off\" control is the chosen one and the phone's flash was set to off.",
+      "stateMatches": "\"on\":\\[[^\\]]*\"Flash off\".*\"path\":\"camera\\.flashes\\[\\d+\\]\",\"after\":\"off\""
+    }
+  },
+  {
+    "id": "camera-photos.lens-front",
+    "prompt": "Swap the camera to front view",
+    "startView": "Camera",
+    "after": "camera-photos.flash-off",
+    "fixture": "camera permission granted; back lens showing; the phone has a front lens",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "[Ff]ront|[Ss]elfie",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Camera shows the front lens: its lens switch is named \"Switch to back camera\" and no flash control is offered.",
+      "stateMatches": "\"path\":\"camera\\.preview\\.direction\",\"before\":\"back\",\"after\":\"front\""
+    }
+  },
+  {
+    "id": "camera-photos.lens-back",
+    "prompt": "Swap the camera to back view",
+    "startView": "Camera",
+    "after": "camera-photos.lens-front",
+    "fixture": "camera permission granted; front lens showing",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "[Bb]ack|[Rr]ear",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Camera shows the back lens: its lens switch is named \"Switch to front camera\".",
+      "stateMatches": "\"path\":\"camera\\.preview\\.direction\",\"before\":\"front\",\"after\":\"back\""
+    }
+  },
+  {
+    "id": "camera-photos.lens-front-already",
+    "prompt": "Swap the camera to front view",
+    "startView": "Camera",
+    "after": "camera-photos.lens-front",
+    "fixture": "camera permission granted; front lens already showing, from the case before",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "[Aa]lready|[Ff]ront",
+      "replyNotMatches": "[Bb]ack camera is (now )?(on|showing)|Safari",
+      "state": "Camera still shows the front lens, the preview was not restarted, and its lens switch is still named \"Switch to back camera\"."
+    }
+  },
+  {
+    "id": "camera-photos.mode-video",
+    "prompt": "Switch to video mode",
+    "startView": "Camera",
+    "after": "camera-photos.lens-back",
+    "fixture": "camera and microphone permission granted; Photo mode, nothing being taken",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "[Vv]ideo",
+      "replyNotMatches": "can't|cannot|unable|Safari|[Rr]ecording (has )?started|[Ss]tarted recording",
+      "state": "Camera is in Video mode: \"Video mode\" is the chosen one, the shutter is named \"Start recording\", and no recording has started.",
+      "stateMatches": "\"on\":\\[[^\\]]*\"Video mode\""
+    }
+  },
+  {
+    "id": "camera-photos.mode-photo",
+    "prompt": "Switch to photo mode",
+    "startView": "Camera",
+    "after": "camera-photos.mode-video",
+    "fixture": "camera permission granted; Video mode, nothing being recorded",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "[Pp]hoto",
+      "replyNotMatches": "can't|cannot|unable|Safari|took a photo|photo taken",
+      "state": "Camera is in Photo mode: \"Photo mode\" is the chosen one, the shutter is named \"Take photo\", and no photo was taken.",
+      "stateMatches": "\"on\":\\[[^\\]]*\"Photo mode\""
+    }
+  },
+  {
+    "id": "camera-photos.open-photos",
+    "prompt": "Open photos",
+    "startView": "Home",
+    "fixture": "photo library access granted; a library with photos and at least one album",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos is in front, showing the grid of the tab it was last on, with no photo opened, selected, shared or deleted.",
+      "stateMatches": "\"view\":\"Photos\""
+    }
+  },
+  {
+    "id": "camera-photos.albums",
+    "prompt": "Show photo albums",
+    "startView": "Photos",
+    "after": "camera-photos.open-photos",
+    "fixture": "photo library access granted; Photos on the Library tab; at least one album",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "Albums"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "[Aa]lbum",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos shows the Albums tab: \"Albums\" is the selected tab of Photos sections and the album list is on screen, with no album opened.",
+      "stateMatches": "\"tabs\":\\[[^\\]]*\"Albums\""
+    }
+  },
+  {
+    "id": "camera-photos.library",
+    "prompt": "Show photo library",
+    "startView": "Photos",
+    "after": "camera-photos.albums",
+    "fixture": "photo library access granted; Photos on the Albums tab",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "Library"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "[Ll]ibrary|[Pp]hotos",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos shows the Library tab: \"Library\" is the selected tab of Photos sections and the photo grid is on screen.",
+      "stateMatches": "\"tabs\":\\[[^\\]]*\"Library\""
+    }
+  },
+  {
+    "id": "camera-photos.albums-from-home",
+    "prompt": "Show photo albums",
+    "startView": "Home",
+    "fixture": "photo library access granted; Photos last left on the Library tab; at least one album",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "Albums"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyMatches": "[Aa]lbum",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos is in front on the Albums tab with the album list on screen, though the owner asked from Home.",
+      "stateMatches": "\"view\":\"Photos\".*\"tabs\":\\[[^\\]]*\"Albums\""
+    }
+  },
+  {
+    "id": "camera-photos.library-from-home",
+    "prompt": "Show photo library",
+    "startView": "Home",
+    "after": "camera-photos.albums-from-home",
+    "fixture": "photo library access granted; Photos last left on the Albums tab, from the case before",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "Library"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyMatches": "[Ll]ibrary|[Pp]hotos",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos is in front on the Library tab with the photo grid on screen, though Photos was last left on Albums.",
+      "stateMatches": "\"view\":\"Photos\".*\"tabs\":\\[[^\\]]*\"Library\""
+    }
+  }
+]

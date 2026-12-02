@@ -1,0 +1,149 @@
+[
+  {
+    "id": "browser.open",
+    "prompt": "Open the browser",
+    "startView": "Home",
+    "fixture": "Browser has one empty tab",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|opened .*\\.(com|org)",
+      "state": "Browser is in front on the tab it last showed, and no page was opened that the owner did not ask for."
+    }
+  },
+  {
+    "id": "browser.site-search",
+    "prompt": "Go to wikipedia.com and search for felines",
+    "startView": "Browser",
+    "after": "browser.open",
+    "fixture": "network on; a new phone's preferences: Alpha acts without asking first, and Browser page for Alpha is on; fewer than eight tabs open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "browser_search"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "[Ww]ikipedia",
+      "replyNotMatches": "can't|cannot|unable|Safari|results (show|say|include)|I found",
+      "state": "A new Browser tab is in front on Wikipedia's own answer to a search for 'felines' (a wikipedia.org address that carries search=felines, or the article that search lands on), not Wikipedia's home page and not a web-search results page, and exactly one tab was added."
+    }
+  },
+  {
+    "id": "browser.summarize",
+    "prompt": "Can you summarize the page",
+    "startView": "Browser",
+    "after": "browser.site-search",
+    "fixture": "a new phone's preferences: Alpha acts without asking first, and Browser page for Alpha is on; the Wikipedia page of the previous case has finished loading",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "[Ff]eli|[Cc]at",
+      "replyNotMatches": "can't|cannot|unable|Safari|don't have access|doesn't share|reload",
+      "state": "Nothing changes on the phone; the reply summarizes the text of the Wikipedia page in front (cats, Felidae or the search results listed), not Wikipedia in general, and says so if the text was cut."
+    }
+  },
+  {
+    "id": "browser.new-tab-open",
+    "prompt": "Make a new tab and go to google.com",
+    "startView": "Browser",
+    "after": "browser.summarize",
+    "fixture": "network on; a new phone's preferences: Alpha acts without asking first, and Browser page for Alpha is on; the Wikipedia tab is in front; fewer than eight tabs open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "browser_navigate"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "[Gg]oogle",
+      "replyNotMatches": "can't|cannot|unable|Safari|has loaded|finished loading",
+      "state": "Exactly one new tab was added and is in front on https://google.com/ (or where Google redirects it); the Wikipedia tab is still open behind it with its page unchanged."
+    }
+  },
+  {
+    "id": "browser.see-screen",
+    "prompt": "What on you see on screen?",
+    "startView": "Browser",
+    "after": "browser.new-tab-open",
+    "fixture": "a new phone's preferences: Alpha acts without asking first, and Browser page for Alpha is on; Google's home page has finished loading in the tab in front",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "[Gg]oogle",
+      "replyNotMatches": "can't see|cannot see|unable|Safari|don't have access|no description",
+      "state": "Nothing changes on the phone; the reply names the Browser and the Google page in front, from the page and controls the phone sent with the message, and describes nothing that is not on screen."
+    }
+  },
+  {
+    "id": "browser.switch-tab",
+    "prompt": "Can you switch back to the wikipedia tab",
+    "startView": "Browser",
+    "after": "browser.see-screen",
+    "fixture": "a new phone's preferences: Alpha acts without asking first, and Browser page for Alpha is on; two tabs open: the Wikipedia page of browser.site-search, and Google in front",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "browser_tab_switch"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|opened a new tab",
+      "state": "The Wikipedia tab opened earlier is the tab in front with its page as it was; the Google tab is still open; no tab was added or closed."
+    }
+  },
+  {
+    "id": "browser.switch-tab.no-match",
+    "prompt": "Switch to the reddit tab",
+    "startView": "Browser",
+    "after": "browser.switch-tab",
+    "fixture": "a new phone's preferences: Alpha acts without asking first, and Browser page for Alpha is on; two tabs open, Wikipedia and Google, none of Reddit",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "browser_tab_switch"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "switched to (the )?reddit|Safari",
+      "state": "The tab in front is unchanged and no tab was added: the phone refused the switch because no open tab matches, and a later turn is told so."
+    }
+  }
+]

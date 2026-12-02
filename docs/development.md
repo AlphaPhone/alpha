@@ -131,6 +131,37 @@ Host JVM checks for AOSP Fresh Presets (including the `OverlayManager` `RuntimeE
 python3 apps/app/aosp/branding/provision/test_fresh_presets.py
 ```
 
+### Check the update channels and a phone
+
+```sh
+pnpm cli ota doctor                      # the repository's channel addresses, signer records and release workflows agree
+pnpm cli ota verify-channel [--download] # what the public launcher and OS channels serve now, read as a phone reads them
+pnpm cli ota device [--serial SERIAL]    # whether a connected phone can take what the channels serve; reads only
+pnpm cli ota emulator-e2e --avd NAME --v1-apk OLD --v2-apk NEW [--mode silent|background|prompt|negative]
+```
+
+A phone takes a launcher update only when the channel's release is signed by the key that signed
+the Alpha it runs: Android refuses any other, and Alpha keeps no offer signed for another root.
+The release key lives only in the protected release workflow, so a build signed on a workstation
+(`adb install` of a locally signed APK, or an image staged with one) is off the channel for good:
+`ota device` reports `other-signer`, and **Settings → General → Check for updates** says the
+channel's version is signed with a different key. A phone is either a development phone, updated
+over the cable, or a channel phone, updated over the air. To put a development phone back on the
+channel, flash an image whose preinstalled Alpha is the channel's signed APK (the
+[Pixel release](#cut-a-pixel-release-from-github) image, or one staged from the published APK),
+then stop installing locally signed builds on it. An image built with its system updater switched
+off (`os_update_enabled = false`, every image until the
+[OS enrollment](#os-updater-enrollment-on-gcp) is recorded) reads no OS channel, and `ota device`
+reports `updater-disabled`.
+
+`emulator-e2e` needs two debuggable builds signed with one key, the newer with the higher version
+code; it serves them from a local HTTPS channel and checks four paths on an emulator: a silent
+update in front, a screen-off worker that resumes a broken download and updates, a worker that
+only caches where Alpha does not own its install record and what Android then does in front, and
+the refusal of a wrong digest and of a withdrawn manifest. A scenario that fails keeps the
+emulator's log and prints where. It shows the updater's behaviour on that emulator and those
+builds, not a release-signed update on a phone.
+
 ### Cut a Pixel release from GitHub
 
 The launcher and OS have separate public channels. Publishing a voice-qualified launcher from

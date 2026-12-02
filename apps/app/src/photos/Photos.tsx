@@ -192,14 +192,15 @@ function PhotosSectionTabs({
   readonly onOpenMemory: () => void;
 }) {
   return (
-    <div role="group" aria-label="Photos sections" className={cn("mx-4 flex shrink-0 gap-0.75 rounded-segment bg-secondary p-1", activeTab === "Library" && !memoryOpen && !hasPrompts ? "mb-6" : "mb-3")}>
+    <div role="tablist" aria-label="Photos sections" className={cn("mx-4 flex shrink-0 gap-0.75 rounded-segment bg-secondary p-1", activeTab === "Library" && !memoryOpen && !hasPrompts ? "mb-6" : "mb-3")}>
       {([{ tab: "Library", icon: <Images /> }, { tab: "Albums", icon: <Folder /> }] as const).map(({ tab, icon }) => (
         <button
           key={tab}
           type="button"
           className={cn("flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-segment-option px-3 py-2 text-sm leading-tight font-semibold transition-colors duration-base focus-visible:outline-focus focus-visible:outline-offset-focus [&_svg]:size-4.5",
             !memoryOpen && activeTab === tab ? "bg-foreground text-background" : "text-foreground")}
-          aria-pressed={!memoryOpen && activeTab === tab}
+          role="tab"
+          aria-selected={!memoryOpen && activeTab === tab}
           onClick={() => onSelectTab(tab)}
         >
           {icon}<span>{tab}</span>
@@ -211,7 +212,8 @@ function PhotosSectionTabs({
           type="button"
           className={cn("flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-segment-option px-3 py-2 text-sm leading-tight font-semibold transition-colors duration-base focus-visible:outline-focus focus-visible:outline-offset-focus [&_svg]:size-4.5",
             memoryOpen ? "bg-foreground text-background" : "text-foreground")}
-          aria-pressed={memoryOpen}
+          role="tab"
+          aria-selected={memoryOpen}
           onClick={onOpenMemory}
         >
           <Sparkles /><span>Memory</span>
@@ -460,7 +462,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         {inTrash && binOwner({ type: "cancelRecovery" }) && <div className={cn("flex shrink-0 justify-center pt-2", dockClearance)}><Button variant="secondary" onClick={() => binTalk({ type: "cancelRecovery" })}>Stop recovery</Button></div>}
         </>}
       </div>
-      <ConfirmDialog open={request !== undefined} title={reviewTitle}
+      <ConfirmDialog open={request !== undefined} title={reviewTitle} withheld
         confirmLabel={request?.change === "Share" ? "Share" : "Confirm"} destructive={request?.change === "Trash"}
         onConfirm={() => { const event = { type: "confirm", revision: state.revision } as const; if (agent.can(event, "Owner")) void agent.send(event, From.owner); }}
         onCancel={() => { if (agent.can({ type: "decline" }, "Owner")) void agent.send({ type: "decline" }, From.owner); }}>

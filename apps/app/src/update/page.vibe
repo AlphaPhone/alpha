@@ -11,13 +11,13 @@ import { type Said, say } from "../notices/index.vibe"
 import { Engagements } from "./activity.vibe"
 import { holder } from "./updates.vibe"
 
-// spec/app/update/page.md, "When every area has saved its drafts the page answers ready, and otherwise it refuses"; spec/app/update/page.md, "A page is ready for an update only with no voice turn, connection step, call or recording under way, and for a hands-off update only while the phone is still idle"
+// spec/app/update/page.md, "When every area has saved its drafts the page answers ready, and otherwise it refuses"; spec/app/update/page.md, "A page is ready for an update only with no voice turn, connection step, call or recording under way, and for a hands-off update only while the phone is still idle"; spec/app/update/index.md, "A page lets a hands-off update go ahead while the owner is idle with no call and normal audio, on screen or asleep"
 effect function flushed(activation: number): Event!!(Updates.Machine | Engagements) {
   const saved = try (try Engagements).endEdit()
   const { activity } = try (try Updates.Machine).get()
   const engaged: Engaged = {
     voice: activity.voice, connecting: activity.busy, call: activity.call, recording: activity.recording,
-    idle: Updates.ownerIdle(activity) && Updates.phoneQuiet(activity),
+    idle: Updates.restsForAnUpdate(activity),
   }
   return { type: "flushed", activation, saved, engaged }
 }

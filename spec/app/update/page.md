@@ -183,7 +183,9 @@ pure def flushed(s: Page, activation: int, saved: bool, engaged: Engaged): Moved
 What the phone is doing is read when the drafts are saved: a voice turn, a
 step of the connection to the agent, a call, and a Notes or chat recording;
 for an update Alpha started on its own, also whether the owner is still idle
-and the phone still quiet, as [Updates](./index.md) decides it.
+with no call and normal audio, as [Updates](./index.md) decides it. The
+page does not ask to be in front: Android's updater reads that itself, and
+commits a background update only while the phone is asleep.
 
 ```quint
 type Engaged = { voice: bool, connecting: bool, call: bool, recording: bool, idle: bool }

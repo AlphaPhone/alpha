@@ -24,7 +24,7 @@ import { Atlas, type AtlasStore, type Coverage, type Seen, type Spot, type Way }
 import { degreesOf, normalizeLng, pointIn } from "./geometry.ts";
 import googleMaps from "./google-maps-attribution.svg";
 import { liftOver } from "./lift.ts";
-import { coverageOf, settled, tile } from "./maps.vibe";
+import { billingShown, coverageOf, settled, tile } from "./maps.vibe";
 
 const ways: ReadonlyArray<{ travel: Travel; label: string; icon: LucideIcon }> = [
   { travel: "Drive", label: "Drive", icon: Car }, { travel: "Transit", label: "Transit", icon: Bus }, { travel: "Walk", label: "Walk", icon: Footprints }, { travel: "Bicycle", label: "Bike", icon: Bike },
@@ -392,6 +392,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     disclosing && <MapsPillButton key="continue" className="text-sm font-normal" onClick={() => void send({ type: "continueDisclosure" })}>Continue</MapsPillButton>,
     (retryMap || refused) && myLocation && <MapsPillButton key="here" className="text-sm font-normal" onClick={myLocation}>My location</MapsPillButton>,
     retryMap && <MapsPillButton key="map" tone="fill" aria-label="Retry map" className="gap-1.5 px-3 text-sm font-normal [&_svg]:size-4.5" onClick={retryMap}><RotateCw aria-hidden />Retry</MapsPillButton>,
+    needsCredits && <MapsPillButton key="credits" className="px-3 text-sm font-normal" onClick={() => void runtime.runPromise(billingShown())}>Add credits</MapsPillButton>,
     retryConnect && <MapsPillButton key="connect" tone="fill" className="gap-1.5 px-3 text-sm font-normal [&_svg]:size-4.5" onClick={() => void send({ type: "connect" })}><RotateCw aria-hidden />Retry</MapsPillButton>,
   ].filter(Boolean);
   const infoShown = !badgeOnly(state.link) && coverage?.available === true;

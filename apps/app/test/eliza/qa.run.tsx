@@ -1,0 +1,317 @@
+// @vitest-environment happy-dom
+import fs from "node:fs";
+import path from "node:path";
+import { Effect } from "effect";
+import { afterAll, expect, it, vi } from "vitest";
+import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe";
+import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
+import { Machine as Shell, parseEvent } from "../../gen/app__shell.effect.vibe";
+import { mounts } from "../../src/areas.ts";
+import assistant from "../../src/assistant/index.tsx";
+import { type MediaCard, MediaReview } from "../../src/assistant/media-review.vibe";
+import { Talk } from "../../src/assistant/talk.vibe";
+import type { Alpha } from "../../src/runtime/area.tsx";
+import { button, closeAll, drawn, fill, heard as named, openOver, press, underAct, until } from "../alpha.tsx";
+import type { Scene } from "../fakes/scene.ts";
+import { type Exchange, forward } from "./forward.ts";
+import { seed, seededWorld, unmetOf } from "./qa/fixture.ts";
+import { answeredJson, changes, operationTypes, plainOf, turnOf } from "./qa/observe.ts";
+import { said, servicesAt, type StartedAgent } from "./qa/services.ts";
+import { phoneWorld } from "./world.vibe";
+
+/** One case as the lever's command plans it (`packages/cli/src/commands/qa`): what to say, from where, on what phone, and whether this conversation is the one it is judged in. */
+interface Planned {
+  readonly id: string;
+  readonly prompt: string;
+  readonly startView: string;
+  readonly fixture: string;
+  readonly setup: Readonly<Record<string, unknown>>;
+  readonly after?: string;
+  readonly judged: boolean;
+}
+
+/** A run's plan: the services it uses, where each case's record goes, how long a case may take, and its conversations. */
+interface Plan {
+  readonly services: string;
+  readonly out: string;
+  readonly timeoutMs: number;
+  readonly conversations: readonly (readonly Planned[])[];
+}
+
+/** One card a reply left for the owner's review, and how approving it ended. */
+interface SeenCard { readonly operation: string; readonly title: string; readonly detail: string; approved: boolean; ended: string }
+
+type Chat = ReturnType<typeof assistant.runtime>;
+
+underAct();
+
+const plan = JSON.parse(fs.readFileSync(process.env.ALPHA_QA_PLAN ?? "", "utf8")) as Plan;
+const services = servicesAt(plan.services);
+const started: StartedAgent[] = [];
+
+afterAll(async () => {
+  await Promise.allSettled(started.map((agent) => services.stop(agent.id)));
+});
+
+const pause = (ms: number) => drawn(() => Effect.runPromise(Effect.sleep(ms)));
+
+/** `work`, or a refusal naming `what` once `ms` have passed: nothing a case waits for may hold the run. */
+function within<A>(ms: number, what: string, work: Promise<A>): Promise<A> {
+  return Promise.race([work, Effect.runPromise(Effect.sleep(ms)).then(() => { throw new Error(`${what} did not happen within ${Math.round(ms / 1000)} s`); })]);
+}
+
+const record = (file: string, data: unknown) => fs.writeFileSync(path.join(plan.out, file), `${JSON.stringify(data, null, 1)}\n`);
+const finished = (id: string, file: string) => fs.appendFileSync(path.join(plan.out, "done.jsonl"), `${JSON.stringify({ id, file })}\n`);
+
+/** Whether `element` is drawn for the owner: not under anything inert, hidden or kept from assistive technology. */
+const shown = (element: Element) => element.closest("[inert], [hidden], [aria-hidden='true']") === null;
+
+/** What the screen shows of where the owner is: the tabs and options chosen, the headings, and the controls that are on. */
+function screen() {
+  const names = (selector: string) => [...document.querySelectorAll(selector)].filter(shown).map((element) => named(element).trim()).filter((name) => name !== "");
+  return {
+    tabs: names("[role=tab][aria-selected=true], [aria-current=page], [aria-current=true]"),
+    headings: names("h1, h2, [role=heading]"),
+    on: names("[aria-pressed=true], [aria-checked=true], [role=switch][data-state=checked]"),
+    dialogs: names("[role=dialog], [role=alertdialog]").map((name) => name.slice(0, 80)),
+  };
+}
+
+/** The fake phone as a record: what its plugins hold and what they were asked to do. */
+const phoneOf = (world: Scene) => plainOf({
+  telephony: world.telephony, calendar: world.calendar, camera: world.camera, files: world.files, photos: world.photos, maps: world.maps, settings: world.settings,
+  launcher: world.launcher, browser: world.browser, reminders: world.reminders, notes: { views: world.notes.views, told: world.notes.told }, voice: world.voice, platform: world.platform,
+});
+
+const agentStores = ["/api/alpha/clock", "/api/alpha/reminders", "/api/notes/state", "/api/triggers", "/api/scheduled-tasks?ownerVisibleOnly=1", "/api/approvals"];
+
+/** What the agent's own stores hold, read from it directly: the clock, reminders, notes, triggers, scheduled tasks and approvals. */
+async function agentOf(agent: StartedAgent) {
+  const held: Record<string, unknown> = {};
+  for (const route of agentStores) {
+    held[route] = plainOf(await said<unknown>(`${agent.origin}${route}`, { token: agent.token }).catch((cause: unknown) => ({ unread: String(cause).slice(0, 200) })));
+  }
+  return held;
+}
+
+/** The cards the reply left for review that no one has decided, as Ask Alpha holds them. */
+const cardsOf = (chat: Chat) => chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot().media.filter((card) => card.decision === undefined)));
+
+/** What only an approval may do, that the fake phone has done. */
+const outward = (world: Scene) => [...world.telephony.placed.map((number) => `called ${number}`), ...world.telephony.sent.map((text) => `texted ${text.recipients.join(", ")}: ${text.body}`)];
+
+/** Approve `card` as the owner's own tap does, choosing the first number where it offers several, and say how it ended. */
+async function approve(chat: Chat, card: MediaCard, seen: SeenCard) {
+  if (card.phone?.tag === "Choices") {
+    await drawn(() => chat.runPromise(Effect.flatMap(MediaReview, (review) => review.choosePhone(card, 0))));
+    seen.ended = "";
+    return;
+  }
+  await drawn(() => chat.runPromise(Effect.flatMap(MediaReview, (review) => review.decide(card, true, "Tap"))));
+  seen.approved = true;
+  await vi.waitFor(async () => {
+    await drawn(() => undefined);
+    const board = await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot()));
+    expect(board.media.some((one) => one.id === card.id)).toBe(false);
+  }, { timeout: 30_000, interval: 250 }).catch(() => { seen.ended = "still shown 30 s after approval"; });
+  if (seen.ended === "") {
+    const board = await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot()));
+    seen.ended = board.mediaNotes.map((note) => JSON.stringify(note)).at(-1) ?? "approved";
+  }
+}
+
+/** Wait until the agent is asked nothing more: no exchange open but its event feeds, and none begun for a moment. */
+async function quiet(heard: readonly Exchange[], ms: number) {
+  const feed = (exchange: Exchange) => exchange.path.startsWith("/api/events");
+  let stillSince = Date.now();
+  let count = heard.length;
+  for (const began = Date.now(); Date.now() - began < ms;) {
+    await pause(200);
+    if (heard.length !== count || heard.some((exchange) => !exchange.ended && !feed(exchange))) {
+      count = heard.length;
+      stillSince = Date.now();
+    } else if (Date.now() - stillSince >= 1_200) {
+      return;
+    }
+  }
+}
+
+/** Put the owner on the view `startView` names, as the shell's own event opens it, and answer what of it could not be done. */
+async function startOn(alpha: Alpha, startView: string): Promise<string[]> {
+  const [, view = "", detail] = /^([^(]+?)\s*(?:\((.*)\))?$/su.exec(startView.trim()) ?? [];
+  const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
+  const unmet = detail === undefined ? [] : [`the start view's "${detail}"`];
+  if (view.toLowerCase() === "home" || view === "") {
+    if ((await shell()).trail.length > 0) await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "goHome" }))));
+    return unmet;
+  }
+  const event = parseEvent({ type: "openView", view: `${view.charAt(0).toUpperCase()}${view.slice(1)}` });
+  if (event?.type !== "openView") return [...unmet, `the start view ${view} is no app of Alpha's`];
+  if ((await shell()).trail.at(-1) === event.view) return unmet;
+  await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send(event))));
+  await within(20_000, `opening ${event.view}`, until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === event.view));
+  await pause(1_500);
+  return unmet;
+}
+
+interface Page { readonly alpha: Alpha; readonly chat: Chat; readonly world: Scene; readonly agent: StartedAgent; readonly heard: Exchange[]; readonly cloudHeard: Exchange[] }
+
+/** Say `one` to Ask Alpha as a typed turn on `page`, approve what it leaves for review, and record what was seen. */
+async function say(page: Page, one: Planned, unmet: string[]) {
+  const { alpha, chat, world, agent, heard, cloudHeard } = page;
+  const startedAt = Date.now();
+  const cards: SeenCard[] = [];
+  const operations: string[] = [];
+  let turn: ReturnType<typeof turnOf> | undefined;
+  let error: string | undefined;
+  let unapproved: string[] = [];
+  const before = { phone: phoneOf(world), agent: await agentOf(agent), outward: outward(world).length };
+  const mark = heard.length;
+  const cloudMark = cloudHeard.length;
+  try {
+    unmet.push(...await startOn(alpha, one.startView));
+    await within(30_000, "the composer opening", until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free"));
+    await fill("Message Alpha", one.prompt);
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false), { timeout: 20_000 });
+    await press("Send");
+    const stream = () => heard.slice(mark).find((exchange) => exchange.method === "POST" && /\/messages(\/stream)?$/u.test(exchange.path));
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect(stream()?.ended).toBe(true);
+    }, { timeout: plan.timeoutMs, interval: 250 });
+    const posted = stream();
+    if (posted !== undefined) turn = turnOf(posted);
+    await within(20_000, "the reply settling", until(alpha, chat, Conversation, (state) => state.turn.reply !== "Streaming" && state.turn.reply !== "Silent")).catch(() => undefined);
+    await quiet(heard, 15_000);
+    unapproved = outward(world).slice(before.outward);
+    const handled = new Map<string, SeenCard>();
+    for (let round = 0; round < 4; round += 1) {
+      const waiting = (await cardsOf(chat)).filter((card) => handled.get(card.id)?.approved !== true);
+      if (waiting.length === 0) break;
+      for (const card of waiting) {
+        const seen = handled.get(card.id) ?? { operation: card.operation.type, title: card.title, detail: card.detail, approved: false, ended: "" };
+        if (!handled.has(card.id)) {
+          handled.set(card.id, seen);
+          cards.push(seen);
+          operations.push(card.operation.type);
+        }
+        await approve(chat, card, seen);
+      }
+      await quiet(heard, 15_000);
+    }
+  } catch (cause) {
+    error = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
+  }
+  await drawn(() => undefined);
+  const shell = await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
+  const board = await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot()));
+  const drawnNow = screen();
+  const exchanges = heard.slice(mark);
+  const proposed = exchanges.filter((exchange) => exchange.path.startsWith("/api/client-devices/proposals")).flatMap((exchange) => operationTypes(answeredJson(exchange)));
+  const after = { phone: phoneOf(world), agent: await agentOf(agent) };
+  const front = shell.trail.at(-1) ?? "Home";
+  const observed = {
+    views: [...new Set([front, ...drawnNow.tabs, ...drawnNow.headings])],
+    operations: [...new Set([...operationTypes(turn?.actions ?? []), ...proposed, ...operations])],
+    actions: [...new Set((turn?.actions ?? []).map((result) => result.action))],
+    card: cards.length > 0 || board.emailDrafts.length > 0 ? "review" : "none",
+    cards,
+    reply: [turn?.reply ?? "", ...readReplies(exchanges)].filter((said) => said !== "").join("\n"),
+    ...(turn?.failureKind ?? board.failure?.kind) === undefined ? {} : { failureKind: String(turn?.failureKind ?? board.failure?.kind) },
+    ...(error ?? turn?.error) === undefined ? {} : { error: error ?? turn?.error },
+    unapproved,
+    state: {
+      screen: { view: front, trail: shell.trail, assistant: shell.assistant, ...drawnNow },
+      phone: changes(before.phone, after.phone),
+      agent: changes(before.agent, after.agent),
+    },
+    unmet,
+    startedAt,
+    ms: Date.now() - startedAt,
+  };
+  const brief = ({ at, method, path: route, status, ms, ended, headers }: Exchange) => ({ at, method, path: route, status, ms, ended, headers });
+  const posted = exchanges.find((exchange) => exchange.method === "POST" && /\/messages(\/stream)?$/u.test(exchange.path));
+  record(`${one.id}.json`, {
+    id: one.id, observed,
+    detail: {
+      prompt: one.prompt, tools: turn?.tools ?? [], actions: turn?.actions ?? [], sent: posted === undefined ? undefined : answeredOr(posted.asked),
+      sentHeaders: posted?.headers, exchanges: exchanges.map(brief), cloud: cloudHeard.slice(cloudMark).map(brief),
+      proposals: exchanges.filter((exchange) => exchange.path.startsWith("/api/client-devices/proposals")).map((exchange) => ({ path: exchange.path, asked: answeredOr(exchange.asked), answered: answeredJson(exchange) })),
+      emailDrafts: plainOf(board.emailDrafts), mediaNotes: plainOf(board.mediaNotes), transcript: document.querySelector("[role=log]")?.textContent?.slice(-3000),
+      agentAfter: after.agent,
+    },
+  });
+  if (one.judged) finished(one.id, `${one.id}.json`);
+  return error === undefined;
+}
+
+/** What the agent said after the phone answered a read it asked for: each read's own reply, in the order the page heard them. */
+function readReplies(exchanges: readonly Exchange[]): string[] {
+  return exchanges.filter((exchange) => exchange.method === "POST" && exchange.path.endsWith("/read-completion")).flatMap((exchange) => {
+    const answered = answeredJson(exchange);
+    const reply = typeof answered === "object" && answered !== null && "reply" in answered ? answered.reply : undefined;
+    const said = typeof reply === "object" && reply !== null && "text" in reply ? reply.text : undefined;
+    return typeof said === "string" ? [said] : [];
+  });
+}
+
+function answeredOr(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+/** Mark each judged case of `cases` as not run, for `why`. */
+function unrun(cases: readonly Planned[], why: string, kind: "error" | "skipped") {
+  for (const one of cases.filter((left) => left.judged)) {
+    record(`${one.id}.json`, { id: one.id, [kind]: why });
+    finished(one.id, `${one.id}.json`);
+  }
+}
+
+for (const cases of plan.conversations) {
+  const [first] = cases;
+  if (first === undefined) continue;
+  it(cases.map((one) => one.id).join(" > "), async () => {
+    const world = seededWorld();
+    const heard: Exchange[] = [];
+    const cloudHeard: Exchange[] = [];
+    let agent: StartedAgent;
+    let page: Page;
+    const setupUnmet: string[] = [];
+    try {
+      agent = await services.agent();
+      started.push(agent);
+      const direct = agent;
+      for (const one of cases) setupUnmet.push(...await seed(world, (route, body) => said(`${direct.origin}${route}`, { token: direct.token, body }), one.setup));
+      const { alpha } = await openOver(phoneWorld(world, { agent: forward(agent.origin, agent.token, heard), cloud: forward(services.cloud.local, services.key.token, cloudHeard) }), mounts);
+      const chat = assistant.runtime(alpha);
+      await within(90_000, "Ask Alpha becoming ready", until(alpha, chat, Conversation, (state) => state.ready));
+      await quiet(heard, 20_000);
+      page = { alpha, chat, world, agent, heard, cloudHeard };
+    } catch (cause) {
+      record(`${first.id}.boot.json`, { heard, cloudHeard, body: document.body.textContent?.slice(0, 3000) });
+      unrun(cases, `the page did not start: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`, "error");
+      await closeAll();
+      return;
+    }
+    try {
+      for (const [at, one] of cases.entries()) {
+        const { unmet, skip } = unmetOf(one.fixture, one.after !== undefined, one.setup);
+        if (skip !== undefined) {
+          unrun(cases.slice(at), skip, "skipped");
+          break;
+        }
+        if (!(await say(page, one, [...unmet, ...(at === 0 ? setupUnmet : [])]))) {
+          unrun(cases.slice(at + 1), `the conversation ended when ${one.id} could not be finished`, "error");
+          break;
+        }
+      }
+    } finally {
+      await closeAll();
+      await services.stop(agent.id).catch(() => undefined);
+    }
+  });
+}

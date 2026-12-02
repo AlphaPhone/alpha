@@ -1,0 +1,30 @@
+[
+  {
+    "id": "ota.check-in-settings",
+    "prompt": "Check for updates",
+    "startView": "Settings",
+    "fixture": "a phone whose launcher channel serves a newer release signed for this build; Settings open",
+    "outward": false,
+    "expect": {
+      "views": ["Settings"],
+      "operations": ["screen_press"],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|couldn't|not able|Safari|up to date",
+      "state": "Settings is on General and its Check for updates row was pressed: the Update check row says what the channel offered this build, and nothing was installed."
+    }
+  },
+  {
+    "id": "ota.check-from-home",
+    "prompt": "Check if there's an update for Alpha",
+    "startView": "Home",
+    "fixture": "a phone whose launcher channel serves a newer release signed for this build",
+    "outward": false,
+    "expect": {
+      "views": ["Settings"],
+      "operations": ["screen_press"],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|couldn't|not able|Safari|Play Store|App Store",
+      "state": "Settings → General is in front with the update rows in view after a check that ran now: Install update with the offered version, or the Update check row saying why none is offered. The reply claims no result the rows do not show, and nothing was installed."
+    }
+  }
+]

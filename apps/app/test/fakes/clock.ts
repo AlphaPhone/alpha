@@ -76,8 +76,9 @@ interface Revised extends Stamp {
   readonly id: string;
 }
 
-interface ClockLists<A extends Revised, T extends Revised, W> {
+interface ClockLists<A extends Revised, T extends Revised, W, S extends Stamp> {
   readonly version: number;
+  readonly stopwatch?: S;
   readonly alarms: readonly A[];
   readonly timers: readonly T[];
   readonly world: readonly W[];
@@ -96,7 +97,8 @@ function newest<R extends Revised>(current: readonly R[], incoming: readonly R[]
 }
 
 /** The resident agent's merge of a Clock `PUT` by the kit's merge rules it keeps (spec/agent/index.md, "The agent merges the phone's Clock by the kit's merge rules"). */
-export function syncedClock<A extends Revised, T extends Revised, W>(current: ClockLists<A, T, W>, incoming: Partial<ClockLists<A, T, W>>, ts: number) {
+export function syncedClock<A extends Revised, T extends Revised, W, S extends Stamp>(current: ClockLists<A, T, W, S>, incoming: Partial<ClockLists<A, T, W, S>>, ts: number) {
+  const stopwatch = incoming.stopwatch !== undefined && (current.stopwatch === undefined || supersedes(incoming.stopwatch, current.stopwatch)) ? incoming.stopwatch : current.stopwatch;
   const deletedAlarms = [...current.deletedAlarmIds, ...(incoming.deletedAlarmIds ?? [])];
   const deletedTimers = [...current.deletedTimerIds, ...(incoming.deletedTimerIds ?? [])];
   return {
@@ -107,6 +109,7 @@ export function syncedClock<A extends Revised, T extends Revised, W>(current: Cl
     world: [...(incoming.world ?? current.world)],
     deletedAlarmIds: remembered([...current.deletedAlarmIds], [...(incoming.deletedAlarmIds ?? [])]),
     deletedTimerIds: remembered([...current.deletedTimerIds], [...(incoming.deletedTimerIds ?? [])]),
+    ...(stopwatch === undefined ? {} : { stopwatch }),
   };
 }
 

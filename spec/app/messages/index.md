@@ -1147,3 +1147,48 @@ pure def stepOnlyThePicturePickerNamesTheReply(before: Messages, via: str, after
 pure def sometimesMoreChoices(s: Messages): bool = s.moreChoices and s.picker.status == R::Loaded
 pure def sometimesChosenConversation(s: Messages): bool = showingPane(s, Conversation) and s.picker.ticket > 0 and s.shown.rows > 0
 ```
+
+## Story: Ask Alpha about my texts
+
+> As the owner, I want to ask Alpha who messaged me today, whether I missed
+> any messages, and for a summary of today's texts or of my texts with one
+> person, and to get the answer from the texts on my phone at once, with
+> nothing sent, changed or marked read.
+
+### The agent reads only the recent texts the owner asked about, and changes nothing
+
+When the owner's message asks about their texts, the agent's read
+(`messages_read_recent`) runs at once, with no card to approve in Ask
+Alpha, once the reply that offered it is complete: it sends, writes and
+marks nothing, and what it shares goes only to the owner's own agent, which
+answers that message from it. A read the owner asked to approve first shows
+its card as the other reads do.
+
+The read names a span (today, since the phone's local midnight; the last
+seven days; or every text), may ask for unread texts only, and may name one
+person. The phone reads its newest page of conversations and, of each one
+that falls in the span, the newest page of its texts. It shares at most
+twelve conversations and the newest twenty texts of each, oldest first: a
+text's direction, its local time, whether it is still unread and at most
+500 characters of its words. It says when a conversation, or the phone,
+holds more than it shared. An unread-only read shares received texts not
+yet read, and no conversation without one. A conversation is named as the
+list names it: its contacts' names, and readable numbers for the rest.
+
+A person the owner named is looked up as a conversation the agent opens
+is: a contact with exactly one number shares only that number's
+conversation; no matching contact, or several numbers, is told to the agent
+and shares nothing. Without SMS access, off an Alpha image, or once Alpha
+is no longer showing, nothing is read and the agent is told the read never
+ran.
+
+```quint
+pure def textShared(inSpan: bool, incoming: bool, read: bool, unreadOnly: bool): bool =
+  inSpan and (not(unreadOnly) or (incoming and not(read)))
+
+pure def lawNothingOutsideTheAskedSpanIsShared(incoming: bool, read: bool, unreadOnly: bool): bool =
+  not(textShared(false, incoming, read, unreadOnly))
+
+pure def lawAnUnreadOnlyReadSharesOnlyReceivedTextsNotYetRead(inSpan: bool, incoming: bool, read: bool): bool =
+  textShared(inSpan, incoming, read, true) implies (incoming and not(read))
+```

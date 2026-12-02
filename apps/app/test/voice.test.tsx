@@ -516,7 +516,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     const relay = world.voice.activeMicSession;
     const playing = Promise.withResolvers<void>();
     world.voice.cloudAudioHold = () => playing.promise;
-    world.ask.nextReplyChunks = ["Once there was a lighthouse on a quiet shore."];
+    world.ask.nextReplyChunks = ["Once there was a lighthouse. What I know is that it stood on a quiet shore."];
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
     world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Tell me a story" });
     await advance(runtime, CLOUD_TURN_GAP_MS);
@@ -531,14 +531,14 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
 
     world.ask.nextReplyChunks = ["It is noon."];
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
-    world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "what time is it", final: false });
+    world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "wait what time is it", final: false });
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.heard && s.mic === "On");
     expect(world.voice.hushCalls).toBeGreaterThan(hushed);
     playing.resolve();
-    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "What time is it" });
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Wait, what time is it" });
     await advance(runtime, CLOUD_TURN_GAP_MS);
     await until(runtime, Voice.Machine, (s) => s.sent === 2);
-    expect(world.ask.said).toEqual(["Tell me a story", "What time is it"]);
+    expect(world.ask.said).toEqual(["Tell me a story", "Wait, what time is it"]);
   });
 
   // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"

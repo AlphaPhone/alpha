@@ -19,7 +19,7 @@ import { shown } from "./shown.ts"
 
 /** The agent's Calendar actions this phone runs, as the agent's operation vocabulary names them. */
 export type CalendarOperation = Extract<DeviceOperation, { readonly type:
-  "calendar_create_local" | "calendar_read_next" | "calendar_create" | "calendar_read_selected" | "calendar_update" | "calendar_delete" | "calendar_named" | "read_calendar_range" | "calendar_availability" }>
+  "calendar_create_local" | "calendar_edit_local" | "calendar_read_day" | "calendar_read_next" | "calendar_create" | "calendar_read_selected" | "calendar_update" | "calendar_delete" | "calendar_named" | "read_calendar_range" | "calendar_availability" }>
 
 type Target = { readonly sourceId: string; readonly sourceRevision: string; readonly eventId: string; readonly revision: string }
 type Fields = { readonly title: string; readonly description: string; readonly location: string; readonly start: string; readonly end: string; readonly timeZone: string }
@@ -28,6 +28,8 @@ type Fields = { readonly title: string; readonly description: string; readonly l
 export function calendarOperation(value: DeviceOperation): CalendarOperation | undefined {
   switch (value.type) {
     case "calendar_create_local":
+    case "calendar_edit_local":
+    case "calendar_read_day":
     case "calendar_read_next":
     case "calendar_create":
     case "calendar_read_selected":
@@ -48,10 +50,10 @@ const capabilities: ReadonlyArray<readonly [Offer, string]> = [
 ]
 
 // spec/app/calendar/sharing.md, "A local event is always offered; every other action only when the agent offers it"
-/** Of the capabilities the agent `offered`, those Calendar advertises from the phone; a named change also needs the agent's named target, and a new event opens Calendar's own form. */
+/** Of the capabilities the agent `offered`, those Calendar advertises from the phone; a named change also needs the agent's named target, a new or changed event opens Calendar's own form, and the days asked about are read from the phone's own calendar. */
 export function calendarCapabilities(offered: readonly string[]): string[] {
   const names = capabilities.filter(([offer, name]) => advertised(offer, offered.includes(name))).map(([, name]) => name)
-  return [...names, ...["device.named-target.v1", "calendar.draft.v1"].filter((name) => offered.includes(name))]
+  return [...names, ...["device.named-target.v1", "calendar.draft.v1", "calendar.edit-draft.v1", "calendar.day-read.v1"].filter((name) => offered.includes(name))]
 }
 
 const spoken = (at: string, zone: string) => {
@@ -78,10 +80,30 @@ function newEventWords({ title, start, end, timeZone, location }: Partial<Fields
   return lines.length === 0 ? "A new event" : lines.join("\n")
 }
 
+/** The day `date` names, as a card says it. */
+function dayWords(date: string): string {
+  const at = Date.parse(`${date}T12:00:00.000Z`)
+  return Number.isFinite(at) ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" }).format(at) : date
+}
+
+/** How the owner pointed at an event and what they asked to change, a line each. */
+function changeWords({ event, change }: Extract<CalendarOperation, { type: "calendar_edit_local" }>): string {
+  const which = [event.title === undefined ? "" : `“${event.title}”`, event.date === undefined ? "" : dayWords(event.date), event.time ?? ""].filter((part) => part !== "").join(", ")
+  const to = [change.title === undefined ? "" : `Title: ${change.title}`, change.date === undefined ? "" : `Day: ${dayWords(change.date)}`, change.time === undefined ? "" : `Starts: ${change.time}`,
+    change.durationMinutes === undefined ? "" : `Length: ${change.durationMinutes} min`, change.location === undefined ? "" : `Location: ${change.location}`,
+    change.description === undefined ? "" : `Description: ${change.description}`].filter((line) => line !== "")
+  return [which, ...to, "You check and save it in Calendar."].filter((line) => line !== "").join("\n")
+}
+
 /** How the owner's card names one Calendar action. */
 export function calendarOperationWords(op: CalendarOperation): { readonly title: string; readonly detail: string } {
   switch (op.type) {
     case "calendar_create_local": return { title: "Open a new event in Calendar", detail: newEventWords(op.fields) }
+    case "calendar_edit_local": return { title: "Open an event to change in Calendar", detail: changeWords(op) }
+    case "calendar_read_day": return {
+      title: "Share what is on your calendar",
+      detail: `${op.days === undefined || op.days === 1 ? dayWords(op.date) : `${op.days} days from ${dayWords(op.date)}`}, from this phone's own calendar. Titles and times only, never places, notes or guests.`,
+    }
     case "calendar_read_next": return { title: "Share your next Calendar event", detail: "The phone reads its own calendar and shows you the event before it is shared." }
     case "calendar_create": return { title: "Add an event to the calendar you chose", detail: detailOf(op.fields, "chosen") }
     case "calendar_read_selected": return { title: "Share the event you have open", detail: "Only the open event is shared, after you review it." }

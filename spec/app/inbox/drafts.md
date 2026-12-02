@@ -105,6 +105,16 @@ pure def free(s: Composer): bool = not(s.open) and s.write.status != R::Loading 
 
 ### A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told
 
+A new email the owner asked Alpha to start (eliza's `INBOX_COMPOSE_EMAIL`)
+begins the same way, at once and with no tap, while Inbox can take a new
+draft: the composer comes to the front holding only what the owner gave,
+any or none of recipients, subject and text. A person the owner named in
+place of an address is looked up in the phone's contacts and joins the To
+line only when they hold exactly one email address for that name; the card
+under the reply names anyone left out. Where Inbox cannot take a draft
+(signed out, Gmail not connected, another draft open), nothing opens and
+the card says why and offers Inbox. Nothing is sent either way.
+
 ```quint
 pure def canCompose(s: Composer, kind: L::Kind, account: int, others: int, files: int, mib: int): bool =
   free(s) and account != 0 and kind != L::Saved and others >= 0 and files >= 0 and mib >= 0

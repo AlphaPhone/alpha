@@ -6,6 +6,15 @@ export const ECHO_TAIL_MS = 600
 /** Heard words are Alpha's echo when at least this share of them are Alpha's own words, in the order Alpha said them. */
 export const ECHO_SHARE = 0.6
 
+/** Heard words are Alpha's echo only when at least this many of them, or all of fewer, run on exactly as Alpha said them: common words scattered through a reply are no echo. */
+export const ECHO_RUN = 3
+
+/** Heard words this short are Alpha's echo only when they are among the last words Alpha said: a short word of the owner's is a barge-in. */
+const SHORT_ECHO_TAIL_WORDS = 12
+
+/** A recognizer's final arrives up to this long after the words it holds ended: its end-of-speech silence and its decoding. */
+export const FINAL_LAG_MS = 2000
+
 const REFERENCE_WORDS = 400
 const HEARD_WORDS = 60
 
@@ -35,6 +44,22 @@ function inOrder(heard: ReadonlyArray<string>, said: ReadonlyArray<string>): num
     row = next
   }
   return row[said.length]
+}
+
+/** The longest run of `heard` found word for word within `said`. @throws {never} */
+function longestRun(heard: ReadonlyArray<string>, said: ReadonlyArray<string>): number {
+  let best = 0
+  let row = new Array<number>(said.length + 1).fill(0)
+  for (const word of heard) {
+    const next = new Array<number>(said.length + 1).fill(0)
+    for (let j = 1; j <= said.length; j++) {
+      if (said[j - 1] !== word) continue
+      next[j] = row[j - 1] + 1
+      best = Math.max(best, next[j])
+    }
+    row = next
+  }
+  return best
 }
 
 /**
@@ -71,7 +96,7 @@ export class SpokenReference {
   /** Alpha says `text` on a player that does not report its end, from `at` for about `lastsMs`. @throws {never} */
   spoken(text: string, at: number, lastsMs: number): void {
     this.#current = [...this.#current, ...spokenWords(text)].slice(-REFERENCE_WORDS)
-    this.#quietAt = Math.max(this.#quietAt, at + lastsMs)
+    this.#quietAt = Math.max(this.#quietAt, at) + lastsMs
   }
 
   /** Whether Alpha is speaking now. */
@@ -84,10 +109,17 @@ export class SpokenReference {
     return this.#playing > 0 || at - this.#quietAt <= ECHO_TAIL_MS
   }
 
-  /** Whether `heard` is mostly Alpha's own words, in the order Alpha said them. @throws {never} */
+  /** Whether a recognizer's final arriving at `at` may hold Alpha's own words: they ended up to `FINAL_LAG_MS` before it. @throws {never} */
+  nearFinal(at: number): boolean {
+    return this.near(at - FINAL_LAG_MS)
+  }
+
+  /** Whether `heard` is mostly Alpha's own words, in the order Alpha said them, with a run of them word for word; a few words count only as the last ones Alpha said. @throws {never} */
   echoes(heard: string): boolean {
     const words = spokenWords(heard).slice(0, HEARD_WORDS)
     if (words.length === 0) return false
-    return inOrder(words, [...this.#previous, ...this.#current]) >= Math.ceil(words.length * ECHO_SHARE)
+    const said = [...this.#previous, ...this.#current]
+    if (words.length < ECHO_RUN) return longestRun(words, said.slice(-SHORT_ECHO_TAIL_WORDS)) === words.length
+    return longestRun(words, said) >= ECHO_RUN && inOrder(words, said) >= Math.ceil(words.length * ECHO_SHARE)
   }
 }

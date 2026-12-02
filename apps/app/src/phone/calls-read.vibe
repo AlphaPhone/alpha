@@ -1,0 +1,59 @@
+// spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
+import { NOT_DISPATCHED, readResult, type DeviceOperation } from "@elizaos/agent"
+import { normalizePhoneNumber, type TelephonyCallType } from "@elizaos/os-bridges"
+import { callShared, sharedCallsMost, type CallKind, type CallWindow } from "../../gen/app__phone.effect.vibe"
+import { type Telephony, namesOf, telephony } from "../platform/index.vibe"
+import { Time } from "../runtime/index.vibe"
+import { grantOf, recentsLimit } from "./phone.vibe"
+import { localMidnight, localMinute } from "./words.ts"
+
+type CallsRead = Extract<DeviceOperation, { type: "calls_read_recent" }>
+
+const refused = { kind: "refused", code: NOT_DISPATCHED } as const
+
+const kinds: Readonly<Record<TelephonyCallType, CallKind>> = {
+  incoming: "IncomingCall", answered_externally: "IncomingCall", outgoing: "OutgoingCall", missed: "MissedCall",
+  rejected: "RejectedCall", blocked: "BlockedCall", voicemail: "VoicemailCall", unknown: "OtherCall",
+}
+const directions = {
+  IncomingCall: "incoming", OutgoingCall: "outgoing", MissedCall: "missed", RejectedCall: "rejected",
+  BlockedCall: "blocked", VoicemailCall: "voicemail", OtherCall: "other",
+} as const satisfies Record<CallKind, string>
+const windows = { today: "Today", yesterday: "Yesterday", week: "LastWeek" } as const satisfies Record<NonNullable<CallsRead["window"]>, CallWindow>
+
+function answer(operation: CallsRead, raw: unknown): unknown {
+  const result = readResult(operation, raw)
+  if (result === undefined) return refused
+  return result.status === "read" ? { kind: "applied", result } : { ...refused, result }
+}
+
+/** The call log as the agent asked to read it, read afresh from the phone: nothing is dialed, written or marked seen. */
+export effect function shareRecentCalls(operation: CallsRead, current: () => Promise<boolean>): unknown!!(Telephony | Time) {
+  const stillCurrent = tryPromise(current) catch () => false
+  if (!stillCurrent) return refused
+  const page = telephony("recentCalls", (c) => c.phone.recentCalls({ limit: recentsLimit })) catch () => undefined
+  if (page === undefined) {
+    const status = telephony("status", (c) => c.phone.status()) catch () => undefined
+    return answer(operation, { kind: "calls-recent", status: status !== undefined && grantOf(status.permissions.callLog) !== "Granted" ? "denied" : "unavailable" })
+  }
+  const now = try (try Time).now()
+  const midnight = localMidnight(now)
+  const window: CallWindow = operation.window === undefined ? "AnyDay" : windows[operation.window]
+  const asked = page.calls
+    .map((call) => ({ call, kind: kinds[call.type] }))
+    .filter(({ call, kind }) => callShared(kind, operation.missedOnly === true, call.date, window, midnight, now))
+    .sort((one, other) => other.call.date - one.call.date)
+  const shared = asked.slice(0, sharedCallsMost)
+  const names = try namesOf("phone", shared.map(({ call }) => call.number))
+  return answer(operation, {
+    kind: "calls-recent", status: "read", readAt: localMinute(now),
+    calls: shared.map(({ call, kind }) => {
+      const name = (names.get(call.number) ?? call.cachedName ?? "").trim().slice(0, 128)
+      return {
+        direction: directions[kind], name: name === "" ? null : name, number: name === "" ? normalizePhoneNumber(call.number) : null,
+        date: Math.max(0, call.date), at: localMinute(call.date), durationSeconds: Math.max(0, Math.floor(call.durationSeconds)),
+      }
+    }),
+    truncated: asked.length > shared.length || page.next !== null,
+  })
+}

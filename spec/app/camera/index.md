@@ -43,6 +43,7 @@ the cause.
 ```quint
 type Mode = Photo | Video
 type Lens = Back | Front
+type FlashSetting = FlashOff | FlashAuto | FlashOn
 type RequestedLens = AsShown | WantsBack | WantsFront
 type Phase = Off | Starting | Ready | Failed
 type Said = Quiet | NotTaken | NothingRecorded | NotSaved | LightUnchanged
@@ -460,6 +461,9 @@ pure def sometimesReleasedUnderAskAlpha(s: Camera): bool = s.showing and s.cover
 
 ### Mode changes while nothing is being taken
 
+The two modes are drawn as a choice of one, "Photo mode" and "Video mode",
+the one in use marked chosen, as the zoom chips are.
+
 ```quint
 pure def canSetMode(s: Camera, mode: Mode, by: Actor): bool =
   by == Owner and s.showing and not(s.covered) and mode != s.mode and free(s)
@@ -469,6 +473,10 @@ pure def setMode(s: Camera, mode: Mode, by: Actor): Camera = { ...s, mode: mode,
 
 ### Flipping the lens turns the flash off, returns to one time and starts the other lens's preview
 
+The switch is named by the lens a press shows, "Switch to front camera" or
+"Switch to back camera", so the owner, a screen reader and Alpha pressing
+it for the owner each know the lens in use without seeing the viewfinder.
+
 ```quint
 pure def canFlip(s: Camera, by: Actor): bool = by == Owner and ready(s) and free(s)
 
@@ -477,26 +485,37 @@ pure def flip(s: Camera, by: Actor): Done =
     { ...s, lens: if (s.lens == Back) Front else Back, flash: false, flashAuto: false, zoom: oneTime })
 ```
 
-### Photo flash cycles off, auto and on; the back lens lights video with a torch
+### The owner chooses the photo flash off, auto or on, each by its own control; the back lens lights video with a torch
+
+Each setting has a control of its own, named "Flash off", "Flash auto" and
+"Flash on" for a photo and "Light off" and "Light on" for a video, which has
+no auto; the one in use is marked chosen. One press reaches any setting, so
+when the owner asks Alpha to turn the flash on, Alpha presses "Flash on" and
+the flash is on, never left on auto on the way there, and a name is never
+read as both the state and the act.
 
 ```quint
-pure def canToggleFlash(s: Camera, by: Actor): bool = by == Owner and ready(s) and s.lens == Back and (not(recording(s)) or s.film.stage == F::Running)
+pure def flashOf(s: Camera): FlashSetting = if (s.flashAuto) FlashAuto else if (s.flash) FlashOn else FlashOff
 
-pure def toggleFlash(s: Camera, by: Actor): Done =
-  val on = if (s.mode == Video) not(s.flash) else s.flashAuto
-  val automatic = s.mode == Photo and not(s.flash or s.flashAuto)
-  emit(List(SetFlash({ on: on, auto: automatic, video: s.mode == Video })), { ...s, flash: on, flashAuto: automatic })
+pure def lightable(s: Camera, by: Actor): bool = by == Owner and ready(s) and s.lens == Back and (not(recording(s)) or s.film.stage == F::Running)
+
+pure def canChooseFlash(s: Camera, flash: FlashSetting, by: Actor): bool =
+  lightable(s, by) and flash != flashOf(s) and (flash == FlashAuto implies s.mode == Photo)
+
+pure def chooseFlash(s: Camera, flash: FlashSetting, by: Actor): Done =
+  emit(List(SetFlash({ on: flash == FlashOn, auto: flash == FlashAuto, video: s.mode == Video })),
+    { ...s, flash: flash == FlashOn, flashAuto: flash == FlashAuto })
 ```
 
 ### The browser torch changes only when its current back camera confirms the new setting
 
 A browser camera that offers continuous light lets the owner switch it on
-or off in Photo or Video. Only one light change waits on the camera at a
+or off in Photo or Video, by the same two controls, "off" and "on". Only one light change waits on the camera at a
 time. A refusal leaves the last confirmed setting and tells the owner.
 The light lasts with its preview, including a change between Photo and Video.
 
 ```quint
-pure def canToggleTorch(s: Camera, by: Actor): bool = canToggleFlash(s, by) and s.torch.write == 0
+pure def canToggleTorch(s: Camera, by: Actor): bool = lightable(s, by) and s.torch.write == 0
 
 pure def toggleTorch(s: Camera, by: Actor): Done =
   val write = s.torch.issued + 1
@@ -880,7 +899,12 @@ pure def agentAsk(s: Camera, by: Actor): Done =
 
 ### The owner is shown the request only over a live viewfinder, and approves or declines it
 
-A request asked while the preview starts waits for it.
+A request asked while the preview starts waits for it. The request's card
+is the owner's alone: it is left out of what Alpha is told of the screen
+(`spec/app/assistant/context.md`), so Alpha pressing a control of Camera for
+the owner never answers its own request. The shutter is marked as a control
+with a consequence while a press would take a photo or start a recording,
+so such a press waits for the owner's review too.
 
 ```quint
 pure def canAgentShown(s: Camera, by: Actor): bool = G::canReshown(s.agent, by) and ready(s) and chosenLens(s) == s.lens

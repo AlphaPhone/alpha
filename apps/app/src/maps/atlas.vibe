@@ -129,7 +129,10 @@ export service Atlas {
   readonly originsFound: (places: ReadonlyArray<number>) => void
   readonly routed: (ticket: number, ways: ReadonlyArray<Way>) => void
   readonly way: (ticket: number, chosen: number) => Way | undefined
-  readonly located: (here: Here) => void
+  /** Where the phone was last seen, with when that fix was `taken` where the phone said. */
+  readonly located: (here: Here, taken?: number) => void
+  /** When the fix the phone was last seen by was taken, or nothing where it was not said. */
+  readonly seenAt: () => number | undefined
   readonly showMe: () => void
   readonly covered: (ticket: number, coverage: Coverage) => void
   readonly coverage: (ticket: number) => Coverage | undefined
@@ -158,6 +161,7 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
   const handles = new Map<number, string>()
   const tiles = new Map<string, Uint8Array>()
   let next = 1
+  let seen: number | undefined
 
   const change = (patch: Partial<Seen>): void => {
     shelf.update((current) => ({ ...current, ...patch }))
@@ -201,9 +205,11 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
       shelf.update((current) => ({ ...current, ways: boundedMap(current.ways, ticket, ways, maxCached) }))
     },
     way: (ticket: number, chosen: number): Way | undefined => shelf.get().ways.get(ticket)?.[chosen],
-    located(here: Here): void {
+    located(here: Here, taken?: number): void {
+      seen = taken
       change({ here })
     },
+    seenAt: () => seen,
     showMe(): void {
       shelf.update((current) => ({ ...current, showings: current.showings + 1 }))
     },

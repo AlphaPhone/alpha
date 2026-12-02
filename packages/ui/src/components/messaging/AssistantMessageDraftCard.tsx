@@ -21,6 +21,8 @@ export type AssistantMessageDraftCardProps = Pick<AssistantCardFrameProps, "sett
   onBodyChange?: (body: string) => void;
   /** Honest delivery state of this draft revision. */
   status?: MessageDraftStatus;
+  /** The review identifier this card shows, set as `data-alpha-review` while the draft waits to be sent. */
+  review?: string;
   /** Failure or uncertainty detail shown when `status` is `"failed"` or `"unknown"`. */
   error?: string;
   /** Sends this exact draft; offered only while sending is permitted. */
@@ -42,6 +44,7 @@ export function AssistantMessageDraftCard({
   body,
   onBodyChange,
   status = "draft",
+  review,
   error,
   onSend,
   onOpenInApp,
@@ -61,11 +64,14 @@ export function AssistantMessageDraftCard({
       detail={replyContext}
       settled={settled}
       className={className}
+      role="group"
+      aria-label={`${platform} message to ${target}`}
+      data-alpha-review={canSend ? review : undefined}
       actions={
         hasActions ? (
           <>
             {canSend ? (
-              <Button variant="primary" size="sm" loading={sending} disabled={body.trim() === ""} onClick={onSend}>
+              <Button variant="primary" size="sm" data-alpha-review-send="" loading={sending} disabled={body.trim() === ""} onClick={onSend}>
                 Send
               </Button>
             ) : null}

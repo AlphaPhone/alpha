@@ -128,10 +128,10 @@ function carry(fx: Out): Job<Event, LauncherUpdates | KeyValueStore.KeyValueStor
 }
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
-// spec/app/update/index.md, "A restart keeps the installed version, the signing root, the saved offer, the last check, the failed checks and the deferrals, and forgets the permission, the owner's activity, a check or install under way, and the note"
-/** Updates kept before the failed checks were counted: read with one if the last check failed, and none otherwise. */
+// spec/app/update/index.md, "A restart keeps the saved offer, the last check, the failed checks and the deferrals, reads the installed version, the signing root and the permission again, and forgets the owner's activity, a check or install under way, the note and what the channel offered other builds"
+/** Updates kept before the failed checks were counted are read with one if the last check failed, and none otherwise; those kept before other builds' releases were noted are read with none noted. */
 function storedUpdates(key: string, start = Updates.initial) {
-  return Layer.provide(Updates.stored(key, start), filledStore(key, (kept) => ({ misses: kept.checked === "Missed" ? 1 : Updates.initial.misses, ...kept }), Updates.parseState))
+  return Layer.provide(Updates.stored(key, start), filledStore(key, (kept) => ({ misses: kept.checked === "Missed" ? 1 : Updates.initial.misses, others: Updates.initial.others, ...kept }), Updates.parseState))
 }
 
 const machine = reacting({ ...Updates, stored: storedUpdates }, { keep: 1, open: [{ type: "restart" }], carry })
@@ -141,7 +141,7 @@ const names = Layer.provide(updateNames, Layer.effect(KeyValueStore.KeyValueStor
   return KeyValueStore.prefix(try KeyValueStore.KeyValueStore, "alpha/update/")
 }))
 
-// spec/app/update/index.md, "The installed version never goes down, the signing root never changes, and a phone past its first 30 seconds is never starting again"
+// spec/app/update/index.md, "Between restarts the installed version never goes down, the signing root never changes, and a phone past its first 30 seconds is never starting again"
 const phone = started(effect {
   const updates = try Updates.Machine
   const time = try Time
@@ -224,7 +224,7 @@ const activity = started(effect {
     (fact) => contained(updates.send({ type: "observeActivity", activity: fact }), "observing activity for updates"))
 }, "following the owner's activity for updates")
 
-// spec/app/update/index.md, "Alpha checks on its own only while on screen, when a check is due, and never during another check or an install"; spec/app/update/index.md, "An automatic update starts only on screen, with the owner idle, the phone quiet, Android's permission, and an offer from a check that succeeded"
+// spec/app/update/index.md, "Alpha checks on its own only while on screen, once the phone has reported its signing root, when a check is due, and never during another check or an install"; spec/app/update/index.md, "An automatic update starts only on screen, with the owner idle, the phone quiet, Android's permission, and an offer from a check that succeeded"
 export const scheduleAutomaticUpdates = effect {
   const updates = try Updates.Machine
   const time = try Time

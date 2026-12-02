@@ -632,6 +632,19 @@ describe("Clock journeys", () => {
     await second.waitFor(Timers.Machine, (s) => s.items.some((t) => t.status === "Ringing"));
     await second.waitFor(ClockView.Machine, (s) => s.ringingTimer > 0);
     expect(document.querySelector("[role=alertdialog][aria-label='Ringing timer']")).not.toBeNull();
+
+    // spec/app/clock/stopwatch.md, "Syncing from the resident agent admits only a stopwatch that keeps every stopwatch rule": the agent's first stopwatch command, made before this session's sync, is taken, and a restart neither reverts nor overwrites it
+    const agentStarted = { status: "running", startedAtMs: startMs + 100_000, accumulatedMs: 0, laps: [], revision: 1, updatedAtMs: startMs + 100_000 } as const;
+    remote.snapshot = { ...remote.snapshot, version: remote.snapshot.version + 1, stopwatch: agentStarted };
+    await drawn(() => second.runtime.runPromise(syncClockNow()));
+    await second.waitFor(Stopwatch.Machine, (s) => s.status === "Running");
+    await second.close();
+    const third = await mountClock(startMs + 200_000, remote);
+    await drawn(() => third.runtime.runPromise(syncClockNow()));
+    expect({
+      phone: (await third.runtime.runPromise(Stopwatch.Machine.use((m) => m.get()))).status,
+      agent: remote.snapshot.stopwatch,
+    }).toEqual({ phone: "Running", agent: agentStarted });
   });
 
   async function mountWithDailyAlarm(startMs: number, label: string) {

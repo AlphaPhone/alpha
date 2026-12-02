@@ -28,7 +28,7 @@ import { idOf, Pages } from "../src/browser/browser.vibe";
 import browser from "../src/browser/index.tsx";
 import home from "../src/home/index.tsx";
 import messages from "../src/messages/index.tsx";
-import { displayNumber } from "../src/phone/words.ts";
+import { displayNumber, localMidnight, localMinute } from "../src/phone/words.ts";
 import { button, closeAll, drawn, fill, hardware, heard, input, later, only, open, press, shownWords, underAct, until } from "./alpha.tsx";
 import { alphaImage as image } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
@@ -738,6 +738,38 @@ describe("Messages on an Alpha image", () => {
     await press("Ben Ortiz");
     await ready(alpha.runtime, Messages, "another conversation selected", (state) => state.pane === "Conversation" && state.thread !== original.thread && state.page.status === "Loaded");
     expect([await read(), world.telephony.sent]).toEqual([refusal, []]);
+  });
+
+  it('From Home, shares the texts the owner asked about and marks none read (spec/app/messages/index.md, "Story: Ask Alpha about my texts"; spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing")', async () => {
+    const world = image();
+    const now = Date.now();
+    world.telephony.texts.push(
+      { id: 2, thread: 2, address: "+14155550122", box: "inbox", date: now - 1, body: "Lunch at noon?", read: false },
+      { id: 3, thread: 2, address: "+14155550122", box: "sent", date: now, body: "Sure\u202e", read: true },
+    );
+    const alpha = await readyImageWithIdlePhone(world);
+    const read = (asked: { window: "today" | "week" | "all"; unreadOnly?: boolean; person?: string }, approved = true) => executeMedia(alpha,
+      { type: "messages_read_recent", ...asked }, { proposalId: "recent-texts", operationId: "recent-texts", attemptId: 1 }, { current: () => Promise.resolve(approved) });
+    const shared = (answer: unknown) => {
+      const { kind, result } = answer as { kind: string; result?: { status: string; since: string | null; more: boolean; conversations?: ReadonlyArray<{ participant: string; more: boolean; texts: ReadonlyArray<{ direction: string; unread: boolean; body: string }> }> } };
+      return { kind, status: result?.status, since: result?.since?.slice(0, 10), more: result?.more,
+        conversations: result?.conversations?.map((one) => ({ participant: one.participant, more: one.more, texts: one.texts.map((text) => [text.direction, text.unread, text.body]) })) };
+    };
+    const refusal = { kind: "refused", code: NOT_DISPATCHED };
+    const lunch = { participant: "Ben Ortiz", more: false, texts: [["in", true, "Lunch at noon?"], ["out", false, "Sure "]] };
+    const five = { participant: "Maya Chen", more: false, texts: [["in", true, "See you at five"]] };
+    expect(await read({ window: "today" }, false)).toEqual(refusal);
+    expect([shared(await read({ window: "today" })), shared(await read({ window: "all" })), shared(await read({ window: "all", unreadOnly: true })), shared(await read({ window: "week", person: "Ben" })),
+      shared(await read({ window: "all", person: "Nobody" })), world.telephony.texts.map((one) => one.read), world.telephony.sent]).toEqual([
+      { kind: "applied", status: "read", since: localMinute(localMidnight(now)).slice(0, 10), more: false, conversations: [lunch] },
+      { kind: "applied", status: "read", since: undefined, more: false, conversations: [lunch, five] },
+      { kind: "applied", status: "read", since: undefined, more: false, conversations: [{ ...lunch, texts: [lunch.texts[0]] }, five] },
+      { kind: "applied", status: "read", since: localMinute(now - 7 * 24 * 60 * 60 * 1000).slice(0, 10), more: false, conversations: [lunch] },
+      { kind: "applied", status: "not-found", since: undefined, more: undefined, conversations: undefined },
+      [false, false, true], [],
+    ]);
+    world.telephony.sms = "denied";
+    expect(await read({ window: "all" })).toEqual(refusal);
   });
 
   it(`Drafts in the exact Android thread from a reviewed sender, even when another thread has the same number (spec/app/messages/composer.md, "The agent's draft goes into the open conversation's draft only while it is empty, and never sends")`, async () => {

@@ -279,6 +279,7 @@ function Drafts({ runtime, drafts }: { runtime: SlackRuntime; drafts: readonly S
             body={body}
             onBodyChange={draft.phase === "open" && !sending ? (next) => setEdited((current) => ({ ...current, [draft.id]: next })) : undefined}
             status={status}
+            review={draft.id}
             error={error}
             onSend={sending ? () => undefined : draft.phase === "open" && body.trim() !== "" ? approveDraft : undefined}
             onDecline={draft.phase === "open" && !sending

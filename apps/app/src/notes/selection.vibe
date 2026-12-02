@@ -1,5 +1,5 @@
 // spec/app/assistant/index.md, "The agent is told the view, the time zone, the day only from Calendar, and whether something is selected"
-import type { StickyNote } from "@elizaos/plugin-notes-client"
+import type { NoteFolder, StickyNote } from "@elizaos/plugin-notes-client"
 import { Machine as Notes, type Notes as List } from "../../gen/app__notes.effect.vibe"
 import { Machine as Editor, type Editor as Writing } from "../../gen/app__notes__editor.effect.vibe"
 import { Machine as Link, type Dialog } from "../../gen/app__notes__linkNote.effect.vibe"
@@ -62,6 +62,14 @@ export effect function notesSelection(): (RendererNote | undefined)!!NotesSelect
   if (note !== undefined) return { kind: "canonical-note", id: note.id, revision: String(snapshot.version - 1) }
   if (editor.showing || link.showing || voice.showing) return undefined
   return { kind: "canonical-note-source", id: "notes", revision: String(snapshot.version - 1) }
+}
+
+// spec/app/notes/index.md, "The agent proposes a change, one at a time, and only one that makes sense"
+/** The signed-in owner's folders as the phone keeps them now, by id and name: what a turn tells the agent so it can name one. Nothing where no owner is signed in or the folders cannot be read. */
+export effect function noteFoldersTold(): (ReadonlyArray<NoteFolder> | undefined)!!NotesSelection {
+  const identity = ownerAt() catch () => ""
+  if (identity === "") return undefined
+  return try (try NoteContent).keptFolders(identity)
 }
 
 /** Read the exact saved voice note while the same owner and opening remain in front. */

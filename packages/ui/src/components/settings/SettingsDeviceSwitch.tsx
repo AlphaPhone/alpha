@@ -50,7 +50,7 @@ export function SettingsDeviceSwitch({ setting, read, checked, saving, recoverin
   const { title, detail } = settings[setting];
   return (
     <>
-      <SettingsSwitchRow title={title} detail={setting === "ask-first" && read !== "loaded" ? undefined : detail} checked={checked} onCheckedChange={onChange} reading={read === "reading"} locked={read === "failed"} saving={saving} />
+      <SettingsSwitchRow title={title} detail={setting === "ask-first" && read !== "loaded" ? undefined : detail} checked={checked} onCheckedChange={onChange} reading={read === "reading"} locked={read === "failed"} saving={saving} consequence="outward" />
       {onRecover || recovering ? <SettingsRecoverRow store="device-preferences" busy={recovering} onRecover={onRecover} /> : null}
     </>
   );

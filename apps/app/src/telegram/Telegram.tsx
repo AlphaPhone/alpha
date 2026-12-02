@@ -284,6 +284,7 @@ function Proposal({ runtime, shown }: { runtime: TelegramRuntime; shown: Telegra
         target={proposal.title}
         body={proposal.text}
         status="draft"
+        review={`telegram-proposal-${proposal.id}`}
         onSend={() => run(runtime, (desk) => desk.approve())}
         onDecline={() => run(runtime, (desk) => desk.decline())}
       />

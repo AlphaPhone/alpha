@@ -3,6 +3,7 @@ import { alphaNextCommand } from "./alpha-next.ts";
 import { otaCommand } from "./ota/index.ts";
 import { pixelBundleCommand } from "./pixel-bundle.ts";
 import { pixelReleaseCommand } from "./pixel-release.ts";
+import { qaCommand } from "./qa/index.ts";
 import { statusCommand } from "./status.ts";
 
-export const commands: readonly RegisteredCommand[] = [statusCommand, alphaNextCommand, otaCommand, pixelReleaseCommand, pixelBundleCommand];
+export const commands: readonly RegisteredCommand[] = [statusCommand, alphaNextCommand, otaCommand, pixelReleaseCommand, pixelBundleCommand, qaCommand];

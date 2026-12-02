@@ -1,0 +1,35 @@
+// spec/app/reminders/editor.md, "Opening the editor for a new or existing reminder shows its form and resets its draft onto that item's base revision"
+import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import * as Reminders from "../../gen/app__reminders.effect.vibe"
+import * as Editor from "../../gen/app__reminders__editor.effect.vibe"
+import { beginNewReminder } from "./editor.vibe"
+import { EditorDraftShelf, RemindersShelf } from "./shelf.vibe"
+import { DEFAULT_LIST_ID } from "./store.ts"
+
+/**
+ * Show the blank new-reminder form for the agent, in the default list: only where Reminders would let the owner add a
+ * reminder, and never in place of an editor the owner has open on a saved reminder, whose draft is theirs. Whether the
+ * blank form shows; a screen where Reminders is not resident opens nothing.
+ */
+export effect function agentNewReminder(): boolean!! {
+  const here = try Effect.context<never>()
+  const desk = Context.getOption(here, Reminders.Machine)
+  const editor = Context.getOption(here, Editor.Machine)
+  const drafts = Context.getOption(here, EditorDraftShelf)
+  const shelf = Context.getOption(here, RemindersShelf)
+  const kept = Context.getOption(here, KeyValueStore.KeyValueStore)
+  if (Option.isNone(desk) || Option.isNone(editor) || Option.isNone(drafts) || Option.isNone(shelf) || Option.isNone(kept)) return false
+  const shown = try editor.value.get()
+  if (shown.open) return shown.itemId === 0
+  const listId = Math.max(1, shelf.value.store.specIdForList(DEFAULT_LIST_ID))
+  const blank = { listId, hasDue: false, dueDay: 0, hasDueTime: false, dueMinute: 0, repeat: "NoRepeat" as const, priority: "NoPriority" as const }
+  if (!Reminders.canCreateItem(try desk.value.get(), blank)) return false
+  try Effect.provide(beginNewReminder(), Layer.mergeAll(
+    Layer.succeed(Editor.Machine, editor.value),
+    Layer.succeed(EditorDraftShelf, drafts.value),
+    Layer.succeed(RemindersShelf, shelf.value),
+    Layer.succeed(KeyValueStore.KeyValueStore, kept.value),
+  ))
+  const opened = try editor.value.get()
+  return opened.open && opened.itemId === 0
+}

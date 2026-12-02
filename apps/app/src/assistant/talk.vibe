@@ -179,6 +179,8 @@ export interface PostedMessage {
 
 export interface Board {
   draftSeat: DraftSeat | undefined
+  /** Inbox's opener for an email draft the agent just handed over, set while Inbox can be asked. */
+  emailDraftHanded?: (offer: EmailDraftOffer) => void!!
   phoneDrafts: { kind: "encrypted" } | { kind: "temporary"; values: Map<string, string> } | undefined
   snapshot(this: void): Seen
   subscribe(this: void, listener: () => void): () => void

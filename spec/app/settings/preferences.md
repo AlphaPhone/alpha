@@ -18,7 +18,8 @@ alert sounds is offered on the [Developer](./developer.md) page.
 
 Who sends an event matters here: the owner chooses, the phone answers and
 tells Alpha when it starts, comes back or opens Settings, and the agent
-changes nothing. A text size of zero is one the phone has not reported.
+changes only the appearance and the text size, as a step the owner asked it
+for. A text size of zero is one the phone has not reported.
 Beside the device preferences they hold what Alpha last told the phone the
 agent may change in Gmail and Calendar.
 
@@ -43,7 +44,6 @@ type Preferences = {
 
 type Effect =
   KeepTheme({ keep: int, chosen: Theme, chosenLegible: bool })
-  | OpenDisplay
   | SetTextSize({ sizeAsk: int, percent: int })
   | ReadTextSize({ sizeRead: int })
   | ReadDocument({ docRead: int })
@@ -64,10 +64,21 @@ pure val atValues = Set(0, 4000, 20000)
 pure val nowValues = Set(0, 4000, 20000, 40000)
 ```
 
-### Only the owner changes a preference; the agent and the phone cannot
+### The owner changes a preference, the agent only the appearance and the text size, and the phone none
+
+Asked in Ask Alpha for light, dark or the phone's own look, or for larger or
+smaller text, the agent changes it as the owner's own tap in Display would:
+the same choice, kept or applied by the phone the same way, and taken back
+the same way when the phone does not keep it. Legible text, what Alpha asks
+before it acts, what it loads and what it shares stay the owner's alone.
 
 ```quint
 pure def chooses(by: Sender): bool = by == Owner
+
+pure def restyles(by: Sender): bool = by == Owner or by == Agent
+
+pure def lawOnlyTheOwnerAndTheAgentRestyleAndOnlyTheOwnerChooses(by: Sender): bool =
+  (restyles(by) iff (by == Owner or by == Agent)) and (chooses(by) iff by == Owner) and (chooses(by) implies restyles(by))
 
 pure def answers(by: Sender): bool = by == Phone
 ```
@@ -106,7 +117,7 @@ pure def lawTheBarsAreDarkExactlyWhenAlphaIs(theme: Theme, look: Look): bool =
 
 ```quint
 pure def canChooseTheme(s: Preferences, theme: Theme, at: int, by: Sender): bool =
-  chooses(by) and not(T::busy(s.keeping))
+  restyles(by) and not(T::busy(s.keeping))
 
 pure def chooseTheme(s: Preferences, theme: Theme, at: int, by: Sender): Changed =
   val asking = T::ask(s.keeping, at, limit)
@@ -151,19 +162,17 @@ pure def alwaysTheAppearanceShownIsKept(s: Preferences): bool =
   not(T::busy(s.keeping)) implies (s.theme == s.kept and s.legible == s.keptLegible)
 ```
 
-### Asked to change the appearance, the agent opens Display and changes nothing
+### Asked to change the appearance, the agent chooses it as the owner would, and never the legible text
 
-What Ask Alpha does with "Turn on dark mode": the owner then chooses.
+What Ask Alpha does with "Turn on dark mode": the choice shows at once and
+is kept on the phone, and Ask Alpha reports the appearance the phone kept.
 
 ```quint
-pure def canAgentAsksForALook(s: Preferences, by: Sender): bool = by == Agent
+pure def lawTheAgentChoosesALookOnlyWhileNoneIsBeingKept(s: Preferences, theme: Theme, at: int): bool =
+  canChooseTheme(s, theme, at, Agent) iff not(T::busy(s.keeping))
 
-pure def agentAsksForALook(s: Preferences, by: Sender): Changed = { state: s, out: List(OpenDisplay) }
-
-pure def isOpenDisplay(e: Effect): bool = match e { | OpenDisplay => true | _ => false }
-
-pure def stepTheAgentOnlyOpensDisplay(before: Preferences, after: Preferences, out: List[Effect]): bool =
-  out.some(e => isOpenDisplay(e)) implies (after == before and out.length() == 1)
+pure def lawTheAgentNeverSetsLegibleText(s: Preferences, legible: bool, at: int): bool =
+  not(canSetLegible(s, legible, at, Agent))
 ```
 
 ### A dark choice can be kept
@@ -190,7 +199,19 @@ pure val sizes: List[int] = List(75, 100, 115, 130, 150)
 pure val percentValues = Set(0, 90, 100, 150)
 
 pure def canChooseSize(s: Preferences, percent: int, at: int, by: Sender): bool =
-  chooses(by) and sizes.includes(percent) and percent != s.size and not(T::busy(s.sizing))
+  restyles(by) and sizes.includes(percent) and percent != s.size and not(T::busy(s.sizing))
+
+pure def larger(held: int): int = sizes.foldl(0, (found, percent) => if (found == 0 and percent > held) percent else found)
+
+pure def smaller(held: int): int = sizes.foldl(0, (found, percent) => if (percent < held) percent else found)
+
+pure def nearest(percent: int): int =
+  sizes.foldl(100, (found, one) => if ((one - percent) * (one - percent) < (found - percent) * (found - percent)) one else found)
+
+pure def lawAStepOfTextSizeIsTheNextSizeOrNone(percent: int): bool =
+  (larger(percent) == 0 or (sizes.includes(larger(percent)) and larger(percent) > percent))
+  and (smaller(percent) == 0 or (sizes.includes(smaller(percent)) and smaller(percent) < percent))
+  and sizes.includes(nearest(percent))
 
 pure def chooseSize(s: Preferences, percent: int, at: int, by: Sender): Changed =
   val asking = T::ask(s.sizing, at, limit)
