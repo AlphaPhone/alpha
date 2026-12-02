@@ -72,12 +72,12 @@ export async function serveQa(): Promise<void> {
     await agent?.stop();
     fs.rmSync(directory(id), { recursive: true, force: true });
   };
-  async function started(cloudApi: string | undefined): Promise<QaAgent> {
+  const started = async (cloudApi: string | undefined): Promise<QaAgent> => {
     const id = randomBytes(6).toString("hex");
     const running = await startAgent(directory(id), cloudApi === undefined ? cloud : { ...cloud, api: cloudApi }, key, character, false, undefined, timeZone);
     agents.set(id, running);
     return { id, origin: running.origin, token: running.token };
-  }
+  };
   const stopAll = async () => {
     await Promise.allSettled([...agents].map(([id, agent]) => retire(id, agent)));
     await cloud.stop();
