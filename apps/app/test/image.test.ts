@@ -637,6 +637,7 @@ elif a[:3]==["api","-H","Accept: application/octet-stream"]:
 else:
     endpoint=urlsplit(a[1].split("AlphaPhone/alpha/")[1]).path
     if endpoint.startswith("actions/runs/20/attempts/"): emit(dict(state["ci"],run_attempt=int(endpoint.split("/")[-1])))
+    elif endpoint=="actions/runs/22/attempts/1": emit(dict(state["ci"],id=22))
     elif endpoint=="actions/runs/21/attempts/1": emit(state["osCI"])
     elif endpoint.startswith("compare/"):
         older,newer=endpoint.removeprefix("compare/").split("...")
@@ -670,7 +671,8 @@ file.write_text(json.dumps(state))
     const invoke = (...args: string[]) => execFileSync("python3", [place("../../scripts/ci/app_update_producer.py"), ...args], {
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: controller, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: buildAttempt, GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
     });
-    const cut = () => invoke("launcher-cut", "20", "1");
+    const register = (run = "20", attempt = "1") => invoke("launcher-register", run, attempt).trim();
+    const resume = () => invoke("launcher-resume", "30", "1");
     const manual = (): unknown => JSON.parse(invoke("launcher-admit-build", "30", "1", "", "1"));
     const initial = read();
     save({ ...initial, ci: { ...initial.ci, conclusion: "failure" } });
@@ -678,15 +680,18 @@ file.write_text(json.dumps(state))
     save({ ...initial, reservationJob: "queue-candidate" });
     expect(manual()).toMatchObject({ pushRun: "30", version: 1410, sourceSha: sha });
     save(initial);
-    cut();
+    const registered = register();
+    expect(read().dispatched).toEqual([]);
+    expect(register("22")).toBe(registered);
+    resume();
     expect(manual()).toMatchObject({ pushRun: "30", version: 1410, sourceSha: sha });
     const state = read();
     const proof = { schema: "alpha-release-source/v1", ciRun: "20", ciAttempt: 1, pushRun: "30", pushAttempt: 1, sourceSha: sha, version: 1410 };
-    expect(JSON.parse(state.marker)).toEqual(proof);
+    expect([JSON.parse(registered), JSON.parse(state.marker)]).toEqual([proof, proof]);
     expect(JSON.parse(invoke("launcher-verify-release-source", write(directory, "source.json", proof)))).toEqual(proof);
     expect(state.dispatched).toEqual([{ operation: "prepare", "ci-run": "20", "ci-attempt": "1", candidate: "30", attempt: "1" }]);
     const waiting = { ...state, runs: [{ ...run(40, "release", "workflow_dispatch"), status: "in_progress", conclusion: null, display_title: "Launcher prepare for CI 20" }] };
-    save(waiting); cut();
+    save(waiting); resume();
     expect(read().dispatched).toHaveLength(1);
     save({ ...read(), canReadDrafts: false });
     invoke("launcher-auto-deliver", "30", "1", "20", "1", "40", "1", "d".repeat(64));
@@ -731,7 +736,7 @@ file.write_text(json.dumps(state))
     expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/outside main history/);
     controller = sha;
     save(prepared);
-    cut();
+    resume();
     expect(read().dispatched[1]).toMatchObject({ operation: "deliver", candidate: "40", "plan-sha256": planDigest });
     const delivered = read();
     buildAttempt = "2";
@@ -739,17 +744,19 @@ file.write_text(json.dumps(state))
     expect(read().dispatched[1]).toMatchObject({ operation: "prepare", candidate: "30" });
     buildAttempt = "1";
     const signed = { ...delivered, runs: [{ ...run(50, "release", "workflow_dispatch"), display_title: "Launcher deliver for CI 20" }] };
-    save(signed); cut();
-    invoke("launcher-cut", "20", "2");
+    save(signed); resume();
+    expect(register("20", "2")).toBe(registered);
+    resume();
     expect([read().dispatched.length, JSON.parse(read().marker)]).toEqual([2, proof]);
     save({ ...signed, tags: [{ ref: "refs/tags/alpha-v1410" }], tagSha: "b".repeat(40) });
-    expect(cut).toThrow(/another commit/);
+    expect(register).toThrow(/another commit/);
     save({ ...signed, tags: [], ci: { ...signed.ci, conclusion: "failure" } });
-    expect(cut).toThrow(/did not succeed/);
+    expect(register).toThrow(/did not succeed/);
     save({ ...signed, tags: [], ci: { ...signed.ci, event: "pull_request" } });
-    expect(cut).toThrow(/main push CI/);
-    save({ ...signed, tags: [], releases: [{ ...signed.releases[0], draft: false }] });
-    cut();
+    expect(register).toThrow(/main push CI/);
+    save({ ...signed, tags: [], releases: [{ ...signed.releases[0], draft: false }], runs: [] });
+    expect(register()).toBe("");
+    resume();
     expect([read().releases.length, read().dispatched.length]).toEqual([1, 2]);
   });
 

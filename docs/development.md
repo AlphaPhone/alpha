@@ -194,6 +194,11 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
 4. Record the exact output image link and ID in the main-only `release` environment.
    Preserve its required reviewers. When the AOSP/Eliza pin, the offline dependencies,
    or trusted tools change, bake a new version and enroll the reviewed image.
+   Before approving a build on a new SDK pin, compare `eliza.lock.json` at the image's
+   recorded Alpha bake commit with the selected product and signing controller pins.
+   [Guest preparation](../.github/actions/pixel-vm/guest.sh) requires the exact SDK
+   commit already present in `/srv/eliza`. Confirm `PIXEL_RELEASE_IMAGE` and
+   `PIXEL_RELEASE_IMAGE_ID` match the new `READY` image and the reviewed Terraform outputs.
 
 On the Linux computer holding the source, set `INPUT_ROOT` to the mount point of
 the prepared ext4 disk and run this from the reviewed Alpha checkout. The first
@@ -299,11 +304,24 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    in its private receipt. Keep the CI, release, prepare and delivery run IDs
    and attempts with the release. A newer main commit has its own reservation.
 2. On a phone, voice-qualify those exact bytes. Record the APK SHA-256 and every required
-   Cartesia check in the HTTPS qualification record. Run `publish` on `main` with the
-   delivery run ID and evidence URL, approve it, and read back the public launcher manifest.
-   Phones on v1174 take this launcher once through **Settings → General → Install update**.
-   Subsequent releases can install in the background when the phone has silent-update
-   authority and meets the [device conditions](../spec/app/update/index.md).
+   Cartesia check in the HTTPS qualification record. For the candidate that fixes the resident-agent handoff in [#1997](https://github.com/AlphaPhone/alpha/issues/1997),
+   upgrade a separate QA phone to the privately signed candidate with its data intact.
+   Check the installation identity and local preferences, power
+   the phone off and on, and open Alpha again. Verify Home responds on the first launch.
+   Start the agent locally, sign in to an Alpha account, and send and receive a test
+   message in an operator-controlled test conversation on each service (Slack and Telegram). Record the starting version,
+   candidate APK digest and observed results. [Upgrade paths](https://github.com/AlphaPhone/alpha/issues/2077)
+   · [Physical QA handoff](https://github.com/AlphaPhone/alpha/issues/2146)
+   · [Integration checks](https://github.com/AlphaPhone/alpha/issues/1997)
+
+   Run `publish` on `main` with the delivery run ID and evidence URL, approve it, and
+   read back the public launcher manifest. Phones on v1174 take this launcher once
+   through **Settings → General → Install update**. Subsequent releases can install
+   in the background when the phone has silent-update authority and meets the
+   [device conditions](../spec/app/update/index.md). Keep the enrolled QA phone on
+   its existing launcher until it receives that public background update. Record both
+   versions, the installed APK digest, HOME owner, any consent prompt and the cold Home
+   launch. [Wireless update handoff](https://github.com/AlphaPhone/alpha/issues/889)
 3. Open the automatically queued **release-pixel** run. It verifies the publication,
    current stable manifest, private receipt, and candidate ancestry. Approve **build** on
    the reviewed main SHA and enrolled image. A longer build may request a **finish-build**
@@ -421,9 +439,9 @@ only wrote the original `release-ledger`, add `-f delivery_run="$DELIVERY_RUN"`.
 first, successful publication attempt and the matching private signed delivery. The
 workflow checks the live public APK digest, the published ledger and the exact delivery.
 
-For the first combined production release, finish the four physical recovery
-drills, qualify the protected Pixel output and set `PIXEL_RUN` to its
-GitHub run ID. Use `PIXEL_ATTEMPT` for the run attempt that admitted the
+For the first combined production release, follow the [two-build recovery procedure in #673](https://github.com/AlphaPhone/alpha/issues/673).
+After the four physical drills pass, set `PIXEL_RUN` to the run that produced
+the tested newer OTA (B). Use `PIXEL_ATTEMPT` for the run attempt that admitted the
 launcher and `SIGN_ATTEMPT` for its successful signing attempt. They may
 differ after rerunning a failed job. Dispatch the OS publication and approve
 the protected job.
@@ -440,26 +458,24 @@ publication run. It resumes the original draft and verifies assets already
 uploaded. For a subsequent enrolled build, the signing workflow queues OS
 publication from its protected receipt.
 
-**Existing v1294 Pixel run.** [Run 46800128415](https://github.com/AlphaPhone/alpha/actions/runs/46800128415)
-started on the earlier workflow. Merging the versioned release workflow cannot
-add a `release-downloads` job to that run. After its protected production
-signature and the four physical drills, use the standalone OS path below.
-Set `PIXEL_ATTEMPT` to the original admission attempt printed in its
-`pixel-sign-<attempt>` artifact name. Set `REVIEWED_MAIN_SHA` to the full
+**Legacy v1294 publication.** [Run 46800128415](https://github.com/AlphaPhone/alpha/actions/runs/46800128415)
+can supply the retained baseline (A) once signed. It predates `release-downloads`.
+After the four physical drills pass, use the standalone OS path below. Set
+`TESTED_PIXEL_RUN` to B's run ID and `TESTED_PIXEL_ATTEMPT` to B's admission
+attempt from its `pixel-sign-<attempt>` artifact name. Set `REVIEWED_MAIN_SHA` to the full
 reviewed publishing commit currently on `main`, including the drill records.
 The qualified release owner runs:
 
 ```sh
 (
   set -eu
-  PIXEL_RUN=46800128415
   receipts=$(mktemp -d)
-  gh run download "$PIXEL_RUN" --repo AlphaPhone/alpha \
-    -n "pixel-sign-$PIXEL_ATTEMPT" -D "$receipts"
+  gh run download "$TESTED_PIXEL_RUN" --repo AlphaPhone/alpha \
+    -n "pixel-sign-$TESTED_PIXEL_ATTEMPT" -D "$receipts"
   signed="$receipts/sign-receipt.json"
   test "$REVIEWED_MAIN_SHA" = "$(gh api repos/AlphaPhone/alpha/commits/main --jq .sha)"
   gh workflow run release-os-ota-publish.yml --repo AlphaPhone/alpha --ref main \
-    -f workflow_commit="$REVIEWED_MAIN_SHA" -f asset_name="alpha-os-$PIXEL_RUN-$PIXEL_ATTEMPT.zip" \
+    -f workflow_commit="$REVIEWED_MAIN_SHA" -f asset_name="alpha-os-$TESTED_PIXEL_RUN-$TESTED_PIXEL_ATTEMPT.zip" \
     -f signed_ota_object="$(jq -er .ota.object "$signed")" \
     -f signed_ota_generation="$(jq -er .ota.generation "$signed")" \
     -f signed_ota_sha256="$(jq -er .ota.sha256 "$signed")"

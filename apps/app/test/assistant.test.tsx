@@ -183,10 +183,12 @@ async function acrossChats(opened: Opened, inNew: readonly string[], checkNew: (
   const { alpha, runtime } = opened;
   await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "start", replying: false, holding: false })));
   await until(alpha, runtime, Chats, (s) => s.chosen === 2 && s.page.status === "Loaded");
+  await until(alpha, runtime, Composer, (s) => s.binding.conversation === 2 && s.slot === "Open");
   for (const prompt of inNew) await sendTurn(opened, prompt);
   await checkNew();
   await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "choose", conversation: 1, replying: false, holding: false })));
   await until(alpha, runtime, Chats, (s) => s.chosen === 1 && s.page.status === "Loaded");
+  await until(alpha, runtime, Composer, (s) => s.binding.conversation === 1 && s.slot === "Open");
   await sendTurn(opened, backInFirst);
 }
 

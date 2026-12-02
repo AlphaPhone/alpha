@@ -423,7 +423,7 @@ def resume_launcher(source, exclude_run=None):
     dispatch_stage("prepare", source, {"candidate": source["pushRun"], "attempt": str(source["pushAttempt"])})
 
 
-def cut_launcher(ci_run, ci_attempt):
+def register_launcher(ci_run, ci_attempt):
     ci = green_ci(ci_run, ci_attempt, wait=True)
     release_ancestor(ci["head_sha"], os.environ["GITHUB_SHA"])
     query = urlencode({"event": "push", "branch": "main", "head_sha": ci["head_sha"]})
@@ -439,8 +439,7 @@ def cut_launcher(ci_run, ci_attempt):
     require(source["sourceSha"] == ci["head_sha"], "Release reservation differs from the successful CI commit")
     source, draft = draft_record({**source, "pushAttempt": int(source["pushAttempt"]), "schema": "alpha-release-source/v1",
                                   "ciRun": ci_run, "ciAttempt": int(ci_attempt)}, create=True)
-    if draft:
-        resume_launcher(source)
+    return source if draft else None
 
 
 def checked_push_ci(source, ci_run, ci_attempt):
@@ -736,8 +735,17 @@ def launcher_command(argv):
     if argv[0] == "launcher-verify-release-source" and len(argv) == 2:
         print(json.dumps(verify_release_source(decode(Path(argv[1]).read_bytes()))))
         return
-    if argv[0] == "launcher-cut" and len(argv) == 3:
-        cut_launcher(*argv[1:])
+    if argv[0] == "launcher-register" and len(argv) == 3:
+        source = register_launcher(*argv[1:])
+        if source:
+            print(json.dumps(source))
+        return
+    if argv[0] == "launcher-resume" and len(argv) == 3:
+        push = launcher_source(*argv[1:])
+        release_ancestor(push["sourceSha"], os.environ["GITHUB_SHA"])
+        source, draft = draft_record(push)
+        if draft:
+            resume_launcher(source)
         return
     if argv[0] == "launcher-admit-build" and len(argv) == 5:
         print(json.dumps(admit_build_source(*argv[1:])))

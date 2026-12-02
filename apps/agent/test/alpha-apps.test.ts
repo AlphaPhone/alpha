@@ -28,6 +28,15 @@ const emptyMessage = (text: string, metadata?: Record<string, unknown>) =>
 
 const emptyState = {} as unknown as NonNullable<Parameters<AgentAction["handler"]>[2]>;
 
+function settingsFake() {
+  const settings = new Map<string, string | boolean | null>();
+  return {
+    settings,
+    setSetting: (key: string, value: string | boolean | null) => { settings.set(key, value); },
+    getSetting: (key: string) => settings.get(key),
+  };
+}
+
 function reloadAfterDamage(dir: string, name: "clock.json" | "reminders.json", damaged: string) {
   const appsDir = path.join(dir, "alpha-apps");
   fs.writeFileSync(path.join(appsDir, name), damaged);
@@ -1289,7 +1298,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         return { id, ok: true, text: `local-reply-${localCalls}`, finishReason: "stop" };
       },
       async ({ dir, sock }) => {
-        const settings = new Map<string, string | boolean | null>();
+        const { settings, ...settingAccess } = settingsFake();
         const registered: { modelType: string; provider: string; priority: number; handler: (rt: unknown, p: unknown) => Promise<unknown> }[] = [];
         const fakeRuntime = {
           registerModel: (
@@ -1300,10 +1309,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ) => {
             registered.push({ modelType, provider, priority, handler });
           },
-          setSetting: (key: string, value: string | boolean | null) => {
-            settings.set(key, value);
-          },
-          getSetting: (key: string) => settings.get(key),
+          ...settingAccess,
         };
 
         let cloudCalls = 0;
@@ -1360,13 +1366,12 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
   it("keeps a local-mode turn off Cloud when the phone gave the agent no local transport, and unpins in cloud mode (spec/agent/index.md, \"In local mode a text turn is answered on the phone or not at all\")", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-no-transport-"));
     try {
-      const settings = new Map<string, string | boolean | null>();
+      const { settings, ...settingAccess } = settingsFake();
       const registered: { modelType: string; provider: string }[] = [];
       let cloudCalls = 0;
       const fakeRuntime = {
         registerModel: (modelType: string, _handler: unknown, provider: string) => { registered.push({ modelType, provider }); },
-        setSetting: (key: string, value: string | boolean | null) => { settings.set(key, value); },
-        getSetting: (key: string) => settings.get(key),
+        ...settingAccess,
       };
       fakeRuntime.registerModel("TEXT_SMALL", undefined, "eliza-cloud");
       const dispatch = () => {
@@ -1427,10 +1432,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         activeStatus: "idle",
       });
 
-      const settings = new Map<string, string | boolean | null>();
-      envOverride.bindRuntime({
-        setSetting: (key: string, value: string | boolean | null) => { settings.set(key, value); },
-      });
+      const { settings, setSetting } = settingsFake();
+      envOverride.bindRuntime({ setSetting });
       expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("");
 
       const activated = await envOverride.activate("gemma-4-e2b-it-q4");
