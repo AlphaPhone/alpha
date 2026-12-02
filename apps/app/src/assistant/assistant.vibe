@@ -355,7 +355,7 @@ function observed(
   const section = Pages.selectionOf(context.section)
   const sensitive = context.sensitive || !shareAllowed
   const timeZone = Locator.zoneOf(context.zone, "", "", zone())
-  const selectedObject = sensitive ? undefined : front?.selection ?? (section === "" ? selected : { kind: "settings", id: section })
+  const selectedObject = sensitive ? undefined : front?.selection ?? (selected?.kind === "settings" ? selected : section === "" ? selected : { kind: "settings", id: section })
   const carriesEmail = Locator.sendsReviewedEmail(email !== undefined, email !== undefined, told)
   const carriesTranscript = Locator.sendsVoiceNoteTranscript(useTranscript, selectedObject?.kind === "canonical-note", sensitive, told)
   const carriesChatHeight = chatHeight !== undefined && Locator.sendsChatHeight(!sensitive, told)
@@ -813,8 +813,13 @@ effect function settleReplied(input: {
     if (eligible && ranDirect(result.reply.actionResults)) openAsked = Effect.asVoid(review.openAsked(enrolled, result.reply.userMessageId, result.reply.actionResults, continued))
     if (board.lastSentId === result.clientMessageId && (try conversation.get()).context.revision === context.revision
       && (try history.get()).chosen === chosen) {
-      const deciding = board.snapshot().media.filter((card) => card.decision === "Deciding")
-      board.change({ media: [...deciding, ...media.filter((card) => !deciding.some((held) => held.id === card.id && held.digest === card.digest))] })
+      const kept = board.snapshot().media.filter((card) =>
+        card.decision === "Deciding" || (card.conversation === chosen && card.revision === context.revision && card.operation.type === "browser_navigate"))
+      const refreshed = kept.map((card) =>
+        card.decision !== "Deciding" && card.operation.type === "browser_navigate"
+        && media.some((next) => next.id === card.id && next.digest === card.digest)
+          ? (card.reasked ? card : { ...card, reasked: true }) : card)
+      board.change({ media: [...refreshed, ...media.filter((card) => !kept.some((held) => held.id === card.id && held.digest === card.digest))] })
     }
   }
   if (continueFiles !== undefined) try views.hold(ticket, { asked, continueFiles })
@@ -1017,7 +1022,11 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         if (fullText !== "") preview(fullText, false)
       },
     }
-    board.change({ media: board.snapshot().media.filter((card) => card.decision === "Deciding"), mediaNotes: standing(board.snapshot().mediaNotes) })
+    board.change({
+      media: board.snapshot().media.filter((card) =>
+        card.decision === "Deciding" || (card.conversation === chats.chosen && card.revision === context.revision && card.operation.type === "browser_navigate")),
+      mediaNotes: standing(board.snapshot().mediaNotes),
+    })
     const views = try Views
     const asked = try views.begin()
     // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"

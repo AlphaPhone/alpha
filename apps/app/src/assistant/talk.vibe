@@ -14,6 +14,7 @@ import { contained } from "../runtime/index.vibe"
 import type { CommsPrompt } from "../comms/index.vibe"
 import type { NoteTranscript } from "../notes/selection.vibe"
 import type { RecordingSummary } from "./recording-summary.vibe"
+import { sameBrowserPage } from "./words.ts"
 
 export type PhotoDraft =
   | { readonly kind: "ViewedPhoto"; readonly close: void!! }
@@ -296,16 +297,28 @@ import { unkept } from pure
 
 // spec/app/assistant/cards.md, "At most one pending open-page review waits in a conversation, and asking for the same page again keeps its card"
 function singlePendingPagePerChat(media: ReadonlyArray<MediaCard>): ReadonlyArray<MediaCard> {
-  const latestPage = new Map<number, number>()
-  for (let at = 0; at < media.length; at += 1) {
-    const card = media[at]
-    if (card !== undefined && card.decision !== "Deciding" && card.operation.type === "browser_navigate") latestPage.set(card.conversation, at)
+  const kept: MediaCard[] = []
+  for (const card of media) {
+    if (card.decision === "Deciding" || card.operation.type !== "browser_navigate") {
+      kept.push(card)
+      continue
+    }
+    const priorIndex = kept.findIndex((one) =>
+      one.conversation === card.conversation && one.decision !== "Deciding" && one.operation.type === "browser_navigate")
+    const prior = priorIndex >= 0 ? kept[priorIndex] : undefined
+    if (prior === undefined || prior.operation.type !== "browser_navigate") {
+      kept.push(card)
+      continue
+    }
+    const same = prior.revision === card.revision && sameBrowserPage(prior.operation.url, card.operation.url)
+    const choice = pageReviewChoice(true, false, same)
+    if (choice === "ReusePageCard") kept[priorIndex] = prior.reasked ? prior : { ...prior, reasked: true }
+    else if (choice === "ReplacePageCard") {
+      kept.splice(priorIndex, 1)
+      kept.push(card)
+    }
   }
-  return media.filter((card, at) => {
-    if (card.decision === "Deciding" || card.operation.type !== "browser_navigate") return true
-    const newest = latestPage.get(card.conversation)
-    return newest === undefined || newest === at || pageReviewChoice(true, false, false) !== "ReplacePageCard"
-  })
+  return kept
 }
 
 function emptySeen(titles: ReadonlyMap<number, string> = new Map(), emailDrafts: ReadonlyArray<EmailDraftOffer> = []): Seen {

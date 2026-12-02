@@ -7,6 +7,7 @@ import { screenViews } from "../../gen/app__assistant.effect.vibe"
 import { resent } from "../../gen/app__assistant__context.effect.vibe"
 import type { Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe"
 import { type Detent, Machine as Shell, type View, parseEvent } from "../../gen/app__shell.effect.vibe"
+import { Machine as Layers, listed as layerListed } from "../../gen/app__shell__layers.effect.vibe"
 import { opensWithoutCard } from "../../gen/app__browser.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import { readOperation } from "@elizaos/agent"
@@ -14,6 +15,7 @@ import { Agent, AgentPages, type AgentPage, ask, dismissOverlayHost, openAppViaO
 import { agentOpen, mayAgentOpen } from "../notes/agent.vibe"
 import { contained, started } from "../runtime/index.vibe"
 import { currentSurface } from "../surface.ts"
+import { accountLayerId } from "./account-context.ts"
 
 module web {
   /** A fresh id for this page as a renderer of the agent's views. @throws {never} */
@@ -328,6 +330,11 @@ effect function inTab<R>(handoff: Handoff, front: boolean!!R) {
     return try contained(view.value.send({ type: "selectTab", tab }), "showing the Clock tab a reply named")
   }
   const section = settingsSections.get(viewId)
+  if (section === undefined && viewId !== "settings") return true
+  const layers = Context.getOption(try Effect.context<never>(), Layers)
+  if (Option.isSome(layers) && layerListed(try layers.value.get(), accountLayerId)) {
+    try contained(layers.value.send({ type: "closeLayer", id: accountLayerId }), "closing Account to show Settings")
+  }
   if (section === undefined) return true
   const settings = Context.getOption(try Effect.context<never>(), Pages.Machine)
   if (Option.isNone(settings)) return false
