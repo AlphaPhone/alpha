@@ -67,7 +67,7 @@ export function CommsTarget({ runtime, placement }: {
   const lower = { type: "goBack" } as const;
   const end = { type: "endAsked", callId: call?.id ?? "" } as const;
   return (
-    <div aria-label="Current view" className="flex h-13 items-center gap-1 border-b border-border bg-background px-3">
+    <div aria-label="Current view" className="flex h-[calc(var(--alpha-safe-top,0px)+3.25rem)] items-center gap-1 border-b border-border bg-background px-3 pt-[var(--alpha-safe-top)]">
       <Button variant="ghost" className="min-w-0 flex-1 justify-start" disabled={!shell.can(lower)} onClick={() => { if (shell.can(lower)) void shell.send(lower); }}>
         {shouldShowCall ? <Phone /> : person === "" ? null : <CallAvatar name={person} />}
         <span className="min-w-0 flex-1 truncate text-left">{shouldShowCall ? "Ongoing call" : person === "" ? view : `${person} · ${view}`}</span>
