@@ -71,6 +71,8 @@ export interface AccountScene {
   agentFailure: "storage" | undefined;
   agentStartFailuresLeft: number;
   agentStopRefused: boolean;
+  holdAgentStop?: Promise<void>;
+  emitSignInSettledOnVerify?: boolean;
   retainedRecords: number;
   archivedRecords: number;
   emitSignInSettled?: (receipt: unknown) => void;
@@ -443,7 +445,11 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
             return Promise.resolve({ request: requestCounter, attempt, verdict: "account-confirmed" as const });
           }
           scene.signedIn = true;
-          return Promise.resolve({ request: requestCounter, attempt, verdict: "signed-in-as" as const, credentialId: scene.credentialId, google: "not-requested" as const });
+          const receipt = { request: requestCounter, attempt, verdict: "signed-in-as" as const, credentialId: scene.credentialId, google: "not-requested" as const };
+          if (scene.emitSignInSettledOnVerify) {
+            emit("signInSettled", receipt);
+          }
+          return Promise.resolve(receipt);
         };
         if (method !== undefined || entry.secondFactorPending) {
           if (String(code) !== scene.expectedSecondCode) {
@@ -550,6 +556,15 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       stop: () => {
         const answered = currentStatus();
         if (scene.agentStopRefused) return Promise.resolve(answered);
+        const held = scene.holdAgentStop;
+        scene.holdAgentStop = undefined;
+        if (held !== undefined) {
+          void held.then(() => {
+            scene.agentState = "stopped";
+            emit("status", currentStatus());
+          });
+          return Promise.resolve(answered);
+        }
         scene.agentState = "stopped";
         emit("status", currentStatus());
         return Promise.resolve(answered);
