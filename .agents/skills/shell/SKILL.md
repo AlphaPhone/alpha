@@ -131,17 +131,51 @@ not the studio, which prints the `http://localhost` address it serves at:
 must hold in every state the page reaches goes in `test/bombadil.ts`
 ([SPEC.md, "Exploring the page"](../../../SPEC.md#exploring-the-page)).
 
-`pnpm dev` serves on `localhost` only. To try the page on a phone, a
-scaffolded project's `pnpm cli device` builds what the app uses, serves it
-with Vite on the local network, and prints its address and a QR code; the
-phone, on the same Wi-Fi, reloads each component as it is saved, as the
-browser does. A project without that command (an example, or one scaffolded
-before it) gets the same from `pnpm exec vite --host` in the app's
-directory, after `pnpm build` of what it uses. While either runs, anyone on
-that network can open the server and read the project's files through it.
-A module that exports a component exports nothing else, or Fast Refresh
-reloads the whole page: the lint's `react-refresh/only-export-components`
-says so.
+`pnpm dev` serves on `localhost` only. Apps include `...vibestackVite()` from
+`vibestack/vite` in `vite.config.ts` (`vibelangHmrGuard` to preserve React Fast
+Refresh on `.tsx`/`.ts`/`.json` edits outside `.vibe` imports, `designTokens`
+to rebuild `generated/{tokens,theme}.css` live when `tokens.json` changes, and
+`mobileHmr` for `.local` host/Capacitor CORS defaults, safe-area-padded
+`<vite-error-overlay>`, wake-epoch reconnect checks, and dep pre-bundling).
+Keep `viewport-fit=cover` in `index.html` and use `--safe-top` /
+`--safe-bottom` / `--safe-left` / `--safe-right` (or Tailwind `*-safe-*`
+spacing utilities) from `@repo/design-system`.
+
+A module that exports a component exports nothing else, or Fast Refresh reloads
+the whole page: the lint's `react-refresh/only-export-components` enforces it.
+In `src/main.tsx`, preserve `createRoot` on `import.meta.hot.data` and call
+`runtime.dispose()` inside `import.meta.hot.dispose` so HMR never duplicates
+roots or leaks Effect fibers, SSE streams, or locks. For native Capacitor
+bridges: wrap `plugin.addListener(...)` + `Scope.addFinalizer(() => handle.remove())`
+inside `uninterruptible`, and cache `registerPlugin` proxies on `globalThis`
+(keyed with `Symbol.for(...)`) so HMR never double-registers plugins or drops
+native listeners.
+
+To run on an attached phone over USB or Wi-Fi with hot reload, use a scaffolded
+project's `pnpm cli device`:
+- Reuses an already-running app server before building; otherwise runs `//#gen`
+  plus `^build`, watches `spec/` (`--no-watch-spec` to disable), and starts Vite.
+- `--mode auto` (default) sets up Android `adb reverse` (for Vite and local
+  `server.proxy` ports, tracking USB replug and removing mappings on exit),
+  detects booted iOS Simulators (`--open-sim` opens them) and physical iOS
+  devices over Bonjour `.local`, and serves LAN Wi-Fi (`--https` generates a
+  local self-signed cert for Secure Context on iOS/LAN).
+- `--mode usb` binds `127.0.0.1` only and works offline with zero LAN exposure.
+- On a thin `vibestack-remote` laptop without local `vite`, `pnpm cli device`
+  attaches to the forwarded `localhost` port from remote `pnpm dev` and applies
+  `adb reverse` locally.
+- For Capacitor apps, use a **Dev Shell APK/IPA** in local dev: hash native
+  inputs (`android/`/`ios/`, manifests, native deps) and rebuild native binaries
+  only when those change; point debug-only `server.url` at
+  `http://localhost:<port>` (Android `adb reverse` / iOS Simulator) or
+  `https://<mac>.local:<port>` (physical iOS), keeping cleartext localhost
+  exemptions strictly in `src/debug/res/xml/network_security_config.xml` so
+  release builds stay HTTPS-only. When native code does change, keep Gradle's
+  daemon, parallel execution, build/configuration cache, single active ABI
+  (`-Pandroid.injected.build.abi=<abi>`), and `adb install -r -d --fastdeploy`
+  enabled on Android; on iOS pass `-derivedDataPath`, `ONLY_ACTIVE_ARCH=YES`,
+  `DEBUG_INFORMATION_FORMAT=dwarf`, `SWIFT_COMPILATION_MODE=incremental`,
+  `COMPILER_INDEX_STORE_ENABLE=NO`, and install/launch via `xcrun devicectl`.
 
 ## Building, running and testing
 

@@ -32,7 +32,7 @@
     "test:models": "node vibestack/spec.ts tasks check",
     "typecheck": "vibelang --noEmit -p tsconfig.json",
     "lint": "node vibestack/spec.ts tasks //#lint:js //#lint:css",
-    "lint:js": "eslint --max-warnings 0 --ignore-pattern \"apps/**\" --ignore-pattern \"packages/**\" . && eslint --max-warnings 0 packages && eslint --max-warnings 0 --ignore-pattern \"apps/app/**\" apps && eslint --max-warnings 0 apps/app",
+    "lint:js": "eslint --max-warnings 0 --cache --cache-location .cache/eslint/root --ignore-pattern \"apps/**\" --ignore-pattern \"packages/**\" . && eslint --max-warnings 0 --cache --cache-location .cache/eslint/packages packages && eslint --max-warnings 0 --cache --cache-location .cache/eslint/apps --ignore-pattern \"apps/app/**\" apps && eslint --max-warnings 0 --cache --cache-location .cache/eslint/app apps/app",
     "lint:css": "stylelint \"**/*.css\" --allow-empty-input",
     "analyze": "knip && madge --circular vibestack packages apps && jscpd .",
     "quick": "node vibestack/spec.ts tasks typecheck test //#lint:js //#lint:css",
@@ -143,6 +143,7 @@
     "./eslint": "./vibestack/eslint.ts",
     "./chromium": "./vibestack/chromium.ts",
     "./config": "./vibestack/config.ts",
+    "./vite": "./vibestack/vite.ts",
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -160,6 +161,7 @@
       "./eslint": "./dist/eslint.js",
       "./chromium": "./dist/chromium.js",
       "./config": "./dist/config.js",
+      "./vite": "./dist/vite.js",
       "./package.json": "./package.json"
     }
   }
