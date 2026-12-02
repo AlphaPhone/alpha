@@ -421,9 +421,9 @@ only wrote the original `release-ledger`, add `-f delivery_run="$DELIVERY_RUN"`.
 first, successful publication attempt and the matching private signed delivery. The
 workflow checks the live public APK digest, the published ledger and the exact delivery.
 
-For the first combined production release, finish the four physical recovery
-drills, qualify the protected Pixel output and set `PIXEL_RUN` to its
-GitHub run ID. Use `PIXEL_ATTEMPT` for the run attempt that admitted the
+For the first combined production release, follow the [two-build recovery procedure in #673](https://github.com/AlphaPhone/alpha/issues/673).
+After the four physical drills pass, set `PIXEL_RUN` to the run that produced
+the tested newer OTA (B). Use `PIXEL_ATTEMPT` for the run attempt that admitted the
 launcher and `SIGN_ATTEMPT` for its successful signing attempt. They may
 differ after rerunning a failed job. Dispatch the OS publication and approve
 the protected job.
@@ -440,26 +440,24 @@ publication run. It resumes the original draft and verifies assets already
 uploaded. For a subsequent enrolled build, the signing workflow queues OS
 publication from its protected receipt.
 
-**Existing v1294 Pixel run.** [Run 46800128415](https://github.com/AlphaPhone/alpha/actions/runs/46800128415)
-started on the earlier workflow. Merging the versioned release workflow cannot
-add a `release-downloads` job to that run. After its protected production
-signature and the four physical drills, use the standalone OS path below.
-Set `PIXEL_ATTEMPT` to the original admission attempt printed in its
-`pixel-sign-<attempt>` artifact name. Set `REVIEWED_MAIN_SHA` to the full
+**Legacy v1294 publication.** [Run 46800128415](https://github.com/AlphaPhone/alpha/actions/runs/46800128415)
+can supply the retained baseline (A) once signed. It predates `release-downloads`.
+After the four physical drills pass, use the standalone OS path below. Set
+`TESTED_PIXEL_RUN` to B's run ID and `TESTED_PIXEL_ATTEMPT` to B's admission
+attempt from its `pixel-sign-<attempt>` artifact name. Set `REVIEWED_MAIN_SHA` to the full
 reviewed publishing commit currently on `main`, including the drill records.
 The qualified release owner runs:
 
 ```sh
 (
   set -eu
-  PIXEL_RUN=46800128415
   receipts=$(mktemp -d)
-  gh run download "$PIXEL_RUN" --repo AlphaPhone/alpha \
-    -n "pixel-sign-$PIXEL_ATTEMPT" -D "$receipts"
+  gh run download "$TESTED_PIXEL_RUN" --repo AlphaPhone/alpha \
+    -n "pixel-sign-$TESTED_PIXEL_ATTEMPT" -D "$receipts"
   signed="$receipts/sign-receipt.json"
   test "$REVIEWED_MAIN_SHA" = "$(gh api repos/AlphaPhone/alpha/commits/main --jq .sha)"
   gh workflow run release-os-ota-publish.yml --repo AlphaPhone/alpha --ref main \
-    -f workflow_commit="$REVIEWED_MAIN_SHA" -f asset_name="alpha-os-$PIXEL_RUN-$PIXEL_ATTEMPT.zip" \
+    -f workflow_commit="$REVIEWED_MAIN_SHA" -f asset_name="alpha-os-$TESTED_PIXEL_RUN-$TESTED_PIXEL_ATTEMPT.zip" \
     -f signed_ota_object="$(jq -er .ota.object "$signed")" \
     -f signed_ota_generation="$(jq -er .ota.generation "$signed")" \
     -f signed_ota_sha256="$(jq -er .ota.sha256 "$signed")"
