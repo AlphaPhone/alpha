@@ -325,22 +325,64 @@ def github_rows(path, field=None):
     raise ValueError("Incomplete GitHub release history")
 
 
+def versioned_release(tag):
+    owner, name = REPOSITORY.split("/")
+    query = """query($owner: String!, $name: String!, $tag: String!, $endCursor: String) {
+      repository(owner: $owner, name: $name) {
+        databaseId
+        release(tagName: $tag) { databaseId tagName }
+        releases(first: 25, after: $endCursor, orderBy: {field: CREATED_AT, direction: DESC}) {
+          totalCount
+          pageInfo { hasNextPage endCursor }
+          nodes { databaseId tagName }
+        }
+      }
+    }"""
+    result = subprocess.run(["gh", "api", "graphql", "--paginate", "--slurp", "-f", f"owner={owner}",
+                             "-f", f"name={name}", "-f", f"tag={tag}", "-f", f"query={query}"],
+                            check=True, capture_output=True, timeout=60)
+    require(len(result.stdout) <= 1024**2, "GitHub release index exceeds bound")
+    pages = decode(result.stdout)
+    require(isinstance(pages, list) and pages and not any(page.get("errors") for page in pages),
+            "Incomplete GitHub release index")
+    repositories = [page["data"]["repository"] for page in pages]
+    require(all(repo["databaseId"] == REPOSITORY_ID for repo in repositories), "Unexpected release repository")
+    index = [repo["releases"] for repo in repositories]
+    nodes = [node for page in index for node in page["nodes"]]
+    ids = [node["databaseId"] for node in nodes]
+    require(all(type(release_id) is int and release_id > 0 for release_id in ids)
+            and len(set(ids)) == len(nodes)
+            and all(page["totalCount"] == len(nodes)
+                    and page["pageInfo"]["hasNextPage"] is (position < len(index) - 1)
+                    for position, page in enumerate(index)), "Incomplete GitHub release index")
+    releases = [node for node in nodes if node["tagName"] == tag]
+    require(len(releases) <= 1, "More than one release has the versioned tag")
+    release = releases[0] if releases else None
+    require(all(repo["release"] == release for repo in repositories), "GitHub release tag lookup disagrees with its index")
+    if release is None:
+        return None
+    record = gh_json(f"repos/{REPOSITORY}/releases/{release['databaseId']}")
+    require(type(record["id"]) is int and record["id"] == release["databaseId"] and record["tag_name"] == tag,
+            "GitHub returned another release identity")
+    return {key: record[key] for key in ("id", "tag_name", "draft", "target_commitish")}
+
+
 def draft_record(source, create=False):
     tag = f"alpha-v{source['version']}"
-    releases = [r for r in github_rows("releases") if r["tag_name"] == tag]
-    require(len(releases) <= 1, "More than one release has the versioned tag")
+    release = versioned_release(tag)
     refs = gh_json(f"repos/{REPOSITORY}/git/matching-refs/tags/{tag}")
     if any(ref["ref"] == f"refs/tags/{tag}" for ref in refs):
         require(gh_json(f"repos/{REPOSITORY}/commits/{tag}")["sha"] == source["sourceSha"],
                 "Release tag points at another commit")
-    if not releases:
+    if release is None:
         require(create, "The release draft has not been registered")
         body = {"tag_name": tag, "target_commitish": source["sourceSha"], "draft": True, "name": f"Alpha v{source['version']}",
                 "body": f"Alpha launcher and Pixel 10a release from `{source['sourceSha']}`."}
-        release = decode(subprocess.check_output(["gh", "api", "--method", "POST", f"repos/{REPOSITORY}/releases", "--input", "-"],
+        created = decode(subprocess.check_output(["gh", "api", "--method", "POST", f"repos/{REPOSITORY}/releases", "--input", "-"],
                          input=json.dumps(body).encode()))
-    else:
-        release = releases[0]
+        release = versioned_release(tag)
+        require(release is not None and release["id"] == created["id"] and release["draft"] is True,
+                "GitHub has not confirmed the newly registered draft")
     require(release["target_commitish"] == source["sourceSha"] and release["tag_name"] == tag, "Release has another source")
     assets = github_rows(f"releases/{release['id']}/assets")
     marker = "alpha-release-source.json"
@@ -351,10 +393,11 @@ def draft_record(source, create=False):
         assets, recorded = [], []
     if not recorded:
         require(create and release["draft"] and not assets, "Existing release lacks its source receipt")
-        with tempfile.TemporaryDirectory() as scratch:
-            path = Path(scratch) / marker
-            path.write_text(json.dumps(source, indent=2) + "\n")
-            subprocess.run(["gh", "release", "upload", tag, str(path), "--repo", REPOSITORY], check=True, stdout=sys.stderr)
+        receipt = (json.dumps(source, indent=2) + "\n").encode()
+        upload = f"https://uploads.github.com/repos/{REPOSITORY}/releases/{release['id']}/assets?{urlencode({'name': marker})}"
+        subprocess.run(["gh", "api", "--method", "POST", upload, "-H", "Content-Type: application/json",
+                        "-H", f"Content-Length: {len(receipt)}", "--input", "-", "--silent"],
+                       input=receipt, check=True, timeout=60)
         recorded = [a for a in github_rows(f"releases/{release['id']}/assets") if a["name"] == marker]
     require(len(recorded) == 1 and recorded[0]["state"] == "uploaded" and 0 < recorded[0]["size"] <= 4096,
             "Expected one complete versioned release source receipt")
@@ -732,6 +775,9 @@ def publication_inputs(run_id, attempt, directory):
 
 
 def launcher_command(argv):
+    if argv[0] == "launcher-versioned-release" and len(argv) == 2:
+        print(json.dumps(versioned_release(argv[1])))
+        return
     if argv[0] == "launcher-verify-release-source" and len(argv) == 2:
         print(json.dumps(verify_release_source(decode(Path(argv[1]).read_bytes()))))
         return
