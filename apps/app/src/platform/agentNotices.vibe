@@ -21,7 +21,7 @@ const telegramChat = /^[a-z][a-z0-9+.-]*:\/\/telegram\/chats\/((?:user|chat|chan
 const telegramProposal = /^[a-z][a-z0-9+.-]*:\/\/telegram\/proposals\/([1-9][0-9]{0,15})$/
 
 /** The notice link the phone handed over, read as what it is about, or nothing for a link no app here opens. */
-export function noticeLink(raw: string): NoticeLink | undefined {
+function noticeLink(raw: string): NoticeLink | undefined {
   const conversation = slackConversation.exec(raw)
   if (conversation !== null) return { app: "Slack", kind: "conversation", workspace: conversation[1] ?? "", channel: conversation[2] ?? "", thread: conversation[3] }
   const draft = slackDraft.exec(raw)?.[1]

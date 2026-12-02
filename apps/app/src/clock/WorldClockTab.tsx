@@ -1,7 +1,7 @@
 // spec/app/clock/world.md, "Story: Track times around the world"
-import { Button, Card, EmptyState, ListGroup, ListRow, SearchField, Sheet, SheetContent, cn } from "@repo/ui";
+import { Button, Card, EmptyState, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, SearchField, Sheet, SheetContent, cn } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
-import { ArrowDown, ArrowUp, Globe, Moon, Plus, Sun, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Ellipsis, Globe, Moon, Plus, Sun, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
@@ -109,7 +109,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
             const canRemove = world.can({ type: "removeCity", cityId: entry.id });
             const daytime = reading?.isDaytime ?? true;
             return (
-              <Card key={entry.id} className="gap-1.5 rounded-tile border-0 bg-secondary px-4 py-3">
+              <Card key={entry.id} className="rounded-tile border-0 bg-secondary px-4 py-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 flex-1 items-center gap-3">
                     <span
@@ -128,39 +128,43 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
                       </span>
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-baseline gap-1">
-                    <span className="text-2xl font-light tracking-tight tabular-nums text-foreground">{reading?.time ?? "--:--"}</span>
-                    {reading?.period && <span className="text-xs font-medium text-muted-foreground">{reading.period}</span>}
+                  <div className="flex shrink-0 items-center gap-1">
+                    <div className="flex items-baseline gap-1">
+                      <span className="text-2xl font-light tracking-tight tabular-nums text-foreground">{reading?.time ?? "--:--"}</span>
+                      {reading?.period && <span className="text-xs font-medium text-muted-foreground">{reading.period}</span>}
+                    </div>
+                    <Menu>
+                      <MenuTrigger asChild>
+                        <Button variant="ghost" size="icon" aria-label={`${entry.city} options`}>
+                          <Ellipsis aria-hidden className="size-4.5 text-muted-foreground" />
+                        </Button>
+                      </MenuTrigger>
+                      <MenuContent className="min-w-44">
+                        <MenuItem
+                          disabled={!canMoveUp}
+                          onSelect={() => prevId !== undefined && canMoveUp && void world.send({ type: "moveCity", cityId: entry.id, onto: prevId, behind: false })}
+                        >
+                          <ArrowUp aria-hidden className="size-4.5" />
+                          Move up
+                        </MenuItem>
+                        <MenuItem
+                          disabled={!canMoveDown}
+                          onSelect={() => nextId !== undefined && canMoveDown && void world.send({ type: "moveCity", cityId: entry.id, onto: nextId, behind: true })}
+                        >
+                          <ArrowDown aria-hidden className="size-4.5" />
+                          Move down
+                        </MenuItem>
+                        <MenuItem
+                          destructive
+                          disabled={!canRemove}
+                          onSelect={() => canRemove && void world.send({ type: "removeCity", cityId: entry.id })}
+                        >
+                          <Trash2 aria-hidden className="size-4.5" />
+                          Remove
+                        </MenuItem>
+                      </MenuContent>
+                    </Menu>
                   </div>
-                </div>
-                <div className="flex items-center justify-end gap-0.5">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={`Move ${entry.city} up`}
-                    disabled={!canMoveUp}
-                    onClick={() => prevId !== undefined && canMoveUp && void world.send({ type: "moveCity", cityId: entry.id, onto: prevId, behind: false })}
-                  >
-                    <ArrowUp aria-hidden className="size-4 text-muted-foreground" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={`Move ${entry.city} down`}
-                    disabled={!canMoveDown}
-                    onClick={() => nextId !== undefined && canMoveDown && void world.send({ type: "moveCity", cityId: entry.id, onto: nextId, behind: true })}
-                  >
-                    <ArrowDown aria-hidden className="size-4 text-muted-foreground" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={`Remove ${entry.city}`}
-                    disabled={!canRemove}
-                    onClick={() => canRemove && void world.send({ type: "removeCity", cityId: entry.id })}
-                  >
-                    <Trash2 aria-hidden className="size-4 text-muted-foreground" />
-                  </Button>
                 </div>
               </Card>
             );
