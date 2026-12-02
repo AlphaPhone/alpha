@@ -296,7 +296,7 @@ jobs:
       actions: read
       contents: read
       id-token: write
-    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@fcf58e610ee5a52ee7ef92e5c2b2c4e05d0727e9
+    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@27238fff2bc15c00fc140349ca2dba1e4d3d5df3
     with:
       source: ${{ needs.admit.outputs.source }}
       purpose: ${{ inputs.purpose }}
