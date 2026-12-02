@@ -247,12 +247,28 @@ export function formatSlackText(text: string, people?: ReadonlyMap<string, strin
   return decodeSlackEntities(unwrapped);
 }
 
+function formatMpdmSlug(value: string): string {
+  return value.replace(/^mpdm-/u, "").replace(/-\d+$/u, "").split("--").join(", ");
+}
+
 /** Formats a Slack conversation title cleanly, avoiding duplicate `#` prefixes and raw `mpdm-` group slugs. */
 export function formatSlackTitle(conversation: SlackConversationView | undefined): string {
   if (conversation === undefined) return "Conversation";
   if (conversation.kind === "channel" || conversation.kind === "private") return `#${conversation.name.replace(/^#+/u, "")}`;
-  if (conversation.kind === "group" && conversation.title.startsWith("mpdm-")) {
-    return conversation.title.replace(/^mpdm-/u, "").replace(/-\d+$/u, "").split("--").join(", ");
-  }
+  if (conversation.kind === "group" && conversation.title.startsWith("mpdm-")) return formatMpdmSlug(conversation.title);
   return conversation.title;
+}
+
+/** Formats a Slack search match's channel label without prefixing `#` onto direct messages or raw `mpdm-` group slugs. */
+export function formatSlackSearchChannel(
+  channelId: string,
+  channelName: string,
+  known?: readonly SlackConversationView[],
+): string {
+  const matched = known?.find((conversation) => conversation.id === channelId);
+  if (matched !== undefined) return formatSlackTitle(matched);
+  const cleaned = channelName.replace(/^#+/u, "");
+  if (cleaned.startsWith("mpdm-")) return formatMpdmSlug(cleaned);
+  if (channelId.startsWith("D")) return cleaned;
+  return `#${cleaned}`;
 }
