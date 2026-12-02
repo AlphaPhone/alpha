@@ -514,22 +514,28 @@ pure def lawAnExistingTagCannotChangeSource(wanted: VersionSource, found: Versio
 ### The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies
 
 The recorded launcher version and original commit identify the tag. The
-production Pixel signing receipt identifies the actual OS source, which
-has its own successful main-push CI and may be a later commit. The APK
-inside the signed image must match the published launcher. Private
-qualification images cannot satisfy this check.
+production Pixel signing receipt identifies the actual OS source, which has
+its own successful main-push CI and may be a later commit: when the
+launcher's commit carries other Pixel release inputs (the board's release
+configuration, the eliza pin, the Pixel descriptor, channel, enrollment or
+signing records) than the release
+controller, the automatic build takes the newest such commit after the
+launcher whose inputs match the controller's. The APK inside the signed
+image must match the published launcher. Private qualification images cannot
+satisfy this check.
 
 Before the bundle becomes public, the OS update must have been published to
 its channel; no recovery drill or other person's step is waited on. The
 operator can download the APK, complete fastboot image and AVB public key,
-and follow the published OTA URL to one whole archive on GitHub. If the signed whole OTA reaches 2 GiB, publication
-stops before the public OS channel changes. A large factory image may have
-numbered parts, each with a digest, and a whole-image digest after reassembly.
-The bundle index records both sources, expected sizes and digests. A retry
-reuses verified identical assets and refuses conflicting bytes. Once the
-launcher page is public, a different Pixel build using that launcher gets
-its own `alpha-os-<buildNumber>` release at the actual Pixel source. The
-launcher channel and the OS pilot keep their own publication and enrollment rules.
+and follow the published OTA URL to one whole archive on GitHub. If the
+signed whole OTA reaches 2 GiB, publication stops before the public OS
+channel changes. A large factory image may have numbered parts, each with a
+digest, and a whole-image digest after reassembly. The bundle index records
+both sources, expected sizes and digests. A retry reuses verified identical
+assets and refuses conflicting bytes. Once the launcher page is public, a
+different Pixel build using that launcher gets its own
+`alpha-os-<buildNumber>` release at the actual Pixel source. The launcher
+channel and the OS pilot keep their own publication and enrollment rules.
 
 ```quint
 type PixelDownloads = {

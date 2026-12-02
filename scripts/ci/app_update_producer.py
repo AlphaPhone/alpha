@@ -32,6 +32,10 @@ HOSTED_DISPATCH = "github-dispatch"
 MAX_ARCHIVE_BYTES = 1_500_000_000
 LEGACY_APK_MEMBER_BYTES = 400_000_000
 PRIVATE_APK_BUCKET = "alpha-aosp-lab-20261024-private-apks"
+PIXEL_BOARD = "apps/app/aosp/pixel10a.json"
+PIXEL_INPUTS = ("eliza.lock.json", "apps/app/aosp/pixel10a-release.json", "apps/app/aosp/pixel10a-ota-channel.json",
+                "apps/app/aosp/pixel10a-enrollment.json", "apps/app/aosp/pilot-system-update-enrollment.json",
+                "apps/app/aosp/signing")
 SHA = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 NUMBER = re.compile(r"[1-9][0-9]{0,15}")
@@ -581,11 +585,47 @@ def mirror_launcher(directory, source, build_run, build_attempt):
     (directory / "unsigned-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
 
 
-def release_ancestor(older, newer):
+def descends(older, newer):
     require(matches(COMMIT, older) and matches(COMMIT, newer), "Invalid release commit")
-    if older != newer:
-        result = gh_json(f"repos/{REPOSITORY}/compare/{older}...{newer}?per_page=1&page=2")
-        require(result["merge_base_commit"]["sha"] == older and result["status"] == "ahead", "Release is outside main history")
+    if older == newer:
+        return True
+    result = gh_json(f"repos/{REPOSITORY}/compare/{older}...{newer}?per_page=1&page=2")
+    return result["merge_base_commit"]["sha"] == older and result["status"] == "ahead"
+
+
+def release_ancestor(older, newer):
+    require(descends(older, newer), "Release is outside main history")
+
+
+def pixel_inputs(commit):
+    def read(path):
+        result = subprocess.run(["gh", "api", f"repos/{REPOSITORY}/contents/{quote(path)}?ref={commit}"],
+                                capture_output=True, timeout=60)
+        if result.returncode != 0:
+            require(b"HTTP 404" in result.stderr, f"Could not read {path} at {commit}")
+            return None
+        found = json.loads(result.stdout)
+        return sorted((e["name"], e["type"], e["sha"]) for e in found) if type(found) is list else found["sha"]
+    board = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw+json",
+                            f"repos/{REPOSITORY}/contents/{PIXEL_BOARD}?ref={commit}"],
+                           check=True, capture_output=True, timeout=60).stdout
+    return [decode(board)["releaseConfig"], *map(read, PIXEL_INPUTS)]
+
+
+def pixel_source(launcher, launcher_ci, controller):
+    wanted = pixel_inputs(controller)
+    if pixel_inputs(launcher) == wanted:
+        return launcher
+    query = urlencode({"event": "push", "branch": "main", "status": "success", "created": ">=" + launcher_ci["created_at"]})
+    seen = set()
+    for run in github_rows("actions/workflows/ci.yml/runs?" + query, "workflow_runs"):
+        commit = run["head_sha"]
+        if commit in seen:
+            continue
+        seen.add(commit)
+        if descends(launcher, commit) and descends(commit, controller) and pixel_inputs(commit) == wanted:
+            return green_ci(str(run["id"]), str(run["run_attempt"]))["head_sha"]
+    raise ValueError("No successful main push CI after the launcher has the controller's Pixel inputs")
 
 
 def private_launcher_source(receipt, build_run, build_attempt):
@@ -631,7 +671,8 @@ def pixel_product(delivery, purpose, ci_run, ci_attempt):
     controller = os.environ["GITHUB_SHA"]
     if era == "versioned" and purpose == "release":
         recorded, _ = draft_record(push)
-        source = green_ci(ci_run, ci_attempt)["head_sha"] if ci_run else recorded["sourceSha"]
+        source = (green_ci(ci_run, ci_attempt)["head_sha"] if ci_run else
+                  pixel_source(recorded["sourceSha"], green_ci(recorded["ciRun"], recorded["ciAttempt"]), controller))
     else:
         require(not ci_run, "A separate OS CI source requires a versioned production release")
         source = controller

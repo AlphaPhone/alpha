@@ -644,6 +644,8 @@ elif a[:3]==["api","--method","POST"]:
     else:
         assert endpoint=="actions/workflows/release.yml/dispatches" and body["ref"]=="main"
         state["dispatched"].append(body["inputs"])
+elif a[:3]==["api","-H","Accept: application/vnd.github.raw+json"]:
+    emit(dict(releaseConfig="bd3a"))
 elif a[:3]==["api","-H","Accept: application/octet-stream"]:
     assert a[3].endswith("/releases/assets/99")
     sys.stdout.write(state["marker"])
@@ -675,6 +677,14 @@ else:
     elif endpoint=="actions/artifacts/88/zip":
         sys.stdout.buffer.write(Path(os.environ["GH_ARCHIVE"]).read_bytes())
     elif endpoint=="actions/runs/50/attempts/1": emit(state["runs"][0])
+    elif endpoint=="actions/workflows/ci.yml/runs": emit(dict(total_count=len(state["ciRuns"]),workflow_runs=state["ciRuns"]))
+    elif endpoint.startswith("contents/"):
+        ref=urlsplit(a[1]).query.removeprefix("ref=")
+        value=state.get("pixelInputs",{}).get(ref,{}).get(endpoint.removeprefix("contents/"),dict(sha=endpoint))
+        if value is None:
+            sys.stderr.write("gh: Not Found (HTTP 404)")
+            sys.exit(1)
+        emit(value)
     elif endpoint=="actions/runs/50/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="deliver",conclusion="success")]))
     else: raise AssertionError(endpoint)
 file.write_text(json.dumps(state))
@@ -744,6 +754,12 @@ file.write_text(json.dumps(state))
     expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/versioned production release/);
     save(published);
     expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: sha });
+    // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies": a launcher whose Pixel inputs moved since builds on the newest green main commit that matches the controller.
+    const olderPin = { "eliza.lock.json": { sha: "older pin" }, "apps/app/aosp/pixel10a-enrollment.json": null };
+    save({ ...published, pixelInputs: { [sha]: olderPin }, ciRuns: [osCI] });
+    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    save({ ...published, pixelInputs: { [sha]: olderPin, [osSource]: olderPin }, ciRuns: [osCI] });
+    expect(() => handoff(40, unsignedReceipt)).toThrow(/controller's Pixel inputs/);
     expect(handoff(40, unsignedReceipt, "21", "1")).toEqual({ era: "versioned", launcher: sha, source: osSource });
     expect(handoff(40, unsignedReceipt, "", "", "qualification")).toEqual({ ...legacy, era: "versioned" });
     expect(() => handoff(40, unsignedReceipt, "21", "1", "qualification")).toThrow(/versioned production release/);

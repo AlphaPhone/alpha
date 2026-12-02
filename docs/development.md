@@ -430,25 +430,23 @@ updater continues to fetch one whole archive from its reviewed pilot manifest.
 A Pixel build for an existing launcher publication can be dispatched with
 `gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"`.
 Use a fresh run for a failed or partially stored release. Output writes are create-only.
-For a versioned release, the automatic Pixel build selects the launcher's verified
-commit. Before baking a host, check whether that commit still works with the
-current release controller. From a clean checkout of the reviewed `main` commit,
-set `OS_SOURCE_SHA` to the selected OS commit (initially the launcher's full SHA)
-and run the same check as the workflow:
+For a versioned release, the automatic Pixel build uses the launcher's verified
+commit when its Pixel release inputs (board release configuration, `eliza.lock.json`,
+the Pixel descriptor, channel and enrollment records and `apps/app/aosp/signing`)
+equal the `main` controller's, which [the source check](../.github/actions/pixel-vm/source.sh)
+requires. Otherwise it takes the newest commit with a successful main-push CI run
+that descends from the launcher, is in the controller's history and has the
+controller's inputs, and stops before allocating a VM if there is none. To choose
+another OS source, add `-f os_ci_run="$OS_CI_RUN" -f os_ci_attempt="$OS_CI_ATTEMPT"`
+to the Pixel dispatch above; these inputs also select a later OS-only release for the
+currently published launcher. To see whether a commit passes, run the same check
+from a clean checkout of the `main` commit:
 
 ```sh
 GITHUB_SHA="$(git rev-parse HEAD)" PIXEL_SOURCE="$OS_SOURCE_SHA" bash .github/actions/pixel-vm/source.sh
 ```
 
-If the check lists a changed SDK lock, signing configuration or enrollment file,
-the workflow stops before allocating a VM. Select a newer OS commit with a successful
-main-push CI attempt, descended from the launcher source and included in the reviewed
-controller's history. Repeat the check with that OS commit and enroll the host for
-its SDK. Add `-f os_ci_run="$OS_CI_RUN" -f os_ci_attempt="$OS_CI_ATTEMPT"` to the
-Pixel dispatch above. These inputs also select a later OS-only release for the
-currently published launcher. For the first pair of recovery images, use the same
-selected OS source for both builds. Each embeds the APK from the same public
-launcher publication. Keep its publication and signing receipts.
+Each build embeds the APK from the same public launcher publication.
 For an earlier publication that
 only wrote the original `release-ledger`, add `-f delivery_run="$DELIVERY_RUN"`. Use the
 first, successful publication attempt and the matching private signed delivery. The
