@@ -807,7 +807,7 @@ effect function settleReplied(input: {
   }
   if (continueFiles !== undefined) try views.hold(ticket, { asked, continueFiles })
   else if (page !== undefined) try views.hold(ticket, { asked, page })
-  else if (openAsked !== undefined && (prepared === undefined || ["browser", "phone", "contacts"].includes(prepared.navigationBinding.viewId.toLowerCase()))) try views.hold(ticket, { asked, openAsked })
+  else if (openAsked !== undefined && (prepared === undefined || ["browser", "phone", "contacts", "calendar"].includes(prepared.navigationBinding.viewId.toLowerCase()))) try views.hold(ticket, { asked, openAsked })
   else if (prepared !== undefined) try views.hold(ticket, { asked, handoff: prepared })
 }
 
