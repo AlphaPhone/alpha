@@ -102,18 +102,19 @@ for commit in "${commits[@]:1}"; do
   git -C "$stage/repo" worktree add --quiet --detach "$stage/fetch-$commit" "$commit"
   (cd "$stage/fetch-$commit" && pnpm fetch --frozen-lockfile)
 done
-for commit in "${commits[@]}"; do
-  git -C "$stage/repo" worktree add --quiet --detach "$stage/offline-$commit" "$commit"
-  test ! -e /srv/alpha
-  test ! -L /srv/alpha
-  ln -s "$stage/offline-$commit" /srv/alpha
-  unshare --net -- bash "$stage/repo/.github/actions/pixel-vm/guest.sh" prepare "$commit"
-  rm /srv/alpha
-done
 if [[ "$role" == signer ]]; then
   git init -q /srv/alpha
   git -C /srv/alpha fetch -q --depth=1 "$stage/repo" "$sha"
   unshare --net -- bash "$stage/repo/.github/actions/pixel-vm/guest.sh" prepare "$sha"
+else
+  for commit in "${commits[@]}"; do
+    git -C "$stage/repo" worktree add --quiet --detach "$stage/offline-$commit" "$commit"
+    test ! -e /srv/alpha
+    test ! -L /srv/alpha
+    ln -s "$stage/offline-$commit" /srv/alpha
+    unshare --net -- bash "$stage/repo/.github/actions/pixel-vm/guest.sh" prepare "$commit"
+    rm /srv/alpha
+  done
 fi
 cd /
 rm -rf "$stage"
