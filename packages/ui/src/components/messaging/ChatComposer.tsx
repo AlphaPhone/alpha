@@ -1,4 +1,4 @@
-import { type ComponentProps, type Ref, useId } from "react";
+import { type ComponentProps, type Ref, useId, useRef } from "react";
 import { ArrowUp, CornerUpLeft, MessageSquare, Mic, Pencil, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Avatar } from "../Avatar.tsx";
@@ -123,6 +123,7 @@ export function ChatComposer({
   ...props
 }: ChatComposerProps) {
   const broadcastId = useId();
+  const lastCompositionEndRef = useRef<number | null>(null);
   const written = value.trim() !== "";
   const fieldLabel = label ?? placeholder ?? (target === "alpha" ? "Ask Alpha" : "Message");
   const swapLabel = targetSwapLabel ?? (target === "alpha" ? `Back to ${targetAvatar?.name ?? "chat"}` : "Ask Alpha");
@@ -212,6 +213,21 @@ export function ChatComposer({
           value={value}
           disabled={disabled}
           onChange={(event) => onValueChange(event.target.value)}
+          onCompositionEnd={(event) => {
+            lastCompositionEndRef.current = event.timeStamp;
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter") return;
+            const shortcut = event.metaKey || event.ctrlKey;
+            if (!shortcut && (event.shiftKey || event.altKey)) return;
+            if (!shortcut) {
+              if (event.nativeEvent.isComposing) return;
+              const ended = lastCompositionEndRef.current;
+              if (ended !== null && Math.abs(event.timeStamp - ended) < 50) return;
+            }
+            event.preventDefault();
+            if (!event.repeat && !disabled && !sending && written) onSend?.();
+          }}
           onFocus={onFocusField}
           className="max-h-40 min-w-0 flex-1 rounded-tile border-0 bg-secondary px-3.5 py-2.5"
         />

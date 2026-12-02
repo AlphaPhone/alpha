@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, Fragment, type ReactNode } from "react";
 import { AlertCircle, Check, CheckCheck, CornerUpLeft, Ellipsis, MessageSquare, Pencil, Trash2 } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Avatar } from "../Avatar.tsx";
@@ -68,7 +68,83 @@ export type MessageItemProps = Omit<ComponentProps<"article">, "children"> & {
   onReact?: (emoji: string) => void;
   /** Slot for a `ReactionBar` below the message body. */
   reactions?: ReactNode;
+  /** Opens a tapped http or https link inside the message body. */
+  onOpenLink?: (href: string) => void;
+  /** Temporarily highlights this message, such as after jumping from a quoted reply. */
+  highlighted?: boolean;
 };
+
+type MessageBodySegment =
+  | { readonly kind: "text"; readonly value: string; readonly key: number }
+  | { readonly kind: "link"; readonly value: string; readonly href: string; readonly key: number };
+
+const MESSAGE_LINK_PATTERN = /https?:\/\/[^\s<>]+/giu;
+
+function trimUrlToken(candidate: string): string {
+  let clean = candidate.replace(/[.,!?;:]+$/u, "");
+  while (clean.endsWith(")")) {
+    const opens = (clean.match(/\(/gu) ?? []).length;
+    const closes = (clean.match(/\)/gu) ?? []).length;
+    if (closes <= opens) break;
+    clean = clean.slice(0, -1);
+  }
+  return clean;
+}
+
+function parseSafeHttpUrl(raw: string): string | undefined {
+  const parsed = URL.parse(raw);
+  if (!parsed) return undefined;
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return undefined;
+  if (!parsed.hostname || parsed.username !== "" || parsed.password !== "") return undefined;
+  return parsed.href;
+}
+
+function segmentMessageBody(body: string): readonly MessageBodySegment[] {
+  const segments: MessageBodySegment[] = [];
+  let cursor = 0;
+  for (const hit of body.matchAll(MESSAGE_LINK_PATTERN)) {
+    const index = hit.index;
+    if (index === undefined) continue;
+    const raw = trimUrlToken(hit[0]);
+    const href = parseSafeHttpUrl(raw);
+    if (href === undefined) continue;
+    if (index > cursor) segments.push({ kind: "text", value: body.slice(cursor, index), key: cursor });
+    segments.push({ kind: "link", value: raw, href, key: index });
+    cursor = index + raw.length;
+  }
+  if (cursor < body.length) segments.push({ kind: "text", value: body.slice(cursor), key: cursor });
+  return segments;
+}
+
+function MessageBody({ body, onOpenLink }: { body: string; onOpenLink?: (href: string) => void }) {
+  const segments = segmentMessageBody(body);
+  if (segments.length === 0) return null;
+  if (segments.length === 1 && segments[0]?.kind === "text") return <>{segments[0].value}</>;
+  return (
+    <>
+      {segments.map((segment) => (
+        segment.kind === "text" ? (
+          <Fragment key={segment.key}>{segment.value}</Fragment>
+        ) : (
+          <a
+            key={segment.key}
+            href={segment.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={cn(focusRing, "wrap-anywhere text-primary underline underline-offset-2")}
+            onClick={onOpenLink ? (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onOpenLink(segment.href);
+            } : undefined}
+          >
+            {segment.value}
+          </a>
+        )
+      ))}
+    </>
+  );
+}
 
 function DeliveryMark({ status }: { status?: MessageDeliveryStatus }) {
   if (!status) return null;
@@ -216,6 +292,8 @@ export function MessageItem({
   onDelete,
   onReact,
   reactions,
+  onOpenLink,
+  highlighted = false,
   className,
   ...props
 }: MessageItemProps) {
@@ -238,7 +316,16 @@ export function MessageItem({
   );
   if (layout === "compact") {
     return (
-      <article aria-label={`${sender} at ${time}`} className={cn("flex items-start gap-3 px-4 py-1.5 text-foreground", className)} {...props}>
+      <article
+        aria-label={`${sender} at ${time}`}
+        data-highlighted={highlighted ? "true" : undefined}
+        className={cn(
+          "flex scroll-mt-4 items-start gap-3 px-4 py-1.5 text-foreground transition-colors duration-slow ease-standard motion-reduce:transition-none",
+          highlighted && "rounded-tile bg-accent/60 ring-2 ring-primary/40",
+          className,
+        )}
+        {...props}
+      >
         {grouped ? <span aria-hidden className="w-8 shrink-0" /> : <Avatar size="sm" name={sender} src={avatarSrc} aria-hidden className="mt-0.5" />}
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           {!grouped ? (
@@ -252,7 +339,9 @@ export function MessageItem({
           ) : null}
           {replyTo ? <ReplyQuote replyTo={replyTo} /> : null}
           <div className="flex items-start justify-between gap-2">
-            <p className={cn("min-w-0 flex-1 text-base break-words whitespace-pre-line", failed && "rounded-md border border-destructive px-2.5 py-1.5")}>{body}</p>
+            <p className={cn("min-w-0 flex-1 text-base break-words whitespace-pre-line", failed && "rounded-md border border-destructive px-2.5 py-1.5")}>
+              <MessageBody body={body} onOpenLink={onOpenLink} />
+            </p>
             {grouped ? (
               <div className="flex shrink-0 items-center gap-1">
                 {meta}
@@ -268,13 +357,25 @@ export function MessageItem({
     );
   }
   return (
-    <article aria-label={`${own ? "You" : sender} at ${time}`} className={cn("flex flex-col gap-1.5 px-3 py-1", own ? "items-end pl-10" : "items-start pr-10", className)} {...props}>
+    <article
+      aria-label={`${own ? "You" : sender} at ${time}`}
+      data-highlighted={highlighted ? "true" : undefined}
+      className={cn("flex scroll-mt-4 flex-col gap-1.5 px-3 py-1", own ? "items-end pl-10" : "items-start pr-10", className)}
+      {...props}
+    >
       <div className={cn("flex max-w-full items-end gap-1.5", own && "flex-row-reverse")}>
         {!own && !grouped ? <Avatar size="sm" name={sender} src={avatarSrc} aria-hidden /> : !own ? <span aria-hidden className="w-8 shrink-0" /> : null}
-        <div className={cn("flex min-w-0 flex-col gap-1.5 rounded-tile px-3.5 py-2.5", own ? "bg-secondary text-secondary-foreground" : "border border-border bg-card text-card-foreground", failed && "border border-destructive")}>
+        <div
+          className={cn(
+            "flex min-w-0 flex-col gap-1.5 rounded-tile px-3.5 py-2.5 transition-colors duration-slow ease-standard motion-reduce:transition-none",
+            own ? "bg-secondary text-secondary-foreground" : "border border-border bg-card text-card-foreground",
+            failed && "border border-destructive",
+            highlighted && "bg-accent/60 ring-2 ring-primary/50",
+          )}
+        >
           {!own && !grouped ? <span className="text-xs font-semibold text-primary">{sender}</span> : null}
           {replyTo ? <ReplyQuote replyTo={replyTo} /> : null}
-          <p className="text-base break-words whitespace-pre-line">{body}</p>
+          <p className="text-base break-words whitespace-pre-line"><MessageBody body={body} onOpenLink={onOpenLink} /></p>
           <div className="flex items-center justify-end gap-2">{meta}</div>
         </div>
         {actions}
