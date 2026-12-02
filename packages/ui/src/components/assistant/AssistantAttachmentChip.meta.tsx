@@ -12,6 +12,7 @@ export const meta: ComponentMeta<AssistantAttachmentChipProps> = {
     Image: { attachment: { id: "2", kind: "image", name: "IMG_2041.jpg", src: pixel }, onPreview },
     Mail: { attachment: { id: "3", kind: "mail", name: "Invoice from Bruno" } },
     Transcript: { attachment: { id: "4", kind: "transcript", name: "Call with Carla, 4 min" } },
+    Page: { attachment: { id: "6", kind: "page", name: "Example Domain - example.com" } },
     "Sent file": { onRemove: undefined },
     "Long name": { attachment: { id: "5", kind: "file", name: "Quarterly statement of account for the flat in Alfama, final version.pdf" } },
   },

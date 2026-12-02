@@ -19,8 +19,11 @@ import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { Views } from "../src/assistant/views.vibe";
 import { runBrowserControl } from "../src/browser/agent.vibe";
-import { Pages, inputOf } from "../src/browser/browser.vibe";
+import { Pages, inputOf, openFindFromMenu, toggleDesktopSite } from "../src/browser/browser.vibe";
 import browser from "../src/browser/index.tsx";
+import { PageReading, reviewPage, SENSITIVE_READING_MESSAGE } from "../src/browser/reading.vibe";
+import { offerNativeHandoff, offerShare } from "../src/browser/share.vibe";
+import { clearSiteShown, siteShown } from "../src/browser/site.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import home from "../src/home/index.tsx";
 import inbox from "../src/inbox/index.tsx";
@@ -164,6 +167,12 @@ async function goSecure(alpha: Alpha, runtime: BrowserRuntime, text: string, kin
   const page = selectedPage(runtime, tab);
   await until(alpha, page, Page, (p) => p.phase === "Shown" && p.secure);
   return { tab, page };
+}
+
+async function openFindBar(alpha: Alpha, runtime: BrowserRuntime, tab: number, page: ReturnType<typeof selectedPage>) {
+  await press("Menu");
+  expect(await runtime.runPromise(openFindFromMenu(tab))).toBe(true);
+  await until(alpha, page, Page, (p) => p.finding);
 }
 
 const placeNative = () => {
@@ -365,22 +374,21 @@ describe("The Browser on a phone", () => {
       [`tab${tab}`, "https://news.example/on-device-agents", "1"],
     ]);
     await press("Menu");
-    await press("Copy link");
+    const binding = runtime.runSync(Effect.map(TabHost, (h) => h.session.pageBinding(`tab${tab}`)));
+    await runtime.runPromise(offerShare("Copy", binding));
     await until(alpha, runtime, Share, (s) => s.notice === "Copied");
     expect(world.settings.copied).toEqual(["https://news.example/on-device-agents"]);
 
     // spec/app/browser/site.md, "Clearing a site's data needs a loaded site, and runs one at a time"; spec/app/browser/site.md, "Cleared data remembers the site that was cleared; a clearing that fails changes nothing"
-    await press("Menu");
-    await press("Clear site data");
+    const clearable = runtime.runSync(siteShown());
+    expect(clearable?.host).toBe("news.example");
     expect(world.browser.calls.includes("clearSiteData")).toBe(false);
-    await press("Clear data");
+    expect(await runtime.runPromise(clearSiteShown(clearable!))).toBe(true);
     await until(alpha, runtime, Site, (s) => s.clear === 1 && !s.clearing);
     expect(world.browser.calls.includes("clearSiteData")).toBe(true);
 
     // spec/app/browser/address.md, "Typing searches the page, and clearing the text clears the search"; spec/app/browser/address.md, "Only the answer to the latest search counts"
-    await press("Menu");
-    await press("Find in page");
-    await until(alpha, page, Page, (p) => p.finding);
+    await openFindBar(alpha, runtime, tab, page);
     await fill("Find in page", "agent");
     const status = () => document.querySelector('[role="search"][aria-label="Find in page"] [role="status"]')?.textContent;
     await drawn(() => vi.waitFor(() => expect(status()).toBe("1 of 4")));
@@ -429,12 +437,11 @@ describe("The Browser on a phone", () => {
     await until(alpha, runtime, Tabs, (s) => s.hydrated);
     const { tab, page } = await goSecure(alpha, runtime, "news.example/on-device-agents");
     const initial = page.runSync(Effect.flatMap(Page, (m) => m.get()));
-    await press("Menu");
-    await press("Clear site data");
-    expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("news.example");
+    const clearable = runtime.runSync(siteShown());
+    expect(clearable?.host).toBe("news.example");
     await drawn(() => { world.browser.navigateFromPage?.(`tab${tab}`, target); });
     await until(alpha, page, Page, (p) => p.phase === "Shown" && p.load > initial.load);
-    await press("Clear data");
+    expect(await runtime.runPromise(clearSiteShown(clearable!))).toBe(false);
     expect(world.browser.calls).not.toContain("clearSiteData");
     expect(runtime.runSync(Effect.flatMap(Site, (m) => m.get())).clear).toBe(0);
   });
@@ -458,7 +465,7 @@ describe("The Browser on a phone", () => {
     // spec/app/browser/index.md, "One layer at a time covers the page, and Back uncovers it": the page stays drawn behind the menu, all of it Alpha's to touch
     await drawn(() => vi.waitFor(() => expect([world.browser.layer, world.browser.hostRects]).toEqual(["below-host", [{ x: 0, y: 104, width: 390, height: 650, cornerRadius: 0 }]])));
     expect(world.browser.shown).toEqual(full);
-    await press("Find in page");
+    expect(await runtime.runPromise(openFindFromMenu(tab))).toBe(true);
     await until(alpha, page, Page, (p) => p.finding);
     // spec/app/browser/address.md, "The find bar opens over a shown page": as on v119, the page is drawn below Alpha, whose surface clears over it, so the bar's ring and shadow fall on the page
     await drawn(() => vi.waitFor(() => expect([world.browser.layer, world.browser.hostRects]).toEqual(["below-host", [{ x: 10, y: 106, width: 370, height: 52, cornerRadius: 0 }]])));
@@ -488,10 +495,8 @@ describe("The Browser on a phone", () => {
       if (node.matches('[role="search"][aria-label="Find in page"]')) return new DOMRect(10, 106, 370, 52);
       return extra?.(node);
     });
-    const { page } = await goSecure(alpha, runtime, "news.example/on-device-agents");
-    await press("Menu");
-    await press("Find in page");
-    await until(alpha, page, Page, (p) => p.finding);
+    const { tab, page } = await goSecure(alpha, runtime, "news.example/on-device-agents");
+    await openFindBar(alpha, runtime, tab, page);
   }
 
   it("Measures Alpha's chrome again while it changes over a page below Alpha (spec/app/browser/address.md, \"The find bar opens over a shown page\")", async () => {
@@ -527,8 +532,7 @@ describe("The Browser on a phone", () => {
     world.browser.readingAvailable = false;
     const { alpha, runtime } = await onHydratedBrowser(world);
     await press("Menu");
-    await drawn(() => vi.waitFor(() => expect(document.querySelector("[role='note'][aria-label='Page reading unavailable']")).not.toBeNull()));
-    await pressOnTop("Read aloud");
+    await runtime.runPromise(reviewPage(selectedTab(runtime), "OnPhone"));
     await until(alpha, runtime, Reader, (state) => state.phase === "Unavailable");
     expect(world.voice.spokenPages).toEqual([]);
   });
@@ -548,7 +552,7 @@ describe("The Browser on a phone", () => {
     placeNative();
     const readPage = async () => {
       await press("Menu");
-      await pressOnTop("Read aloud");
+      await runtime.runPromise(reviewPage(selectedTab(runtime), "OnPhone"));
     };
     const speaking = assistant.runtime(alpha);
     const cancellations = () => world.browser.calls.filter((call) => call === "cancelReading").length;
@@ -579,47 +583,98 @@ describe("The Browser on a phone", () => {
     expect(cancellations()).toBe(2);
   });
 
-  it.each(["normal", "private"] as const)('Reviews and edits a Browser excerpt before putting it in the chat draft (spec/app/browser/reading.md, "Story: Review an excerpt to ask about") on a %s tab', async (kind) => {
+  it('Shows the clean 8-item Browser menu and attaches the open page as an inline Ask Alpha chip without modal dialogs (spec/app/browser/reading.md, "Story: Ask Alpha about the page"; spec/app/browser/share.md, "Story: Share the page")', async () => {
     const world = { ...scene(), phone: true, image: true };
-    world.browser.pageTitle = (url) => url === "https://example.test/article" ? "Article 123456" : undefined;
-    let release: ((text: string) => void) | undefined;
-    world.browser.reviewQuestion = () => new Promise((resolve) => { release = (text) => resolve({ text }); });
-    const { alpha } = await open(world, only("home", "assistant", "view:Browser"));
-    const ask = assistant.runtime(alpha);
+    world.browser.pageTitle = (url) => url === "https://example.test/article" ? "Example Article" : undefined;
+    let modalReads = 0;
+    world.browser.reviewQuestion = () => {
+      modalReads += 1;
+      return Promise.resolve({ text: "should not be called" });
+    };
+    let pageMode: "visible" | "sensitive" = "visible";
+    world.browser.pageContext = ({ url }) => Promise.resolve(pageMode === "sensitive"
+      ? { url, title: "Sign in", withheld: "sensitive-page" }
+      : { url, title: "Example Article", text: "Clean article excerpt for Ask Alpha.", truncated: false });
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Browser"));
+    const askRuntime = assistant.runtime(alpha);
     const runtime = browser.runtime(alpha);
-    await until(alpha, ask, Composer, (s) => s.slot === "Open");
-    const turn = await ask.runPromise(Effect.map(Conversation.use((m) => m.get()), (s) => s.turn.send.id));
+    await until(alpha, askRuntime, Composer, (s) => s.slot === "Open");
+    await until(alpha, askRuntime, Conversation, (s) => s.ready);
     await press("Browser");
     await until(alpha, runtime, Tabs, (s) => s.hydrated);
-    await goSecure(alpha, runtime, "https://example.test/article", kind);
+    await goSecure(alpha, runtime, "https://example.test/article", "normal");
     placeNative();
-    const openReview = async () => {
-      release = undefined;
-      await press("Menu");
-      await drawn(() => vi.waitFor(() => expect(button("Ask about page")).toBeTruthy()));
-      await pressOnTop("Ask about page");
-      await until(alpha, runtime, Reader, (s) => s.phase === "Reading");
-      await drawn(() => vi.waitFor(() => expect(release).toBeDefined()));
-    };
-    const dialog = () => document.querySelector("[role='dialog'][aria-label='Ask about selected content']");
-    await openReview();
-    await hardware("back");
-    await until(alpha, runtime, Reader, (s) => s.phase === "Idle");
-    await drawn(() => release?.("An earlier page answer."));
-    expect(dialog()).toBeNull();
 
-    await openReview();
-    await drawn(() => release?.("The original article excerpt."));
-    await until(alpha, runtime, Reader, (s) => s.phase === "Reviewing");
-    expect(dialog()?.querySelector("[aria-label='Selected source']")?.textContent).toBe("Current page");
-    expect(dialog()?.textContent).not.toContain("123456");
-    await fill("Question about content", "What does it say?");
-    await fill("Content excerpt", "The exact edited excerpt.");
-    await press("Add to chat");
-    await until(alpha, runtime, Shell, (s) => s.assistant === "Sheet");
-    expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.value)
-      .toBe("What does it say?\n\nSource: Current page\n\nThe exact edited excerpt.");
-    expect(await ask.runPromise(Effect.map(Conversation.use((m) => m.get()), (s) => s.turn.send.id))).toBe(turn);
+    await press("Menu");
+    const menuItems = [...document.querySelectorAll<HTMLButtonElement>("[role='dialog'][aria-label='Browser menu'] button")].map((item) => item.getAttribute("aria-label") ?? item.textContent?.trim() ?? "");
+    expect(menuItems).toEqual([
+      "Reload page",
+      "New tab",
+      "New private tab",
+      "Bookmark",
+      "Library, bookmarks and history",
+      "Share",
+      "Password manager",
+      "Ask about page",
+    ]);
+    await pressOnTop("Ask about page");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    expect(modalReads).toBe(0);
+    expect(document.querySelector("[role='dialog'][aria-label='Ask about selected content']")).toBeNull();
+    expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.value).toBe("");
+    await drawn(() => vi.waitFor(() => expect(button("Remove Example Article - example.test")).toBeDefined()));
+
+    const askFromBar = async () => {
+      await hardware("back");
+      await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Bar");
+      await press("Menu");
+      await pressOnTop("Ask about page");
+    };
+
+    await press("Remove Example Article - example.test");
+    await drawn(() => vi.waitFor(() => expect(button("Remove Example Article - example.test")).toBeUndefined()));
+
+    await askFromBar();
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    await drawn(() => vi.waitFor(() => expect(button("Remove Example Article - example.test")).toBeDefined()));
+
+    world.ask.metadata = [];
+    world.ask.said.length = 0;
+    world.ask.nextReplyChunks = ["It summarizes the article."];
+    await sendFromComposer(alpha, askRuntime, "What does this say?");
+    expect(world.ask.said.at(-1)).toBe("What does this say?");
+    const sentMeta = world.ask.metadata.at(-1) as { browserPage?: { url?: string; text?: string } } | undefined;
+    expect(sentMeta?.browserPage).toMatchObject({ url: "https://example.test/article", text: "Clean article excerpt for Ask Alpha." });
+    await drawn(() => vi.waitFor(() => expect(button("Remove Example Article - example.test")).toBeUndefined()));
+
+    pageMode = "sensitive";
+    await askFromBar();
+    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain(SENSITIVE_READING_MESSAGE)));
+    expect(button("Remove Example Article - example.test")).toBeUndefined();
+
+    await goSecure(alpha, runtime, "https://example.test/private-doc", "private");
+    await press("Menu");
+    expect(button("Ask about page")).toBeUndefined();
+    await closeAll();
+
+    vi.stubGlobal("indexedDB", memoryIndexedDB());
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const webWorld = { ...scene(), phone: false, image: false };
+    const webApp = await open(webWorld, only("home", "view:Browser"));
+    await until(webApp.alpha, home.runtime(webApp.alpha), Home, (s) => s.tiles.load.status === "Loaded");
+    await press("Browser");
+    const webRuntime = browser.runtime(webApp.alpha);
+    await until(webApp.alpha, webRuntime, Tabs, (s) => s.hydrated);
+    await go("example.com");
+    await drawn(() => {
+      const frame = document.querySelector("iframe");
+      if (!frame) throw new Error("no web iframe");
+      frame.dispatchEvent(new Event("load"));
+    });
+    await until(webApp.alpha, selectedPage(webRuntime), Page, (p) => p.phase === "Shown");
+    await press("Menu");
+    expect(button("Copy link")).toBeDefined();
+    expect(button("Share")).toBeUndefined();
   });
 
   it.each([false, true])('Opens Password manager and returns through Settings (spec/app/settings/index.md, "The owner can open Password manager from the Browser menu") on phone %s', async (phone) => {
@@ -653,11 +708,11 @@ describe("The Browser on a phone", () => {
     const { alpha, runtime, world } = await onBrowser(undefined, true);
     await until(alpha, runtime, Tabs, (s) => s.hydrated);
     await press("Menu");
-    await press("Find in page");
+    expect(await runtime.runPromise(openFindFromMenu(selectedTab(runtime)))).toBe(false);
     await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Load a page before finding text in it.")));
     expect(button("Close find in page")).toBeUndefined();
     await later(alpha, 10000);
-    await press("Open externally, passkeys unsupported here");
+    await runtime.runPromise(offerNativeHandoff(undefined));
     await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Load an HTTPS page before opening another browser.")));
     expect(button("Close menu")).toBeDefined();
     expect(world.browser.handedOff).toEqual([]);
@@ -671,8 +726,9 @@ describe("The Browser on a phone", () => {
     const page = runtime.runSync(Effect.flatMap(Pages, (pages) => pages.of(selected)));
     await until(alpha, page, Page, (p) => p.phase === "Shown" && p.secure);
     placeNative();
+    const binding = runtime.runSync(Effect.map(TabHost, (h) => h.session.pageBinding(`tab${selected}`, { https: true })));
     await press("Menu");
-    await press("Open externally, passkeys unsupported here");
+    await runtime.runPromise(offerNativeHandoff(binding));
     await until(alpha, runtime, Share, (s) => s.handoff.showing);
     expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Leave private browsing?");
     expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("https://enclave.example/keys-in-hardware");
@@ -681,7 +737,7 @@ describe("The Browser on a phone", () => {
     await until(alpha, runtime, Share, (s) => !s.handoff.showing);
     expect(world.browser.handedOff).toEqual([]);
 
-    await press("Open externally, passkeys unsupported here");
+    await runtime.runPromise(offerNativeHandoff(binding));
     await until(alpha, runtime, Share, (s) => s.handoff.showing);
     await press("Choose browser");
     await until(alpha, runtime, Share, (s) => s.confirmed && !s.launching);
@@ -789,7 +845,8 @@ describe("The Browser on a phone", () => {
     await go("news.example/on-device-agents");
     await until(alpha, selectedPage(runtime), Page, (p) => p.phase === "Shown");
     await press("Menu");
-    await press("Email this page");
+    const emailBinding = runtime.runSync(Effect.map(TabHost, (h) => h.session.pageBinding(`tab${selectedTab(runtime)}`)));
+    await runtime.runPromise(offerShare("Email", emailBinding));
     // spec/app/inbox/suggestion.md, "Only the owner is shown it, against the draft as it is now; showing it again after the draft changed shows it against the change": the link waits in Inbox for the owner's review.
     await until(alpha, letters, Offering, (s) => s.text !== 0);
     const offered = letters.runSync(Effect.flatMap(Offering, (machine) => machine.get()));
@@ -1125,14 +1182,11 @@ describe("The Browser on a phone", () => {
     const firstId = `tab${firstTab}`;
     expect(world.browser.tabs.get(firstId)?.desktop).toBe(false);
 
-    await press("Menu");
-    await pressOnTop("Request desktop site");
+    expect(await runtime.runPromise(toggleDesktopSite(firstTab))).toBe(true);
     await vi.waitFor(() => expect(world.browser.tabs.get(firstId)?.desktop).toBe(true));
     await vi.waitFor(async () => expect(await committedAddress(runtime, world.browser.tabs)).toBe("https://example.com"));
 
-    await press("Menu");
-    expect(button("Request mobile site")).toBeDefined();
-    await pressOnTop("Request mobile site");
+    expect(await runtime.runPromise(toggleDesktopSite(firstTab))).toBe(true);
     await vi.waitFor(() => expect(world.browser.tabs.get(firstId)?.desktop).toBe(false));
     expect(world.browser.calls.filter((call) => call === "setDesktopSite")).toHaveLength(2);
   });
@@ -1158,11 +1212,10 @@ describe("The Browser on a phone", () => {
     const { alpha, runtime } = await onBrowser();
     await until(alpha, runtime, Tabs, (s) => s.hydrated);
     await go("news.example/on-device-agents");
-    const page = selectedPage(runtime);
+    const tab = selectedTab(runtime);
+    const page = selectedPage(runtime, tab);
     await until(alpha, page, Page, (p) => p.phase === "Shown");
-    await press("Menu");
-    await press("Find in page");
-    await until(alpha, page, Page, (p) => p.finding);
+    await openFindBar(alpha, runtime, tab, page);
     await fill("Find in page", "the");
     await until(alpha, page, Page, (p) => p.find.status === "Loaded" && p.matches > 1);
     const total = page.runSync(Page.use((m) => m.get())).matches;
@@ -1219,12 +1272,11 @@ describe("The Browser on a phone", () => {
     await until(alpha, page, Page, (state) => state.phase === "Shown" && state.secure);
     placeNative();
     await press("Menu");
-    await drawn(() => vi.waitFor(() => expect(button("Ask about page")).toBeTruthy()));
-    await pressOnTop("Ask about page");
+    await runtime.runPromise(reviewPage(tab, "Ask"));
     await later(alpha, 250);
     await until(alpha, runtime, Reader, (s) => s.phase === "Reviewing");
     expect(attempts).toBe(2);
-    expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Content excerpt']")?.value).toBe("Settled article body after retry.");
+    expect(runtime.runSync(Effect.map(PageReading, ({ review }) => review.held?.excerpt))).toBe("Settled article body after retry.");
   });
 
   it('Opens Android web links in a normal tab once restore settles, without double-submitting or opening unsafe links (spec/app/browser/index.md, "A new tab, normal or private, opens on top while fewer than eight are open")', async () => {
@@ -1282,9 +1334,7 @@ describe("The Browser on a phone", () => {
   it('Ignores stale find-in-page tickets and mismatched navigations until the latest search answers (spec/app/browser/address.md, "Only the answer to the latest search counts")', async () => {
     const { alpha, runtime, world } = await onHydratedBrowser();
     const { tab, page } = await goSecure(alpha, runtime, "news.example/on-device-agents");
-    await press("Menu");
-    await press("Find in page");
-    await until(alpha, page, Page, (p) => p.finding);
+    await openFindBar(alpha, runtime, tab, page);
     await fill("Find in page", "agent");
     await until(alpha, page, Page, (p) => p.find.status === "Loaded" && p.matches === 4);
     const firstTicket = page.runSync(Page.use((m) => m.get())).find.ticket;
@@ -1440,7 +1490,7 @@ describe("The Browser on a phone", () => {
     await goSecure(alpha, runtime, "https://example.test/article", "normal");
     placeNative();
     await press("Menu");
-    await pressOnTop("Ask about page");
+    await runtime.runPromise(reviewPage(selectedTab(runtime), "Ask"));
     await until(alpha, runtime, Reader, (state) => state.phase === "Idle");
     expect(document.body.textContent).not.toContain("Page reading unavailable");
   });
