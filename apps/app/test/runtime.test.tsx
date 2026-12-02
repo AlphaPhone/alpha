@@ -11,7 +11,7 @@ import { Attempts, Install, install } from "../src/runtime/attempts.vibe";
 import { Contained } from "../src/runtime/contained.tsx";
 import { type Job, answer, due, reacting, stamped, stream, tell, untimed, whole } from "../src/runtime/reactor.vibe";
 import { type Shelf, createBoundedCache, createShelf, scopedShelf } from "../src/runtime/shelf.vibe";
-import { single } from "../src/runtime/single.ts";
+import { single, whenFree } from "../src/runtime/single.ts";
 import { Time, timeOver } from "../src/runtime/time.vibe";
 
 const react = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -434,6 +434,35 @@ describe("single.ts lock error handling", () => {
         value: { request: (_name: string, _opts: unknown, cb: (lock: null) => unknown) => Promise.resolve(cb(null)) },
       });
       expect(await single()).toBe(false);
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, "locks", descriptor);
+      else delete (navigator as { locks?: unknown }).locks;
+    }
+  });
+
+  it("settles whenFree once the page holding the lock lets it go (spec/app/startup/instance.md, \"Story: Stay one Home\")", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, "locks");
+    try {
+      const held = Promise.withResolvers<void>();
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: { request: (name: string, cb: (lock: { name: string }) => unknown) => held.promise.then(() => cb({ name })) },
+      });
+      let freed = false;
+      const waiting = whenFree().then(() => {
+        freed = true;
+      });
+      await Promise.resolve();
+      expect(freed).toBe(false);
+      held.resolve();
+      await waiting;
+      expect(freed).toBe(true);
+
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: { request: () => Promise.reject(new DOMException("opaque origin", "SecurityError")) },
+      });
+      await expect(whenFree()).resolves.toBeUndefined();
     } finally {
       if (descriptor) Object.defineProperty(navigator, "locks", descriptor);
       else delete (navigator as { locks?: unknown }).locks;

@@ -17,3 +17,9 @@ export function single(surface: AlphaSurface = currentSurface()): Promise<boolea
     });
   });
 }
+
+/** Settles once no page holds this surface's lock, so a page told no by `single` can start again when the one before it closes. */
+export function whenFree(surface: AlphaSurface = currentSurface()): Promise<void> {
+  if (!("locks" in navigator)) return Promise.resolve();
+  return navigator.locks.request(lockNameFor(surface), () => undefined).then(() => undefined, () => undefined);
+}
