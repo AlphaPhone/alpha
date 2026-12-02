@@ -161,6 +161,7 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
       step: () => Effect.void,
       signOut: () => Effect.void,
       search: () => Effect.void,
+      retireSearch: () => Effect.void,
       findPerson: () => Effect.void,
       approve: () => Effect.void,
       decline: () => Effect.void,
