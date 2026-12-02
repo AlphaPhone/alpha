@@ -43,9 +43,15 @@ if args[:2] == ["release", "upload"]:
     (storage / str(state["last"])).write_bytes(data)
     release["assets"].append(dict(id=state["last"], name=source.name, state="uploaded", size=len(data), digest="sha256:" + hashlib.sha256(data).hexdigest()))
     record("upload:" + source.name)
+elif args[:2] == ["api", "graphql"]:
+    tag = next(arg[4:] for arg in args if arg.startswith("tag="))
+    nodes = [dict(databaseId=r["id"], tagName=r["tag_name"]) for r in state["releases"]]
+    exact = next((row for row in nodes if row["tagName"] == tag), None)
+    inventory = dict(nodes=nodes, totalCount=len(nodes), pageInfo=dict(hasNextPage=False, endCursor=None))
+    output([dict(data=dict(repository=dict(databaseId=1396333361, release=exact, releases=inventory)))])
 elif route.startswith("releases?"):
     for release in state["releases"]:
-        if json.dumps(release["tag_name"]) in args[-1]:
+        if not release["draft"] and json.dumps(release["tag_name"]) in args[-1]:
             output(release)
 elif route.startswith("git/matching-refs/tags/"):
     tag = route.split("/")[-1]
@@ -79,7 +85,9 @@ elif route == "releases" and "POST" in args:
     state["releases"].append(release)
     record("create:" + release["tag_name"])
     output(release)
-elif release_id and "PATCH" in args:
+elif release_id and "PATCH" not in args:
+    output({**by_id(release_id[1]), **state.get("releaseOverride", {})})
+elif release_id:
     release = by_id(release_id[1])
     release.update(json.load(sys.stdin))
     record("publish:" + release["tag_name"])

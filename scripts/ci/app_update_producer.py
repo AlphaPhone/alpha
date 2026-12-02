@@ -362,8 +362,9 @@ def versioned_release(tag):
     if release is None:
         return None
     record = gh_json(f"repos/{REPOSITORY}/releases/{release['databaseId']}")
-    require(record["id"] == release["databaseId"], "GitHub returned another release ID")
-    return record
+    require(type(record["id"]) is int and record["id"] == release["databaseId"] and record["tag_name"] == tag,
+            "GitHub returned another release identity")
+    return {key: record[key] for key in ("id", "tag_name", "draft", "target_commitish")}
 
 
 def draft_record(source, create=False):
@@ -774,6 +775,9 @@ def publication_inputs(run_id, attempt, directory):
 
 
 def launcher_command(argv):
+    if argv[0] == "launcher-versioned-release" and len(argv) == 2:
+        print(json.dumps(versioned_release(argv[1])))
+        return
     if argv[0] == "launcher-verify-release-source" and len(argv) == 2:
         print(json.dumps(verify_release_source(decode(Path(argv[1]).read_bytes()))))
         return

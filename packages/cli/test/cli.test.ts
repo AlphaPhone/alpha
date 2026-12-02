@@ -348,7 +348,8 @@ describe("project CLI", () => {
       for (const bytes of [2 ** 31 - 1, 2 ** 31]) {
         put("manifest.json", { ...manifest, sizeBytes: bytes });
         put("sign-receipt.json", { ...signed, ota: { ...signed.ota, bytes } });
-        expect((await execute("--check")).code).toBe(bytes < 2 ** 31 ? 0 : 1);
+        const checked = await execute("--check");
+        expect(checked.code, checked.message).toBe(bytes < 2 ** 31 ? 0 : 1);
       }
       prepare("77");
       put("build-receipt.json", { ...build, launcherSha256: "f".repeat(64) });
@@ -361,6 +362,10 @@ describe("project CLI", () => {
       red.runs[2].conclusion = "success"; put("github.json", red);
       expect((await execute("--check")).code).toBe(0);
       const unexpected = githubState();
+      put("github.json", { ...unexpected, releases: [...unexpected.releases, { ...unexpected.releases[0], id: 55 }] });
+      expect((await execute("--check")).message).toContain("More than one release");
+      put("github.json", { ...unexpected, releaseOverride: { tag_name: "another-tag" } });
+      expect((await execute("--check")).message).toContain("another release identity");
       put("github.json", { ...unexpected, releases: unexpected.releases.map(r => ({ ...r, assets: [...r.assets,
         { id: 99, name: "alpha-phone-1009.apk", size: 7, state: "uploaded", digest: "sha256:" + digest(apk) }] })) });
       expect((await execute("--check")).message).toContain("Conflicting release asset");
@@ -380,6 +385,8 @@ describe("project CLI", () => {
       const final = githubState();
       expect(final.releases.map(r => [r.tag_name, r.draft])).toEqual([["alpha-v1009", false], ["alpha-os-alpha.78.1", false]]);
       expect(final.releases[0].assets).toEqual(first.releases[0].assets);
+      expect((await execute()).code).toBe(0);
+      expect(githubState().writes).toEqual(final.writes);
       const image = Buffer.from("segment and reconstruct the signed image");
       fs.writeFileSync(path.join(dir, "factory"), image);
       const pieces = await bundleParts({ name: "factory", bytes: image.length, sha256: digest(image) }, dir, 16, 9);
