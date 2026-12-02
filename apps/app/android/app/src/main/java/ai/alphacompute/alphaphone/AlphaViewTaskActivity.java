@@ -63,7 +63,7 @@ public final class AlphaViewTaskActivity extends MainActivity {
  /** Hands an intent that opens one app, such as a notification's, to that app's own task, where its page takes it. */
  static boolean forward(Context source, Intent intent) {
   String view = intent == null || intent.getAction() == null ? null : OPENED_BY.get(intent.getAction());
-  return view != null && enabled(source) && start(source, view, new Intent(intent));
+  return view != null && start(source, view, new Intent(intent));
  }
 
  /** Opens `view` in its own task, or brings that task to the front where it is open already. */
@@ -72,7 +72,7 @@ public final class AlphaViewTaskActivity extends MainActivity {
  }
 
  private static boolean start(Context source, String view, Intent forwarded) {
-  if (source == null || view == null || !VIEWS.contains(view)) return false;
+  if (source == null || view == null || !VIEWS.contains(view) || !enabled(source)) return false;
   String alias = AlphaViewTaskActivity.class.getPackageName() + ".views." + view;
   Intent task = new Intent().setClassName(source.getPackageName(), alias)
     .setData(new Uri.Builder().scheme(SCHEME).authority("view").appendPath(view).build())
@@ -104,9 +104,10 @@ public final class AlphaViewTaskActivity extends MainActivity {
  private boolean settled;
 
  @Override public void onCreate(Bundle state) {
-  view = viewOf(getIntent());
+  view = enabled(this) ? viewOf(getIntent()) : null;
   if (view == null) {
    super.onCreate(null);
+   if (!enabled(this)) startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
    finishAndRemoveTask();
    return;
   }
