@@ -85,6 +85,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Bind the published manifest, public channel, delivered bytes and source candidate
+        id: source
         env:
           KIND: ${{ steps.publication.outputs.kind }}
           GH_TOKEN: ${{ github.token }}
@@ -118,6 +119,9 @@ jobs:
           source=$(python3 "$GITHUB_WORKSPACE/scripts/ci/app_update_producer.py" launcher-delivery-source private-storage-receipt.json)
           gh api "repos/$GITHUB_REPOSITORY/compare/$source...$GITHUB_SHA" |
             jq -e --arg source "$source" '.merge_base_commit.sha == $source and (.status == "ahead" or .status == "identical")'
+          era=$(python3 "$GITHUB_WORKSPACE/scripts/ci/app_update_producer.py" launcher-delivery-era private-storage-receipt.json)
+          [[ "$era" == legacy || "$era" == versioned ]]
+          echo "era=$era" >> "$GITHUB_OUTPUT"
       - name: Check the reviewed eligibility file for a private qualification
         if: inputs.purpose == 'qualification'
         run: test -s apps/app/aosp/pixel10a-qualification.json
@@ -175,10 +179,14 @@ jobs:
           name: pixel-delivery-${{ github.run_attempt }}
           path: ${{ runner.temp }}/published/private-storage-receipt.json
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 90
       - id: attempt
-        run: echo "number=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "number=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          if test -f apps/app/aosp/pixel10a-enrollment.json; then echo 'enrolled=true' >> "$GITHUB_OUTPUT"; fi
     outputs:
+      enrolled: ${{ steps.attempt.outputs.enrolled }}
+      era: ${{ steps.source.outputs.era }}
       attempt: ${{ steps.attempt.outputs.number }}
 
   build:
@@ -253,6 +261,11 @@ jobs:
         run: bash "$VM" delete
 
   sign:
+    outputs:
+      attempt: ${{ steps.signed.outputs.attempt }}
+      ota_object: ${{ steps.signed.outputs.object }}
+      ota_generation: ${{ steps.signed.outputs.generation }}
+      ota_sha256: ${{ steps.signed.outputs.sha256 }}
     needs: [admit, build, finish-build]
     if: >-
       ${{ !cancelled() && needs.build.result == 'success' &&
@@ -306,7 +319,11 @@ jobs:
           ulimit -c 0
           names=(ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD ALPHA_OS_RELEASE_KEYS_PART1_B64 ALPHA_OS_RELEASE_KEYS_PART2_B64 ALPHA_OS_RELEASE_KEYS_PASSPHRASE)
           node -e 'const keys=process.argv.slice(1);if(keys.some(k=>!process.env[k]))process.exit(1);process.stdout.write(JSON.stringify(Object.fromEntries(keys.map(k=>[k,process.env[k]]))))' "${names[@]}" | (unset "${names[@]}"; bash "$VM" sign)
-      - run: bash "$VM" receipt
+      - id: signed
+        run: |
+          bash "$VM" receipt
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          jq -r '.ota | "object=\(.object)\ngeneration=\(.generation)\nsha256=\(.sha256)"' "$RUNNER_TEMP/sign-receipt.json" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
           name: ${{ inputs.purpose == 'qualification' && 'pixel-qualification-sign' || 'pixel-sign' }}-${{ needs.admit.outputs.attempt }}
@@ -315,3 +332,44 @@ jobs:
           retention-days: 90
       - if: always()
         run: if test -f "$RUNNER_TEMP/pixel-sign/created"; then bash "$VM" delete; fi
+
+  release-downloads:
+    needs: [admit, sign]
+    if: ${{ !cancelled() && needs.sign.result == 'success' && inputs.purpose != 'qualification' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    env:
+      RECEIPT_ATTEMPT: ${{ needs.admit.outputs.attempt }}
+      SIGN_ATTEMPT: ${{ needs.sign.outputs.attempt }}
+      ENROLLED: ${{ needs.admit.outputs.enrolled }}
+      LAUNCHER_ERA: ${{ needs.admit.outputs.era }}
+      SIGNED_OBJECT: ${{ needs.sign.outputs.ota_object }}
+      GENERATION: ${{ needs.sign.outputs.ota_generation }}
+      SHA256: ${{ needs.sign.outputs.ota_sha256 }}
+    steps:
+      - name: Queue the verified OS download or hand off the first disabled image for physical drills
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          command=(gh workflow run release-os-ota-publish.yml --repo "$GITHUB_REPOSITORY" --ref main)
+          if [[ "$LAUNCHER_ERA" == legacy ]]; then
+            command+=(-f signed_ota_object="$SIGNED_OBJECT" -f signed_ota_generation="$GENERATION"
+              -f signed_ota_sha256="$SHA256" -f asset_name="alpha-os-$GITHUB_RUN_ID-$RECEIPT_ATTEMPT.zip")
+            if [[ "$ENROLLED" == true ]]; then
+              command+=(-f workflow_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)")
+            else
+              echo 'This launcher predates versioned drafts. Set REVIEWED_MAIN_SHA to the approved publishing commit on main for this standalone OS channel release.' >> "$GITHUB_STEP_SUMMARY"
+              command+=(-f 'workflow_commit="$REVIEWED_MAIN_SHA"')
+            fi
+          else
+            command+=(-f pixel_run="$GITHUB_RUN_ID" -f pixel_attempt="$RECEIPT_ATTEMPT" -f sign_attempt="$SIGN_ATTEMPT")
+          fi
+          if [[ "$ENROLLED" == true ]]; then
+            "${command[@]}"
+          else
+            echo 'Production signing completed. The release owner can run this after committing the four physical recovery drills and known-good record:' >> "$GITHUB_STEP_SUMMARY"
+            printf '`%s`\n' "${command[*]}" >> "$GITHUB_STEP_SUMMARY"
+          fi
