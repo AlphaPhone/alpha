@@ -160,7 +160,7 @@ final class KeyboardDictationCloud {
                 throw new IOException("Invalid transcript");
             }
             check();
-            return (String) text;
+            return SpokenDomainNormalizer.normalize((String) text);
         } finally {
             Arrays.fill(wav, (byte) 0);
             HttpURLConnection active = connection;

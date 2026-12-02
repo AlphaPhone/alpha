@@ -153,6 +153,45 @@ public final class AlphaKeyboardDictationTest {
     }
 
     @Test
+    public void cloudNormalizesSplitSpokenDomainsAndPreservesProse() throws Exception {
+        FakeCustody custody = new FakeCustody();
+        custody.signIn(1, "cred-1", "secret-token", 200_000L);
+        AtomicBoolean secretSurface = new AtomicBoolean(false);
+        AtomicLong clock = new AtomicLong(100_000L);
+        AlphaCloudSpeechAuthority authority = new AlphaCloudSpeechAuthority(
+                Map.of(KeyboardDictationCloud.ENVIRONMENT, ORIGIN),
+                ignored -> custody,
+                secretSurface::get
+        );
+
+        FakeHttpConnection domainConn = new FakeHttpConnection(
+                new URL(ORIGIN + KeyboardDictationCloud.STT_PATH),
+                200,
+                "{\"transcript\":\"Can you open alphacompute. AI in the browser, please?\"}",
+                Map.of("X-Eliza-STT-Provider", "cartesia")
+        );
+        KeyboardDictationCloud domainClient = new KeyboardDictationCloud(
+                authority, custody, (file, cancelled) -> fakeWav(), url -> domainConn, clock::get
+        );
+        assertEquals(
+                "Can you open alphacompute.ai in the browser, please?",
+                domainClient.transcribe(new File("domain.m4a"))
+        );
+
+        FakeHttpConnection proseConn = new FakeHttpConnection(
+                new URL(ORIGIN + KeyboardDictationCloud.STT_PATH),
+                200,
+                "{\"transcript\":\"I went home. A dog barked.\"}",
+                Map.of("X-Eliza-STT-Provider", "cartesia")
+        );
+        KeyboardDictationCloud proseClient = new KeyboardDictationCloud(
+                authority, custody, (file, cancelled) -> fakeWav(), url -> proseConn, clock::get
+        );
+        assertEquals("I went home. A dog barked.", proseClient.transcribe(new File("prose.m4a")));
+        authority.close();
+    }
+
+    @Test
     public void cloudRefusesSignedOutExpiredAccountSwitchSecretSurfaceAndReports401() throws Exception {
         FakeCustody custody = new FakeCustody();
         AtomicBoolean secretSurface = new AtomicBoolean(false);
