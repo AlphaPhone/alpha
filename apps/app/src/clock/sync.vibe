@@ -9,6 +9,7 @@ import type { Timer } from "../../gen/app__clock__timers.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Stopwatch from "../../gen/app__clock__stopwatch.effect.vibe"
 import { supersedes } from "../../gen/kit__merge.ts"
+import { shownOf } from "./shown.ts"
 import * as World from "../../gen/app__clock__world.effect.vibe"
 import { Agent, Device, PhoneClockAlerts, ask, withDomainRefreshes, isIOS, launchSiblingApp } from "../platform/index.vibe"
 import { contained, started, together, Time } from "../runtime/index.vibe"
@@ -168,7 +169,7 @@ function toWireTimer(records: ClockRecordsStore, item: Timer): ClockTimerRecord 
 /** The stamp `state` goes out with: the one it was last sent or taken with, or the next one at `now` once the owner has changed it since. */
 function stopwatchStampFor(coordinator: SyncCoordinator, state: Stopwatch.Stopwatch, now: number): StopwatchStamp {
   const kept = coordinator.stopwatchStamp()
-  const shown = JSON.stringify(state)
+  const shown = shownOf(state)
   return kept.shown === shown ? kept : { revision: kept.revision + 1, updatedAtMs: now, shown }
 }
 
@@ -194,7 +195,7 @@ function fromWireStopwatch(record: StopwatchRecordSchema): Stopwatch.Stopwatch {
 
 /** The stamp a taken stopwatch keeps: the agent's revision and time, and the state now shown. */
 function takenStamp(remote: StopwatchRecordSchema, state: Stopwatch.Stopwatch): StopwatchStamp {
-  return { revision: remote.revision, updatedAtMs: remote.updatedAtMs, shown: JSON.stringify(state) }
+  return { revision: remote.revision, updatedAtMs: remote.updatedAtMs, shown: shownOf(state) }
 }
 
 /** Take the agent's stopwatch when its stamp is newer than the one this phone's stopwatch carries and it keeps every stopwatch rule; whether it was taken. */

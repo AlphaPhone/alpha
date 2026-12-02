@@ -9,6 +9,16 @@ export const ECHO_SHARE = 0.6
 const REFERENCE_WORDS = 400
 const HEARD_WORDS = 60
 
+/** The time now, for comparing when speech began with when Alpha's audio ended. @throws {never} */
+export function nowMs(): number {
+  return Date.now()
+}
+
+/** About how long the phone's own voice takes to say `text`, with a moment for its player to start: it does not report its end. @throws {never} */
+export function localSpeechLastsMs(text: string): number {
+  return 1000 + text.length * 75
+}
+
 /** The words of `text`, lower case, without punctuation. @throws {never} */
 export function spokenWords(text: string): string[] {
   return text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word !== "")
