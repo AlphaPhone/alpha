@@ -234,7 +234,6 @@ function bootPrototype(config = {}) {
     </div>`;
   }
 
-  // Event delegation
   root.addEventListener("click", (e) => {
     const target = e.target.closest("[data-act]");
     if (!target) return;
@@ -271,7 +270,6 @@ function bootPrototype(config = {}) {
         render();
         return;
 
-      // Home
       case "open-tile":
         if (id && id.startsWith("view:")) navTo(id.slice(5));
         else showToast(`Opened ${id || "app"}`);
@@ -315,7 +313,6 @@ function bootPrototype(config = {}) {
         return;
       }
 
-      // Drawer
       case "open-drawer":
         S.drawerOpen = true;
         render();
@@ -343,7 +340,6 @@ function bootPrototype(config = {}) {
         render();
         return;
 
-      // Shade
       case "shade-open":
         S.shadeOpen = true;
         render();
@@ -362,7 +358,6 @@ function bootPrototype(config = {}) {
         render();
         return;
 
-      // Ask Alpha Assistant
       case "asst-open":
         S.assistantDetent = "sheet";
         render();
@@ -433,7 +428,6 @@ function bootPrototype(config = {}) {
         return;
       }
 
-      // Voice
       case "voice-open":
         S.voice.open = true;
         S.voice.status = "listening";
@@ -461,7 +455,6 @@ function bootPrototype(config = {}) {
         return;
       }
 
-      // Approvals & Control
       case "open-approval":
         S.approvals[0].showing = true;
         render();
@@ -494,7 +487,6 @@ function bootPrototype(config = {}) {
         render();
         return;
 
-      // Inbox
       case "inbox-folder":
         S.inboxFolder = target.dataset.folder;
         render();
@@ -579,7 +571,7 @@ function bootPrototype(config = {}) {
         S.mails.unshift({
           id: `e${Date.now()}`,
           folder: "Sent",
-          from: "You <shaw@alphacompute.ai>",
+          from: "You <alex@alphacompute.ai>",
           subject: S.inboxDraft.subject || "(No subject)",
           snippet: S.inboxDraft.body.slice(0, 72),
           body: S.inboxDraft.body,
@@ -593,7 +585,6 @@ function bootPrototype(config = {}) {
         render();
         return;
 
-      // Browser
       case "browser-toggle-tabs":
         S.browserTabsOpen = !S.browserTabsOpen;
         render();
@@ -667,7 +658,6 @@ function bootPrototype(config = {}) {
         render();
         return;
 
-      // Calendar
       case "cal-layout":
         S.calendarLayout = target.dataset.layout;
         render();
@@ -738,7 +728,6 @@ function bootPrototype(config = {}) {
         render();
         return;
 
-      // Camera
       case "cam-zoom":
         S.cameraZoom = target.dataset.zoom;
         render();
@@ -800,7 +789,6 @@ function bootPrototype(config = {}) {
         render();
         return;
 
-      // Clock
       case "clock-tab":
         S.clockTab = target.dataset.tab;
         render();
@@ -856,7 +844,6 @@ function bootPrototype(config = {}) {
         render();
         return;
 
-      // Contacts
       case "ct-open":
         S.contactsOpenId = id;
         render();
@@ -904,7 +891,6 @@ function bootPrototype(config = {}) {
         return;
       }
 
-      // Files
       case "files-cat":
         S.filesCategory = target.dataset.cat || null;
         render();
@@ -957,7 +943,6 @@ function bootPrototype(config = {}) {
         render();
         return;
 
-      // Settings & Account
       case "settings-page":
         S.settingsPage = target.dataset.page;
         render();
@@ -1000,7 +985,7 @@ function bootPrototype(config = {}) {
         return;
       }
       case "signin-begin":
-        S.signInFlow = { step: "Choose", method: "Email", address: "shaw@alphacompute.ai", code: "", trouble: null };
+        S.signInFlow = { step: "Choose", method: "Email", address: "alex@alphacompute.ai", code: "", trouble: null };
         render();
         return;
       case "signin-cancel":
@@ -1055,7 +1040,6 @@ function bootPrototype(config = {}) {
         render();
         return;
 
-      // Startup
       case "startup-next":
         if (S.startupStep < 3) S.startupStep += 1;
         else { S.startupStep = null; S.scenario = "happy"; S.view = "Home"; }
@@ -1067,7 +1051,6 @@ function bootPrototype(config = {}) {
         render();
         return;
 
-      // Other apps
       case "phone-tab":
         S.phoneTab = target.dataset.tab;
         render();
@@ -1195,7 +1178,6 @@ function bootPrototype(config = {}) {
     render();
   });
 
-  // Live tick for active timers, stopwatch, and video recording
   setInterval(() => {
     let dirty = false;
     if (S.view === "Clock" && S.clockTab === "Timers") {

@@ -46,9 +46,8 @@ function createInitialState() {
     startupStep: null,
     updateState: { available: false, version: "0.4.2", installing: false },
 
-    // Ask Alpha Assistant
-    assistantDetent: "bar", // "bar" | "sheet" | "full"
-    assistantTab: "chat", // "chat" | "history" | "search"
+    assistantDetent: "bar",
+    assistantTab: "chat",
     assistantDraft: "",
     assistantStreaming: false,
     assistantQuote: null,
@@ -80,7 +79,6 @@ function createInitialState() {
     ],
     voice: { open: false, status: "listening", muted: false, transcript: "Remind me to pack the charger at 6 PM" },
 
-    // Approvals & External Control
     approvals: [
       {
         id: "prop-1",
@@ -103,12 +101,11 @@ function createInitialState() {
         showing: false,
       },
     ],
-    forbiddenNotice: null, // { title, detail }
-    controlLease: null, // { app: "Firefox", scope: "Read & tap checkout form", remaining: "4:12", protectedBlocked: false }
+    forbiddenNotice: null,
+    controlLease: null,
 
-    // Inbox
     inboxFolder: "Incoming",
-    inboxState: "happy", // happy | empty | noResults | checking | signedOut | notConnected | needsAccess | offline | failed | reconnect
+    inboxState: "happy",
     inboxSearchOpen: false,
     inboxQuery: "",
     inboxOpenId: null,
@@ -120,14 +117,13 @@ function createInitialState() {
       { id: "e2", folder: "Incoming", from: "United Airlines <receipts@united.com>", subject: "Check-in open: SFO → JFK", snippet: "Flight UA 524 departs tomorrow at 7:15 AM. Boarding group 1.", body: "Your flight UA 524 from San Francisco (SFO) to New York (JFK) is open for check-in.\n\nSeat 4A · Confirmation H8K2LM.", time: "8:15 AM", fullDate: "Tuesday, December 2, 2026 at 8:15:00 AM EST", unread: true, starred: false, hasAttachment: true, attachmentName: "boarding-pass.pkpass" },
       { id: "e3", folder: "Incoming", from: "Daniel Park <daniel@forma.studio>", subject: "Denton optical size tweaks", snippet: "Uploaded updated font metrics for 150%+ text scale headers.", body: "Hey — uploaded the updated Denton optical size metrics for Android large text scaling. Let me know if the 3xl display headers look crisp.", time: "Yesterday", fullDate: "Monday, December 1, 2026 at 5:28:12 PM EST", unread: true, starred: false, hasAttachment: false },
       { id: "e4", folder: "Incoming", from: "Alpha Cloud <noreply@alphacompute.ai>", subject: "Monthly usage summary", snippet: "You used 42% of your included Cloud AI allowance.", body: "Your Alpha Pro plan is active and in good standing. 42% of monthly included credits used.", time: "Nov 30", fullDate: "Sunday, November 30, 2026 at 11:04:00 AM EST", unread: false, starred: false, hasAttachment: false },
-      { id: "e5", folder: "Sent", from: "You <shaw@alphacompute.ai>", subject: "Re: Enclosure tolerances", snippet: "Approved rev C CNC drawings for pilot batch.", body: "Approved rev C CNC drawings for the pilot batch. Please proceed.", time: "Nov 29", fullDate: "Saturday, November 29, 2026 at 2:14:00 PM EST", unread: false, starred: false, hasAttachment: false },
+      { id: "e5", folder: "Sent", from: "You <alex@alphacompute.ai>", subject: "Re: Enclosure tolerances", snippet: "Approved rev C CNC drawings for pilot batch.", body: "Approved rev C CNC drawings for the pilot batch. Please proceed.", time: "Nov 29", fullDate: "Saturday, November 29, 2026 at 2:14:00 PM EST", unread: false, starred: false, hasAttachment: false },
       { id: "e6", folder: "DraftsFolder", from: "Draft", subject: "Pilot release checklist", snippet: "1. Verify OTA signature 2. Confirm Pixel carrier bundle...", body: "1. Verify OTA signature\n2. Confirm Pixel carrier bundle\n3. Notify early testers", time: "Draft", fullDate: "Saved today at 9:10 AM", unread: false, starred: false, hasAttachment: false },
     ],
 
-    // Browser
     browserPrivate: false,
     browserTabsOpen: false,
-    browserLibraryOpen: null, // null | "bookmarks" | "history"
+    browserLibraryOpen: null,
     browserFindOpen: false,
     browserFindQuery: "",
     browserLoading: false,
@@ -144,8 +140,7 @@ function createInitialState() {
       { title: "Weather — San Francisco", url: "https://weather.gov/mtr" },
     ],
 
-    // Calendar
-    calendarLayout: "Agenda", // "Agenda" | "Timeline"
+    calendarLayout: "Agenda",
     calendarDay: 2,
     calendarOpenEventId: null,
     calendarEditorOpen: false,
@@ -157,23 +152,21 @@ function createInitialState() {
       { id: "ev4", day: 3, title: "Flight UA 524 SFO → JFK", time: "7:15 AM – 3:45 PM", origin: "Calendar", location: "SFO Terminal 3", notes: "Seat 4A", rsvp: "Going" },
     ],
 
-    // Camera
-    cameraMode: "Photo", // "Photo" | "Video"
+    cameraMode: "Photo",
     cameraZoom: "1×",
-    cameraFlash: "Off", // "Off" | "Auto" | "On"
-    cameraTimer: "Off", // "Off" | "3s" | "10s"
+    cameraFlash: "Off",
+    cameraTimer: "Off",
     cameraLens: "Back",
     cameraRecording: false,
     cameraRecordSec: 0,
     cameraFocus: { x: 52, y: 44 },
-    cameraPermission: "granted", // "granted" | "denied"
+    cameraPermission: "granted",
     cameraCapturedCount: 12,
     cameraAgentPrompt: false,
 
-    // Clock
-    clockTab: "Alarms", // "Alarms" | "Timers" | "Stopwatch" | "World"
+    clockTab: "Alarms",
     clockAlarmEditor: false,
-    clockRinging: null, // null | { kind: "alarm" | "timer", label: "Wake up", time: "6:45 AM" }
+    clockRinging: null,
     alarms: [
       { id: "a1", time: "6:45", meridiem: "AM", label: "Wake up", repeat: "Mon–Fri", enabled: true },
       { id: "a2", time: "8:15", meridiem: "AM", label: "Standup check-in", repeat: "Tue, Thu", enabled: false },
@@ -190,11 +183,10 @@ function createInitialState() {
       { city: "Tokyo", offset: "+17 hrs", time: "2:48 AM" },
     ],
 
-    // Contacts
     contactsQuery: "",
     contactsOpenId: null,
     contactsEditorOpen: false,
-    contactsAccess: "granted", // "granted" | "needed"
+    contactsAccess: "granted",
     contactsAgentRequest: false,
     contacts: [
       { id: "ct1", name: "Daniel Park", initials: "DP", role: "Design Partner · Forma", phone: "+1 (415) 555-0194", email: "daniel@forma.studio", favorite: true },
@@ -203,7 +195,6 @@ function createInitialState() {
       { id: "ct4", name: "Maya Chen", initials: "MC", role: "Product · Alpha Compute", phone: "+1 (415) 555-0183", email: "maya@alphacompute.ai", favorite: true },
     ],
 
-    // Files
     filesFolder: "Storage",
     filesCategory: null,
     filesSort: "Name A–Z",
@@ -223,28 +214,26 @@ function createInitialState() {
       { id: "f7", name: "old-export.zip", kind: "Other", size: "12.4 MB", date: "Nov 15", parent: "Storage", trashed: true },
     ],
 
-    // Settings & Account
-    settingsPage: "Top", // "Top" | "Account" | "Display" | "Notifications" | "Privacy" | "Activity" | "Passwords" | "Updates" | "About"
-    accountTab: "overview", // "overview" | "billing" | "provider" | "google"
+    settingsPage: "Top",
+    accountTab: "overview",
     accountSignedIn: true,
     accountRenewSoon: false,
-    accountNotice: null, // null | "SignedOut" | "Ended"
+    accountNotice: null,
     accountTrouble: null,
-    accountAiMode: "cloud", // "cloud" | "local"
+    accountAiMode: "cloud",
     accountLocalModel: "Qwen-3 4B (On-Device)",
     accountPlan: "Alpha Pro · $20/mo",
     accountCreditsPct: 42,
     accountSignOutDialog: false,
-    signInFlow: { step: "Closed", method: "Email", address: "shaw@alphacompute.ai", code: "", trouble: null }, // Closed | Choose | Code | TwoFactor
+    signInFlow: { step: "Closed", method: "Email", address: "alex@alphacompute.ai", code: "", trouble: null },
     googleAccounts: [
-      { email: "shaw@alphacompute.ai", mailRead: true, mailDraft: true, calWrite: true, connected: true },
+      { email: "alex@alphacompute.ai", mailRead: true, mailDraft: true, calWrite: true, connected: true },
     ],
     prefs: { textSize: "100%", autoUpdate: true, haptics: true, remoteImages: false, wakeWord: true },
 
-    // Other Built-in Apps
-    phoneTab: "Recents", // Keypad | Recents | Voicemail
+    phoneTab: "Recents",
     phoneNumber: "",
-    liveCall: null, // null | { name: "Maya Chen", duration: "01:14", muted: false }
+    liveCall: null,
     smsThreads: [
       { id: "s1", name: "Maya Chen", last: "At the coffee bar downstairs whenever you're ready.", time: "9:35 AM", unread: true },
       { id: "s2", name: "Elena Rostova", last: "Pilot carrier SIM activated cleanly on build 412.", time: "8:50 AM", unread: true },
@@ -265,8 +254,7 @@ function createInitialState() {
     ],
     wallet: { enabled: true, address: "0x71C...94A2", balance: "$1,420.50", eth: "0.42 ETH", pendingTx: { to: "forma.eth", amount: "$85.00", memo: "Typeface license" } },
 
-    // Toast / Undo
-    toast: null, // { text, undoLabel, onUndo }
+    toast: null,
   };
 }
 P.BUILTIN_APPS = BUILTIN_APPS;

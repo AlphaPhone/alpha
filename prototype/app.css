@@ -33,7 +33,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .mono { font-family: var(--font-mono); }
 .tabular { font-variant-numeric: tabular-nums; }
 
-/* Stage & unobtrusive reviewer bar (outside phone canvas) */
 .proto-stage {
   min-height: 100%;
   display: flex;
@@ -104,7 +103,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .proto-select { padding-right: 8px; }
 .proto-bar-spacer { flex: 1; }
 
-/* Phone Frame */
 .phone-frame {
   position: relative;
   width: 412px;
@@ -125,7 +123,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
   .phone-frame { width: 100%; height: calc(100dvh - 46px); border-radius: 0; box-shadow: none; }
 }
 
-/* Status Bar */
 .status-bar {
   height: 36px;
   padding: 0 20px;
@@ -150,7 +147,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .status-indicators { display: inline-flex; align-items: center; gap: 8px; color: var(--foreground); }
 .status-dot-sm { width: 7px; height: 7px; border-radius: 999px; display: inline-block; }
 
-/* Main Viewport */
 .phone-main {
   position: relative;
   flex: 1;
@@ -172,7 +168,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .screen-scroll.no-dock-pad { padding-bottom: 16px; }
 .inert { pointer-events: none; user-select: none; }
 
-/* App Header */
 .app-header {
   display: flex;
   align-items: center;
@@ -215,7 +210,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .icon-btn.danger { background: var(--hangup); color: var(--alpha-foreground); }
 .icon-btn.dial { background: var(--dial); color: var(--dial-foreground); }
 
-/* Buttons */
 .btn {
   min-height: 44px;
   padding: 0 18px;
@@ -239,7 +233,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .btn-outline { background: transparent; border: 1px solid var(--border); color: var(--foreground); }
 .btn-full { width: 100%; }
 
-/* Cards, Lists, Banners, Chips */
 .card {
   background: var(--card);
   color: var(--card-foreground);
@@ -406,7 +399,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 }
 .switch[aria-checked="true"]::after { transform: translateX(18px); background: var(--alpha-foreground); }
 
-/* Home Screen */
 .home-date-header {
   padding: 12px 24px 8px;
   display: flex;
@@ -502,7 +494,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .home-card-meta.warn { color: var(--warn); font-weight: 600; }
 .home-card-detail { font-size: 13px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* Home Tiles */
 .home-tile-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -584,7 +575,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
   justify-content: center;
 }
 
-/* Apps Drawer */
 .apps-drawer {
   position: absolute;
   inset: 0;
@@ -619,7 +609,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 }
 .drawer-face .ico { width: 24px; height: 24px; }
 
-/* Ask Alpha Floating Dock & Sheet */
 .dock-wrap {
   position: absolute;
   left: 0;
@@ -751,7 +740,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .chat-thinking-dots span:nth-child(2) { animation-delay: 0.2s; }
 .chat-thinking-dots span:nth-child(3) { animation-delay: 0.4s; }
 
-/* Decision Card inside Assistant (v119 two-row review) */
 .decision-card {
   border-radius: var(--radius-tile);
   background: var(--secondary);
@@ -807,7 +795,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
   gap: 6px;
 }
 
-/* Modal Bottom Sheet & Dialogs */
 .modal-scrim {
   position: absolute;
   inset: 0;
@@ -854,7 +841,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
   gap: 14px;
 }
 
-/* Urgent Alert Banner (z-alert) & Toast (z-toast) */
 .urgent-banner {
   position: absolute;
   top: 40px;
@@ -907,7 +893,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
   background: var(--background);
 }
 
-/* Voice Overlay (z-voice) */
 .voice-overlay {
   position: absolute;
   inset: 0;
@@ -948,7 +933,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .voice-bar:nth-child(5) { animation-delay: 480ms; height: 40px; }
 .voice-orb.paused .voice-bar { animation: none; height: 12px; opacity: 0.7; }
 
-/* Inbox */
 .mail-row {
   width: 100%;
   padding: 13px 16px;
@@ -972,7 +956,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .mail-subject { font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mail-snippet { font-size: 13.5px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* Browser */
 .browser-bar {
   display: flex;
   align-items: center;
@@ -1016,7 +999,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
   animation: page-loading 1.2s linear infinite;
 }
 
-/* Camera */
 .camera-screen {
   position: relative;
   flex: 1;
@@ -1096,7 +1078,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .shutter-inner.video { background: var(--record-shutter); }
 .shutter-inner.recording { width: 28px; height: 28px; border-radius: var(--radius-frame); background: var(--record-shutter); }
 
-/* Calendar */
 .week-strip {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
@@ -1115,7 +1096,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .day-pill.selected { background: var(--alpha); color: var(--alpha-foreground); }
 .day-pill-num { font-size: 17px; font-weight: 600; }
 
-/* Contacts */
 .avatar {
   width: 44px;
   height: 44px;
@@ -1137,11 +1117,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
   font-size: 2.5rem;
 }
 
-/* Clock */
 .clock-figure { font-family: var(--font-display); font-weight: 300; font-size: 3rem; line-height: 1; font-variant-numeric: tabular-nums; }
 .stopwatch-figure { font-family: var(--font-display); font-weight: 300; font-size: 3.6rem; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
 
-/* Skeletons & Empty States */
 .skeleton {
   height: 16px;
   border-radius: 8px;
@@ -1175,7 +1153,6 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
   padding: 14px 20px 6px;
 }
 
-/* Keypad (Phone) */
 .keypad-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; padding: 10px 34px; }
 .keypad-key {
   height: 62px;

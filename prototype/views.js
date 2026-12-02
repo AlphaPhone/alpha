@@ -633,7 +633,6 @@ function renderFiles(S) {
     const qOk = !q || f.name.toLowerCase().includes(q);
     return catOk && qOk;
   });
-  // Spec rule: Folders always come before files in every sort
   const folders = filtered.filter((f) => f.kind === "Folder");
   const docs = filtered.filter((f) => f.kind !== "Folder");
   const sortFn = (a, b) => S.filesSort === "Name Z–A" ? b.name.localeCompare(a.name) : a.name.localeCompare(b.name);
@@ -746,7 +745,7 @@ function renderAccountPanel(S) {
         <strong style="font-size:15px">Alpha Cloud session</strong>
         <span class="status-dot-wrap"><span class="status-dot ${signedIn || localMode ? "ok" : ""}"></span>${signedIn ? "Signed in" : localMode ? "On-device AI" : "Signed out"}</span>
       </div>
-      <div style="font-size:13.5px;color:var(--muted-foreground)">${signedIn ? "shaw@alphacompute.ai" : localMode ? S.accountLocalModel : "Sign-in required for Cloud AI & synced services."}</div>
+      <div style="font-size:13.5px;color:var(--muted-foreground)">${signedIn ? "alex@alphacompute.ai" : localMode ? S.accountLocalModel : "Sign-in required for Cloud AI & synced services."}</div>
       ${S.accountRenewSoon ? `<div class="banner banner-warn">Sign-in expires soon</div>` : ""}
       <div style="display:flex;flex-wrap:wrap;gap:8px">
         ${!signedIn || S.accountRenewSoon ? `<button type="button" class="btn btn-sm btn-primary" data-act="signin-begin" data-proto-id="account-signin-btn">${S.accountRenewSoon ? "Renew sign-in" : "Sign in"}</button>` : ""}
@@ -858,7 +857,7 @@ function renderSettings(S) {
         <span class="dock-alpha-btn" style="width:42px;height:42px">${alphaMark()}</span>
         <span class="list-row-body">
           <span class="list-row-title">Alpha Account</span>
-          <span class="list-row-sub">${S.accountSignedIn && S.scenario !== "signed-out" ? "shaw@alphacompute.ai · Pro" : "Sign in or use on-device AI"}</span>
+          <span class="list-row-sub">${S.accountSignedIn && S.scenario !== "signed-out" ? "alex@alphacompute.ai · Pro" : "Sign in or use on-device AI"}</span>
         </span>
         ${icon("chevronRight", "ico-sm")}
       </button>
@@ -1055,7 +1054,6 @@ function renderAssistant(S) {
 function renderOverlays(S) {
   const parts = [];
 
-  // External App Control Lease Banner (z-alert)
   if (S.controlLease) {
     parts.push(`<div class="urgent-banner lease" role="status" data-proto-id="control-lease-banner">
       ${icon("eye")}
@@ -1067,7 +1065,6 @@ function renderOverlays(S) {
     </div>`);
   }
 
-  // Ringing Alarm Banner (z-alert)
   if (S.clockRinging) {
     parts.push(`<div class="urgent-banner" role="alert" data-proto-id="ringing-alert-banner">
       ${icon("alarm")}
@@ -1080,7 +1077,6 @@ function renderOverlays(S) {
     </div>`);
   }
 
-  // Live Call Banner (z-alert)
   if (S.liveCall) {
     parts.push(`<div class="urgent-banner call" role="status" data-proto-id="live-call-banner">
       ${icon("phone")}
@@ -1092,7 +1088,6 @@ function renderOverlays(S) {
     </div>`);
   }
 
-  // Approval Bottom Sheet (one action at a time, or Emergency Call forbidden notice)
   const openProp = S.approvals.find((p) => p.showing);
   if (S.forbiddenNotice && !openProp) {
     parts.push(`<div class="modal-scrim" data-act="approval-close-forbidden" data-proto-id="approval-forbidden-scrim">
@@ -1123,7 +1118,6 @@ function renderOverlays(S) {
     </div>`);
   }
 
-  // Notification Shade
   if (S.shadeOpen) {
     parts.push(`<div class="modal-scrim" style="justify-content:flex-start" data-act="shade-close" data-proto-id="notification-shade-scrim">
       <div class="modal-sheet" style="border-radius:0 0 var(--radius-sheet) var(--radius-sheet);animation:drop 240ms var(--ease-standard) both" data-stop="1" data-proto-id="notification-shade">
@@ -1139,7 +1133,6 @@ function renderOverlays(S) {
     </div>`);
   }
 
-  // Startup Access Walkthrough (spec/app/startup/access.md)
   if (S.startupStep !== null) {
     const steps = [
       { name: "Notifications", desc: "Let Alpha show urgent timers, alarms, and approval alerts." },
@@ -1162,7 +1155,6 @@ function renderOverlays(S) {
     </div>`);
   }
 
-  // Voice Overlay (z-voice)
   if (S.voice.open) {
     const st = S.voice.muted ? "paused" : S.voice.status;
     parts.push(`<section class="voice-overlay" role="dialog" aria-label="Voice conversation" data-proto-id="voice-overlay">
@@ -1184,7 +1176,6 @@ function renderOverlays(S) {
     </section>`);
   }
 
-  // Toast / Undo Bar (z-toast)
   if (S.toast) {
     parts.push(`<div class="toast-region" data-proto-id="toast-region">
       <div class="toast" role="status">
