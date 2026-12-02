@@ -70,7 +70,7 @@ on:
         type: string
 
 concurrency:
-  group: ${{ github.event_name == 'push' && format('launcher-reservation-{0}', github.run_id) || 'release' }}
+  group: ${{ (github.event_name == 'push' || inputs.operation == 'cut') && format('launcher-intake-{0}', github.run_id) || 'release' }}
   queue: max
 
 permissions:
@@ -92,20 +92,50 @@ jobs:
   cut:
     if: github.event_name == 'workflow_dispatch' && inputs.operation == 'cut' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    concurrency:
+      group: launcher-drafts
+      queue: max
+    outputs:
+      source: ${{ steps.register.outputs.source }}
     permissions:
-      actions: write
+      actions: read
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Open the exact versioned draft and queue protected work
+      - name: Register the exact versioned draft
+        id: register
         env:
           GH_TOKEN: ${{ github.token }}
           CI_RUN: ${{ inputs.ci-run }}
           CI_ATTEMPT: ${{ inputs.ci-attempt }}
-        run: python3 scripts/ci/app_update_producer.py launcher-cut "$CI_RUN" "$CI_ATTEMPT"
+        run: |
+          source=$(python3 scripts/ci/app_update_producer.py launcher-register "$CI_RUN" "$CI_ATTEMPT")
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+
+  resume-cut:
+    needs: cut
+    if: needs.cut.outputs.source != ''
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: release
+      queue: max
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Resume protected work for the registered draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_RUN: ${{ fromJSON(needs.cut.outputs.source).pushRun }}
+          PUSH_ATTEMPT: ${{ fromJSON(needs.cut.outputs.source).pushAttempt }}
+        run: python3 scripts/ci/app_update_producer.py launcher-resume "$PUSH_RUN" "$PUSH_ATTEMPT"
 
   admit-launcher:
     if: github.event_name == 'workflow_dispatch' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && (inputs.operation == 'prepare' || inputs.operation == 'deliver')
