@@ -195,11 +195,9 @@ export function holds(composer: Composer.Composer): boolean {
   return composer.away !== "Free" || Composer.attached(composer.editor) || composer.draft.sync !== "Kept"
 }
 
-export function freedom(conversation: Conversation.Conversation, composer: Composer.Composer, chosen: number) {
-  return {
-    replying: Conversation.inFlight(conversation.turn),
-    holding: chosen > 0 && holds(composer),
-  }
+/** Whether the conversation showing may give way to another: no turn in flight (`replying`), and nothing `held` there by the composer. */
+export function freedom(replying: boolean, held: boolean, chosen: number) {
+  return { replying, holding: chosen > 0 && held }
 }
 
 effect function readOptionalSupport(): { readonly ok: boolean; readonly takes: boolean }!!Agent {
@@ -1422,7 +1420,7 @@ effect function listed(ticket: number): Chats.Event!!(Agent | Talk) {
 /** The list read after the page `page` of `conversation` answered 404, with whether the turn and the composer are free when it is answered. */
 effect function newest(page: number, conversation: number): Chats.Event!!(Agent | Talk | Chats.Machine | Conversation.Machine | Composer.Machine) {
   const read = try listed(page)
-  const free = freedom(try (try Conversation.Machine).get(), try (try Composer.Machine).get(), (try (try Chats.Machine).get()).chosen)
+  const free = freedom(Conversation.inFlight((try (try Conversation.Machine).get()).turn), holds(try (try Composer.Machine).get()), (try (try Chats.Machine).get()).chosen)
   return read.type === "listed" ? { type: "latest", page, ok: read.ok, ids: read.ids, conversation, ...free } : read
 }
 
@@ -1865,7 +1863,7 @@ effect function found(words: string, from: number, ticket: number): Search.Event
 // spec/app/assistant/search.md, "Opening a hit closes search and opens its conversation around its message, and another conversation only while the turn and the composer are free"
 effect function opened(conversation: number, message: number, origin: Search.Origin): void!!(Chats.Machine | Conversation.Machine | Composer.Machine | Shell | Contacts.Machine) {
   const chats = try Chats.Machine
-  const free = freedom(try (try Conversation.Machine).get(), try (try Composer.Machine).get(), (try chats.get()).chosen)
+  const free = freedom(Conversation.inFlight((try (try Conversation.Machine).get()).turn), holds(try (try Composer.Machine).get()), (try chats.get()).chosen)
   const hit = { type: "openHit", conversation, message, ...free } as const
   if (!Chats.enabled(try chats.get(), hit)) return
   if (origin.tag === "ContactDock") {
@@ -2078,7 +2076,7 @@ function mended(kind: Mending, writing: Composer.Composer): boolean {
 }
 
 /** The one card the conversation shows about the draft: a damaged slot at once, and what Alpha `gaveUp` settling by itself while it still holds. */
-export function draftCardOf(writing: Composer.Composer, gaveUp: Mending | undefined): "Damaged" | Mending | undefined {
+export function draftCardOf(writing: Pick<Composer.Composer, "slot" | "unsettled" | "failing">, gaveUp: Mending | undefined): "Damaged" | Mending | undefined {
   if (writing.slot === "Damaged") return "Damaged"
   if (gaveUp === "Unchecked" && writing.unsettled) return "Unchecked"
   if (gaveUp === "Unkept" && writing.failing) return "Unkept"
@@ -2167,19 +2165,27 @@ const mending = started(effect {
 }, "settling the draft by itself")
 
 // spec/app/assistant/index.md, "When another conversation is shown, the last turn stays behind with its own"; spec/app/assistant/composer.md, "Another conversation showing closes the slot and opens that conversation's, once nothing waits in this one"; spec/app/assistant/composer.md, "A message written before its conversation existed moves into the new one, then its old slot is cleared on the exact revision read"; spec/app/assistant/composer.md, "A typed draft in a conversation that vanished moves into the new chat"
+/**
+ * The composer kept on the conversation showing. A change of the list, the composer or the conversation wakes it, and
+ * it decides on the three as they are then, never on a change another has since overtaken: a list read at a restart
+ * would otherwise bind the composer back to a conversation that is gone.
+ */
 const bound = started(effect {
   const chats = try Chats.Machine
   const composer = try Composer.Machine
   const conversation = try Conversation.Machine
   const { board } = try Talk
   let leftAt: number | undefined
-  try Stream.runForEach(Stream.zipLatest(Stream.zipLatest(chats.changes, composer.changes), conversation.changes), effect ([[shown, writing], talking]) => {
+  try Stream.runForEach(Stream.zipLatest(Stream.zipLatest(chats.changes, composer.changes), conversation.changes), effect () => {
+    const shown = try chats.get()
     if (shown.chosen !== leftAt) {
       if (!(try contained(conversation.send({ type: "leave" }), "leaving the previous conversation"))) return
       leftAt = shown.chosen
     }
     const live = try chats.get()
-    const turn = (try conversation.get()).turn
+    const writing = try composer.get()
+    const talking = try conversation.get()
+    const turn = talking.turn
     const stagedContact = board.staged
     if (stagedContact?.contactDraft !== undefined && (stagedContact.ticket !== turn.send.id || !Conversation.inFlight(turn))) {
       board.staged = undefined
@@ -2266,7 +2272,7 @@ export effect function askComms(request: CommsRequest): void!!(Chats.Machine | C
     return
   }
   const ticket = (try chats.get()).make.id + 1
-  const free = freedom(conversation, try (try Composer.Machine).get(), 0)
+  const free = freedom(Conversation.inFlight(conversation.turn), holds(try (try Composer.Machine).get()), 0)
   board.waitingRequest = { ...request, ticket }
   if (!(try contained(chats.send({ type: "start", ...free }), "opening a conversation for the request")) && board.waitingRequest?.ticket === ticket) {
     board.waitingRequest = undefined
@@ -2283,9 +2289,12 @@ export effect function startAndSend(start: Chats.Event): void!!(Chats.Machine | 
   }
 }
 
+// spec/app/assistant/composer.md, "A send holds the message: the composer clears, and the slot is marked as sending before anything is asked"
+/** Send what the owner wrote: once the save on its way is answered, so a save in flight never turns Send away and the mark never races it. */
 export effect function holdAndSend(hold: Composer.Event): void!!(Composer.Machine | Talk) {
   const composer = try Composer.Machine
   const { board } = try Talk
+  try Stream.runHead(Stream.filter(composer.changes, (writing) => writing.draft.sync !== "Saving"))
   const text = board.snapshot().typed
   board.hold(text)
   board.type("")

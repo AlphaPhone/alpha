@@ -477,17 +477,28 @@ and waits for any earlier confirmed draft clear. Send goes to the open
 conversation's own numbers, exactly as the phone listed them for that
 conversation, never to a number typed or named elsewhere. A draft that
 dictation made longer than the phone sends in one text is kept whole, and
-Send waits until the owner shortens it.
+Send waits until the owner shortens it. Send stays offered while the save
+of each key typed is landing, so it does not blink as the owner types, but
+it sends only once that save has landed; a draft in conflict, or whose save
+failed, is not offered Send until the owner settles it.
 
 ```quint
-pure def ready(c: Composer, supported: bool, clear: bool): bool =
+pure def readyOnceSaved(c: Composer, supported: bool, clear: bool): bool =
   c.thread > 0 and (c.slot.author != Nobody or c.pictures > 0) and P::allows(c.sending)
-    and settledDraft(c) and c.slot.draft.base > 0 and (c.sims == 1 or c.sim > 0) and supported and clear
+    and (c.sims == 1 or c.sim > 0) and supported and clear
+    and ((settledDraft(c) and c.slot.draft.base > 0)
+      or (D::unsaved(c.slot.draft) and c.slot.draft.sync != D::Conflicted and not(c.saveFailed)))
+
+pure def ready(c: Composer, supported: bool, clear: bool): bool =
+  readyOnceSaved(c, supported, clear) and settledDraft(c) and c.slot.draft.base > 0
+
+pure def offersSend(c: Composer, supported: bool, clear: bool): bool =
+  c.pendingClear == noClear
+    and (if (S::uncertain(c.outgoing)) clear and c.newSend.revision == 0 else readyOnceSaved(c, supported, clear))
+    and S::canSend(c.outgoing, c.thread, c.recipients)
 
 pure def canSend(c: Composer, supported: bool, clear: bool): bool =
-  c.pendingClear == noClear
-    and (if (S::uncertain(c.outgoing)) clear and c.newSend.revision == 0 else ready(c, supported, clear))
-    and S::canSend(c.outgoing, c.thread, c.recipients)
+  offersSend(c, supported, clear) and (S::uncertain(c.outgoing) or ready(c, supported, clear))
 
 pure def send(c: Composer, supported: bool, clear: bool): Moved =
   val revision = if (S::uncertain(c.outgoing)) c.sendRevision else c.slot.draft.base

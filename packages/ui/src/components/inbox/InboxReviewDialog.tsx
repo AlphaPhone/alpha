@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { useLayerRef, usePortalContainer } from "../../lib/layers.tsx";
+import { pageMark } from "../../lib/pageMark.ts";
 import { Spinner } from "../Spinner.tsx";
 
 export type InboxReviewDialogProps = {
@@ -24,6 +25,8 @@ export type InboxReviewDialogProps = {
 };
 
 const choice = cn(focusRing, "min-h-11 rounded-lg px-4 py-2.5 disabled:opacity-50");
+/** Marks the page while the question is asked, so the resting Ask Alpha dock hides under it (`in-data-[alpha-covers-dock]`). */
+const coversDock = pageMark("alpha-covers-dock");
 
 /**
  * A question Inbox asks before it changes mail: a card low on the dimmed page with No and Yes; the resting Ask Alpha
@@ -37,10 +40,9 @@ export function InboxReviewDialog({ open, title, children, noLabel = "No", yesLa
   return (
     <AlertDialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next && !busy) onNo(); }}>
       <AlertDialogPrimitive.Portal container={defaultContainer}>
-        <AlertDialogPrimitive.Overlay className="fixed inset-0 z-alert bg-foreground/45 dark:bg-background/70" />
+        <AlertDialogPrimitive.Overlay ref={coversDock} className="fixed inset-0 z-alert bg-foreground/45 dark:bg-background/70" />
         <AlertDialogPrimitive.Content
           ref={layerRef}
-          data-covers-dock=""
           {...(children ? {} : { "aria-describedby": undefined })}
           className="fixed inset-x-4 bottom-[max(--spacing(18),calc(var(--alpha-safe-bottom)+--spacing(4)))] z-alert mx-auto max-h-[calc(var(--alpha-viewport-height,100dvh)-5.5rem)] max-w-md overflow-auto rounded-tile border border-border/60 bg-popover p-5 text-popover-foreground shadow-md outline-none dark:border-border"
         >

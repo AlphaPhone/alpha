@@ -1,7 +1,7 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises"; spec/app/shell/gestures.md, "A swipe travels more than 46 points; a sideways one from within 30 points of a side edge, towards the middle, is Back"; spec/app/shell/gestures.md, "On the launcher a swipe up from the bottom bar goes Home; nothing else is a shell swipe"; spec/app/shell/layers.md, "The page under a layer or a hold takes no touch, and a covering layer or a hold takes none for Ask Alpha either"; spec/app/update/page.md, "A page that was not mounted mounts its editors only once no update is pending"; spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
 import { Alert, AppHeader, SHEET_EASE, StartupFailureScreen, StartupMark, cn, pageMark } from "@repo/ui";
 import { Effect, Stream } from "effect";
-import { type MouseEvent, type PointerEvent, type ReactNode, type SyntheticEvent, type TouchEvent, useCallback, useRef, useState, useSyncExternalStore } from "react";
+import { type MouseEvent, type PointerEvent, type ReactNode, type SyntheticEvent, type TouchEvent, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMachineSelector as useComms } from "../gen/app__phone__comms.react.ts";
 import type { Comms } from "../gen/app__phone__comms.ts";
 import * as Pages from "../gen/app__settings.effect.vibe";
@@ -272,14 +272,31 @@ function useSurfaceHost(alpha: Alpha) {
   return { ...machine, layers, canvas, phone, portalNode, setPortalNode };
 }
 
-function SurfaceChrome({ alpha, setPortalNode, topBanner }: {
+/**
+ * A ref that tells Alpha's Android host, on the page's root while the element is drawn, whether the page takes Back:
+ * the host hands Back to the page only while `data-alpha-can-go-back` is "true". Each surface is its one writer.
+ */
+function backMark(canGoBack: boolean) {
+  return (node: HTMLElement | null) => {
+    const root = node?.ownerDocument.documentElement;
+    if (!root) return;
+    root.dataset.alphaCanGoBack = String(canGoBack);
+    return () => { delete root.dataset.alphaCanGoBack; };
+  };
+}
+
+const markPreviewed = pageMark("alpha-previewed");
+
+function SurfaceChrome({ alpha, setPortalNode, canGoBack, topBanner }: {
   readonly alpha: Alpha;
   readonly setPortalNode: (node: HTMLElement | null) => void;
+  readonly canGoBack: boolean;
   readonly topBanner?: ReactNode;
 }) {
+  const markBack = useMemo(() => backMark(canGoBack), [canGoBack]);
   return (
     <>
-      <div data-alpha-top-alerts="" className="pointer-events-none fixed inset-x-0 top-[var(--alpha-safe-top)] z-alert mx-auto flex max-w-103 flex-col gap-2 px-3 pt-2 *:pointer-events-auto">
+      <div ref={markBack} data-alpha-top-alerts="" className="pointer-events-none fixed inset-x-0 top-[var(--alpha-safe-top)] z-alert mx-auto flex max-w-103 flex-col gap-2 px-3 pt-2 *:pointer-events-auto">
         {topBanner}
         {alpha.slot("overlay")}
       </div>
@@ -291,7 +308,9 @@ function SurfaceChrome({ alpha, setPortalNode, topBanner }: {
 
 /** Transparent system-wide Ask Alpha overlay surface hosted inside `AlphaVoiceInteractionSession`. */
 function OverlaySurface({ alpha }: { readonly alpha: Alpha }) {
-  const { cause, layers, canvas, phone, portalNode, setPortalNode } = useSurfaceHost(alpha);
+  const { state, cause, can, layers, canvas, phone, portalNode, setPortalNode } = useSurfaceHost(alpha);
+  const canGoBack = state !== undefined && cause === undefined
+    && (can({ type: "goBack" }) || state.textAsk.tag === "TextAskVisit" || (layers !== undefined && layers.takesBack));
   const dismissBackdrop = useCallback((event: MouseEvent<HTMLElement>) => {
     if (event.target === event.currentTarget) void alpha.runtime.runPromise(dismissOverlayHost());
   }, [alpha]);
@@ -318,13 +337,14 @@ function OverlaySurface({ alpha }: { readonly alpha: Alpha }) {
       >
         <div
           data-alpha-assistant-host=""
+          ref={pageMark("alpha-assistant-shown")}
           onClick={dismissBackdrop}
           className="relative flex min-h-0 flex-1 flex-col justify-end [&>:is([data-alpha-detent],[data-alpha-ghost])]:absolute [&>:is([data-alpha-detent],[data-alpha-ghost])]:inset-x-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:bottom-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:max-w-none"
           inert={cause !== undefined || (layers !== undefined && layers.assistantInert)}
         >
           {alpha.slot("assistant")}
         </div>
-        <SurfaceChrome alpha={alpha} setPortalNode={setPortalNode} topBanner={<OverlayControlBanner alpha={alpha} />} />
+        <SurfaceChrome alpha={alpha} setPortalNode={setPortalNode} canGoBack={canGoBack} topBanner={<OverlayControlBanner alpha={alpha} />} />
       </main>
     </ShellLayerHost>
   );
@@ -390,15 +410,11 @@ async function handleAppViewIntent(
 
 /** Standalone single-view surface packaged inside a thin Alpha app APK. */
 function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: View }) {
-  const { cause, send, layers, canvas, phone, portalNode, setPortalNode } = useSurfaceHost(alpha);
+  const { state, cause, send, layers, canvas, phone, portalNode, setPortalNode } = useSurfaceHost(alpha);
   const comms = isCommsView(view);
   const inert = cause !== undefined || (layers !== undefined && layers.pageInert);
   const hasStepBack = cause === undefined && layers !== undefined && layers.takesBack;
-  const canGoBack = String(hasStepBack);
-  const markBack = useCallback((node: HTMLElement | null) => {
-    const root = node?.ownerDocument.documentElement;
-    if (root && root.dataset.alphaCanGoBack !== canGoBack) root.dataset.alphaCanGoBack = canGoBack;
-  }, [canGoBack]);
+  const canGoBack = hasStepBack || (state !== undefined && cause === undefined && (state.trail.length > 1 || state.assistant !== "Bar"));
   const appRef = useCallback((node: HTMLElement | null) => {
     if (!node) return;
     void send({ type: "openView", view });
@@ -480,7 +496,6 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
         <div
           data-alpha-shell-page=""
           data-alpha-comms-stage={comms ? "" : undefined}
-          ref={markBack}
           className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-auto overscroll-contain in-data-[alpha-call-strip-over]:[--alpha-native-inset-top:0px] in-data-[alpha-call-strip-over]:[--alpha-safe-top:0px]"
           inert={inert}
         >
@@ -492,7 +507,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
           />}
           {alpha.slot(`view:${view}`)}
         </div>
-        <SurfaceChrome alpha={alpha} setPortalNode={setPortalNode} />
+        <SurfaceChrome alpha={alpha} setPortalNode={setPortalNode} canGoBack={canGoBack} />
       </main>
     </ShellLayerHost>
   );
@@ -568,16 +583,16 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
     && (!pageReady || signInWaits || (accessMayShow && !accessShowing) || (!signingIn && !accessHolding && !homeShown))
     ? <StartupMark key="startup" className="fixed inset-0 z-sheet" /> : null;
   const back = state !== undefined && !shellFailed && can({ type: "goBack" });
-  const canGoBack = String(state !== undefined && !shellFailed && (accessMayShow || (signingIn ? canLeaveSignInStep(signedIn, signInFlow)
-    : back || state.textAsk.tag === "TextAskVisit" || (layers !== undefined && layers.takesBack))));
+  const canGoBack = state !== undefined && !shellFailed && (accessMayShow || (signingIn ? canLeaveSignInStep(signedIn, signInFlow)
+    : back || state.textAsk.tag === "TextAskVisit" || (layers !== undefined && layers.takesBack)));
   const previewed = preview !== undefined;
   const markPage = useCallback((node: HTMLElement | null) => {
-    const root = node?.ownerDocument.documentElement;
-    if (!root) return;
-    if (root.dataset.alphaCanGoBack !== canGoBack) root.dataset.alphaCanGoBack = canGoBack;
-    if (!previewed) return;
-    root.setAttribute("data-alpha-previewed", "");
-    return () => root.removeAttribute("data-alpha-previewed");
+    const unback = backMark(canGoBack)(node);
+    const unpreview = previewed ? markPreviewed(node) : undefined;
+    return () => {
+      unback?.();
+      unpreview?.();
+    };
   }, [canGoBack, previewed]);
   if (!state) {
     if (updating) return <>{alpha.slot("overlay")}</>;
@@ -607,6 +622,7 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
     && adjacentAskSheet(state, canvas?.landscapeInput === true);
   const voiceOverHome = phone && side && canvas?.voice === true;
   const strip = comms && fullScreen;
+  const assistantHidden = signingIn || accessHolding || !askAlphaDrawn(state);
   const frameStyle = preview
     ? { left: preview.left, top: preview.top, width: preview.width, height: preview.height, transform: `scale(${preview.scale})`, transformOrigin: "top left" }
     : canvas?.covered ? { height: canvas.visible } : undefined;
@@ -674,7 +690,8 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
         {accessShowing ? <AccessWalkthrough runtime={alpha.runtime} /> : null}
         <div
           data-alpha-assistant-host=""
-          hidden={signingIn || accessHolding || !askAlphaDrawn(state)}
+          hidden={assistantHidden}
+          ref={assistantHidden ? undefined : pageMark("alpha-assistant-shown")}
           className={cn(
             "in-data-[alpha-notes-trash-sheet]:invisible in-data-[alpha-photos-clip-editor]:invisible in-data-[alpha-covers-assistant]:invisible",
             comms && "shrink-0",

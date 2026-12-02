@@ -1,9 +1,9 @@
-import { type ComponentProps, type ReactNode, memo, useCallback, useRef } from "react";
+import { type ComponentProps, type ReactNode, memo, useCallback, use, useRef } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Button } from "../Button.tsx";
 import { EmptyState } from "../EmptyState.tsx";
 import { Skeleton } from "../Skeleton.tsx";
-import { AssistantMessage, type AssistantMessageProps } from "./AssistantMessage.tsx";
+import { AssistantConversationHeldContext, AssistantMessage, type AssistantMessageProps } from "./AssistantMessage.tsx";
 import { AssistantTurnNote, type AssistantTurnNoteProps } from "./AssistantTurnNote.tsx";
 import type { MessageHold } from "./messagePress.ts";
 
@@ -39,7 +39,7 @@ export type AssistantTranscriptProps = Omit<ComponentProps<"div">, "children"> &
   onEarlier?: () => void;
   /** Reads newer messages around the last one showing. */
   onLater?: () => void;
-  /** Goes back to the conversation this one was forked from; offered only in a fork. */
+  /** Goes back to the conversation this one was forked from; offered only in a fork, while the conversation is not held. */
   onReturnToOriginal?: () => void;
 };
 
@@ -96,6 +96,11 @@ const atCurrentEnd = (viewport: HTMLElement) => viewport.scrollHeight - viewport
 const MessageRow = memo(function MessageRow({ id, ...message }: TranscriptMessage) {
   return <div data-alpha-message-id={id}><AssistantMessage {...message} /></div>;
 });
+
+/** The way back to the conversation this one was forked from, offered while the conversation is not held (`AssistantConversationHeldContext`), which it alone reads. */
+function ReturnToOriginal({ onReturn }: { onReturn: () => void }) {
+  return use(AssistantConversationHeldContext) ? null : <Button variant="ghost" size="sm" className="self-start" onClick={onReturn}>Original chat</Button>;
+}
 
 const MessageRows = memo(function MessageRows({ messages, hold }: { messages: readonly TranscriptMessage[]; hold?: MessageHold }) {
   return messages.map((message) => <MessageRow key={message.id} {...message} hold={hold} />);
@@ -187,7 +192,7 @@ export function AssistantTranscript({ messages, messagesAfterLater, send, holdMe
       {...props}
     >
       <div ref={placed} className="flex min-h-full flex-col gap-4">
-        {onReturnToOriginal ? <Button variant="ghost" size="sm" className="self-start" onClick={onReturnToOriginal}>Original chat</Button> : null}
+        {onReturnToOriginal ? <ReturnToOriginal onReturn={onReturnToOriginal} /> : null}
         {body()}
       </div>
     </div>

@@ -63,11 +63,16 @@ module web {
   const pictures = new WeakMap<Attached, string>()
   const retired = typeof FinalizationRegistry === "undefined" ? undefined : new FinalizationRegistry<string>((url) => URL.revokeObjectURL(url))
 
+  /** The bytes of a base64 payload, decoded in one pass where the page can, never a call for each byte; throws on a payload that is not base64. */
+  function bytesOf(data: string): Uint8Array<ArrayBuffer> {
+    return typeof Uint8Array.fromBase64 === "function" ? Uint8Array.fromBase64(data) : Uint8Array.from(atob(data), (value) => value.charCodeAt(0))
+  }
+
   /** The file's bytes as an address of this page, given up once the file is; none for a payload that is not base64. */
   function blobOf(file: Attached): string | undefined {
     let bytes: Uint8Array<ArrayBuffer>
     try {
-      bytes = Uint8Array.from(atob(file.data), (value) => value.charCodeAt(0))
+      bytes = bytesOf(file.data)
     } catch {
       return undefined
     }
@@ -88,8 +93,7 @@ module web {
 
   /** A byte-for-byte File for the normal intake path, when an app hands Alpha a reviewed document. */
   export function selected(data: string, name: string, mimeType: string): File {
-    const bytes = Uint8Array.from(atob(data), (value) => value.charCodeAt(0))
-    return new File([bytes], name, { type: mimeType })
+    return new File([bytesOf(data)], name, { type: mimeType })
   }
 
   function open(): Promise<IDBDatabase> {

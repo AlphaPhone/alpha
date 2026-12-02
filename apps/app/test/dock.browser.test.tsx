@@ -443,7 +443,8 @@ describe("Ask Alpha dock", () => {
       by += 20;
       await pause(10);
       finger("pointermove", y + by);
-      const height = section()?.getBoundingClientRect().height ?? 0;
+      const box = section()?.getBoundingClientRect();
+      const height = box === undefined ? 0 : Math.min(box.bottom, window.innerHeight) - box.top;
       drawn.push({ height: Math.round(height), opacity: Number(getComputedStyle(section() as HTMLElement).opacity), v119: v119Opacity(height) });
     }
     const inZone = drawn.filter(({ height }) => height < floor + 120);

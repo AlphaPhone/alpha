@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
+import { ConfirmDialog } from "@repo/ui";
 import { Deferred, Effect, Fiber } from "effect";
+import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { Machine as Notices } from "../gen/app__notices.effect.vibe";
 import * as CollectionGen from "../gen/app__notices__collection.ts";
@@ -121,15 +123,16 @@ describe("the toasts", () => {
     await until(alpha, alpha.runtime, Toasts, (t) => t.kept.length === 0);
 
     // spec/app/notices/toasts.md, "Story: See a toast over a dialog"
-    const dialog = document.body.appendChild(document.createElement("div"));
-    dialog.setAttribute("role", "dialog");
+    const asking = createRoot(document.body.appendChild(document.createElement("div")));
+    await drawn(() => asking.render(<ConfirmDialog open title="Discard the draft?" confirmLabel="Discard" onConfirm={() => undefined} onCancel={() => undefined} />));
+    const dialog = document.querySelector("[role=alertdialog]");
     await alpha.runtime.runPromise(Layers.use((layers) => layers.send({ type: "openLayer", id: "confirm", kind: "DialogLayer", covers: true })));
     await until(alpha, alpha.runtime, Toasts, (t) => t.dialog === 1);
     await alpha.runtime.runPromise(say("Copied inside dialog"));
     await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.shownIn === 1);
-    expect(dialog.querySelector("[data-alpha-toast-region]")?.textContent).toBe("Copied inside dialog");
+    expect(dialog?.querySelector("[data-alpha-toast-region]")?.textContent).toBe("Copied inside dialog");
     await alpha.runtime.runPromise(Layers.use((layers) => layers.send({ type: "closeLayer", id: "confirm" })));
-    dialog.remove();
+    await drawn(() => asking.unmount());
   });
 
   it('Concurrent raises keep every toast message and focus holds a toast after pointer leave (spec/app/notices/toasts.md, "Every toast raised is shown at once, or waits"; spec/app/notices/toasts.md, "A plain toast the owner is reading is held, and its whole time starts again when they let go")', async () => {

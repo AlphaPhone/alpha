@@ -643,7 +643,7 @@ export function TelegramScreen({ runtime, onBack }: TelegramScreenProps) {
   return (
     <>
       {shown.conversation.state.chat !== ""
-        ? <Chat runtime={runtime} desk={desk} shown={shown} />
+        ? <Chat key={shown.conversation.state.chat} runtime={runtime} desk={desk} shown={shown} />
         : <Chats runtime={runtime} desk={desk} shown={shown} onBack={onBack} onSignOut={() => setLeaving(true)} />}
       <ConfirmDialog
         open={leaving}

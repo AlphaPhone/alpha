@@ -39,6 +39,11 @@ const frameEditing = (canvas: Canvas | undefined): HomeFrame => ({ ...frameAtRes
 /** What Home reads of the layers: whether the page under them takes no touch, and the layers themselves only while Add to Home is open. */
 type HomeLayers = { readonly inert: boolean; readonly adding?: Layers } | undefined;
 
+const shellAsIs = (shell: Shell | undefined) => shell;
+
+/** Two shells Home draws the same: any two while an app covers Home, which is then hidden and takes no touch, so Home draws again only when an app opens over it or it is left. */
+const bothCovered = (a: Shell | undefined, b: Shell | undefined) => a === b || (a !== undefined && b !== undefined && a.trail.length > 0 && b.trail.length > 0);
+
 const layersAtRest = (layers: Layers | undefined): HomeLayers => layers && { inert: pageInert(layers) };
 const layersAdding = (layers: Layers | undefined): HomeLayers => layers && { inert: pageInert(layers), adding: layers };
 
@@ -79,7 +84,7 @@ function tileItem(tile: Tile, known: ReadonlyMap<string, InstalledApp>, said?: s
 export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
   const home = useHome(runtime);
   const h = home.state;
-  const shell = useShell(alpha.runtime);
+  const shell = useShell(alpha.runtime, shellAsIs, bothCovered);
   const canvas = useCanvas(alpha.runtime, h?.editing ? frameEditing : frameAtRest, shallow);
   const layers = useLayers(alpha.runtime, h?.adding ? layersAdding : layersAtRest, shallow);
   const drawer = useDrawer(runtime);

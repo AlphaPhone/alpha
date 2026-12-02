@@ -1,5 +1,5 @@
 import type { ManagedRuntime } from "effect";
-import { useState, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { stamped } from "./reactor.vibe";
 import { Time } from "./time.vibe";
 
@@ -66,15 +66,23 @@ export function useStore<T, S>(store: Readable<T>, select?: (value: T) => S): T 
  * edit sent from here has been answered. A machine answers after the change event that sent it, so a field that
  * showed only the machine's text would put back the text it had before each keystroke, moving the caret and losing
  * fast keys. `send` returns nothing for an edit it does not send, such as one the rules refuse: that text never shows.
+ * A keystroke draws the field once for what was typed and once for the machine's change; an answer draws it again only
+ * when the machine's text is not what the field already shows, as when the rules normalize or refuse it.
  */
 export function useTyped(value: string, send: (text: string) => Promise<unknown> | undefined): readonly [string, (text: string) => void] {
-  const [typed, setTyped] = useState({ text: value, pending: 0 });
-  const settle = () => setTyped((was) => ({ ...was, pending: was.pending - 1 }));
+  const field = useRef({ pending: 0, shown: value });
+  const [typed, setTyped] = useState(value);
+  field.current.shown = value;
+  const settle = () => {
+    field.current.pending -= 1;
+    if (field.current.pending === 0) setTyped((was) => (was === field.current.shown ? was : field.current.shown));
+  };
   const type = (text: string) => {
     const sent = send(text);
     if (sent === undefined) return;
-    setTyped((was) => ({ text, pending: was.pending + 1 }));
+    field.current.pending += 1;
+    setTyped(text);
     void sent.then(settle, settle);
   };
-  return [typed.pending > 0 ? typed.text : value, type] as const;
+  return [field.current.pending > 0 ? typed : value, type] as const;
 }

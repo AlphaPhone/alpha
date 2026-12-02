@@ -3,7 +3,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import type { GeoJSONSource, Map as MapLibre, StyleSpecification } from "maplibre-gl";
 import mapWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import { Minus, Plus } from "lucide-react";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useRef, useState } from "react";
 import { cn, focusRing } from "../lib/cn.ts";
 import { Button } from "./Button.tsx";
 
@@ -286,13 +286,24 @@ function paint(map: MapLibre, painted: Painted, props: MapViewProps, onPin: (key
 /** The pixels between two points of the screen. */
 const apart = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.round(Math.hypot(a.x - b.x, a.y - b.y));
 
+/** Whether two cameras are one aim: `paint` goes where a camera says once per kind and key, and keeps still for `keep`. */
+const sameAim = (before: MapCamera, after: MapCamera) =>
+  before.kind === "keep" || after.kind === "keep" ? before.kind === after.kind : before.kind === after.kind && before.key === after.key;
+
+/** Whether a render with `after` would draw what `before` drew: every prop the same, and the camera the same aim. */
+function drawsTheSame(before: MapViewProps, after: MapViewProps): boolean {
+  const names = Object.keys(after) as (keyof MapViewProps)[];
+  return names.length === Object.keys(before).length
+    && names.every((name) => name === "camera" ? sameAim(before.camera, after.camera) : Object.is(before[name], after[name]));
+}
+
 /**
  * A map drawn by MapLibre: a vector style or the provider's raster tiles, each tile fetched by `style.tile` and cancelled
  * once out of view, at the provider's tile size, so a high-density screen draws sharp tiles. It pans, pinches, turns and
  * tilts; it shows pins, the phone and a route, goes where `camera` says once per key, and reports its presses. It decides
  * nothing: whether a trouble breaks the map, whether the compass shows and what a press does are its owner's.
  */
-export function MapView(props: MapViewProps) {
+export const MapView = memo(function MapView(props: MapViewProps) {
   const { label, surface, style, drawn = true, zoomControls = true, compassBottom, children, className } = props;
   const latestRef = useRef(props);
   const [map, setMap] = useState<MapLibre>();
@@ -441,4 +452,4 @@ export function MapView(props: MapViewProps) {
       {children}
     </div>
   );
-}
+}, drawsTheSame);

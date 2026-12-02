@@ -12,13 +12,18 @@ import { untimed } from "../runtime/index.vibe";
 
 type Detent = Parameters<typeof isOpen>[0];
 type Form = "open" | "bar" | "pill";
-/** What a drag paints besides the sheet, read once from the sheet as drawn for the drag: its header and the height above which the header shows, and the bar or pill under it. */
-type Painting = { header: HTMLElement | null; fit: number; underlay: HTMLElement | null };
+/**
+ * What a drag paints besides the sheet, read once from the sheet as drawn for the drag: its header and the height above
+ * which the header shows, the bar or pill under it, and, where the sheet is held laid out at the drag's tallest height,
+ * its column and composer, which keep where they rest as its edge moves.
+ */
+type Painting = { header: HTMLElement | null; fit: number; underlay: HTMLElement | null; column: HTMLElement | null; composer: HTMLElement | null };
 /** A press on Ask Alpha: where the finger went down, from which form, and v119's drag geometry (45f6bed30 chat-overlay-motion-adapter.ts:235-259). */
 type Held = { y: number; form: Form; start: Detent; drag: ChatDrag; painting?: Painting };
 /** What a drag draws: the sheet under the finger, then, once released, the sheet settling until Ask Alpha reaches where it landed. */
 type Painted = ReturnType<typeof dragPaint>;
-type Live = { form: Form; start: Detent; drawn: boolean; painted: Painted; landed?: { detent: Detent; kept: number } };
+/** A drag drawn, released or not: `hold`, the tallest height of the drag, which the sheet is laid out at while the finger moves it, or none where its height follows the finger. */
+type Live = { form: Form; start: Detent; drawn: boolean; painted: Painted; hold?: number; landed?: { detent: Detent; kept: number } };
 /** A sheet shrinking onto the bar: from a tap (v119 resizeForTap, :530-546) or a drag released onto it (v119 retire, :613-651). */
 type Leaving = { tap: boolean; height?: number; opacity?: number };
 /** A sheet growing to where it rests: from the bar after a tap (v119 resizeForTap, :516-529), or from where a drag left it (v119 retire, :630-634). */
@@ -54,23 +59,32 @@ function headerFit(section: HTMLElement, block: number) {
  */
 function paintingOf(section: HTMLElement): Painting {
   const header = section.querySelector<HTMLElement>("[data-alpha-chat-header]");
-  const composer = section.lastElementChild instanceof HTMLElement ? section.lastElementChild.offsetHeight : 0;
+  const column = section.firstElementChild instanceof HTMLElement ? section.firstElementChild : null;
+  const composer = section.lastElementChild instanceof HTMLElement && section.lastElementChild !== column ? section.lastElementChild : null;
   const border = section.offsetHeight - section.clientHeight;
-  return { header, fit: border + (header?.offsetTop ?? 0) + (header?.offsetHeight ?? 0) + composer, underlay: document.querySelector<HTMLElement>("[data-alpha-underlay]") };
+  return { header, fit: border + (header?.offsetTop ?? 0) + (header?.offsetHeight ?? 0) + (composer?.offsetHeight ?? 0), underlay: document.querySelector<HTMLElement>("[data-alpha-underlay]"), column, composer };
 }
 
 /**
  * v119's direct paint of a drag (paintChatMotion, :793-836): the sheet's height, opacity and corners, the header hidden
  * until it fits (revealRows, :281-295), and the bar or pill under an open sheet showing as the sheet hands over to it.
- * It only writes styles: what it needs of the layout was read once for the drag.
+ * It only writes styles: what it needs of the layout was read once for the drag. A sheet held laid out at `hold` is
+ * moved, never laid out again: it slides down by what it lacks of that height, its column and composer keep where they
+ * rest and its header rides its top edge, as `slide` draws a tap's change, so a move costs no layout.
  */
-function paint(section: HTMLElement | null, held: Held) {
+function paint(section: HTMLElement | null, held: Held, hold: number | undefined) {
   if (!section) return;
   const { height, opacity, radius } = dragPaint(held.drag);
   const painting = held.painting ?? paintingOf(section);
   held.painting = painting;
   section.style.transition = "none";
-  section.style.height = `${height}px`;
+  if (hold === undefined) section.style.height = `${height}px`;
+  else {
+    const off = hold - height;
+    section.style.transform = `translateY(${off}px)`;
+    painting.header?.style.setProperty("transform", `translateY(${off}px)`);
+    for (const part of [painting.column, painting.composer]) part?.style.setProperty("transform", `translateY(${-off}px)`);
+  }
   section.style.opacity = String(opacity);
   section.style.borderRadius = radius;
   if (painting.header) painting.header.style.opacity = String(rowReveal(height - painting.fit));
@@ -88,16 +102,23 @@ function paint(section: HTMLElement | null, held: Held) {
  * It is marked with the detent the sheet was drawn at, so its host places it where it places the sheet.
  */
 function ghostOf(section: HTMLElement, composer: boolean) {
-  const ghost = section.cloneNode(true) as HTMLElement;
   const log = section.querySelector<HTMLElement>('[role="log"]');
   const view = log?.getBoundingClientRect();
-  const rows = [...section.querySelectorAll<HTMLElement>("[data-alpha-message-id]")].map((row) => row.getBoundingClientRect());
-  ghost.querySelectorAll<HTMLElement>("[data-alpha-message-id]").forEach((row, at) => {
-    const box = rows[at];
-    if (!view || !box || (box.bottom >= view.top && box.top <= view.bottom)) return;
-    row.replaceChildren();
-    row.style.height = `${box.height}px`;
-  });
+  const hidden = new Map<Node, number>();
+  if (view) {
+    for (const row of section.querySelectorAll<HTMLElement>("[data-alpha-message-id]")) {
+      const box = row.getBoundingClientRect();
+      if (box.bottom < view.top || box.top > view.bottom) hidden.set(row, box.height);
+    }
+  }
+  const copy = (node: Node): Node => {
+    const shell = node.cloneNode(false);
+    const height = hidden.get(node);
+    if (height !== undefined && shell instanceof HTMLElement) shell.style.height = `${height}px`;
+    else for (const child of node.childNodes) shell.appendChild(copy(child));
+    return shell;
+  };
+  const ghost = copy(section) as HTMLElement;
   for (const named of [ghost, ...ghost.querySelectorAll("[id], [aria-label]")]) {
     named.removeAttribute("id");
     named.removeAttribute("aria-label");
@@ -209,7 +230,17 @@ function unpaintBar(paintedBar: RefObject<HTMLElement | null>, spring = false) {
 function unpaint(section: HTMLElement | null, paintedBar: RefObject<HTMLElement | null>, springBar = false, keepBar = false) {
   document.querySelector<HTMLElement>("[data-alpha-underlay]")?.style.removeProperty("opacity");
   section?.querySelector<HTMLElement>("[data-alpha-chat-header]")?.style.removeProperty("opacity");
+  unhold(section);
   if (!keepBar) unpaintBar(paintedBar, springBar);
+}
+
+/** The sheet let go of the layout a drag held it at: its edge, column, composer and header back where the page lays them out. */
+function unhold(section: HTMLElement | null) {
+  if (!section) return;
+  section.removeAttribute("data-alpha-sliding");
+  for (const part of [section, section.firstElementChild, section.lastElementChild, section.querySelector("[data-alpha-chat-header]")]) {
+    if (part instanceof HTMLElement) part.style.removeProperty("transform");
+  }
 }
 
 /**
@@ -299,14 +330,17 @@ export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice,
       if (!moveDrag(held.drag, y - held.y)) return;
       if (first) void send({ type: "drag" });
       const drawn = held.form === "open" || held.drag.height > 0;
+      const hold = comms || !animates() ? undefined : Math.max(held.drag.full, held.drag.floor);
       if (first || drawn !== live?.drawn) {
+        unhold(sectionRef.current);
         // eslint-disable-next-line @eslint-react/dom-no-flush-sync -- v119 drew the sheet for the first move before the next frame (chat-overlay-motion-adapter.ts:836), so the bar never shows under the finger's first paint
-        flushSync(() => setLive({ form: held.form, start: held.start, drawn, painted: dragPaint(held.drag) }));
+        flushSync(() => setLive({ form: held.form, start: held.start, drawn, painted: dragPaint(held.drag), hold }));
         held.painting = undefined;
+        if (drawn && hold !== undefined) sectionRef.current?.setAttribute("data-alpha-sliding", "");
       }
       if (drawn) {
         unpaintBar(paintedBarRef, false);
-        paint(sectionRef.current, held);
+        paint(sectionRef.current, held, hold);
       } else if (held.form === "bar") {
         paintBarDismiss(paintedBarRef, held.drag);
       }
@@ -351,7 +385,7 @@ export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice,
         heldRef.current = undefined;
         return settle(painted);
       }
-      setLive({ form: held.form, start: held.start, drawn: true, painted, landed: next });
+      setLive({ form: held.form, start: held.start, drawn: true, painted, hold: live?.hold, landed: next });
     },
     onCancel: drop,
   };
@@ -418,7 +452,9 @@ export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice,
   const keptHeight = detent === "Sheet" && kept > 0 ? restingHeight(kept / shareScale, full, half) : undefined;
   const resting = keptHeight === undefined ? undefined : covered ? keyboardResting(keptHeight, full) : keptHeight;
   const style: CSSProperties = live?.drawn
-    ? { transition: live.landed ? PANEL_TRANSITION : "none", height: live.painted.height, opacity: live.painted.opacity, borderRadius: live.painted.radius }
+    ? live.landed || live.hold === undefined
+      ? { transition: live.landed ? live.hold === undefined ? PANEL_TRANSITION : settlingTransition : "none", height: live.painted.height, opacity: live.painted.opacity, borderRadius: live.painted.radius }
+      : { transition: "none", height: live.hold, minHeight: 0, maxHeight: "none", opacity: live.painted.opacity, borderRadius: live.painted.radius }
     : leaving
       ? { transition: "none", ...(leaving.height === undefined ? {} : { height: leaving.height, opacity: leaving.opacity }) }
       : isOpen(detent) ? { transition: growing && growing.from === undefined ? openingTransition : settlingTransition, ...(resting === undefined ? {} : { height: resting }) } : {};

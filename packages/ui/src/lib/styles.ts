@@ -31,8 +31,12 @@ export const overlay = cn("fixed inset-0 bg-foreground/18 dark:bg-background/55"
 /** The panel of a dialog: a card held over the foot of the dimmed page, clear of Ask Alpha, as develop's are. */
 export const dialogPanel = cn("fixed inset-x-4 bottom-30 z-dialog mx-auto flex max-h-[min(75dvh,calc(var(--alpha-viewport-height,100dvh)-2rem))] max-w-sm flex-col gap-3 overflow-y-auto rounded-sheet border border-border/60 bg-popover px-5 pt-5.5 pb-6 text-popover-foreground shadow-md outline-none motion-safe:animate-rise dark:border-border");
 
-/** While Ask Alpha is drawn, a sheet and its dimming stop 108px above the foot, as develop's do, so Ask Alpha shows below them. */
-export const aboveDock = "in-[body:has([data-alpha-assistant-host]:not([hidden])>[data-alpha-detent])]:bottom-27";
+/**
+ * While Ask Alpha is drawn, a sheet and its dimming stop 108px above the foot, as develop's do, so Ask Alpha shows below
+ * them: while the root holds both `data-alpha-assistant-shown`, which Ask Alpha's host marks while it is not hidden, and
+ * `data-alpha-detent-drawn`, which `AssistantConversation` marks while its sheet is drawn.
+ */
+export const aboveDock = "in-[[data-alpha-assistant-shown][data-alpha-detent-drawn]]:bottom-27";
 
 /** The panel of a sheet: it rises from the foot of the dimmed page with rounded top corners; add `aboveDock` to stop it above Ask Alpha. */
 export const sheetPanel = cn("fixed inset-x-0 bottom-0 z-sheet mx-auto flex max-h-[min(85dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(35)))] max-w-xl flex-col rounded-t-sheet outline-none motion-safe:animate-rise");

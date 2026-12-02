@@ -306,6 +306,12 @@ describe("Ask Alpha dock and shell navigation", () => {
       underAct(() => { target.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, clientY: y, pointerId: 5, pointerType: "touch" })); });
     const shell = () => runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()));
     const pressed = () => dockReaches(runtime, (s) => s.gesture !== "Idle");
+    /** How tall the sheet is drawn above the foot of the screen: its height, less how far a drag moved it down over the layout it holds. */
+    const drawnHeight = () => {
+      const style = section()?.style;
+      const moved = /translateY\((-?[\d.]+)px\)/.exec(style?.transform ?? "")?.[1] ?? "0";
+      return `${Number.parseFloat(style?.height ?? "0") - Number(moved)}px`;
+    };
 
     const mark = document.querySelector<HTMLElement>("button[aria-label='Open conversation']");
     expect(mark).not.toBeNull();
@@ -313,7 +319,7 @@ describe("Ask Alpha dock and shell navigation", () => {
     await at("pointermove", 650, mark ?? window);
     await underAct(async () => { await pressed(); });
     await at("pointermove", 500, section() ?? window);
-    expect([section()?.getAttribute("data-alpha-detent"), section()?.style.height]).toEqual(["sheet", "290px"]);
+    expect([section()?.getAttribute("data-alpha-detent"), drawnHeight()]).toEqual(["sheet", "290px"]);
     expect((await shell()).assistant).toBe("Bar");
     await at("pointerup", 500, section() ?? window);
     await act(async () => { await shellReaches(runtime, (s) => s.assistant === "Sheet"); });
@@ -325,7 +331,7 @@ describe("Ask Alpha dock and shell navigation", () => {
     await underAct(async () => { await pressed(); });
     await at("pointermove", 500, handle ?? window);
     await at("pointermove", 740, handle ?? window);
-    expect([section()?.style.height, section()?.style.opacity]).toEqual(["0px", "0"]);
+    expect([drawnHeight(), section()?.style.opacity]).toEqual(["0px", "0"]);
     await at("pointerup", 740, handle ?? window);
     await act(async () => { await shellReaches(runtime, (s) => s.assistant === "Bar"); });
     // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it": as v119's retire did (45f6bed30 chat-overlay-motion-adapter.ts:613-651), the bar is Ask Alpha at once while the sheet fades over it

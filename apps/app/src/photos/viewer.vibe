@@ -244,6 +244,7 @@ effect function browserPreview(current: MediaView, revision: number, edit: Viewe
   const frame = tryPromise(() => renderEditedPhoto(source.file, { turns: edit.turns, look: looks[edit.look], crop: cropSource ? undefined : cropRect(edit.bounds) })) catch () => undefined
   const pending = try model.get()
   const valid = frame !== undefined && pending.open === current.photo && Viewer.canPreviewed(pending, revision, "Phone")
+  if (!valid && !(pending.editing && pending.open === current.photo)) try sync(() => forgetEditedPhoto())
   if (valid) {
     if (session === undefined) try open.holdSession({ kind: "browser", value: { operationId: browserOperation() } })
     try open.holdPreview({ ...frame, revision, image: localUri(frame.file), canReplace: canReplaceBrowserEdit(source.item.id), frame })
@@ -332,11 +333,11 @@ effect function located(ticket: number, attempt: number): Viewer.Event!!(PhotosP
 
 effect function closeEditor() {
   const open = try OpenedPhoto
+  try sync(() => forgetEditedPhoto())
   const session = try open.session()
   if (session === undefined) return
   try open.holdSession(undefined)
   try open.holdPreview(undefined)
-  try sync(() => forgetEditedPhoto())
   const { phone } = try PhotosPort
   if (session.kind !== "browser" && Option.isSome(phone)) {
     const { sessionId } = session.value

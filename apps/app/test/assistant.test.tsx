@@ -299,6 +299,7 @@ it('Read aloud and New chat from here stay on every reply across chats (spec/app
   const { alpha, runtime } = await openAssistant(world);
   const sendTurn = async (prompt: string) => {
     const before = (await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).turn.send.id;
+    await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
     write(prompt);
     await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text && !s.long);
     await press("Send");
@@ -961,6 +962,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect([document.body.textContent?.includes("Messages did not load"), button("Try again"), lines()]).toEqual([false, undefined, ["Dinner at eight?"]]);
 
     // spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown": Back from Agent activity keeps the current conversation and draft.
+    const showing = (await runtime.runPromise(Effect.flatMap(Chats, (machine) => machine.get()))).chosen;
+    await until(third.alpha, runtime, Composer, (s) => s.binding.conversation === showing && s.slot === "Open");
     write("Ideas for dinner");
     await until(third.alpha, runtime, Composer, (s) => s.editor.text && s.draft.sync === "Kept");
     const chosen = (await runtime.runPromise(Effect.flatMap(Chats, (machine) => machine.get()))).chosen;
@@ -1095,7 +1098,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     try {
       write("Question from here");
       await press("Send");
-      await drawn(() => vi.waitFor(() => expect(transcriptOrder().slice(-4)).toEqual(lastFour)));
+      await vi.waitFor(() => expect(transcriptOrder().slice(-4)).toEqual(lastFour));
     } finally {
       done.resolve();
     }
@@ -1137,7 +1140,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Stopped" && s.check !== "Aborting" && s.recheck.status !== "Loading");
       const settled = await runtime.runPromise(Effect.flatMap(Reply, (machine) => machine.get()));
       expect([settled.stopped, settled.shown]).toEqual([true, "I can't open the Camera for you.".length]);
-      expect([writingReply(), lines()]).toEqual(["I can't open the Camera for you.", ["Open the camera", "Open the camera now", "I can't open the Camera for you."]]);
+      await vi.waitFor(() => expect([writingReply(), lines()]).toEqual(["I can't open the Camera for you.", ["Open the camera", "Open the camera now", "I can't open the Camera for you."]]));
     } finally {
       done.resolve();
     }
@@ -1653,6 +1656,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     const runtime = assistant.runtime(third.alpha);
     await until(third.alpha, runtime, Composer, (s) => s.slot === "Damaged");
     await drawn(() => vi.waitFor(() => expect(inConversation("Discard")).toBeDefined()));
+    await until(third.alpha, runtime, Shell, (s) => s.assistant !== "Bar");
     expect([byTheField(), button("Recover"), inConversation("Keep a copy"), world.ask.drafts.get(newChat(world)), detent(third.alpha)]).toEqual([[], undefined, undefined, "not a draft", "Sheet"]);
     await drawn(() => third.alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "goBack" }))));
     expect([detent(third.alpha), inSight("Discard")]).toEqual(["Bar", false]);
@@ -1749,6 +1753,24 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text && !s.long);
     await press("Send");
     await drawn(() => vi.waitFor(() => expect(world.ask.said.map((said) => said === long)).toEqual([true])));
+    expect(composerText()).toBe("");
+  });
+
+  // spec/app/assistant/composer.md, "A send holds the message: the composer clears, and the slot is marked as sending before anything is asked"; spec/app/assistant/composer.md, "Story: Send what I wrote"
+  it("Enter pressed while what I typed is still being saved sends it once that save is answered, and only once", async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await openAssistant(world);
+    const saving = Promise.withResolvers<void>();
+    world.ask.beforeDraftExchange = () => saving.promise;
+    write("Book a table");
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Saving" && s.editor.text);
+    expect(button("Send")?.disabled).toBe(false);
+    act(() => {
+      document.querySelector("textarea[aria-label='Message Alpha']")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    delete world.ask.beforeDraftExchange;
+    await drawn(() => saving.resolve());
+    await drawn(() => vi.waitFor(() => expect(world.ask.said).toEqual(["Book a table"])));
     expect(composerText()).toBe("");
   });
 

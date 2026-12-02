@@ -6,9 +6,9 @@ import {
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { retiredTelegramSignIn, telegramChatBehind, telegramNoticeOpens, telegramOffered, telegramSearchGoesOut, telegramSearchWait, telegramShowsChats } from "../../gen/app__telegram.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
-import { MessagingBridge, type MessagingContextSnapshot } from "../messaging/bridge.vibe"
+import { MessagingBridge, type MessagingContextSnapshot, contextTeller } from "../messaging/bridge.vibe"
 import { Agent, Device, type MessagingSlot, type NoticeLinkFor, type Reached, Vault, agentRoute } from "../platform/index.vibe"
-import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
+import { type Shelf, Time, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { followAgentNotices } from "../shell/index.vibe"
 
 /** A sign-in step the owner takes on the phone, as the agent's sign-in routes take it. */
@@ -75,6 +75,7 @@ function contextOf(shown: TelegramShown): MessagingContextSnapshot {
 }
 
 const made = effect {
+  const time = try Time
   const client = clientOver(try Agent)
   const lists: ChatListScreen = try chatListScreen(client)
   const chats: ConversationScreen = try conversationScreen(client)
@@ -164,8 +165,8 @@ const made = effect {
       const mine = typed
       const query = text.trim()
       const wait = telegramSearchWait(query)
-      if (wait > 0) try Effect.sleep(wait)
-      if (!telegramSearchGoesOut(mine, typed, query, wait)) return
+      if (wait > 0) try time.until((try time.now()) + wait)
+      if (!telegramSearchGoesOut(mine, typed)) return
       const searching = { type: "search", query } as const
       const listed = effect {
         if (ChatListMachine.enabled(shown.get().list.state, searching)) try lists.send(searching)
@@ -244,8 +245,9 @@ const watching = started(effect {
 const telling = started(effect {
   const desk = try TelegramDesk
   const bridge = try MessagingBridge
+  const tell = contextTeller(bridge, "Telegram")
   try Stream.runForEach(shelfChanges(desk.shown), (now) => sync(() => {
-    bridge.publishContext("Telegram", contextOf(now))
+    tell(contextOf(now))
     const { attention } = now.list
     const rows = now.list.chats.filter((chat) => chat.unread > 0 && !chat.archived).slice(0, 2).map((chat) => ({ title: chat.title, detail: chat.lastMessage?.text ?? "" }))
     bridge.publishHomeCard("Telegram", { connected: attention.standing !== "SignedOut", unread: attention.unread, mentions: attention.mentions, rows, current: attention.standing === "Ready" })

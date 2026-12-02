@@ -58,7 +58,7 @@ export const meta: ComponentMeta<ChatTimelineProps> = {
           time: "14:02",
           body: "Shipping the beta build tonight.",
           edited: false,
-          reactions: [{ emoji: "thumbsup", count: 3, reacted: true, label: "thumbsup" }],
+          reactions: [{ value: "thumbsup", emoji: "👍", count: 3, reacted: true, label: "thumbs up" }],
           replyCount: 2,
           lastReplyTime: "14:10",
           canReply: true,
@@ -81,6 +81,11 @@ export const meta: ComponentMeta<ChatTimelineProps> = {
       await userEvent.click(actionsOf("You at 09:43"));
       await userEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
       await expect([onReact.mock.calls, onEdit.mock.calls]).toEqual([[[1, "👍", true], [1, "❤️", true]], [[2, "Yes, 3pm in the studio."]]]);
+    },
+    "Compact with a thread": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
+      onReact.mockClear();
+      await userEvent.click(within(canvasElement).getByRole("button", { name: "thumbs up, 3" }));
+      await expect(onReact.mock.calls).toEqual([[7, "thumbsup", false]]);
     },
   },
 };
