@@ -2,7 +2,7 @@
 import { Button, Input, Label, Screen } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { ChevronLeft } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { useMachine as useTimers } from "../../gen/app__clock__timers.react.ts";
@@ -30,6 +30,8 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
   const [minutes, setMinutes] = useState("5");
   const [seconds, setSeconds] = useState("0");
   const [label, setLabel] = useState("");
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const fields = [
     { id: "timer-hours", label: "Hours", value: hours, set: setHours },
     { id: "timer-minutes", label: "Minutes", value: minutes, set: setMinutes },
@@ -44,10 +46,20 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
     if (canClose) void view.send({ type: "closeSheet" });
   };
   const start = () => {
-    if (!canCreate) return;
-    void runtime.runPromise(createTimer(durationMs, label, true)).then((createdId) => {
-      if (createdId > 0 && view.can({ type: "closeSheet" })) void view.send({ type: "closeSheet" });
-    });
+    if (savingRef.current || !canCreate) return;
+    savingRef.current = true;
+    setSaving(true);
+    void runtime.runPromise(createTimer(durationMs, label, true)).then(
+      (createdId) => {
+        savingRef.current = false;
+        setSaving(false);
+        if (createdId > 0 && view.can({ type: "closeSheet" })) void view.send({ type: "closeSheet" });
+      },
+      () => {
+        savingRef.current = false;
+        setSaving(false);
+      },
+    );
   };
 
   return (
@@ -56,7 +68,7 @@ export function NewTimerPage({ runtime }: NewTimerPageProps) {
       detail
       className="in-data-[alpha-launcher]:pt-[max(--spacing(11),var(--alpha-safe-top))] in-data-[alpha-launcher]:[&>header]:min-h-14 in-data-[alpha-launcher]:[&>header]:gap-1 in-data-[alpha-launcher]:[&>header]:pr-4"
       leading={<Button variant="ghost" size="icon" aria-label="Back to timers" className="rounded-tile in-data-[alpha-launcher]:size-11! in-data-[alpha-launcher]:min-w-11! in-data-[alpha-launcher]:rounded-full" disabled={!canClose} onClick={close}><ChevronLeft aria-hidden /></Button>}
-      actions={<Button size="sm" disabled={!canCreate} onClick={start}>Start</Button>}
+      actions={<Button size="sm" disabled={!canCreate || saving} onClick={start}>Start</Button>}
     >
       <div className="grid grid-cols-3 gap-3 pt-2">
         {fields.map((field) => (

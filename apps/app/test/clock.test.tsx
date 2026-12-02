@@ -900,6 +900,37 @@ describe("Clock journeys", () => {
     expect((await session.runtime.runPromise(Alarms.Machine.use((m) => m.get()))).items).toHaveLength(1);
   });
 
+  it('Resets World Clock city search when Add city closes and guards New timer Start against double-tap duplicates (spec/app/clock/world.md, "Story: Track times around the world"; spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
+    const startMs = new Date(2026, 10, 24, 10, 0, 0, 0).getTime();
+    const session = await mountClock(startMs, emptyRemote(startMs));
+
+    await press("Add city");
+    await fill("Search cities", "zzz-no-city");
+    expect(document.querySelector("[role=dialog]")?.textContent).toContain("No matching cities");
+    await drawn(() => session.runtime.runPromise(ClockView.Machine.use((m) => m.send({ type: "closeSheet" }))));
+    await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
+
+    await press("Add city");
+    const searchField = document.querySelector<HTMLInputElement>('input[aria-label="Search cities"]');
+    expect(searchField?.value).toBe("");
+    await drawn(() => session.runtime.runPromise(ClockView.Machine.use((m) => m.send({ type: "closeSheet" }))));
+    await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
+
+    await clickTab("Timers");
+    await press("New timer");
+    await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NewTimer");
+    await fill("Timer label", "Pasta");
+    await drawn(() => {
+      const startBtn = button("Start");
+      if (!startBtn) throw new Error("missing Start button");
+      startBtn.click();
+      startBtn.click();
+    });
+    await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
+    const created = await session.runtime.runPromise(Timers.Machine.use((m) => m.get()));
+    expect(created.items).toHaveLength(1);
+  });
+
   it('Commits the previous pending alarm deletion when deleting a second alarm inside the Undo window (spec/app/clock/alarms.md, "Deleting an alarm holds it for a five-second Undo window before committing removal")', async () => {
     const startMs = new Date(2026, 10, 24, 8, 0, 0, 0).getTime();
     const remote = emptyRemote(startMs);

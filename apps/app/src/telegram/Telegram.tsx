@@ -481,7 +481,7 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
           <Button variant="secondary" onClick={() => run(runtime, (d) => d.list({ type: "loadMore" }))}>Load more</Button>
         </div>
       ) : null}
-      <Sheet open={finding} onOpenChange={setFinding}>
+      <Sheet open={finding} onOpenChange={(open) => { setFinding(open); if (!open) setName(""); }}>
         <SheetContent
           title="New chat"
           closeLabel="Close new chat"
