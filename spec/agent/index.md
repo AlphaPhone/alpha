@@ -52,8 +52,12 @@ screen, and that a request to go to one of these screens by its name, with no
 directions, route or travel asked for, means that screen, shown with VIEWS
 without asking. When the person asks to start a new text and gives only its
 recipient, the system prompt directs the model to open the addressed
-conversation with an empty composer. When the phone offers Calendar's day read or edit form, the
-prompt directs the agent there. With resident Calendar, it reads the whole
+conversation with an empty composer. The prompt directs the agent to
+Calendar's day read, new-event form, or edit form when the phone offers
+it. The new-event form gets start and end in ISO timestamps with the
+phone's numeric UTC offset on the event date. It keeps the requested
+date and clock time even when the owner asks for a time earlier today.
+With resident Calendar, it reads the whole
 civil day in the phone's time zone and looks up a move's exact target in the
 same turn, using the complete id from that result. Argument previews from
 earlier turns can end in an ellipsis and do not identify an event. A
