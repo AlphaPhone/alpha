@@ -274,7 +274,14 @@ function makePhotoGraphLayer(placesCount: number, calls: PhotoGraphCalls) {
 }
 
 function makeSafariLayer(
-  host: { status: SafariExtensionStatus; present: boolean; hold?: Deferred.Deferred<void>; entered?: Deferred.Deferred<void>; returned?: Deferred.Deferred<void> },
+  host: {
+    status: SafariExtensionStatus
+    present: boolean
+    hold?: Deferred.Deferred<void>
+    entered?: Deferred.Deferred<void>
+    returned?: Deferred.Deferred<void>
+    enqueue?: { release: Deferred.Deferred<void>; entered: Deferred.Deferred<void> }
+  },
   calls: { policies: Array<{ passive?: boolean; overlay?: boolean }>; enqueued: SafariActionPayload[]; analyzed: number; opened: string[] },
 ) {
   return Layer.succeed(SafariExtension, {
@@ -286,10 +293,15 @@ function makeSafariLayer(
       calls.policies.push({ passive: patch.passiveCaptureEnabled, overlay: patch.overlayPillEnabled })
       return true
     }),
-    enqueueAction: (action) => sync(() => {
+    enqueueAction: (action) => effect {
       calls.enqueued.push(action)
+      const held = host.enqueue
+      if (held !== undefined) {
+        try Deferred.succeed(held.entered, undefined)
+        try Deferred.await(held.release)
+      }
       return { ok: true, id: "safari-act-1" }
-    }),
+    },
     analyzeActiveTab: () => effect {
       calls.analyzed += 1
       const url = host.status.activeTabUrl
@@ -524,20 +536,21 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
 
       const pendingId = (try copilot.get()).pendingAction
       expect(pendingId).toBeGreaterThan(0)
-      const approvalsMachine = try Approvals.Machine
+      const approvalsMachine: Approvals.Machine.Shape = try Approvals.Machine
       const approvalEntry = Approvals.entry(try approvalsMachine.get(), pendingId)
       expect(approvalEntry.review.showing).toBe(true)
 
-      try approvalsMachine.send({
-        type: "approve",
-        id: pendingId,
-        seen: approvalEntry.review.shown,
-        now: 1,
-        available: true,
-        signedIn: 1,
-        protectedScreen: false,
-      }, From.owner)
-      for (let step = 0; step < 8; step += 1) try Effect.yieldNow
+      const approve = effect (id: number) => {
+        const shown = Approvals.entry(try approvalsMachine.get(), id).review.shown
+        try approvalsMachine.send({ type: "approve", id, seen: shown, now: 1, available: true, signedIn: 1, protectedScreen: false }, From.owner)
+      }
+      const outcome = effect (id: number) => {
+        const outcomes = Stream.map(approvalsMachine.changes, (state) => Approvals.entry(state, id).attempt.outcome)
+        const settled = try Stream.runHead(Stream.filter(outcomes, (value) => value === "Confirmed" || value === "Refused" || value === "Unknown"))
+        return Option.getOrUndefined(settled)
+      }
+      try approve(pendingId)
+      expect(try outcome(pendingId)).toBe("Confirmed")
       expect(calls.enqueued).toHaveLength(1)
       expect(calls.enqueued[0]?.approvedByOwner).toBe(true)
       expect((try copilot.get()).executed).toBe(1)
@@ -554,7 +567,9 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
       const previousId = (try copilot.get()).pendingAction
       const other = "https://www.zillow.com/homedetails/456-other"
       host.status = { ...safariStatus, activeTabUrl: other }
-      try refreshSafariCopilot
+      try approve(previousId)
+      expect(try outcome(previousId)).toBe("Refused")
+      expect(calls.enqueued).toHaveLength(1)
       expect((try copilot.get()).pendingAction).toBe(0)
       expect(Copilot.canApproveAction(try copilot.get(), previousId, "Owner")).toBe(false)
       expect(shelf.snapshot().analysis).toBeUndefined()
@@ -568,6 +583,25 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
       try Deferred.await(returned)
       try refreshSafariCopilot
       expect(shelf.snapshot().analysis?.answer).toContain(other)
+
+      const enqueue = { release: try Deferred.make<void>(), entered: try Deferred.make<void>() }
+      host.enqueue = enqueue
+      expect(try proposeSafariAction({ kind: "extract", targetDomain: "zillow.com", url: other, reason: "Review the second page" }, From.agent)).toBe(true)
+      const inFlightId = (try copilot.get()).pendingAction
+      try approve(inFlightId)
+      try Deferred.await(enqueue.entered)
+      expect(Approvals.entry(try approvalsMachine.get(), inFlightId).attempt.outcome).toBe("Sent")
+      host.status = safariStatus
+      try refreshSafariCopilot
+      const currentProposal = { kind: "extract", targetDomain: "zillow.com", url: safariStatus.activeTabUrl ?? undefined, reason: "Review the current page" } as const
+      expect(try proposeSafariAction(currentProposal, From.agent)).toBe(true)
+      const currentId = (try copilot.get()).pendingAction
+      try Deferred.succeed(enqueue.release, undefined)
+      expect(try outcome(inFlightId)).toBe("Confirmed")
+      expect((try copilot.get()).pendingAction).toBe(currentId)
+      expect(shelf.snapshot().pendingAction).toEqual({ ...currentProposal, approvedByOwner: false })
+      expect(shelf.snapshot().lastActionMessage).toBe("")
+
       host.status = { ...safariStatus, ok: false }
       expect(try analyzeSafariActiveTab).toBe(false)
       expect((try copilot.get()).analyzed).toBe(false)
