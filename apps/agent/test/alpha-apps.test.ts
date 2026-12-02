@@ -922,8 +922,12 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(listedWorld?.text).toContain(`[${miamiId}]`);
     expect(ctx.text).toContain(`[${nycId}]`);
 
+    const ambiguousZone = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "remove_city", timeZone: "America/New_York" } });
+    expect([ambiguousZone?.success, store.getClock().world.map((c) => c.city)]).toEqual([false, ["New York", "Miami"]]);
     const removeByAlias = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "remove_city", city: "NYC" } });
     expect([removeByAlias?.success, store.getClock().world.map((c) => c.city)]).toEqual([true, ["Miami"]]);
+    const removeUnpinnedSameZone = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "remove_city", city: "Boston" } });
+    expect([removeUnpinnedSameZone?.success, store.getClock().world.map((c) => c.city)]).toEqual([false, ["Miami"]]);
     const removeById = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "remove_city", id: miamiId } });
     expect([removeById?.success, store.getClock().world]).toEqual([true, []]);
 
@@ -1012,8 +1016,11 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     const cronMirrored = store.getReminders().items.find((i) => i.agentTaskId === "owner-cron-1");
     expect(cronMirrored).toMatchObject({ title: "Take vitamins", dueDate: "2026-11-25", dueMinute: 8 * 60 + 30, recurrence: "daily", alertMinutes: 0 });
 
+    const renamedOwn = await run({ op: "update", id: createdItem.id, newTitle: "Flight boarding" });
+    expect(renamedOwn?.success).toBe(true);
     tasks[0] = { ...tasks[0], promptInstructions: "Renamed dentist", trigger: { kind: "once", atIso: "2026-11-26T19:15:00.000Z" } };
     await run({ op: "list" });
+    expect(store.getReminders().items.find((i) => i.id === createdItem.id)?.title).toBe("Flight boarding");
     const syncedRenamed = store.getReminders().items.find((i) => i.agentTaskId === "owner-rename-1");
     expect(syncedRenamed).toMatchObject({ title: "Renamed dentist", dueDate: "2026-11-26", dueMinute: 19 * 60 + 15 });
   });

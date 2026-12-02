@@ -1177,7 +1177,7 @@ export class AlphaAppsStore {
         const current = items[existingIdx];
         if (current !== undefined) {
           const isTaskOwned = current.id.startsWith("rem-task-");
-          const nextTitle = title !== "" ? title : current.title;
+          const nextTitle = isTaskOwned && title !== "" ? title : current.title;
           const nextDueDate = isTaskOwned && dueDate !== null ? dueDate : current.dueDate;
           const nextDueMinute = isTaskOwned && dueDate !== null ? dueMinute : current.dueMinute;
           const nextAlertMinutes = nextDueDate === null ? null : (current.alertMinutes ?? (isTaskOwned ? 0 : null));

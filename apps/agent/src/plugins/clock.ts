@@ -448,16 +448,20 @@ function handleClockWorld(store: AlphaAppsStore, params: Record<string, unknown>
   if (op === "remove_city") {
     const id = readString(params, "id");
     const lower = query.toLowerCase();
-    const resolved = id === undefined ? resolveWorldCity(query) : undefined;
-    const byZone = (zone: string) => snapshot.world.filter((c) => c.timeZone.toLowerCase() === zone.toLowerCase());
-    const directZone = lower === "" ? [] : byZone(lower);
-    const resolvedZone = resolved === undefined ? [] : byZone(resolved.timeZone);
+    const exactCity = id === undefined ? snapshot.world.find((c) => c.city.toLowerCase() === lower) : undefined;
+    const directZone = id === undefined && exactCity === undefined && lower !== ""
+      ? snapshot.world.filter((c) => c.timeZone.toLowerCase() === lower)
+      : [];
+    if (directZone.length > 1) {
+      const choices = directZone.map((c) => `${c.city} [${c.id}]`).join(", ");
+      return { success: false, text: `Multiple pinned world cities use "${query}": ${choices}. Specify city or id.` };
+    }
+    const resolved = id === undefined && exactCity === undefined && directZone.length === 0 ? resolveWorldCity(query) : undefined;
     const match = id !== undefined
       ? snapshot.world.find((c) => c.id === id)
-      : snapshot.world.find((c) => c.city.toLowerCase() === lower)
+      : exactCity
         ?? (directZone.length === 1 ? directZone[0] : undefined)
-        ?? (resolved !== undefined ? snapshot.world.find((c) => c.city.toLowerCase() === resolved.city.toLowerCase()) : undefined)
-        ?? (resolvedZone.length === 1 ? resolvedZone[0] : undefined);
+        ?? (resolved !== undefined ? snapshot.world.find((c) => c.city.toLowerCase() === resolved.city.toLowerCase()) : undefined);
     if (match === undefined) return { success: false, text: `World city "${query || id || ""}" is not pinned.` };
     const removed = store.removeWorldCity(match.id);
     return { success: true, text: `Removed ${match.city} from World Clock.`, data: { op, city: removed } };
