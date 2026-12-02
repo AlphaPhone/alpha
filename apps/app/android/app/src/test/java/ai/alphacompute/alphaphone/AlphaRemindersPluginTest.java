@@ -9,8 +9,13 @@ import ai.eliza.plugins.reminders.ReminderPlugin;
 import ai.eliza.plugins.reminders.ReminderReceiver;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.Config;
 
 /** Verifies the monolith ElizaReminders plugin name, configuration, and broadcast receiver wiring. */
+@RunWith(RobolectricTestRunner.class)
+@Config(manifest = Config.NONE, sdk = 35)
 public final class AlphaRemindersPluginTest {
  @Test public void monolithRemindersPluginExposesElizaRemindersBridge() {
   CapacitorPlugin annotation = AlphaRemindersPlugin.class.getAnnotation(CapacitorPlugin.class);
