@@ -268,8 +268,8 @@ const releasedOver = (port: ChannelPort) => async (...argv: string[]) => {
 };
 const released = (...argv: string[]) => releasedOver(channelAt().port)(...argv);
 
-// spec/release/index.md, "Story: Qualify and publish a release"
-describe("Qualify and publish a release", () => {
+// spec/release/index.md, "Story: Publish a release"
+describe("Publish a release", () => {
   // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"
   it("names the one launcher channel, and keeps the APKs of the repository's earlier names", async () => {
     expect(await released("channel")).toEqual({ ok: true, value: {
@@ -330,7 +330,7 @@ describe("Qualify and publish a release", () => {
     const recordFile = testSignerRecord(directory);
     const channel = channelAt({ "alpha-update-stable.json": json({ versionCode: 121 }), "alpha-phone-121.apk": json("alpha 121") }, recordFile);
     const now = Math.floor(Date.now() / 3_600_000);
-    const qualified = (number: number, age = 0) => {
+    const delivered = (number: number, age = 0) => {
       const file = join(directory, `run-${number}.json`);
       const run = ledger<Channel.Channel, Channel.Event>(Channel, file);
       run.take({ type: "build", number, attempt: 1, blockers: Channel.clear });
@@ -339,7 +339,6 @@ describe("Qualify and publish a release", () => {
       run.take({ type: "review" });
       run.take({ type: "sign", guarded: true, signers: 1, rotation: false });
       run.take({ type: "deliver", now: now - age });
-      run.take({ type: "qualify", now: now - age, passed: true });
       const apk = join(directory, `alpha-phone-${number}.apk`);
       writeFileSync(apk, `alpha ${number} signed`);
       const bytes = readFileSync(apk);
@@ -347,44 +346,44 @@ describe("Qualify and publish a release", () => {
       const read = { sha256: digestOf(bytes), apk: { launcher: true, signer: true, version: number, debuggable: false, bytes: bytes.length, entries: true } };
       return { run, file, apk, manifestFile, read };
     };
-    const published = async (release: ReturnType<typeof qualified>, port: ChannelPort = channel.port, delays: readonly number[] = []) => {
+    const published = async (release: ReturnType<typeof delivered>, port: ChannelPort = channel.port, delays: readonly number[] = []) => {
       const exit = await Effect.runPromiseExit(publishRelease({ ...release, port }, delays));
       return Exit.isSuccess(exit) ? { ok: true as const, state: exit.value } : { ok: false as const, said: String(Cause.squash(exit.cause)) };
     };
     // spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "Reading the manifest back settles it: naming this release confirms it, naming an older one sends the same candidate back to repair it, and naming a newer one means another release overtook this one"
-    const first = qualified(122);
+    const first = delivered(122);
     expect(await published(first)).toMatchObject({ ok: true, state: { stage: "Published", pointer: 122, pointerRead: true, reused: false } });
     expect(channel.uploads).toEqual(["alpha-phone-122.apk", "alpha-update-stable.json"]);
     // spec/release/index.md, "Recording the release raises the floor to its version, only once the manifest was read back naming it"
     expect(await releasedOver(channel.port)("record", "--run", first.file, "--manifest", first.manifestFile)).toMatchObject({ ok: true, value: { lastRelease: { versionCode: 122 }, state: { stage: "Recorded", floor: 122 } } });
     expect((JSON.parse(readFileSync(recordFile, "utf8")) as { lastRelease: { versionCode: number } }).lastRelease.versionCode).toBe(122);
-    // spec/release/index.md, "The APK is uploaded while the receipt is valid, above the floor and the published version; one already on the channel is never overwritten, only reused": a damaged APK left by a delivery that failed half way is reused, never verifies, and nothing moves.
+    // spec/release/index.md, "The delivered APK is uploaded while the receipt is valid, above the floor and the published version; one already on the channel is never overwritten, only reused": a damaged APK left by a delivery that failed half way is reused, never verifies, and nothing moves.
     channel.assets["alpha-phone-123.apk"] = json("half an upload");
-    const damaged = qualified(123);
+    const damaged = delivered(123);
     const damagedResult = await published(damaged);
     expect(damagedResult.ok).toBe(false);
     expect(damagedResult.ok ? "" : damagedResult.said).toContain("not the admitted APK");
     expect([channel.uploads.length, damaged.run.state.stage, damaged.run.state.reused, JSON.parse(new TextDecoder().decode(channel.assets["alpha-update-stable.json"]))]).toEqual([2, "Uploaded", true, { schema: "alpha-update/v1", versionCode: 122, apkUrl: apkUrl(122), sha256: first.read.sha256, sizeBytes: first.read.apk.bytes }]);
-    // spec/release/index.md, "Qualification and upload both happen before the receipt expires"
-    const stale = qualified(124, 30);
+    // spec/release/index.md, "The upload happens before the receipt expires"
+    const stale = delivered(124, 30);
     const staleResult = await published(stale);
     expect(staleResult.ok).toBe(false);
     expect(staleResult.ok ? "" : staleResult.said).toContain("refuses the upload");
     // spec/release/index.md, "The channel's retained APKs raise the floor: a candidate is numbered, and a release published, only above every APK any writer keeps there"
     channel.assets["alpha-phone-130.apk"] = json("alpha 130");
-    const floorResult = await published(qualified(125));
+    const floorResult = await published(delivered(125));
     expect(floorResult.ok).toBe(false);
     expect(floorResult.ok ? "" : floorResult.said).toContain("refuses the upload");
     delete channel.assets["alpha-phone-130.apk"];
     // spec/release/index.md, "A manifest that did not take can be repaired by the same candidate": a manifest that still names the older release sends the candidate back, and moving it again settles it.
     const stuck = { ...channel.port, upload: (file: string, name: string, clobber: boolean) => name === "alpha-update-stable.json" ? Effect.void : channel.port.upload(file, name, clobber) };
-    const repaired = qualified(126);
+    const repaired = delivered(126);
     expect(await published(repaired, stuck)).toMatchObject({ ok: false });
     expect(repaired.run.state).toMatchObject({ stage: "Verified", pointer: 122 });
     expect(await published(repaired)).toMatchObject({ ok: true, state: { stage: "Published", pointer: 126, pointerRead: true } });
     // spec/release/index.md, "Another release can overtake this one"
     const overtaking = { ...channel.port, upload: (file: string, name: string, clobber: boolean) => name === "alpha-update-stable.json" ? Effect.sync(() => { channel.assets[name] = json({ versionCode: 140 }); }) : channel.port.upload(file, name, clobber) };
-    const overtaken = qualified(127);
+    const overtaken = delivered(127);
     expect(await published(overtaken, overtaking)).toMatchObject({ ok: false });
     expect(overtaken.run.state).toMatchObject({ stage: "Abandoned", pointer: 140, floor: 140 });
     // spec/release/index.md, "A previously moved launcher manifest can be confirmed without writing it again once the exact public manifest and retained APK are read back"
@@ -430,7 +429,7 @@ with patch("subprocess.run", side_effect=github):
     logs[prefix + "15/logs"] = stamp + "- unrelated (ID: 72, Size: 1)" + "\r\n" + measured[:-1] + "b"
     assert producer.published_artifact_record(siblings, "download") == ("42", "2", "70", digest)
 `], { cwd: place("../..") });
-    const delayed = qualified(141);
+    const delayed = delivered(141);
     const previous = channel.assets["alpha-update-stable.json"];
     let staleReads = 1;
     const lagging = { ...channel.port, read: (url: string, bound: number) =>
@@ -439,7 +438,7 @@ with patch("subprocess.run", side_effect=github):
     const writes = channel.uploads.length;
     expect(await published(delayed, lagging, [0])).toMatchObject({ ok: true, state: { stage: "Published", pointer: 141, pointerRead: true } });
     expect(channel.uploads.slice(writes)).toEqual(["alpha-phone-141.apk", "alpha-update-stable.json"]);
-    const archived = qualified(142);
+    const archived = delivered(142);
     const staleChannel = { ...channel.port, read: (url: string, bound: number) =>
       url === manifestUrl() && channel.assets["alpha-phone-142.apk"] && archived.run.state.stage === "Published"
         ? Effect.succeed({ size: previous.length, sha256: digestOf(previous), bytes: previous }) : channel.port.read(url, bound) };
@@ -464,9 +463,9 @@ with patch("subprocess.run", side_effect=github):
     expect(Exit.isSuccess(resumed) && resumed.value).toMatchObject({ stage: "Published", pointer: 142, pointerRead: true });
     expect(Exit.isSuccess(await reconcile())).toBe(true);
     expect(channel.uploads).toEqual(writesAfterPublication);
-    const untouched = qualified(144);
+    const untouched = delivered(144);
     expect(Exit.isFailure(await Effect.runPromiseExit(reconcilePublication({ ...untouched, port: channel.port })))).toBe(true);
-    const ambiguous = qualified(145);
+    const ambiguous = delivered(145);
     const lostResponse = { ...channel.port, upload: (file: string, name: string, clobber: boolean) => Effect.gen(function* () {
       yield* channel.port.upload(file, name, clobber);
       if (name === "alpha-update-stable.json") return yield* new ReleaseRefused({ message: "upload response disconnected" });
@@ -643,6 +642,8 @@ elif a[:3]==["api","--method","POST"]:
     else:
         assert endpoint=="actions/workflows/release.yml/dispatches" and body["ref"]=="main"
         state["dispatched"].append(body["inputs"])
+elif a[:3]==["api","-H","Accept: application/vnd.github.raw+json"]:
+    emit(dict(releaseConfig="bd3a"))
 elif a[:3]==["api","-H","Accept: application/octet-stream"]:
     assert a[3].endswith("/releases/assets/99")
     sys.stdout.write(state["marker"])
@@ -674,6 +675,14 @@ else:
     elif endpoint=="actions/artifacts/88/zip":
         sys.stdout.buffer.write(Path(os.environ["GH_ARCHIVE"]).read_bytes())
     elif endpoint=="actions/runs/50/attempts/1": emit(state["runs"][0])
+    elif endpoint=="actions/workflows/ci.yml/runs": emit(dict(total_count=len(state["ciRuns"]),workflow_runs=state["ciRuns"]))
+    elif endpoint.startswith("contents/"):
+        ref=urlsplit(a[1]).query.removeprefix("ref=")
+        value=state.get("pixelInputs",{}).get(ref,{}).get(endpoint.removeprefix("contents/"),dict(sha=endpoint))
+        if value is None:
+            sys.stderr.write("gh: Not Found (HTTP 404)")
+            sys.exit(1)
+        emit(value)
     elif endpoint=="actions/runs/50/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="deliver",conclusion="success")]))
     else: raise AssertionError(endpoint)
 file.write_text(json.dumps(state))
@@ -743,6 +752,12 @@ file.write_text(json.dumps(state))
     expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/versioned production release/);
     save(published);
     expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: sha });
+    // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies": a launcher whose Pixel inputs moved since builds on the newest green main commit that matches the controller.
+    const olderPin = { "eliza.lock.json": { sha: "older pin" }, "apps/app/aosp/pixel10a-enrollment.json": null };
+    save({ ...published, pixelInputs: { [sha]: olderPin }, ciRuns: [osCI] });
+    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    save({ ...published, pixelInputs: { [sha]: olderPin, [osSource]: olderPin }, ciRuns: [osCI] });
+    expect(() => handoff(40, unsignedReceipt)).toThrow(/controller's Pixel inputs/);
     expect(handoff(40, unsignedReceipt, "21", "1")).toEqual({ era: "versioned", launcher: sha, source: osSource });
     expect(handoff(40, unsignedReceipt, "", "", "qualification")).toEqual({ ...legacy, era: "versioned" });
     expect(() => handoff(40, unsignedReceipt, "21", "1", "qualification")).toThrow(/versioned production release/);
@@ -765,6 +780,9 @@ file.write_text(json.dumps(state))
     buildAttempt = "1";
     const signed = { ...delivered, runs: [{ ...run(50, "release", "workflow_dispatch"), display_title: "Launcher deliver for CI 20" }] };
     save(signed); resume();
+    save({ ...signed, runs: [{ ...signed.runs[0], conclusion: "failure" }] }); resume();
+    expect(read().dispatched).toHaveLength(2);
+    save(signed);
     expect(register("20", "2")).toBe(registered);
     resume();
     expect([read().dispatched.length, JSON.parse(read().marker)]).toEqual([2, proof]);

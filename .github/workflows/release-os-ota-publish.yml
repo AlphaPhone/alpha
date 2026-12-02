@@ -1,17 +1,18 @@
 name: release-os-ota-publish
 run-name: Publish OS update ${{ inputs.asset_name || format('Pixel {0}.{1}', inputs.pixel_run, inputs.pixel_attempt) }}
 
-# spec/release/os.md, "Story: Publish a signed OS update". The release owner dispatches this on main
-# with the reviewed commit and private GCS coordinates of a signed OS OTA archive produced by
-# release-os-ota-signing.yml. The workflow downloads the signed archive at its exact generation,
-# verifies its SHA-256 and enrolled releasekey signature, generates alpha-os-update.json, uploads
-# the immutable archive to os-pilot, verifies anonymous download within UpdateChannel's 3-redirect
-# limit, advances alpha-os-update.json, and checks live channel health.
+# spec/release/os.md, "Story: Publish a signed OS update". release-pixel.yml queues this on main as
+# soon as a production Pixel signing succeeds; it can also be dispatched with the private GCS
+# coordinates of a signed OS OTA archive. The workflow downloads the signed archive at its exact
+# generation, verifies its SHA-256 and enrolled releasekey signature, generates alpha-os-update.json,
+# uploads the immutable archive to os-pilot, verifies anonymous download within UpdateChannel's
+# 3-redirect limit, advances alpha-os-update.json, checks live channel health, and finalizes the
+# versioned alpha-v<version> downloads.
 on:
   workflow_dispatch:
     inputs:
       workflow_commit:
-        description: The exact reviewed commit on main
+        description: The exact commit on main this run is dispatched on (for a standalone archive)
         required: false
         type: string
       signed_ota_object:
@@ -75,21 +76,6 @@ jobs:
         with:
           job: release-os-ota-publish
           verification: "false"
-      - name: Check the four reviewed physical drills and retained known-good signed image
-        working-directory: apps/app
-        run: |
-          set -euo pipefail
-          channel=aosp/pixel10a-ota-channel.json
-          record=$(jq -er 'select(.downgradeAllowed == false and
-              .drills == {signedUpdate:"passed", interruptedUpdate:"passed", compatibleRollback:"passed", stockRecovery:"passed"})
-            | .recovery.knownGoodRelease.recordFile | select(test("^aosp/release-evidence/[A-Za-z0-9][A-Za-z0-9_.-]*\\.json$"))' "$channel")
-          test -f "$record" && test ! -L "$record"
-          jq -en --slurpfile c "$channel" --slurpfile r "$record" '
-            $c[0].recovery.knownGoodRelease as $k | $r[0] as $r |
-            $k.buildFingerprint == $r.build.fingerprint and ($k.buildFingerprint|test("^Alpha/alpha_stallion_phone/stallion:17/[^ /]+/alpha[.][0-9]+[.][0-9]+:user/release-keys$")) and
-            $k.otaSha256 == $r.artifacts.ota.sha256 and ($k.otaSha256|test("^[a-f0-9]{64}$")) and
-            $r.product == $c[0].product and $r.device == $c[0].device and
-            $r.certificates.releasekey == $c[0].otaCertificateSha256 and $r.verifiedBoot.publicKeySha256 == $c[0].avbPublicKeySha256'
       - name: Prepare the publish workspace
         run: |
           set -euo pipefail
