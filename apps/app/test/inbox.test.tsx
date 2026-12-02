@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
-import { Machine as List } from "../gen/app__inbox.effect.vibe";
+import { Machine as List, accessOf } from "../gen/app__inbox.effect.vibe";
 import { Machine as Marks } from "../gen/app__inbox__marking.effect.vibe";
 import { Machine as Shown } from "../gen/app__inbox__message.effect.vibe";
 import { Machine as Changes } from "../gen/app__inbox__sending.effect.vibe";
@@ -25,6 +25,7 @@ import { Effect, Exit } from "effect";
 import { Letters, begin, nothing } from "../src/inbox/composer.vibe";
 import { Mail } from "../src/inbox/gmail.vibe";
 import { Cloud } from "../src/platform/cloud.vibe";
+import { untimed } from "../src/runtime/reactor.vibe";
 import { type InboxNoticeScene, letter } from "./fakes/inbox.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
 
@@ -1135,12 +1136,16 @@ async function loseNextSave(alpha: Alpha, world: ReturnType<typeof scene>, runti
   await until(alpha, runtime, Writing, (s) => s.letter.unsure);
 }
 
-async function saveReplyDraft(alpha: Alpha, runtime: ReturnType<typeof inbox.runtime>, body: string) {
+async function openReplyDraft(alpha: Alpha, runtime: ReturnType<typeof inbox.runtime>, body: string) {
   await row("Standup notes");
   await until(alpha, runtime, Shown, (s) => s.body.status === "Loaded");
   await menu("Reply");
   await until(alpha, runtime, Writing, (s) => s.open && s.letter.kind === "Reply");
   await fill("Message", body);
+}
+
+async function saveReplyDraft(alpha: Alpha, runtime: ReturnType<typeof inbox.runtime>, body: string) {
+  await openReplyDraft(alpha, runtime, body);
   await openSaveReview(alpha, runtime);
   await confirm("Save");
   await until(alpha, runtime, Changes, (s) => s.kind === "SaveDraft" && s.attempt.outcome === "Confirmed");
@@ -1344,4 +1349,82 @@ it(`Reauthenticates via email confirmation when Connect Gmail requires a fresh p
   await confirm("Verify code");
   await afterDraw(() => expect([document.querySelector("[role=dialog]"), consent.opened]).toEqual([null, [consent.authUrl]]));
   expect(told().includes("Gmail authorization could not be opened")).toBe(false);
+});
+
+it(`Delivers draft HandOver, Ended, and Cleanup transitions in FIFO order without cancelling earlier queued events (spec/app/inbox/drafts.md, "The draft an operation is confirmed for is handed to it, and the hand-over is written to the phone before the operation goes out"; spec/app/inbox/drafts.md, "Once its send is confirmed, a draft unchanged since the revision sent is forgotten; one edited after it, or whose write is in flight, is kept and marked as sent"; spec/app/inbox/drafts.md, "Every other end of the operation a draft was handed to: an unknown send is remembered with its revision; a save lands or leaves the draft unsure of Gmail's copy; a deletion forgets the draft; anything refused or stopped leaves it as it was")`, async () => {
+  const { alpha, world, runtime } = await openInboxWorld();
+  await openReplyDraft(alpha, runtime, "First draft for handoff ordering");
+  await flushDraft(alpha, runtime);
+
+  await press("Send email");
+  await until(alpha, runtime, Changes, (s) => s.review.showing && s.kind === "Send");
+  const beforeStop = await runtime.runPromise(Effect.flatMap(Writing, (m) => m.get()));
+  await runtime.runPromise(Effect.gen(function* () {
+    const changes = yield* Changes;
+    const mailbox = yield* (yield* List).get();
+    const access = accessOf(mailbox, beforeStop.letter.account);
+    yield* changes.send({ type: "confirm", revision: beforeStop.letter.revision, access, now: untimed }, "Owner");
+    yield* changes.send({ type: "outdated", revision: beforeStop.letter.revision + 1 }, "World");
+  }));
+  await until(alpha, runtime, Writing, (s) => s.write.ticket >= beforeStop.write.ticket + 2 && !s.pending && s.write.status === "Loaded");
+  const afterStop = await runtime.runPromise(Effect.flatMap(Writing, (m) => m.get()));
+  expect([afterStop.write.ticket, afterStop.letter.sending, afterStop.kept.sending, world.inbox.changes]).toEqual([beforeStop.write.ticket + 2, 0, 0, []]);
+
+  const shelvedId = afterStop.letter.id;
+  await hardware("back");
+  await until(alpha, runtime, Writing, (s) => !s.open && s.shelf.shelved.includes(shelvedId));
+
+  await menu("Reply");
+  await until(alpha, runtime, Writing, (s) => s.open && s.letter.id !== shelvedId);
+  await fill("Message", "Second draft confirmed right after shelved cleanup");
+  await flushDraft(alpha, runtime);
+  const openDraft = await runtime.runPromise(Effect.flatMap(Writing, (m) => m.get()));
+  const shelvedLetter = letterNamed(openDraft, shelvedId);
+
+  const cloud = await runtime.runPromise(Cloud);
+  const dispatch = cloud.client.gmailDispatch.bind(cloud.client);
+  let abortFirstDispatch: (() => void) | undefined;
+  let heldFirst = false;
+  const spy = vi.spyOn(cloud.client, "gmailDispatch").mockImplementation((args, opts) => {
+    if (!heldFirst) {
+      heldFirst = true;
+      return new Promise((_resolve, reject) => {
+        const abort = () => reject(new DOMException("aborted", "AbortError"));
+        opts?.signal?.addEventListener("abort", abort, { once: true });
+        abortFirstDispatch = () => {
+          opts?.signal?.removeEventListener("abort", abort);
+          abort();
+        };
+      });
+    }
+    return dispatch(args, opts);
+  });
+  try {
+    await runtime.runPromise(Effect.gen(function* () {
+      const changes = yield* Changes;
+      const mailbox = yield* (yield* List).get();
+      const access = accessOf(mailbox, shelvedLetter.account);
+      yield* changes.send({ type: "prepare", kind: "Send", access, letter: shelvedLetter, kept: true, again: false }, "Owner");
+      yield* changes.send({ type: "confirm", revision: shelvedLetter.revision, access, now: untimed }, "Owner");
+    }));
+    await until(alpha, runtime, Changes, (s) => s.draft === shelvedId && s.attempt.outcome === "Sent");
+    await until(alpha, runtime, Writing, (s) => letterNamed(s, shelvedId).sending !== 0);
+    const inFlight = await runtime.runPromise(Effect.flatMap(Changes, (m) => m.get()));
+
+    await runtime.runPromise(Effect.gen(function* () {
+      const changes = yield* Changes;
+      const mailbox = yield* (yield* List).get();
+      const access = accessOf(mailbox, openDraft.letter.account);
+      yield* changes.send({ type: "answered", attempt: inFlight.attempt.id, done: true, matches: true, gmail: 0 }, "World");
+      yield* changes.send({ type: "prepare", kind: "Send", access, letter: openDraft.letter, kept: true, again: false }, "Owner");
+      yield* changes.send({ type: "confirm", revision: openDraft.letter.revision, access, now: untimed }, "Owner");
+    }));
+
+    await until(alpha, runtime, Changes, (s) => s.draft === openDraft.letter.id && s.attempt.outcome === "Confirmed");
+    await until(alpha, runtime, Writing, (s) => !s.open && s.shelf.shelved.length === 0);
+  } finally {
+    abortFirstDispatch?.();
+    spy.mockRestore();
+  }
+  expect(world.inbox.changes).toEqual(["send sam@okafor.example Re: Standup notes"]);
 });
