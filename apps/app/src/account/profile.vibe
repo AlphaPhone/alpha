@@ -119,10 +119,10 @@ export const accountProfile = Layer.effect(AccountProfile, effect {
   return { shelf }
 })
 
-/** Opens the owner's account. The shell retires the layer on Back and Home. */
+/** Opens the owner's account, a page that leaves Ask Alpha in reach. The shell retires the layer on Back and Home. */
 export effect function openAccount(): void!!Layers.Machine {
   const layers = try Layers.Machine
-  try contained(layers.send({ type: "openLayer", id: accountLayer, kind: "SheetLayer", covers: true }), "opening Account")
+  try contained(layers.send({ type: "openLayer", id: accountLayer, kind: "SheetLayer", covers: false }), "opening Account")
 }
 
 const inboxIsInFront = (shell: Shell.Shell): boolean =>

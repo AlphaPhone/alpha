@@ -20,13 +20,14 @@ export type SettingsLayerPageProps = {
 
 /**
  * A page another area opens over Settings as a layer: the whole screen, with Back in its header as every Settings page
- * has, and nothing to drag. Focus starts on Back and returns to the row that opened it.
+ * has, and nothing to drag. Focus starts on Back and returns to the row that opened it. Like any page it is no modal:
+ * what lies outside it, Ask Alpha above all, stays in reach, and touching it never closes the page.
  * @model spec/app/settings/index.md
  */
 export function SettingsLayerPage({ open, title, onBack, backLabel = "Back to Settings", opener, children }: SettingsLayerPageProps) {
-  const surface = useLayerSurface<HTMLDivElement>("SheetLayer", {});
+  const surface = useLayerSurface<HTMLDivElement>("SheetLayer", { onInteractOutside: (event) => event.preventDefault() });
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next) onBack(); }}>
+    <DialogPrimitive.Root modal={false} open={open} onOpenChange={(next) => { if (!next) onBack(); }}>
       <DialogPrimitive.Portal container={surface.container}>
         <DialogPrimitive.Content
           aria-describedby={undefined}
@@ -35,7 +36,7 @@ export function SettingsLayerPage({ open, title, onBack, backLabel = "Back to Se
             const row = document.querySelector<HTMLElement>(opener);
             if (row && document.activeElement === document.body && !row.closest("[inert], [hidden]")) row.focus({ preventScroll: true });
           }}
-          className="fixed inset-0 z-sheet flex flex-col overflow-y-auto overscroll-contain bg-background text-foreground outline-none motion-safe:animate-rise"
+          className="fixed inset-0 z-50 flex flex-col overflow-y-auto overscroll-contain bg-background text-foreground outline-none motion-safe:animate-rise"
           {...surface.contentProps}
         >
           <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title>
