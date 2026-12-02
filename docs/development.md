@@ -304,12 +304,12 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    in its private receipt. Keep the CI, release, prepare and delivery run IDs
    and attempts with the release. A newer main commit has its own reservation.
 2. On a phone, voice-qualify those exact bytes. Record the APK SHA-256 and every required
-   Cartesia check in the HTTPS qualification record. For the resident-agent handoff,
+   Cartesia check in the HTTPS qualification record. For the candidate that fixes the resident-agent handoff in [#1997](https://github.com/AlphaPhone/alpha/issues/1997),
    upgrade a separate QA phone to the privately signed candidate with its data intact.
    Check the installation identity and local preferences, power
    the phone off and on, and open Alpha again. Verify Home responds on the first launch.
    Start the agent locally, sign in to an Alpha account, and send and receive a test
-   message through each linked Slack and Telegram account. Record the starting version,
+   message in an operator-controlled test conversation on each service (Slack and Telegram). Record the starting version,
    candidate APK digest and observed results. [Upgrade paths](https://github.com/AlphaPhone/alpha/issues/2077)
    · [Physical QA handoff](https://github.com/AlphaPhone/alpha/issues/2146)
    · [Integration checks](https://github.com/AlphaPhone/alpha/issues/1997)
