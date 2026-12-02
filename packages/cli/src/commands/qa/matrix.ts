@@ -22,6 +22,7 @@ export interface QaCase {
   readonly area: string;
   readonly prompt: string;
   readonly startView: string;
+  readonly replySource?: "phone";
   readonly after?: string;
   readonly fixture: string;
   /** The phone state the case needs, as data the lever seeds (LOOP.md lists the keys); beside the free words of `fixture`. */
@@ -83,7 +84,7 @@ export function loadMatrix(directory: string): Matrix {
       const after = text(read.after);
       cases.push({
         id, area, prompt, startView: text(read.startView) || "Home", ...(after === "" ? {} : { after }), fixture: text(read.fixture), setup: record(read.setup),
-        outward: read.outward === true, expect: expectOf(read.expect),
+        ...(read.replySource === "phone" ? { replySource: "phone" as const } : {}), outward: read.outward === true, expect: expectOf(read.expect),
       });
     }
   }

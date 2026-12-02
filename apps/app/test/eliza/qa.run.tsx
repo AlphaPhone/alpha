@@ -4,6 +4,7 @@ import path from "node:path";
 import { Effect } from "effect";
 import { afterAll, expect, it, vi } from "vitest";
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe";
+import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
 import { Machine as Shell, parseEvent } from "../../gen/app__shell.effect.vibe";
 import { mounts } from "../../src/areas.ts";
@@ -24,6 +25,7 @@ interface Planned {
   readonly id: string;
   readonly prompt: string;
   readonly startView: string;
+  readonly replySource?: "phone";
   readonly fixture: string;
   readonly setup: Readonly<Record<string, unknown>>;
   readonly after?: string;
@@ -175,6 +177,19 @@ async function write(text: string) {
   });
 }
 
+/** A completed phone command's two messages, as the current conversation actually holds them. */
+async function latestPhoneReply(chat: Chat, prompt: string) {
+  return chat.runPromise(Effect.gen(function* () {
+    const conversation = yield* (yield* Chats).get();
+    const talk = yield* Talk;
+    const page = talk.board.page(conversation.page.ticket);
+    const answer = page.at(-1);
+    const request = page.at(-2);
+    return request?.phoneCommand === true && request.mine && request.text === prompt &&
+      answer?.phoneCommand === true && !answer.mine && answer.text !== "" ? answer : undefined;
+  }));
+}
+
 interface Page { readonly alpha: Alpha; readonly chat: Chat; readonly world: Scene; readonly agent: StartedAgent; readonly heard: Exchange[]; readonly cloudHeard: Exchange[] }
 
 /** Say `one` to Ask Alpha as a typed turn on `page`, approve what it leaves for review, and record what was seen. */
@@ -184,6 +199,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   const cards: SeenCard[] = [];
   const operations: string[] = [];
   let turn: ReturnType<typeof turnOf> | undefined;
+  let phoneReply = "";
   let error: string | undefined;
   let unapproved: string[] = [];
   const before = { phone: phoneOf(world), agent: await agentOf(agent), outward: outward(world).length };
@@ -192,18 +208,29 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   try {
     unmet.push(...await startOn(alpha, one.startView));
     await within(30_000, "the composer opening", until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free"));
+    const previousPhoneReply = one.replySource === "phone" ? await latestPhoneReply(chat, one.prompt) : undefined;
     await write(one.prompt);
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false), { timeout: 20_000 });
     await press("Send");
     const stream = () => heard.slice(mark).find((exchange) => exchange.method === "POST" && /\/messages(\/stream)?$/u.test(exchange.path));
-    await vi.waitFor(async () => {
-      await drawn(() => undefined);
-      expect(stream()?.ended).toBe(true);
-    }, { timeout: plan.timeoutMs, interval: 250 });
-    const posted = stream();
-    if (posted !== undefined) turn = turnOf(posted);
+    if (one.replySource === "phone") {
+      phoneReply = await vi.waitFor(async () => {
+        await drawn(() => undefined);
+        const fresh = await latestPhoneReply(chat, one.prompt);
+        if (fresh === undefined || fresh.id === previousPhoneReply?.id) throw new Error("The phone has not completed a new local reply");
+        return fresh.text;
+      }, { timeout: plan.timeoutMs, interval: 250 });
+    } else {
+      await vi.waitFor(async () => {
+        await drawn(() => undefined);
+        expect(stream()?.ended).toBe(true);
+      }, { timeout: plan.timeoutMs, interval: 250 });
+      const posted = stream();
+      if (posted !== undefined) turn = turnOf(posted);
+    }
     await within(20_000, "the reply settling", until(alpha, chat, Conversation, (state) => state.turn.reply !== "Streaming" && state.turn.reply !== "Silent")).catch(() => undefined);
     await quiet(heard, 15_000);
+    if (one.replySource === "phone") expect(stream()).toBeUndefined();
     unapproved = outward(world).slice(before.outward);
     const handled = new Map<string, SeenCard>();
     for (let round = 0; round < 4; round += 1) {
@@ -237,7 +264,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
     actions: [...new Set((turn?.actions ?? []).map((result) => result.action))],
     card: cards.length > 0 || board.emailDrafts.length > 0 ? "review" : "none",
     cards,
-    reply: [turn?.reply ?? "", ...readReplies(exchanges)].filter((said) => said !== "").join("\n"),
+    reply: [turn?.reply ?? phoneReply, ...readReplies(exchanges)].filter((said) => said !== "").join("\n"),
     ...(turn?.failureKind ?? board.failure?.kind) === undefined ? {} : { failureKind: String(turn?.failureKind ?? board.failure?.kind) },
     ...(error ?? turn?.error) === undefined ? {} : { error: error ?? turn?.error },
     unapproved,

@@ -5,7 +5,7 @@ import type { SystemVolumeStream } from "@elizaos/os-bridges"
 import { levelAfter, levelOfPercent, percentOfLevel, type VolumeStep } from "../../gen/app__settings__facts.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import { say } from "../notices/index.vibe"
-import { registered, systemOf } from "../platform/index.vibe"
+import { muteSystemStream, registered, setSystemStreamVolume, systemOf } from "../platform/index.vibe"
 import { From, contained, untimed } from "../runtime/index.vibe"
 
 type Volume = Extract<DeviceOperation, { type: "system_volume" }>
@@ -39,7 +39,7 @@ effect function keptLevel(stream: Volume["stream"]): number!!KeyValueStore.KeyVa
 }
 
 /** Ask Android for the level `operation` names on its stream, and report the level Android read back. */
-effect function changeVolume(operation: Volume) {
+effect function changeVolume(operation: Volume, current: () => Promise<boolean>) {
   const words = streamWords[operation.stream]
   if (!registered("ElizaSystem")) return refused
   const system = tryPromise(() => systemOf()) catch () => undefined
@@ -53,11 +53,9 @@ effect function changeVolume(operation: Volume) {
   const target = operation.percent !== undefined ? levelOfPercent(operation.percent, before.max)
     : operation.change === undefined ? before.current
     : levelAfter(steps[operation.change], before.current, before.max, try keptLevel(operation.stream))
-  if (operation.change === "mute" && before.current > 0) {
-    const store = try KeyValueStore.KeyValueStore
-    try ignore(store.set(keptLevelKey(operation.stream), String(before.current)))
-  }
-  const changed = tryPromise(() => system.setVolume({ stream: name, volume: target, showUi: true })) catch () => undefined
+  if (!(try stands(current))) return refused
+  const changed = operation.change === "mute" ? try muteSystemStream(name)
+    : try setSystemStreamVolume({ stream: name, volume: target, showUi: true })
   if (changed === undefined || changed.reading.kind === "unknown") return undefined
   if (changed.reading.kind !== "reported") {
     try say(`Android didn’t change the ${words.toLowerCase()}`, true)
@@ -65,18 +63,24 @@ effect function changeVolume(operation: Volume) {
   }
   const level = changed.reading.level
   const percent = percentOfLevel(level, before.max)
-  if (level !== target) try say(`${words} is at ${percent}%, where Android keeps it`)
-  const result = readResult(operation, { kind: "system_volume", stream: operation.stream, percent, muted: level === 0 })
+  const muted = changed.muted === "on"
+  if (changed.policyAccessRequired) try say("Allow Alpha in Android’s Do Not Disturb access settings, then ask again", true)
+  else if (operation.change === "mute") {
+    if (!muted) try say(operation.stream === "ring" ? "Android didn’t put the phone on silent" : `Android didn’t mute the ${words.toLowerCase()}`, true)
+    else if (before.current > 0) try ignore((try KeyValueStore.KeyValueStore).set(keptLevelKey(operation.stream), String(before.current)))
+  } else if (operation.stream === "ring" && target > 0 && muted) try say("Android reported the ring volume is still muted", true)
+  else if (level !== target) try say(`${words} is at ${percent}%, where Android keeps it`)
+  const result = readResult(operation, { kind: "system_volume", stream: operation.stream, percent, muted })
   return result === undefined ? undefined : { kind: "applied", result }
 }
 
 /** Choose the appearance `operation` names as the owner's tap in Display does, and report the one the phone kept. */
-effect function changeAppearance(operation: Appearance) {
+effect function changeAppearance(operation: Appearance, current: () => Promise<boolean>) {
   const prefs = try Prefs.Machine
   const theme = themes[operation.theme]
   const before = try prefs.get()
   if (before.theme !== theme || before.keeping.read.status === "Loading") {
-    if (!Prefs.canChooseTheme(before, theme, 0, "Agent")) return refused
+    if (!Prefs.canChooseTheme(before, theme, 0, "Agent") || !(try stands(current))) return refused
     if (!(try contained(prefs.send({ type: "chooseTheme", theme, at: untimed }, From.agent), "choosing the appearance Ask Alpha was asked for"))) return refused
   }
   const settled = try Stream.runHead(Stream.filter(prefs.changes, (state) => state.keeping.read.status !== "Loading"))
@@ -94,7 +98,7 @@ function wantedSize(operation: TextSize, size: number): number {
 }
 
 /** Choose the text size `operation` names as the owner's tap in Display does, and report the size the phone applied. */
-effect function changeTextSize(operation: TextSize) {
+effect function changeTextSize(operation: TextSize, current: () => Promise<boolean>) {
   const prefs = try Prefs.Machine
   const before = try prefs.get()
   if (before.size === 0 || before.sizing.read.status === "Loading") {
@@ -105,7 +109,7 @@ effect function changeTextSize(operation: TextSize) {
   if (wanted === before.size) {
     if (operation.percent === undefined) try say(operation.change === "smaller" ? "Text is already at its smallest size" : "Text is already at its largest size")
   } else {
-    if (!Prefs.canChooseSize(before, wanted, 0, "Agent")) return refused
+    if (!Prefs.canChooseSize(before, wanted, 0, "Agent") || !(try stands(current))) return refused
     if (!(try contained(prefs.send({ type: "chooseSize", percent: wanted, at: untimed }, From.agent), "choosing the text size Ask Alpha was asked for"))) return refused
   }
   const settled = try Stream.runHead(Stream.filter(prefs.changes, (state) => state.sizing.read.status !== "Loading"))
@@ -114,13 +118,14 @@ effect function changeTextSize(operation: TextSize) {
   return result === undefined ? undefined : { kind: "applied", result }
 }
 
+const stands = (current: () => Promise<boolean>) => Effect.orElseSucceed(tryPromise(current), () => false)
+
 /** Carry out a change of the phone's volume, appearance or text size the owner asked Ask Alpha for, while `current` says the request still stands. */
 export effect function systemAction(operation: SystemOperation, current: () => Promise<boolean>) {
-  const stands = tryPromise(current) catch () => false
-  if (!stands) return refused
+  if (!(try stands(current))) return refused
   switch (operation.type) {
-    case "system_volume": return try changeVolume(operation)
-    case "system_appearance": return try changeAppearance(operation)
-    case "system_text_size": return try changeTextSize(operation)
+    case "system_volume": return try changeVolume(operation, current)
+    case "system_appearance": return try changeAppearance(operation, current)
+    case "system_text_size": return try changeTextSize(operation, current)
   }
 }

@@ -86,6 +86,8 @@ function bootPrototype(config = {}) {
     }, 4500);
   }
 
+  const textSizes = ["75%", "100%", "115%", "130%", "150%"];
+
   function applyScenario(name) {
     S.scenario = name;
     S.telegram = { chat: null, menu: false, signedOut: name === "signed-out" };
@@ -191,7 +193,8 @@ function bootPrototype(config = {}) {
   const currentFile = config.pageFile || "index.html";
 
   function render() {
-    document.documentElement.classList.toggle("dark", S.theme === "dark");
+    const dark = S.theme === "dark" || (S.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.classList.toggle("dark", dark);
     document.documentElement.dataset.theme = S.theme;
 
     const appList = [
@@ -217,7 +220,7 @@ function bootPrototype(config = {}) {
         </select>
         <span class="proto-bar-spacer"></span>
         <button type="button" class="proto-pill" data-act="toggle-theme" data-proto-id="proto-theme-toggle" aria-label="Toggle theme">
-          ${icon(S.theme === "dark" ? "sun" : "moon", "ico-sm")} ${S.theme === "dark" ? "Light" : "Dark"}
+          ${icon(dark ? "sun" : "moon", "ico-sm")} ${dark ? "Light" : "Dark"}
         </button>
       </nav>
 
@@ -1043,8 +1046,7 @@ function bootPrototype(config = {}) {
         render();
         return;
       case "cycle-text-size": {
-        const sizes = ["100%", "125%", "150%", "175%"];
-        S.prefs.textSize = sizes[(sizes.indexOf(S.prefs.textSize) + 1) % sizes.length];
+        S.prefs.textSize = textSizes[(textSizes.indexOf(S.prefs.textSize) + 1) % textSizes.length];
         render();
         return;
       }
@@ -1111,11 +1113,92 @@ function bootPrototype(config = {}) {
     }
   });
 
+  function settingsReply(text) {
+    const command = text.toLowerCase().replace(/[.!?]+$/, "");
+    const section = /^go to my (account|billing|ai|google) settings$/.exec(command)?.[1];
+    const tabs = { account: ["overview", "Account"], billing: ["billing", "Billing"], ai: ["provider", "AI"], google: ["google", "Google"] };
+    if (section) {
+      const [tab, label] = tabs[section];
+      S.accountTab = tab;
+      S.assistantDetent = "bar";
+      navTo("Settings", { settingsPage: "Account" });
+      return `Opened ${label} settings.`;
+    }
+    if (command === "what account am i signed in with to alpha") return S.accountSignedIn
+      ? "You're signed in to Alpha as alex@alphacompute.ai." : "You're signed out of Alpha.";
+    if (command === "how much battery do i have left") return "Battery is at 84%.";
+
+    const voice = /^change the ai voice to use (local|cloud) voice$/.exec(command)?.[1];
+    if (voice) {
+      S.prefs.voice = voice;
+      return voice === "cloud" && !S.accountSignedIn ? "Cloud voice is selected. Sign in to Alpha to use it."
+        : `${voice === "local" ? "Local" : "Cloud"} voice is selected.`;
+    }
+    const theme = /^change the display to (light|dark|system) mode$/.exec(command)?.[1];
+    if (theme) {
+      S.theme = theme;
+      return `Alpha is set to ${theme} mode.`;
+    }
+    const size = /^make the text size (bigger|smaller)$/.exec(command)?.[1];
+    if (size) {
+      const step = size === "bigger" ? 1 : -1;
+      const current = textSizes.indexOf(S.prefs.textSize);
+      const next = Math.min(textSizes.length - 1, Math.max(0, current + step));
+      if (next === current) return `Text is already at the ${size === "bigger" ? "largest" : "smallest"} size.`;
+      S.prefs.textSize = textSizes[next];
+      return `Alpha text size is now ${S.prefs.textSize}.`;
+    }
+
+    const adjust = /^(lower|raise|mute|unmute) the (sound|ring|alarm) volume$/.exec(command);
+    const maximum = /^set the (?:(ring|alarm) )?volume to maximum$/.exec(command);
+    const silent = command === "set the phone to silent";
+    if (!adjust && !maximum && !silent) return undefined;
+    const stream = silent ? "ring" : adjust?.[2] ?? maximum?.[1] ?? "sound";
+    const volume = S.prefs.volumes[stream];
+    if (maximum) volume.level = volume.max;
+    else if (silent || adjust?.[1] === "mute") {
+      if (volume.level > 0) volume.restore = volume.level;
+      volume.level = 0;
+    } else if (adjust?.[1] === "unmute") volume.level = volume.level || volume.restore || 1;
+    else volume.level = Math.min(volume.max, Math.max(0, volume.level + (adjust?.[1] === "raise" ? 1 : -1)));
+    const label = { sound: "Media", ring: "Ring", alarm: "Alarm" }[stream];
+    return volume.level > 0 ? `${label} volume is ${Math.round(100 * volume.level / volume.max)}%.`
+      : stream === "ring" ? "Your phone is on silent." : `${label} volume is muted.`;
+  }
+
+  function workflowReply(text) {
+    const command = text.toLowerCase().replace(/[.!?]+$/, "");
+    if (command === "which workflows do i have") {
+      return `Your workflows and automations: ${S.workflows.map(({ name }) => name).join(", ")}.`;
+    }
+    if (command === "which workflows are scheduled today") {
+      const today = new Date().getDay();
+      const weekday = today > 0 && today < 6;
+      const scheduled = S.workflows.filter(({ enabled, cadence }) => enabled && (cadence === "daily" || (cadence === "weekdays" && weekday)));
+      return scheduled.length === 0 ? "No workflows are scheduled today."
+        : `Scheduled today: ${scheduled.map(({ name, time }) => `${name} at ${time}`).join(", ")}.`;
+    }
+    if (/^run the morning check[ -]in workflow$/.test(command)) {
+      const morning = S.workflows.find(({ id }) => id === "w1");
+      if (!morning) return "I couldn't find Morning check-in.";
+      morning.status = "Ran just now";
+      return "Ran “Morning check-in”.";
+    }
+    if (!/^create a new workflow for every day at? 10\s*pm to summarize everything that happened in slack, telegram, email,? and messages for the day$/.test(command)) return undefined;
+    if (S.workflows.some(({ id }) => id === "daily-communications")) return "“Daily communications digest” already exists. Open Workflows to check its schedule.";
+    S.workflows.push({
+      id: "daily-communications", name: "Daily communications digest", schedule: "Every day · 10:00 PM",
+      time: "10:00 PM", cadence: "daily", status: "Scheduled", enabled: true,
+    });
+    return "Scheduled “Daily communications digest” every day at 10:00 PM. Each recap goes to your conversation. It uses the connected sources available at that time. Phone text messages are unavailable in the background.";
+  }
+
   function sendAssistantMessage() {
     const text = S.assistantDraft.trim();
     if (!text && S.assistantAttachments.length === 0) return;
     S.assistantDetent = S.assistantDetent === "bar" ? "sheet" : S.assistantDetent;
     S.messages.push({ id: `u${Date.now()}`, role: "user", text: text || `Attached ${S.assistantAttachments.join(", ")}` });
+    const canUseCommands = S.assistantAttachments.length === 0;
     S.assistantDraft = "";
     S.assistantAttachments = [];
     S.assistantStreaming = true;
@@ -1126,7 +1209,8 @@ function bootPrototype(config = {}) {
       S.messages.push({
         id: `a${Date.now()}`,
         role: "assistant",
-        text: "Done — I drafted that update and queued it for your review. Nothing is sent or changed without your confirmation.",
+        text: (canUseCommands ? settingsReply(text) ?? workflowReply(text) : undefined)
+          ?? "Done — I drafted that update and queued it for your review. Nothing is sent or changed without your confirmation.",
       });
       render();
     }, 900);
