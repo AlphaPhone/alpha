@@ -1219,8 +1219,8 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
       readonly text: string;
       readonly toolCalls: ReadonlyArray<{ readonly id: string; readonly name: string; readonly argumentsJSON: string }>;
     }> = [
-      { text: "", toolCalls: [{ id: "call_t1_views", name: "VIEWS", argumentsJSON: JSON.stringify({ viewId: "notes" }) }] },
-      { text: "Notes is open.", toolCalls: [] },
+      { text: "", toolCalls: [{ id: "call_t1_rem", name: "REMINDERS_LIST", argumentsJSON: JSON.stringify({}) }] },
+      { text: "You have no open reminders.", toolCalls: [] },
       { text: "", toolCalls: [{ id: "call_t2_note", name: "NOTES_CREATE", argumentsJSON: JSON.stringify({ title: "Launch Checklist", body: "milk, eggs, and coffee" }) }] },
       { text: 'Created "Launch Checklist" with milk, eggs, and coffee.', toolCalls: [] },
       {
@@ -1279,7 +1279,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     await host.request({
       method: "POST",
       path: "/api/conversations/conv-multiturn-trace/messages",
-      body: { text: "Open notes", metadata: delivery("renderer-mt", ["home", "notes", "clock"]) },
+      body: { text: "Check my reminders" },
     });
     await host.request({
       method: "POST",
@@ -1296,10 +1296,10 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     expect(stored).toHaveLength(6);
     expect(stored[1]?.toolTrace).toEqual([
       {
-        id: "call_t1_views",
-        name: "VIEWS",
-        argumentsJSON: JSON.stringify({ viewId: "notes" }),
-        resultText: "Opening Notes.",
+        id: "call_t1_rem",
+        name: "REMINDERS_LIST",
+        argumentsJSON: "{}",
+        resultText: "Found 0 reminders.",
         ok: true,
       },
     ]);
@@ -1308,7 +1308,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
       name: "NOTES_CREATE",
       ok: true,
     });
-    expect(fakeSql.data.get("alpha.ios.eliza.v1.conversations")).toContain("call_t1_views");
+    expect(fakeSql.data.get("alpha.ios.eliza.v1.conversations")).toContain("call_t1_rem");
 
     const turn3Step0 = capturedDirect[4];
     expect(turn3Step0?.systemPrompt).toContain(
@@ -1328,15 +1328,15 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     expect(turn3Step0?.messages[1]).toEqual({
       role: "assistant",
       content: "",
-      toolCalls: [{ id: "call_t1_views", name: "VIEWS", argumentsJSON: JSON.stringify({ viewId: "notes" }) }],
+      toolCalls: [{ id: "call_t1_rem", name: "REMINDERS_LIST", argumentsJSON: "{}" }],
     });
     expect(turn3Step0?.messages[2]).toMatchObject({
       role: "tool",
-      name: "VIEWS",
-      toolCallId: "call_t1_views",
-      content: JSON.stringify({ ok: true, text: "Opening Notes." }),
+      name: "REMINDERS_LIST",
+      toolCallId: "call_t1_rem",
+      content: JSON.stringify({ ok: true, text: "Found 0 reminders." }),
     });
-    expect(turn3Step0?.messages[3]).toEqual({ role: "assistant", content: "Notes is open." });
+    expect(turn3Step0?.messages[3]).toEqual({ role: "assistant", content: "You have no open reminders." });
     expect(turn3Step0?.messages[5]?.toolCalls?.[0]?.name).toBe("NOTES_CREATE");
     expect(turn3Step0?.messages[6]).toMatchObject({ role: "tool", name: "NOTES_CREATE", toolCallId: "call_t2_note" });
     expect(host.clock.snapshot().timers.some((t) => t.label === "Pasta" && t.durationMs === 300_000)).toBe(true);
@@ -1348,17 +1348,17 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
       generateWithTools: (options) => {
         afmCaptured.push(options.messages);
         const lastUser = options.messages[options.messages.length - 1]?.content ?? "";
-        if (lastUser === "Open notes") {
+        if (lastUser === "Check my clock") {
           return Promise.resolve({
             text: "",
-            toolCalls: [{ id: "afm_nav_1", name: "VIEWS", argumentsJSON: JSON.stringify({ viewId: "notes" }) }],
+            toolCalls: [{ id: "afm_clk_1", name: "CLOCK_STATE", argumentsJSON: "{}" }],
             engine: "Apple FoundationModels (On-Device)",
             available: true,
             finishReason: "tool_calls",
           });
         }
         return Promise.resolve({
-          text: "Okay.",
+          text: "0 active timers.",
           toolCalls: [],
           engine: "Apple FoundationModels (On-Device)",
           available: true,
@@ -1381,16 +1381,16 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     await afmHost.request({
       method: "POST",
       path: "/api/conversations/conv-afm-trace/messages",
-      body: { text: "Open notes" },
+      body: { text: "Check my clock" },
     });
     await afmHost.request({
       method: "POST",
       path: "/api/conversations/conv-afm-trace/messages",
       body: { text: "Now go home" },
     });
-    const afmTurn2HistoryAssistant = afmCaptured[1]?.[1];
+    const afmTurn2HistoryAssistant = afmCaptured[2]?.[1];
     expect(afmTurn2HistoryAssistant?.role).toBe("assistant");
-    expect(afmTurn2HistoryAssistant?.content).toBe('[Called VIEWS({"viewId":"notes"}) -> ok] Opening Notes.');
+    expect(afmTurn2HistoryAssistant?.content).toBe("[Called CLOCK_STATE({}) -> ok] 0 active timers.");
     expect((afmTurn2HistoryAssistant?.content ?? "").length).toBeLessThanOrEqual(240);
   });
 
@@ -1671,6 +1671,20 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
         { id: "p2-a", role: "assistant", text: "I'm FoundationModels running on your device.", timestamp: 1005 },
         { id: "p3-u", role: "user", text: "Good morning", timestamp: 1006 },
         { id: "p3-a", role: "assistant", text: "Hello! As an on-device foundation model, I am ready.", timestamp: 1007 },
+        { id: "p4-u", role: "user", text: "What model are you using", timestamp: 1008 },
+        { id: "p4-a", role: "assistant", text: "I'm running on the GPT-5 model.", timestamp: 1009 },
+        { id: "p5-u", role: "user", text: "Open home", timestamp: 1010 },
+        { id: "p5-a", role: "assistant", text: "Going Home.", timestamp: 1011 },
+        { id: "p6-u", role: "user", text: "Open notes", timestamp: 1012 },
+        {
+          id: "p6-a",
+          role: "assistant",
+          text: "Opening Notes.",
+          timestamp: 1013,
+          toolTrace: [{ id: "nav-1", name: "VIEWS", argumentsJSON: '{"viewId":"notes"}', resultText: "Opening Notes.", ok: true }],
+        },
+        { id: "p7-u", role: "user", text: "O", timestamp: 1014 },
+        { id: "p7-a", role: "assistant", text: "Going Home.", timestamp: 1015 },
       ],
       "My dog is named Biscuit",
     );

@@ -1157,7 +1157,14 @@ function formatActiveEngineDisplayName(localModelId: string | undefined, foundat
 const MODEL_IDENTITY_QUESTION_RE =
   /\b(?:what|which)\s+(?:(?:is|are)\s+(?:your|the)\s+)?(?:ai\s+)?(?:model|llm|engine|backend|provider)\b|\bwhat(?:'s|s)?\s+(?:your|the)\s+(?:ai\s+)?(?:model|llm|engine|backend|provider)\b|\bpowered\s+by\b|\bwhat\s+(?:are\s+you|model\s+are\s+you)\s+running\b|\b(?:what|which)\s+ai\s+powers\b/i;
 
-const MODEL_IDENTITY_LEAK_RE = /apple\s+foundation\s*models?|foundationmodels|\bfoundation\s+model\b/i;
+const MODEL_IDENTITY_LEAK_RE =
+  /apple\s+foundation\s*models?|foundationmodels|\bfoundation\s+model\b|\belizaos\b|running\s+on(?:\s+the)?\s+gpt-5\b|\bgpt-5\s+model\b/i;
+
+const ALWAYS_POISONED_HISTORY_RE =
+  /running\s+on(?:\s+the)?\s+gpt-5\b|\bgpt-5\s+model\b|running\s+on[- ]?device\s+elizaos\s+core/i;
+
+const STALE_NAVIGATION_CONFIRMATION_RE =
+  /^(?:\[Called\s+VIEWS\([^\]]*\)\s*->\s*(?:ok|err)\]\s*)?(?:Going Home|Opening [A-Z][a-zA-Z ]+)\.?$/;
 
 /** Returns true only when `text` explicitly asks which AI model, LLM, engine, backend, or provider powers Alpha. */
 export function isModelIdentityQuestion(text: string): boolean {
@@ -1920,16 +1927,27 @@ function isGenericGreetingOnly(text: string): boolean {
   return GENERIC_GREETING_ONLY_RE.test(trimmed);
 }
 
+function isStaleNavigationTurn(entry: IosStoredMessage): boolean {
+  const trimmed = entry.text.trim();
+  if (STALE_NAVIGATION_CONFIRMATION_RE.test(trimmed)) {
+    return true;
+  }
+  const trace: readonly IosStoredToolTraceEntry[] = Array.isArray(entry.toolTrace) ? entry.toolTrace : [];
+  return trace.length > 0 && trace.every((item) => item.name.trim().toUpperCase() === "VIEWS");
+}
+
 function isPoisonedFallbackMessage(text: string, pairedUserText?: string): boolean {
+  const trimmed = text.trim();
   if (
-    text.startsWith("Running on-device ElizaOS Core") ||
-    text.startsWith("I couldn't answer that directly") ||
-    text.startsWith("Apple FoundationModels isn't available on this device/simulator.") ||
-    text.startsWith("On-device AI isn't available on this device right now.")
+    trimmed.startsWith("Running on-device ElizaOS Core") ||
+    trimmed.startsWith("I couldn't answer that directly") ||
+    trimmed.startsWith("Apple FoundationModels isn't available on this device/simulator.") ||
+    trimmed.startsWith("On-device AI isn't available on this device right now.") ||
+    ALWAYS_POISONED_HISTORY_RE.test(trimmed)
   ) {
     return true;
   }
-  if (MODEL_IDENTITY_LEAK_RE.test(text)) {
+  if (MODEL_IDENTITY_LEAK_RE.test(trimmed)) {
     return !(pairedUserText !== undefined && isModelIdentityQuestion(pairedUserText));
   }
   return false;
@@ -1943,7 +1961,7 @@ function filterCleanHistory(history: readonly IosStoredMessage[], maxHistoryTurn
     if (entry.role === "assistant") {
       const prev = idx > 0 ? history[idx - 1] : undefined;
       const pairedUserText = prev?.role === "user" ? prev.text : undefined;
-      if (isPoisonedFallbackMessage(entry.text, pairedUserText)) {
+      if (isPoisonedFallbackMessage(entry.text, pairedUserText) || isStaleNavigationTurn(entry)) {
         const lastClean = clean[clean.length - 1];
         if (lastClean && lastClean === prev) {
           clean.pop();

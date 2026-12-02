@@ -412,6 +412,49 @@ describe("UI component contracts", () => {
     expect(shape(reply).slice(0, 2)).toEqual([true, true]);
   });
 
+  // spec/app/assistant/chats.md, "Story: Reuse words from a message"
+  it("keeps message actions open across iOS WebKit null-relatedTarget blur when tapping Read aloud, while closing on external blur", () => {
+    const onReadAloud = vi.fn();
+    const onCopy = vi.fn();
+    const onQuote = vi.fn();
+    const container = render(
+      <AssistantMessage author="alpha" text="Alpha." onQuote={onQuote} onCopy={onCopy} onReadAloud={onReadAloud} />,
+    );
+    const messageText = container.querySelector<HTMLElement>("[data-alpha-message-text]");
+    expect(messageText?.className.includes("cursor-pointer")).toBe(true);
+    act(() => { messageText?.click(); });
+
+    const menu = container.querySelector<HTMLElement>("[role=menu]");
+    expect(menu).not.toBeNull();
+    const readAloud = [...(menu?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? [])]
+      .find((item) => item.textContent === "Read aloud");
+    expect(readAloud).toBeDefined();
+
+    // Simulate iOS WKWebView: pointerdown/mousedown on menuitem followed by blur with relatedTarget === null before click.
+    act(() => {
+      const pd = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      readAloud?.dispatchEvent(pd);
+      expect(pd.defaultPrevented).toBe(true);
+      const article = container.querySelector("article");
+      article?.dispatchEvent(new FocusEvent("blur", { bubbles: false, relatedTarget: null }));
+    });
+    expect(container.querySelector("[role=menu]")).not.toBeNull();
+
+    act(() => { readAloud?.click(); });
+    expect(onReadAloud).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[role=menu]")).not.toBeNull();
+
+    // External blur without an active menu press closes the menu cleanly.
+    act(() => {
+      const outside = document.createElement("button");
+      document.body.appendChild(outside);
+      const article = container.querySelector("article");
+      article?.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: outside }));
+      outside.remove();
+    });
+    expect(container.querySelector("[role=menu]")).toBeNull();
+  });
+
   // spec/app/maps/credits.md, "The camera goes to what the owner picked, on every map"
   it("applies clamped asymmetric bottom padding to fitBounds when fitting map points above a bottom sheet", () => {
     mapState.containerHeight = 915;
