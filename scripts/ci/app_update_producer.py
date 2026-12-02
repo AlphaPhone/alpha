@@ -582,12 +582,25 @@ def delivery_source(delivery):
     return delivery_push(delivery)["sourceSha"]
 
 
-def delivery_era(delivery):
-    source = delivery_push(delivery)
-    require(source["version"] == delivery["number"], "Delivery and reserved launcher versions differ")
-    kind = reservation_job(source)
+def pixel_product(delivery, purpose, ci_run, ci_attempt):
+    require(purpose in ("release", "qualification") and bool(ci_run) == bool(ci_attempt),
+            "Select a Pixel purpose and supply both OS CI coordinates or neither")
+    push = delivery_push(delivery)
+    require(push["version"] == delivery["number"], "Delivery and reserved launcher versions differ")
+    kind = reservation_job(push)
     require((kind == "candidate") == ("unsignedCandidate" not in delivery), "Unexpected launcher receipt for its producer")
-    return "versioned" if kind == "reserve-version" else "legacy"
+    era = "versioned" if kind == "reserve-version" else "legacy"
+    launcher = push["sourceSha"]
+    controller = os.environ["GITHUB_SHA"]
+    if era == "versioned" and purpose == "release":
+        recorded, _ = draft_record(push)
+        source = green_ci(ci_run, ci_attempt)["head_sha"] if ci_run else recorded["sourceSha"]
+    else:
+        require(not ci_run, "A separate OS CI source requires a versioned production release")
+        source = controller
+    release_ancestor(launcher, source)
+    release_ancestor(source, controller)
+    return {"era": era, "launcher": launcher, "source": source}
 
 
 def fetch_launcher(directory, build_run, build_attempt, reviewed):
@@ -746,9 +759,11 @@ def launcher_command(argv):
     if argv[0] == "launcher-publication-inputs" and len(argv) == 4:
         publication_inputs(argv[1], argv[2], Path(argv[3]))
         return
-    if argv[0] in ("launcher-delivery-source", "launcher-delivery-era") and len(argv) == 2:
-        delivery = decode(Path(argv[1]).read_bytes())
-        print(delivery_source(delivery) if argv[0] == "launcher-delivery-source" else delivery_era(delivery))
+    if argv[0] == "launcher-pixel-source" and len(argv) == 5:
+        print(json.dumps(pixel_product(decode(Path(argv[1]).read_bytes()), *argv[2:])))
+        return
+    if argv[0] == "launcher-delivery-source" and len(argv) == 2:
+        print(delivery_source(decode(Path(argv[1]).read_bytes())))
         return
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("launcher-source", "launcher-store", "launcher-fetch"))
