@@ -6,7 +6,6 @@ public enum DesktopBridgeScript {
     public struct HostContext: Sendable {
         public let agentOriginPath: String
         public let loopbackAgentURL: String
-        public let pairingURL: String
         public let hostName: String
         public let accessibilityGranted: Bool
         public let screenRecordingGranted: Bool
@@ -15,7 +14,6 @@ public enum DesktopBridgeScript {
         public init(
             agentOriginPath: String = "/agent",
             loopbackAgentURL: String,
-            pairingURL: String,
             hostName: String,
             accessibilityGranted: Bool,
             screenRecordingGranted: Bool,
@@ -23,7 +21,6 @@ public enum DesktopBridgeScript {
         ) {
             self.agentOriginPath = agentOriginPath
             self.loopbackAgentURL = loopbackAgentURL
-            self.pairingURL = pairingURL
             self.hostName = hostName
             self.accessibilityGranted = accessibilityGranted
             self.screenRecordingGranted = screenRecordingGranted
@@ -42,7 +39,6 @@ public enum DesktopBridgeScript {
             "hostName": context.hostName,
             "agentPath": context.agentOriginPath,
             "loopbackAgentURL": context.loopbackAgentURL,
-            "pairingURL": context.pairingURL,
             "permissions": [
                 "accessibility": context.accessibilityGranted,
                 "screenRecording": context.screenRecordingGranted,

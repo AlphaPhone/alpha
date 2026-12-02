@@ -28,6 +28,7 @@ public final class AlphaMacController: ObservableObject {
     private var pillController: FloatingAskPillController?
     private var cancellables = Set<AnyCancellable>()
     private var didBootstrap = false
+    private var proxyStarting = false
 
     public init() {
         let daemonPort = UInt16(ProcessInfo.processInfo.environment["ALPHA_AGENT_PORT"] ?? "") ?? 18420
@@ -61,14 +62,15 @@ public final class AlphaMacController: ObservableObject {
             .store(in: &cancellables)
     }
 
-    /// Boot daemon, start LAN/Tailscale pairing proxy, and register global `⌥Space` hotkey once.
+    /// Boot the daemon and register the global `⌥Space` hotkey once. The LAN/Tailscale pairing proxy is not
+    /// started here: its bearer token is generated for this launch and only shown in the pairing sheet, so no
+    /// phone can use the proxy before the owner opens that sheet, which starts it.
     public func bootstrapIfNeeded() {
         guard !didBootstrap else { return }
         didBootstrap = true
 
         daemon.start()
         pairingProxy.upstreamBearerToken = daemon.internalBearerToken
-        startPairingProxy()
 
         let pill = FloatingAskPillController(
             daemon: daemon,
@@ -88,9 +90,13 @@ public final class AlphaMacController: ObservableObject {
         }
     }
 
+    /// Start listening for a paired phone, once; opening the pairing sheet calls it, and calls it again after a failure.
     public func startPairingProxy() {
+        guard !proxyRunning, !proxyStarting else { return }
+        proxyStarting = true
         Task { [weak self] in
             guard let self else { return }
+            defer { self.proxyStarting = false }
             do {
                 let boundPort = try await self.pairingProxy.start()
                 self.proxyPort = boundPort
@@ -153,7 +159,6 @@ public final class AlphaMacController: ObservableObject {
     public func makeDesktopBridgeContext() -> DesktopBridgeScript.HostContext {
         DesktopBridgeScript.HostContext(
             loopbackAgentURL: daemon.loopbackBaseURL.absoluteString,
-            pairingURL: pairingPayload.toURLString() ?? "",
             hostName: pairingPayload.name,
             accessibilityGranted: permissions.accessibilityGranted,
             screenRecordingGranted: permissions.screenRecordingGranted

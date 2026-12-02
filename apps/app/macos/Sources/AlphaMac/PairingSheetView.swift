@@ -148,6 +148,7 @@ struct PairingSheetView: View {
         .frame(width: 440)
         .onAppear {
             controller.refreshPairingInfo()
+            controller.startPairingProxy()
         }
     }
 
