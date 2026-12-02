@@ -116,15 +116,14 @@ function Connect({ runtime, shown, onBack }: { runtime: SlackRuntime; shown: Sla
   );
 }
 
-function Drafts({ runtime, drafts, people }: { runtime: SlackRuntime; drafts: readonly SlackDraftView[]; people: ReadonlyMap<string, string> }) {
+function Drafts({ runtime, drafts }: { runtime: SlackRuntime; drafts: readonly SlackDraftView[] }) {
   const [edited, setEdited] = useState<Readonly<Record<string, string>>>({});
   const waitingDrafts = drafts.filter((draft) => draft.phase === "open" || draft.phase === "posting" || draft.phase === "unconfirmed");
   if (waitingDrafts.length === 0) return null;
   return (
     <div className="flex flex-col gap-2">
       {waitingDrafts.map((draft) => {
-        const body = edited[draft.id] ?? formatSlackText(draft.text, people);
-        const sent = edited[draft.id] ?? draft.text;
+        const body = edited[draft.id] ?? draft.text;
         return (
           <AssistantMessageDraftCard
             key={draft.id}
@@ -135,8 +134,8 @@ function Drafts({ runtime, drafts, people }: { runtime: SlackRuntime; drafts: re
             onBodyChange={draft.phase === "open" ? (next) => setEdited({ ...edited, [draft.id]: next }) : undefined}
             status={draft.phase === "posting" ? "sending" : draft.phase === "unconfirmed" ? "unknown" : "draft"}
             error={draft.phase === "unconfirmed" ? "Slack didn’t confirm this post. Check the conversation before sending again." : undefined}
-            onSend={draft.phase === "open" && sent.trim() !== ""
-              ? () => run(runtime, (desk) => desk.approve(draft.id, draft.revision, sent))
+            onSend={draft.phase === "open" && body.trim() !== ""
+              ? () => run(runtime, (desk) => desk.approve(draft.id, draft.revision, body))
               : undefined}
             onDecline={draft.phase === "open" ? () => run(runtime, (desk) => desk.decline(draft.id)) : undefined}
           />
@@ -408,7 +407,7 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
       )}
     >
       {shown.trouble ? <Banner variant="destructive">{shown.trouble}</Banner> : null}
-      <Drafts runtime={runtime} drafts={shown.drafts} people={people} />
+      <Drafts runtime={runtime} drafts={shown.drafts} />
       <SearchField
         aria-label="Search Slack"
         placeholder="Search"
