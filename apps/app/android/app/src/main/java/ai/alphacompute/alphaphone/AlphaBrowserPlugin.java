@@ -242,7 +242,7 @@ public class AlphaBrowserPlugin extends Plugin {
  /** Kept separate from dispatch so resolver changes cannot bypass page/owner checks. */
  private java.util.function.Function<Intent,java.util.List<android.content.pm.ResolveInfo>> externalBrowserResolver =
   intent->getContext().getPackageManager().queryIntentActivities(intent,android.content.pm.PackageManager.MATCH_DEFAULT_ONLY|android.content.pm.PackageManager.GET_RESOLVED_FILTER);
- static class Tab { BrowserReadingWorld readingWorld; BrowserBlobCapture capture; String findQuery; /** Latest main-frame request or redirect target (any thread). */ volatile String pendingMain; /** Main-frame start address before any document history updates. */ String startedMain; /** Origin of a submitted HTTP sign-in whose result is pending; Save waits for it. */ String authSaveOrigin; int authAttempts; boolean passkeys; boolean desktop; String mobileUserAgent = ""; String id, profile, opener, url = "", error = "", finishedUrl = "", lastCommittedUrl = ""; WebView web; TabFrame frame; LinearLayout status; TextView message; Button browserRetry; /** Engine-attested login fields (null when the WebView cannot attest field origins). */ BrowserLoginFields fields; boolean priv, handedOff, loading, dead, committed, autofillEnabled; /** The engine started a new document for the current load. */ boolean documentStarted; /** The host this load moved from HTTP to HTTPS, so a redirect back to HTTP fails instead of looping. */ String upgradedHost = ""; /** The address another browser may open after this page failed, or "". */ String elsewhereUrl = ""; int httpStatus, autofillVirtualId=View.NO_ID; long navigation; Runnable timeout; }
+ static class Tab { BrowserReadingWorld readingWorld; BrowserBlobCapture capture; ActiveFind find; /** Latest main-frame request or redirect target (any thread). */ volatile String pendingMain; /** Main-frame start address before any document history updates. */ String startedMain; /** Origin of a submitted HTTP sign-in whose result is pending; Save waits for it. */ String authSaveOrigin; int authAttempts; boolean passkeys; boolean desktop; String mobileUserAgent = ""; String id, profile, opener, url = "", error = "", finishedUrl = "", lastCommittedUrl = ""; WebView web; TabFrame frame; LinearLayout status; TextView message; Button browserRetry; /** Engine-attested login fields (null when the WebView cannot attest field origins). */ BrowserLoginFields fields; boolean priv, handedOff, loading, dead, committed, autofillEnabled; /** The engine started a new document for the current load. */ boolean documentStarted; /** The host this load moved from HTTP to HTTPS, so a redirect back to HTTP fails instead of looping. */ String upgradedHost = ""; /** The address another browser may open after this page failed, or "". */ String elsewhereUrl = ""; int httpStatus, autofillVirtualId=View.NO_ID; long navigation; Runnable timeout; }
  /** Credentials stay in the framework/provider and the remote document. No bridge API
   * reads fields or replaces Chromium's frame-specific webDomain metadata. The only addition
   * is the committed top-level origin, which the password provider requires to equal the
@@ -912,14 +912,17 @@ public class AlphaBrowserPlugin extends Plugin {
   if(tellPage&&callback!=null)try{callback.onCustomViewHidden();}catch(RuntimeException ignored){}
   if(t!=null){JSObject event=new JSObject();event.put("session",session);event.put("id",t.id);event.put("active",false);notifyListeners("fullscreen",event);}
  }
- private void findResult(Tab t,int ordinal,int count,boolean done){
-  if(t.findQuery==null||tabs.get(t.id)!=t)return;
-  JSObject event=new JSObject();event.put("session",session);event.put("id",t.id);event.put("navigation",String.valueOf(t.navigation));
+ private record ActiveFind(String navigation, Long ticket) {}
+ void findResult(Tab t,int ordinal,int count,boolean done){
+  ActiveFind find=t.find;
+  if(find==null||tabs.get(t.id)!=t)return;
+  JSObject event=new JSObject();event.put("session",session);event.put("id",t.id);event.put("navigation",find.navigation());
+  if(find.ticket()!=null)event.put("ticket",find.ticket());
   event.put("index",count==0?0:ordinal+1);event.put("count",count);event.put("done",done);notifyListeners("findResult",event);
  }
  /** Navigation, tab change and close clear the highlights and tell the renderer. */
  private void clearFind(Tab t){
-  if(t.findQuery==null)return;t.findQuery=null;
+  if(t.find==null)return;t.find=null;
   if(!t.dead)t.web.clearMatches();
   if(tabs.get(t.id)!=t)return;
   JSObject event=new JSObject();event.put("session",session);event.put("id",t.id);event.put("cleared",true);event.put("index",0);event.put("count",0);event.put("done",true);notifyListeners("findResult",event);
@@ -927,11 +930,19 @@ public class AlphaBrowserPlugin extends Plugin {
  @PluginMethod public void find(PluginCall call) { run(call,t->{
   String query=call.getString("query","");
   if(!BrowserTabHostConfig.validFindQuery(query))throw new IllegalArgumentException();
-  if(query.isEmpty()){if(t.findQuery!=null){t.findQuery=null;t.web.clearMatches();}return;}
+  if(query.isEmpty()){if(t.find!=null){t.find=null;t.web.clearMatches();}return;}
   if(!t.committed||!t.error.isEmpty())throw new IllegalStateException();
-  t.findQuery=query;t.web.findAllAsync(query);
+  String navigation=String.valueOf(t.navigation);
+  Object rawTicket=call.getData().opt("ticket");
+  Long ticket=null;
+  if(rawTicket!=null){
+   if(!(rawTicket instanceof Number number)||number.doubleValue()!=number.longValue()||
+      number.longValue()<=0||number.longValue()>9_007_199_254_740_991L||!navigation.equals(call.getString("navigation")))throw new IllegalArgumentException();
+   ticket=number.longValue();
+  }
+  t.find=new ActiveFind(navigation,ticket);t.web.findAllAsync(query);
  }); }
- @PluginMethod public void findNext(PluginCall call) { run(call,t->{ if(t.findQuery!=null)t.web.findNext(!Boolean.FALSE.equals(call.getBoolean("forward",true))); }); }
+ @PluginMethod public void findNext(PluginCall call) { run(call,t->{ if(t.find!=null)t.web.findNext(!Boolean.FALSE.equals(call.getBoolean("forward",true))); }); }
  @PluginMethod public void clearFind(PluginCall call) { run(call,this::clearFind); }
  /** Once per install, when the first tab opens: say plainly that passkeys are unsupported and
   * what to use instead. Informational only; it does not detect a passkey sign-in. */
