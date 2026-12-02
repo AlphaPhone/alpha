@@ -251,7 +251,10 @@ the packaged launcher, target files and signing policy before receiving any key 
 images and any made in the last two days, and deletes older ones. Regular builds use a
 64-vCPU N2 high-memory VM with a 1,500 GB disk. Signing uses a separate 32-vCPU VM with a
 fresh disk from the independently enrolled signer image. A bake uses a 32-vCPU N2 high-memory VM with a
-1,500 GB disk and a temporary copy of the input disk.
+1,500 GB disk and a temporary copy of the input disk. Bakes and release VMs do not take turns,
+so the module's quota preferences hold one release VM, one compiler bake and one owner signer
+bake at once: the global CPU quota and the `us-east1` SSD quota are their sums, and change with
+these sizes.
 
 On the Linux computer holding the source, set `INPUT_ROOT` to the mount point of
 the prepared ext4 disk and run this from the reviewed Alpha checkout. The first
