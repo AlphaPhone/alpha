@@ -12,7 +12,10 @@ final class AlphaAgentNoticeMount {
  /** The apps here that open what a tap on the agent's notice is about. */
  static final Set<String> APPS = Set.of("slack", "telegram");
 
- interface Mounted { CompletionStage<Void> retire() throws Exception; }
+ interface Mounted {
+  void resume() throws Exception;
+  CompletionStage<Void> retire() throws Exception;
+ }
 
  interface Host {
   Mounted mount(String owner) throws Exception;
@@ -56,6 +59,8 @@ final class AlphaAgentNoticeMount {
     host.shown(wanted);
     mounted = host.mount(wanted);
     mountedFor = wanted;
+   } else if (mounted != null) {
+    mounted.resume();
    }
   } catch (InterruptedException interrupted) {
    Thread.currentThread().interrupt();
