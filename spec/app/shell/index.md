@@ -490,7 +490,10 @@ only that app. An app opened from it opens in that app's own task. Where
 the shell would go Home, the task steps out of the way instead, back to
 Home or to the app it was opened from, and it still shows its own app when
 the owner comes back to it. Each task keeps its own states, apart from
-Home's and every other task's, as a standalone app does.
+Home's and every other task's, as a standalone app does. A launcher built
+to show every app in its one page opens no app in a task of its own: Home,
+Ask Alpha and every app stay on that one page, and an app's task an
+earlier build left in Recents opens Home instead.
 
 ### A task shows its own app again after stepping out of the way
 
