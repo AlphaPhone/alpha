@@ -186,10 +186,13 @@ effect function takeIn(account: number, grant: string, user: string, organizatio
   }
 }
 
-/** Tell the composer `event` about the draft an operation was handed. */
-const toDraft = (event: DraftEvent) => effect { try ignore((try Drafts.Machine).send(event, "World")) }
+/** Queue one draft lifecycle event in emission order so a later effect never cancels or overtakes an earlier one. */
+function tellDraft(queue: Queue.Queue<DraftEvent>, event: DraftEvent): Job<Event, never, [by: Actor]> {
+  Queue.offerUnsafe(queue, event)
+  return stop("draft")
+}
 
-function carry(fx: Out): Job<Event, Cloud | Mail | Letters | Inbox.Machine | Drafts.Machine | Earlier, [by: Actor]> {
+function carry(fx: Out, draftEvents: Queue.Queue<DraftEvent>): Job<Event, Cloud | Mail | Letters | Inbox.Machine | Earlier, [by: Actor]> {
   return match (fx) {
     when { tag: "ReadRecord", let attempt, let kind, let account }:
       answer(`record ${attempt}`, settled(attempt, kind, account), { type: "replyLost", attempt }, "World");
@@ -208,11 +211,11 @@ function carry(fx: Out): Job<Event, Cloud | Mail | Letters | Inbox.Machine | Dra
     // spec/app/inbox/sending.md, "While the account's grant lacks consent to send, nothing is sent, and Turn on opens Google authorization": the tap's authorization effect consumes this output with its reserved browser.
     when { tag: "OpenGoogleAccess" }: stop("access");
     // spec/app/inbox/drafts.md, "The draft an operation is confirmed for is handed to it, and the hand-over is written to the phone before the operation goes out"
-    when { tag: "HandOver", let draft, let attempt, let use }: run("draft", toDraft({ type: "handedOver", draft, attempt, use }), "World");
+    when { tag: "HandOver", let draft, let attempt, let use }: tellDraft(draftEvents, { type: "handedOver", draft, attempt, use });
     // spec/app/inbox/drafts.md, "Once its send is confirmed, a draft unchanged since the revision sent is forgotten; one edited after it, or whose write is in flight, is kept and marked as sent"
-    when { tag: "Cleanup", let draft, let attempt, let revision }: run("draft", toDraft({ type: "sentAway", draft, attempt, revision }), "World");
+    when { tag: "Cleanup", let draft, let attempt, let revision }: tellDraft(draftEvents, { type: "sentAway", draft, attempt, revision });
     // spec/app/inbox/drafts.md, "Every other end of the operation a draft was handed to: an unknown send is remembered with its revision; a save lands or leaves the draft unsure of Gmail's copy; a deletion forgets the draft; anything refused or stopped leaves it as it was"
-    when { tag: "Ended", let draft, let attempt, let outcome, let revision, let gmail }: run("draft", toDraft({ type: "ended", draft, attempt, result: outcome, revision, gmail }), "World");
+    when { tag: "Ended", let draft, let attempt, let outcome, let revision, let gmail }: tellDraft(draftEvents, { type: "ended", draft, attempt, result: outcome, revision, gmail });
   }
 }
 
@@ -296,5 +299,22 @@ const earlierTaken = started(effect {
   })
 }, "taking in the earlier Alpha's operations")
 
+const draftRelay = Layer.unwrap(effect {
+  const draftEvents = try Effect.acquireRelease(Queue.unbounded<DraftEvent>(), Queue.shutdown)
+  const deliverDrafts = started(effect {
+    const drafts = try Drafts.Machine
+    try Stream.runForEach(Stream.fromQueue(draftEvents), effect (event) => {
+      if ((try drafts.get()).load.status === "Loading") {
+        try Stream.runHead(Stream.filter(drafts.changes, (state) => state.load.status !== "Loading"))
+      }
+      try contained(drafts.send(event, "World"), "telling the composer")
+    })
+  }, "telling the composer")
+  return together(
+    reacting(Sending, { keep: operationStoreVersion, open: [{ type: "restart" }, "World"], carry: (fx) => carry(fx, draftEvents) }),
+    deliverDrafts,
+  )
+})
+
 /** Archive, Trash and their restores: kept across restarts, held for the undo window, and sent through the owner's cloud. */
-export const operations = together(Layer.provideMerge(reacting(Sending, { keep: operationStoreVersion, open: [{ type: "restart" }, "World"], carry }), earlier), released, dispatched, told, sessions, earlierTaken)
+export const operations = together(Layer.provideMerge(draftRelay, earlier), released, dispatched, told, sessions, earlierTaken)
