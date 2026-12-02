@@ -443,14 +443,9 @@ def cut_launcher(ci_run, ci_attempt):
         resume_launcher(source)
 
 
-def auto_source(push_run, push_attempt, ci_run, ci_attempt):
-    source = launcher_source(push_run, push_attempt)
-    source = verify_release_source({**source, "pushAttempt": int(push_attempt), "schema": "alpha-release-source/v1",
-                                    "ciRun": ci_run, "ciAttempt": int(ci_attempt)})
-    canonical, draft = draft_record(source)
-    require(canonical == source and draft, "Automatic release stage differs from its registered draft")
-    release_ancestor(source["sourceSha"], os.environ["GITHUB_SHA"])
-    return source
+def checked_push_ci(source, ci_run, ci_attempt):
+    return verify_release_source({**source, "pushAttempt": int(source["pushAttempt"]), "schema": "alpha-release-source/v1",
+                                  "ciRun": ci_run, "ciAttempt": int(ci_attempt)})
 
 
 def reservation_job(source):
@@ -464,7 +459,9 @@ def reservation_job(source):
 def admit_build_source(push_run, push_attempt, ci_run, ci_attempt):
     source = launcher_source(push_run, push_attempt)
     if ci_run:
-        auto_source(push_run, push_attempt, ci_run, ci_attempt)
+        expected = checked_push_ci(source, ci_run, ci_attempt)
+        canonical, draft = draft_record(expected)
+        require(canonical == expected and draft, "Automatic release stage differs from its registered draft")
     else:
         producer = reservation_job(source)
         if producer == "reserve-version":
@@ -746,7 +743,8 @@ def launcher_command(argv):
         print(json.dumps(admit_build_source(*argv[1:])))
         return
     if argv[0] == "launcher-auto-deliver" and len(argv) == 8:
-        source = auto_source(*argv[1:5])
+        source = checked_push_ci(launcher_source(argv[1], argv[2]), argv[3], argv[4])
+        release_ancestor(source["sourceSha"], os.environ["GITHUB_SHA"])
         require(positive_id(argv[5]) and positive_id(argv[6]) and matches(SHA, argv[7]), "Invalid protected signing plan")
         require(argv[5] == os.environ["GITHUB_RUN_ID"], "Signing plan belongs to a different build run")
         if argv[6] != os.environ["GITHUB_RUN_ATTEMPT"]:

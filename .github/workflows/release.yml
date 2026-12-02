@@ -279,7 +279,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: write
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
