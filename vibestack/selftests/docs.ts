@@ -188,7 +188,7 @@ describe("the documents name what exists", () => {
         assert.equal(indexed.status, 0, indexed.stderr);
       } else if (fs.lstatSync(path.join(project, file), { throwIfNoEntry: false })) {
         fs.mkdirSync(path.dirname(destination), { recursive: true });
-        fs.cpSync(path.join(project, file), destination, { verbatimSymlinks: true });
+        fs.cpSync(path.join(project, file), destination, { verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE });
       }
     }
     const patch = "patches/fixture.patch";

@@ -9,11 +9,12 @@ import { cacheDirectory } from "./config.ts";
 import { conformance, type Machine } from "./conform.ts";
 import { explore } from "./explore.ts";
 import { readSpecs } from "./parse.ts";
-import { entry, remembered, withStableInstallation, type Memory } from "./cache.ts";
+import { entry, openCache, remembered, withStableInstallation, type Memory } from "./cache.ts";
 import { findBin, onPath, startAttached } from "./run.ts";
 import { simulation, type Simulation } from "./simulate.ts";
 import { profile, type TestProfile } from "./testing/profile.ts";
 import { generated, mirrorGen, typecheckAll } from "./units.ts";
+import { latestReleaseTarballUrl } from "./upgrade.ts";
 import { allDone, codeDirs, packageScripts, type Reported } from "./util.ts";
 import type { Model } from "./gen.ts";
 import type { Spec } from "./parse.ts";
@@ -82,8 +83,7 @@ async function runLockedCommand(
   lockProject: ((root: string, cache?: string) => () => void) | undefined,
   run: (memory: Memory, cache: string) => Promise<CommandResult[]>,
 ): Promise<CommandResult[]> {
-  const cache = cacheDirectory(root);
-  fs.mkdirSync(cache, { recursive: true });
+  const cache = openCache(root);
   const release = lockProject ? lockProject(root, cache) : () => {};
   try {
     return await withStableInstallation(() => run({ root, fresh: mode === "nightly", used: new Set() }, cache));
@@ -142,7 +142,7 @@ export async function runConformanceCommand(root: string, moduleName?: string, m
         path.join(root, dir),
         machines,
         packageScripts(path.join(root, dir)),
-        (key, ran, keep) => remembered(memory, entry(root, "traces", [dir, key]), ran, keep),
+        (key, ran, keep) => remembered(memory, entry(root, "traces", dir, { inputs: key }), ran, keep),
         wrote,
         mode,
       )));
@@ -160,7 +160,7 @@ export async function runExploreCommand(root: string, mode: TestProfile = "norma
   const results = await runLockedCommand(root, mode, lockProject, (memory) =>
     mapCodeDirs(root, (dir) => explore(
       path.join(root, dir),
-      (key, ran, keep) => remembered(memory, entry(root, "explore", [dir, key]), ran, keep),
+      (key, ran, keep) => remembered(memory, entry(root, "explore", dir, { inputs: key }), ran, keep),
       mode,
       root,
     )));
@@ -376,7 +376,7 @@ export function launchStudio(root: string, args: string[]) {
     return;
   }
 
-  attachAndPropagateExit("pnpm", ["dlx", "vibestack-studio@latest", ...args], root, "studio");
+  attachAndPropagateExit("pnpm", ["dlx", `--package=${latestReleaseTarballUrl("vibestack-studio")}`, "vibestack-studio", ...args], root, "studio");
 }
 
 export function launchCreate(root: string, args: string[]) {
@@ -403,5 +403,5 @@ export function launchCreate(root: string, args: string[]) {
     return;
   }
 
-  attachAndPropagateExit("pnpm", ["dlx", "create-vibestack@latest", ...args], root, "create-vibestack");
+  attachAndPropagateExit("pnpm", ["dlx", `--package=${latestReleaseTarballUrl("create-vibestack")}`, "create-vibestack", ...args], root, "create-vibestack");
 }

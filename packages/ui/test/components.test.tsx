@@ -71,6 +71,7 @@ import { HomeTileGrid } from "../src/components/home/HomeTileGrid.tsx";
 import { InboxMessageRow } from "../src/components/inbox/InboxMessageRow.tsx";
 import { MapView } from "../src/components/MapView.tsx";
 import { ChatComposer } from "../src/components/messaging/ChatComposer.tsx";
+import { MessageItem } from "../src/components/messaging/MessageItem.tsx";
 import { PhotosMenu } from "../src/components/photos/PhotosMenu.tsx";
 import { Progress } from "../src/components/Progress.tsx";
 import { Sheet, SheetContent } from "../src/components/Sheet.tsx";
@@ -519,5 +520,89 @@ describe("UI component contracts", () => {
     expect(closeButtons?.length).toBe(1);
     act(() => { closeButtons?.[0]?.click(); });
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+  it("renders safe http/https links with trimmed punctuation and rejects unsafe schemes in MessageItem", () => {
+    const opened: string[] = [];
+    const host = render(
+      <MessageItem
+        layout="bubble"
+        sender="Ana Lima"
+        time="14:22"
+        highlighted
+        onOpenLink={(href) => opened.push(href)}
+        body="Read https://en.wikipedia.org/wiki/Alpha_(phone). Also (http://example.org/notes)! Ignore javascript:alert(1) and https://user:secret@example.org/x"
+      />,
+    );
+
+    const article = host.querySelector("article");
+    expect(article?.getAttribute("data-highlighted")).toBe("true");
+
+    const links = Array.from(host.querySelectorAll("a"));
+    expect(links.map((el) => ({
+      text: el.textContent,
+      href: el.getAttribute("href"),
+      target: el.getAttribute("target"),
+      rel: el.getAttribute("rel"),
+    }))).toEqual([
+      {
+        text: "https://en.wikipedia.org/wiki/Alpha_(phone)",
+        href: "https://en.wikipedia.org/wiki/Alpha_(phone)",
+        target: "_blank",
+        rel: "noopener noreferrer",
+      },
+      {
+        text: "http://example.org/notes",
+        href: "http://example.org/notes",
+        target: "_blank",
+        rel: "noopener noreferrer",
+      },
+    ]);
+
+    act(() => {
+      links[0]?.click();
+    });
+    expect(opened).toEqual(["https://en.wikipedia.org/wiki/Alpha_(phone)"]);
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+  it("supports IME-safe Enter and Cmd/Ctrl+Enter submission in ChatComposer while keeping Shift+Enter for newlines", () => {
+    const onSend = vi.fn();
+    const box = render(<ChatComposer value="Hello world" placeholder="Message Ana" onValueChange={noop} onSend={onSend} />).querySelector("textarea")!;
+
+    act(() => {
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onSend).toHaveBeenCalledTimes(0);
+
+    act(() => {
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
+    });
+    expect(onSend).toHaveBeenCalledTimes(0);
+
+    act(() => {
+      box.dispatchEvent(new Event("compositionend", { bubbles: true }));
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(onSend).toHaveBeenCalledTimes(0);
+
+    act(() => {
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onSend).toHaveBeenCalledTimes(2);
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+  it("does not submit empty or whitespace-only drafts on Enter or Cmd/Ctrl+Enter in ChatComposer", () => {
+    const onSend = vi.fn();
+    const box = render(<ChatComposer value="   " placeholder="Message Ana" onValueChange={noop} onSend={onSend} />).querySelector("textarea")!;
+
+    act(() => {
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(onSend).toHaveBeenCalledTimes(0);
   });
 });

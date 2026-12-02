@@ -69,6 +69,16 @@ export const meta: ComponentMeta<ChatComposerProps> = {
       await userEvent.click(canvas.getByRole("button", { name: "Ask Alpha" }));
       await expect([onValueChange.mock.calls.length, onSwapTarget.mock.calls.length]).toEqual([2, 1]);
     },
+    Writing: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
+      onSend.mockClear();
+      const canvas = within(canvasElement);
+      const box = canvas.getByRole("textbox", { name: "Message Ana" });
+      await userEvent.click(box);
+      await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+      await userEvent.keyboard("{Enter}");
+      await userEvent.keyboard("{Control>}{Enter}{/Control}");
+      await expect(onSend.mock.calls.length).toBe(2);
+    },
     "Alpha staged draft": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       onDraftSend.mockClear();
       onDraftEdit.mockClear();

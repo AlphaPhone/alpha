@@ -20,6 +20,8 @@ if (command === "stories" || command === "tokens") {
       process.exitCode = 1;
     }
   }
+} else if (command === "remote") {
+  process.exitCode = await (await import("./remote/cli.ts")).main(rest, process.cwd());
 } else if (command === "link" && rest.length <= 1 && !rest[0]?.startsWith("-")) {
   if (Number(process.versions.node.split(".")[0]) < 26) {
     console.error(`spec needs Node 26 or later; this is Node ${process.versions.node}`);

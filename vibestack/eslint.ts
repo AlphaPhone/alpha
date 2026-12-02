@@ -3,6 +3,7 @@ import { createRequire } from "node:module"
 import { dirname, join, matchesGlob, posix, resolve, sep } from "node:path"
 import { designSystem } from "./design/eslint.ts"
 import { parseTokens } from "./design/tokens.ts"
+import { TOOL_IGNORE_DIRS } from "./skill-links.ts"
 
 interface SourcePos {
   readonly line: number
@@ -132,11 +133,7 @@ const TYPE_DECL_EXTENSIONS: readonly string[] = [".d.ts", ".d.mts", ".d.cts"]
 const DEFAULT_SCAN_EXCLUDES: readonly string[] = [
   "**/node_modules/**",
   "**/.git/**",
-  "**/dist/**",
-  "**/gen/**",
-  "**/.spec-cache/**",
-  "**/.cache/**",
-  "**/.turbo/**",
+  ...TOOL_IGNORE_DIRS.map((dir) => `**/${dir}/**`),
   "**/storybook-static/**",
   "**/test/fixtures/**",
 ]
@@ -149,6 +146,7 @@ function toPosix(filePath: string): string {
   return filePath.split(sep).join("/")
 }
 
+const canonicalDirCache = new Map<string, string>()
 function canonicalPath(targetPath: string): string {
   const abs = resolve(targetPath)
   if (existsSync(abs)) return realpathSync(abs)
@@ -160,7 +158,12 @@ function canonicalPath(targetPath: string): string {
     tail.unshift(current.slice(parent.length === 1 ? 1 : parent.length + 1))
     current = parent
   }
-  return join(realpathSync(current), ...tail)
+  let resolved = canonicalDirCache.get(current)
+  if (resolved === undefined) {
+    resolved = realpathSync(current)
+    canonicalDirCache.set(current, resolved)
+  }
+  return join(resolved, ...tail)
 }
 
 function relativePosixPath(canonicalRoot: string, cwd: string, filename: string): RelPath | undefined {
@@ -864,7 +867,7 @@ function createExportsRule(canonicalRoot: string, ratchet: ReadonlyMap<RelPath, 
         Program() {
           const manifest = context.sourceCode.parserServices?.manifest
           if (!manifest) return
-          const rel = relativePosixPath(canonicalRoot, context.cwd, context.filename)
+          const rel = ratchet.size > 0 ? relativePosixPath(canonicalRoot, context.cwd, context.filename) : undefined
           const allowed = rel ? ratchet.get(rel) : undefined
           for (const problem of checkManifestExports(manifest, allowed)) {
             context.report({ loc: problem.loc, message: problem.message })
@@ -879,7 +882,7 @@ function createNoSubpathImportsRule(index: WorkspaceIndex, ratchet: ReadonlyMap<
   return {
     meta: { type: "problem" as const, schema: [] },
     create(context: LintContext) {
-      const rel = relativePosixPath(index.root, context.cwd, context.filename)
+      const rel = ratchet.size > 0 ? relativePosixPath(index.root, context.cwd, context.filename) : undefined
       const allowed = rel ? ratchet.get(rel) : undefined
       const usedAllowed = new Set<SubpathSpecifier>()
 
@@ -1156,6 +1159,7 @@ export interface VibestackEslintPlugins {
   vibelang?: unknown
   react?: unknown
   reactHooks?: unknown
+  refresh?: unknown
   boundaries?: unknown
   tailwind?: unknown
 }
@@ -1177,18 +1181,12 @@ export interface VibestackConfigOptions {
 }
 
 const DEFAULT_IGNORES = [
-  "**/gen/",
-  "**/.vibe/",
-  "**/dist/",
-  "**/.cache/",
-  "**/.spec-cache/",
+  ...TOOL_IGNORE_DIRS.map((dir) => `**/${dir}/`),
   "**/generated/",
   "**/storybook-static/",
   "**/test/fixtures/",
   ".claude/",
   ".lemmascript/",
-  ".studio/",
-  ".turbo/",
   "_apalache-out/",
 ]
 
@@ -1200,7 +1198,7 @@ export const STACK_IMPORT_PATTERNS = [
   { regex: `^(?:@(?:${BANNED_SCOPES.join("|")})/|(?:${BANNED_PACKAGES.join("|")})(?:[/-]|$))`, message: `Not part of the stack: ${STACK_REF}.` },
 ]
 
-const CITATION_RE = String.raw`spec\/\S+\.md, "(?:[^"\\]|\\["\\])+"`
+const CITATION_RE = String.raw`spec\/\S+\.md, "(?:[^"\\]|\\["\\]|"(?=[^\s"';),\x60])[^"]*")+"`
 const SUPPRESSIBLE_RE = String.raw`(?!code\/|barrel\/|no-console\b)[\w@/-]+`
 const CITED_RE = new RegExp(String.raw`^\s*${CITATION_RE}(?:; ${CITATION_RE})*(?:: \S.*)?\s*$`)
 const SUPPRESSION_RE = new RegExp(String.raw`^ eslint-disable(?:-next-line|-line)? ${SUPPRESSIBLE_RE}(?:, ${SUPPRESSIBLE_RE})* -- \S`)
@@ -1246,9 +1244,13 @@ function createCodePlugin(root: string) {
     && !withinFunction(context.sourceCode.getNodeByRangeIndex(comment.range[0]))
   const leftSchema = { type: "object", additionalProperties: { type: "integer", minimum: 1 } }
   const reportIfExcess = (context: any, node: AstNode, found: any[], kind: "commented" | "scheduled") => {
-    const rel = relativePosixPath(canonicalRoot, context.cwd, context.filename)
     const limits = context.options[0]?.left as Record<string, number> | undefined
-    const allowed = rel && limits && Object.hasOwn(limits, rel) ? limits[rel] : 0
+    if (!limits || Object.keys(limits).length === 0) {
+      for (const problem of found) context.report(problem)
+      return
+    }
+    const rel = relativePosixPath(canonicalRoot, context.cwd, context.filename)
+    const allowed = rel && Object.hasOwn(limits, rel) ? limits[rel] : 0
     if (found.length > allowed) {
       for (const problem of found) context.report(problem)
     } else if (rel && allowed > 0 && found.length < allowed) {
@@ -1273,18 +1275,37 @@ function createCodePlugin(root: string) {
       }
     },
   }
-  const usesIdentifier = (names: RegExp) =>
-    `:matches(Identifier[name=${names}]:not(ImportSpecifier[imported.name=${names}] > Identifier.local):not(ObjectExpression > Property[computed=false][shorthand=false] > Identifier.key), MemberExpression[computed=true] > Literal.property[value=${names}])`
-  const schedulingSelectors: Record<string, string> = {
-    [usesIdentifier(/^use(?:Layout|Insertion)?Effect$/)]: `No effect hooks: shared state lives in the spec-backed Machine (${WRITING_REF}).`,
-    [usesIdentifier(/^(?:setTimeout|setInterval|setImmediate|queueMicrotask|requestAnimationFrame|requestIdleCallback)$/)]: `No timers: wait with Effect in VibeLang, or let the Machine say when (${WRITING_REF}).`,
-  }
+  const effectHookMsg = `No effect hooks: shared state lives in the spec-backed Machine (${WRITING_REF}).`
+  const timerMsg = `No timers: wait with Effect in VibeLang, or let the Machine say when (${WRITING_REF}).`
+  const bannedScheduling = new Map<string, string>([
+    ["useEffect", effectHookMsg],
+    ["useLayoutEffect", effectHookMsg],
+    ["useInsertionEffect", effectHookMsg],
+    ["setTimeout", timerMsg],
+    ["setInterval", timerMsg],
+    ["setImmediate", timerMsg],
+    ["queueMicrotask", timerMsg],
+    ["requestAnimationFrame", timerMsg],
+    ["requestIdleCallback", timerMsg],
+  ])
   const effectsRule = {
     meta: { type: "problem" as const, schema: [{ type: "object", properties: { left: leftSchema }, additionalProperties: false }] },
     create(context: any) {
       const found: any[] = []
       return {
-        ...Object.fromEntries(Object.entries(schedulingSelectors).map(([selector, message]) => [selector, (node: unknown) => found.push({ node, message })])),
+        Identifier(node: any) {
+          const message = bannedScheduling.get(node.name)
+          if (!message) return
+          const parent = node.parent
+          if (parent?.type === "ImportSpecifier" && parent.local === node && parent.imported?.name === node.name) return
+          if (parent?.type === "Property" && parent.key === node && !parent.computed && !parent.shorthand && parent.parent?.type === "ObjectExpression") return
+          found.push({ node, message })
+        },
+        MemberExpression(node: any) {
+          if (!node.computed || node.property?.type !== "Literal" || typeof node.property.value !== "string") return
+          const message = bannedScheduling.get(node.property.value)
+          if (message) found.push({ node: node.property, message })
+        },
         "Program:exit": (node: AstNode) => reportIfExcess(context, node, found, "scheduled"),
       }
     },
@@ -1351,7 +1372,7 @@ export function vibestackConfig(options: VibestackConfigOptions): FlatConfig[] {
   const tsx = options.tsx ?? ["packages/ui/**/*.{ts,tsx}", "apps/**/*.{ts,tsx}"]
   const own = options.own ?? ["apps/**", "packages/**"]
   const uiPackage = options.uiPackage ?? "packages/ui"
-  const untyped = options.untyped ?? ["*.{js,ts}", "**/.storybook/**", ...(design ? [`${design}/**`] : [])]
+  const untyped = options.untyped ?? ["*.{js,ts}", "**/alchemy.run.ts", "**/deploy/**", "**/.storybook/**", ...(design ? [`${design}/**`] : [])]
   const commented = options.commented ?? {}
   const scheduled = options.scheduled ?? {}
   const jsPlugin = plugins.js as any
@@ -1409,6 +1430,10 @@ export function vibestackConfig(options: VibestackConfigOptions): FlatConfig[] {
 
   if (plugins.react && plugins.reactHooks) {
     entries.push(...createReactEntries(plugins.react, plugins.reactHooks))
+  }
+
+  if (plugins.refresh && own.length) {
+    entries.push(...scopeEntries(asConfigArray((plugins.refresh as any)?.configs?.vite), own, { ignores: ["**/test/**"] }))
   }
 
   if (design && plugins.tailwind) {

@@ -26,6 +26,7 @@ export interface VoiceScene {
   recordingCancelGate?: () => Promise<void>;
   finishRecording?: () => void;
   readonly dictationClips: string[];
+  dictationTranscript?: string;
   voicemailTranscription: ((id: string, requestId: string) => Promise<string>) | undefined;
   noteTranscription?: (window: NoteWindow) => Promise<string>;
   readonly canceledVoicemailTranscriptions: string[];
@@ -268,7 +269,7 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
           voice.transcriptionFailures -= 1;
           return Promise.reject(new Error("Recognition failed"));
         }
-        return Promise.resolve({ text: "Dictated note" });
+        return Promise.resolve({ text: voice.dictationTranscript ?? "Dictated note" });
       },
       transcribeVoicemail: async ({ id, requestId }: { id: string; requestId: string }) => {
         if (!voice.voicemailTranscription) throw rejection("Voicemail recognizer unavailable", "unavailable");

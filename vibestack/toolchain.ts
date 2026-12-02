@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { executableDigest, InstallationChanged, lasting } from "./installed.ts";
@@ -90,11 +91,19 @@ function treeFiles(directory: string, layout?: Map<string, string>): string[] {
   }).sort();
 }
 
-const treeDigest = (directory: string, files = treeFiles(directory), stamps?: ReadonlyMap<string, string>) =>
-  sha(...files.map((file) => {
+function treeDigest(directory: string, files = treeFiles(directory), stamps?: ReadonlyMap<string, string>, onCompute?: () => void) {
+  const combined = sha(...files.map((file) => {
     const full = path.join(directory, file);
-    return `${file}\0${executableDigest(full, stamps?.get(full))}`;
+    return `${file}\0${stamps?.get(full) ?? fileStamp(full)}`;
   }));
+  const { value, keep } = lasting(`tree-digest ${directory}`, [directory], combined);
+  if (value !== undefined) return value;
+  onCompute?.();
+  return keep(sha(...files.map((file) => {
+    const full = path.join(directory, file);
+    return `${file}\0${createHash("sha256").update(fs.readFileSync(full)).digest("hex")}`;
+  })));
+}
 
 function dafnyInstallation() {
   const launcher = findDafny();
@@ -167,10 +176,11 @@ export function readDafnyInstallation(): DafnyInstall | { at: string; files?: un
   }
 }
 
-export async function readDafnyVersion(inst: DafnyInstall | undefined): Promise<{ version?: string; problem?: string }> {
+export async function readDafnyVersion(inst: DafnyInstall | undefined, onCompute?: () => void): Promise<{ version?: string; problem?: string }> {
   try {
     const installed = inst && lasting(`dafny --version ${inst.files[0]}`, [inst.files[0]], sha(...inst.files.map((f) => inst.stamps.get(f)!)));
     if (installed?.value) return dafnySaid(installed.value);
+    onCompute?.();
     const r = await exec(inst?.launchers[0] ?? findDafny() ?? "dafny", ["--version"], process.cwd());
     const version = r.status === 0 ? r.stdout.match(/\d+\.\d+\.\d+/)?.[0] : undefined;
     if (version && !r.stopped) installed?.keep(version);
@@ -180,52 +190,55 @@ export async function readDafnyVersion(inst: DafnyInstall | undefined): Promise<
   }
 }
 
-export async function readDafnyIdentity(inst: DafnyInstall | undefined) {
+export async function readDafnyIdentity(inst: DafnyInstall | undefined, onCompute?: () => void) {
   const { launchers, assemblies, runtime } = inst ?? dafnyInstallation();
   return {
-    version: (await readDafnyVersion(inst)).version,
+    version: (await readDafnyVersion(inst, onCompute)).version,
     launchers: launchers.map((file) => executableDigest(file, inst?.stamps.get(file))),
-    assemblies: treeDigest(assemblies, inst?.trees.get(assemblies), inst?.stamps),
-    runtime: runtime.map((dir) => [path.basename(dir), treeDigest(dir, inst?.trees.get(dir), inst?.stamps)]),
+    assemblies: treeDigest(assemblies, inst?.trees.get(assemblies), inst?.stamps, onCompute),
+    runtime: runtime.map((dir) => [path.basename(dir), treeDigest(dir, inst?.trees.get(dir), inst?.stamps, onCompute)]),
   };
 }
 
 class SolverUnavailable extends Error {}
 
+/**
+ * The solvers a proof may run, in a fixed order: those bundled with the Dafny in use, which is the managed one of
+ * `vibestack doctor --install-dafny` once installed (run.ts, `findDafny`), the one Dafny 4.11 is tested with first; then
+ * the one installed beside Dafny's launcher, as a package manager installs Dafny's solver with it; and last the one the
+ * PATH finds. The first is taken, and its version and bytes are part of every proof's key (cache.ts, `verifierIdentity`).
+ */
 export function solverCandidates(): string[] {
   const dafny = findDafny();
-  const z3 = onPath("z3");
-  const candidates: string[] = [];
-  if (dafny) {
-    const real = fs.realpathSync(dafny);
-    for (const dir of [path.dirname(real), path.join(path.dirname(real), "..", "libexec")]) {
-      const bundled = path.join(dir, "z3", "bin");
-      if (!fs.existsSync(bundled)) continue;
-      const preferred = (name: string) => name.includes("4.12.1") ? 0 : name.includes("4.8.5") ? 1 : 2;
-      candidates.push(...fs.readdirSync(bundled).filter((name) => /^z3(-\d+(\.\d+)*)?(\.exe)?$/.test(name))
-        .sort((a, b) => preferred(a) - preferred(b) || a.localeCompare(b)).map((name) => path.join(bundled, name)));
-    }
-  }
-  if (z3) candidates.push(z3);
-  return candidates;
+  const fromPath = onPath("z3");
+  if (!dafny) return fromPath ? [fromPath] : [];
+  const real = fs.realpathSync(dafny);
+  const preferred = (name: string) => name.includes("4.12.1") ? 0 : name.includes("4.8.5") ? 1 : 2;
+  const bundled = [path.dirname(real), path.join(path.dirname(real), "..", "libexec")].map((dir) => path.join(dir, "z3", "bin")).filter((dir) => fs.existsSync(dir))
+    .flatMap((dir) => fs.readdirSync(dir).filter((name) => /^z3(-\d+(\.\d+)*)?(\.exe)?$/.test(name))
+      .sort((a, b) => preferred(a) - preferred(b) || a.localeCompare(b)).map((name) => path.join(dir, name)));
+  const beside = path.join(path.dirname(dafny), process.platform === "win32" ? "z3.exe" : "z3");
+  return [...bundled, ...fs.statSync(beside, { throwIfNoEntry: false })?.isFile() ? [beside] : [], ...fromPath ? [fromPath] : []];
 }
 
 export const solverStamp = (candidates: string[]) => JSON.stringify(candidates.map((file) => [file, fileStamp(file), fileStamp(file, false)]));
 
+/**
+ * The solver a proof runs: the first of `solverCandidates`, by where it is alone. One that cannot say its version, as a
+ * busy machine can make it, stops the proof stage for this check rather than proving with the next one under another identity.
+ */
 export async function resolveSolver(onCandidates?: (stampText: string) => void): Promise<{ path: string; version: string }> {
   const candidates = solverCandidates();
   onCandidates?.(solverStamp(candidates));
-  for (const candidate of candidates) {
-    try {
-      const real = fs.realpathSync(candidate);
-      const { value, keep } = lasting(`z3 --version ${candidate}`, [candidate, real]);
-      if (value) return { path: real, version: value };
-      const result = await exec(candidate, ["--version"], path.dirname(candidate));
-      const version = result.status === 0 && !result.stopped && result.stdout.match(/Z3 version (\d+\.\d+\.\d+)/)?.[1];
-      if (version) return { path: real, version: keep(version) };
-    } catch { /* try the next solver supplied by this installation */ }
-  }
-  throw new SolverUnavailable("the proof stage needs the Z3 solver bundled with Dafny or on the PATH");
+  const [chosen] = candidates;
+  if (!chosen) throw new SolverUnavailable(`the proof stage needs a Z3 solver: none is bundled with ${findDafny() ?? "Dafny"}, beside it or on the PATH; run \`vibestack doctor --install-dafny\``);
+  const real = fs.realpathSync(chosen);
+  const { value, keep } = lasting(`z3 --version ${chosen}`, [chosen, real]);
+  if (value) return { path: real, version: value };
+  const result = await exec(chosen, ["--version"], path.dirname(chosen)).catch((error: Error) => ({ status: -1, stdout: "", stderr: error.message, stopped: undefined }));
+  const version = result.status === 0 && !result.stopped && result.stdout.match(/Z3 version (\d+\.\d+\.\d+)/)?.[1];
+  if (!version) throw new SolverUnavailable(`${chosen} did not say its version (${(result.stopped ?? result.stderr.trim()) || result.stdout.trim() || `status ${result.status}`}); check again`);
+  return { path: real, version: keep(version) };
 }
 
 export async function findVibelangBinary(): Promise<string | null> {
@@ -240,16 +253,21 @@ export async function findVibelangBinary(): Promise<string | null> {
 export async function toolchainFingerprint() {
   let installed: DafnyInstall | { at: string; files?: undefined } | undefined;
   let solverAt: string | undefined;
-  const z3 = await resolveSolver((at) => { solverAt = at; }).catch((error: unknown) => {
-    if (error instanceof SolverUnavailable) return null;
-    throw error;
-  });
-  const compiler = await findVibelangBinary();
+  const [z3, compiler] = await Promise.all([
+    resolveSolver((at) => { solverAt = at; }).catch((error: unknown) => {
+      if (error instanceof SolverUnavailable) return null;
+      throw error;
+    }),
+    findVibelangBinary(),
+  ]);
   fs.accessSync(process.execPath, fs.constants.X_OK);
   if (compiler) fs.accessSync(compiler, fs.constants.X_OK);
   if (z3) fs.accessSync(z3.path, fs.constants.X_OK);
-  const dafny = findDafny() ? await readDafnyIdentity((installed = readDafnyInstallation()).files ? installed : undefined) : null;
-  if ((installed && (installed.files ? !installed.unchanged() : readDafnyInstallation().at !== installed.at))
+  let computedDafny = false;
+  const dafny = findDafny()
+    ? await readDafnyIdentity((installed = readDafnyInstallation()).files ? installed : undefined, () => { computedDafny = true; })
+    : null;
+  if ((installed && (computedDafny || !installed.files) && (installed.files ? !installed.unchanged() : readDafnyInstallation().at !== installed.at))
     || (solverAt !== undefined && solverStamp(solverCandidates()) !== solverAt)) {
     throw new InstallationChanged();
   }

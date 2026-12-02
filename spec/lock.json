@@ -214,7 +214,7 @@
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
-        "7b4af0b8ce96",
+        "2f2e4140e167",
         "6cd92d1801b2"
       ],
       "Story: Run Alpha's agent on the phone / The wallet runs on Sepolia and Solana's devnet until its keys can be backed up": [
@@ -291,7 +291,7 @@
         "644bb55db406"
       ],
       "Story: Run Alpha's agent on the phone / The page names the query values each gated route can receive": [
-        "6915acb6aa4e",
+        "a8a619fadf57",
         "f037a113dc43",
         "1efdb756621b"
       ],
@@ -19372,6 +19372,21 @@
         "a9df1d3305c2",
         "75c61a07d808"
       ],
+      "## Story: Hear what my agent tells me on my phone": [
+        "991542434256"
+      ],
+      "Story: Hear what my agent tells me on my phone / The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's": [
+        "df6657119329",
+        "862da72486a2"
+      ],
+      "Story: Hear what my agent tells me on my phone / The phone shows only the agent's notices that an app here opens from a tap: Slack's and Telegram's": [
+        "7a170e7a9e7e",
+        "6c246a5e6c76"
+      ],
+      "Story: Hear what my agent tells me on my phone / A tap opens what its notice is about only when the phone showed that notice for the account signed in now": [
+        "5bdd67c528d1",
+        "928df8fbb68c"
+      ],
       "## Story: Keep my phone's state across restarts": [
         "13f71b4c5176"
       ],
@@ -21087,8 +21102,16 @@
         "7e801470c5ea"
       ],
       "Story: Connect a Slack workspace from my phone / The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code": [
-        "dabcff1ed8e9",
+        "7b3b9c46497d",
         "18ab034fc3df"
+      ],
+      "Story: Connect a Slack workspace from my phone / Android brings the owner back to the Slack surface that opened consent": [
+        "a26d6cd33812",
+        "53c9aaca00e3"
+      ],
+      "Story: Connect a Slack workspace from my phone / The web return offers to reopen Alpha without carrying the sign-in": [
+        "a9df31319f6c",
+        "2a362731a126"
       ],
       "## Story: See what changed in Slack while it is open": [
         "250dc8898a00"
@@ -21096,6 +21119,13 @@
       "Story: See what changed in Slack while it is open / While Slack is open the phone asks the agent what changed after the newest event it saw, and never goes back": [
         "f33ceee8d25c",
         "dcaa8457f5c6"
+      ],
+      "## Story: Open Slack from its notice": [
+        "f2b9493d4341"
+      ],
+      "Story: Open Slack from its notice / A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait": [
+        "c17676beb146",
+        "74a8e4470df3"
       ],
       "## Story: Sign in to Slack again now that my agent holds it": [
         "158d04e3bff7"
@@ -22267,6 +22297,13 @@
       "Story: Use my Telegram account on my phone / The open chat is read again when its row in the list names a newer message than the chat shows": [
         "9f2bd1b0f269",
         "1a911de8db66"
+      ],
+      "## Story: Open Telegram from its notice": [
+        "84747afcdfd8"
+      ],
+      "Story: Open Telegram from its notice / A Telegram notice opens its chat while the account is signed in and the list holds the chat; any other opens the chats, above which the agent's proposal waits": [
+        "1d62f29a754a",
+        "aaa41e05e862"
       ],
       "## Story: Sign in to Telegram again now that my agent holds it": [
         "bd99837865a7"
@@ -24939,7 +24976,7 @@
         "8e3e49bfee7d"
       ],
       "## Story: Serve one reviewed profile from the API Worker": [
-        "5a9da9a0f503"
+        "4b2851c38414"
       ],
       "Story: Serve one reviewed profile from the API Worker / The API Worker serves only while its bundled profile matches the pinned digest, and otherwise asks the caller to retry": [
         "1795724557b3",
@@ -24950,7 +24987,7 @@
         "fde4be31c2d6"
       ],
       "## Story: Bring me back to the app when its link did not open": [
-        "0179d11fc31b"
+        "bc5f1e8417f1"
       ],
       "Story: Bring me back to the app when its link did not open / The web host answers its own health, hands each other https address of its own origin, without credentials, to the same path on the API origin, preserves the query except for the in-page Slack consent return, and refuses every other address": [
         "e3b0c44298fc",
