@@ -5,6 +5,7 @@ import { ConversationRecord, type DeviceOperation } from "@elizaos/agent";
 import { Effect, Schema } from "effect";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
+import { Machine as Session } from "../gen/app__account__session.effect.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
@@ -19,6 +20,7 @@ import { Machine as Preferences } from "../gen/app__settings__preferences.effect
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Voice } from "../gen/app__voice.effect.vibe";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import type { Shell as ShellState } from "../gen/app__shell.ts";
 import { at } from "../src/areas.ts";
@@ -29,6 +31,7 @@ import inbox from "../src/inbox/index.tsx";
 import photos from "../src/photos/index.tsx";
 import { Agent } from "../src/platform/agent.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
+import { untimed } from "../src/runtime/reactor.vibe";
 import { Cloud } from "../src/platform/cloud.vibe";
 import { askExample, askExampleLines, button, chatAction, closeAll, drawn, fill, hardware, later, only, openOver, press, pressOnTop, underAct, until } from "./alpha.tsx";
 import { owned } from "@repo/eliza-harness";
@@ -883,4 +886,75 @@ it('Call by short name, full name and a written number from Ask Alpha (spec/app/
     await onScreen(() => expect([...journal.values()].filter((entry) => entry.acknowledged)).toHaveLength(placed.length));
   }
   expect(world.telephony.dialed).toEqual([]);
+}, 300_000);
+
+it('Ask Alpha which account is signed in and how much battery is left (spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size and the account signed in")', async () => {
+  const world = { ...scene(), phone: true, image: true, now: Date.now() };
+  world.settings.facts = { ...world.settings.facts, batteryPercent: 43 };
+  const { alpha } = await openOver(fakeWorld(world, {
+    agent: forward(mine.agent.origin, mine.agent.token),
+    cloud: forward(mine.cloud.local, mine.key.token),
+  }), only("home", "assistant", "notice"));
+  const chat = assistant.runtime(alpha);
+  await until(alpha, alpha.runtime, Session, (state) => state.known && state.account > 0 && state.work === "Resting");
+  await raiseConversation(alpha, chat);
+  for (const [prompt, reply, fact] of [
+    ["What account am I signed in with to alpha?", "You’re signed in as ask@alpha.test.", /Alpha account signed in as "ask@alpha\.test"/u],
+    ["How much battery do I have left?", "Your battery is at 43%.", /battery 43%, charging/u],
+  ] as const) {
+    await until(alpha, chat, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+    await mine.script({ kind: "text", parts: [`[answer] ${reply}`] }, prompt);
+    await fill("Message Alpha", prompt);
+    await sendAndHear(alpha, chat, reply);
+    const carried = (await mine.asked()).flatMap((request) => {
+      const last = request.findLast((message) => message.role === "user")?.content;
+      return typeof last === "string" && last.startsWith(`${prompt}\n`) ? [last] : [];
+    });
+    expect(carried.at(-1)).toMatch(fact);
+  }
+}, 300_000);
+
+it('Switch my AI voice from typed and spoken Ask Alpha (spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"; spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/account/provider.md, "Story: See where my requests go")', async () => {
+  const world = { ...scene(), phone: true, image: true, now: Date.now() };
+  const forwardAgent = forward(mine.agent.origin, mine.agent.token);
+  let posted = 0;
+  const { alpha } = await openOver(fakeWorld(world, {
+    agent: (request) => {
+      if (request.method === "POST" && /^\/api\/conversations\/[^/]+\/messages(?:\/stream)?$/u.test(new URL(request.url).pathname)) posted++;
+      return forwardAgent(request);
+    },
+    cloud: forward(mine.cloud.local, mine.key.token),
+  }), only("home", "assistant", "notice"));
+  const chat = assistant.runtime(alpha);
+  await raiseConversation(alpha, chat);
+  await until(alpha, chat, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+  const before = localStorage.getItem("alpha.voiceMode");
+  const quoted = 'Tell me what "Change the AI voice to use local voice" means.';
+  const explained = "That command selects on-device voice.";
+  await mine.script({ kind: "text", parts: [`[answer] ${explained}`] }, quoted);
+  await fill("Message Alpha", quoted);
+  await sendAndHear(alpha, chat, explained);
+  expect([localStorage.getItem("alpha.voiceMode"), posted]).toEqual([before, 1]);
+  await until(alpha, chat, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+
+  await fill("Message Alpha", "Change the AI voice to use local voice");
+  await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+  await press("Send");
+  await onScreen(() => expect(localStorage.getItem("alpha.voiceMode")).toBe("local"));
+  await onScreen(() => expect([...document.querySelectorAll('[role="log"] article[aria-label="Alpha"]')].at(-1)?.textContent).toMatch(/local/i));
+  expect(posted).toBe(1);
+
+  await until(alpha, chat, Voice, (state) => state.warmed);
+  await drawn(async () => {
+    await chat.runPromise(Effect.flatMap(Voice, (voice) => voice.send({ type: "permissionChanged", grant: "Granted" })));
+    await chat.runPromise(Effect.flatMap(Voice, (voice) => voice.send({ type: "startTalking", now: untimed })));
+  });
+  await until(alpha, chat, Voice, (state) => state.phase === "Listening" && state.mic === "On");
+  await drawn(() => world.voice.emitLocal?.("liveCaptureTranscript", {
+    captureId: world.voice.activeMicSession,
+    final: { turnId: "settings-voice", text: "Change the AI voice to use cloud voice", mode: "device" },
+  }));
+  await onScreen(() => expect(localStorage.getItem("alpha.voiceMode")).toBe("cloud"));
+  await onScreen(() => expect([...document.querySelectorAll('[role="log"] article[aria-label="Alpha"]')].at(-1)?.textContent).toMatch(/cloud voice is selected/i));
+  expect(posted).toBe(1);
 }, 300_000);

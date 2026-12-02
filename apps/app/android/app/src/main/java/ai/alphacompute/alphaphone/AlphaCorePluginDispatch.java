@@ -7,6 +7,7 @@ import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.localllm.AlphaLocalLlmCatalog;
 import ai.alphacompute.localllm.AlphaLocalLlmPlugin;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
+import ai.alphacompute.ipc.SystemAudioControls;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.plugins.actionjournal.ActionJournal;
 import ai.eliza.plugins.actionjournal.ActionJournalPlugin;
@@ -22,6 +23,7 @@ import ai.eliza.plugins.signin.CredentialPolicy;
 import ai.eliza.plugins.signin.CredentialPolicy.Notice;
 import ai.eliza.plugins.signin.CredentialReader;
 import ai.eliza.plugins.signin.DeviceCustody;
+import ai.eliza.plugins.system.SystemDeviceReader;
 import ai.eliza.plugins.system.SystemFacts;
 import ai.eliza.plugins.system.SystemSettingsPages;
 import android.Manifest;
@@ -38,7 +40,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -1063,15 +1064,18 @@ public final class AlphaCorePluginDispatch {
                     .put("versionCode", BuildConfig.VERSION_CODE)
                     .put("launcher", true));
                 case "getDeviceSettings" -> {
-                    AudioManager audio = context.getSystemService(AudioManager.class);
+                    var settings = new SystemDeviceReader(context).readDeviceSettings();
                     JSONArray volumes = new JSONArray();
-                    if (audio != null) {
-                        volumes.put(volumeRow("music", audio, AudioManager.STREAM_MUSIC));
-                        volumes.put(volumeRow("ring", audio, AudioManager.STREAM_RING));
-                        volumes.put(volumeRow("alarm", audio, AudioManager.STREAM_ALARM));
+                    for (var volume : settings.getVolumes()) {
+                        volumes.put(new JSONObject().put("stream", volume.getStream())
+                            .put("current", volume.getCurrent()).put("max", volume.getMax()));
                     }
-                    resolve.accept(new JSONObject().put("volumes", volumes));
+                    resolve.accept(new JSONObject().put("brightness", settings.getBrightness())
+                        .put("brightnessMode", settings.getBrightnessMode())
+                        .put("canWriteSettings", settings.getCanWriteSettings()).put("volumes", volumes));
                 }
+                case "setVolume", "setStreamLevel" -> resolve.accept(SystemAudioControls.setVolume(context, options));
+                case "setStreamMuted" -> resolve.accept(SystemAudioControls.setStreamMuted(context, options));
                 case "openSettings" -> {
                     context.startActivity(AlphaDevicePlugin.handOff(new Intent(Settings.ACTION_SETTINGS)));
                     resolve.accept(new JSONObject().put("outcome", "Opened").put("specific", true));
@@ -1505,13 +1509,6 @@ public final class AlphaCorePluginDispatch {
             .put("available", available)
             .put("held", held)
             .put("holders", new JSONArray());
-    }
-
-    private static JSONObject volumeRow(String stream, AudioManager audio, int androidStream) throws JSONException {
-        return new JSONObject()
-            .put("stream", stream)
-            .put("current", audio.getStreamVolume(androidStream))
-            .put("max", audio.getStreamMaxVolume(androidStream));
     }
 
     private static JSObject buildDiagnosticsFacts(Context context) {

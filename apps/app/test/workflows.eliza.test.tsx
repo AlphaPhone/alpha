@@ -33,6 +33,26 @@ const NoticePage = Schema.Struct({
   notifications: Schema.Array(Schema.Struct({ title: Schema.String, body: Schema.String })),
 });
 
+const ResidentConversation = Schema.Struct({ conversation: Schema.Struct({ id: Schema.String }) });
+const ResidentAnswer = Schema.Struct({
+  actionResults: Schema.Array(Schema.Struct({ action: Schema.String, data: Schema.Unknown })),
+});
+const ResidentTasks = Schema.Struct({
+  tasks: Schema.Array(Schema.Struct({
+    taskId: Schema.String, promptInstructions: Schema.String, trigger: Schema.Unknown,
+    state: Schema.Struct({ status: Schema.String, firedAt: Schema.optionalKey(Schema.String) }),
+  })),
+});
+const ResidentPrompts = Schema.Struct({
+  triggers: Schema.Array(Schema.Struct({
+    id: Schema.String, displayName: Schema.String, instructions: Schema.String,
+    cronExpression: Schema.optionalKey(Schema.String), timezone: Schema.String, enabled: Schema.Boolean,
+  })),
+});
+const ResidentMessages = Schema.Struct({
+  messages: Schema.Array(Schema.Struct({ role: Schema.String, text: Schema.String })),
+});
+
 // spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/automations.md, "Story: Act on an automation"; spec/agent/index.md, "The page names the query values each gated route can receive"
 it("Runs Morning check-in end-to-end against the real resident agent and delivers its notification", async () => {
   const { alpha } = await openOver(elizaWorld(elizaHandle), only("home", "view:Workflows", "notice"));
@@ -58,4 +78,72 @@ it("Runs Morning check-in end-to-end against the real resident agent and deliver
     agent.call(HttpClientRequest.get("/api/notifications?nativeTransport=true"))));
   const page = Schema.decodeUnknownSync(NoticePage)(rawNotices);
   expect(page.notifications.some((notice) => notice.title === "Morning check-in" && notice.body.trim() !== "")).toBe(true);
+}, 300_000);
+
+// spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/automations.md, "Story: Act on an automation"
+it("Lists, runs, and schedules workflows from an owner conversation with the resident agent", async () => {
+  const { conversation } = Schema.decodeUnknownSync(ResidentConversation)(await elizaHandle.agentSays<unknown>("/api/conversations", { title: "Workflow actions" }));
+  const messages = `/api/conversations/${encodeURIComponent(conversation.id)}/messages`;
+  const workflow = async (text: string, input: Record<string, string>) => {
+    await elizaHandle.script({ kind: "tool", name: "WORKFLOW", input }, text);
+    const reply = Schema.decodeUnknownSync(ResidentAnswer)(await elizaHandle.agentSays<unknown>(messages, { text }));
+    const ran = reply.actionResults.find(({ action }) => action === "WORKFLOW");
+    if (ran === undefined) throw new Error(`The resident agent did not run WORKFLOW for ${text}`);
+    return ran.data;
+  };
+  const morning = async () => {
+    const { tasks } = Schema.decodeUnknownSync(ResidentTasks)(await elizaHandle.agentSays<unknown>("/api/scheduled-tasks?ownerVisibleOnly=1"));
+    const task = tasks.find(({ promptInstructions }) => promptInstructions === "Morning check-in");
+    if (task === undefined) throw new Error("The owner has no Morning check-in task");
+    return task;
+  };
+
+  const before = await morning();
+  if (before.state.status === "fired") {
+    const task = `/api/scheduled-tasks/${encodeURIComponent(before.taskId)}`;
+    await elizaHandle.agentSays<unknown>(`${task}/complete`, {});
+    await elizaHandle.agentSays<unknown>(`${task}/reopen`, {});
+  }
+  const listed = await workflow("Which workflows do I have?", { action: "list" });
+  expect(listed).toMatchObject({ automations: expect.arrayContaining([expect.objectContaining({ id: before.taskId, name: "Morning check-in", on: true })]) });
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const morningSchedule = { name: "Morning check-in", times: ["8:00 AM"] };
+  const schedule = await workflow("Which workflows are scheduled today?", { action: "list" });
+  expect(schedule).toMatchObject({ scheduled: { date: today, items: expect.arrayContaining([{ ...morningSchedule, kind: "scheduled task" }]) } });
+
+  const requestedAt = Date.now();
+  const run = await workflow("Run the morning check in workflow", { action: "run", workflowName: "the morning check in workflow" });
+  expect(run).toMatchObject({ automation: { id: before.taskId, name: "Morning check-in" } });
+  const after = await morning();
+  expect(after).toMatchObject({ taskId: before.taskId, trigger: before.trigger, state: { status: "fired" } });
+  expect(Date.parse(after.state.firedAt ?? "")).toBeGreaterThanOrEqual(requestedAt);
+
+  const name = "Daily communications digest";
+  const instruction = "Summarize the day's Slack, Telegram, email and messages from connected sources. Say which sources could not be read. Use read-only tools and post only in this conversation.";
+  const cron = "0 22 * * *";
+  const prompt = "Create a new workflow for every day a 10pm to summarize everything that happened in Slack, Telegram, email and messages for the day";
+  const created = await workflow(prompt, { action: "create", name, instruction, cron });
+  const { triggers } = Schema.decodeUnknownSync(ResidentPrompts)(await elizaHandle.agentSays<unknown>("/api/triggers"));
+  const matching = triggers.filter(({ displayName }) => displayName === name);
+  const [digest] = matching;
+  if (digest === undefined) throw new Error("The resident agent did not save the digest");
+  expect(matching).toEqual([{ id: digest.id, displayName: name, instructions: instruction, cronExpression: cron, timezone: timeZone, enabled: true }]);
+  expect(created).toMatchObject({ automation: { id: digest.id, name, on: true, cron, timeZone, instructions: instruction } });
+
+  const refreshed = await workflow("Which workflows are scheduled today?", { action: "list" });
+  expect(refreshed).toMatchObject({
+    scheduled: { date: today, items: expect.arrayContaining([{ ...morningSchedule, kind: "scheduled task" }, { name, times: ["10:00 PM"], kind: "scheduled prompt" }]) },
+  });
+
+  const fired = `Scheduled trigger "${name}" fired. Do this now: ${instruction}`;
+  const summary = "Phone text messages require the phone to be in the foreground.";
+  await elizaHandle.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation: { type: "messages_read_recent", window: "today" } } }, fired);
+  await elizaHandle.script({ kind: "text", parts: [`[answer] ${summary}\n[reported 1: "${summary}"]`] }, fired);
+  const execution = await elizaHandle.agentSays<unknown>(`/api/triggers/${encodeURIComponent(digest.id)}/execute`, {});
+  expect(execution).toEqual({ ok: true, result: { status: "success" } });
+  const deviceReply = (await elizaHandle.asked()).flat().findLast(({ role, content }) => role === "tool" && typeof content === "string" && content.includes("PROPOSE_DEVICE_ACTION"));
+  expect(deviceReply?.content).toContain('"executionStatus":"not_started"');
+  const history = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(messages));
+  expect(history.messages).toContainEqual({ role: "assistant", text: summary });
 }, 300_000);

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { scheduler } from "node:timers/promises";
 import { record, text } from "./device-data.ts";
+import { locked } from "./shell.ts";
 
 /** What the lever reads of its running services (`packages/eliza-harness/src/qa.ts`, `QaServices`). */
 export interface RunningServices {
@@ -28,7 +29,7 @@ const mtime = (file: string) => fs.statSync(file, { throwIfNoEntry: false })?.mt
 /** What the services are started on: eliza's cloud build, the harness that starts them, and the model they talk to. A run that finds another restarts them. */
 function builtFrom(root: string): string {
   const harness = path.join(root, "packages/eliza-harness/src");
-  const sources = fs.readdirSync(harness).filter((name) => name.endsWith(".ts")).map((name) => mtime(path.join(harness, name)));
+  const sources = fs.readdirSync(harness, { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".ts")).map((name) => mtime(path.join(harness, name)));
   return [mtime(path.join(fs.realpathSync(path.join(root, ".eliza")), "packages/cloud-worker/dist/src/main.js")), Math.max(0, ...sources), process.env.ALPHA_DEV_MODEL ?? ""].join("|");
 }
 
@@ -68,7 +69,11 @@ export async function stopServices(root: string): Promise<boolean> {
  * funded owner over the real model `ALPHA_DEV_MODEL` names, or the scripted one, kept running between runs so a rerun
  * starts in seconds. They stop by themselves after 45 idle minutes.
  */
-export async function ensureServices(root: string, said: (line: string) => void): Promise<RunningServices> {
+export function ensureServices(root: string, said: (line: string) => void): Promise<RunningServices> {
+  return locked("qa-services.lock", false, () => startedServices(root, said));
+}
+
+async function startedServices(root: string, said: (line: string) => void): Promise<RunningServices> {
   const state = stateOf(root);
   const built = builtFrom(root);
   const found = await runningServices(root);
