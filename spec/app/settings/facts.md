@@ -615,12 +615,17 @@ Android counts each stream in its own levels, from zero to the stream's
 most. Ask Alpha names a step (to maximum, up, down, mute or unmute) or a
 percentage; Alpha turns either into one of the stream's levels and asks
 Android for it. A step up or down moves about a seventh of the stream, and at
-least one level. Mute asks for zero and keeps the level the stream had, so
-unmute brings it back; an unmute with nothing kept asks for half the stream,
-and an unmute of a stream that is already audible changes nothing. What
-Alpha then says and reports to the agent is the level Android read back,
-as a percentage of the stream, never the level asked: Android keeps an
-alarm audible, so a muted alarm reads back its lowest level and not zero.
+least one level. The target level of mute is zero. Alpha asks Android
+to mute the selected stream, using Android Silent for the ringer, and
+keeps the prior level when Android confirms mute. On an image with a
+zero alarm minimum, Android may confirm silence through zero gain on
+its routed alarm outputs. If Android cannot confirm silence, Alpha
+reports the actual state. Unmute brings that
+level back; with nothing kept it asks for half the stream, and an unmute
+of a stream that is already audible changes nothing. Alpha says what
+Android read back, including its mute state. It shows a notice when
+Android keeps the ring or alarm audible. If Android requires Do Not
+Disturb access to change the ringer mode, the notice names that setting.
 
 ```quint
 type VolumeStep = ToMaximum | TurnUp | TurnDown | MuteStream | UnmuteStream

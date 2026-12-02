@@ -90,11 +90,12 @@ export interface BrowserPageAttachment {
 /** A system notice the agent stored in a conversation's history, recognised from its fixed text. */
 export type StoredNotice = "model-unavailable" | "runtime-error" | "model-and-runtime-error"
 
-/** One message of the conversation showing, as the agent keeps it. */
+/** One message shown in the conversation. */
 export interface Line {
   readonly id: string
   readonly mine: boolean
   readonly text: string
+  readonly phoneCommand?: true
   /** The words of the message this one quotes. */
   readonly quote?: string
   /** Why a reply the agent keeps did not finish, as its history says, in Alpha's words. */

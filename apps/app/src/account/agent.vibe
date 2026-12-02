@@ -1,11 +1,18 @@
 // spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"; spec/app/settings/index.md, "Each page links to what another area owns there"; spec/app/account/billing.md, "The plans and their prices are read from Cloud, and only the newest reading is taken"
+import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
+import * as Pages from "../../gen/app__settings.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
+import { contained } from "../runtime/index.vibe"
 import { openBillingOffers } from "./machines.vibe"
 import { accountLayer, openAccount } from "./profile.vibe"
 import { type AccountSection, shownSection } from "./sections.vibe"
 
 /** Open the account on `section`, reading the plans where it is Billing as the owner's own tap does; whether the account shows. */
 export effect function showSection(section: AccountSection) {
+  if ((try (try SignIn.Machine).get()).step !== "Closed") return false
+  const pages = try Pages.Machine
+  if ((try pages.get()).page !== "Top"
+    && !(try contained(pages.send({ type: "openSection", page: "Top" }), "showing the Account entry"))) return false
   shownSection.set(section)
   try openAccount()
   if (section === "billing") try openBillingOffers()

@@ -129,7 +129,8 @@ export function HeldConversation({ runtime, children }: { runtime: ManagedRuntim
 export function useMessageRows({ runtime, board, lines, later, chats, writing, replying, settled, canReadAloud, actions, onSettings, onPreview, onOpenMaps, onChoose }: HistoryProps): MessageRows {
   const prepared = useMemo(() => lines.map((line) => {
     const seenCards = new Map<string, number>();
-    const cards = (line.mine ? [] : mapsCardsOf(line.text).cards).map((card) => {
+    const plain = line.mine || line.phoneCommand === true;
+    const cards = (plain ? [] : mapsCardsOf(line.text).cards).map((card) => {
       const base = mapCardSignature(card);
       const count = (seenCards.get(base) ?? 0) + 1;
       seenCards.set(base, count);
@@ -138,7 +139,7 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
     return {
       line,
       cards,
-      reply: line.mine ? { words: line.text, choices: [] } : replyBlocks(line.text),
+      reply: plain ? { words: line.text, choices: [] } : replyBlocks(line.text),
     };
   }), [lines]);
   return useMemo(() => {

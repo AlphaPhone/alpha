@@ -40,8 +40,10 @@ import {
   parseSurface,
   parseView,
 } from "../src/surface.ts";
-import { closeAll, drawn, underAct } from "./alpha.tsx";
+import { closeAll, drawn, openOver, underAct } from "./alpha.tsx";
 import { plugIn } from "./fakes/phone.ts";
+import { scene } from "./fakes/scene.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -346,6 +348,30 @@ describe("Context bridge and system overlay touch passthrough", () => {
       stopApp();
       await flushMicrotasks();
       expect(cleared).toContainEqual({ view: "Notes" });
+
+      const world = scene();
+      const surface = { mode: "app", view: "Settings" } as const;
+      const { close } = await openOver(fakeWorld(world), mountsFor(surface, mounts), { surface, world });
+      try {
+        await expect.poll(() => document.querySelector('[data-alpha-surface="app"][data-alpha-view="Settings"]')).not.toBeNull();
+        // spec/app/settings/index.md, "A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent"
+        const sections = [["billing", /^Billing$/], ["ai", /^AI$/], ["google", /^Google$/], ["account", /^(?:Account|Overview)$/]] as const;
+        for (const [index, [accountView, selectedTab]] of sections.entries()) {
+          const uri = "alpha://settings/";
+          const claimId = `${accountView}-claim`;
+          const ticket = 10 + index;
+          await drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", {
+            detail: { uri, claimId, ticket, nonce: `n-${ticket}`, payloadJson: JSON.stringify({ accountView }) },
+          })));
+          await expect.poll(() => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toMatch(selectedTab);
+          await expect.poll(() => replies.find((reply) => reply.claimId === claimId)).toMatchObject({
+            switched: true,
+            result: JSON.stringify({ view: "Settings", uri, opened: true, accountView }),
+          });
+        }
+      } finally {
+        await close();
+      }
     } finally {
       unplug();
     }

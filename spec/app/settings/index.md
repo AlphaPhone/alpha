@@ -192,8 +192,10 @@ pure def sometimesNotificationsOpenedFromPermissions(s: Settings): bool =
 
 Opening Settings from Home shows the first page. A notice or Ask Alpha may
 open General, Display, Sound, Notifications, Battery, Privacy, Permissions,
-the Inbox and Calendar pages, or About; the account
-section is the account area's. The developer pages, the Phone page,
+the Inbox and Calendar pages, or About. Account, Billing, AI and Google
+open the corresponding tab owned by the account area. From Android's Ask
+Alpha overlay, Settings acknowledges the exact tab it opened before the
+handoff is reported as successful. The developer pages, the Phone page,
 Network, Carrier & SIM setup, Passwords, Agent activity and the licences
 are never opened this way. Beside opening a page, the agent changes here
 only the appearance and the text size, as a step the owner asked it for;

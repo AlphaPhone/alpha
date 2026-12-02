@@ -1,7 +1,9 @@
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.ipc.SystemAudioControls;
 import android.Manifest;
 import java.util.ArrayList;
+import org.json.JSONException;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PluginCall;
@@ -13,6 +15,24 @@ import ai.eliza.plugins.system.clock.ClockHandoff;
 
 @CapacitorPlugin(name = "ElizaSystem", permissions = @Permission(alias = "camera", strings = {Manifest.permission.CAMERA}))
 public final class AlphaSystemPlugin extends SystemPlugin {
+ @PluginMethod
+ public void setStreamLevel(PluginCall call) {
+  try {
+      call.resolve(JSObject.fromJSONObject(SystemAudioControls.setVolume(getContext(), call.getData())));
+  } catch (JSONException | RuntimeException failure) {
+      call.reject("Android could not confirm the volume setting", "UNAVAILABLE");
+  }
+ }
+
+ @PluginMethod
+ public void setStreamMuted(PluginCall call) {
+  try {
+      call.resolve(JSObject.fromJSONObject(SystemAudioControls.setStreamMuted(getContext(), call.getData())));
+  } catch (JSONException | RuntimeException failure) {
+      call.reject("Android could not confirm the mute setting", "UNAVAILABLE");
+  }
+ }
+
  @PluginMethod
  public void openClock(PluginCall call) {
   String action = call.getString("action", "");

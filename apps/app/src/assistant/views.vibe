@@ -271,6 +271,22 @@ function confirmedNoteOpen(resultJson: string | undefined): boolean {
   }
 }
 
+schema AccountViewReceipt {
+  readonly opened: true
+  readonly accountView: string
+}
+
+const accountViewReceipt = Schema.decodeUnknownOption(AccountViewReceipt)
+
+function confirmedAccountOpen(resultJson: string | undefined, accountView: string): boolean {
+  if (resultJson === undefined) return false
+  try {
+    return Option.getOrUndefined(accountViewReceipt(JSON.parse(resultJson)))?.accountView === accountView
+  } catch {
+    return false
+  }
+}
+
 /**
  * Carry out `held`: claim it once, bring its place to the front as `front` does, open a saved note in Notes'
  * editor, and tell the agent whether the view switched and, for a note, that it is shown. Nothing is said on screen.
@@ -290,13 +306,17 @@ effect function carriedOut<R>(held: Held, front: boolean!!R) {
     } else if (place === undefined || (saved && target === undefined)) {
       done = { switched: false, opened: false }
     } else {
+      const view = binding.viewId.toLowerCase()
+      const accountView = place === "Settings" && accountSections.has(view) ? view : undefined
       const payload = JSON.stringify({
         view: place,
         ...(held.handoff.subview === undefined ? {} : { subview: held.handoff.subview }),
         ...(target === undefined ? {} : { target }),
+        ...(accountView === undefined ? {} : { accountView }),
       })
       const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claim.claimId, payload)
-      done = { switched: receipt.switched, opened: saved && receipt.switched && confirmedNoteOpen(receipt.resultJson) }
+      const switched = receipt.switched && (accountView === undefined || confirmedAccountOpen(receipt.resultJson, accountView))
+      done = { switched, opened: saved && switched && confirmedNoteOpen(receipt.resultJson) }
     }
   } else {
     done = !saved ? { switched: try front, opened: false }

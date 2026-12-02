@@ -72,10 +72,11 @@ node --input-type=module <<'JS'
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { Effect } from "effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { verifyDeviceSource } from "@elizaos/os";
-import { pixelSourceRequest, soongNativePatch } from "./scripts/pixel-source.ts";
+import { pixelImagePatches, pixelSourceRequest } from "./scripts/pixel-source.ts";
 const files = "/srv/eliza/packages/os/aosp";
 const profile = JSON.parse(readFileSync("aosp/pixel10a-release.json")).sourceLock;
 const lock = files + "/sources/pixel10a-stallion.json";
@@ -84,15 +85,20 @@ if (digest(lock) !== profile.sha256) throw new Error("SDK source inventory pin m
 const { factory } = JSON.parse(readFileSync(lock));
 const target = "/srv/factory/" + factory.filename;
 execFileSync("curl", ["-fSL", "--retry", "4", "--proto", "=https", "-o", target, factory.url], {stdio:"inherit"});
-const patch = soongNativePatch();
-const {manifestFile, patchFile} = patch;
-const manifest = JSON.parse(readFileSync(manifestFile));
-if (digest(patchFile) !== manifest.patchSha256) throw new Error("Soong patch digest mismatch");
-if (manifest.files.every(row => digest("/srv/aosp/build/soong/" + row.path) === row.beforeSha256)) {
-  execFileSync("git", ["-C", "/srv/aosp/build/soong", "apply", patchFile]);
+const sourceRoot = "/srv/aosp";
+const patches = pixelImagePatches();
+for (const { name, manifestFile, manifestSha256, patchFile } of patches) {
+  const manifestBytes = readFileSync(manifestFile);
+  if (createHash("sha256").update(manifestBytes).digest("hex") !== manifestSha256) throw new Error(`${name} manifest digest mismatch`);
+  const manifest = JSON.parse(manifestBytes);
+  if (digest(patchFile) !== manifest.patchSha256) throw new Error(`${name} patch digest mismatch`);
+  const project = join(sourceRoot, manifest.project);
+  const snapshot = (key) => manifest.files.every(row => digest(join(project, row.path)) === row[key]);
+  if (snapshot("beforeSha256")) execFileSync("git", ["-C", project, "apply", patchFile]);
+  if (!snapshot("afterSha256")) throw new Error(`${name} is missing its reviewed postimage`);
 }
 const checked = await Effect.runPromise(verifyDeviceSource(pixelSourceRequest({
-  sourceRoot: "/srv/aosp", factory: target, patches: [patch],
+  sourceRoot, factory: target, patches,
 })).pipe(Effect.provide(NodeServices.layer)));
 if (checked.state.verdict !== "Match" || checked.problems.length !== 0) {
   throw new Error(`Pixel source lock refused the input snapshot: ${JSON.stringify(checked.problems)}`);

@@ -623,6 +623,7 @@
         "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
         "android.permission.USE_BIOMETRIC",
         "android.permission.POST_NOTIFICATIONS",
+        "android.permission.ACCESS_NOTIFICATION_POLICY",
         "ai.alphacompute.alphaphone.sense.permission.LISTENER_CONTROL"
       ],
       "allowedAgentRoutePrefixes": [

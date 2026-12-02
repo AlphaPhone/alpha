@@ -122,7 +122,11 @@ export function judgeOnDevice(qa: QaCase, seen: Observed, device: Pick<DeviceEvi
   return [
     { name: "startView", verdict: started ? "pass" : "fail", reason: `asked on ${device.startedOn || "an unknown view"} (the agent was told ${device.turn?.viewAtAsk || "nothing"}); the case starts on ${qa.startView}` },
     { name: "settled", verdict: device.settled ? "pass" : "fail", reason: device.settled ? "the reply settled" : "the reply was still changing, or had not come, when the wait ran out" },
-    ...(device.turn === undefined ? [{ name: "stored", verdict: "fail" as const, reason: "the agent's store has no message with this prompt" }] : []),
+    ...(qa.replySource === "phone"
+      ? [{ name: "phone reply", verdict: device.turn === undefined && seen.reply !== "" ? "pass" as const : "fail" as const,
+        reason: device.turn !== undefined ? "the agent stored the prompt expected to be handled on the phone"
+          : seen.reply === "" ? "the phone showed no reply" : "the phone showed its reply" }]
+      : device.turn === undefined ? [{ name: "stored", verdict: "fail" as const, reason: "the agent's store has no message with this prompt" }] : []),
     ...checks(expect, seen),
     ...(stateMatches === undefined ? [] : [{ name: "stateMatches", verdict: "unchecked" as const, reason: `/${stateMatches}/ is written for the local lever's recorded state; on the phone, judge the screenshots` }]),
   ];
