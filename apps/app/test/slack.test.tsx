@@ -7,7 +7,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import home from "../src/home/index.tsx";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
-import { button, choose, closeAll, drawn, fill, goHome, hardware, input, later, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, goHome, hardware, heard, input, later, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { slackChanged, slackScene, tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
 
@@ -22,8 +22,9 @@ const conversation = (id: string, patch: Partial<SlackConversationView>): SlackC
 const message = (ts: string, text: string, patch: Partial<SlackMessageView> = {}): SlackMessageView => ({
   ts, user: "U2", userName: "ana", text, replyCount: 0, reactions: [], edited: false, own: false, ...patch,
 });
+const saying = (words: string) => [...document.querySelectorAll("article p")].map(heard).find((line) => line.includes(words));
 
-describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it"; spec/app/slack/index.md, "Story: Open Slack from its notice"; spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone")', () => {
+describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Know who a message mentions"; spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it"; spec/app/slack/index.md, "Story: Open Slack from its notice"; spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone")', () => {
   it("erases the phone's own sign-in, connects through the phone's browser, reads, writes, approves the agent's draft, opens what a notice is about and signs out", async () => {
     vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
     vi.stubEnv("VITE_ALPHA_VIEW", "");
@@ -48,9 +49,9 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
           { name: "__proto__", count: 1, mine: false },
         ],
       }),
-      message("1700000001.000100", "Morning all"),
+      message("1700000001.000100", "Morning <@U3> and <@U8>"),
     ]);
-    world.slack.users.set("T1", [{ id: "U3", name: "ben", realName: "Ben Ito" }]);
+    world.slack.users.set("T1", [{ id: "U3", name: "ben", realName: "Ben Ito" }, { id: "U2", name: "ana", realName: "Ana Lima" }]);
     const { alpha } = await open(world, only("home", "view:Slack"));
     // spec/app/slack/index.md, "The phone erases the Slack sign-ins it kept itself, and Slack asks the owner to connect a workspace through the agent"
     await vi.waitFor(() => expect(world.secrets.has("messaging-sessions:slack:v2")).toBe(false));
@@ -94,6 +95,18 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(shownText()).toContain("Can you review the mockups?"));
     expect(shownText()).toContain("Specs (https://alpha.phone/specs) & ping @here");
     expect(world.slack.marked).toEqual(["C1@1700000002.000100"]);
+    // spec/app/slack/index.md, "A mention reads as the person the workspace's directory names, as the label Slack gave it until then, and never as their member id; only a person the directory found opens a profile"
+    await vi.waitFor(() => expect([saying("Thanks"), saying("Morning")]).toEqual(["Thanks @Ana Lima, see Specs (https://alpha.phone/specs)", "Morning @Ben Ito and @unknown member"]));
+    expect({ asked: [...world.slack.userLookups].sort(), opensUnknown: button("@unknown member") }).toEqual({ asked: ["u2", "u3", "u8"], opensUnknown: undefined });
+    await press("@Ben Ito");
+    await vi.waitFor(() => expect(shownText()).toContain("@ben"));
+    await pressOnTop("Message");
+    await vi.waitFor(() => expect(shownText()).toContain("No messages yet"));
+    await press("Back to conversations");
+    await press(/^#design/);
+    // spec/app/slack/index.md, "The phone asks the agent's directory about each member a shown message mentions once per workspace, and keeps its answer"
+    await vi.waitFor(() => expect(saying("Morning")).toBe("Morning @Ben Ito and @unknown member"));
+    expect(world.slack.userLookups).toHaveLength(3);
     const slackScroller = document.querySelector<HTMLElement>('[role="region"][aria-label="#design messages"]');
     expect(slackScroller).not.toBeNull();
     if (slackScroller) {
@@ -125,6 +138,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(reactionsOn()?.some((one) => one.name === "+1::skin-tone-3")).toBe(false));
     await drawn(() => document.querySelector('article[aria-label^="owner at "] button[aria-label="Message actions"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     await drawn(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => one.textContent === "Edit")?.click());
+    expect(document.querySelector<HTMLTextAreaElement>("[data-alpha-slack-conversation] textarea")?.value).toBe("Thanks @Ana Lima, see <https://alpha.phone/specs|Specs>");
     await press("Save edit");
     await vi.waitFor(() => expect(world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.600000")).toMatchObject({ text: "Thanks <@U2>, see <https://alpha.phone/specs|Specs>", edited: true }));
     await fill("Message #design", "Looking now");
@@ -186,6 +200,28 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await pressOnTop("Sign out");
     await vi.waitFor(() => expect(shownText()).toContain("Connect Slack"));
     expect(world.slack.revoked).toEqual(["T1"]);
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+  });
+
+  // spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
+  it("opens the thread or direct message a tapped notice names when the tap started Alpha", async () => {
+    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+    vi.stubEnv("VITE_ALPHA_VIEW", "");
+    const world = { ...scene(), phone: true };
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
+    world.slack.conversations.set("T1", [conversation("C1", { name: "design", title: "design" }), conversation("D1", { kind: "direct", name: "ana", title: "Ana Lima" })]);
+    world.slack.messages.set("T1/C1", [
+      message("1700000003.000100", "Reply in the thread", { threadTs: "1700000002.000100" }),
+      message("1700000002.000100", "Can you review the mockups?", { replyCount: 1, latestReply: "1700000003.000100" }),
+    ]);
+    world.slack.messages.set("T1/D1", [message("1700000004.000100", "Lunch at noon?")]);
+    tapNotice(world.noticeTaps, "alphaphone://slack/conversations/T1/C1/1700000002.000100");
+    const { alpha } = await open(world, only("home", "view:Slack"));
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+    await vi.waitFor(() => expect({ thread: shownText().includes("Reply in the thread"), back: button("Back to channel") !== undefined, waiting: world.noticeTaps.pending }).toEqual({ thread: true, back: true, waiting: undefined }));
+    await goHome(alpha);
+    tapNotice(world.noticeTaps, "alphaphone://slack/conversations/T1/D1");
+    await vi.waitFor(() => expect({ direct: shownText().includes("Lunch at noon?"), back: button("Back to conversations") !== undefined, waiting: world.noticeTaps.pending }).toEqual({ direct: true, back: true, waiting: undefined }));
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
   });
 
