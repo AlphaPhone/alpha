@@ -279,9 +279,11 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
 
  @PluginMethod public void consumeTap(PluginCall call) {
   String token = call.getString("token");
+  boolean taken;
   synchronized (LOCK) {
-   if (tapped != null && tapped.token().equals(token)) tapped = null;
+   taken = tapped != null && tapped.token().equals(token);
+   if (taken) tapped = null;
   }
-  call.resolve();
+  call.resolve(new JSObject().put("taken", taken));
  }
 }

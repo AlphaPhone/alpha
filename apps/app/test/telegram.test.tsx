@@ -6,7 +6,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
-import { button, choose, closeAll, drawn, fill, goHome, only, open, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, goHome, hardware, only, open, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
 
@@ -85,8 +85,15 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
 
     // spec/app/telegram/index.md, "A Telegram notice opens its chat while the account is signed in and the list holds the chat; any other opens the chats, above which the agent's proposal waits"
     await goHome(alpha);
-    tapNotice(world.noticeTaps, "alphaphone://telegram/chats/user:2");
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Telegram");
+    world.settings.textAsk = { ticket: 1, canReturn: true, returned: [] };
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "admit", image: true, contacts: false }))));
+    await drawn(() => window.dispatchEvent(new CustomEvent("alpha-text-ask")));
+    await until(alpha, alpha.runtime, Shell, (state) => state.textAsk.tag === "TextAskVisit");
+    await drawn(() => tapNotice(world.noticeTaps, "alphaphone://telegram/chats/channel:9"));
+    await drawn(() => tapNotice(world.noticeTaps, "alphaphone://telegram/chats/user:2"));
+    expect(world.noticeTaps.pending?.link).toBe("alphaphone://telegram/chats/user:2");
+    await hardware("back");
+    await until(alpha, alpha.runtime, Shell, (state) => state.textAsk.tag === "NoTextAsk" && state.trail.at(-1) === "Telegram");
     await vi.waitFor(() => expect({ chat: shownText().includes("Hi!"), waiting: world.noticeTaps.pending }).toEqual({ chat: true, waiting: undefined }));
     world.telegram.proposal = { id: 2, chat: "user:2", title: "Alex", text: "Leaving now", revision: 1 };
     await goHome(alpha);

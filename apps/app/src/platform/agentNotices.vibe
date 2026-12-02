@@ -9,8 +9,14 @@ export type NoticeLink =
   | { readonly app: "Telegram"; readonly kind: "chat"; readonly chat: string }
   | { readonly app: "Telegram"; readonly kind: "proposal"; readonly proposal: number }
 
+export type NoticeLinkFor<App extends NoticeLink["app"]> = Extract<NoticeLink, { readonly app: App }>
+
+function noticeFor<App extends NoticeLink["app"]>(link: NoticeLink, app: App): link is NoticeLinkFor<App> {
+  return link.app === app
+}
+
 /** The newest tap on one of the agent's notices that no app has taken yet. */
-export interface NoticeTap {
+interface NoticeTap {
   readonly token: string
   readonly link: NoticeLink
 }
@@ -37,36 +43,48 @@ schema WaitingTap {
   readonly link: string
 }
 
+schema TakenTap {
+  readonly taken: boolean
+}
+
 interface AgentNoticesPlugin {
   pendingTap(): Promise<unknown>
-  consumeTap(input: { token: string }): Promise<void>
+  consumeTap(input: { token: string }): Promise<unknown>
   addListener(event: "noticeOpen", listener: () => void): Promise<{ remove(): Promise<void> }>
 }
 
 /** The phone's taps on the agent's notices: each app takes the newest one that is about it. */
 export service AgentNoticeTaps {
-  /** Says a tap may be waiting, once as soon as it listens and again on each tap; read it with `pending`. */
+  /** Says a tap may be waiting, once as soon as it listens and again on each tap. */
   readonly changed: Stream.Stream<void>
-  pending(): (NoticeTap | undefined)!!
-  consume(token: string): void!!
+  /** Takes the newest tap for this app after the shell admits it, if its token still matches. */
+  take<App extends NoticeLink["app"]>(app: App, admit: boolean!!): (NoticeLinkFor<App> | undefined)!!
 }
 
 export const phoneAgentNoticeTaps = Layer.effect(AgentNoticeTaps, effect {
   const host = () => plugin<AgentNoticesPlugin>("AlphaAgentNotices")
-  if (!registered("AlphaAgentNotices")) return { changed: Stream.empty, pending: () => succeed(undefined), consume: () => Effect.void }
+  if (!registered("AlphaAgentNotices")) return { changed: Stream.empty, take: () => succeed(undefined) }
+  const routing = try Semaphore.make(1)
+  const pending = effect {
+    const answer = tryPromise(() => host().pendingTap()) catch () => undefined
+    const tap = Option.getOrUndefined(Schema.decodeUnknownOption(WaitingTap)(answer))
+    const link = tap === undefined ? undefined : noticeLink(tap.link)
+    return tap === undefined || tap.token === "" || link === undefined ? undefined : { token: tap.token, link } satisfies NoticeTap
+  }
   return {
     changed: pluginChanges((notify) => host().addListener("noticeOpen", notify).then((listening) => {
       notify()
       return listening
     })),
-    effect pending() {
-      const answer = tryPromise(() => host().pendingTap()) catch () => undefined
-      const tap = Option.getOrUndefined(Schema.decodeUnknownOption(WaitingTap)(answer))
-      const link = tap === undefined ? undefined : noticeLink(tap.link)
-      return tap === undefined || tap.token === "" || link === undefined ? undefined : { token: tap.token, link }
+    effect take<App extends NoticeLink["app"]>(app: App, admit: boolean!!): (NoticeLinkFor<App> | undefined)!! {
+      return try Semaphore.withPermit(routing, effect {
+        const tap = try pending
+        if (tap === undefined || !noticeFor(tap.link, app) || !(try admit)) return undefined
+        const answer = tryPromise(() => host().consumeTap({ token: tap.token })) catch () => undefined
+        return Option.getOrUndefined(Schema.decodeUnknownOption(TakenTap)(answer))?.taken === true ? tap.link : undefined
+      })
     },
-    consume: (token: string) => ignore(tryPromise(() => host().consumeTap({ token }))),
   }
 })
 
-export const browserAgentNoticeTaps = Layer.succeed(AgentNoticeTaps, { changed: Stream.empty, pending: () => succeed(undefined), consume: () => Effect.void })
+export const browserAgentNoticeTaps = Layer.succeed(AgentNoticeTaps, { changed: Stream.empty, take: () => succeed(undefined) })
