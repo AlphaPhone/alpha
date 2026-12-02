@@ -196,10 +196,15 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, peopl
         const previous = index > 0 ? ordered[index - 1] : undefined;
         const thread = desk.numberOf("thread", message.ts);
         const opens: SlackScreenEvent = { type: "openThread", thread };
-        const reactWith = (input: string) => {
-          const name = slackReactionCode(input);
-          const existing = message.reactions.find((reaction) => reaction.name === name || (name === "+1" && reaction.name === "thumbsup"));
-          run(runtime, (d) => d.react(message.ts, existing?.name ?? name, !(existing?.mine ?? false)));
+        const toggleReaction = (name: string) => {
+          const existing = message.reactions.find((reaction) => reaction.name === name);
+          run(runtime, (d) => d.react(message.ts, name, !(existing?.mine ?? false)));
+        };
+        const pickReaction = (emoji: string) => {
+          const name = slackReactionCode(emoji);
+          const existing = message.reactions.find((reaction) => reaction.name === name)
+            ?? (name === "+1" ? message.reactions.find((reaction) => reaction.name === "thumbsup") : undefined);
+          toggleReaction(existing?.name ?? name);
         };
         return (
           <MessageItem
@@ -212,7 +217,7 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, peopl
             body={formatSlackText(message.text, people)}
             edited={message.edited}
             onReply={!isThread && slackScreenEnabled(screen, opens) ? () => run(runtime, (d) => d.act(opens)) : undefined}
-            onReact={reactWith}
+            onReact={pickReaction}
             onEdit={message.own ? () => onEdit(message) : undefined}
             onDelete={message.own ? () => setRemoving(message.ts) : undefined}
             thread={!isThread && message.replyCount > 0 && slackScreenEnabled(screen, opens)
@@ -227,7 +232,7 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, peopl
                   reacted: reaction.mine,
                   label: slackReactionLabel(reaction.name),
                 }))}
-                onToggle={reactWith}
+                onToggle={toggleReaction}
               />
             ) : undefined}
           />
@@ -338,6 +343,7 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
         sending={screen.sending > 0}
         sendLabel={editing ? "Save edit" : "Send"}
         onValueChange={setDraft}
+        sendLabel={editing ? "Save edit" : "Send"}
         onSend={sendable ? () => {
           const text = draft.trim();
           setDraft("");

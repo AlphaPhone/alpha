@@ -41,7 +41,12 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
       message("1700000002.000100", "Can you review the mockups?", { replyCount: 1, latestReply: "1700000003.000100" }),
       message("1700000001.600000", "Thanks <@U2>, see <https://alpha.phone/specs|Specs>", { user: "U1", userName: "owner", own: true }),
       message("1700000001.300000", "See <https://alpha.phone/specs|Specs> &amp; ping <!here>", {
-        reactions: [{ name: "white_check_mark", count: 2, mine: false }, { name: "+1::skin-tone-3", count: 1, mine: true }],
+        reactions: [
+          { name: "white_check_mark", count: 2, mine: false },
+          { name: "+1::skin-tone-3", count: 1, mine: true },
+          { name: "+1", count: 2, mine: true },
+          { name: "thumbsup", count: 3, mine: true },
+        ],
       }),
       message("1700000001.000100", "Morning all"),
     ]);
@@ -115,10 +120,18 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(reactionsOn()?.find((one) => one.name === "white_check_mark")?.mine).toBe(true));
     await press("thumbs up, 1");
     await vi.waitFor(() => expect(reactionsOn()?.some((one) => one.name === "+1::skin-tone-3")).toBe(false));
+    await press("thumbsup, 3");
+    await vi.waitFor(() => expect(reactionsOn()?.filter((one) => one.name === "+1" || one.name === "thumbsup")).toEqual([
+      { name: "+1", count: 2, mine: true },
+    ]));
     await drawn(() => document.querySelector('article[aria-label^="owner at "] button[aria-label="Message actions"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     await drawn(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => one.textContent === "Edit")?.click());
+    const messageEditor = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message #design"]');
+    expect(messageEditor?.value).toBe("Thanks <@U2>, see <https://alpha.phone/specs|Specs>");
+    const editedMessage = "Thanks again <@U2>, see <https://alpha.phone/specs|Specs>";
+    await fill("Message #design", editedMessage);
     await press("Save edit");
-    await vi.waitFor(() => expect(world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.600000")).toMatchObject({ text: "Thanks <@U2>, see <https://alpha.phone/specs|Specs>", edited: true }));
+    await vi.waitFor(() => expect(world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.600000")).toMatchObject({ text: editedMessage, edited: true }));
     await fill("Message #design", "Looking now");
     await press("Send");
     await vi.waitFor(() => expect(world.slack.posted).toEqual([{ channel: "C1", text: "Looking now" }]));
