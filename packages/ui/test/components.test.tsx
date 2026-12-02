@@ -59,6 +59,7 @@ vi.mock("maplibre-gl", () => {
   };
 });
 
+import { AssistantConversation } from "../src/components/assistant/AssistantConversation.tsx";
 import { AssistantDeviceReceipt } from "../src/components/assistant/AssistantDeviceReceipt.tsx";
 import { AssistantGrabber, type AssistantRelease } from "../src/components/assistant/AssistantGrabber.tsx";
 import { AssistantMessage } from "../src/components/assistant/AssistantMessage.tsx";
@@ -66,12 +67,14 @@ import { AssistantSearchSheet } from "../src/components/assistant/AssistantSearc
 import { BrowserMenu } from "../src/components/browser/BrowserMenu.tsx";
 import { BrowserTabs } from "../src/components/browser/BrowserTabs.tsx";
 import { CalendarEventMenu, CalendarEventPage } from "../src/components/calendar/CalendarEventPage.tsx";
-import { CalendarChip } from "../src/components/calendar/CalendarForm.tsx";
+import { CalendarChip, CalendarFormTitle } from "../src/components/calendar/CalendarForm.tsx";
+import { Dialog, DialogContent, DialogTitle } from "../src/components/Dialog.tsx";
 import { HomeTileGrid } from "../src/components/home/HomeTileGrid.tsx";
 import { InboxMessageRow } from "../src/components/inbox/InboxMessageRow.tsx";
 import { MapView } from "../src/components/MapView.tsx";
 import { ChatComposer } from "../src/components/messaging/ChatComposer.tsx";
 import { MessageItem } from "../src/components/messaging/MessageItem.tsx";
+import { NoteTitle } from "../src/components/notes/NoteEditor.tsx";
 import { PhotosMenu } from "../src/components/photos/PhotosMenu.tsx";
 import { Progress } from "../src/components/Progress.tsx";
 import { Sheet, SheetContent } from "../src/components/Sheet.tsx";
@@ -464,10 +467,61 @@ describe("UI component contracts", () => {
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog).not.toBeNull();
     expect(dialog?.className).toContain("max-h-[min(85dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(35)))]");
+    expect(dialog?.className).toContain("in-data-[alpha-portal-root]:absolute");
+    expect(dialog?.className).toContain("in-data-[alpha-covered]:max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(4))]");
+    expect(dialog?.className).toContain("overscroll-contain");
+    expect(dialog?.firstElementChild?.className).toContain("shrink-0");
     const closeButtons = dialog?.querySelectorAll<HTMLButtonElement>('button[aria-label="Close Example sheet"]');
     expect(closeButtons?.length).toBe(1);
     act(() => { closeButtons?.[0]?.click(); });
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  // spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
+  it("anchors DialogContent inside the portal frame under keyboard cover while preserving placed dialogs", () => {
+    render(
+      <Dialog open>
+        <DialogContent aria-describedby={undefined}>
+          <DialogTitle>New list</DialogTitle>
+          <p>Body</p>
+        </DialogContent>
+      </Dialog>,
+    );
+    const regular = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(regular?.className).toContain("in-data-[alpha-portal-root]:absolute");
+    expect(regular?.className).toContain("in-data-[alpha-covered]:bottom-4");
+    expect(regular?.className).toContain("overscroll-contain");
+
+    render(
+      <Dialog open>
+        <DialogContent aria-describedby={undefined} className="inset-x-3 top-1/2 bottom-auto -translate-y-1/2">
+          <DialogTitle>Placed</DialogTitle>
+        </DialogContent>
+      </Dialog>,
+    );
+    const placed = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(placed?.className).not.toContain("in-data-[alpha-covered]:bottom-4");
+  });
+
+  // spec/app/shell/keyboard.md, "Story: Type without the page turning sideways"
+  it("gives CalendarFormTitle and NoteTitle horizontal focus padding and hides resting Ask Alpha while typing in another field", () => {
+    const host = render(
+      <>
+        <CalendarFormTitle value="Standup" onChange={noop} />
+        <NoteTitle value="New note" onChange={noop} />
+        <AssistantConversation
+          detent="bar"
+          header={{ title: "Ask Alpha", context: { view: "Notes" } }}
+          transcript={null}
+          composer={{ value: "", onValueChange: noop }}
+        />
+      </>,
+    );
+    const inputs = host.querySelectorAll<HTMLInputElement>("input[aria-label='Title']");
+    expect(inputs.length).toBe(2);
+    for (const input of inputs) expect(input.className).toContain("px-2");
+    const ask = host.querySelector<HTMLElement>('section[aria-label="Ask Alpha"]');
+    expect(ask?.className).toContain("in-data-[alpha-field-keyboard]:not-data-[alpha-typing]:invisible");
   });
 
   // spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"

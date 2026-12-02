@@ -53,7 +53,7 @@ const box = (done: boolean) => cn("flex size-5.5 items-center justify-center rou
 
 /** The title field of a `NoteEditor`. */
 export function NoteTitle({ className, ...props }: ComponentProps<"input">) {
-  return <input aria-label="Title" placeholder="Title" className={cn(focusRing, "w-full rounded-sm border-0 bg-transparent py-1.5 font-display text-3xl leading-serif font-light text-foreground", className)} {...props} />;
+  return <input aria-label="Title" placeholder="Title" className={cn(focusRing, "w-full rounded-sm border-0 bg-transparent px-2 py-1.5 font-display text-3xl leading-serif font-light text-foreground", className)} {...props} />;
 }
 
 /** The words of a text note in a `NoteEditor`. */
@@ -133,7 +133,7 @@ export function NoteEditor({ title, kind, body, status, feedback, menu, onFormat
       </div>
       {status && <div role="status" aria-live="polite" className="px-6 pb-1 text-xs text-muted-foreground">{status}</div>}
       {feedback == null ? null : <div className="mx-auto w-full max-w-3xl shrink-0 px-6">{feedback}</div>}
-      <div id={titleId} className="mx-auto w-full max-w-3xl shrink-0 px-6 pt-1">{title}</div>
+      <div id={titleId} className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-1">{title}</div>
       {body}
     </section>
   );
