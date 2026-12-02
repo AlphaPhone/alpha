@@ -134,8 +134,11 @@ function mentionText(directory: Directory): SlackMentionText {
   return (member, label) => mentionOf(directory[member], label, () => undefined).name;
 }
 
-function bodyOf(text: string, directory: Directory, open: (user: SlackUserView) => void): readonly MessageBodyPart[] {
-  return slackTextParts(text).map((part) => part.kind === "text" ? formatSlackText(part.text) : mentionOf(directory[part.member], part.label, open));
+/** A message's body: its text alone when it mentions nobody, so an unchanged row compares equal and is not drawn again. */
+function bodyOf(text: string, directory: Directory, open: (user: SlackUserView) => void): string | readonly MessageBodyPart[] {
+  const parts = slackTextParts(text);
+  if (parts.every((part) => part.kind === "text")) return formatSlackText(text);
+  return parts.map((part) => part.kind === "text" ? formatSlackText(part.text) : mentionOf(directory[part.member], part.label, open));
 }
 
 /** A message being edited: the draft it starts from, with each mention written as it reads, and the Slack token each of those stands for, in order. */
@@ -166,7 +169,8 @@ function directWith(open: SlackConversationView | undefined, user: string): stri
 
 function Profile({ runtime, desk, shown, person, onClose }: { runtime: SlackRuntime; desk: Desk; shown: SlackShown; person: SlackUserView | undefined; onClose: () => void }) {
   const theirs = person === undefined ? undefined : directWith(shown.open, person.id);
-  const messages = theirs === undefined || desk.can({ type: "openConversation", channel: desk.numberOf("channel", theirs) });
+  const channel = theirs === undefined ? undefined : desk.numberShown("channel", theirs);
+  const messages = theirs === undefined || (channel !== undefined && desk.can({ type: "openConversation", channel }));
   return (
     <Sheet open={person !== undefined} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent title={person === undefined ? "Profile" : personName(person)} closeLabel="Close profile">
@@ -344,11 +348,12 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, direc
 }) {
   const [removing, setRemoving] = useState<string | undefined>(undefined);
   const ordered = oldestFirst(messages);
-  const rows = ordered.map((message, index): ChatTimelineMessage => {
+  const rows = ordered.flatMap((message, index): ChatTimelineMessage[] => {
+    const thread = desk.numberShown("thread", message.ts);
+    if (thread === undefined) return [];
     const previous = index > 0 ? ordered[index - 1] : undefined;
-    const thread = desk.numberOf("thread", message.ts);
     const opens = !isThread && slackScreenEnabled(screen, { type: "openThread", thread });
-    return {
+    return [{
       id: thread,
       sender: message.userName,
       grouped: !isThread && previous !== undefined && previous.user === message.user,
@@ -369,7 +374,7 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, direc
       canReact: true,
       canEdit: message.own,
       canRemove: message.own,
-    };
+    }];
   });
   const openThread = useCallback((thread: number) => run(runtime, (d) => d.act({ type: "openThread", thread })), [runtime]);
   const messageOf = useCallback((thread: number) => {
@@ -550,20 +555,24 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
   const counts = sectionCounts(shown, account?.accountId);
   const named = mentionText(directoryOf(shown, desk));
   const { conversations } = shown;
-  const entries = useMemo(() => conversations.map((conversation): ChatListEntry => ({
-    id: conversation.id,
-    title: formatSlackTitle(conversation),
-    kind: kinds[conversation.kind],
-    time: conversation.latestTs ? timeOf(conversation.latestTs) : undefined,
-    preview: threadReplyPreview(conversation.threadReplies),
-    muted: conversation.muted,
-    unreadCount: conversation.unread,
-    mentionCount: conversation.mentions,
-    selectable: slackScreenEnabled(screen, { type: "openConversation", channel: desk.numberOf("channel", conversation.id) }),
-  })), [conversations, screen, desk]);
+  const entries = useMemo(() => conversations.map((conversation): ChatListEntry => {
+    const channel = desk.numberShown("channel", conversation.id);
+    return {
+      id: conversation.id,
+      title: formatSlackTitle(conversation),
+      kind: kinds[conversation.kind],
+      time: conversation.latestTs ? timeOf(conversation.latestTs) : undefined,
+      preview: threadReplyPreview(conversation.threadReplies),
+      muted: conversation.muted,
+      unreadCount: conversation.unread,
+      mentionCount: conversation.mentions,
+      selectable: channel !== undefined && slackScreenEnabled(screen, { type: "openConversation", channel }),
+    };
+  }), [conversations, screen, desk]);
   const openConversation = useCallback((id: string) => {
-    const opens: SlackScreenEvent = { type: "openConversation", channel: desk.numberOf("channel", id) };
-    if (desk.can(opens)) run(runtime, (d) => d.act(opens));
+    const channel = desk.numberShown("channel", id);
+    const opens: SlackScreenEvent | undefined = channel === undefined ? undefined : { type: "openConversation", channel };
+    if (opens !== undefined && desk.can(opens)) run(runtime, (d) => d.act(opens));
   }, [runtime, desk]);
   return (
     <Screen
@@ -652,7 +661,8 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
       {searching && shown.matches.length > 0 ? (
         <ListGroup aria-label="Messages">
           {shown.matches.map((match) => {
-            const opens: SlackScreenEvent = { type: "openConversation", channel: desk.numberOf("channel", match.channel) };
+            const channel = desk.numberShown("channel", match.channel);
+            const opens: SlackScreenEvent | undefined = channel === undefined ? undefined : { type: "openConversation", channel };
             const channelLabel = formatSlackSearchChannel(match.channel, match.channelName, shown.conversations);
             const rowTitle = channelLabel === ""
               ? match.userName
@@ -665,7 +675,7 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
                 title={rowTitle}
                 detail={formatSlackText(match.text, named)}
                 trailing={timeOf(match.ts)}
-                onClick={desk.can(opens) ? () => run(runtime, (d) => d.act(opens)) : undefined}
+                onClick={opens !== undefined && desk.can(opens) ? () => run(runtime, (d) => d.act(opens)) : undefined}
               />
             );
           })}
@@ -675,7 +685,8 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
         <SheetContent title="Workspaces" closeLabel="Close workspaces">
           <ListGroup>
             {shown.accounts.map((one) => {
-              const chooses: SlackScreenEvent = { type: "chooseWorkspace", workspace: desk.numberOf("workspace", one.accountId) };
+              const workspace = desk.numberShown("workspace", one.accountId);
+              const chooses: SlackScreenEvent | undefined = workspace === undefined ? undefined : { type: "chooseWorkspace", workspace };
               return (
                 <ListRow
                   key={one.accountId}
@@ -684,7 +695,7 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
                   selected={one.accountId === account?.accountId}
                   onClick={() => {
                     setSwitching(false);
-                    if (desk.can(chooses)) run(runtime, (d) => d.act(chooses));
+                    if (chooses !== undefined && desk.can(chooses)) run(runtime, (d) => d.act(chooses));
                   }}
                 />
               );

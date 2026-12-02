@@ -227,6 +227,28 @@ type Library = ReturnType<typeof useLibrary>;
 type Bin = ReturnType<typeof useTrash>;
 type Opener = Pick<ReturnType<typeof useViewer>, "can" | "send">;
 
+/** The sheet that names a new album or renames one: typing re-renders only this sheet, never Photos under it. */
+function AlbumNameSheet({ title, start, outcome, can, save, cancel }: {
+  readonly title: string;
+  readonly start: string;
+  readonly outcome: string | undefined;
+  readonly can: (event: Event) => boolean;
+  readonly save: (event: Event) => void;
+  readonly cancel: () => void;
+}) {
+  const [name, setName] = useState(start);
+  const albumName = { type: "saveAlbum", name: name.trim(), letters: Array.from(name.trim()).length } satisfies Event;
+  return (
+    <SheetContent title={title}
+      actions={<><Button variant="secondary" onClick={cancel}>Cancel</Button><Button disabled={!can(albumName)} onClick={() => save(albumName)}>Save</Button></>}>
+      {outcome && <Alert className="mb-3">{outcome}</Alert>}
+      <form noValidate onSubmit={(event) => { event.preventDefault(); if (can(albumName)) save(albumName); }}>
+        <Input aria-label="Album name" maxLength={80} value={name} onChange={(event) => setName(event.currentTarget.value)} />
+      </form>
+    </SheetContent>
+  );
+}
+
 /** What the grid asks of the library, kept the same between renders so the grid redraws only when what it shows changes. */
 function useGridActions({ library, trash, viewer, inTrash, selection, ids, secure, secureItems }: {
   readonly library: Library;
@@ -288,7 +310,6 @@ export function Photos({ runtime, alpha }: PhotosProps) {
     if (input && runtime.runSync(Effect.flatMap(PhotoChooser, (picker) => picker.begin()))) input.click();
   }, [runtime]);
   const toolsRef = useRef<HTMLButtonElement>(null);
-  const [name, setName] = useState("");
   const catalogShelf = useMemo(() => runtime.runSync(Effect.flatMap(Catalog, (catalog) => catalog.view())), [runtime]);
   const content = useStore(catalogShelf);
   const state = library.state;
@@ -358,8 +379,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   } else {
     if (canStart) menu.push({ label: "Select", icon: <ListChecks />, run: start });
     if (inTrash && binOwner(emptyBin)) menu.push({ label: "Empty", ariaLabel: "Delete all forever", icon: <Trash2 />, run: () => binTalk(emptyBin) });
-    if (albumList && owner({ type: "newAlbum" })) menu.push({ label: "New album", icon: <Plus />, run: () => { setName(""); talk({ type: "newAlbum" }); } });
-    if (album?.owned && owner({ type: "renameAlbum" })) menu.push({ label: "Rename album", icon: <Pencil />, run: () => { setName(album.title); talk({ type: "renameAlbum" }); } });
+    if (albumList && owner({ type: "newAlbum" })) menu.push({ label: "New album", icon: <Plus />, run: () => talk({ type: "newAlbum" }) });
+    if (album?.owned && owner({ type: "renameAlbum" })) menu.push({ label: "Rename album", icon: <Pencil />, run: () => talk({ type: "renameAlbum" }) });
     if (album?.owned) add("Delete album", { type: "deleteAlbum" }, <Trash2 />, menu);
   }
   const canScan = scan.state !== undefined && scan.can({ type: "startImage", frame: scan.state.images + 1 }, "Phone");
@@ -384,7 +405,6 @@ export function Photos({ runtime, alpha }: PhotosProps) {
       accessPrompts.push({ label: state.access.grant === "Limited" ? "Allow all photos" : "Open settings", event: { type: "openSettings" } });
     }
   }
-  const albumName = { type: "saveAlbum", name: name.trim(), letters: Array.from(name.trim()).length } satisfies Event;
   const customAlbumRows = [...content.albums].flatMap(([number, card]) => card.owned && owner({ type: "addTo", album: number })
     ? [<ListRow key={number} title={card.title} leading={<Folder />} onClick={() => talk({ type: "addTo", album: number })} />] : []);
   const cancelSelection = () => inTrash ? binTalk({ type: "endSelect" }) : talk({ type: "endSelect" });
@@ -482,16 +502,14 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         onRecover={inTrash && bin.read.status === "Loaded" && canStart ? () => { void viewerSelection("recover"); } : undefined}
         onDelete={inTrash && bin.read.status === "Loaded" && canStart ? () => { void viewerSelection("delete"); } : undefined} />
       <Sheet open={dialog === "NewAlbum" || dialog === "RenameAlbum" || dialog === "ChooseAlbum"} onOpenChange={(open) => { if (!open) talk({ type: "closeDialog" }); }}>
-        <SheetContent title={dialog === "NewAlbum" ? "New album" : dialog === "RenameAlbum" ? "Rename album" : "Add to album"}
-          actions={dialog === "ChooseAlbum" ? owner({ type: "newAlbum" }) && <Button variant="secondary" onClick={() => { setName(""); talk({ type: "newAlbum" }); }}><Plus />New album</Button>
-            : <><Button variant="secondary" onClick={() => talk({ type: "closeDialog" })}>Cancel</Button><Button disabled={!owner(albumName)} onClick={() => talk(albumName)}>Save</Button></>}>
-          {albumOutcome && <Alert className="mb-3">{albumOutcome}</Alert>}
-          {dialog === "ChooseAlbum"
-            ? (customAlbumRows.length > 0 ? customAlbumRows : <EmptyState icon={<Folder />} title="No albums" />)
-            : <form noValidate onSubmit={(event) => { event.preventDefault(); if (owner(albumName)) talk(albumName); }}>
-                <Input aria-label="Album name" maxLength={80} value={name} onChange={(event) => setName(event.currentTarget.value)} />
-              </form>}
-        </SheetContent>
+        {dialog === "NewAlbum" || dialog === "RenameAlbum"
+          ? <AlbumNameSheet key={dialog === "RenameAlbum" ? `rename-${state.album}` : "new"} title={dialog === "NewAlbum" ? "New album" : "Rename album"}
+              start={dialog === "RenameAlbum" ? album?.title ?? "" : ""} outcome={albumOutcome} can={owner} save={talk} cancel={() => talk({ type: "closeDialog" })} />
+          : <SheetContent title="Add to album"
+              actions={owner({ type: "newAlbum" }) && <Button variant="secondary" onClick={() => talk({ type: "newAlbum" })}><Plus />New album</Button>}>
+              {albumOutcome && <Alert className="mb-3">{albumOutcome}</Alert>}
+              {customAlbumRows.length > 0 ? customAlbumRows : <EmptyState icon={<Folder />} title="No albums" />}
+            </SheetContent>}
       </Sheet>
       <ConfirmDialog open={dialog === "DeleteAlbum"} title={`Delete ${album?.title ?? "album"}?`} destructive confirmLabel="Delete"
         loading={state.shelf.write.outcome === "Sent"} onConfirm={() => talk({ type: "confirmDelete" })} onCancel={() => talk({ type: "closeDialog" })}>{albumOutcome}</ConfirmDialog>

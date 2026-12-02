@@ -49,21 +49,6 @@ async function typeMapSearch(text: string) {
 /** The places the results list shows, by name. */
 const results = () => [...document.querySelectorAll("section[aria-label=Maps] button")].map((found) => found.getAttribute("aria-label")).filter((name) => name?.startsWith("Harbour"));
 
-/** A phone whose account Cloud serves Google's map to, with every tile refused for want of credits. */
-function withoutCredits() {
-  const world = { ...scene(), phone: true };
-  if (!world.maps.coverage.available) throw new Error("expected available coverage");
-  world.maps.coverage = {
-    ...world.maps.coverage,
-    providerId: "google",
-    sources: { data: "Google Maps", search: "Google Maps", routing: "Google Maps" },
-    capabilities: { ...world.maps.coverage.capabilities, map: true },
-    tiles: { urlTemplate: "/api/v1/maps/tiles/{z}/{x}/{y}", mapType: "roadmap", minZoom: 0, maxZoom: 22, tileSize: 256, attribution: "Google" },
-  };
-  world.maps.tilesInsufficientCredits = true;
-  return world;
-}
-
 /** Open Maps on `world` and wait until its provider is installed (or `ready` holds). */
 async function openMaps(world: ReturnType<typeof scene>, ready: boolean | ((s: ScreenState) => boolean) = true) {
   const running = await open(world, withMaps);
@@ -1093,23 +1078,22 @@ describe("Maps in a browser", () => {
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Calendar");
   });
 
-  it(`Add credits on the world map opens Settings, where the account's billing is (spec/app/maps/connection.md, "The world map shows exactly when no provider is working")`, async () => {
-    const { alpha } = await openMaps(withoutCredits(), (s) => s.link.unoffered);
-    await press("Add credits");
-    await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Settings");
-  });
+  it(`Keeps the world map usable when old Cloud tiles return 402, retries Google tiles, and keeps search available (spec/app/maps/connection.md, "Story: Serve Maps through my cloud account"; spec/app/maps/connection.md, "Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge")`, async () => {
+    const world = { ...scene(), phone: true };
+    if (!world.maps.coverage.available) throw new Error("expected available coverage");
+    world.maps.coverage = {
+      ...world.maps.coverage,
+      providerId: "google",
+      sources: { data: "Google Maps", search: "Google Maps", routing: "Google Maps" },
+      capabilities: { ...world.maps.coverage.capabilities, map: true },
+      tiles: { urlTemplate: "/api/v1/maps/tiles/{z}/{x}/{y}", mapType: "roadmap", minZoom: 0, maxZoom: 22, tileSize: 256, attribution: "Google" },
+    };
+    world.maps.tilesInsufficientCredits = true;
+    const { alpha, runtime } = await openMaps(world, (s) => s.link.coverage.status === "Loaded" || s.link.coverage.status === "Failed");
 
-  it(`Keeps the world basemap usable when Cloud tiles return 402 insufficient credits and installs Google on Retry without refetching the probed tile (spec/app/maps/connection.md, "Story: Serve Maps through my cloud account"; spec/app/maps/connection.md, "Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge")`, async () => {
-    const world = withoutCredits();
-    const { alpha, runtime } = await openMaps(world, (s) => s.link.unoffered);
-
-    const depleted = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
-    expect([depleted.link.provider, depleted.link.google, depleted.link.basemap, world.maps.tiles]).toEqual([0, false, "World", ["0/0/0"]]);
+    const failed = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    expect([failed.link.coverage.status, failed.link.provider, failed.link.google, failed.link.basemap, failed.link.held, world.maps.tiles]).toEqual(["Failed", 0, false, "World", 0, ["0/0/0"]]);
     expect(document.querySelector("[role=application]")).not.toBeNull();
-    expect(document.body.textContent).toContain("Add Alpha Cloud credits");
-    expect(document.body.textContent).toContain("OpenFreeMap");
-    expect(document.body.textContent).not.toContain("Maps unavailable");
-    expect(document.body.textContent).not.toContain("Map unavailable");
 
     world.maps.tilesInsufficientCredits = false;
     await press("Retry");
@@ -1117,7 +1101,11 @@ describe("Maps in a browser", () => {
     expect(world.maps.tiles).toEqual(["0/0/0", "0/0/0"]);
     const cached = await runtime.runPromise(tile(0, 0, 0, new AbortController().signal));
     expect([cached.byteLength > 0, world.maps.tiles]).toEqual([true, ["0/0/0", "0/0/0"]]);
-    expect(document.body.textContent).not.toContain("Add Alpha Cloud credits");
+
+    world.maps.tilesInsufficientCredits = true;
+    await expect(runtime.runPromise(tile(1, 1, 0, new AbortController().signal))).rejects.toThrow();
+    await searchFor(alpha, runtime, "harbour");
+    expect(results()).toEqual(["Harbour Cafe", "Harbour Gallery"]);
   });
 
   it(`Falls back to AlphaNetworkLocation after 4 seconds indoors and offsets the search bar by the safe top inset (spec/app/maps/connection.md, "Story: Use my location")`, async () => {

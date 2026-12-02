@@ -37,6 +37,15 @@ export function glideBack(node: HTMLElement): void {
   if (node.style.translate !== "") glideFrom(node, shifted(node));
 }
 
+/** Stops `node`'s glide where it is drawn, so a finger that grabs it mid-glide moves it from there; returns that offset. */
+export function holdGlide(node: HTMLElement): number {
+  const offset = shifted(node);
+  glides.get(node)?.cancel();
+  glides.delete(node);
+  node.style.translate = offset === 0 ? "" : `0 ${offset}px`;
+  return offset;
+}
+
 /**
  * A ref for an element standing over the foot of the map that glides to its new place whenever `at`, where it stands,
  * changes: its height or offset is laid out once, and the move is played as a translate from where it was drawn, so

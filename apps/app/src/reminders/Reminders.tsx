@@ -713,14 +713,18 @@ function RemindersModals({
   );
 }
 
+/** The reminders the phone holds and the minute Reminders shows them at, each read from its shelf. */
+function useRemindersShelves(runtime: Shown<Resident | RemindersMachines>["runtime"]) {
+  const store = useMemo(() => runtime.runSync(Effect.map(RemindersShelf, (service) => service.store)), [runtime]);
+  const nowShelf = useMemo(() => runtime.runSync(Effect.map(RemindersNowShelf, (service) => service.shelf)), [runtime]);
+  return { store, storeView: useStore(store), nowMs: useStore(nowShelf) };
+}
+
 /** Main Reminders screen: Smart Lists overview, Custom Lists, live search, quick add, sort/filter, and the editor page in their place while it is open. */
 export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines>) {
   const { state, can, send } = useTimed(runtime, useRemindersMachine);
   const editing = useEditorMachine(runtime, (editor) => editor?.open === true).state === true;
-  const store = useMemo(() => runtime.runSync(Effect.map(RemindersShelf, (service) => service.store)), [runtime]);
-  const nowShelf = useMemo(() => runtime.runSync(Effect.map(RemindersNowShelf, (service) => service.shelf)), [runtime]);
-  const storeView = useStore(store);
-  const nowMs = useStore(nowShelf);
+  const { store, storeView, nowMs } = useRemindersShelves(runtime);
   const [searchQuery, setSearchQuery] = useState("");
   const shownQuery = useDeferredValue(searchQuery);
   const [listDialog, setListDialog] = useState<{ readonly open: boolean; readonly editing: ReminderListRecord | null }>({ open: false, editing: null });

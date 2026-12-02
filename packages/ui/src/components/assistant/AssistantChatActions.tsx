@@ -1,5 +1,5 @@
 import { Camera, Paperclip, Plus, Search, Sparkles } from "lucide-react";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, memo, useRef } from "react";
 import { Button } from "../Button.tsx";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../Menu.tsx";
 import { cn } from "../../lib/cn.ts";
@@ -70,8 +70,8 @@ export interface MessageAttachmentsMenuProps {
   onSuggest?: () => void;
 }
 
-/** The media actions beside a text field, when the current message can use them. */
-export function MessageAttachmentsMenu({ media, onSuggest }: MessageAttachmentsMenuProps) {
+/** The media actions beside a text field, when the current message can use them. Pass stable `media` and `onSuggest` so typing does not draw the menu again. */
+export const MessageAttachmentsMenu = memo(function MessageAttachmentsMenu({ media, onSuggest }: MessageAttachmentsMenuProps) {
   if (!media && !onSuggest) return null;
   return (
     <ChatActionsMenu placement="comms" label="Message attachments">
@@ -82,4 +82,4 @@ export function MessageAttachmentsMenu({ media, onSuggest }: MessageAttachmentsM
       {onSuggest ? <MenuItem onSelect={onSuggest}><Sparkles aria-hidden />Let Alpha suggest a reply</MenuItem> : null}
     </ChatActionsMenu>
   );
-}
+});

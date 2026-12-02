@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Mark } from "../Mark.tsx";
 
 export type AssistantDeviceReceiptProps = {
@@ -11,7 +12,7 @@ export type AssistantDeviceReceiptProps = {
  * Alpha's lines, its 18 px mark and then a quiet grey chip with an Alpha blue bar at its start that fills the rest of the
  * row, so it starts in the column of Alpha's reply text. It is not a reply of the agent's: it opens nothing and asks nothing.
  */
-export function AssistantDeviceReceipt({ text }: AssistantDeviceReceiptProps) {
+export const AssistantDeviceReceipt = memo(function AssistantDeviceReceipt({ text }: AssistantDeviceReceiptProps) {
   return (
     <div data-alpha-agent-line="" className="flex w-full max-w-full items-start gap-2.5">
       <span aria-hidden data-alpha-agent-mark="" className="mt-0.75 flex size-4.5 shrink-0 items-center justify-center overflow-hidden rounded-full bg-alpha text-alpha-foreground"><Mark aria-hidden className="size-full shrink-0 scale-[1.18]" /></span>
@@ -20,4 +21,4 @@ export function AssistantDeviceReceipt({ text }: AssistantDeviceReceiptProps) {
       </p>
     </div>
   );
-}
+});

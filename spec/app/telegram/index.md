@@ -72,18 +72,19 @@ The phone hands eliza's chat list a search typed into Telegram, and asks
 the agent for the messages that match, only once no key has been typed
 for the [typing pause](../../kit/read.md), and only for the newest thing
 typed, so the agent is not asked again for every key. A cleared search,
-or a filter or folder chosen, shows the chats at once.
+or a filter or folder chosen, shows the chats at once: a search waits the
+whole typing pause when something is typed, and not at all when it is
+cleared.
 
 ```quint
 import read as R from "../../kit/read"
 
 pure def telegramSearchWait(query: str): int = if (query == "") 0 else R::typingPause
 
-pure def telegramSearchGoesOut(typed: int, newest: int, query: str, waited: int): bool =
-  typed == newest and waited >= telegramSearchWait(query)
+pure def telegramSearchGoesOut(typed: int, newest: int): bool = typed == newest
 
-pure def lawTelegramSearchesOnlyWhatTypingStoppedAt(typed: int, newest: int, query: str, waited: int): bool =
-  telegramSearchGoesOut(typed, newest, query, waited) implies (typed == newest and (query == "" or waited >= R::typingPause))
+pure def lawTelegramSearchWaitsForTypingOnlyWhenTyped(query: str): bool =
+  (query == "" implies telegramSearchWait(query) == 0) and (query != "" implies telegramSearchWait(query) == R::typingPause)
 ```
 
 ## Story: Open Telegram from its notice

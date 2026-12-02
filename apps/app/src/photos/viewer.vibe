@@ -245,6 +245,7 @@ effect function browserPreview(current: MediaView, revision: number, edit: Viewe
   const frame = tryPromise(() => renderEditedPhoto(source.file, { turns: edit.turns, look: looks[edit.look], crop: cropSource ? undefined : cropRect(edit.bounds) })) catch () => undefined
   const pending = try model.get()
   const valid = frame !== undefined && pending.open === current.photo && Viewer.canPreviewed(pending, revision, "Phone")
+  if (!valid && !(pending.editing && pending.open === current.photo)) try sync(() => forgetEditedPhoto())
   if (valid) {
     if (session === undefined) try open.holdSession({ kind: "browser", value: { operationId: browserOperation() } })
     try open.holdPreview({ ...frame, revision, image: localUri(frame.file), canReplace: canReplaceBrowserEdit(source.item.id), frame })

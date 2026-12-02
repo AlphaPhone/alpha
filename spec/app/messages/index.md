@@ -165,9 +165,10 @@ pure def leave(s: Messages): Messages = { ...cleared(Threads, s), front: false, 
 
 ### The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again
 
-Each key typed into the search empties the list and asks afresh, so an
-answer to what was typed before is refused, but the phone is read only once
-[typing pauses](../../kit/read.md).
+Each key typed into the search keeps the conversations shown and asks
+afresh, so an answer to what was typed before is refused, but the phone is
+read only once [typing pauses](../../kit/read.md), and the rows shown stay
+until it answers. A cleared search lists the conversations at once.
 
 ```quint
 pure def narrowed(s: Messages): bool = s.sought or s.chip != AllThreads
@@ -183,7 +184,8 @@ pure def canSearch(s: Messages, typed: bool): bool = showingPane(s, Threads) and
 
 pure def search(s: Messages, typed: bool, now: int): Moved =
   val list = R::ask(s.list)
-  { state: { ...s, sought: typed, threads: 0, moreThreads: false, list: list, listWait: R::pauseTyping(list, now) }, out: List() }
+  if (typed) { state: { ...s, sought: true, list: list, listWait: R::pauseTyping(list, now) }, out: List() }
+  else relisted(false, s.chip, { ...s, listWait: R::noTypingPause })
 
 pure def searchWaits(s: Messages): bool = showingPane(s, Threads) and R::pausedForTyping(s.listWait, s.list)
 
@@ -193,7 +195,7 @@ pure def searchDue(s: Messages, now: int): Moved =
   { state: { ...s, listWait: R::noTypingPause }, out: List(ReadThreads({ ticket: s.list.ticket, further: false })) }
 
 pure def stepTypingReadsNothingAtOnce(before: Messages, via: str, after: Messages, out: List[Effect]): bool =
-  via == "search" implies out == List()
+  (via == "search" and after.sought) implies out == List()
 
 pure def sometimesASearchWaitsForTypingToPause(s: Messages): bool = searchWaits(s) and s.sought
 
@@ -1042,8 +1044,10 @@ pure def stepASentNewMessageOpensItsConversation(before: Messages, via: str, aft
 ### A search starts the choices afresh, the one typed in To once typing pauses, and more are read only when the phone said there are more
 
 Retry and the To field's submit read at once. Each key typed into To
-empties the choices and asks afresh, so an answer to what was typed before
-is refused, but the phone is read only once [typing pauses](../../kit/read.md).
+keeps the choices shown and asks afresh, so an answer to what was typed
+before is refused, but the phone is read only once
+[typing pauses](../../kit/read.md), and the choices shown stay until it
+answers.
 
 ```quint
 pure def canFindChoices(s: Messages): bool = holdsChoices(s) and P::allows(s.book)
@@ -1054,7 +1058,7 @@ pure def canTypeChoices(s: Messages, now: int): bool = canFindChoices(s)
 
 pure def typeChoices(s: Messages, now: int): Moved =
   val picker = R::ask(s.picker)
-  { state: { ...s, choices: 0, moreChoices: false, picker: picker, pickerWait: R::pauseTyping(picker, now) }, out: List() }
+  { state: { ...s, picker: picker, pickerWait: R::pauseTyping(picker, now) }, out: List() }
 
 pure def choicesWait(s: Messages): bool = holdsChoices(s) and R::pausedForTyping(s.pickerWait, s.picker)
 

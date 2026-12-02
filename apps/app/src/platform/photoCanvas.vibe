@@ -32,31 +32,39 @@ module editor {
     close(): void
   }
 
-  /** Draws and encodes in a worker, off the page's thread, wherever the platform has an offscreen canvas. */
+  /** Draws and encodes in a worker, off the page's thread, wherever the platform has an offscreen canvas; on the page once the worker has stopped. */
   function workerPainter(file: Blob): Painter {
     const worker = new Paint()
     const waiting = new Map<number, { readonly resolve: (answer: PhotoAnswer) => void; readonly reject: (cause: Error) => void }>()
     let asked = 0
-    const fail = (why: string) => {
+    let stopped: "failed" | "closed" | undefined
+    let page: Painter | undefined
+    const stop = (why: string, end: "failed" | "closed") => {
+      stopped = end
+      worker.terminate()
       for (const job of waiting.values()) job.reject(new Error(why))
       waiting.clear()
     }
     worker.onmessage = ({ data }: MessageEvent<unknown>) => {
-      if (!isPhotoAnswer(data)) return fail("The photo editor's answer could not be read.")
+      if (!isPhotoAnswer(data)) return stop("The photo editor's answer could not be read.", "failed")
       waiting.get(data.id)?.resolve(data)
       waiting.delete(data.id)
     }
-    worker.onmessageerror = () => fail("The photo editor's answer could not be read.")
-    worker.onerror = () => fail("The photo editor stopped.")
+    worker.onmessageerror = () => stop("The photo editor's answer could not be read.", "failed")
+    worker.onerror = () => stop("The photo editor stopped.", "failed")
     return {
-      ask: (job) => new Promise((resolve, reject) => {
-        asked += 1
-        waiting.set(asked, { resolve, reject })
-        worker.postMessage({ ...job, id: asked, file } satisfies PhotoJob)
-      }),
+      ask: (job) => {
+        if (stopped === "failed") return (page ??= pagePainter(file)).ask(job)
+        if (stopped === "closed") return Promise.reject(new Error("Editing ended."))
+        return new Promise((resolve, reject) => {
+          asked += 1
+          waiting.set(asked, { resolve, reject })
+          worker.postMessage({ ...job, id: asked, file } satisfies PhotoJob)
+        })
+      },
       close: () => {
-        worker.terminate()
-        fail("Editing ended.")
+        stop("Editing ended.", "closed")
+        page?.close()
       },
     }
   }

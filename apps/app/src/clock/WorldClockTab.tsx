@@ -2,11 +2,11 @@
 import { Button, Card, EmptyState, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, SearchField, Sheet, SheetContent, cn } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { ArrowDown, ArrowUp, Ellipsis, Globe, Moon, Plus, Sun, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { useMachine as useWorld } from "../../gen/app__clock__world.react.ts";
-import { type CityClockReading, cityById, formatCityClock, hostClockReference, localTimeZone, searchCities } from "./cities.ts";
+import { type CityClockReading, type HostClockReference, WORLD_CITIES, cityById, formatCityClock, hostClockReference, localTimeZone, searchCities } from "./cities.ts";
 import type { ClockResident } from "./sync.vibe";
 import { formatLocalHero } from "./time.ts";
 import { useClockMeta, useClockMinute, useClockReading } from "./useClockStore.ts";
@@ -16,6 +16,7 @@ export interface WorldClockTabProps {
   runtime: ManagedRuntime.ManagedRuntime<ClockResident | ClockViewMachine, unknown>;
 }
 
+const noCities: ReadonlyArray<number> = [];
 const secondOf = (now: number) => Math.floor(now / 1000) * 1000;
 const dayTone = { day: "bg-warn/15 text-warn", night: "bg-info/15 text-info" } as const;
 
@@ -37,37 +38,29 @@ function LocalHero({ runtime, hour24 }: WorldClockTabProps & { hour24: boolean }
   );
 }
 
-/** Sheet for searching and adding a city to World Clock; unmounts on close so search input resets cleanly. */
-function AddCitySheet({
-  cities,
-  minuteNow,
-  hour24,
-  hostZone,
-  hostRef,
-  canAddCity,
-  onAddCity,
-  onClose,
-}: {
-  readonly cities: readonly number[];
+/** What the clock reads in each time zone of `zones` at `minuteNow`, as World Clock shows it. */
+function readingsIn(zones: Iterable<string>, minuteNow: number, hour24: boolean, hostZone: string, hostRef: HostClockReference | undefined) {
+  const readings = new Map<string, CityClockReading>();
+  if (minuteNow <= 0 || !hostRef) return readings;
+  for (const zone of zones) if (!readings.has(zone)) readings.set(zone, formatCityClock(zone, minuteNow, hour24, hostZone, hostRef));
+  return readings;
+}
+
+/** The Add city sheet: its search and the cities that match, each with its time now; a key typed redraws only this, and it unmounts on close so the search starts empty. */
+function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, onAdd, onClose }: WorldClockTabProps & {
+  readonly cities: ReadonlyArray<number>;
   readonly minuteNow: number;
   readonly hour24: boolean;
   readonly hostZone: string;
-  readonly hostRef: ReturnType<typeof hostClockReference> | undefined;
-  readonly canAddCity: (cityId: number) => boolean;
-  readonly onAddCity: (cityId: number) => void;
+  readonly hostRef: HostClockReference | undefined;
+  readonly onAdd: (cityId: number) => void;
   readonly onClose: () => void;
 }) {
+  const world = useWorld(runtime);
   const [query, setQuery] = useState("");
-  const matches = useMemo(() => searchCities(query), [query]);
-  const pickerReadings = useMemo(() => {
-    const out = new Map<number, CityClockReading>();
-    if (minuteNow <= 0 || !hostRef) return out;
-    for (const entry of matches) {
-      out.set(entry.id, formatCityClock(entry.timeZone, minuteNow, hour24, hostZone, hostRef));
-    }
-    return out;
-  }, [matches, minuteNow, hour24, hostZone, hostRef]);
-
+  const asked = useDeferredValue(query);
+  const matches = useMemo(() => searchCities(asked), [asked]);
+  const readings = useMemo(() => readingsIn(new Set(WORLD_CITIES.map((entry) => entry.timeZone)), minuteNow, hour24, hostZone, hostRef), [minuteNow, hour24, hostZone, hostRef]);
   return (
     <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
       <SheetContent title="Add city">
@@ -79,8 +72,8 @@ function AddCitySheet({
             <ListGroup>
               {matches.map((entry) => {
                 const pinned = cities.includes(entry.id);
-                const reading = pickerReadings.get(entry.id);
-                const canAdd = !pinned && canAddCity(entry.id);
+                const reading = readings.get(entry.timeZone);
+                const canAdd = !pinned && world.can({ type: "addCity", cityId: entry.id });
                 return (
                   <ListRow
                     key={entry.id}
@@ -88,7 +81,7 @@ function AddCitySheet({
                     detail={`${entry.region} · ${reading ? reading.offsetLabel : entry.timeZone}`}
                     trailing={pinned ? "Added" : reading ? `${reading.time}${reading.period ? ` ${reading.period}` : ""}` : undefined}
                     disabled={!canAdd}
-                    onClick={() => onAddCity(entry.id)}
+                    onClick={() => onAdd(entry.id)}
                   />
                 );
               })}
@@ -108,7 +101,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
   const minuteNow = useClockMinute(runtime);
 
   const hostZone = localTimeZone();
-  const cities = world.state?.cities ?? [];
+  const cities = world.state?.cities ?? noCities;
   const hostRef = useMemo(
     () => (minuteNow > 0 ? hostClockReference(minuteNow, hostZone) : undefined),
     [minuteNow, hostZone],
@@ -117,6 +110,10 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
   const pickerOpen = view.state?.sheet.tag === "AddCity";
   const canOpenAddCity = view.can({ type: "openSheet", sheet: { tag: "AddCity" } });
   const canCloseSheet = view.can({ type: "closeSheet" });
+  const pinnedReadings = useMemo(
+    () => readingsIn(cities.flatMap((cityId) => cityById(cityId)?.timeZone ?? []), minuteNow, meta.hour24, hostZone, hostRef),
+    [cities, minuteNow, meta.hour24, hostZone, hostRef],
+  );
 
   const openAddCity = () => {
     if (canOpenAddCity) void view.send({ type: "openSheet", sheet: { tag: "AddCity" } });
@@ -163,7 +160,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
           {cities.map((cityId, index) => {
             const entry = cityById(cityId);
             if (!entry) return null;
-            const reading = minuteNow > 0 && hostRef ? formatCityClock(entry.timeZone, minuteNow, meta.hour24, hostZone, hostRef) : undefined;
+            const reading = pinnedReadings.get(entry.timeZone);
             const prevId = index > 0 ? cities[index - 1] : undefined;
             const nextId = index + 1 < cities.length ? cities[index + 1] : undefined;
             const canMoveUp = prevId !== undefined && world.can({ type: "moveCity", cityId: entry.id, onto: prevId, behind: false });
@@ -233,16 +230,8 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
       )}
 
       {pickerOpen && (
-        <AddCitySheet
-          cities={cities}
-          minuteNow={minuteNow}
-          hour24={meta.hour24}
-          hostZone={hostZone}
-          hostRef={hostRef}
-          canAddCity={(cityId) => world.can({ type: "addCity", cityId })}
-          onAddCity={handleAddCity}
-          onClose={closeSheet}
-        />
+        <CityPicker runtime={runtime} cities={cities} minuteNow={minuteNow} hour24={meta.hour24} hostZone={hostZone} hostRef={hostRef}
+          onAdd={handleAddCity} onClose={closeSheet} />
       )}
     </section>
   );

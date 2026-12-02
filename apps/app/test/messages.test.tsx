@@ -328,6 +328,12 @@ describe("Messages on an Alpha image", () => {
     await ready(alpha.runtime, Composer, "Composer state", (s) => s.outgoing.op.outcome === "Confirmed" && s.slot.author === "Nobody");
     expect(world.telephony.sent.map(({ recipients, body }) => ({ recipients, body }))).toEqual([{ recipients: ["+14155550100"], body: dictated }]);
     expect([...document.querySelectorAll("[role=status]")].map((one) => one.textContent)).toContain("Sent to Maya Chen");
+    // spec/app/messages/composer.md, "Story: Send a message": typing the same message again after Send cleared the field keeps what was typed immediately
+    await fill("Text Maya", dictated);
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Text Maya"]')?.value).toBe(dictated);
+    await ready(alpha.runtime, Composer, "Retyped draft is saved", (s) => s.slot.author === "OwnerWrote" && s.slot.draft.sync === "Kept");
+    await fill("Text Maya", "");
+    await ready(alpha.runtime, Composer, "Retyped draft cleared", (s) => s.slot.author === "Nobody" && s.slot.draft.sync === "Kept");
 
     // spec/app/messages/sending.md, "A delivery report counts only for a part reported sent"; spec/app/messages/sending.md, "A finished record is retired by a tombstone"
     world.telephony.deliver(world.telephony.sent[0].operationId);

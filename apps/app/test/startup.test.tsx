@@ -34,6 +34,7 @@ import startupArea, {
   requestReload,
   requestSwitchHome,
 } from "../src/startup/index.tsx";
+import { closeLayer, openLayer } from "../src/shell/shell.vibe";
 import { StartupSignIn, signInShelf } from "../src/startup/signIn.vibe";
 import { asleep, button, closeAll, drawn, later, only, open, openOver, press, underAct, until } from "./alpha.tsx";
 import { accountPlatform, accountScene } from "./fakes/account.ts";
@@ -162,6 +163,10 @@ describe("startup", () => {
     // spec/app/startup/access.md, "The walkthrough shows only for an owner who is set up, with nothing over it, until its last step"
     await until(first.alpha, first.alpha.runtime, Access, (s) => walking(s) && AccessGen.nextKey(s) === "Notifications" && AccessGen.flow(s, "Notifications") === "CanRequest");
     expect(document.body.textContent).toContain("Step 1 of");
+    // spec/app/shell/layers.md, "Back goes first to the layer on top; with no layer, a held phone takes Back and Home and closes nothing; then a screen with a step of its own takes Back; otherwise the shell takes them": a sheet that opens and closes over the walkthrough leaves Back with the page, so Back never leaves Alpha mid-walkthrough
+    await drawn(() => first.alpha.runtime.runPromise(openLayer("walkthrough-sheet", "SheetLayer", true)));
+    await drawn(() => first.alpha.runtime.runPromise(closeLayer("walkthrough-sheet")));
+    expect(document.documentElement.dataset.alphaCanGoBack).toBe("true");
     // spec/app/startup/access.md, "The step's one action asks Android, opens its Settings, or checks again"
     await press("Allow");
     await until(first.alpha, first.alpha.runtime, Access, (s) => AccessGen.flow(s, "Notifications") === "Ready");

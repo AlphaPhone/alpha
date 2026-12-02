@@ -5,8 +5,8 @@ import {
 } from "@repo/ui";
 import type { MapsCard } from "@elizaos/plugin-maps-client";
 import { Effect } from "effect";
-import { FileText } from "lucide-react";
-import { type FormEvent, type ReactNode, memo, useCallback, useId, useMemo } from "react";
+import { FileText, FileWarning } from "lucide-react";
+import { type FormEvent, type ReactNode, memo, useCallback, useDeferredValue, useId, useMemo } from "react";
 import { type Conversation as Talking, Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe";
 import { askable, inFlight, pending } from "../../gen/app__assistant.ts";
 import { useMachine as useConversation } from "../../gen/app__assistant.react.ts";
@@ -27,11 +27,11 @@ import { displayNumber } from "../comms/index.vibe";
 import { handToMaps } from "../maps/handoff.ts";
 import { cardPlaceShown } from "./maps-context.vibe";
 import type { EmailDraftOffer } from "../inbox/handoff.vibe";
-import { useStore } from "../runtime/ui.tsx";
+import { shallow, useStore } from "../runtime/ui.tsx";
 import type { AssistantProps } from "./Assistant.tsx";
-import { freedom, holds } from "./assistant.vibe";
+import { checkAgain, damagedCopyKept, draftCardOf, freedom, holds, itWasSent, keepBoth } from "./assistant.vibe";
 import { EmailDraftReview } from "./EmailDraftReview.tsx";
-import { useMessageRows, useSeen } from "./history.tsx";
+import { HeldConversation, useMessageRows, useSeen } from "./history.tsx";
 import { mapsCardQuery } from "./maps-cards.tsx";
 import { type MediaCard, type MediaNote, MediaReview, namedReviewQuery } from "./media-review.vibe";
 import { holdMessagePress } from "./message-actions.vibe";
@@ -39,7 +39,7 @@ import { ReplyFailure, UntoldSteps } from "./ReplyFailure.tsx";
 import {
   actionsOf, actionUnits, type RecordingSummary, reviewRecordingSummary, saveRecordingSummary, summaryActions, summaryUnits,
 } from "./recording-summary.vibe";
-import { type Attached, type Line, type Seen, Talk } from "./talk.vibe";
+import { type Attached, type Board, type Line, type Seen, Talk } from "./talk.vibe";
 import { replyBlocks } from "./words.ts";
 
 const emptyLines: readonly Line[] = [];
@@ -65,7 +65,8 @@ function turnOf(talking: Talking, label: string, writing: boolean, live: boolean
   return undefined;
 }
 
-function DeviceReview({ runtime, card }: { runtime: AssistantProps["runtime"]; card: MediaCard }) {
+/** A phone step Alpha asks the owner to review, drawn again only when the card changes. */
+const DeviceReview = memo(function DeviceReview({ runtime, card }: { runtime: AssistantProps["runtime"]; card: MediaCard }) {
   const decide = (approve: boolean, confirmation?: "Tap") => void runtime.runPromise(Effect.flatMap(MediaReview, (review) => review.decide(card, approve, confirmation)));
   const deciding = card.decision === "Deciding";
   const unavailable = card.decision === "Unconfirmed";
@@ -111,10 +112,11 @@ function DeviceReview({ runtime, card }: { runtime: AssistantProps["runtime"]; c
         : !textCard && !decisionCard && <Button className="justify-self-end" variant="ghost" disabled={deciding} onClick={() => decide(false)}>Decline</Button>}
     </div>
   );
-}
+});
 
 // spec/app/assistant/cards.md, "The owner reviews the summary before it can be saved"
-function RecordingSummaryReview({ runtime, offer }: { runtime: AssistantProps["runtime"]; offer: RecordingSummary }) {
+/** The summary of a recording for the owner to review before it is saved, drawn again only when the offer or its card changes. */
+const RecordingSummaryReview = memo(function RecordingSummaryReview({ runtime, offer }: { runtime: AssistantProps["runtime"]; offer: RecordingSummary }) {
   const card = useCards(offer.runtime);
   const formId = useId();
   const headingId = useId();
@@ -179,15 +181,57 @@ function RecordingSummaryReview({ runtime, offer }: { runtime: AssistantProps["r
       </SheetContent>
     </Sheet>
   </>;
-}
+});
+
+const recoverKeep = { type: "recover", keep: true } as const;
+const recoverDiscard = { type: "recover", keep: false } as const;
+const retryDraft = { type: "retry" } as const;
+const openDraft = { type: "open" } as const;
+/** What the card about the draft draws of the composer, and which of its answers the rules allow now: never the draft's counts of edits and saves. */
+const draftDrawn = (writing: Writing | undefined) => writing === undefined ? undefined : {
+  slot: writing.slot, unsettled: writing.unsettled, failing: writing.failing,
+  keep: composerAllows(writing, recoverKeep), discard: composerAllows(writing, recoverDiscard), replace: composerAllows(writing, { type: "replaceSaved" }),
+  restore: composerAllows(writing, { type: "restoreSaved" }), retry: composerAllows(writing, retryDraft), reopen: composerAllows(writing, openDraft),
+};
+const draftSeen = (seen: Seen) => ({ saved: seen.saved, mending: seen.mending });
+const readyOf = (talking: Talking | undefined) => talking?.ready === true;
+
+// spec/app/assistant/composer.md, "A damaged slot is recovered on the owner's word"; spec/app/assistant/composer.md, "Retry writes the draft again after storage failed"; spec/app/assistant/composer.md, "The slot is opened when the composer is shown, and opened again after it could not be read"; spec/app/assistant/composer.md, "A message that may already have been sent is checked by itself, and what the read found settles it"
+/** The one card the conversation shows about the draft once Alpha could not settle it by itself; never by the field. It reads only what it draws, so typing never draws it. */
+const DraftCard = memo(function DraftCard({ runtime, board }: { runtime: AssistantProps["runtime"]; board: Board }) {
+  const composer = useComposer(runtime, draftDrawn, shallow);
+  const ready = useConversation(runtime, readyOf).state;
+  const { saved, mending } = useSeen(board, draftSeen);
+  const writing = composer.state;
+  const due = writing === undefined ? undefined : draftCardOf(writing, mending);
+  if (writing === undefined || due === undefined) return null;
+  const button = (label: string, onClick: () => void) => <Button key={label} variant="secondary" size="sm" onClick={onClick}>{label}</Button>;
+  const small = (label: string, offered: boolean, event: ComposerEvent) => offered ? button(label, () => void composer.send(event)) : null;
+  const card = (title: string, actions: ReactNode, children?: ReactNode) => (
+    <AssistantCardFrame key="draft" icon={<FileWarning />} title={title} actions={actions}>{children}</AssistantCardFrame>
+  );
+  if (due === "Damaged") {
+    return card("Your saved draft is damaged", <>{damagedCopyKept() ? small("Keep a copy", writing.keep, recoverKeep) : null}{small("Discard", writing.discard, recoverDiscard)}</>);
+  }
+  if (due === "Unchecked") {
+    return card("This may already have been sent", <>
+      {ready ? button("Check again", () => void runtime.runPromise(checkAgain())) : null}
+      {writing.replace ? button("It was sent", () => void runtime.runPromise(itWasSent())) : null}
+      {writing.restore ? button("Put back in the field", () => void runtime.runPromise(keepBoth())) : null}
+    </>, saved === "" ? undefined : <p className="line-clamp-3 break-words text-muted-foreground">{saved}</p>);
+  }
+  if (due === "Unkept") return card("Alpha cannot keep your draft", small("Try again", writing.retry, retryDraft));
+  return card("Alpha cannot open your draft", small("Try again", writing.reopen, openDraft));
+});
 
 /**
- * Whether the composer reads the same to the transcript: the fields its rows' quote and edit-again guards, a share
- * answer's edit, the turn's check and the conversation's freedom read. Typing changes them only when the box fills or
- * empties or a save of the draft starts or ends, so for most keystrokes the transcript keeps the composer it last drew.
+ * Whether the composer reads the same to the transcript: the fields its rows' quote and edit-again guards and the turn's
+ * check read. Typing changes them only when the box fills or empties, never as a save of the draft starts or lands, so a
+ * keystroke draws the transcript again at most then. Whether the composer holds the conversation, which each save
+ * changes, is read only by the controls that leave it (`HeldConversation`).
  */
 const sameForRows = (before: Writing | undefined, after: Writing | undefined) => before === after || (before !== undefined && after !== undefined
-  && before.slot === after.slot && before.away === after.away && before.editor.text === after.editor.text && before.unsettled === after.unsettled && holds(before) === holds(after));
+  && before.slot === after.slot && before.away === after.away && before.editor.text === after.editor.text && before.unsettled === after.unsettled);
 const whole = (writing: Writing | undefined) => writing;
 /** Whether the turn's reply is still being written: neither settled nor ended. */
 const writingLive = (reply: Parameters<typeof replyLive>[0] | undefined) => reply !== undefined && replyLive(reply);
@@ -206,15 +250,16 @@ interface LiveTranscriptProps extends Pick<AssistantProps, "runtime" | "messageA
   retry: () => void;
   /** Facts from the current screen shown in the transcript. */
   briefing: ReactNode;
-  /** The card about the owner's draft, drawn last whatever the page's state. */
-  standing: ReactNode;
+  /** Whether the card about the owner's draft is drawn, last whatever the page's state: never where another app's bar stands in for Ask Alpha. */
+  draftCard: boolean;
 }
 
 /**
  * The conversation showing, with the reply being written and what stands under it. It reads only what it draws, so a
- * keystroke in the composer, which changes none of it, never draws it again.
+ * keystroke in the composer, which changes none of it, never draws it again. The reply grows at a lower priority than
+ * typing, so a streamed token never holds up a keystroke; a reply put away, or written again from its start, shows at once.
  */
-export const LiveTranscript = memo(function LiveTranscript({ runtime, messageActions, calendarReview, canReadAloud, onPreview, open, interim, retry, briefing, standing }: LiveTranscriptProps) {
+export const LiveTranscript = memo(function LiveTranscript({ runtime, messageActions, calendarReview, canReadAloud, onPreview, open, interim, retry, briefing, draftCard }: LiveTranscriptProps) {
   const conversation = useConversation(runtime);
   const chats = useChats(runtime);
   const writing = useComposer(runtime, whole, sameForRows).state;
@@ -222,9 +267,11 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const writingNow = useReply(runtime, writingLive).state;
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
   const seen = useSeen(board, shownSeen);
-  const replyWords = useMemo(() => replyBlocks(seen.reply, true).words, [seen.reply]);
+  const streamed = useDeferredValue(seen.reply);
+  const reply = seen.reply.startsWith(streamed) ? streamed : seen.reply;
+  const replyWords = useMemo(() => replyBlocks(reply, true).words, [reply]);
   const [talking, shown] = [conversation.state, chats.state];
-  const free = talking && shown && writing ? freedom(talking, writing, shown.chosen) : { replying: true, holding: true };
+  const replying = talking === undefined || inFlight(talking.turn);
   const calendar = useStore(asked);
   const holdMessage = useCallback((held: () => void) => {
     const fiber = runtime.runFork(holdMessagePress(held));
@@ -272,8 +319,19 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
       if (sent._tag !== "Success") void sendChats({ type: "unanswered", question });
     });
   }, [board, runtime, sendChats]);
+  const onOpenLink = messageActions?.openLink;
+  // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined"
+  const writingReply = useMemo(() => replyWords !== "" || seen.replyUntold.length > 0 ? [{
+    id: "reply", author: "alpha", text: replyWords, onOpenLink,
+    ...(seen.replyUntold.length === 0 ? {} : { children: <UntoldSteps untold={seen.replyUntold} /> }),
+  } as const] : [], [onOpenLink, replyWords, seen.replyUntold]);
+  const standing = useMemo(() => draftCard ? <DraftCard runtime={runtime} board={board} /> : undefined, [board, draftCard, runtime]);
+  const returnToOriginal = useCallback(() => {
+    const now = runtime.runSyncExit(Effect.flatMap(ComposerMachine, (machine) => machine.get()));
+    if (now._tag === "Success" && shown !== undefined) void sendChats({ type: "returnToOriginal", ...freedom(replying, holds(now.value), shown.chosen) });
+  }, [replying, runtime, sendChats, shown]);
   const rows = useMessageRows({
-    runtime, board, lines, later, chats: shown, writing, ...free, actions: messageActions, canReadAloud,
+    runtime, board, lines, later, chats: shown, writing, replying, actions: messageActions, canReadAloud,
     settled: Boolean(talking && !inFlight(talking.turn) && !pending(talking)),
     onSettings: settingsAction ? onSettings : undefined,
     onPreview,
@@ -288,12 +346,6 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const readLater = { type: "scroll", around: board.numbered(later ?? "") } as const;
   const told = turnOf(talking, seen.label, replyWords !== "", writingNow);
   const status = writing.unsettled && (told === "checking" || told === "lookLater") ? undefined : told;
-  const onOpenLink = messageActions?.openLink;
-  // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined"
-  const writingReply = replyWords !== "" || seen.replyUntold.length > 0 ? [{
-    id: "reply", author: "alpha", text: replyWords, onOpenLink,
-    ...(seen.replyUntold.length === 0 ? {} : { children: <UntoldSteps untold={seen.replyUntold} /> }),
-  } as const] : [];
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan"
   const mediaCards = seen.media.filter((card) => !talking.context.sensitive && card.asked !== true && card.conversation === shown.chosen && card.revision === talking.context.revision).map((card) => ({
     id: `media ${card.id}`, author: "alpha" as const, text: "", children: <DeviceReview runtime={runtime} card={card} />,
@@ -340,25 +392,27 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const readAgain = failure?.messageId !== undefined && lines.some((line) => line.id === failure.messageId && line.failure === failure.kind);
   const failed = failure === undefined || (readAgain && !liveAddsToHistory(failure.kind, liveFix, failure.waitMs)) ? [] : [{ id: "failure", author: "alpha", text: "", children: <ReplyFailure kind={failure.kind} fix={liveFix} waitMs={failure.waitMs} cutOff={failure.cutOff} live onRetry={retry} onSettings={settingsAction ? onSettings : undefined} /> } as const];
   return (
-    <AssistantTranscript
-      className="flex-1"
-      messages={under(rows.messages)}
-      send={following}
-      messagesAfterLater={rows.messagesAfterLater && under(rows.messagesAfterLater)}
-      holdMessage={open ? holdMessage : undefined}
-      briefing={briefing}
-      liveMessages={[...writingReply, ...failed, ...mediaCards, ...unplacedEmailDrafts, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary]}
-      standing={standing}
-      interim={open && shown.around === 0 && !talking.context.sensitive ? interim : undefined}
-      position={{ page: `${shown.chosen}/${shown.page.ticket}`, around: board.messageId(shown.around), earlier, later }}
-      visible={open}
-      // spec/app/assistant/chats.md, "A conversation made new here shows what it holds while its page is read"
-      status={pageLoading(shown) ? "loading" : shown.page.status === "Failed" ? "failed" : "loaded"}
-      turn={status === undefined ? undefined : { status, label: seen.label === "" ? undefined : seen.label, onCheck: checkable ? () => void conversation.send(check) : undefined }}
-      onRetry={chats.can({ type: "reread" }) ? () => void chats.send({ type: "reread" }) : undefined}
-      onEarlier={earlier !== undefined && chats.can(readEarlier) ? () => void chats.send(readEarlier) : undefined}
-      onLater={later !== undefined && chats.can(readLater) ? () => void chats.send(readLater) : undefined}
-      onReturnToOriginal={chats.can({ type: "returnToOriginal", ...free }) ? () => void chats.send({ type: "returnToOriginal", ...free }) : undefined}
-    />
+    <HeldConversation runtime={runtime}>
+      <AssistantTranscript
+        className="flex-1"
+        messages={under(rows.messages)}
+        send={following}
+        messagesAfterLater={rows.messagesAfterLater && under(rows.messagesAfterLater)}
+        holdMessage={open ? holdMessage : undefined}
+        briefing={briefing}
+        liveMessages={[...writingReply, ...failed, ...mediaCards, ...unplacedEmailDrafts, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary]}
+        standing={standing}
+        interim={open && shown.around === 0 && !talking.context.sensitive ? interim : undefined}
+        position={{ page: `${shown.chosen}/${shown.page.ticket}`, around: board.messageId(shown.around), earlier, later }}
+        visible={open}
+        // spec/app/assistant/chats.md, "A conversation made new here shows what it holds while its page is read"
+        status={pageLoading(shown) ? "loading" : shown.page.status === "Failed" ? "failed" : "loaded"}
+        turn={status === undefined ? undefined : { status, label: seen.label === "" ? undefined : seen.label, onCheck: checkable ? () => void conversation.send(check) : undefined }}
+        onRetry={chats.can({ type: "reread" }) ? () => void chats.send({ type: "reread" }) : undefined}
+        onEarlier={earlier !== undefined && chats.can(readEarlier) ? () => void chats.send(readEarlier) : undefined}
+        onLater={later !== undefined && chats.can(readLater) ? () => void chats.send(readLater) : undefined}
+        onReturnToOriginal={chats.can({ type: "returnToOriginal", replying, holding: false }) ? returnToOriginal : undefined}
+      />
+    </HeldConversation>
   );
 });

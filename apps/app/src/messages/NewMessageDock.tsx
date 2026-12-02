@@ -4,16 +4,16 @@ import type { TelephonySubscription } from "@elizaos/os-bridges";
 import { Button, cn, Input, MessageAttachmentsMenu, MessagePictureChip, Spinner, Textarea } from "@repo/ui";
 import { Effect } from "effect";
 import { ArrowUp, Mic, RefreshCw, Square, X } from "lucide-react";
-import { useRef, useState, type RefObject } from "react";
+import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import type { NewDraft } from "../../gen/app__messages.ts";
 import { useMachine as useComposer } from "../../gen/app__messages__composer.react.ts";
 import { busy, uncertain } from "../../gen/app__messages__sending.ts";
-import { clear, liveCall } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import { useMachine as useVoice } from "../../gen/app__voice.react.ts";
 import { CommsBar } from "../comms/ui.tsx";
 import { addressees, callerInitials, writingTo } from "../comms/index.vibe";
-import { untimed } from "../runtime/index.vibe";
+import { shallow } from "../runtime/ui.tsx";
+import { phoneLook, recorderEvents, recorderLook } from "./bar.ts";
 import { Drafts, attachNewPictures, editNewMessage, handOffNewMessage, messageRecipients, newDraftHeld, requestNewAccess, sameSubscription, sendNewMessage, supported, type NewMessageDraft } from "./composer.vibe";
 import { dictateNewMessage } from "./dictation.vibe";
 import { useNewRecipientTitle } from "./new-recipient.ts";
@@ -40,14 +40,20 @@ interface NewMessageDockProps {
 
 export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textarea, labels, body, saveStatus, textIsSaved, onBody, onFocus, closeContacts, addressing, onRetrySave }: NewMessageDockProps) {
   const composer = useComposer(runtime);
-  const phone = usePhone(runtime);
-  const voice = useVoice(runtime);
+  const phone = usePhone(runtime, phoneLook, shallow);
+  const voice = useVoice(runtime, recorderLook, shallow);
   const [selected, setSelected] = useState<TelephonySubscription>();
   const picturesRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const chooserRevisionRef = useRef<number | undefined>(undefined);
   const state = composer.state;
   const { title } = useNewRecipientTitle(runtime, scope, contactsAllowed);
+  const chooseFile = useCallback((input: HTMLInputElement | null) => {
+    if (!textIsSaved()) return;
+    chooserRevisionRef.current = scope.revision;
+    input?.click();
+  }, [textIsSaved, scope.revision]);
+  const media = useMemo(() => ({ camera: () => chooseFile(cameraRef.current), files: () => chooseFile(picturesRef.current) }), [chooseFile]);
   if (!state || !phone.state) return <CommsBar runtime={runtime} />;
 
   const { visit, recipient, revision, picking } = scope;
@@ -61,18 +67,11 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
   const supportedSend = runtime.runSync(supported(addresses.length, draft.pictures.length));
   const canPicture = editable && saved && !picking && draft.pictures.length < MMS_MAX_ATTACHMENTS && runtime.runSync(supported(1, 1));
   const canSend = saved && hasContent && !addressing && body.length <= MMS_MAX_BODY && (checking || state.sims <= 1 || selected !== undefined)
-    && composer.can({ type: "sendNew", thread: recipient, recipients: addresses.length, visit, revision, supported: supportedSend, clear: clear(phone.state) });
+    && composer.can({ type: "sendNew", thread: recipient, recipients: addresses.length, visit, revision, supported: supportedSend, clear: phone.state.clear });
   const subscriptions = runtime.runSync(Effect.flatMap(Drafts, (store) => store.subscriptions()));
   const recorder = voice.state?.recorder;
   const recording = recorder?.field === "MessagesBar" && recorder.stage !== "Closed";
-  const stop = { type: "stopRecording", now: untimed } as const;
-  const dismiss = { type: "closeRecorder" } as const;
-  const retry = { type: "transcribeAgain", now: untimed } as const;
-  const chooseFile = (input: HTMLInputElement | null) => {
-    if (!textIsSaved()) return;
-    chooserRevisionRef.current = revision;
-    input?.click();
-  };
+  const { retry, discard: dismiss, stop } = recorderEvents;
   return <>
     <div data-alpha-messages-accessories className={cn("flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 text-caption text-muted-foreground empty:hidden", draft.pictures.length > 0 && "pb-1.5")}>
       {(saveStatus === "Saving" || saveStatus === undefined && !saved) && <div className="flex basis-full items-center gap-1.5"><Spinner size="sm" label="Saving draft" /><span>Saving</span></div>}
@@ -104,16 +103,13 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
     <CommsBar runtime={runtime} {...(title ? { person: { label: title, initials: callerInitials(title) } } : {})} closed={recording ? (
       <div data-alpha-composer data-alpha-bar-recorder="" aria-label="Message dictation" role="group" className="flex min-w-0 flex-1 items-center gap-2">
         <span className="min-w-0 flex-1"><span role="status" className="sr-only">{recorder.stage === "Recording" ? "Recording" : recorder.stage === "Recorded" ? "Couldn’t transcribe" : recorder.stage === "Transcribing" ? "Transcribing" : "Starting microphone"}</span></span>
-        {voice.can(retry) && <Button variant="ghost" size="icon" aria-label="Try transcription again" onClick={() => void voice.send(retry)}><RefreshCw /></Button>}
-        {voice.can(dismiss) && <Button variant="ghost" size="icon" aria-label="Discard transcription" onClick={() => void voice.send(dismiss)}><X /></Button>}
-        {voice.can(stop) && <Button size="icon" aria-label="Stop recording" onClick={() => void voice.send(stop)}><Square fill="currentColor" /></Button>}
+        {voice.state?.retry && <Button variant="ghost" size="icon" aria-label="Try transcription again" onClick={() => void voice.send(retry)}><RefreshCw /></Button>}
+        {voice.state?.discard && <Button variant="ghost" size="icon" aria-label="Discard transcription" onClick={() => void voice.send(dismiss)}><X /></Button>}
+        {voice.state?.stop && <Button size="icon" aria-label="Stop recording" onClick={() => void voice.send(stop)}><Square fill="currentColor" /></Button>}
       </div>
     ) : (
       <div data-alpha-composer data-alpha-messages-composer className="flex min-w-0 flex-1 items-center gap-1">
-        <MessageAttachmentsMenu media={canPicture ? {
-          camera: () => chooseFile(cameraRef.current),
-          files: () => chooseFile(picturesRef.current),
-        } : undefined} />
+        <MessageAttachmentsMenu media={canPicture ? media : undefined} />
         <Textarea ref={textarea} rows={1} aria-label={label} placeholder={label} value={body} maxLength={MMS_MAX_BODY} readOnly={!editable}
           onChange={(event) => onBody(event.currentTarget.value)} onFocus={onFocus}
           className="max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 text-body leading-field shadow-none focus-visible:outline-none" />
@@ -131,7 +127,7 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
             const trusted = event.nativeEvent.isTrusted;
             if (textIsSaved()) void closeContacts().then(() => runtime.runPromise(sendNewMessage(visit, revision, selected, trusted)));
           }}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
-        {editable && !liveCall(phone.state) && voice.can({ type: "openRecorder", target: "MessagesBar" }) && <Button variant="ghost" size="icon"
+        {editable && !phone.state.live && voice.state?.dictate && <Button variant="ghost" size="icon"
           aria-label={`Dictate a text to ${addressees(labels) || "them"}`} disabled={!saved} onClick={() => { if (textIsSaved()) void runtime.runPromise(dictateNewMessage(visit, revision)); }}><Mic /></Button>}
       </div>
     )} />

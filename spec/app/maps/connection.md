@@ -214,9 +214,6 @@ Its credits are the world map's own; the cloud and regional maps carry
 their provider's attribution and the provider's disclosure of which
 services receive searches and route points, which the screen shows with
 them.
-Where Cloud refused the account's Maps for want of credits, the world map
-says "Add Alpha Cloud credits" and offers Add credits, which opens Settings
-on the account's billing, beside Retry.
 
 ```quint
 pure def alwaysTheWorldMapStandsInForTheProvider(c: Connection): bool =

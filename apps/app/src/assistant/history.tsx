@@ -1,14 +1,19 @@
 // spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/chats.md, "Story: Reuse words from a message"; spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"
-import { AssistantSearchSheet, Button, type AssistantAttachment, type AssistantMessageProps, type AssistantTranscriptProps } from "@repo/ui";
+import { AssistantConversationHeldContext, AssistantSearchSheet, Button, type AssistantAttachment, type AssistantMessageProps, type AssistantTranscriptProps } from "@repo/ui";
 import type { MapsCard } from "@elizaos/plugin-maps-client";
 import { Effect, type ManagedRuntime } from "effect";
-import { useMemo } from "react";
+import { type ReactNode, memo, useMemo } from "react";
 import { type Readable, shallow, useStore } from "../runtime/ui.tsx";
+import * as Conversation from "../../gen/app__assistant.effect.vibe";
+import { useMachine as useConversation } from "../../gen/app__assistant.react.ts";
 import * as Chats from "../../gen/app__assistant__chats.effect.vibe";
-import type { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
+import { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
 import * as Composer from "../../gen/app__assistant__composer.effect.vibe";
-import type { useMachine as useSearch } from "../../gen/app__assistant__search.react.ts";
+import { useMachine as useComposer } from "../../gen/app__assistant__composer.react.ts";
+import type * as Search from "../../gen/app__assistant__search.effect.vibe";
+import { useMachine as useSearch } from "../../gen/app__assistant__search.react.ts";
 import { isIOS } from "../platform/index.vibe";
+import { freedom, holds } from "./assistant.vibe";
 import type { MessageSelection } from "./message-actions.vibe";
 import { pictureOf } from "./attachments.vibe";
 import { MapsCardView, mapsCardsOf } from "./maps-cards.tsx";
@@ -81,7 +86,6 @@ interface HistoryProps {
   chats: Chats.Chats | undefined;
   writing: Composer.Composer | undefined;
   replying: boolean;
-  holding: boolean;
   settled: boolean;
   canReadAloud: boolean;
   actions?: MessageActions;
@@ -93,8 +97,36 @@ interface HistoryProps {
   onChoose?: (question: string, value: string) => void;
 }
 
-/** Recorded rows and their controls are rebuilt only when their data or available actions change. */
-export function useMessageRows({ runtime, board, lines, later, chats, writing, replying, holding, settled, canReadAloud, actions, onSettings, onPreview, onOpenMaps, onChoose }: HistoryProps): MessageRows {
+/** A row as last built for its line, with what it was built from. */
+const builtRows = new WeakMap<Line, { readonly from: readonly unknown[]; readonly row: HistoryRow }>();
+
+/** The row `build` makes for `line` from `from`, or the one it made before from the same, so a row whose line and controls stayed as they were is not drawn again. @throws {never} */
+function rowFor(line: Line, from: readonly unknown[], build: () => HistoryRow): HistoryRow {
+  const known = builtRows.get(line);
+  if (known !== undefined && shallow(known.from, from)) return known.row;
+  const row = build();
+  builtRows.set(line, { from, row });
+  return row;
+}
+
+/** Whether the composer holds the conversation showing, as a draft that is not yet kept does; nothing known yet holds it. */
+export const heldOf = (writing: Composer.Composer | undefined) => writing === undefined || holds(writing);
+const chosenOf = (chats: Chats.Chats | undefined) => chats?.chosen;
+
+// spec/app/assistant/chats.md, "Story: Find my conversations"
+/**
+ * Whether the composer holds the conversation showing, for the controls that would leave it: a fork, and the way back to
+ * the original. It is read here alone and given only to those controls as they are drawn, so the save of each keystroke
+ * draws no message again.
+ */
+export function HeldConversation({ runtime, children }: { runtime: ManagedRuntime.ManagedRuntime<Chats.Machine | Composer.Machine, unknown>; children: ReactNode }) {
+  const chosen = useChats(runtime, chosenOf).state ?? 0;
+  const held = useComposer(runtime, heldOf).state;
+  return <AssistantConversationHeldContext value={freedom(false, held, chosen).holding}>{children}</AssistantConversationHeldContext>;
+}
+
+/** Recorded rows and their controls are rebuilt only when their data or available actions change, and a row is kept for its line while neither does. */
+export function useMessageRows({ runtime, board, lines, later, chats, writing, replying, settled, canReadAloud, actions, onSettings, onPreview, onOpenMaps, onChoose }: HistoryProps): MessageRows {
   const prepared = useMemo(() => lines.map((line) => {
     const seenCards = new Map<string, number>();
     const cards = (line.mine ? [] : mapsCardsOf(line.text).cards).map((card) => {
@@ -113,6 +145,11 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
     if (!chats || !writing || prepared.length === 0) return empty;
     const chat = (event: Chats.Event, isCurrent?: (state: Chats.Chats) => boolean) => void runtime.runPromiseExit(Effect.flatMap(Chats.Machine, (machine) => machine.send(event, isCurrent)));
     const compose = (event: Composer.Event) => void runtime.runPromiseExit(Effect.flatMap(Composer.Machine, (machine) => machine.send(event)));
+    const here = (current: Chats.Chats) => current.chosen === chats.chosen && current.page.ticket === chats.page.ticket;
+    const forkAt = (message: number) => {
+      const now = runtime.runSyncExit(Effect.flatMap(Composer.Machine, (machine) => machine.get()));
+      if (now._tag === "Success") chat({ type: "fork", message, ...freedom(replying, holds(now.value), chats.chosen) }, here);
+    };
     const messages: HistoryRow[] = [];
     const messagesAfterLater: HistoryRow[] = [];
     let pastLater = false;
@@ -127,63 +164,88 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
       const live = !line.mine && message > 0 && message === chats.messages && !replying;
       const open = live && onOpenMaps !== undefined && Chats.enabled(chats, { type: "openedMaps", message }) ? onOpenMaps : undefined;
       const recorded = message > 0 && settled;
-      const selection = { conversation: chats.chosen, page: chats.page.ticket, message };
       const blank = text.trim() === "";
       const copy = actions?.copy;
       const addToEmail = actions?.useInEmail;
-      const fork = { type: "fork", message, replying, holding } as const;
       const quote = { type: "quote", message, recorded } as const;
       const editAgain = { type: "editAgain", message, mine: line.mine, recorded } as const;
       const readAloud = { type: "readAloud", message, mine: line.mine } as const;
       const reading = actions?.reading;
       const stopReading = reading !== undefined && reading.message === message && Chats.enabled(chats, readAloud) ? reading.stop : undefined;
       const previous = prepared[at - 1]?.line;
-      rows.push({
-        id: line.id,
-        author: line.mine ? "owner" : "alpha",
-        text: line.notice === undefined ? text : noticeText(line.notice, previous?.mine === true),
-        attachments: line.attachments?.map(chip),
-        quote: line.quote === undefined ? undefined : wordsOf({ mine: false, text: line.quote }),
-        children: line.notice !== undefined || cards.length === 0 && choices.length === 0 && line.failure === undefined && untold.length === 0 ? undefined : <>
-          {cards.map(({ key, card }) => <MapsCardView key={key} card={card} settled={!live} onOpen={open === undefined ? undefined : () => open(card, message)} />)}
-          {live && onChoose !== undefined ? choices.map((choice) => (
-            <div key={choice.id} className="flex flex-wrap gap-2">
-              {choice.options.map((option) => <Button key={option.value} variant="secondary" size="sm" onClick={() => onChoose(choice.id, option.value)}>{option.label}</Button>)}
-            </div>
-          )) : null}
-          <UntoldSteps untold={untold} />
-          {line.failure === undefined ? null : <ReplyFailure kind={line.failure} onSettings={onSettings} />}
-        </>,
-        onFork: !isIOS() && recorded && Chats.enabled(chats, fork) ? () => chat(fork, (current) => current.chosen === chats.chosen && current.page.ticket === chats.page.ticket) : undefined,
-        onQuote: Composer.enabled(writing, quote) ? () => compose(quote) : undefined,
-        onCopy: copy && Chats.copyableText(recorded, blank) ? () => copy(selection) : undefined,
-        onUseInEmail: addToEmail && Chats.textForEmail(recorded, blank, line.mine) ? () => addToEmail(selection) : undefined,
-        onEditAgain: Composer.enabled(writing, editAgain) ? () => { board.type(line.text); compose(editAgain); } : undefined,
-        onOpenLink: actions?.openLink,
-        onReadAloud: stopReading ?? (canReadAloud && recorded && !blank && Chats.enabled(chats, readAloud) ? () => chat(readAloud) : undefined),
-        readAloudActive: stopReading !== undefined,
-        onPreview: onPreview && line.attachments?.length ? (id) => {
-          const file = line.attachments?.find((one) => one.id === id);
-          if (file) onPreview(file);
-        } : undefined,
-      });
+      // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
+      const asked = live && onChoose !== undefined ? choices.filter((choice) => Chats.enabled(chats, { type: "answerQuestion", question: choice.id })) : [];
+      const forkable = !isIOS() && recorded && Chats.enabled(chats, { type: "fork", message, replying, holding: false });
+      const quotable = Composer.enabled(writing, quote);
+      const editable = Composer.enabled(writing, editAgain);
+      const copyable = copy !== undefined && Chats.copyableText(recorded, blank);
+      const emailable = addToEmail !== undefined && Chats.textForEmail(recorded, blank, line.mine);
+      const readable = canReadAloud && recorded && !blank && Chats.enabled(chats, readAloud);
+      rows.push(rowFor(line, [
+        text, previous?.mine === true, live, open, onChoose, asked.map((choice) => choice.id).join("\n"), onSettings, chats.chosen, chats.page.ticket, message,
+        forkable, quotable, editable, copyable && copy, emailable && addToEmail, actions?.openLink, stopReading, readable, onPreview,
+      ], () => {
+        const selection = { conversation: chats.chosen, page: chats.page.ticket, message };
+        return {
+          id: line.id,
+          author: line.mine ? "owner" : "alpha",
+          text: line.notice === undefined ? text : noticeText(line.notice, previous?.mine === true),
+          attachments: line.attachments?.map(chip),
+          quote: line.quote === undefined ? undefined : wordsOf({ mine: false, text: line.quote }),
+          children: line.notice !== undefined || cards.length === 0 && choices.length === 0 && line.failure === undefined && untold.length === 0 ? undefined : <>
+            {cards.map(({ key, card }) => <MapsCardView key={key} card={card} settled={!live} onOpen={open === undefined ? undefined : () => open(card, message)} />)}
+            {onChoose === undefined ? null : asked.map((choice) => (
+              <div key={choice.id} className="flex flex-wrap gap-2">
+                {choice.options.map((option) => <Button key={option.value} variant="secondary" size="sm" onClick={() => onChoose(choice.id, option.value)}>{option.label}</Button>)}
+              </div>
+            ))}
+            <UntoldSteps untold={untold} />
+            {line.failure === undefined ? null : <ReplyFailure kind={line.failure} onSettings={onSettings} />}
+          </>,
+          onFork: forkable ? () => forkAt(message) : undefined,
+          onQuote: quotable ? () => compose(quote) : undefined,
+          onCopy: copyable ? () => copy(selection) : undefined,
+          onUseInEmail: emailable ? () => addToEmail(selection) : undefined,
+          onEditAgain: editable ? () => { board.type(line.text); compose(editAgain); } : undefined,
+          onOpenLink: actions?.openLink,
+          onReadAloud: stopReading ?? (readable ? () => chat(readAloud) : undefined),
+          readAloudActive: stopReading !== undefined,
+          onPreview: onPreview && line.attachments?.length ? (id) => {
+            const file = line.attachments?.find((one) => one.id === id);
+            if (file) onPreview(file);
+          } : undefined,
+        };
+      }));
     }
     return { messages, messagesAfterLater: messagesAfterLater.length === 0 ? undefined : messagesAfterLater };
-  }, [actions, board, canReadAloud, chats, holding, later, onChoose, onOpenMaps, onPreview, onSettings, prepared, replying, runtime, settled, writing]);
+  }, [actions, board, canReadAloud, chats, later, onChoose, onOpenMaps, onPreview, onSettings, prepared, replying, runtime, settled, writing]);
 }
 
 // spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"
-/** Search over every conversation, in its sheet over Ask Alpha. */
-export function HistorySheets({ chats, search, seen, free, returnSearchFocus }: {
-  chats: ReturnType<typeof useChats>;
-  search: ReturnType<typeof useSearch>;
-  seen: Pick<Seen, "hits" | "titles">;
-  free: { replying: boolean; holding: boolean };
+/** The board's words search shows: the hits found and the conversations' names. */
+const hitsSeen = (seen: Seen) => ({ hits: seen.hits, titles: seen.titles });
+const replyingOf = (talking: Conversation.Conversation | undefined) => talking === undefined || Conversation.inFlight(talking.turn);
+const unread = () => false;
+
+/**
+ * Search over every conversation, in its sheet over Ask Alpha. It reads what it shows itself, so it is drawn again only
+ * when that changes, and whether the composer holds the conversation only while the sheet is open, so typing under a
+ * closed sheet never draws it.
+ */
+export const HistorySheets = memo(function HistorySheets({ runtime, board, returnSearchFocus }: {
+  runtime: ManagedRuntime.ManagedRuntime<Chats.Machine | Composer.Machine | Search.Machine | Conversation.Machine, unknown>;
+  board: Board;
   returnSearchFocus: () => void;
 }) {
-  const shown = chats.state;
+  const search = useSearch(runtime);
   const finding = search.state;
-  return shown && finding ? (
+  const chosen = useChats(runtime, chosenOf).state;
+  const replying = useConversation(runtime, replyingOf).state;
+  const held = useComposer(runtime, finding?.open === true ? heldOf : unread).state;
+  const seen = useSeen(board, hitsSeen);
+  if (chosen === undefined || finding === undefined) return null;
+  const free = freedom(replying, held, chosen);
+  return (
     <AssistantSearchSheet
       open={finding.open}
       onReturnFocus={returnSearchFocus}
@@ -200,10 +262,10 @@ export function HistorySheets({ chats, search, seen, free, returnSearchFocus }: 
         onOpenHit: (id) => {
           const hit = seen.hits[Number(id) - 1];
           if (hit === undefined) return;
-          const open = { type: "openHit", hit: Number(id), conversation: hit.conversation, message: hit.message, here: hit.conversation === shown.chosen, ...free } as const;
+          const open = { type: "openHit", hit: Number(id), conversation: hit.conversation, message: hit.message, here: hit.conversation === chosen, ...free } as const;
           if (search.can(open)) void search.send(open);
         },
       }}
     />
-  ) : null;
-}
+  );
+});
