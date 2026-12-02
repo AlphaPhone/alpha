@@ -332,6 +332,8 @@ function signInActions(flow: SignInFlow) {
     const receipt = tryPromise(() => signInAccounts().start({ method: "google", environment: CLOUD_ENVIRONMENT }))
       catch () => undefined
     return try flow.exclusive(effect {
+      const current = try flow.signIn.get()
+      if (current.step !== "Browser" || !current.tab.open || current.tab.number !== activeTab) return false
       return try applyReceipt(receipt, undefined, activeTab, true)
     })
   }
