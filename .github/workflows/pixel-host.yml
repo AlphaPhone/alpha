@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       snapshot:
-        description: A new reviewed AOSP input snapshot's name, when the Pixel source lock moved (otherwise the newest host image's inputs are kept)
+        description: Explicit alternate snapshot name (otherwise use the reviewed inputs.json)
         required: false
         type: string
       snapshot_id:
@@ -57,7 +57,7 @@ jobs:
     if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 355
-    environment: release
+    environment: pixel-build
     concurrency:
       group: alpha-pixel-host-bake
       queue: max
@@ -111,7 +111,7 @@ jobs:
     if: needs.bake.outputs.ready == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 345
-    environment: release
+    environment: pixel-build
     permissions:
       contents: read
       id-token: write
@@ -153,6 +153,6 @@ jobs:
           IMAGE_ID: ${{ needs.finish.outputs.image_id || needs.bake.outputs.image_id }}
         run: |
           set -euo pipefail
-          [[ "$IMAGE" =~ ^https://www\.googleapis\.com/compute/v1/projects/alpha-aosp-lab-20261024/global/images/alpha-pixel-[0-9a-f]{40}$ && "$IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$IMAGE" =~ ^https://www\.googleapis\.com/compute/v1/projects/alpha-aosp-lab-20261024/global/images/alpha-pixel-builder-[0-9a-f]{40}$ && "$IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
           printf 'image=%s\nimage_id=%s\n' "$IMAGE" "$IMAGE_ID" >> "$GITHUB_OUTPUT"
           printf 'Pixel release host `%s` (ID %s).\n' "${IMAGE##*/}" "$IMAGE_ID" >> "$GITHUB_STEP_SUMMARY"

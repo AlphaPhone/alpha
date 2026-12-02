@@ -2,9 +2,14 @@
 set -euo pipefail
 project=alpha-aosp-lab-20261024
 zone=us-east1-b
-family=alpha-pixel-release
+family=alpha-pixel-builder
 where=(--project="$project" --zone="$zone")
 here=$(cd "$(dirname "$0")" && pwd)
+if [[ "${1:-}" == bake-signer ]]; then
+  [[ -z "${GITHUB_ACTIONS:-}" && "${2:-}" =~ ^[0-9a-f]{40}$ ]]
+  export GITHUB_SHA=$2 GITHUB_RUN_ID="$(date -u +%s)$RANDOM" GITHUB_RUN_ATTEMPT=1
+  git diff --quiet "$GITHUB_SHA" -- infra/pixel-release/image .github/actions/pixel-vm
+fi
 [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
 
 have() {
@@ -41,17 +46,16 @@ publish() {
   emit image_id "$(jq -er .id <<< "$1")"
 }
 
-inherit() {
-  local previous alpha ubuntu
-  previous=$(gcloud compute images describe-from-family "$family" --project="$project" --format=json)
-  [[ $(jq -er .description <<< "$previous") =~ ^Pixel\ release\ host:\ Alpha\ ([0-9a-f]{40}),\ source\ snapshot\ ([1-9][0-9]*),\ OTA\ tools\ ([0-9a-f]{64}) ]]
+builder_inputs() {
+  local lock=$1 previous desc alpha ubuntu
+  previous=$(gcloud compute images list --project="$project" --filter="family=$family AND status=READY" --sort-by=~creationTimestamp --limit=1 --format=json)
+  if [[ "$(jq -er length <<< "$previous")" == 0 ]]; then return; fi
+  desc=$(jq -er '.[0] | select(.name|test("^alpha-pixel-builder-[0-9a-f]{40}$")) | .description' <<< "$previous")
+  [[ "$desc" =~ ^Pixel\ release\ host:\ Alpha\ ([0-9a-f]{40}),\ source\ snapshot\ ([1-9][0-9]*),\ OTA\ tools\ ([0-9a-f]{64}), ]]
   alpha=${BASH_REMATCH[1]} SNAPSHOT_ID=${BASH_REMATCH[2]} OTATOOLS_SHA256=${BASH_REMATCH[3]}
   have "$alpha"
-  [[ "$(source_lock "$alpha")" == "$1" ]] || {
-    echo "The Pixel source lock moved since $(jq -er .name <<< "$previous"): prepare a new input snapshot and OTA tools, then dispatch pixel-host with them" >&2
-    exit 1
-  }
-  if [[ $(jq -er .description <<< "$previous") =~ ,\ Ubuntu\ (ubuntu-2404-[a-z0-9-]+)\ ([1-9][0-9]*), ]]; then
+  if [[ "$(source_lock "$alpha")" != "$lock" ]]; then SNAPSHOT_ID= OTATOOLS_SHA256=; return; fi
+  if [[ "$desc" =~ ,\ Ubuntu\ (ubuntu-2404-[a-z0-9-]+)\ ([1-9][0-9]*), ]]; then
     UBUNTU_IMAGE=${BASH_REMATCH[1]} UBUNTU_IMAGE_ID=${BASH_REMATCH[2]}
   else
     ubuntu=$(gcloud compute images describe-from-family ubuntu-2404-lts-amd64 --project=ubuntu-os-cloud --format=json)
@@ -76,17 +80,36 @@ resolve() {
   recipe=$(git rev-parse "$GITHUB_SHA:infra/pixel-release/image")
   guest=$(git rev-parse "$GITHUB_SHA:.github/actions/pixel-vm/guest.sh")
   locks=$(for commit in "${commits[@]}"; do git rev-parse "$commit:pnpm-lock.yaml"; done | LC_ALL=C sort -u)
-  if [[ -z "${SNAPSHOT_ID:-}${SNAPSHOT:-}${OTATOOLS_SHA256:-}${UBUNTU_IMAGE:-}${UBUNTU_IMAGE_ID:-}" ]]; then inherit "$lock"; fi
+  if [[ -z "${SNAPSHOT_ID:-}${SNAPSHOT:-}${OTATOOLS_SHA256:-}${UBUNTU_IMAGE:-}${UBUNTU_IMAGE_ID:-}" ]]; then
+    if [[ "${1:-}" != signer ]]; then builder_inputs "$lock"; fi
+  fi
+  if [[ -z "${SNAPSHOT_ID:-}${SNAPSHOT:-}${OTATOOLS_SHA256:-}${UBUNTU_IMAGE:-}${UBUNTU_IMAGE_ID:-}" ]]; then
+    local inputs
+    inputs=$(git show "$GITHUB_SHA:infra/pixel-release/image/inputs.json")
+    [[ "$(jq -er .sourceLockSha256 <<< "$inputs")" == "$lock" ]] || {
+      echo "Review the new Pixel physical source snapshot in infra/pixel-release/image/inputs.json" >&2
+      exit 1
+    }
+    UBUNTU_IMAGE=$(jq -er .ubuntu <<< "$inputs")
+    UBUNTU_IMAGE_ID=$(jq -er .ubuntuId <<< "$inputs")
+    SNAPSHOT=$(jq -er .snapshot <<< "$inputs")
+    SNAPSHOT_ID=$(jq -er .snapshotId <<< "$inputs")
+    OTATOOLS_SHA256=$(jq -er .tools <<< "$inputs")
+  fi
   [[ "$UBUNTU_IMAGE" =~ ^ubuntu-2404-[a-z0-9-]+$ && "$UBUNTU_IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
   [[ "$SNAPSHOT" =~ ^[a-z][a-z0-9-]+$ && "$SNAPSHOT_ID" =~ ^[1-9][0-9]*$ && "$OTATOOLS_SHA256" =~ ^[0-9a-f]{64}$ ]]
   key=$(printf '%s\n' alpha-pixel-host/v1 "ubuntu $UBUNTU_IMAGE_ID" "snapshot $SNAPSHOT_ID" "otatools $OTATOOLS_SHA256" \
     "sourcelock $lock" "eliza $sdk" "node $node" "pnpm $pm" "recipe $recipe" "guest $guest" $locks | sha256sum | cut -d' ' -f1)
-  image="alpha-pixel-${key:0:40}"
-  emit plan "$(jq -cn --arg key "$key" --arg image "$image" --arg ubuntu "$UBUNTU_IMAGE" --arg ubuntuId "$UBUNTU_IMAGE_ID" \
+  image="alpha-pixel-builder-${key:0:40}"
+  if [[ "${1:-}" == signer ]]; then
+    [[ -z "${GITHUB_ACTIONS:-}" && ${#commits[@]} == 1 ]]
+    image="alpha-pixel-signer-${GITHUB_SHA:0:40}"
+  fi
+  emit plan "$(jq -cn --arg key "$key" --arg image "$image" --arg role "${1:-build}" --arg ubuntu "$UBUNTU_IMAGE" --arg ubuntuId "$UBUNTU_IMAGE_ID" \
     --arg snapshot "$SNAPSHOT" --arg snapshotId "$SNAPSHOT_ID" --arg tools "$OTATOOLS_SHA256" --arg commits "${commits[*]}" \
-    '{$key, $image, $ubuntu, $ubuntuId, $snapshot, $snapshotId, $tools, $commits,
+    '{$key, $image, $role, $ubuntu, $ubuntuId, $snapshot, $snapshotId, $tools, $commits,
       description: "Pixel release host: Alpha \(env.GITHUB_SHA), source snapshot \($snapshotId), OTA tools \($tools), Ubuntu \($ubuntu) \($ubuntuId), key \($key)"}')"
-  if found=$(existing "$image" "$key"); then publish "$found"; fi
+  if [[ "${1:-}" != signer ]] && found=$(existing "$image" "$key"); then publish "$found"; fi
 }
 
 start() {
@@ -107,14 +130,14 @@ start() {
     --subnet=alpha-pixel-bake --no-address --no-service-account --no-scopes --shielded-secure-boot \
     --no-restart-on-failure --max-run-duration=12h --instance-termination-action=DELETE \
     --labels="alpha-pixel-bake=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-    --metadata="block-project-ssh-keys=TRUE,enable-oslogin=TRUE,enable-guest-attributes=TRUE,alpha-commits=$(plan .commits),alpha-tools-sha=$(plan .tools)" \
+    --metadata="block-project-ssh-keys=TRUE,enable-oslogin=TRUE,enable-guest-attributes=TRUE,alpha-commits=$(plan .commits),alpha-tools-sha=$(plan .tools),alpha-image-role=$(plan .role)" \
     --metadata-from-file="startup-script=$here/provision.sh"
   test "$(gcloud compute disks describe "$name" "${where[@]}" --format='value(sourceImageId)')" = "$(plan .ubuntuId)"
 }
 
 prune() {
   gcloud compute images list --project="$project" --filter="family=$family" --sort-by=~creationTimestamp --format=json |
-    jq -r --arg keep "$(date -u -d '-2 days' +%FT%T)" '.[3:][] | select(.creationTimestamp < $keep and (.name | startswith("alpha-pixel-"))) | .name' |
+    jq -r --arg keep "$(date -u -d '-2 days' +%FT%T)" '.[3:][] | select(.creationTimestamp < $keep and (.name | test("^alpha-pixel-builder-[0-9a-f]{40}$"))) | .name' |
     while read -r old; do gcloud compute images delete "$old" --project="$project" --quiet; done
 }
 
@@ -128,7 +151,12 @@ finish() {
   done
   if [[ "$state" != ready ]]; then emit ready false; exit 0; fi
   gcloud compute instances stop "$name" "${where[@]}" --quiet
-  if ! gcloud compute images describe "$(plan .image)" --project="$project" --format='value(id)' >/dev/null 2>&1; then
+  local family=$family
+  if [[ "$(plan .role)" == signer ]]; then
+    [[ -z "${GITHUB_ACTIONS:-}" && "$(plan .image)" == "alpha-pixel-signer-$GITHUB_SHA" ]]
+    family=alpha-pixel-signer
+  fi
+  if [[ "$(plan .role)" == signer ]] || ! gcloud compute images describe "$(plan .image)" --project="$project" --format='value(id)' >/dev/null 2>&1; then
     gcloud compute images create "$(plan .image)" --project="$project" --source-disk="$name" --source-disk-zone="$zone" \
       --family="$family" --description="$(plan .description)"
   fi
@@ -138,9 +166,13 @@ finish() {
     sleep 30
   done
   [[ -n "$found" ]] || { echo "Image $(plan .image) never became READY with key $(plan .key)" >&2; exit 1; }
+  if [[ "$(plan .role)" == signer ]]; then
+    disk_id=$(gcloud compute disks describe "$name" "${where[@]}" --format='value(id)')
+    [[ "$disk_id" =~ ^[1-9][0-9]*$ && "$(jq -er .sourceDiskId <<< "$found")" == "$disk_id" ]]
+  fi
   publish "$found"
   emit ready true
-  prune
+  if [[ "$(plan .role)" == build ]]; then prune; fi
 }
 
 clean() {
@@ -151,10 +183,29 @@ clean() {
   return "$result"
 }
 
+bake_signer() (
+  local record name
+  record=$(mktemp)
+  export GITHUB_OUTPUT=$record
+  resolve signer
+  export PIXEL_HOST_PLAN
+  PIXEL_HOST_PLAN=$(sed -n 's/^plan=//p' "$record")
+  name="alpha-pixel-bake-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+  trap 'clean "$name"; rm -f "$record"' EXIT
+  count=$(gcloud compute images list --project="$project" --filter="name=$(plan .image)" --format=json | jq -er length)
+  [[ "$count" == 0 ]] || { echo "An image already exists at $(plan .image); verify the original owner bake receipt" >&2; exit 1; }
+  printf 'Owner bake VM %s, signer %s, snapshot %s\n' "$name" "$(plan .image)" "$(plan .snapshotId)" >&2
+  start
+  finish "$name" 42000
+  grep -qx 'ready=true' "$record"
+  gcloud compute images describe "$(plan .image)" --project="$project" --format='json(id,selfLink,sourceDiskId,creationTimestamp,status,description)'
+)
+
 case "${1:-}" in
   resolve) resolve ;;
+  bake-signer) bake_signer ;;
   start) start ;;
   wait) finish "$2" "$3" ;;
   clean) clean "$2" ;;
-  *) echo 'Usage: bake.sh resolve | start | wait MACHINE SECONDS | clean MACHINE' >&2; exit 2 ;;
+  *) echo 'Usage: bake.sh resolve | bake-signer ENROLLED_COMMIT | start | wait MACHINE SECONDS | clean MACHINE' >&2; exit 2 ;;
 esac

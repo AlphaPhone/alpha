@@ -690,8 +690,9 @@ file.write_text(json.dumps(state))
     const archive = join(directory, "candidate.zip");
     let buildAttempt = "1";
     let controller = sha;
+    let signerProduct = sha;
     const invoke = (...args: string[]) => execFileSync("python3", [place("../../scripts/ci/app_update_producer.py"), ...args], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: controller, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: buildAttempt, GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: controller, PIXEL_SOURCE: signerProduct, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: buildAttempt, GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
     });
     const register = (run = "20", attempt = "1") => invoke("launcher-register", run, attempt).trim();
     const resume = () => invoke("launcher-resume", "30", "1");
@@ -753,6 +754,16 @@ file.write_text(json.dumps(state))
     save(published);
     expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: sha });
     // spec/release/index.md, "The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies": a launcher whose Pixel inputs moved since builds on the newest green main commit that matches the controller.
+    signerProduct = osSource;
+    const signerDelivery = write(directory, "signer-delivery.json", { number: 1410, candidateRunId: 40, unsignedCandidate: unsignedReceipt });
+    const verifySigner = (): unknown => JSON.parse(invoke("launcher-pixel-signing-source", signerDelivery, "release", "", ""));
+    save({ ...published, canReadDrafts: false, ciRuns: [osCI] });
+    expect(verifySigner()).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    signerProduct = controller;
+    expect(verifySigner).toThrow(/admitted Pixel product and successful main CI differ/);
+    signerProduct = osSource;
+    save({ ...published, canReadDrafts: false, ciRuns: [] });
+    expect(verifySigner).toThrow(/has no successful main push CI/);
     const olderPin = { "eliza.lock.json": { sha: "older pin" }, "apps/app/aosp/pixel10a-enrollment.json": null };
     save({ ...published, pixelInputs: { [sha]: olderPin }, ciRuns: [osCI] });
     expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: osSource });
