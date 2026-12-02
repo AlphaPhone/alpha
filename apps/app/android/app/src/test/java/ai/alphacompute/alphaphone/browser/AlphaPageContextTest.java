@@ -60,4 +60,12 @@ public final class AlphaPageContextTest {
   assertFalse(AlphaPageContext.hasReadableContent(AlphaPageContext.accept(new JSONObject("{\"withheld\":\"unreadable\"}"))));
   assertFalse(AlphaPageContext.hasReadableContent(null));
  }
+
+ @Test public void extractionScriptChecksMissingRootBeforeQueryingArticles() {
+  int rootGuard = AlphaPageContext.SCRIPT.indexOf("if(!root)return {withheld:'unreadable'};");
+  int articleQuery = AlphaPageContext.SCRIPT.indexOf("root.querySelectorAll('article')");
+  assertTrue("missing root guard", rootGuard >= 0);
+  assertTrue("missing article query", articleQuery >= 0);
+  assertTrue("root guard must run before root.querySelectorAll", rootGuard < articleQuery);
+ }
 }

@@ -165,9 +165,9 @@ public final class AlphaPageContext {
     // The main content: one main region, else one article, else the body.
     const regions=[...document.querySelectorAll('main,[role="main"]')].filter(shown);
     let root=regions.length===1?regions[0]:document.body;
+    if(!root)return {withheld:'unreadable'};
     const articles=[...root.querySelectorAll('article')].filter(shown);
     if(articles.length===1&&(articles[0].textContent||'').length>600)root=articles[0];
-    if(!root)return {withheld:'unreadable'};
     const scrolled=scrollY>8,height=innerHeight;
     let out='',nodes=0,truncated=false,anchor;
     const push=v=>{out+=v;if(out.length>RAW_MAX){truncated=true;return false;}return true;};

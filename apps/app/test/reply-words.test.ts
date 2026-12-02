@@ -80,4 +80,28 @@ describe("a Maps card's search handed to Maps", () => {
     expect([onItsWay, refused, taken, unoffered, handedQuery(), woken]).toEqual([[undefined, undefined], "coffee shops", undefined, "tea", undefined, 7]);
     stop();
   });
+
+  it("derives a Maps search query for place, places, route, handoff and locate cards (spec/app/maps/index.md, \"A map card in the conversation opens its place on the phone's map once Maps is on screen, never over navigation\")", async () => {
+    const { mapsCardQuery } = await import("../src/assistant/maps-cards.tsx");
+    const place = { name: "Ferry Building", latitude: 37.7955, longitude: -122.3937, provider: "osm", providerPlaceId: "p1", formattedAddress: "1 Ferry Building, San Francisco, CA", categories: [] };
+    const bare = { ...place, name: "Golden Gate Park", formattedAddress: "San Francisco, CA" };
+    const origin = { ...place, name: "SFO", formattedAddress: "San Francisco, CA" };
+    expect([
+      mapsCardQuery({ kind: "place", place, attribution: "OSM" }),
+      mapsCardQuery({ kind: "place", place: bare, attribution: "OSM" }),
+      mapsCardQuery({ kind: "places", query: "ramen", places: [place], nextCursor: null, attribution: "OSM" }),
+      mapsCardQuery({ kind: "route", origin, destination: bare, travelMode: "drive", distanceMeters: 1000, durationSeconds: 300, warnings: [], attribution: "OSM" }),
+      mapsCardQuery({ kind: "handoff", handoffKind: "navigate", place: bare, geoUri: "geo:37.7955,-122.3937", appleMapsUri: "https://maps.apple.com/?ll=37.7955,-122.3937", webUri: "https://maps.example/p" }),
+      mapsCardQuery({ kind: "locate", intent: "place-near", prompt: "Where?", query: "coffee shops" }),
+      mapsCardQuery({ kind: "locate", intent: "route-origin", prompt: "Where?", destination: bare }),
+    ]).toEqual([
+      "1 Ferry Building, San Francisco, CA",
+      "Golden Gate Park, San Francisco, CA",
+      "ramen",
+      "Golden Gate Park, San Francisco, CA",
+      "Golden Gate Park, San Francisco, CA",
+      "coffee shops",
+      "Golden Gate Park, San Francisco, CA",
+    ]);
+  });
 });

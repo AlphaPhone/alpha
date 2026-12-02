@@ -17,6 +17,8 @@ import { Machine as Offering } from "../gen/app__inbox__suggestion.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { Views } from "../src/assistant/views.vibe";
+import { runBrowserControl } from "../src/browser/agent.vibe";
 import { Pages, inputOf } from "../src/browser/browser.vibe";
 import browser from "../src/browser/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
@@ -27,6 +29,7 @@ import { say } from "../src/notices/toasts.vibe";
 import { TabHost } from "../src/platform/browser.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open, pick, press, pressOnTop, readInboxFirst, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
+import { publish } from "./fakes/platform.ts";
 import { scene } from "./fakes/scene.ts";
 import { askedPage, textReview } from "./fakes/text-review.ts";
 
@@ -1328,5 +1331,117 @@ describe("The Browser on a phone", () => {
       await press("Library, bookmarks and history");
     });
     await assertInertWhile("Switcher", () => press(/^Tabs,/));
+  });
+
+  it(`Handles BROWSER_BACK, BROWSER_FORWARD, BROWSER_RELOAD view-interact commands on the observed tab and refuses stale revisions (spec/app/browser/address.md, "Back and forward move through the tab's own pages")`, async () => {
+    const { alpha, asking, runtime, world } = await askingOnBrowser();
+    const tab = selectedTab(runtime);
+    const page = selectedPage(runtime, tab);
+    layOutNativePage(new DOMRect(0, 64, 412, 700));
+    await go("news.example/on-device-agents");
+    await until(alpha, page, Page, (p) => p.phase === "Shown");
+    await go("enclave.example/keys-in-hardware");
+    await until(alpha, page, Page, (p) => p.phase === "Shown" && p.behind === 1);
+
+    const clientId = asking.runSync(Effect.map(Views, (views) => views.clientId));
+    await vi.waitFor(() => expect([...world.platform.listening].some((one) => one.topic === "view" && one.clientId === clientId)).toBe(true));
+    const host = runtime.runSync(Effect.map(TabHost, (h) => h));
+    const selection = host.session.selection(`tab${tab}`);
+    expect(selection).toBeDefined();
+
+    const sendCommand = (requestId: string, subaction: "back" | "forward" | "reload", observedSelection?: { id: string; revision: string }) => {
+      publish(world.platform, "view", {
+        stream: "view-interact",
+        payload: {
+          clientId,
+          frame: {
+            type: "view:interact",
+            installationId: world.notes.owner,
+            viewId: "browser",
+            viewType: "gui",
+            capability: "browser-command",
+            params: { command: { subaction }, ...(observedSelection === undefined ? {} : { selection: observedSelection }) },
+            requestId,
+          },
+        },
+      });
+    };
+
+    sendCommand("req-stale", "back", { id: selection!.id, revision: "stale-revision" });
+    await vi.waitFor(() => expect(world.notes.views.some((entry) => entry.path === "result" && entry.body.requestId === "req-stale")).toBe(true));
+    const staleResult = world.notes.views.find((entry) => entry.path === "result" && entry.body.requestId === "req-stale");
+    expect(staleResult?.body.result).toMatchObject({ ok: false, code: "STALE_REF" });
+    expect(await committedAddress(runtime, world.browser.tabs)).toBe("https://enclave.example/keys-in-hardware");
+
+    sendCommand("req-back", "back", { id: selection!.id, revision: selection!.revision });
+    await vi.waitFor(() => expect(world.notes.views.some((entry) => entry.path === "result" && entry.body.requestId === "req-back")).toBe(true));
+    const backResult = world.notes.views.find((entry) => entry.path === "result" && entry.body.requestId === "req-back");
+    expect(backResult?.body.result).toEqual({ ok: true, data: { dispatched: true, completed: false, requiresReadback: false } });
+    await until(alpha, selectedPage(runtime, tab), Page, (p) => p.phase === "Shown" && p.ahead === 1);
+    expect(await committedAddress(runtime, world.browser.tabs)).toBe("https://news.example/on-device-agents");
+
+    sendCommand("req-forward", "forward");
+    await vi.waitFor(() => expect(world.notes.views.some((entry) => entry.path === "result" && entry.body.requestId === "req-forward")).toBe(true));
+    await until(alpha, selectedPage(runtime, tab), Page, (p) => p.phase === "Shown" && p.behind === 1);
+    expect(await committedAddress(runtime, world.browser.tabs)).toBe("https://enclave.example/keys-in-hardware");
+
+    sendCommand("req-reload", "reload");
+    await vi.waitFor(() => expect(world.notes.views.some((entry) => entry.path === "result" && entry.body.requestId === "req-reload")).toBe(true));
+    const reloadResult = world.notes.views.find((entry) => entry.path === "result" && entry.body.requestId === "req-reload");
+    expect(reloadResult?.body.result).toEqual({ ok: true, data: { dispatched: true, completed: false, requiresReadback: false } });
+  });
+
+  it('Executes approved Browser control operations (search, tabs, switcher, find, history, single-tab close) and refuses close-all (spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/address.md, "Story: Find in page")', async () => {
+    const world = { ...scene(), phone: true, image: true };
+    const review = textReview(world.notes.owner, "browser-search-review", { type: "browser_search", query: "alpha phone" });
+    world.telephony.textReview = review;
+    const { alpha, ask: askRuntime, runtime } = await askingBeside(world);
+    world.ask.nextReplyChunks = ["Ready to search the web."];
+    world.ask.nextActions = () => [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
+    await press("Open conversation");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    await sendFromComposer(alpha, askRuntime, "Search the web for alpha phone");
+    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Search the web")));
+    await press("Approve");
+    await until(alpha, runtime, Tabs, (s) => s.hydrated);
+    await vi.waitFor(async () => expect(await committedAddress(runtime, world.browser.tabs)).toBe("https://www.google.com/search?q=alpha%20phone"), { timeout: 10_000 });
+    const searchTab = selectedTab(runtime);
+    const alwaysCurrent = () => Promise.resolve(true);
+
+    expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_new", private: true }, alwaysCurrent))).toBe(true);
+    const privateTab = selectedTab(runtime);
+    expect(privateTab).not.toBe(searchTab);
+    expect(runtime.runSync(Effect.flatMap(Tabs, (m) => m.get())).privates).toContain(privateTab);
+
+    expect(await runtime.runPromise(runBrowserControl({ type: "browser_tabs_show" }, alwaysCurrent))).toBe(true);
+    await until(alpha, runtime, Tabs, (s) => s.layer === "Switcher");
+
+    expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_switch", target: "google" }, alwaysCurrent))).toBe(true);
+    await until(alpha, runtime, Tabs, (s) => s.selected === searchTab && s.layer === "Uncovered");
+
+    await go("news.example/on-device-agents");
+    await until(alpha, selectedPage(runtime, searchTab), Page, (p) => p.phase === "Shown" && p.behind === 1);
+    expect(await runtime.runPromise(runBrowserControl({ type: "browser_find", text: "agent" }, alwaysCurrent))).toBe(true);
+    await until(alpha, selectedPage(runtime, searchTab), Page, (p) => p.finding && p.find.status === "Loaded" && p.matches === 4);
+
+    expect(await runtime.runPromise(runBrowserControl({ type: "browser_history", action: "back" }, alwaysCurrent))).toBe(true);
+    await until(alpha, selectedPage(runtime, searchTab), Page, (p) => p.phase === "Shown" && p.ahead === 1);
+    expect(await committedAddress(runtime, world.browser.tabs)).toBe("https://www.google.com/search?q=alpha%20phone");
+
+    expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_close", all: true }, alwaysCurrent))).toBe(false);
+    expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_close", target: String(runtime.runSync(Effect.flatMap(Tabs, (m) => m.get())).open.indexOf(privateTab) + 1) }, alwaysCurrent))).toBe(true);
+    await until(alpha, runtime, Tabs, (s) => !s.open.includes(privateTab));
+  });
+
+  it(`Cancelling the native page reading dialog ends the reading cleanly without an unavailable banner (spec/app/browser/reading.md, "Cancel, Back, Alpha going to the background and the page loading something else all end the reading, and sending nothing")`, async () => {
+    const world = { ...scene(), phone: true, image: true };
+    world.browser.reviewQuestion = () => Promise.reject(Object.assign(new Error("Reading cancelled"), { code: "reading-cancelled" }));
+    const { alpha, runtime } = await askingOnBrowser(world);
+    await goSecure(alpha, runtime, "https://example.test/article", "normal");
+    placeNative();
+    await press("Menu");
+    await pressOnTop("Ask about page");
+    await until(alpha, runtime, Reader, (state) => state.phase === "Idle");
+    expect(document.body.textContent).not.toContain("Page reading unavailable");
   });
 });
