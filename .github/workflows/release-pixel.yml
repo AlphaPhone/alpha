@@ -227,6 +227,9 @@ jobs:
           name: pixel-delivery-${{ needs.admit.outputs.attempt }}
           path: ${{ runner.temp }}/delivery
       - uses: ./.github/actions/pixel-vm
+        with:
+          image: ${{ vars.PIXEL_RELEASE_IMAGE }}
+          image-id: ${{ vars.PIXEL_RELEASE_IMAGE_ID }}
       - run: bash "$VM" create
       - id: image
         run: echo "id=$PIXEL_RELEASE_IMAGE_ID" >> "$GITHUB_OUTPUT"
@@ -261,6 +264,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/pixel-vm
+        with:
+          image: ${{ vars.PIXEL_RELEASE_IMAGE }}
+          image-id: ${{ vars.PIXEL_RELEASE_IMAGE_ID }}
       - run: bash "$VM" connect
       - id: wait
         run: bash "$VM" wait 19200
@@ -319,6 +325,9 @@ jobs:
           echo "BUILD_SHA=$(sha256sum "$RUNNER_TEMP/build/build-receipt.json" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
           echo "LAUNCHER_SHA=$(jq -er .sha256 "$RUNNER_TEMP/delivery/private-storage-receipt.json")" >> "$GITHUB_ENV"
       - uses: ./.github/actions/pixel-vm
+        with:
+          image: ${{ vars.PIXEL_RELEASE_IMAGE }}
+          image-id: ${{ vars.PIXEL_RELEASE_IMAGE_ID }}
       - run: bash "$VM" create
       - run: bash "$VM" connect
       - run: bash "$VM" prepare "$RUNNER_TEMP/build/build-receipt.json"
