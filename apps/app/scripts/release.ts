@@ -1240,6 +1240,8 @@ export function packageFacts(dump: string, user = "0") {
   return { versionCode: Number(/^[ \t]*versionCode=(\d+)\b/m.exec(dump)?.[1] ?? Number.NaN), identity: { uid, firstInstall } };
 }
 
+const hasInstallIdentity = ({ uid, firstInstall }: Observed["identity"]) => uid !== "" && firstInstall !== "";
+
 const quiet = (adb: Adb, args: readonly string[]) => { try { return adb(args); } catch (failure) { return failure instanceof Error ? failure.message : String(failure); } };
 
 /** Who holds Home for `user`, as the pilot spec names it. */
@@ -1327,6 +1329,7 @@ export function pilotUpdate({ adb, serial, apk, stockHome, locks = PILOT_LOCKS }
     const observe = () => { const now = homeOf(adb, user).home; if (can({ type: "observeHome", home: now })) take({ type: "observeHome", home: now }); };
     take({ type: "claim", alphaHome: original.home === "AlphaHome" });
     const before = packageFacts(adb(["shell", "dumpsys", "package", PACKAGE]), user);
+    if (!hasInstallIdentity(before.identity)) throw new ReleaseRefused({ message: "Could not read Alpha's install identity before the pilot update" });
     try {
       if (original.home === "AlphaHome") {
         const stock = stockHomeOf(adb, user, stockHome);
@@ -1351,7 +1354,8 @@ export function pilotUpdate({ adb, serial, apk, stockHome, locks = PILOT_LOCKS }
       if (returned) {
         observe();
         const after = packageFacts(adb(["shell", "dumpsys", "package", PACKAGE]), user);
-        const path = /^package:(\/\S+\.apk)$/m.exec(adb(["shell", "pm", "path", PACKAGE]))?.[1] ?? "";
+        if (!hasInstallIdentity(after.identity)) throw new ReleaseRefused({ message: "Could not read Alpha's install identity after the pilot update" });
+        const path = /^package:(\/\S+\.apk)$/m.exec(adb(["shell", "pm", "path", "--user", user, PACKAGE]))?.[1] ?? "";
         const installed = /^([0-9a-f]{64})\b/.exec(adb(["shell", "sha256sum", path]).trim())?.[1] ?? "";
         receipt = apkUpdateReceipt({
           candidate: { sha256: apk.sha256, versionCode: apk.versionCode }, installed: { sha256: installed, versionCode: after.versionCode },
@@ -1422,7 +1426,7 @@ export function readBack({ adb, offer, before }: { readonly adb: Adb; readonly o
   };
   if (before === undefined) return { observed, readback: undefined, passed: false };
   const readback: Readback = {
-    sameInstall: observed.identity.uid !== "" && observed.identity.firstInstall !== ""
+    sameInstall: hasInstallIdentity(observed.identity)
       && observed.identity.uid === before.identity.uid && observed.identity.firstInstall === before.identity.firstInstall,
     advanced: before.versionCode < offer.versionCode && observed.versionCode === offer.versionCode,
     exact: observed.sha256 === offer.sha256,
