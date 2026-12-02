@@ -141,8 +141,9 @@ pure def lawAShownImeiIsNeverHandedOff(f: PhoneFacts): bool = f.lines.some(l => 
 ### A role Alpha does not hold is offered back once the page read it, and Android's own prompt decides
 
 Alpha is the image's dialer and SMS app from the start; the image enables
-the role handlers and never assigns a holder behind the owner's back. Asking
-again opens Android's role prompt, and the page reads again when it answers.
+the role handlers and names Alpha Android's default, which Android gives only
+to a role no app holds, so it never takes a role from the app that holds it.
+Asking again opens Android's role prompt, and the page reads again when it answers.
 
 ```quint
 pure def canRoleAsked(f: PhoneFacts, sms: bool): bool =
