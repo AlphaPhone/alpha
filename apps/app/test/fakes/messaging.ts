@@ -1,4 +1,4 @@
-// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone"
 import type {
   SlackAccountView, SlackActivityView, SlackConversationView, SlackDraftView, SlackMessageView, SlackSendRequest, SlackUserView,
 } from "@elizaos/plugin-slack-client";
@@ -8,7 +8,15 @@ import { type Route, readJsonBody } from "./routes.ts";
 
 /** The owner's Slack as the agent's routes hold it: its accounts, conversations, messages, drafts and the changes it numbered. */
 export interface SlackScene {
+  readonly callbackPath: "/oauth/callback" | "/oauth/standalone";
   signIn: "available" | "unconfigured";
+  /** Whether the owner approves Slack's consent, or leaves the browser without answering, which Android never reports. */
+  consent: "approves" | "leaves";
+  holdConsentCancel?: Promise<void>;
+  /** Approve the open browser request after the owner returns to it. */
+  resumeConsent: (() => void) | undefined;
+  accountReads: number;
+  holdActivity?: Promise<void>;
   /** The workspace the next sign-in connects. */
   joins: SlackAccountView;
   accounts: SlackAccountView[];
@@ -25,10 +33,14 @@ export interface SlackScene {
   revoked: string[];
 }
 
-export function slackScene(): SlackScene {
+export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/callback"): SlackScene {
   return {
+    callbackPath,
     signIn: "available",
-    joins: { accountId: "T1:U1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
+    consent: "approves",
+    resumeConsent: undefined,
+    accountReads: 0,
+    joins: { accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
     accounts: [], conversations: new Map(), messages: new Map(), users: new Map(), drafts: [], events: [], sequence: 0,
     started: new Set(), marked: [], posted: [], revoked: [],
   };
@@ -36,9 +48,69 @@ export function slackScene(): SlackScene {
 
 /** `AlphaSlackOAuth`: Slack's consent in the phone's browser, which the owner approves, returning the state the agent named and a code. */
 export function slackConsent(scene: SlackScene, answer: (state: string) => { state: string; code: string; error: string } = (state) => ({ state, code: "consented", error: "" })): Faked {
-  return plugin<{ authorize(options: { url: string }): Promise<unknown> }>(() => ({
-    authorize: ({ url }) => Promise.resolve(answer(new URL(url).searchParams.get("state") ?? "")),
+  let waiting: { state: string; reject(error: Error): void } | undefined;
+  const clear = () => {
+    waiting = undefined;
+    scene.resumeConsent = undefined;
+  };
+  return plugin<{ authorize(options: { url: string }): Promise<unknown>; cancel(options: { state: string }): Promise<void> }>(() => ({
+    authorize: ({ url }) => {
+      const query = new URL(url).searchParams;
+      if (query.get("redirect_uri") !== `alphaphone://slack${scene.callbackPath}`) return Promise.reject(new Error("The Slack callback belongs to another app"));
+      waiting?.reject(new Error("Slack authorization superseded"));
+      clear();
+      const state = query.get("state") ?? "";
+      if (scene.consent === "leaves") return new Promise((resolve, reject) => {
+        const opened = { state, reject };
+        waiting = opened;
+        scene.resumeConsent = () => {
+          if (waiting !== opened) return;
+          clear();
+          resolve(answer(state));
+        };
+      });
+      return Promise.resolve(answer(state));
+    },
+    cancel: async ({ state }) => {
+      if (waiting?.state !== state) return;
+      const canceled = waiting;
+      clear();
+      canceled.reject(new Error("Slack authorization canceled"));
+      const held = scene.holdConsentCancel;
+      scene.holdConsentCancel = undefined;
+      await held;
+    },
   }));
+}
+
+/** The newest tap on one of the agent's notices that no app has taken yet, as `AlphaAgentNotices` holds it once eliza verified the tap. */
+export interface NoticeTapsScene {
+  pending: { token: string; link: string } | undefined;
+  taps: number;
+  told: () => void;
+}
+
+export const noticeTapsScene = (): NoticeTapsScene => ({ pending: undefined, taps: 0, told: () => undefined });
+
+/** `AlphaAgentNotices`: the tap waiting, which the app that opens it takes by its token. */
+export function agentNotices(scene: NoticeTapsScene): Faked {
+  return (emit) => {
+    scene.told = () => emit("noticeOpen", {});
+    return {
+      pendingTap: () => Promise.resolve(scene.pending ?? {}),
+      consumeTap: ({ token }: { token: string }) => {
+        if (scene.pending?.token === token) scene.pending = undefined;
+        return Promise.resolve();
+      },
+    };
+  };
+}
+
+/** The owner taps the agent's notice that opens `link`, as Android hands it to Alpha after eliza checked the tap. */
+export function tapNotice(scene: NoticeTapsScene, link: string) {
+  scene.taps += 1;
+  scene.pending = { token: `tap-${scene.taps}`, link };
+  scene.told();
 }
 
 /** Slack's change `kind` in `account`, numbered as the agent numbers it. */
@@ -61,11 +133,17 @@ export function slackRoutes(scene: SlackScene): Route[] {
       const get = request.method === "GET";
       return (async () => {
         const body = get ? {} : await readJsonBody(request);
-        if (get && path[0] === "accounts" && path.length === 1) return Response.json({ accounts: scene.accounts, signIn: scene.signIn });
+        if (get && path[0] === "accounts" && path.length === 1) {
+          scene.accountReads += 1;
+          return Response.json({ accounts: scene.accounts, signIn: scene.signIn });
+        }
         if (!get && path.join("/") === "oauth/start") {
+          if (body.redirect !== undefined && body.redirect !== "standalone") return refused(409, "SLACK_REDIRECT_UNCONFIGURED");
           const state = `state-${scene.started.size + 1}`;
+          const redirect = body.redirect === "standalone" ? "alphaphone://slack/oauth/standalone" : "alphaphone://slack/oauth/callback";
+          const query = new URLSearchParams({ client_id: "1.2", user_scope: "chat:write", redirect_uri: redirect, code_challenge: "c", code_challenge_method: "S256", state });
           scene.started.add(state);
-          return Response.json({ authorizeUrl: `https://slack.com/oauth/v2/authorize?client_id=1.2&user_scope=chat:write&redirect_uri=alphaphone%3A%2F%2Fslack%2Foauth%2Fcallback&code_challenge=c&code_challenge_method=S256&state=${state}`, state, expiresAt: 600 });
+          return Response.json({ authorizeUrl: `https://slack.com/oauth/v2/authorize?${query}`, state, expiresAt: 600 });
         }
         if (!get && path.join("/") === "oauth/complete") {
           if (!scene.started.delete(String(body.state)) || body.code === "") return refused(409, "SLACK_SIGN_IN_FAILED");
@@ -86,6 +164,11 @@ export function slackRoutes(scene: SlackScene): Route[] {
         if (path[0] === "front") return Response.json(done);
         if (path[0] === "activity") {
           const after = Number(url.searchParams.get("after") ?? "0");
+          const held = scene.holdActivity;
+          if (held !== undefined) {
+            delete scene.holdActivity;
+            await held;
+          }
           return Response.json({ events: scene.events.filter((event) => event.sequence > after), sequence: scene.sequence });
         }
         const owner = account(path[1] ?? "");
@@ -172,6 +255,7 @@ export interface TelegramScene {
   served: boolean;
   configured: boolean;
   status: Status;
+  qrReply?: Promise<Status>;
   /** The code Telegram sends, and the two-step password where the account has one. */
   readonly code: string;
   password: string | undefined;
@@ -226,7 +310,14 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
           case "sign-in/code": return Response.json(body.code !== scene.code ? { ...at("CodePending"), auth: { ...scene.status.auth, trouble: "WrongCode" } }
             : scene.password === undefined ? at("Authenticated") : at("TwoFactorRequired", { passwordHint: "pet" }));
           case "sign-in/password": return Response.json(body.password === scene.password ? at("Authenticated") : { ...at("TwoFactorRequired"), auth: { ...scene.status.auth, trouble: "WrongPassword" } });
-          case "sign-in/qr": return Response.json(at("QrPending", { qrUrl: "tg://login?token=fake" }));
+          case "sign-in/qr": {
+            const reply = scene.qrReply;
+            const pending = auth("QrPending", scene.status.auth.credentialRev);
+            if (reply === undefined) return Response.json(at("QrPending", { auth: { ...pending, qrExpiresAt: now() + 30_000 }, qrUrl: "tg://login?token=fake" }));
+            at("QrPending", { auth: { ...pending, work: "PollingQr" } });
+            scene.status = await reply;
+            return Response.json(scene.status);
+          }
           case "sign-in/back": return Response.json(at("PhoneEntry"));
           case "sign-out": return Response.json(at("SignedOut"));
         }

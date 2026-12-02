@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { Effect } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { Machine as Notices } from "../gen/app__notices.effect.vibe";
 import * as CollectionGen from "../gen/app__notices__collection.ts";
@@ -62,6 +62,7 @@ import noticesArea, {
   undoDeletion,
   withdraw,
 } from "../src/notices/index.tsx";
+import { Said } from "../src/notices/toasts.vibe";
 import { button, closeAll, drawn, later, only, open, press, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 
@@ -155,6 +156,56 @@ describe("the toasts", () => {
     await later(alpha, 5_000);
     expect((await alpha.runtime.runPromise(Toasts.use((m) => m.get()))).showing).toBe(true);
     expect(toast()).toBe("Second notice");
+  });
+
+  it('Withdraw drains duplicate Undo toasts for the same area and id without removing other areas or ids (spec/app/notices/toasts.md, "The area that raised an Undo toast withdraws it, showing or waiting, once its change can no longer be undone")', async () => {
+    const { alpha } = await open(scene(), only("home", "notice"));
+    await alpha.runtime.runPromise(offer("Event deleted", "Calendar", 42, Effect.void));
+    await alpha.runtime.runPromise(offer("Event deleted", "Calendar", 42, Effect.void));
+    await alpha.runtime.runPromise(offer("Note deleted", "notes", 7, Effect.void));
+    await alpha.runtime.runPromise(offer("Other deleted", "Calendar", 99, Effect.void));
+    await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.undos.length === 3);
+
+    await alpha.runtime.runPromise(withdraw("Calendar", 42));
+    await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.current.area === "notes" && t.current.about === 7);
+    const after = await alpha.runtime.runPromise(Toasts.use((m) => m.get()));
+    expect([
+      after.showing,
+      after.current.area,
+      after.current.about,
+      after.undos.map((u) => [u.area, u.about]),
+    ]).toEqual([true, "notes", 7, [["Calendar", 99]]]);
+  });
+
+  it('Serializes offer Undo registration with withdraw so a raced withdraw never leaves a dead Undo toast (spec/app/notices/toasts.md, "The area that raised an Undo toast withdraws it, showing or waiting, once its change can no longer be undone"; spec/app/notices/toasts.md, "Tapping Undo passes the tap on once, naming the change of the toast showing, and the next toast waiting is shown")', async () => {
+    const { alpha } = await open(scene(), only("home", "notice"));
+    let undone = 0;
+
+    await alpha.runtime.runPromise(Effect.gen(function* () {
+      const said = yield* Said;
+      const gate = yield* Deferred.make<void>();
+      const locked = yield* Deferred.make<void>();
+      const holder = yield* Effect.forkChild(said.turn.withPermits(1)(Effect.gen(function* () {
+        yield* Deferred.succeed(locked, undefined);
+        yield* Deferred.await(gate);
+      })));
+      yield* Deferred.await(locked);
+
+      const withdrawFiber = yield* Effect.forkChild(withdraw("notes", 77));
+      const offerFiber = yield* Effect.forkChild(offer("Deleted draft", "notes", 77, Effect.sync(() => { undone += 1; })));
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(gate, undefined);
+      yield* Effect.all([Fiber.await(holder), Fiber.await(withdrawFiber), Fiber.await(offerFiber)]);
+    }));
+
+    const state = await alpha.runtime.runPromise(Toasts.use((m) => m.get()));
+    if (state.showing && state.current.undo) {
+      await press("Undo");
+      await until(alpha, alpha.runtime, Toasts, (t) => !t.showing);
+      expect(undone).toBe(1);
+    } else {
+      expect([state.showing, state.undos.length]).toEqual([false, 0]);
+    }
   });
 });
 
@@ -396,5 +447,32 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     const remSnap = await runtime.runPromise(Effect.flatMap(NoticeRemindersDesk, (d) => Effect.sync(() => d.snapshot())));
     expect(remSnap.withdrawn).toEqual([1]);
     expect(remSnap.armed.some((a) => a.number === 1 && a.at === 600)).toBe(true);
+  });
+
+  it('Withdraws a deferred deletion Undo toast when owner switches immediately after recording (spec/app/notices/deletions.md, "The phone says who is signed in; another owner then sees none of the notice, and each Undo offered to the owner before is withdrawn")', async () => {
+    const mounted = await open(scene(), noticesMounts());
+    const runtime = noticesArea.runtime(mounted.alpha);
+
+    await runtime.runPromise(Effect.gen(function* () {
+      yield* switchDeletionsOwner(1);
+      const desk = yield* DeletionDesk;
+      desk.setHooks({
+        record: () => Effect.never,
+      });
+    }));
+    const number = await runtime.runPromise(queueDeletion({ itemId: 909, area: "notes", title: "Private note", message: "Deleted Private note" }));
+    expect(number).toBeGreaterThan(0);
+
+    await runtime.runPromise(Effect.gen(function* () {
+      const deletions = yield* Deletions;
+      yield* deletions.send({ type: "recorded", number, ok: true, start: 0, chars: 20, scale: 100 });
+      yield* switchDeletionsOwner(2);
+    }));
+    await later(mounted.alpha, 100);
+
+    const toastState = await runtime.runPromise(Toasts.use((t) => t.get()));
+    const hasLeakedUndo = (toastState.showing && toastState.current.area === "deletions" && toastState.current.about === number)
+      || toastState.undos.some((u) => u.area === "deletions" && u.about === number);
+    expect(hasLeakedUndo).toBe(false);
   });
 });

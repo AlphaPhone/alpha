@@ -14,7 +14,7 @@ export type MessageReaction = {
   label?: string;
 };
 
-export type ReactionBarProps = Omit<ComponentProps<"div">, "children"> & {
+export type ReactionBarProps = Omit<ComponentProps<"div">, "children" | "onToggle"> & {
   /** Aggregated reactions displayed in order. */
   reactions: MessageReaction[];
   /** Toggles the current user's reaction for the selected emoji. */

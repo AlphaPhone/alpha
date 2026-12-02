@@ -216,4 +216,27 @@ describe("approvals", () => {
     await until(second.alpha, second.alpha.runtime, Approvals, (s) => entry(s, 41).attempt.outcome === "Confirmed" && entry(s, 41).told && entry(s, 42).told);
     expect([unheardRuns, harness2.claimCalls, harness2.toldCalls.filter((told) => told === "change-42")]).toEqual([1, ["change-41"], ["change-42"]]);
   });
+
+  it('declines the proposal from the single header Close button (spec/app/approvals/proposal.md, "Story: Decide"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
+    const { alpha, world } = await openApprovals();
+
+    await alpha.runtime.runPromise(submitProposal({
+      id: 51,
+      proposalId: "prop-header-close",
+      title: "Send an unusually long confirmation title that should never collide with the close button",
+      detail: "Confirm this action",
+      operation: "Change",
+      available: true,
+    }, world.now + 60_000, { presentNow: true }));
+    await until(alpha, alpha.runtime, Approvals, (s) => entry(s, 51).review.showing);
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    const closeButtons = dialog?.querySelectorAll<HTMLButtonElement>('button[aria-label="Close approval"]');
+    expect(closeButtons?.length).toBe(1);
+    expect(dialog?.firstElementChild?.contains(closeButtons?.[0] ?? null)).toBe(true);
+
+    await pressOnTop("Close approval");
+    await until(alpha, alpha.runtime, Approvals, (s) => entry(s, 51).stage === "Declined" && !entry(s, 51).review.showing);
+  });
 });

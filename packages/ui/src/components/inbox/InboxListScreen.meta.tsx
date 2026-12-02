@@ -1,4 +1,4 @@
-import { expect, fn, userEvent, within } from "storybook/test";
+import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
 import type { InboxListScreenProps } from "./InboxListScreen.tsx";
 import { sampleRows } from "./samples.ts";
@@ -21,7 +21,7 @@ export const meta: ComponentMeta<InboxListScreenProps> = {
     "Two accounts": { accounts: [{ id: "1", email: "sam.rivera@gmail.com" }, { id: "2", email: "sam@work.example" }], onChooseAccount: fn() },
     "Searching": { searching: true, search: "tax", rows: rows.slice(3) },
     "Searching on the launcher": { searching: true, launcher: true, onBack: undefined, search: "tax", rows: rows.slice(3) },
-    "Loading first page": { loading: true, rows: [], onRefresh: undefined, onBack: undefined, state: undefined },
+    "Loading first page": { loading: true, rows: [], onRefresh: undefined, onOpenSearch: undefined, onCompose: undefined, onBack: undefined, state: undefined },
     "Signed out": { account: undefined, rows: [], state: "signedOut", onStateAction: fn(), onRefresh: undefined, onCompose: undefined, onChooseFolder: undefined, onSearch: undefined, onOpenSearch: undefined },
     "Needs access": { rows: [], state: "needsAccess", onStateAction: fn(), onRefresh: undefined, onCompose: undefined, onChooseFolder: undefined, onSearch: undefined },
     "Access withdrawn": { rows: [], state: "needsAccess", notice: "reconnect", onNoticeAction: fn(), onRefresh: undefined, onCompose: undefined },
@@ -33,8 +33,12 @@ export const meta: ComponentMeta<InboxListScreenProps> = {
       onRefresh.mockClear();
       onCompose.mockClear();
       const canvas = within(canvasElement);
+      const body = within(canvasElement.ownerDocument.body);
       await expect(canvas.getByRole("heading", { name: "Inbox" })).toBeInTheDocument();
-      await userEvent.click(canvas.getByRole("button", { name: "Refresh" }));
+      await expect(canvas.queryByRole("button", { name: "Refresh" })).toBeNull();
+      await userEvent.click(canvas.getByRole("button", { name: "Mail options" }));
+      await userEvent.click(await body.findByRole("menuitem", { name: "Refresh" }));
+      await waitFor(() => expect(canvasElement.ownerDocument.querySelector("[data-aria-hidden]")).toBeNull());
       await userEvent.click(canvas.getByRole("button", { name: "Compose" }));
       await expect([onRefresh.mock.calls.length, onCompose.mock.calls.length]).toEqual([1, 1]);
     },
@@ -56,7 +60,13 @@ export const meta: ComponentMeta<InboxListScreenProps> = {
       await expect([canvas.getByRole("button", { name: "Clear search" }).getBoundingClientRect().width, pill.left - header.left, header.right - pill.right]).toEqual([40, 16, 16]);
     },
     "Loading first page": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
-      await expect(within(canvasElement).getByRole("button", { name: "Refresh" })).toHaveAttribute("aria-busy", "true");
+      const canvas = within(canvasElement);
+      const body = within(canvasElement.ownerDocument.body);
+      await expect(canvas.getByRole("status")).toHaveTextContent("Loading Inbox…");
+      await userEvent.click(canvas.getByRole("button", { name: "Mail options" }));
+      await expect(await body.findByRole("menuitem", { name: "Refresh" })).toHaveAttribute("aria-busy", "true");
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(canvasElement.ownerDocument.querySelector("[data-aria-hidden]")).toBeNull());
     },
   },
 };

@@ -95,10 +95,11 @@ bundled speech models through the app's peer-checked local socket. Browser
 and pack smoke launches with no socket load no speech model. Text replies
 still use the launch's Cloud text backend and embeddings remain off.
 The owner's own Slack accounts are held by the agent too: eliza's
-`@elizaos/plugin-slack` is in the core group, hosted as the module it
-exports for the owner's accounts (`slackModule`), which keeps their
-sign-ins under the agent's state directory and publishes what changed for
-the page. The owner's own Telegram account is held the same way:
+`@elizaos/plugin-slack` is in the core group, hosted through
+`slackModuleWith` so the standalone app can request its own sign-in return
+path. The module keeps sign-ins under the agent's state directory and
+publishes what changed for the page. The owner's own Telegram account is
+held the same way:
 `@elizaos/plugin-telegram` is in the core group, hosted as its account
 module (`telegramAccountModule`), which keeps the account's session and
 cache under the agent's state directory and publishes what changed. That
@@ -158,17 +159,16 @@ pure def lawTheWalletRequiresTheLaunchKey(launchKey: bool): bool =
 ### Slack signs the owner in through the phone's browser and Alpha Cloud, and Telegram speaks as the app the build names
 
 Slack's module reads its sign-in from the agent's settings, and the entry
-sets them before it builds the module: Slack returns the owner to the
-phone at `alphaphone://slack/oauth/callback`, which the phone's
-`AlphaSlackOAuth` consent hop hands back to the agent; the Slack app's
-client id comes from Alpha Cloud's registration at
+sets them before it builds the module. Slack returns the owner to the
+launcher at `alphaphone://slack/oauth/callback` or to the standalone Slack
+app at `alphaphone://slack/oauth/standalone`, as that app requested. The
+phone's `AlphaSlackOAuth` consent hop hands back the return to the agent.
+The Slack app's client id comes from Alpha Cloud's registration at
 `/.well-known/alpha-slack`, and the code and each refresh are exchanged
 through Alpha Cloud's broker at `/api/slack/oauth`, both on the cloud of
-the environment the pack is built for. Where that registration says
-Alpha Cloud relays Slack's events, the module reads them from the same
-cloud's mailbox, as eliza's module derives it from the broker; otherwise
-it reads Slack itself. The module seals the accounts it keeps with the
-launch's storage key, which the entry passes on as the launch gives it.
+the environment the pack is built for. What the module does with them,
+where it reads Slack's events from and how it seals the accounts it keeps,
+is eliza's (`spec/slack/` in eliza).
 Telegram's module speaks to Telegram as the application the build names:
 the entry gives it `TELEGRAM_API_ID`, and
 `TELEGRAM_API_HASH` as a secret, from the build's environment, as the
@@ -178,6 +178,7 @@ value is ever written in the repository.
 
 ```quint
 pure val slackRedirectUri: str = "alphaphone://slack/oauth/callback"
+pure val slackStandaloneRedirectUri: str = "alphaphone://slack/oauth/standalone"
 pure val slackRegistrationPath: str = "/.well-known/alpha-slack"
 pure val slackBrokerPath: str = "/api/slack/oauth"
 pure def telegramIdentityGiven(id: str, hash: str): bool = id != "" and hash != ""
@@ -317,6 +318,7 @@ import merge as Merge from "../kit/merge"
 
 pure def clockRecordReplaced(incoming: Merge::Stamp, kept: Merge::Stamp): bool = Merge::supersedes(incoming, kept)
 pure def clockDeletions(kept: List[str], incoming: List[str]): List[str] = Merge::remembered(kept, incoming)
+pure def clockRecordDeleted(id: str, kept: List[str], incoming: List[str]): bool = kept.includes(id) or incoming.includes(id)
 ```
 
 ### A proposed device step goes through eliza's device-action module, and the phone says which steps it takes
@@ -831,7 +833,10 @@ conversation's history names its cursor, and a thread's replies the
 thread's timestamp and their cursor; finding people and searching messages
 send their words, and a search its page from 1 to 999; asking what changed
 sends the last event's sequence, and the workspace and conversation in
-front.
+front. Telegram's chat list takes a filter, folder, search words, cursor
+and limit. History takes the chat, cursor and limit. Message search takes
+the words, a cursor and a limit, and can name a chat. Resolving a peer takes
+its name.
 
 ```quint
 type QueryKind = AnyQuery | PatternQuery | FixedQuery

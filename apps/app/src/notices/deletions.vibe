@@ -158,10 +158,17 @@ export effect function undoDeletion(number: number): boolean!!(Deletions.Machine
   return try contained(machine.send({ type: "undo", number, now: untimed }), "undoing deletion")
 }
 
+effect function stillOffered(machine: Context.Service.Shape<typeof Deletions.Machine>, number: number): boolean!! {
+  const state = try machine.get()
+  const entry = Deletions.held(state, number)
+  return entry.offered && entry.owner === state.viewer
+}
+
 effect function offerDeletionUndo(number: number): void!!(DeletionDesk | Deletions.Machine | Toasts.Machine | Said | Time) {
   const detail = (try DeletionDesk).detailOf(number)
   const label = detail?.message ?? `Deleted item #${number}`
   const machine = try Deletions.Machine
+  if (!(try stillOffered(machine, number))) return
   const time = try Time
   const undoWork = effect {
     const now = try time.now()
@@ -170,6 +177,7 @@ effect function offerDeletionUndo(number: number): void!!(DeletionDesk | Deletio
     }
   }
   try offer(label, "deletions", number, undoWork)
+  if (!(try stillOffered(machine, number))) try withdraw("deletions", number)
 }
 
 function carryAbout(deletion: number, does: Deletion.Act): Job<Deletions.Event, DeletionDesk | Deletions.Machine | Toasts.Machine | Said | Time, []> {
@@ -179,8 +187,8 @@ function carryAbout(deletion: number, does: Deletion.Act): Job<Deletions.Event, 
       recordDeletion(deletion),
       { type: "recorded", number: deletion, ok: false, start: 0, chars: 30, scale: 100 } as const,
     );
-    when "OfferUndo": run(`deletion-offer-${deletion}`, offerDeletionUndo(deletion));
-    when "EndUndo": run(`deletion-end-${deletion}`, withdraw("deletions", deletion));
+    when "OfferUndo": run(`deletion-undo-${deletion}`, offerDeletionUndo(deletion));
+    when "EndUndo": run(`deletion-undo-${deletion}`, withdraw("deletions", deletion));
     when "Delete": answer(
       `deletion-commit-${deletion}`,
       effect {
