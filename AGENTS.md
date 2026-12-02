@@ -87,6 +87,10 @@ the device. This branch rebuilds it on the stack below.
 - **Code crossing a function boundary** → the
   [**architect** skill](.agents/skills/architect/SKILL.md), parallel design
   exploration before implementing.
+- **Before building any feature** → run the
+  [`make-it-secure` skill](.agents/skills/make-it-secure/SKILL.md) (Phase A)
+  to model threats and abuse vectors before writing spec transitions or shell
+  code.
 - **Just do it.** Use any available MCP tool within its permissions. Reversible
   work and authorized external actions (team chat, ticket updates, kicking off
   evals) proceed without asking for confirmation.
@@ -137,7 +141,9 @@ run on a remote box. Use them exactly as usual:
 ## Loading skills
 
 The canonical skill files are committed in `.agents/skills/`, including
-`sync`, `shell`, `prove`, `design`, `architect`, `bug-review`, `worktrees` and the [principles](#principles).
+`sync`, `shell`, `prove`, `design`, `architect`, `bug-review`,
+`make-it-secure`, `make-it-faster`, `make-it-better`, `make-it-complete`,
+`worktrees` and the [principles](#principles).
 Edit them there. `pnpm install` (via `vibestack link`) and `vibestack init`
 create project-relative skill links for Claude, Cursor, Muse, Grokbot and the
 other supported agents, and `CLAUDE.md` links to `AGENTS.md`. Use
@@ -217,6 +223,10 @@ installed the tools has `README.md` in `node_modules/vibestack/`.
 | [`design` skill](.agents/skills/design/SKILL.md) | anything a person looks at: layout, components, stories and tokens |
 | [`worktrees` skill](.agents/skills/worktrees/SKILL.md) | creating a worktree for parallel work, after a pull request merges, at the end of a session, and when the disk fills up |
 | [`bug-review` skill](.agents/skills/bug-review/SKILL.md) | finishing an app, feature or PR: parallel review for bugs, leaks, state/rendering issues, inefficiencies and smells past `pnpm check` |
+| [`make-it-secure` skill](.agents/skills/make-it-secure/SKILL.md) | before building a feature (Phase A threat and abuse modeling) and after building it (Phase B security and abuse audit of specs, shells, UI and deployments) |
+| [`make-it-faster` skill](.agents/skills/make-it-faster/SKILL.md) | after a major feature add or milestone: measured runtime, React rendering, Worker/DO, bundle size and build/check/test speedups |
+| [`make-it-better` skill](.agents/skills/make-it-better/SKILL.md) | turning working code into its canonical version: pattern unification, UI de-slop and prototype alignment, deduplication and deleting legacy paths |
+| [`make-it-complete` skill](.agents/skills/make-it-complete/SKILL.md) | finalizing a feature to production and merge-to-main readiness: requirements, Vibestack tests, existing docs, production env vars and deploy checks |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | generated files, tests, caching and CI; adding a package or task, or changing the tools under `vibestack/` |
 | [vibestack/README.md](vibestack/README.md#commands) | the commands, Studio, configuration, and [using the tools from another package](vibestack/README.md#using-it-from-another-package) |
 
@@ -504,10 +514,25 @@ How `pnpm check` runs them, in its `tests` stage:
 
 - `pnpm check` is where step 3 of the sync skill's loop stops: what is
   left waits on the user.
-- Before declaring an application, feature or non-trivial change done, run
-  the [`bug-review` skill](.agents/skills/bug-review/SKILL.md) (after `pnpm check`
-  and `pnpm verify` / automated checks are green) and fix what it finds, then
-  re-verify.
+- Before declaring an application, feature or non-trivial change done, after
+  `pnpm check` and `pnpm verify` / automated checks are green, run the
+  post-development quality passes in order, fix what each finds, then
+  re-verify:
+  1. [`bug-review`](.agents/skills/bug-review/SKILL.md): defects, leaks and
+     state/rendering issues (full pass when finishing an app, diff-scoped
+     for incremental changes).
+  2. [`make-it-secure`](.agents/skills/make-it-secure/SKILL.md): security
+     flaws, attack vectors and abuse in models, shells, UI and deployments
+     (Phase B; Phase A runs before building).
+  3. [`make-it-faster`](.agents/skills/make-it-faster/SKILL.md): after major
+     feature adds or milestones, measured runtime, rendering, bundle and
+     build/check/test speedups.
+  4. [`make-it-better`](.agents/skills/make-it-better/SKILL.md): canonical
+     patterns, UI matched to its design, duplicates consolidated and legacy
+     paths deleted.
+  5. [`make-it-complete`](.agents/skills/make-it-complete/SKILL.md): every
+     user requirement, Vibestack-compliant tests, existing docs (no new
+     ones), production env vars and deployment readiness.
 - In the vibestack repository, if you changed `vibestack/`, `pnpm selftest`
   passes, with a new case for each new kind of mistake the change catches,
   and each new kind of `✗` has its row in the sync skill.
