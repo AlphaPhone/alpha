@@ -29,7 +29,7 @@ Ask Alpha is raised to and every view it opens to the [shell](../shell/).
 
 ## Story: Ask Alpha something
 
-> As the owner, I want what I ask to reach the agent exactly once, whether I
+> As the owner, I want what I ask to be handled exactly once, whether I
 > typed it or tapped a suggestion, and to be told honestly how it ended.
 
 ### A conversation has at most one turn: a message sent once, and the reply to it
@@ -352,6 +352,26 @@ pure def finish(c: Conversation, ticket: int): Moved =
     out: settles(c.turn, turn).append(if (unheard) kept(2, turn) else Kept({ messages: 1, attachments: 0 })) }
 ```
 
+### An explicit voice mode command can answer on this phone
+
+An explicit request to use local or cloud voice, typed by the current
+owner or heard in their active Talk turn, is handled by Account. Both
+turns require the current owner and a nonsensitive screen. A typed command
+comes from the composer without an attachment, a quote or a card prompt.
+Replies report what the area found or did. The command and its answer
+appear on this phone in the open conversation. The agent receives neither
+the command nor its answer as conversation messages.
+
+```quint
+pure def canFinishCommand(c: Conversation, ticket: int): bool =
+  A::canConclude(c.turn.send, ticket) and c.turn.hold > 0 and c.turn.attachments == 0
+    and not(c.turn.stopping)
+
+pure def finishCommand(c: Conversation, ticket: int): Moved =
+  val turn = { ...c.turn, send: A::conclude(c.turn.send, true, true), reply: Complete }
+  { state: { ...c, turn: turn }, out: settles(c.turn, turn) }
+```
+
 ### The agent keeps a message, and the attachments sent with it, only once the agent is heard
 
 The reply that follows keeps no attachment of its own.
@@ -397,6 +417,9 @@ pure def lose(c: Conversation, ticket: int): Moved =
 ```
 
 ### A reply belongs to a message the agent has
+
+A phone-handled command likewise has a reply only when its area has handled
+it under the current turn.
 
 ```quint
 pure def alwaysAReplyBelongsToAMessageTheAgentHas(c: Conversation): bool =

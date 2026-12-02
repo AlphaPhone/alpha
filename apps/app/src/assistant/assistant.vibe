@@ -72,6 +72,7 @@ import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, ty
 import { Views, carried, carriedAloud, delivery, handoffs, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage } from "./read-aloud.vibe"
+import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
 import { phoneStatus } from "../settings/status.vibe"
 import { withoutTurnTags } from "./words.ts"
 import { type DraftAddress, exchangePhoneDraft, readPhoneDraft } from "./draft-device.vibe"
@@ -636,6 +637,14 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
   }, Agent, agent)
   return {
     session, turn, record, authority: seat.authority, conversation: chosen, current: selected, verified, retired,
+    settleCommand: effect (spoken, answer) => {
+      if (!(try verified) || !(try current)) return
+      const live = try chats.get()
+      if (live.around !== 0) return
+      const id = `talk-command-${session}-${turn}`
+      board.append(live.page.ticket, chosen, { id, mine: true, text: spoken, phoneCommand: true })
+      board.append(live.page.ticket, chosen, { id: `${id}-answer`, mine: false, text: answer, phoneCommand: true })
+    },
     settle: effect (result, spoken, resent) => {
       try Effect.provideService(Effect.provideService(
         settleSpoken(board, seat, chosen, record, result, spoken, resent, current), Chats.Machine, chats), Agent, agent)
@@ -1012,13 +1021,37 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     const releasePage = board.holdTurnPage(pageTicket)
     try addFinalizer(() => Effect.map(history.get(), (selected) =>
       releasePage(selected.chosen === chats.chosen && selected.page.ticket === pageTicket)))
+    // spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
+    const mode = request === undefined && !current.context.sensitive && !held.mail && !held.transcript && files.length === 0 && quoted === undefined
+      && Conversation.canFinishCommand(current, ticket) ? voiceModeCommand(text) : undefined
     const mine: Line = {
       id: `sent ${ticket}`, mine: true, text,
       ...(quoted === undefined ? {} : { quote: quoted.text }),
       ...(files.length === 0 ? {} : { attachments: files }),
+      ...(mode === undefined ? {} : { phoneCommand: true }),
     }
     board.append(pageTicket, chats.chosen, mine)
     board.lastSent = text
+    if (mode !== undefined) {
+      board.change({ reply: "", replyUntold: [], label: "", failure: undefined })
+      board.lastPost = undefined
+      const live = effect {
+        const state = try conversation.get()
+        return Conversation.canFinishCommand(state, ticket) && state.context.revision === context.revision
+          && (try ownsSeat(board, seat)) && (try history.get()).chosen === chats.chosen
+      }
+      const answer = try executeVoiceModeCommand(mode, live)
+      if (!(try live)) {
+        board.drop(pageTicket, mine)
+        Queue.offerUnsafe(queue, { type: "lose", ticket })
+      } else {
+        board.append(pageTicket, chats.chosen, { id: `phone-command-${ticket}-answer`, mine: false, text: answer, phoneCommand: true })
+        try ignore(reply.send({ type: "done", turn: ticket, units: answer.length }))
+        Queue.offerUnsafe(queue, { type: "finishCommand", ticket })
+      }
+      Queue.endUnsafe(queue)
+      return
+    }
     const previousStop = controller.stopped
     if (previousStop !== null) controller.releaseStopped(previousStop.clientMessageId)
     const post: PostedMessage = { turn: ticket, seat, record: known.record }

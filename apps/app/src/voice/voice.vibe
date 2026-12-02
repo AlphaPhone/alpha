@@ -17,8 +17,9 @@ import { Views, delivery, pageIn, placeOf, preparedIn, resendWithoutMode, viewOf
 export { placeOf, viewOfPlace }
 import { MediaReview, proposedReview, ranDirect, sameFiles } from "../assistant/media-review.vibe"
 import { Talk, type Attached, type DraftSeat } from "../assistant/talk.vibe"
+import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
 import type { MessageSmsRequest } from "../messages/agent-sim.vibe"
-import { SystemSettings, classifyVoiceFault, interruptedByCall, refusedForFunds, type NativePageSpeech, type VoiceEvent, type VoicePreview, VoiceBridge } from "../platform/index.vibe"
+import { SystemSettings, classifyVoiceFault, interruptedByCall, refusedForFunds, type NativePageSpeech, type VoiceEvent, type VoiceMode, type VoicePreview, VoiceBridge } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { type Job, Time, answer, applying, contained, due, filledStore, following, hearing, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
@@ -55,6 +56,7 @@ export interface SpokenChatLease {
   readonly verified: boolean!!
   readonly retired: Stream.Stream<void>
   settle(result: Extract<TurnResult, { kind: "Replied" }>, spoken: string, resent: boolean): void!!
+  settleCommand(spoken: string, answer: string): void!!
 }
 
 export type SpokenChatContext = Agent | VoiceWords | Voice.Machine | Shell.Machine | Conversation | Chats | Phone | Views | Talk | MediaReview
@@ -681,17 +683,36 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput) {
   }
 }
 
-effect function postVoiceTurn({ session, turn, queue, lease, spoken }: VoicePost): (VoiceCompletion | undefined)!!(Agent | VoiceWords | Voice.Machine | Shell.Machine) {
+// spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
+effect function spokenCommand({ session, turn, queue, lease, spoken }: VoicePost, mode: VoiceMode, sourceRoute: number) {
+  const { memory } = try VoiceWords
+  const voice = try Voice.Machine
+  const shell = try Shell.Machine
+  const current = effect {
+    return (try shell.get()).route === sourceRoute && Voice.canSentence(try voice.get(), session, turn) && (try lease.verified)
+  }
+  const finished: VoiceCompletion = { type: "replyEnds", session, turn, asks: false, says: true }
+  if (!(try current)) return finished
+  const answer = try executeVoiceModeCommand(mode, current)
+  if (!(try current)) return undefined
+  try lease.settleCommand(spoken, answer)
+  memory.retireSaid(session, turn)
+  memory.lastReply = answer
+  voiceTurnOutput({ session, turn, queue, memory }).finishSpeech(answer)
+  return finished
+}
+
+effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(Agent | VoiceWords | Voice.Machine | Shell.Machine) {
+  const { session, turn, queue, lease, spoken } = post
   const { runtime } = try Agent
   const { memory } = try VoiceWords
   const voice = try Voice.Machine
   const chat = Option.getOrUndefined(try Effect.serviceOption(Talk))?.board
   const { record } = lease
-  const rendering = try Effect.serviceOption(Views)
   const conversation = Option.getOrUndefined(try Effect.serviceOption(Conversation))
   const chats = Option.getOrUndefined(try Effect.serviceOption(Chats))
   const shell = try Shell.Machine
-  const views = Option.getOrUndefined(rendering)
+  const views = Option.getOrUndefined(try Effect.serviceOption(Views))
   const asked = views === undefined ? 0 : try views.begin()
   const source = try shell.get()
   const sourceRoute = source.route
@@ -703,6 +724,8 @@ effect function postVoiceTurn({ session, turn, queue, lease, spoken }: VoicePost
   const sourceView = source.trail.at(-1)
   const told = views !== undefined && screen !== undefined && screen.observing && !screen.context.sensitive
     && (showingAtSource?.tag === "App" ? showingAtSource.view === sourceView : showingAtSource?.tag === "Home" && sourceView === undefined)
+  const mode = screen?.context.sensitive === false ? voiceModeCommand(spoken) : undefined
+  if (mode !== undefined) return try spokenCommand(post, mode, sourceRoute)
   const observed = told && screen !== undefined && memory.screen !== undefined ? try memory.screen(screen.context) : undefined
   const existing = chat?.snapshot().media
   const withdrawn = existing?.filter((card) => card.spokenSms !== undefined && card.decision !== "Deciding") ?? []
@@ -948,7 +971,7 @@ function sendVoiceTurn(session: number, turn: number): Stream.Stream<Voice.Event
     const heard = memory.heardText
     memory.setHeard(undefined)
     const spoken = heard?.session === session && heard.turn === turn ? heard.text.trim() : ""
-    // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": every spoken turn goes to the agent, and a review is decided only by the owner's touch on it.
+    // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": a review is decided only by the owner's touch on it.
     const finishLocally = (guard?: TalkTurnGuard) => effect {
       if (guard !== undefined) try noteTalkTurn(guard, session, turn)
       Queue.offerUnsafe(queue, { type: "replyEnds", session, turn, asks: false, says: true })

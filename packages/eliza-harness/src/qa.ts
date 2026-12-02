@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Effect } from "effect";
 import { builtPack } from "./pack.ts";
+import { qaMaps } from "./providers/google-maps.ts";
 import { realModel } from "./serve.ts";
 import { type Agent, type Cloud, type DeviceKey, startAgent, startCloud } from "./services.ts";
 
@@ -60,7 +61,7 @@ export async function serveQa(): Promise<void> {
   const modelLog = path.join(state, "model.jsonl");
   if (real !== undefined) process.env.ALPHA_MODEL_TIMING_LOG = modelLog;
   const { character } = await builtPack();
-  const cloud: Cloud = await startCloud(path.join(state, "harness"), [owner.email], owner.credits, real);
+  const cloud: Cloud = await startCloud(path.join(state, "harness"), [owner.email], owner.credits, real, undefined, qaMaps);
   const key = cloud.owners.get(owner.email);
   if (key === undefined) throw new Error(`missing device key for ${owner.email}`);
   const token = randomBytes(24).toString("base64url");

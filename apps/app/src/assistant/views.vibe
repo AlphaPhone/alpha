@@ -278,6 +278,22 @@ function confirmedNoteOpen(resultJson: string | undefined): boolean {
 
 const filesPlaceReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ filesPlace: Schema.String })))
 
+schema AccountViewReceipt {
+  readonly opened: true
+  readonly accountView: string
+}
+
+const accountViewReceipt = Schema.decodeUnknownOption(AccountViewReceipt)
+
+function confirmedAccountOpen(resultJson: string | undefined, accountView: string): boolean {
+  if (resultJson === undefined) return false
+  try {
+    return Option.getOrUndefined(accountViewReceipt(JSON.parse(resultJson)))?.accountView === accountView
+  } catch {
+    return false
+  }
+}
+
 /**
  * Carry out `held`: claim it once, bring its place to the front as `front` does, open a saved note in Notes'
  * editor, and tell the agent whether the view switched and, for a note, that it is shown. Nothing is said on screen.
@@ -298,14 +314,19 @@ effect function carriedOut<R>(held: Held, front: boolean!!R, current: boolean!!)
     } else if (place === undefined || (saved && target === undefined) || (filesPlace !== undefined && !(try current))) {
       done = { switched: false, opened: false }
     } else {
+      const view = binding.viewId.toLowerCase()
+      const accountView = place === "Settings" && accountSections.has(view) ? view : undefined
       const payload = JSON.stringify({
         view: place,
         ...(held.handoff.subview === undefined ? {} : { subview: held.handoff.subview }),
         ...(target === undefined ? {} : { target }),
         ...(filesPlace === undefined ? {} : { filesPlace }),
+        ...(accountView === undefined ? {} : { accountView }),
       })
       const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claim.claimId, payload, filesPlace === undefined ? undefined : 9_000)
-      const switched = receipt.switched && (filesPlace === undefined || Option.getOrUndefined(filesPlaceReceipt(receipt.resultJson))?.filesPlace === filesPlace)
+      const switched = receipt.switched
+        && (filesPlace === undefined || Option.getOrUndefined(filesPlaceReceipt(receipt.resultJson))?.filesPlace === filesPlace)
+        && (accountView === undefined || confirmedAccountOpen(receipt.resultJson, accountView))
       done = { switched, opened: saved && switched && confirmedNoteOpen(receipt.resultJson) }
     }
   } else {

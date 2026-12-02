@@ -773,7 +773,10 @@ while the editor is empty and no other send is in hand. An unsent draft
 keeps its own slot. Typed and spoken turns take the same exclusive posting
 place while either may still reach the agent. The recorded user and reply
 rows appear under the identities the agent confirms, on the latest page
-of that conversation. Opening older history keeps its place.
+of that conversation. Opening older history keeps its place. An explicit
+voice mode command uses that same posting place and the active
+owner. Its phone-handled answer is spoken and appears with the utterance
+on the latest page of the selected conversation on this phone.
 
 ```quint
 pure def alwaysSentTurnsBelongToASession(v: Voice): bool =
