@@ -110,11 +110,11 @@ jobs:
           set -euo pipefail
           for id in "$PIXEL_RUN" "$PIXEL_ATTEMPT" "$SIGN_ATTEMPT"; do [[ "$id" =~ ^[1-9][0-9]{0,24}$ ]]; done
           base="repos/$GITHUB_REPOSITORY/actions/runs/$PIXEL_RUN/attempts/$SIGN_ATTEMPT"
-          source=$(gh api "$base" | jq -er --arg run "$PIXEL_RUN" --arg attempt "$SIGN_ATTEMPT" '
+          controller=$(gh api "$base" | jq -er --arg run "$PIXEL_RUN" --arg attempt "$SIGN_ATTEMPT" '
             select(.id == ($run|tonumber) and .run_attempt == ($attempt|tonumber) and .repository.id == 1396333361 and
             .head_repository.id == 1396333361 and .head_branch == "main" and .event == "workflow_dispatch" and .path == ".github/workflows/release-pixel.yml") |
             .head_sha | select(test("^[a-f0-9]{40}$"))')
-          gh api "repos/$GITHUB_REPOSITORY/compare/$source...$GITHUB_SHA" | jq -e --arg s "$source" '.merge_base_commit.sha == $s'
+          gh api "repos/$GITHUB_REPOSITORY/compare/$controller...$GITHUB_SHA" | jq -e --arg s "$controller" '.merge_base_commit.sha == $s'
           job=$(gh api --paginate --slurp "$base/jobs?per_page=100" | jq -ce '
             [.[] | .jobs[] | select(.name == "sign" and .conclusion == "success")] | select(length == 1) | first')
           receipts="$RUNNER_TEMP/pixel-bundle-receipts"
@@ -133,6 +133,10 @@ jobs:
             test "$(unzip -Z1 "$receipts/$kind.zip")" = "$file"
             unzip -p "$receipts/$kind.zip" "$file" > "$receipts/$file"
           done
+          source=$(jq -ern --arg controller "$controller" --slurpfile built "$receipts/build-receipt.json" --slurpfile signed "$receipts/sign-receipt.json" '
+            select(($signed[0].controllerCommit // $signed[0].commit) == $controller) |
+            $built[0].commit | select(. == $signed[0].commit and test("^[0-9a-f]{40}$"))')
+          gh api "repos/$GITHUB_REPOSITORY/compare/$source...$controller" | jq -e --arg s "$source" '.merge_base_commit.sha == $s'
           launcher=$(python3 scripts/ci/app_update_producer.py launcher-delivery-source "$receipts/private-storage-receipt.json")
           gh api "repos/$GITHUB_REPOSITORY/compare/$launcher...$source" | jq -e --arg s "$launcher" '.merge_base_commit.sha == $s'
           read_source() { gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/contents/$1?ref=$source"; }
