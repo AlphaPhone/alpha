@@ -131,12 +131,12 @@ locals {
 
 import {
   to = google_cloud_quotas_quota_preference.cpus
-  id = "projects/${local.project}/locations/global/quotaPreferences/alpha-pixel-release-cpus-global"
+  id = "projects/alpha-aosp-lab-20261024/locations/global/quotaPreferences/alpha-pixel-release-cpus-global"
 }
 
 import {
   to = google_cloud_quotas_quota_preference.ssd
-  id = "projects/${local.project}/locations/global/quotaPreferences/alpha-pixel-release-ssd-useast1"
+  id = "projects/alpha-aosp-lab-20261024/locations/global/quotaPreferences/alpha-pixel-release-ssd-useast1"
 }
 
 resource "google_cloud_quotas_quota_preference" "cpus" {
