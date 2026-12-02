@@ -40,7 +40,7 @@ export function Clock({ runtime }: ClockProps) {
   const view = useClockView(runtime);
   const state = view.state;
   const delivery = useClockDelivery(runtime);
-  if (!state) return <div aria-busy className={cn("flex flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden px-4 pt-2", dockClearance)}><Tabs value={initial.tab}><ClockTabs /></Tabs></div>;
+  if (!state) return <div aria-busy className={cn("flex flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden px-4 pt-2", dockClearance)}><Tabs value={initial.tab}><ClockTabs activeTab={initial.tab} /></Tabs></div>;
 
   const closeSheet = () => {
     if (view.can({ type: "closeSheet" })) void view.send({ type: "closeSheet" });
@@ -67,7 +67,7 @@ export function Clock({ runtime }: ClockProps) {
           if (view.can({ type: "selectTab", tab })) void view.send({ type: "selectTab", tab });
         }}
       >
-        <ClockTabs isDisabled={(tab) => tab !== state.tab && !view.can({ type: "selectTab", tab })} />
+        <ClockTabs activeTab={state.tab} isDisabled={(tab) => tab !== state.tab && !view.can({ type: "selectTab", tab })} />
 
         <TabsContent value="Alarms">
           <AlarmsTab runtime={runtime} />
@@ -93,14 +93,24 @@ export function Clock({ runtime }: ClockProps) {
   );
 }
 
+function scrollClockTabIntoView(node: HTMLElement | null) {
+  node?.scrollIntoView?.({ block: "nearest", inline: "nearest", container: "nearest" } as ScrollIntoViewOptions);
+}
+
 /** The row of Clock's tabs, drawn from the first frame so Clock opens with its frame in place. */
-function ClockTabs({ isDisabled }: { isDisabled?: (tab: Tab) => boolean }) {
+function ClockTabs({ activeTab, isDisabled }: { activeTab: Tab; isDisabled?: (tab: Tab) => boolean }) {
   return (
-    <TabsList aria-label="Clock sections">
+    <TabsList aria-label="Clock sections" className="w-full flex-nowrap touch-pan-x overflow-x-auto [scrollbar-width:none]">
       {TABS.map((item) => {
         const Icon = item.icon;
         return (
-          <TabsTrigger key={item.value} value={item.value} disabled={isDisabled?.(item.value)} className="inline-flex items-center justify-center gap-1 whitespace-nowrap px-2 text-xs sm:gap-1.5 sm:px-3 sm:text-sm">
+          <TabsTrigger
+            key={item.value}
+            value={item.value}
+            ref={item.value === activeTab ? scrollClockTabIntoView : undefined}
+            disabled={isDisabled?.(item.value)}
+            className="inline-flex flex-auto shrink-0 items-center justify-center gap-1 px-2.5 text-xs whitespace-nowrap sm:gap-1.5 sm:px-3 sm:text-sm"
+          >
             <Icon aria-hidden className="size-3.5 shrink-0" />
             {item.label}
           </TabsTrigger>

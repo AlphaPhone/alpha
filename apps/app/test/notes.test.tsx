@@ -1241,4 +1241,54 @@ describe("Notes", () => {
     await drawn(() => emptyNewNote()?.click());
     await until(alpha, runtime, Editor, (state) => state.showing && state.fresh);
   });
+
+  it('Refreshes Notes immediately after mutating Ask Alpha note actions only when idle (spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/editor.md, "Story: Write a note")', async () => {
+    const world = scene();
+    const { alpha } = await open(world, only("assistant", "view:Notes"));
+    const runtime = assistant.runtime(alpha);
+    const notesRuntime = notes.runtime(alpha);
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
+    await until(alpha, notesRuntime, List, (state) => state.read.status === "Loaded");
+    await until(alpha, runtime, Composer, (state) => state.slot === "Open");
+    await until(alpha, runtime, Conversation, (state) => state.ready);
+
+    const readList = () => notesRuntime.runPromise(Effect.flatMap(List, (machine) => machine.get()));
+    const readEditor = () => notesRuntime.runPromise(Effect.flatMap(Editor, (machine) => machine.get()));
+    const sendTurn = async (prompt: string, replyText: string, actions: readonly { readonly action: string; readonly data: Record<string, unknown> }[]) => {
+      world.ask.nextReplyChunks = [replyText];
+      world.ask.nextActions = () => actions;
+      const before = (await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).turn.send.id;
+      await rendered(() => expect(composerField()).not.toBeNull());
+      if (composerField()?.hidden) {
+        await press("Type");
+        await rendered(() => expect(composerField()?.hidden).toBe(false));
+      }
+      await fill("Message Alpha", prompt);
+      await press("Send");
+      await until(alpha, runtime, Conversation, (machine) => machine.turn.send.id === before + 1 && machine.turn.reply === "Complete");
+      await drawn(() => undefined);
+    };
+
+    const initialTicket = (await readList()).read.ticket;
+    await sendTurn("List my notes", "Here are your notes.", [{ action: "NOTES_LIST", data: {} }]);
+    expect((await readList()).read.ticket).toBe(initialTicket);
+
+    world.notes.notes.unshift(note("ask-created", "Packing checklist", "Passport and charger", world.now));
+    world.notes.revision += 1;
+    await sendTurn("Create a packing checklist note", "Created Packing checklist.", [{ action: "NOTES_CREATE", data: { noteId: "ask-created" } }]);
+    await until(alpha, notesRuntime, List, (state) => state.read.ticket > initialTicket && state.read.status === "Loaded");
+    await rendered(() => expect(listed()).toContain("Open Packing checklist"));
+
+    await drawn(() => runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goBack" }))));
+    await until(alpha, runtime, Shell, (state) => state.assistant === "Bar");
+    await control("Open Enclave launch");
+    await press("Open Enclave launch");
+    await until(alpha, notesRuntime, Editor, (state) => state.showing);
+    const ticketWhileEditing = (await readList()).read.ticket;
+    world.notes.notes.unshift(note("ask-while-editing", "Background note", "Should wait until idle", world.now));
+    world.notes.revision += 1;
+    await sendTurn("Update my note", "Updated the note.", [{ action: "NOTES_UPDATE", data: { noteId: "enclave" } }]);
+    expect((await readList()).read.ticket).toBe(ticketWhileEditing);
+    expect([(await readEditor()).showing, editorTitle()]).toEqual([true, "Enclave launch"]);
+  });
 });

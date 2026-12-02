@@ -14,7 +14,7 @@ export function Receive({ ledger }: { ledger: Ledger }) {
   const close = { type: "closeReceive" } as const;
   return (
     <Sheet open onOpenChange={(open) => { if (!open && can(close)) void send(close); }}>
-      <SheetContent title="Receive">
+      <SheetContent title="Receive" closeLabel="Close receive">
         <div className="flex flex-col gap-6 pb-2">
           {state.copy.status === "Failed" && <Alert variant="warn">Copy failed</Alert>}
           {state.accounts.map((account) => {

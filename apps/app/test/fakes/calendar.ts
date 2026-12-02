@@ -64,6 +64,9 @@ export interface CalendarScene {
   /** While set, each read of `/api/approvals` answers the list as it was when read, once released; the releases are kept here in the order the reads came, and how many answered. */
   holdApprovals?: boolean;
   readonly heldApprovals: Array<() => void>;
+  /** While set, each `inspectDeletion` call waits for its release, kept here in the order the calls came. */
+  holdInspectDeletion?: boolean;
+  readonly heldInspectDeletion: Array<() => void>;
   approvalsAnswered?: number;
   /** Every write the agent took, as `<method> <id>`, and the idempotency keys it took them under. */
   readonly writes: string[];
@@ -117,7 +120,7 @@ export function calendarScene(): CalendarScene {
     calendars: [{ id: "local", name: "Phone", writable: true, local: true }], phoneEvents: [], granted: false, denies: false, marked: new Map(), readOnly: false, eventReads: [], silent: false, asked: 0,
     creations: new Map(), acknowledgedCreations: new Set(), lost: false, lostWithoutInsert: false, refusesCreate: false, acknowledgeFails: false, handedOff: 0, handoffs: [],
     reviewed: [], review: "applied",
-    control: { revision: 0, paused: true, destination: null, links: [] }, approvals: [], heldCalendars: [], heldApprovals: [], heldFeed: [],
+    control: { revision: 0, paused: true, destination: null, links: [] }, approvals: [], heldCalendars: [], heldApprovals: [], heldFeed: [], heldInspectDeletion: [],
   };
 }
 
@@ -188,7 +191,7 @@ const etag = (event: FakeEvent) => typeof event.metadata["etag"] === "string" ? 
 const bump = (event: FakeEvent) => { event.metadata = { ...event.metadata, etag: String(Number(etag(event)) + 1) }; };
 const never = () => new Promise<Response>(() => {});
 /** `answer` at once, or, while `holding`, once the release it keeps in `releases` is called. */
-const heldWhile = (holding: boolean | undefined, releases: Array<() => void>, answer: () => Response) =>
+const heldWhile = <T>(holding: boolean | undefined, releases: Array<() => void>, answer: () => T): T | Promise<T> =>
   holding ? new Promise<void>((release) => releases.push(release)).then(answer) : answer();
 const base = "/api/lifeops/calendar";
 
@@ -429,14 +432,17 @@ export function elizaCalendar(scene: CalendarScene): Faked {
       return Promise.resolve({ status: made ? "acknowledged" : "dismissed" });
     },
     inspectDeletion({ id, expected }) {
-      if (document.visibilityState !== "visible") return Promise.resolve({ status: "unavailable" });
-      const series = scene.phoneEvents.filter((event) => event.id === id);
-      const event = series.find((one) => one.begin === expected.begin);
-      if (!event) return Promise.resolve({ status: "conflict" });
-      return Promise.resolve({
-        status: "ready", recurrence: event.recurring ? "rule" : "one-off", writable: true, revision: revisionOf(event), sourceRevision: revisionOf(event),
-        evidence: { selectedRow: "ParentRow", sync: "LocalUnsynced", sourceCurrent: true, bounded: true, otherExceptions: false, liveException: "NoLiveException", instances: 1, begin: event.begin, finish: event.end, exceptionOriginal: 0 },
-      });
+      const reply = (() => {
+        if (document.visibilityState !== "visible") return { status: "unavailable" as const };
+        const series = scene.phoneEvents.filter((event) => event.id === id);
+        const event = series.find((one) => one.begin === expected.begin);
+        if (!event) return { status: "conflict" as const };
+        return {
+          status: "ready" as const, recurrence: event.recurring ? "rule" as const : "one-off" as const, writable: true, revision: revisionOf(event), sourceRevision: revisionOf(event),
+          evidence: { selectedRow: "ParentRow" as const, sync: "LocalUnsynced" as const, sourceCurrent: true, bounded: true, otherExceptions: false, liveException: "NoLiveException" as const, instances: 1, begin: event.begin, finish: event.end, exceptionOriginal: 0 },
+        };
+      })();
+      return Promise.resolve(heldWhile(scene.holdInspectDeletion, scene.heldInspectDeletion, () => reply));
     },
     executeAgent({ operation, operationId }) {
       const op = operation as { type: string; target?: { sourceId: string; eventId: string; revision: string }; fields?: Record<string, unknown> };

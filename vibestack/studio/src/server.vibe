@@ -12,7 +12,7 @@ import type { Event, Session } from "../gen/index.ts"
 import { promptFor } from "./doc.ts"
 import {
   PUBLIC, checkCommand, closePreview, createServer, finder, graphOfDraft, interactive, manifestFile, opener, ownedFiles, buildPage, appScript, servedAt, buildable, buildCommand, componentsOf,
-  planPublish, projectName, readTree, readManifest, simulateModule, skillPath, specCommand, specStamp, stateFile, studioPreview, studioRoot, verdictOf, type Check, type JobView, type ProjectTree, type Publish, type Snapshot,
+  planPublish, projectName, readTree, readManifest, servingFile, simulateModule, skillPath, specCommand, specStamp, stateFile, studioPreview, studioRoot, signsOff, verdictOf, type Check, type JobView, type ProjectTree, type Publish, type Snapshot,
 } from "./project.ts"
 
 const DEEPLINK_LIMIT = 5000 // characters of a prompt a claude-cli:// link carries
@@ -115,6 +115,19 @@ effect function handleReadOnlyPost(root: string, route: string, body: any) {
   return undefined
 }
 
+/** Handle a request other than a POST that needs no session: the Components view's catalog (./page/Components.tsx), absent when the project has none, and the preview; any other is refused. */
+effect function handleReadOnlyGet(root: string, method: string, route: string, allowedOrigins: readonly string[]) {
+  if (method === "GET" && route === "/api/components") {
+    const index = componentsOf(root)
+    if (!index) throw new Refused({ status: 404, message: "no component catalog: run the story generator" })
+    return json(200, index)
+  }
+  if (method === "GET" && route === "/api/preview") {
+    return json(200, try tryPromise({ try: () => studioPreview(root, allowedOrigins), catch: (e) => new Refused({ status: 500, message: messageOf(e) }) }))
+  }
+  throw new Refused({ status: 405, message: "method not allowed" })
+}
+
 const LOG_LIMIT = 400
 function appendLog(job: Job, line: string) {
   job.log.push(line)
@@ -156,6 +169,12 @@ effect function studio(project: Project, agents: Record<string, Agent>, tree: Pr
   const changed = PubSub.publish(ticks, undefined)
   const running = () => Object.values(jobs).find((j) => j.status === "running")
   const failed = (job: Job, e: unknown) => { job.status = "failed"; appendLog(job, `✗ ${messageOf(e)}`) }
+  /** A running job ends with its process, before another takes the project; what it would have said is not stepped. */
+  effect function halt(job: Job) {
+    job.status = "stopped"
+    job.finished = Date.now()
+    if (job.fiber) try Fiber.interrupt(job.fiber)
+  }
 
   /** The session moves only by an event it allows; refused, the page hears why. */
   effect function act(event: Event): Session!Refused {
@@ -231,9 +250,11 @@ effect function studio(project: Project, agents: Record<string, Agent>, tree: Pr
 
   /**
    * The check the session is now waiting on (`job == Checking`). `spec check --json` prints each result as a line as
-   * it is reported, which the pages see at once, and then the whole answer as its last line.
+   * it is reported, which the pages see at once, and then the whole answer as its last line. A check still running read
+   * specs that changed since, and is halted first.
    */
   effect function runCheck() {
+    if (jobs.check?.status === "running") try halt(jobs.check)
     const now: Check = { results: [] }
     check = now
     lastHeard = specStamp(root)
@@ -244,9 +265,9 @@ effect function studio(project: Project, agents: Record<string, Agent>, tree: Pr
       return `${result.stage === "skipped" ? "-" : result.ok ? "✓" : "✗"} ${result.stage} ${result.summary}`
     }, (job, out) => effect {
       const found: Check | undefined = parseJsonLine(out)
-      if (found?.next !== undefined) check = { ...found, finished: Date.now() }
+      if (found?.next !== undefined) check = { results: found.results, ok: found.ok, next: found.next, finished: Date.now() }
       appendLog(job, found?.next ?? "the check did not finish")
-      const verdict = check?.finished ? verdictOf(check.results) : "Failing"
+      const verdict = check?.finished ? verdictOf(check.results, { signOff: signsOff(root) }) : "Failing"
       job.status = verdict === "Failing" ? "failed" : "passed"
       try act({ type: "checked", verdict })
     })
@@ -272,7 +293,7 @@ effect function studio(project: Project, agents: Record<string, Agent>, tree: Pr
     })
     const current = try lock.withPermits(1)(effect { return { session: try session.get(), heard: specStamp(root) === lastHeard } })
     refreshAppMeta()
-    return { project, ...current, ...read, prompt: promptFor(read.manifest, context), check, jobs: viewJobs(jobs), agents: shown,
+    return { project, ...current, ...read, signOff: signsOff(root), prompt: promptFor(read.manifest, context), check, jobs: viewJobs(jobs), agents: shown,
       app: { script: appMeta.script, url: app.url, log: app.log, buildable: appMeta.buildable } }
   }
 
@@ -307,14 +328,15 @@ effect function studio(project: Project, agents: Record<string, Agent>, tree: Pr
     if (!agent) throw new Refused({ status: 400, message: `no agent ${String(name)}` })
     const check = checkCommand(root)
     const prompt = promptFor(readManifest(root), { skill: skillPath(root), check })
-    const owned = ownedFiles(root)
+    const signOff = { signOff: signsOff(root) }
+    const owned = ownedFiles(root, signOff)
     const command = agent.command({ root, check })
     try act({ type: "sync" })
     try run("agent", agent.label, command, prompt, readable, (job) => effect {
       // The review ledgers and Studio's state are the tools' to write: what a sync did to them is undone, and it is not trusted.
       // Whatever happens here, the sync ends (spec/index.md, "A sync that ends well leaves nothing waiting and checks again").
       effect {
-        const now = ownedFiles(root)
+        const now = ownedFiles(root, signOff)
         const changedFiles = [...new Set([...Object.keys(owned), ...Object.keys(now)])].filter((f) => owned[f] !== now[f])
         for (const f of changedFiles) {
           if (!(f in owned)) try files.remove(path.join(root, f))
@@ -363,14 +385,10 @@ effect function studio(project: Project, agents: Record<string, Agent>, tree: Pr
         return {}
       case "/api/stop": {
         try act({ type: "stop" })
+        // A stopped job's end was already stepped (spec/index.md, "A running job can be stopped, and then nothing is known of its result").
         const job = running()
-        if (job) {
-          // A stopped job's end was already stepped (spec/index.md, "A running job can be stopped, and then nothing is known of its result").
-          job.status = "stopped"
-          job.finished = Date.now()
-          if (job.fiber) try Fiber.interrupt(job.fiber)
-          try changed
-        }
+        if (job) try halt(job)
+        try changed
         return {}
       }
       case "/api/synced":
@@ -382,15 +400,17 @@ effect function studio(project: Project, agents: Record<string, Agent>, tree: Pr
     }
   }
 
-  // Changes to the specs reach every page, whoever made them, once they stop for a moment; when no job runs they are
-  // checked (spec/index.md, "A change to the specs on disk is checked when no job runs and nothing is unpublished").
+  // Changes to the specs reach every page, whoever made them, once they stop for a moment; when no job but a check runs
+  // they are checked, a running check starting again, so gen/ follows them (spec/index.md, "A change to the specs on
+  // disk is checked when no job runs and nothing is unpublished").
   if (try files.exists(path.join(root, "spec"))) try Effect.forkIn(effect {
-    return Stream.runForEach(Stream.debounce(Stream.retry(files.watch(path.join(root, "spec"), { recursive: true }), Schedule.spaced("1 second")), "300 millis"), () => lock.withPermits(1)(effect {
+    const reported = Stream.retry(files.watch(path.join(root, "spec"), { recursive: true }), Schedule.spaced("1 second"))
+    const restamped = Stream.filter(Stream.tick("2 seconds"), () => specStamp(root) !== lastHeard)
+    return Stream.runForEach(Stream.debounce(Stream.merge(reported, restamped), "300 millis"), () => lock.withPermits(1)(effect {
       const stamp = specStamp(root)
       if (stamp !== lastHeard) {
         lastHeard = stamp
-        const was = (try session.get()).job
-        if ((try act({ type: "touch" })).job !== was) try runCheck()
+        if ((try act({ type: "touch" })).job === "Checking") try runCheck()
       }
       try PubSub.publish(touched, undefined)
     })) catch () => undefined
@@ -410,16 +430,7 @@ effect function studio(project: Project, agents: Record<string, Agent>, tree: Pr
     handle: effect (method: string, route: string, request: HttpServerRequest.HttpServerRequest, allowedOrigins: readonly string[]) => {
       if (route === "/api/events") return HttpServerResponse.stream(events, { contentType: "text/event-stream", headers: { "cache-control": "no-store", connection: "keep-alive" } })
       if (method === "GET" && route === "/api/project") return json(200, try snapshot())
-      // The Components view (./page/Components.tsx): absent when the project has no catalog.
-      if (method === "GET" && route === "/api/components") {
-        const index = componentsOf(root)
-        if (!index) throw new Refused({ status: 404, message: "no component catalog: run the story generator" })
-        return json(200, index)
-      }
-      if (method === "GET" && route === "/api/preview") {
-        return json(200, try tryPromise({ try: () => studioPreview(root, allowedOrigins), catch: (e) => new Refused({ status: 500, message: messageOf(e) }) }))
-      }
-      if (method !== "POST") throw new Refused({ status: 405, message: "method not allowed" })
+      if (method !== "POST") return try handleReadOnlyGet(root, method, route, allowedOrigins)
       const body = try parseJsonBody(request)
       const direct = try handleReadOnlyPost(root, route, body)
       if (direct) return direct
@@ -478,8 +489,14 @@ export effect function startStudio({ projects, open = projects[0].id, port = 432
   return { url: `http://localhost:${at}` }
 }
 
-/** `spec studio [<directory>] [--port <n>]`: the selected project's spec tree, open until the program is stopped. */
-export effect function serve(cwd: string, args: string[]) {
+/**
+ * `spec studio [<directory>] [--port <n>] [--open]`: the selected project's spec tree, open until the program is stopped,
+ * its address in `.studio/serving.json` while it serves; opened in the browser from a terminal, or with `--open`
+ * (`pnpm dev` under Turborepo).
+ */
+export effect function serve(cwd: string, argv: string[]) {
+  const opens = argv.includes("--open") || interactive()
+  const args = argv.filter((a) => a !== "--open")
   const at = args.indexOf("--port")
   const port = at < 0 ? undefined : Number(args[at + 1])
   if (port !== undefined && !(Number.isInteger(port) && port >= 0 && port < 65536)) throw new Refused({ status: 400, message: `--port ${args[at + 1]}: not a port` })
@@ -487,7 +504,20 @@ export effect function serve(cwd: string, args: string[]) {
   const root = studioRoot(cwd, dirArg)
   const studio = try startStudio({ projects: [{ id: ".", name: projectName(root), root }], port })
   const url = `${studio.url}/?project=.`
+  const files = try FileSystem.FileSystem
+  const path = try Path.Path
+  const serving = JSON.stringify({ url }) + "\n"
+  effect {
+    try files.makeDirectory(path.dirname(servingFile(root)), { recursive: true })
+    try files.writeFileString(servingFile(root), serving)
+    try Scope.addFinalizer(try Scope.Scope, Effect.ignore(effect {
+      if ((try files.readFileString(servingFile(root))) === serving) try files.remove(servingFile(root))
+    }))
+  } catch () => undefined
   try Console.log(`studio: ${url}`)
-  if (interactive()) scoped(effect { try (try ChildProcessSpawner).spawn(ChildProcess.make(opener(), [url], { detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" })) }) catch () => undefined
+  if (opens) scoped(effect {
+    const browser = try (try ChildProcessSpawner).spawn(ChildProcess.make(opener(), [url], { detached: true, stdin: "ignore", stdout: "ignore", stderr: "ignore" }))
+    try browser.unref
+  }) catch () => undefined
   return try Effect.never
 }

@@ -294,7 +294,9 @@ pure def sometimesTwoChecksFailedInARow(s: Updates): bool = s.misses >= 2
 
 ### Alpha checks on its own only while on screen, when a check is due, and never during another check or an install
 
-If Alpha comes back on screen while the scheduler is reading the clock, a due check starts on that return to Home.
+A due check is allowed as soon as Alpha is back on screen; eliza's scheduler
+(`scheduleLauncherUpdates`) starts it on that return to Home, even when it was
+reading the clock as Alpha came back.
 
 ```quint
 type Effect =
@@ -684,9 +686,10 @@ grants the install of its own updates without asking: a phone handed to
 someone new updates on its own, while a launcher installed by hand asks
 once. The permission comes from the phone in `observePhone`. While the phone
 reports starting, Alpha reads it again once the 30-second window has passed
-so automatic updates do not wait for a visibility change. If the phone cannot report
-its installed version or Alpha cannot keep its signing root, Alpha retries after
-one, two, four and eight minutes, then every fifteen minutes until it succeeds.
+so automatic updates do not wait for a visibility change. Reading the phone is
+eliza's (`followLauncher`): if the phone cannot report its installed version or
+the signing root cannot be kept, it tries again after one, two, four and eight
+minutes, then every fifteen minutes until it succeeds.
 
 ```quint
 pure def automaticStatus(s: Updates): str =

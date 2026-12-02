@@ -3,7 +3,7 @@ import path from "node:path";
 import type * as TS from "typescript";
 import { loadConfig } from "./config.ts";
 import { readSpecs, isStd, bareQuint as bare, heading, type Import, type Spec, type Story, type Rule } from "./parse.ts";
-import { short, readSrc, indent, writeWhole, citations, tsApi } from "./util.ts";
+import { short, readSrc, indent, writeWhole, citations, tsApi, type Citation } from "./util.ts";
 import { DECLASSIFY } from "./gen/secrecy.ts";
 
 /**
@@ -36,8 +36,12 @@ export function readReviewLock(root: string): ReviewLock {
   return data as unknown as ReviewLock;
 }
 
-/** Publish all sections together; an interrupted write cannot leave half a ledger. */
-const writeReviewLock = (root: string, lock: ReviewLock) => writeWhole(ledgerFile(root), JSON.stringify(lock, null, 2) + "\n");
+/** Publish all sections together; an interrupted write cannot leave half a ledger, and an unchanged one is left as it is. */
+function writeReviewLock(root: string, lock: ReviewLock) {
+  const file = ledgerFile(root);
+  const text = JSON.stringify(lock, null, 2) + "\n";
+  if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== text) writeWhole(file, text);
+}
 /** Prose may be re-wrapped without becoming a different sentence. Code may not: a line break can end a comment. */
 const proseFingerprint = (prose: string) => short(prose.replace(/\s+/g, " ").trim());
 const fingerprint = (r: Rule): [string, string] => [proseFingerprint(r.prose), short(r.code.split("\n").map((l) => l.trimEnd()).join("\n").trim())];
@@ -159,7 +163,10 @@ const ASKS = {
   "contract changed": "confirm its //@ annotations still say what the code must guarantee",
   "contract removed": "confirm the file is no longer meant to be proved",
 };
-export const showPending = (p: Pending) => `${p.where}\n      ${p.status}${p.note ?? ""}: ${ASKS[p.status]}${p.cited?.length ? `\n      cited by ${p.cited.join(", ")}: read them again against it` : ""}`;
+const showCited = (p: Pending) => (p.cited?.length ? `\n      cited by ${p.cited.join(", ")}: read them again against it` : "");
+export const showPending = (p: Pending) => `${p.where}\n      ${p.status}${p.note ?? ""}: ${ASKS[p.status]}${showCited(p)}`;
+/** An item the check has recorded: what moved, with no request left but to read again what cites it. */
+export const showRecorded = (p: Pending) => `${p.where}\n      recorded: ${p.status}${p.note ?? ""}${showCited(p)}`;
 
 export type Lock = Record<string, string[]>;
 const loadedLocks = new WeakSet<Map<string, Lock>>();
@@ -180,11 +187,11 @@ const readLock = (root: string, file: string, locks: Map<string, Lock>): Lock =>
 /** The ledger key an item to reconcile is recorded under. */
 export const pendingKey = (p: Pending) => p.rule?.key ?? (p.story ? storyKey(p.story) : p.where.includes("  ") ? p.where.slice(p.where.indexOf("  ") + 2) : "@document");
 
-export function citationLookup(root: string) {
+export function citationLookup(root: string, precomputed?: readonly Citation[]) {
   let byRule: Map<string, string[]> | undefined;
   return (file: string, title: string) => {
     if (!byRule) {
-      const rows = citations(root);
+      const rows = precomputed ?? citations(root);
       byRule = new Map();
       for (const { spec, heading, at } of rows) {
         const key = `${spec}\0${heading}`;
@@ -198,7 +205,7 @@ export function citationLookup(root: string) {
 }
 
 /**
- * Stories and rules to reconcile since `accept`. A rule's model is its own Quint and that of every rule it relies
+ * Stories and rules to reconcile since the review was last recorded. A rule's model is its own Quint and that of every rule it relies
  * on (see `dependencies`), so a change to a helper, a type or an imported definition flags every rule that uses it.
  */
 export function pending(root: string, spec: ReviewSpec, specs: readonly ReviewSpec[] = readSpecs(root), locks = new Map<string, Lock>(), citedAt = citationLookup(root)): Pending[] {
@@ -267,7 +274,7 @@ export function pendingSpecs(root: string, specs: readonly ReviewSpec[], lock = 
 }
 
 /**
- * Atomically record the exact spec and source snapshot checked by accept. Every spec, std/ libraries included, is what
+ * Atomically record the exact spec and source snapshot that `accept`, or a check that needs no sign-off, checked. Every spec, std/ libraries included, is what
  * a rule's dependencies are fingerprinted against, as `pending` does; only the project's own specs are recorded.
  */
 export function acceptAllReviews(root: string, specs: Spec[], src = readSrc(root), lock = readReviewLock(root)) {
@@ -320,7 +327,7 @@ export const contracts = (root: string, src = readSrc(root)) => new Map(src.filt
 const contractLedger = (now: ReturnType<typeof contracts>) =>
   Object.fromEntries([...now].map(([file, lines]) => [file, short(lines.join("\n"))]));
 
-/** The `//@` contracts in src/ that are new, changed or gone since `accept`. A file that loses every `//@` is gone. */
+/** The `//@` contracts in src/ that are new, changed or gone since the review was last recorded. A file that loses every `//@` is gone. */
 export function pendingContracts(root: string, src = readSrc(root), { contracts: lock } = readReviewLock(root)): Pending[] {
   const now = contracts(root, src);
   const ledger = contractLedger(now);

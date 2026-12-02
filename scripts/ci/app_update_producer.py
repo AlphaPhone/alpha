@@ -347,13 +347,17 @@ def mirror_launcher(directory, source, build_run, build_attempt):
     (directory / "unsigned-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
 
 
+def release_ancestor(older, newer):
+    require(matches(COMMIT, older) and matches(COMMIT, newer), "Invalid release commit")
+    if older != newer:
+        result = gh_json(f"repos/{REPOSITORY}/compare/{older}...{newer}?per_page=1&page=2")
+        require(result["merge_base_commit"]["sha"] == older and result["status"] == "ahead", "Release is outside main history")
+
+
 def private_launcher_source(receipt, build_run, build_attempt):
     prepare = launcher_run(build_run, build_attempt, "workflow_dispatch")
     source = launcher_source(receipt["pushRun"], receipt["pushAttempt"])
-    if prepare["head_sha"] != source["sourceSha"]:
-        comparison = gh_json(f"repos/{REPOSITORY}/compare/{source['sourceSha']}...{prepare['head_sha']}?per_page=1&page=2")
-        require(comparison["merge_base_commit"]["sha"] == source["sourceSha"] and comparison["status"] == "ahead",
-                "Source push is outside the protected build's main history")
+    release_ancestor(source["sourceSha"], prepare["head_sha"])
     obj = launcher_object(source, build_run, build_attempt)
     expected = {**source, "prepareRun": build_run, "prepareAttempt": build_attempt, "bucket": PRIVATE_APK_BUCKET,
                 "object": obj, "generation": receipt["generation"], "bytes": receipt["bytes"],
@@ -400,11 +404,34 @@ def release_job(run, name, conclusion):
     return found[0]
 
 
-def release_ancestor(older, newer):
-    require(matches(COMMIT, older) and matches(COMMIT, newer), "Invalid release commit")
-    if older != newer:
-        result = gh_json(f"repos/{REPOSITORY}/compare/{older}...{newer}?per_page=1&page=2")
-        require(result["merge_base_commit"]["sha"] == older and result["status"] == "ahead", "Release is outside main history")
+def published_artifact_record(job, action):
+    pattern = {
+        "download": r"- release-delivery-([1-9]\d*)-([1-9]\d*) "
+                    r"\(ID: ([1-9]\d*), Size: [0-9]+, Expected Digest: (sha256:[0-9a-f]{64})\)",
+        "upload": r"Artifact release-ledger\.zip successfully finalized\. Artifact ID ([1-9]\d*)",
+    }[action]
+    records = []
+    downloaded = []
+    for step in job["steps"]:
+        if (step["status"] != "completed" or step["conclusion"] != "success" or
+                not re.fullmatch(rf"Run actions/{action}-artifact@[\w.-]+", step["name"])):
+            continue
+        number = step["number"]
+        require(type(number) is int and number > 0, "Invalid artifact step number")
+        endpoint = f"repos/{REPOSITORY}/actions/jobs/{job['id']}/steps/{number}/logs"
+        log = subprocess.run(["gh", "api", "-H", "X-GitHub-Api-Version: 2026-03-10", endpoint],
+                             check=True, capture_output=True, timeout=90).stdout
+        for line in log.decode("utf-8-sig").splitlines():
+            match = re.fullmatch(r"[0-9T:.Z-]+ " + pattern, line)
+            if match:
+                records.append(match.groups())
+            digest = re.fullmatch(r"[0-9T:.Z-]+ SHA256 digest of downloaded artifact is ([0-9a-f]{64})", line)
+            if digest:
+                downloaded.append("sha256:" + digest[1])
+    require(len(records) == 1, f"Expected one original {action}-artifact record in the completed step logs")
+    if action == "download":
+        require(downloaded == [records[0][3]], "Consumed delivery digest differs from its archived selection")
+    return records[0]
 
 
 def release_artifact(run, artifact_id, name, members, expected_digest=None):
@@ -429,42 +456,6 @@ def release_artifact(run, artifact_id, name, members, expected_digest=None):
     return files, {"artifactId": meta["id"], "digest": digest, "run": run["id"], "attempt": run["run_attempt"]}
 
 
-def publication_artifact_pins(job, log):
-    steps = []
-    for step in job["steps"]:
-        action = re.fullmatch(r"Run actions/(download|upload)-artifact@[\w.-]+", step["name"])
-        if action and step["conclusion"] == "success":
-            steps.append((step, action[1]))
-    evidence = {"download": [], "upload": []}
-    seen = set()
-    active = None
-    timestamp = r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]+)?Z "
-    for second, message in re.findall("^" + timestamp + r"([^\r\n]*)\r?$", log, re.M):
-        when = second + "Z"
-        if message.startswith("##[group]Run "):
-            title = message.removeprefix("##[group]")
-            candidates = [(step, kind) for step, kind in steps if step["name"] == title and
-                          step["started_at"] <= when <= step["completed_at"]]
-            require(len(candidates) <= 1, "Ambiguous artifact action log boundary")
-            active = candidates[0] if candidates else None
-            if active is not None:
-                number = active[0]["number"]
-                require(number not in seen, "Repeated artifact action log boundary")
-                seen.add(number)
-        if active is not None and active[0]["started_at"] <= when <= active[0]["completed_at"]:
-            evidence[active[1]].append(message)
-    require(seen == {step["number"] for step, _ in steps}, "Missing artifact action log boundary")
-    downloaded = "\n".join(evidence["download"])
-    delivery_ids = re.findall(r"^- release-delivery-([1-9]\d*)-([1-9]\d*) "
-                              r"\(ID: ([1-9]\d*), Size: [0-9]+, Expected Digest: (sha256:[0-9a-f]{64})\)$", downloaded, re.M)
-    ledger_ids = re.findall(r"^Artifact release-ledger\.zip successfully finalized\. Artifact ID ([1-9]\d*)$",
-                            "\n".join(evidence["upload"]), re.M)
-    require(len(delivery_ids) == len(ledger_ids) == 1, "Expected one original consumed delivery and one archived ledger")
-    digests = re.findall(r"^SHA256 digest of downloaded artifact is ([0-9a-f]{64})$", downloaded, re.M)
-    require(["sha256:" + digest for digest in digests] == [delivery_ids[0][3]], "Consumed delivery digest differs from its archived selection")
-    return delivery_ids[0], ledger_ids[0]
-
-
 def publication_inputs(run_id, attempt, directory):
     original = launcher_run(run_id, attempt, "workflow_dispatch", "failure")
     release_ancestor(original["head_sha"], os.environ["GITHUB_SHA"])
@@ -487,9 +478,8 @@ def publication_inputs(run_id, attempt, directory):
     approvals = gh_json(f"repos/{REPOSITORY}/actions/runs/{run_id}/approvals")
     require(any(a["state"] == "approved" and any(e["name"] == "release" for e in a["environments"])
                 for a in approvals), "Original protected release approval is missing")
-    log = subprocess.run(["gh", "api", f"repos/{REPOSITORY}/actions/jobs/{job['id']}/logs"],
-                         check=True, capture_output=True, text=True, timeout=180).stdout
-    (delivery_id, delivery_attempt, artifact_id, digest), ledger_id = publication_artifact_pins(job, log)
+    delivery_id, delivery_attempt, artifact_id, digest = published_artifact_record(job, "download")
+    ledger_id, = published_artifact_record(job, "upload")
     delivery = launcher_run(delivery_id, delivery_attempt, "workflow_dispatch")
     release_job(delivery, "deliver", "success")
     release_ancestor(delivery["head_sha"], original["head_sha"])

@@ -30,7 +30,7 @@ import { Device, registered } from "../platform/index.vibe"
 import { nativeReadingAvailable } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
 import { Telephony } from "../platform/index.vibe"
-import { Talk } from "./talk.vibe"
+import { Talk, keepUpTo } from "./talk.vibe"
 import { navigateFilesForReply, opensAtOnce } from "./views.vibe"
 
 /** Area-owned equipment and approved executors. The resident protocol never receives a media bridge handle. */
@@ -1602,6 +1602,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         const { messageId, text } = response.reply
         board.messageNumber(messageId)
         board.append(pageTicket, card.conversation, { id: messageId, mine: false, text })
+        provide Chats = chats { try keepUpTo(board, 0, (now) => now.chosen === card.conversation && now.page.ticket === pageTicket) }
         return read.said
       }
       effect function canStage(session: Session): boolean!! {

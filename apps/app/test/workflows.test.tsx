@@ -3,6 +3,9 @@ import { workflowSha } from "@elizaos/plugin-workflow-client";
 import { Effect } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
+import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Listing } from "../gen/app__workflows__list.effect.vibe";
 import { Machine as Definition } from "../gen/app__workflows.effect.vibe";
 import { Machine as Automations } from "../gen/app__workflows__automations.effect.vibe";
@@ -17,6 +20,7 @@ import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { ownerAt } from "../src/platform/owner.vibe";
 import { AlarmLabel } from "../src/workflows/clock.vibe";
 import { DraftWords } from "../src/workflows/authoring.vibe";
+import assistant from "../src/assistant/index.tsx";
 import workflows from "../src/workflows/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import home from "../src/home/index.tsx";
@@ -130,6 +134,9 @@ describe("Workflows", () => {
     const { world, alpha, area } = await launchWorkflows(undefined, true);
     expect(visible("Monthly statement", "Desk check", "Retired brief")).toEqual(["Monthly statement", "Desk check"]);
 
+    await press("Filter workflows");
+    await pressOnTop("Close filters");
+    await until(alpha, area, Listing, (state) => !state.sheet);
     await press("Filter workflows");
     await pressOnTop("Removed");
     await pressOnTop("Done");
@@ -933,5 +940,74 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     expect(document.querySelector('[aria-label="Automation controls"] [role="alert"]')).toBeNull();
     expect(document.querySelector('[aria-label="Automation controls"] [role="status"]')?.textContent).toContain("The agent ran it.");
     expect(world.workflows.tasks.find((task) => task.taskId === "morning-checkin")?.state.status).toBe("fired");
+  });
+
+  it(`Drops a raced workflow approval notice when DropNotice follows WantNotice immediately (spec/app/workflows/approvals.md, "Story: Answer a run's approval on the phone")`, async () => {
+    const { alpha, area } = await launchWorkflows(undefined, true);
+    const digest = 91;
+
+    await area.runPromise(Effect.gen(function* () {
+      const approvals = yield* Approvals;
+      const before = yield* approvals.get();
+      yield* approvals.send({ type: "approvalAsked", owner: before.owner, runId: 7, digest, expires: 60_000, running: true, now: 1_000 });
+      yield* approvals.send({ type: "runEnded", runId: 7 });
+    }));
+    await later(alpha, 100);
+
+    const toastsAfter = await area.runPromise(Toasts.use((machine) => machine.get()));
+    expect(toastsAfter.kept.some((entry) => entry.area === "workflows-approval" && entry.about === digest)).toBe(false);
+  });
+
+  it('Refreshes Workflows and Home card immediately after mutating Ask Alpha actions only when idle on the list (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
+    const world = scene();
+    const { alpha, area } = await onList(world, { assistant: true, complete: true });
+    const ask = assistant.runtime(alpha);
+    const readList = () => area.runPromise(Effect.flatMap(Listing, (machine) => machine.get()));
+    await until(alpha, ask, Conversation, (state) => state.ready);
+    await until(alpha, ask, Composer, (state) => state.slot === "Open");
+
+    const askFlow = async (text: string, actions: readonly { readonly action: string; readonly data: Record<string, unknown> }[]) => {
+      world.ask.nextReplyChunks = ["Done."];
+      world.ask.nextActions = () => actions;
+      const before = (await ask.runPromise(Effect.flatMap(Conversation, (c) => c.get()))).turn.send.id;
+      const composer = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+      await vi.waitFor(() => expect(composer()).not.toBeNull());
+      if (composer()?.hidden) await press("Type");
+      await vi.waitFor(() => expect(composer()?.hidden).toBe(false));
+      await fill("Message Alpha", text);
+      await press("Send");
+      await until(alpha, ask, Conversation, (c) => c.turn.send.id === before + 1 && c.turn.reply === "Complete");
+      await drawn(() => undefined);
+    };
+
+    const ticket0 = (await readList()).list.ticket;
+    await askFlow("List my workflows", [
+      { action: "WORKFLOW", data: { workflows: [], total: 0, truncated: false } },
+      { action: "OWNER_ROUTINES", data: { routines: [] } },
+      { action: "OWNER_REMINDERS", data: { reminders: [] } },
+      { action: "WORKFLOW", data: { code: "WORKFLOW_NAME_TAKEN" } },
+    ]);
+    expect((await readList()).list.ticket).toBe(ticket0);
+
+    world.workflows.created.push({
+      ...world.workflows.statement,
+      id: "morning-brief",
+      versionId: "morning-brief-v1",
+      name: "Morning brief",
+      active: true,
+    });
+    await askFlow("Create Morning brief", [{ action: "WORKFLOW", data: { workflow: { id: "morning-brief", name: "Morning brief" } } }]);
+    await until(alpha, area, Listing, (state) => state.list.ticket > ticket0 && state.list.status === "Loaded");
+    await vi.waitFor(() => expect(visible("Morning brief")).toEqual(["Morning brief"]));
+    expect(fromAreas.snapshot().flows.rows).toContainEqual({ title: "Morning brief", detail: "Enabled" });
+
+    await drawn(() => ask.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goBack" }))));
+    await until(alpha, ask, Shell, (state) => state.assistant === "Bar");
+    await drawn(() => area.runPromise(Effect.flatMap(Listing, (machine) => machine.send({ type: "openAdd" }))));
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingAdd");
+    const ticketInAdd = (await readList()).list.ticket;
+    await askFlow("Add hydration routine", [{ action: "OWNER_ROUTINES", data: { routineId: "routine-1" } }]);
+    expect((await readList()).list.ticket).toBe(ticketInAdd);
+    expect((await readList()).place.tag).toBe("ListingAdd");
   });
 });

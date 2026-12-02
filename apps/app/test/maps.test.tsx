@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Machine as Screen, type Maps as ScreenState } from "../gen/app__maps.effect.vibe";
 import { Machine as Credits } from "../gen/app__maps__credits.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
 import { Atlas } from "../src/maps/atlas.vibe";
 import { mapsSelected, readSelected } from "../src/maps/agent.vibe";
 import { measured, meters, pointIn, toLine } from "../src/maps/geometry.ts";
@@ -76,6 +77,19 @@ async function pickDirectionsOrigin(alpha: Alpha, runtime: ReturnType<typeof map
   await enter("Starting point");
   await until(alpha, runtime, Screen, (s) => s.origins.status === "Loaded" && s.originsFound === 1);
   await press(option);
+}
+
+async function startHarbourGuidance(world: ReturnType<typeof scene>, ready: (s: ScreenState) => boolean = (s) => s.trip.guidance === "Going") {
+  const start = { latitude: 43.7300, longitude: 7.4200 };
+  world.maps.routes = [cloudRoute("fast", start, harbour.coordinate, 600, 3)];
+  const mounted = await openMaps(world);
+  await searchFor(mounted.alpha, mounted.runtime, "harbour");
+  await press("Harbour Cafe");
+  await press("Directions");
+  await until(mounted.alpha, mounted.runtime, Screen, (s) => s.trip.route !== 0);
+  await press("Start");
+  await until(mounted.alpha, mounted.runtime, Screen, ready);
+  return mounted;
 }
 
 describe("Maps on a phone", () => {
@@ -362,6 +376,38 @@ describe("Maps on a phone", () => {
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
     await showMaps(alpha);
     await until(alpha, runtime, Screen, (s) => s.link.known && s.link.account !== 0 && s.link.provider !== 0);
+  });
+
+  it('Recenter and the map credits yield while a raised sheet crowds a short keyboard viewport, and come back on a tall one (spec/app/maps/index.md, "Story: Search for a place"; spec/app/shell/keyboard.md, "Story: Type without the page turning sideways")', async () => {
+    const { alpha, runtime } = await onMaps({ ...scene(), phone: true });
+    const resizeViewport = (height: number) => drawn(() =>
+      alpha.runtime.runPromise(Effect.ignore(Effect.flatMap(Canvas, (canvas) => canvas.send({ type: "resize", width: 412, height, visible: height })))),
+    );
+    const setSheet = (sheet: "Peek" | "Half") => drawn(() =>
+      runtime.runPromise(Effect.ignore(Effect.flatMap(Screen, (m) => m.send({ type: "resize", sheet })))),
+    );
+    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0);
+
+    await resizeViewport(915);
+    await press("Search");
+    await until(alpha, runtime, Screen, (s) => s.searching && s.sheet === "Half");
+    expect(button("Recenter")).toBeDefined();
+    expect(document.body.textContent).toContain("OpenFreeMap");
+
+    await resizeViewport(560);
+    expect(button("Recenter")).toBeUndefined();
+    expect(document.body.textContent).not.toContain("OpenFreeMap");
+
+    await setSheet("Peek");
+    await until(alpha, runtime, Screen, (s) => s.sheet === "Peek");
+    expect(button("Recenter")).toBeDefined();
+    expect(document.body.textContent).toContain("OpenFreeMap");
+
+    await setSheet("Half");
+    await resizeViewport(915);
+    await until(alpha, runtime, Screen, (s) => s.sheet === "Half");
+    expect(button("Recenter")).toBeDefined();
+    expect(document.body.textContent).toContain("OpenFreeMap");
   });
 });
 
@@ -760,15 +806,7 @@ describe("Maps in a browser", () => {
 
   it(`Shows imprecise notice on stale fix, updates remaining guidance distance, and offers Share arrival in Guidance (spec/app/maps/navigation.md, "A fix moves guidance only when it is precise, fresh and close: arrival within 25 meters, a turn passed within 40 meters or after two fixes beyond 60, the route left beyond 75"; spec/app/maps/navigation.md, "Something remains ahead while going, and nothing once guidance stops or arrives"; spec/app/maps/index.md, "The card shares the place or the arrival time, opens its website, or opens it in the phone's maps app")`, async () => {
     const world = { ...scene(), phone: true };
-    const start = { latitude: 43.7300, longitude: 7.4200 };
-    world.maps.routes = [cloudRoute("fast", start, harbour.coordinate, 600, 3)];
-    const { alpha, runtime } = await openMaps(world);
-    await searchFor(alpha, runtime, "harbour");
-    await press("Harbour Cafe");
-    await press("Directions");
-    await until(alpha, runtime, Screen, (s) => s.trip.route !== 0);
-    await press("Start");
-    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going");
+    const { alpha, runtime } = await startHarbourGuidance(world);
     expect(button("Share arrival")).toBeDefined();
 
     const stepOne = world.maps.routes[0]?.steps[1]?.coordinate;
@@ -865,6 +903,7 @@ describe("Maps in a browser", () => {
     await until(alpha, runtime, Screen, (s) => s.link.disclosed && !s.link.prompting && s.link.location.grant === "Denied");
     expect(world.maps.watches.size).toBe(0);
     // spec/app/maps/index.md, "Settings opens only once Android has said no"; spec/app/maps/index.md, "\"Use my location\" locates once when allowed, asks when it may, and otherwise opens Settings"
+    expect(button("Location settings")).toBeUndefined();
     await press("My location");
     await until(alpha, runtime, Screen, () => world.settings.opened.includes("location"));
     expect(world.maps.watches.size).toBe(0);
@@ -1055,5 +1094,25 @@ describe("Maps in a browser", () => {
     const store = await runtime.runPromise(Atlas);
     expect([world.platform.network.asked.length, store.snapshot().here]).toEqual([1, { at: { lat: 51_500_000, lng: -120_000 }, accuracy: 40, approximate: true }]);
     expect(document.body.textContent).not.toContain("No location fix");
+  });
+
+  it(`Stops the foreground navigation service even when StartLocation immediately follows StopGuidance (spec/app/maps/index.md, "End stops guidance and its location and goes back to the directions")`, async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await startHarbourGuidance(world, (s) => s.trip.guidance === "Going" && s.trip.service === "Running");
+    expect(world.maps.guidance.session).toBe("alpha-maps-1");
+
+    world.maps.here = { latitude: 43.7310, longitude: 7.4205, accuracy: 8 };
+    await act(async () => {
+      await runtime.runPromise(Effect.gen(function* () {
+        const screen = yield* Screen;
+        yield* screen.send({ type: "endGuidance" });
+        yield* screen.send({ type: "useMyLocation" });
+      }));
+    });
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Stopped" && s.link.locator === "Nobody");
+    await later(alpha, 50);
+
+    expect(world.maps.guidance.session).toBeUndefined();
+    expect(world.maps.watches.size).toBe(0);
   });
 });

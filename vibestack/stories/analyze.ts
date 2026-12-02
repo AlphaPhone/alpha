@@ -176,11 +176,12 @@ export function programs(root: string, configs: Map<string, string | undefined>,
   const installed = (file: string) => /(^|[\\/])node_modules([\\/]|$)/.test(file);
   const links = new Map<string, string | undefined>();
   let moduleCache: TS.ModuleResolutionCache;
+  let projectModuleCache = new Map<string, { result: TS.ResolvedModuleWithFailedLookupLocations; deps: string[]; probes: Lookup[] }>();
   host.resolveModuleNameLiterals = (literals, from, redirected, options, source) => {
     const dependencies = new Set<string>();
     const probes = new Map<string, Lookup>();
     const record = (op: Lookup) => probes.set(op[0] + "\0" + op[1], op);
-    const owned = (file: string): string | undefined => {
+    const owned = (file: string, onLookup: (op: Lookup) => void = record): string | undefined => {
       if (!installed(file)) return file;
       const pkg = /^(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)(?=[\\/]|$)/.exec(file)?.[1];
       if (!pkg) return;
@@ -190,46 +191,65 @@ export function programs(root: string, configs: Map<string, string | undefined>,
       }
       const target = links.get(pkg);
       if (!target) return;
-      record(["realpath", rel(pkg), rel(target)]);
+      onLookup(["realpath", rel(pkg), rel(target)]);
       return target + file.slice(pkg.length);
     };
-    const observing: TS.ModuleResolutionHost = {
-      ...host,
-      fileExists(file) {
-        const exists = host.fileExists(file);
-        const input = !exists && owned(file);
-        if (input) record(["file", rel(input)]);
-        return exists;
-      },
-      directoryExists(dir) {
-        const exists = ts.sys.directoryExists(dir);
-        const input = !exists && owned(dir);
-        if (input) record(["directory", rel(input)]);
-        else if (!exists && /[\\/]node_modules(?:[\\/]@[^\\/]+)?(?:[\\/][^\\/]+)?$/.test(dir)) record(["directory", rel(dir)]);
-        return exists;
-      },
-      readFile(file) {
-        const text = host.readFile(file);
-        const input = text !== undefined && owned(file);
-        if (input && text !== undefined) record(["manifest", rel(input), createHash("sha1").update(text).digest("hex")]);
-        return text;
-      },
-      realpath(file) {
-        const resolved = ts.sys.realpath!(file);
-        if (resolved !== file && !installed(resolved)) record(["realpath", rel(file), rel(resolved)]);
-        return resolved;
-      },
-    };
     const internal = !owned(from);
+    const fromDir = dirname(from);
     const modules = literals.map((literal) => {
       const mode = ts.getModeForUsageLocation(source, literal, options);
-      const result = ts.resolveModuleName(literal.text, from, options, internal ? host : observing, internal ? moduleCache : undefined, redirected, mode);
+      if (internal) return ts.resolveModuleName(literal.text, from, options, host, moduleCache, redirected, mode);
+      const cacheKey = redirected ? undefined : `${fromDir}\0${literal.text}\0${mode ?? ""}`;
+      const cached = cacheKey ? projectModuleCache.get(cacheKey) : undefined;
+      if (cached) {
+        for (const dep of cached.deps) dependencies.add(dep);
+        for (const op of cached.probes) record(op);
+        return cached.result;
+      }
+      const literalProbes = new Map<string, Lookup>();
+      const recordLiteral = (op: Lookup) => {
+        literalProbes.set(op[0] + "\0" + op[1], op);
+        record(op);
+      };
+      const ownedLiteral = (file: string) => owned(file, recordLiteral);
+      const observing: TS.ModuleResolutionHost = {
+        ...host,
+        fileExists(file) {
+          const exists = host.fileExists(file);
+          const input = !exists && ownedLiteral(file);
+          if (input) recordLiteral(["file", rel(input)]);
+          return exists;
+        },
+        directoryExists(dir) {
+          const exists = ts.sys.directoryExists(dir);
+          const input = !exists && ownedLiteral(dir);
+          if (input) recordLiteral(["directory", rel(input)]);
+          else if (!exists && /[\\/]node_modules(?:[\\/]@[^\\/]+)?(?:[\\/][^\\/]+)?$/.test(dir)) recordLiteral(["directory", rel(dir)]);
+          return exists;
+        },
+        readFile(file) {
+          const text = host.readFile(file);
+          const input = text !== undefined && ownedLiteral(file);
+          if (input && text !== undefined) recordLiteral(["manifest", rel(input), createHash("sha1").update(text).digest("hex")]);
+          return text;
+        },
+        realpath(file) {
+          const resolved = ts.sys.realpath!(file);
+          if (resolved !== file && !installed(resolved)) recordLiteral(["realpath", rel(file), rel(resolved)]);
+          return resolved;
+        },
+      };
+      const result = ts.resolveModuleName(literal.text, from, options, observing, undefined, redirected, mode);
       const file = result.resolvedModule?.resolvedFileName;
-      const input = !internal && file && owned(file);
+      const input = file && ownedLiteral(file);
+      const deps: string[] = [];
       if (file && input) {
         dependencies.add(file);
         dependencies.add(input);
+        deps.push(file);
+        if (input !== file) deps.push(input);
       }
+      if (cacheKey) projectModuleCache.set(cacheKey, { result, deps, probes: [...literalProbes.values()] });
       return result;
     });
     if (!internal) imports.set(from, { files: [...dependencies], lookups: [...probes.values()] });
@@ -238,6 +258,7 @@ export function programs(root: string, configs: Map<string, string | undefined>,
   let last: TS.Program | undefined;
   return (files: string[], reset: boolean) => {
     links.clear();
+    projectModuleCache = new Map();
     moduleCache = ts.createModuleResolutionCache(host.getCurrentDirectory(), host.getCanonicalFileName, options);
     if (reset) imports.clear();
     const metas = [...new Set(files.map(dirname))].flatMap((dir) => readdirSync(dir).filter((name) => /\.meta\.tsx?$/.test(name)).map((name) => join(dir, name)));

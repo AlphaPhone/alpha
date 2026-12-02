@@ -312,10 +312,11 @@ export function typeWalks(typedefs: Json[], module: string, prefix = "") {
     const t = resolve(t0);
     if (t.kind === "int") return v + 0; // -0 (from 0 * -1, say) prints as 0 and is the same integer, but would compare unequal
     if (t.kind === "list") return v.map((x: any) => canon(t.elem, x));
-    if (t.kind === "set") return v.map((x: any) => canon(t.elem, x)).sort((x: any, y: any) => {
-      const [sx, sy] = [JSON.stringify(x), JSON.stringify(y)];
-      return sx < sy ? -1 : sx > sy ? 1 : 0;
-    });
+    if (t.kind === "set") {
+      return v.map((x: any) => { const c = canon(t.elem, x); return { c, k: JSON.stringify(c) }; })
+        .sort((x: { k: string }, y: { k: string }) => (x.k < y.k ? -1 : x.k > y.k ? 1 : 0))
+        .map((x: { c: any }) => x.c);
+    }
     if (t.kind === "rec") return Object.fromEntries(fields(t).map((f) => [f.fieldName, canon(f.fieldType, v[f.fieldName])]));
     if (t.kind === "fun") return Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, x]) => [k, canon(t.res, x)]));
     if (tagged(t)) {
