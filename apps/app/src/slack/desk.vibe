@@ -386,8 +386,11 @@ const made = effect {
     const listed = client.accounts() catch () => undefined
     if (listed === undefined) return
     const before = shown.get().accounts
-    try show({ accounts: listed.accounts, signIn: listed.signIn })
-    for (const gone of before.filter((old) => !listed.accounts.some((account) => account.accountId === old.accountId))) {
+    const listedId = (id: string) => listed.accounts.some((account) => account.accountId === id)
+    const directory = Object.fromEntries(Object.entries(shown.get().directory).filter(([id]) => listedId(id)))
+    try show({ accounts: listed.accounts, signIn: listed.signIn, directory })
+    for (const gone of before.filter((old) => !listedId(old.accountId))) {
+      for (const key of [...asked]) if (key.startsWith(`${gone.accountId}:`)) asked.delete(key)
       try carry(try sent({ type: "workspaceGone", workspace: workspaces.of(gone.accountId) }))
     }
     for (const account of listed.accounts) try carry(try sent({ type: "workspaceShown", workspace: workspaces.of(account.accountId) }))
@@ -558,6 +561,7 @@ const made = effect {
         const user = found.find((one) => one.id === member)
         answered[member] = user === undefined ? { kind: "unknown" } : { kind: "found", user }
       }
+      if (!shown.get().accounts.some((one) => one.accountId === account.accountId)) return
       const directory = shown.get().directory
       try show({ directory: { ...directory, [account.accountId]: { ...directory[account.accountId], ...answered } } })
     },

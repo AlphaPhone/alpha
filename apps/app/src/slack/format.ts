@@ -269,7 +269,7 @@ export function slackTextParts(text: string): readonly SlackTextPart[] {
     const member = hit[1];
     if (member === undefined) continue;
     if (hit.index > cursor) parts.push({ kind: "text", text: text.slice(cursor, hit.index) });
-    parts.push({ kind: "mention", member, label: hit[2] === undefined || hit[2] === "" ? undefined : hit[2], token: hit[0] });
+    parts.push({ kind: "mention", member, label: hit[2] === undefined || hit[2] === "" ? undefined : decodeSlackEntities(hit[2]), token: hit[0] });
     cursor = hit.index + hit[0].length;
   }
   if (cursor < text.length) parts.push({ kind: "text", text: text.slice(cursor) });

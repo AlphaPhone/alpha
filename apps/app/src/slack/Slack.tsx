@@ -114,11 +114,12 @@ function pictureOf(user: SlackUserView): string | undefined {
 
 // spec/app/slack/index.md, "A mention reads as the person the workspace's directory names, as the label Slack gave it until then, and never as their member id; only a person the directory found opens a profile"
 function mentionOf(person: SlackPerson | undefined, label: string | undefined, open: (user: SlackUserView) => void): MessageMention {
+  const labelled = label?.replace(/^@+/u, "") || undefined;
   const user = person?.kind === "found" ? person.user : undefined;
   const [answered, found] = [person !== undefined, user !== undefined];
-  const reads = slackMentionReads(answered, found, label !== undefined);
+  const reads = slackMentionReads(answered, found, labelled !== undefined);
   const name = reads === "SlackMentionNamed" && user !== undefined ? personName(user)
-    : reads === "SlackMentionLabelled" && label !== undefined ? label.replace(/^@+/u, "")
+    : reads === "SlackMentionLabelled" && labelled !== undefined ? labelled
     : reads === "SlackMentionUnknown" ? "unknown member"
     : "…";
   return {
