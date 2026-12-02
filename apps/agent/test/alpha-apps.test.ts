@@ -1132,6 +1132,16 @@ describe("Bounded external app control in the Alpha product plugin", () => {
   });
 });
 
+function runtimeSettings() {
+  const values = new Map<string, string | boolean | null>();
+  return {
+    getSetting: (key: string) => values.get(key),
+    setSetting: (key: string, value: string | boolean | null) => {
+      values.set(key, value);
+    },
+  };
+}
+
 describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
   it("keeps short prompts untouched and compacts oversized prompts preserving persona header and latest turn tail", () => {
@@ -1227,7 +1237,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         return { id, ok: true, text: `local-reply-${localCalls}`, finishReason: "stop" };
       },
       async ({ dir, sock }) => {
-        const settings = new Map<string, string | boolean | null>();
+        const settings = runtimeSettings();
         const registered: { modelType: string; provider: string; priority: number; handler: (rt: unknown, p: unknown) => Promise<unknown> }[] = [];
         const fakeRuntime = {
           registerModel: (
@@ -1238,10 +1248,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ) => {
             registered.push({ modelType, provider, priority, handler });
           },
-          setSetting: (key: string, value: string | boolean | null) => {
-            settings.set(key, value);
-          },
-          getSetting: (key: string) => settings.get(key),
+          ...settings,
         };
 
         let cloudCalls = 0;
@@ -1261,10 +1268,10 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         const localReg = registered.find((entry) => entry.provider === "alpha-local-llm" && entry.modelType === "TEXT_LARGE");
         expect(localReg).toBeDefined();
         expect(localReg?.priority).toBe(-10);
-        expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("");
+        expect(settings.getSetting("ELIZA_BRAIN_PROVIDER")).toBe("");
 
         const dispatch = (prompt: string) => {
-          const override = String(settings.get("ELIZA_BRAIN_PROVIDER") ?? "").trim();
+          const override = String(settings.getSetting("ELIZA_BRAIN_PROVIDER") ?? "").trim();
           const candidates = registered
             .filter((entry) => entry.modelType === "TEXT_LARGE")
             .sort((a, b) => b.priority - a.priority);
@@ -1280,14 +1287,14 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
 
         const toLocal = await callRoute(routes, "POST", "/api/alpha/local-llm/mode", { body: { mode: "local" } });
         expect(toLocal.status).toBe(200);
-        expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("alpha-local-llm");
+        expect(settings.getSetting("ELIZA_BRAIN_PROVIDER")).toBe("alpha-local-llm");
         expect(await dispatch("Turn 2 in local")).toBe("local-reply-1");
         expect(cloudCalls).toBe(1);
         expect(localCalls).toBe(1);
 
         const toCloud = await callRoute(routes, "POST", "/api/alpha/local-llm/mode", { body: { mode: "cloud" } });
         expect(toCloud.status).toBe(200);
-        expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("");
+        expect(settings.getSetting("ELIZA_BRAIN_PROVIDER")).toBe("");
         expect(await dispatch("Turn 3 back in cloud")).toBe("cloud-reply-2");
         expect(cloudCalls).toBe(2);
         expect(localCalls).toBe(1);
@@ -1298,17 +1305,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
   it("keeps a local-mode turn off Cloud when the phone gave the agent no local transport, and unpins in cloud mode (spec/agent/index.md, \"In local mode a text turn is answered on the phone or not at all\")", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-no-transport-"));
     try {
-      const settings = new Map<string, string | boolean | null>();
+      const settings = runtimeSettings();
       const registered: { modelType: string; provider: string }[] = [];
       let cloudCalls = 0;
       const fakeRuntime = {
         registerModel: (modelType: string, _handler: unknown, provider: string) => { registered.push({ modelType, provider }); },
-        setSetting: (key: string, value: string | boolean | null) => { settings.set(key, value); },
-        getSetting: (key: string) => settings.get(key),
+        ...settings,
       };
       fakeRuntime.registerModel("TEXT_SMALL", undefined, "eliza-cloud");
       const dispatch = () => {
-        const pinned = String(settings.get("ELIZA_BRAIN_PROVIDER") ?? "").trim();
+        const pinned = String(settings.getSetting("ELIZA_BRAIN_PROVIDER") ?? "").trim();
         const candidates = registered.filter((entry) => entry.modelType === "TEXT_SMALL" && (pinned === "" || entry.provider === pinned));
         if (candidates.length === 0) return Promise.reject(Object.assign(new Error(`The selected model provider "${pinned}" has no TEXT_SMALL handler`), { code: "MODEL_PROVIDER_PIN_UNAVAILABLE" }));
         cloudCalls += 1;
@@ -1321,13 +1327,13 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         environment: { ALPHA_LLM_MODE: "local" },
       });
       await plugin.init?.({}, fakeRuntime as never);
-      expect([settings.get("ELIZA_BRAIN_PROVIDER"), registered.map(({ provider }) => provider)]).toEqual(["alpha-local-llm", ["eliza-cloud"]]);
+      expect([settings.getSetting("ELIZA_BRAIN_PROVIDER"), registered.map(({ provider }) => provider)]).toEqual(["alpha-local-llm", ["eliza-cloud"]]);
       await expect(dispatch()).rejects.toMatchObject({ code: "MODEL_PROVIDER_PIN_UNAVAILABLE" });
       expect(cloudCalls).toBe(0);
 
       const toCloud = await callRoute(plugin.routes!, "POST", "/api/alpha/local-llm/mode", { body: { mode: "cloud" } });
       expect(toCloud.status).toBe(200);
-      expect([settings.get("ELIZA_BRAIN_PROVIDER"), await dispatch(), cloudCalls]).toEqual(["", "cloud-reply", 1]);
+      expect([settings.getSetting("ELIZA_BRAIN_PROVIDER"), await dispatch(), cloudCalls]).toEqual(["", "cloud-reply", 1]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1365,16 +1371,14 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         activeStatus: "idle",
       });
 
-      const settings = new Map<string, string | boolean | null>();
-      envOverride.bindRuntime({
-        setSetting: (key: string, value: string | boolean | null) => { settings.set(key, value); },
-      });
-      expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("");
+      const settings = runtimeSettings();
+      envOverride.bindRuntime({ setSetting: settings.setSetting });
+      expect(settings.getSetting("ELIZA_BRAIN_PROVIDER")).toBe("");
 
       const activated = await envOverride.activate("gemma-4-e2b-it-q4");
       expect(activated).toEqual({ ok: true, activeModelId: "gemma-4-e2b-it-q4", activeStatus: "ready" });
       expect(envOverride.mode()).toBe("local");
-      expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("alpha-local-llm");
+      expect(settings.getSetting("ELIZA_BRAIN_PROVIDER")).toBe("alpha-local-llm");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
