@@ -31,6 +31,15 @@ final class AlphaPage {
  private static final Handler MAIN = new Handler(Looper.getMainLooper());
  private static final Set<MainActivity> STARTED = Collections.newSetFromMap(new IdentityHashMap<>());
  private static final Set<MainActivity> RESUMED = Collections.newSetFromMap(new IdentityHashMap<>());
+ private static final long SETTLED_MS = 400;
+ private static final String MOVING = "document.documentElement.dataset.alphaPageMoving = ''";
+ private static final String MOVED = "(() => { const page = document.documentElement;"
+   + " if (page.dataset.alphaPageMoving === undefined) return; delete page.dataset.alphaPageMoving;"
+   + " if ((page.dataset.alphaPageHeard ?? 'visible') !== document.visibilityState) document.dispatchEvent(new Event('visibilitychange')); })()";
+ private static final Runnable SETTLE = () -> {
+  WebView page = web();
+  if (page != null) page.evaluateJavascript(MOVED, null);
+ };
 
  private static MainActivity holder;
  private static boolean active;
@@ -253,9 +262,12 @@ final class AlphaPage {
   MainActivity leaving = launcher();
   holder = host == owner() ? null : host;
   if (to == null || page.getParent() == to) return;
+  page.evaluateJavascript(MOVING, null);
+  MAIN.removeCallbacks(SETTLE);
   if (page.getContext() instanceof MutableContextWrapper borrowed) borrowed.setBaseContext(host);
   if (page.getParent() instanceof ViewGroup from) from.removeView(page);
   to.addView(page, 0, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+  MAIN.postDelayed(SETTLE, SETTLED_MS);
   if (leaving != host && alive(leaving)) leaving.showStill(true);
   applyBars(host);
   page.requestFocus(View.FOCUS_DOWN);

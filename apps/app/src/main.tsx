@@ -15,6 +15,19 @@ if (typeof URL.parse !== "function") {
   };
 }
 
+/**
+ * A launcher that shows each app in its own task moves its one page between windows, which hides the page for a moment.
+ * While Android says a move is under way, no screen hears of it; once it ends, they hear only a real change.
+ */
+function holdMovesBack(page: HTMLElement) {
+  document.addEventListener("visibilitychange", (event) => {
+    if (page.dataset.alphaPageMoving !== undefined) event.stopImmediatePropagation();
+    else page.dataset.alphaPageHeard = document.visibilityState;
+  }, { capture: true });
+}
+
+holdMovesBack(document.documentElement);
+
 const root = createRoot(document.getElementById("root")!);
 
 /** Alpha's code, fetched once the mark is drawn: what the page loads before anything else shows is only the mark. */

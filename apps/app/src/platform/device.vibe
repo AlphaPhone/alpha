@@ -2,7 +2,6 @@
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { fixturesAllowed, news, reachable, variantOf } from "../../gen/app__platform.effect.vibe"
 import { allowsTestMocks } from "./build.ts"
-import { currentSurface } from "../surface.ts"
 
 module web {
   import { Capacitor } from "@capacitor/core"
@@ -190,9 +189,6 @@ const buttons: Stream.Stream<Button> = Stream.suspend(() => Stream.merge(
   Stream.as(Stream.fromEventListener(page(), "launcher-home"), "home" as const),
 ))
 
-/** A launcher that shows each app in its own task hides its one page for a moment as each window takes it: a hide undone within this is no news. */
-const windowMove = Duration.millis(250)
-
 /**
  * Each time the page is shown or hidden, for as long as the one listening reads it: a word Android gives again
  * without a change is no news, and a listener that has gone is removed with it.
@@ -200,8 +196,7 @@ const windowMove = Duration.millis(250)
 function heard(): Stream.Stream<boolean> {
   return Stream.suspend(() => {
     let was = showing()
-    const shown = Stream.map(Stream.fromEventListener(pages(), "visibilitychange"), () => showing())
-    return Stream.filter(currentSurface().mode === "launcher" ? Stream.debounce(shown, windowMove) : shown, (now) => {
+    return Stream.filter(Stream.map(Stream.fromEventListener(pages(), "visibilitychange"), () => showing()), (now) => {
       const told = news(was, now)
       was = now
       return told
