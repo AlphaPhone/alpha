@@ -532,7 +532,7 @@ const opening = started(effect {
   const taps = try AgentNoticeTaps
   const desk = try SlackDesk
   const shell = try Shell
-  try Stream.runForEach(Stream.concat(Stream.succeed(undefined), taps.changed), effect () => {
+  try Stream.runForEach(taps.changed, effect () => {
     const tap = try taps.pending()
     if (tap === undefined || tap.link.app !== "Slack") return
     const state = try shell.get()

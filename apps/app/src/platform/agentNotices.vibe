@@ -45,7 +45,7 @@ interface AgentNoticesPlugin {
 
 /** The phone's taps on the agent's notices: each app takes the newest one that is about it. */
 export service AgentNoticeTaps {
-  /** Says a tap may be waiting; read it with `pending`. */
+  /** Says a tap may be waiting, once as soon as it listens and again on each tap; read it with `pending`. */
   readonly changed: Stream.Stream<void>
   pending(): (NoticeTap | undefined)!!
   consume(token: string): void!!
@@ -55,7 +55,10 @@ export const phoneAgentNoticeTaps = Layer.effect(AgentNoticeTaps, effect {
   const host = () => plugin<AgentNoticesPlugin>("AlphaAgentNotices")
   if (!registered("AlphaAgentNotices")) return { changed: Stream.empty, pending: () => succeed(undefined), consume: () => Effect.void }
   return {
-    changed: pluginChanges((notify) => host().addListener("noticeOpen", notify)),
+    changed: pluginChanges((notify) => host().addListener("noticeOpen", notify).then((listening) => {
+      notify()
+      return listening
+    })),
     effect pending() {
       const answer = tryPromise(() => host().pendingTap()) catch () => undefined
       const tap = Option.getOrUndefined(Schema.decodeUnknownOption(WaitingTap)(answer))
