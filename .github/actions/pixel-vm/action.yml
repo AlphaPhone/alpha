@@ -1,5 +1,12 @@
 name: Pixel release cloud identity
 description: Authenticate the protected Pixel release workflow to its dedicated Compute Engine project
+inputs:
+  image:
+    description: The enrolled Compute Engine image link, from the release environment's PIXEL_RELEASE_IMAGE
+    required: true
+  image-id:
+    description: Its numeric image ID, from the release environment's PIXEL_RELEASE_IMAGE_ID
+    required: true
 runs:
   using: composite
   steps:
@@ -12,8 +19,8 @@ runs:
     - name: Read the enrolled Compute Engine image
       shell: bash
       env:
-        IMAGE: ${{ vars.PIXEL_RELEASE_IMAGE }}
-        IMAGE_ID: ${{ vars.PIXEL_RELEASE_IMAGE_ID }}
+        IMAGE: ${{ inputs.image }}
+        IMAGE_ID: ${{ inputs.image-id }}
       run: |
         set -euo pipefail
         [[ "$IMAGE" =~ ^https://www\.googleapis\.com/compute/v1/projects/alpha-aosp-lab-20261024/global/images/[a-z][a-z0-9-]+$ && "$IMAGE_ID" =~ ^[1-9][0-9]*$ ]] || { echo "Enroll the prepared Pixel image in the release environment first" >&2; exit 1; }
