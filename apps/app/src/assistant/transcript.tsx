@@ -294,11 +294,14 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const mapsAction = shell.can(maps) ? maps : (mapsShowing && shell.state?.assistant !== "Bar" && shell.can(back)) ? back : undefined;
   // spec/app/maps/index.md, "A map card in the conversation opens its place on the phone's map once Maps is on screen, never over navigation": a search card hands Maps its search; spec/app/assistant/chats.md, "A map card opens Maps once for the message it is in"
   const onOpenMaps = useCallback((card: MapsCard, message: number) => {
-    void sendChats({ type: "openedMaps", message }).then((opened) => {
+    void sendChats({ type: "openedMaps", message }).then(async (opened) => {
       if (opened._tag !== "Success") return;
-      handToMaps(mapsCardQuery(card));
-      if (mapsAction) void runtime.runPromiseExit(Effect.flatMap(ShellMachine, (machine) => machine.send(mapsAction)));
-      void runtime.runPromiseExit(cardPlaceShown(card));
+      if (mapsAction) {
+        const shown = await runtime.runPromiseExit(Effect.flatMap(ShellMachine, (machine) => machine.send(mapsAction)));
+        if (shown._tag !== "Success") return;
+      }
+      const handled = await runtime.runPromiseExit(cardPlaceShown(card));
+      if (handled._tag === "Success" && !handled.value) handToMaps(mapsCardQuery(card));
     });
   }, [mapsAction, runtime, sendChats]);
   // spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"

@@ -17,6 +17,7 @@ import { PhotosTabs, photosTabs } from "../photos/tabs.vibe"
 import { agentNewReminder } from "../reminders/agent.vibe"
 import { contained, started, together } from "../runtime/index.vibe"
 import { currentSurface } from "../surface.ts"
+import { MapsContext, type MapsStart } from "./maps-context.vibe"
 
 module web {
   /** A fresh id for this page as a renderer of the agent's views. @throws {never} */
@@ -61,7 +62,10 @@ export interface PageHeld {
   readonly page: AgentPage
 }
 
-type TypedHeld = Held | PageHeld | { readonly asked: number; readonly continueFiles: Effect.Effect<void> } | { readonly asked: number; readonly openAsked: Effect.Effect<void> }
+type TypedHeld = Held | PageHeld
+  | { readonly asked: number; readonly continueFiles: Effect.Effect<void> }
+  | { readonly asked: number; readonly openAsked: Effect.Effect<void> }
+  | { readonly asked: number; readonly directions: MapsStart }
 
 /** Where an agent's view goes: Home, or one of Alpha's apps. */
 type Place = View | "Home"
@@ -271,13 +275,16 @@ function confirmedNoteOpen(resultJson: string | undefined): boolean {
   }
 }
 
+const filesPlaceReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ filesPlace: Schema.String })))
+
 /**
  * Carry out `held`: claim it once, bring its place to the front as `front` does, open a saved note in Notes'
  * editor, and tell the agent whether the view switched and, for a note, that it is shown. Nothing is said on screen.
  */
-effect function carriedOut<R>(held: Held, front: boolean!!R) {
+effect function carriedOut<R>(held: Held, front: boolean!!R, current: boolean!!) {
   const binding = held.handoff.navigationBinding
   const saved = held.handoff.subview === "saved-note-v1"
+  const filesPlace = filesPlaces.get(binding.viewId.toLowerCase())
   const claim = ask(Agent, HttpClientRequest.post("/api/views/interact-claim") |> HttpClientRequest.bodyJsonUnsafe(%, { ...binding, ...(saved ? { targetProtocol: "saved-note-v1" } : {}) }), Claimed) catch () => undefined
   if (claim === undefined) return
   const target = claim.target
@@ -287,16 +294,18 @@ effect function carriedOut<R>(held: Held, front: boolean!!R) {
     if (place === "Home") {
       try dismissOverlayHost()
       done = { switched: true, opened: false }
-    } else if (place === undefined || (saved && target === undefined)) {
+    } else if (place === undefined || (saved && target === undefined) || (filesPlace !== undefined && !(try current))) {
       done = { switched: false, opened: false }
     } else {
       const payload = JSON.stringify({
         view: place,
         ...(held.handoff.subview === undefined ? {} : { subview: held.handoff.subview }),
         ...(target === undefined ? {} : { target }),
+        ...(filesPlace === undefined ? {} : { filesPlace }),
       })
-      const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claim.claimId, payload)
-      done = { switched: receipt.switched, opened: saved && receipt.switched && confirmedNoteOpen(receipt.resultJson) }
+      const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claim.claimId, payload, filesPlace === undefined ? undefined : 9_000)
+      const switched = receipt.switched && (filesPlace === undefined || Option.getOrUndefined(filesPlaceReceipt(receipt.resultJson))?.filesPlace === filesPlace)
+      done = { switched, opened: saved && switched && confirmedNoteOpen(receipt.resultJson) }
     }
   } else {
     done = !saved ? { switched: try front, opened: false }
@@ -309,11 +318,15 @@ effect function carriedOut<R>(held: Held, front: boolean!!R) {
 
 // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"; spec/app/assistant/index.md, "A complete reply may take the owner Home, once, as it may open a view"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/notes/index.md, "The agent opens the one note the owner named, as the list last read it, once for the owner's current request, and is told whether it opened"
 /** Bring `handoff`'s place to the front as `front` does and, for one of Clock's tabs, show that tab, or for Reminders' New Reminder form, its blank form, or for a section of the account, that section over Settings, or for one of Photos' tabs, that tab; whether the view the handoff names shows. A sheet open over Clock keeps its tab. */
-effect function inTab<R>(handoff: Handoff, front: boolean!!R) {
+effect function inTab<R>(held: Held, front: boolean!!R) {
   if (!(try front)) return false
+  const { handoff } = held
   if (handoff.navigationBinding.viewId.toLowerCase() === newReminderViewId) return try agentNewReminder()
   const filesPlace = filesPlaces.get(handoff.navigationBinding.viewId.toLowerCase())
-  if (filesPlace !== undefined) return try (try FilesPlaces).show(filesPlace)
+  if (filesPlace !== undefined) {
+    const views = try Views
+    return try (try FilesPlaces).show(filesPlace, Effect.map(views.current(), (now) => now === held.asked))
+  }
   const photosTab = photosTabs.get(handoff.navigationBinding.viewId.toLowerCase())
   if (photosTab !== undefined) return try (try PhotosTabs).show(photosTab)
   const accountSection = accountSections.get(handoff.navigationBinding.viewId.toLowerCase())
@@ -335,13 +348,23 @@ effect function openPrepared(ticket: number) {
   if (Option.isNone(held) || held.value.asked !== (try views.current())) return
   if ("continueFiles" in held.value) return try held.value.continueFiles
   if ("openAsked" in held.value) return try held.value.openAsked
+  if ("directions" in held.value) {
+    if (currentSurface().mode === "overlay") return
+    const navigate = (try MapsContext).navigate
+    if (navigate !== undefined && (try navigated(ticket, "Maps"))) try navigate(held.value.directions, true)
+    return
+  }
   if ("page" in held.value) {
     const allowed = try asAllowed(held.value.page)
     if (try navigated(ticket, "Browser", !allowed.atOnce)) try (try AgentPages).open(allowed, Effect.map(views.current(), (now) => now === held.value.asked))
     return
   }
   const place = placeFor(held.value.handoff)
-  if (place !== undefined) try carriedOut(held.value, inTab(held.value.handoff, navigated(ticket, place, savedNote(held.value.handoff))))
+  if (place === undefined) return
+  const inside = savedNote(held.value.handoff)
+  const conversation = try Conversation.Machine
+  const current = Effect.map(conversation.get(), (now) => place !== "Home" && Conversation.canNavigate(now, ticket, place, inside))
+  try carriedOut(held.value, inTab(held.value, navigated(ticket, place, inside)), current)
 }
 
 schema BrowserSelection {
@@ -435,6 +458,6 @@ export const carriedAloud = started(effect {
     }
     const place = placeFor(held.handoff)
     if (place === undefined) return
-    try contained(carriedOut(held, inTab(held.handoff, work.front(place, savedNote(held.handoff)))), "opening what a spoken reply prepared")
+    try contained(carriedOut(held, inTab(held, work.front(place, savedNote(held.handoff))), work.current), "opening what a spoken reply prepared")
   }, asVoid(Deferred.succeed(work.completed, undefined))))
 }, "opening what a spoken reply prepared")

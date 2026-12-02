@@ -104,14 +104,14 @@ async function sendChat(text: string) {
 }
 
 describe("Files on a phone", () => {
-  it('Shows the claimed Files destination in the standalone app (spec/app/files/index.md, "An agent navigation opens the named Files destination without changing any file")', async () => {
+  it('Shows the claimed Files destination in the standalone app (spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind")', async () => {
     const world = { ...scene(), phone: true };
     const { alpha } = await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } });
     const runtime = files.runtime(alpha);
     await until(alpha, runtime, Browser, (s) => s.storage.status === "Loaded");
-    const tell = (claimId: string, filesSection: string) => drawn(() => {
+    const tell = (claimId: string, filesPlace: string) => drawn(() => {
       window.dispatchEvent(new CustomEvent("alpha-intent", {
-        detail: { uri: "alpha://files/", claimId, payloadJson: JSON.stringify({ view: "Files", filesSection }) },
+        detail: { uri: "alpha://files/", claimId, payloadJson: JSON.stringify({ view: "Files", filesPlace }) },
       }));
     });
     await tell("", "Downloads");

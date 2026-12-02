@@ -477,7 +477,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
       viewClientId: "renderer-nav",
       voiceUi: {
         uiClientId: "renderer-nav",
-        uiViews: ["home", "notes", "photos", "reminders", "files", "files-downloads", "files-all", "files-documents", "files-trash"],
+        uiViews: ["home", "notes", "photos", "reminders", "files", "downloads", "all-files", "documents", "files-trash"],
       },
     };
 
@@ -509,9 +509,9 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
       { prompt: "go back home", viewId: "home", expectedText: "Going Home." },
       { prompt: "open the photos app", viewId: "photos", expectedText: "Opening Photos." },
       { prompt: "Open files", viewId: "files", expectedText: "Opening Files." },
-      { prompt: "Show me downloads", viewId: "files-downloads", expectedText: "Opening Files Downloads." },
-      { prompt: "Show me all files", viewId: "files-all", expectedText: "Opening All files." },
-      { prompt: "Show me documents", viewId: "files-documents", expectedText: "Opening Files Documents." },
+      { prompt: "Show me downloads", viewId: "downloads", expectedText: "Opening Downloads." },
+      { prompt: "Show me all files", viewId: "all-files", expectedText: "Opening All files." },
+      { prompt: "Show me documents", viewId: "documents", expectedText: "Opening Documents." },
       { prompt: "Show me trash", viewId: "files-trash", expectedText: "Opening Files Trash." },
     ];
     for (const item of directCases) {

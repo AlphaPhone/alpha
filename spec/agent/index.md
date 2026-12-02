@@ -59,6 +59,16 @@ one that said "never mention your tools" did no better in 100 real-model
 asks. The model still decides what a request means; nothing matches the
 owner's words, and nothing is taken out of a reply. The words are in `apps/agent/host/character.json`.
 
+The model searches from the phone's current location for nearby places,
+chooses the first matching result in distance order for a nearest place,
+and uses that place's provider identity when asked for directions. A current
+location lookup answers which city the person is in. A note with only a title
+has an empty body. When asked to write content, the model drafts and saves it
+in one note creation. It proposes a new named Notes folder for phone approval.
+It moves a named note using a folder the phone reports, or no folder when
+taking it out. Downloads, All files, Documents and Trash open their Files
+views. An explicit Browser Downloads request stays in Browser.
+
 ```quint
 pure val characterName: str = "Alpha"
 pure def characterAdmitted(name: str, system: str): bool = name == characterName and system != ""

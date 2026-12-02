@@ -99,24 +99,33 @@ async function startHarbourGuidance(world: ReturnType<typeof scene>, ready: (s: 
 }
 
 describe("Maps on a phone", () => {
-  it("Open directions to the nearest Starbucks from Ask Alpha and start guidance in Maps (spec/app/maps/index.md, \"Story: Let the agent help with Maps\"; spec/app/maps/index.md, \"Story: Navigate\")", async () => {
+  it.each(["completed reply", "card tap"])("Open directions to the nearest Starbucks via %s and start guidance in Maps (spec/app/maps/index.md, \"Story: Let the agent help with Maps\"; spec/app/maps/index.md, \"Story: Navigate\")", async (opensFrom) => {
     const world = { ...scene(), phone: true };
     const start = { latitude: 43.73, longitude: 7.42 };
     const farther = cloudPlace("test:far-star", "Starbucks", 43.738, 7.425);
     const nearest = cloudPlace("test:near-star", "Starbucks", 43.731, 7.421, undefined, { address: "Nearby branch, Monaco" });
     world.maps.places = [farther, nearest];
     world.maps.routes = [cloudRoute("starbucks", start, nearest.coordinate, 140, 3)];
-    world.ask.nextReplyChunks = [serializeMapsCard({
+    const destination = {
+      name: nearest.name, provider: "eliza-cloud", providerPlaceId: nearest.id,
+      formattedAddress: "Nearby branch, Monaco", categories: ["coffee_shop"],
+    };
+    const completed = Promise.withResolvers<void>();
+    world.ask.holdDoneAfterReady = completed.promise;
+    if (opensFrom === "completed reply") world.ask.nextActions = () => [{
+      action: "MAPS_NAVIGATION_START",
+      data: { state: "handoff", travelMode: "drive", destination: { ...destination, coordinates: nearest.coordinate } },
+    }];
+    const card = serializeMapsCard({
       kind: "handoff",
       handoffKind: "navigate",
-      place: {
-        ...nearest.coordinate, name: nearest.name, provider: "eliza-cloud", providerPlaceId: nearest.id,
-        formattedAddress: "Nearby branch, Monaco", categories: ["coffee_shop"],
-      },
+      place: { ...destination, ...nearest.coordinate },
       geoUri: "geo:43.731,7.421",
       appleMapsUri: "https://maps.apple.com/?daddr=43.731,7.421",
       webUri: "https://www.openstreetmap.org/directions?to=43.731%2C7.421",
-    })];
+    });
+    world.ask.nextReplyChunks = [card];
+    world.ask.nextReplyProvisional = true;
     const { alpha } = await open(world, only("home", "assistant", "view:Maps"));
     const chat = assistant.runtime(alpha);
     const runtime = maps.runtime(alpha);
@@ -127,11 +136,19 @@ describe("Maps on a phone", () => {
     if (composer()?.hidden) await press("Type");
     await fill("Message Alpha", "Give me directions to the nearest starbucks");
     await press("Send");
-    await until(alpha, chat, Reply, (s) => s.status === "Settled");
-    expect(world.maps.asked).toEqual([]);
-    expect(document.querySelector("section[aria-label=Maps]")).toBeNull();
+    try {
+      await until(alpha, chat, Reply, (s) => !s.provisional && s.shown === card.length);
+      expect(world.maps.asked).toEqual([]);
+      expect(document.querySelector("section[aria-label=Maps]")).toBeNull();
+    } finally {
+      completed.resolve();
+    }
 
-    await press("Directions to Starbucks");
+    if (opensFrom === "card tap") {
+      await until(alpha, chat, Reply, (s) => s.status === "Settled");
+      await drawn(() => vi.waitFor(() => expect(button("Directions to Starbucks")).toBeDefined()));
+      await press("Directions to Starbucks");
+    }
     await until(alpha, runtime, Screen, (s) => s.directions && s.trip.route !== 0);
     expect(world.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search" || path === "/api/v1/maps/routes").map(({ body }) => body))
       .toEqual([{ from: start, to: nearest.coordinate, mode: "drive" }]);
@@ -310,7 +327,7 @@ describe("Maps on a phone", () => {
     const { alpha, runtime } = await onMaps(world);
     await until(alpha, runtime, Screen, (s) => s.link.known && s.link.provider !== 0);
     // spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation": a places card's Map button, with the disclosure unread, searches at once, as v119 did
-    await drawn(() => { handToMaps({ kind: "search", query: "harbour" }); });
+    await drawn(() => { handToMaps("harbour"); });
     await until(alpha, runtime, Screen, (s) => s.search.status === "Loaded" && s.results === 2);
     return { world, alpha, runtime, why, now };
   }
@@ -343,7 +360,7 @@ describe("Maps on a phone", () => {
     const runtime = maps.runtime(alpha);
     const searched = () => [results(), document.querySelector<HTMLInputElement>('input[aria-label="Search Maps"]')?.value];
     const handThenOpen = async () => {
-      act(() => { handToMaps({ kind: "search", query: "harbour" }); });
+      act(() => { handToMaps("harbour"); });
       await showMaps(alpha);
     };
     const leave = async () => {
@@ -1071,11 +1088,15 @@ describe("Maps in a browser", () => {
     await hardware("home");
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) !== "Maps");
     const cafe = { provider: "eliza-cloud", providerPlaceId: harbour.id, name: harbour.name, coordinates: harbour.coordinate, categories: [] };
-    const asks = async (operation: Parameters<typeof navigated>[0]) => {
+    const asks = async (...request: Parameters<typeof navigated>) => {
       let answer: unknown;
-      await drawn(async () => { answer = await runtime.runPromise(navigated(operation)); });
+      await drawn(async () => { answer = await runtime.runPromise(navigated(...request)); });
       return answer;
     };
+
+    expect(await asks({ kind: "start", request: { destination: cafe, travelMode: "drive" } }, true))
+      .toMatchObject({ failed: { code: "MAPS_DEVICE_UNAVAILABLE" } });
+    expect(document.querySelector("section[aria-label=Maps]")).toBeNull();
 
     // spec/app/maps/index.md, "A map card in the conversation opens its place on the phone's map once Maps is on screen, never over navigation": asked from Home, the shell brings Maps forward first
     expect(await asks({ kind: "select", place: cafe })).toEqual({ status: { state: "selected", placeName: "Harbour Cafe" } });

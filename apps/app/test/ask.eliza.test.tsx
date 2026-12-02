@@ -678,7 +678,7 @@ it('Open Notes, write two notes, and organize a named note with the resident age
   await onScreen(() => expect(button(`Open ${title}`)).toBeUndefined());
 }, 300_000);
 
-it('Show Files destinations, filter from Home and open the named file with the resident agent (spec/app/files/index.md, "An agent navigation opens the named Files destination without changing any file"); (spec/app/files/index.md, "An exact Files request from another screen may open Files once after the typed reply finishes"); (spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view")', async () => {
+it('Show Files destinations, filter from Home and open the named file with the resident agent (spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"); (spec/app/files/index.md, "An exact Files request from another screen may open Files once after the typed reply finishes"); (spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view")', async () => {
   const world = { ...scene(), phone: true, image: true, now: Date.now() };
   world.telephony.enrollment = { journal: new Map() };
   const path = "Documents/notes.txt";
@@ -689,13 +689,16 @@ it('Show Files destinations, filter from Home and open the named file with the r
   } });
   const before = structuredClone({ stored: world.files.stored, trash: world.files.trash });
   const navigated: { readonly viewId: string; readonly success: boolean }[] = [];
+  const posted: string[] = [];
   const resident = forward(mine.agent.origin, mine.agent.token);
   const { alpha } = await openOver(fakeWorld(world, {
     agent: async (request) => {
       const payload: unknown = new URL(request.url).pathname === "/api/views/interact-result" ? await request.clone().json() : undefined;
+      const view = typeof payload === "object" && payload !== null && "viewId" in payload && typeof payload.viewId === "string" ? payload.viewId : undefined;
+      if (view !== undefined) posted.push(view);
       const response = await resident(request);
-      if (response?.ok && typeof payload === "object" && payload !== null && "viewId" in payload && typeof payload.viewId === "string"
-        && "success" in payload && typeof payload.success === "boolean") navigated.push({ viewId: payload.viewId, success: payload.success });
+      if (response?.ok && view !== undefined && typeof payload === "object" && payload !== null && "success" in payload
+        && typeof payload.success === "boolean") navigated.push({ viewId: view, success: payload.success });
       return response;
     },
     cloud: forward(mine.cloud.local, mine.key.token),
@@ -716,18 +719,31 @@ it('Show Files destinations, filter from Home and open the named file with the r
   await raiseConversation(alpha, runtime, (state) => state.trail.length === 0 && state.assistant === "Sheet");
 
   const destinations = [
-    { prompt: "Show me downloads", view: "files-downloads", rows: ["beach.jpg", "lease.pdf"], absent: "notes.txt" },
-    { prompt: "Show me all files", view: "files-all", rows: ["Download", "Documents"], absent: "beach.jpg" },
-    { prompt: "Show me documents", view: "files-documents", rows: ["notes.txt", "lease.pdf"], absent: "beach.jpg" },
+    { prompt: "Show me downloads", view: "downloads", rows: ["beach.jpg", "lease.pdf"], absent: "notes.txt" },
+    { prompt: "Show me all files", view: "all-files", rows: ["Download", "Documents"], absent: "beach.jpg" },
+    { prompt: "Show me documents", view: "documents", rows: ["notes.txt", "lease.pdf"], absent: "beach.jpg" },
     { prompt: "Show me trash", view: "files-trash", rows: ["discarded.txt"], absent: "notes.txt" },
   ];
   for (const { prompt, view, rows, absent } of destinations) {
+    const shell = await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
+    if (shell.assistant === "Bar") await raiseConversation(alpha, runtime);
     await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
     await mine.script({ kind: "tool", name: "VIEWS", input: { view } }, prompt);
     await mine.script({ kind: "text", parts: ["[answer] I’ll show that in Files."] }, prompt);
     await fill("Message Alpha", prompt);
     await waitForScreen(() => expect(button("Send")?.disabled).toBe(false));
-    await press("Send");
+    const listing = view === "all-files" ? Promise.withResolvers<void>() : undefined;
+    const calls = world.files.calls.length;
+    if (listing !== undefined) world.files.gate = listing.promise;
+    try {
+      await press("Send");
+      if (listing !== undefined) {
+        await waitForScreen(() => expect(world.files.calls.slice(calls)).toContain("storageList"));
+        expect(posted).not.toContain(view);
+      }
+    } finally {
+      listing?.resolve();
+    }
     await waitForScreen(() => {
       expect(navigated.at(-1)).toEqual({ viewId: view, success: true });
       expect(rows.map((name) => Boolean(button(name)))).toEqual(rows.map(() => true));
