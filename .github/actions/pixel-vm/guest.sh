@@ -24,14 +24,14 @@ case "$1" in
     pnpm cli pixel-release build --delivery /srv/alpha-release/input.json --commit "$2" --run "$3" --attempt "$4" --purpose "${5:-release}" --json
     ;;
   sign)
-    test "$(git rev-parse HEAD)" = "${8:?missing protected signer commit}"
-    test "$(git rev-parse --verify "$2^{commit}")" = "$2"
+    test "$(git rev-parse HEAD)" = "$(jq -er .toolCommit /srv/alpha-release/signer.json)"
+    test "$(git -C /srv/eliza rev-parse HEAD)" = "$(jq -er .commit eliza.lock.json)"
     ulimit -c 0
     swapoff -a
     sysctl -qw kernel.core_pattern=core
     test "$(stat -f -c %T /dev/shm)" = tmpfs
     exec node packages/cli/src/main.ts pixel-release sign --build /srv/alpha-release/input.json \
-      --commit "$2" --controller-commit "$8" --run "$3" --attempt "$4" --build-sha256 "$5" --launcher-sha256 "$6" --purpose "${7:-release}" --json
+      --signer-provenance /srv/alpha-release/signer.json --commit "$2" --controller-commit "$8" --run "$3" --attempt "$4" --build-sha256 "$5" --launcher-sha256 "$6" --purpose "${7:-release}" --json
     ;;
   *) exit 2 ;;
 esac

@@ -659,7 +659,7 @@ def delivery_source(delivery):
     return delivery_push(delivery)["sourceSha"]
 
 
-def pixel_product(delivery, purpose, ci_run, ci_attempt):
+def pixel_product(delivery, purpose, ci_run, ci_attempt, *, signer=False):
     require(purpose in ("release", "qualification") and bool(ci_run) == bool(ci_attempt),
             "Select a Pixel purpose and supply both OS CI coordinates or neither")
     push = delivery_push(delivery)
@@ -670,9 +670,20 @@ def pixel_product(delivery, purpose, ci_run, ci_attempt):
     launcher = push["sourceSha"]
     controller = os.environ["GITHUB_SHA"]
     if era == "versioned" and purpose == "release":
-        recorded, _ = draft_record(push)
-        source = (green_ci(ci_run, ci_attempt)["head_sha"] if ci_run else
-                  pixel_source(recorded["sourceSha"], green_ci(recorded["ciRun"], recorded["ciAttempt"]), controller))
+        if signer:
+            selected = os.environ["PIXEL_SOURCE"]
+            require(matches(COMMIT, selected), "Invalid admitted Pixel product commit")
+            if not ci_run:
+                query = urlencode({"event": "push", "branch": "main", "status": "success", "head_sha": selected, "per_page": 1})
+                runs = gh_json(f"repos/{REPOSITORY}/actions/workflows/ci.yml/runs?{query}")["workflow_runs"]
+                require(len(runs) == 1, "The admitted Pixel product has no successful main push CI")
+                ci_run, ci_attempt = str(runs[0]["id"]), runs[0]["run_attempt"]
+            source = green_ci(ci_run, ci_attempt)["head_sha"]
+            require(source == selected, "The admitted Pixel product and successful main CI differ")
+        else:
+            recorded, _ = draft_record(push)
+            source = (green_ci(ci_run, ci_attempt)["head_sha"] if ci_run else
+                      pixel_source(recorded["sourceSha"], green_ci(recorded["ciRun"], recorded["ciAttempt"]), controller))
     else:
         require(not ci_run, "A separate OS CI source requires a versioned production release")
         source = controller
@@ -846,8 +857,8 @@ def launcher_command(argv):
     if argv[0] == "launcher-publication-inputs" and len(argv) == 4:
         publication_inputs(argv[1], argv[2], Path(argv[3]))
         return
-    if argv[0] == "launcher-pixel-source" and len(argv) == 5:
-        print(json.dumps(pixel_product(decode(Path(argv[1]).read_bytes()), *argv[2:])))
+    if argv[0] in ("launcher-pixel-source", "launcher-pixel-signing-source") and len(argv) == 5:
+        print(json.dumps(pixel_product(decode(Path(argv[1]).read_bytes()), *argv[2:], signer=argv[0] == "launcher-pixel-signing-source")))
         return
     if argv[0] == "launcher-delivery-source" and len(argv) == 2:
         print(delivery_source(decode(Path(argv[1]).read_bytes())))
