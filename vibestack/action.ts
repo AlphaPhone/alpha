@@ -73,7 +73,7 @@ const TOOLS = {
  * the version of what it holds" records the digest of the code that decides it (cache.ts, `answeringCode`) for this
  * version, and fails on any change to that code until the digest is recorded again.
  */
-export const ANSWERS = 1;
+export const ANSWERS = 2;
 
 /**
  * Run a tool with `args` in `dir`, a directory of the project or an absolute one, made anew with only `files` in it, or

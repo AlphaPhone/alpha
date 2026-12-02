@@ -12,7 +12,7 @@ import type { Component, ComponentIndex, Prop, Story } from "../../../stories/em
 import {
   S, cachedPreview, fetchPreview, graphOf, isDarkTheme, openComponent, openStateFocus, postSim, reveal, select, useStudio,
 } from "./studio.ts";
-import { CollapsibleSection, Dot, Icon, IconButton, InlineMarkdown, InspectorToggle, Tooltip } from "./text.tsx";
+import { clip, CollapsibleSection, Dot, Icon, IconButton, InlineMarkdown, InspectorToggle, Tooltip } from "./text.tsx";
 
 type Arg = string | number | boolean;
 interface PreviewInfo { url: string | null; mode: "embedded" | "storybook" | "none" }
@@ -212,7 +212,7 @@ export function useModelSim(moduleName: string | undefined) {
 function formatStateValue(value: unknown): string {
   if (value === null || value === undefined) return String(value);
   if (typeof value === "boolean" || typeof value === "number") return String(value);
-  if (typeof value === "string") return value.length > 24 ? `${value.slice(0, 24)}…` : value;
+  if (typeof value === "string") return clip(value, 25);
   if (Array.isArray(value)) return `${value.length} item${value.length === 1 ? "" : "s"}`;
   return "{…}";
 }

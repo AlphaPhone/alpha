@@ -2586,6 +2586,14 @@ pure def lawOwn(own: int): bool = shadowOwn(own) == own`));
     // What the compiler writes for notes.vibe is its output, not the package's code, wherever it lands.
     fs.writeFileSync(path.join(root, "src/notes.d.vibe.ts"), `${cite("Refunds are final")}export declare const noted: boolean;\n`);
     const dangling = [["src/notes.vibe:2", "Refunds are final"], ["test/journeys/checkout.test.ts:6", "Refunds are instant"]].map(([at, heading]) => `${at}  ${cite(heading).slice(3, -1)}`);
+    fs.mkdirSync(path.join(root, "android/runtime"), { recursive: true });
+    fs.writeFileSync(path.join(root, "android/runtime/bundle.js"), cite("Refunds are final"));
+    fs.writeFileSync(path.join(root, "src/built.js"), cite("Refunds are final"));
+    fs.writeFileSync(path.join(root, "android/.gitignore"), "/runtime/\n");
+    fs.appendFileSync(path.join(root, ".gitignore"), "src/built.js\n");
+    assert.equal(spawnSync("git", ["init", "-q"], { cwd: root }).status, 0);
+    assert.deepEqual(danglingCitations(root, readSpecs(root)), dangling, "what git ignores and does not track is build output, not the package's code");
+    for (const output of [".git", "android", "src/built.js"]) fs.rmSync(path.join(root, output), { recursive: true });
     assert.deepEqual(danglingCitations(root, readSpecs(root)), dangling);
     const { failed, text, said } = await run(root);
     assert.deepEqual(failed, ["tests"], text);
@@ -3672,7 +3680,7 @@ function eachCheck() {
   });
 
   test("a run of a tool is remembered under the version of what it holds, recorded with the digest of the code that decides it", () => {
-    assert.deepEqual({ ANSWERS, code: answeringCode() }, { ANSWERS: 1, code: "57d5f4d03661e86e202c2ae42cc292ebce74fd266db0df10a47817f343b6ad4d" },
+    assert.deepEqual({ ANSWERS, code: answeringCode() }, { ANSWERS: 2, code: "7c9e1ad050495c529d23d604d8539f4701991a07de0608a9473ea2082ebdaae7" },
       "the code that decides what a kept run of a tool holds changed (cache.ts, `answeringCode`): raise ANSWERS in action.ts if what a kept run holds changed, and either way record its digest here");
   });
 
@@ -5689,6 +5697,7 @@ assert.equal((await other).status, 0);
     const quotedSpec = parseSpec(project, quotedFile, ruleSpec("pure val funded: bool = true", quoted));
     assert.deepEqual(quotedCitations.flatMap((line) => fileCitations("test/probe.test.vibe", line)).map((c) => c.heading), [quoted, ruleHeading, quoted]);
     assert.deepEqual(missingCitations([quotedSpec], fileCitations("test/probe.test.vibe", quotedCitations[1])), []);
+    assert.deepEqual(fileCitations("test/probe.test.vibe", `// ${quotedFile}, "${quoted}": the card reads "Dropped pin"`).map((c) => c.heading), [quoted], "what the step shows, after \": \", is no part of the heading, whatever it quotes");
     assert.deepEqual([...new Set(await found("apps/app/src/probe.vibe", [
       "const clock = { setTimeout: () => undefined }",
       "const capture = { setTimeout: globalThis.setTimeout }",

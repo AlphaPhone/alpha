@@ -523,7 +523,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     // spec/app/inbox/index.md, "Only the newest read's answer is shown, and only while reading is allowed": a read Google refuses as withdrawn empties the screen and asks to reconnect.
     world.inbox.offline = false;
     world.inbox.revoked = true;
-    await menu("Refresh", "Mail options");
+    await press("Refresh");
     await until(second.alpha, again, List, (s) => s.failure === "Revoked");
     expect([rows(), told()]).toEqual([[], expect.stringContaining("Gmail access was withdrawn")]);
     if (phone) await vi.waitFor(() => expect(world.secrets.has("inbox-saved-bodies")).toBe(false));

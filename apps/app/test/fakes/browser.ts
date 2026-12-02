@@ -6,7 +6,7 @@ interface TabEvents {
   stateChanged: BrowserTabState;
   tabOpened: { session: string; id: string; opener?: string; private?: boolean };
   tabClosed: { session: string; id: string };
-  findResult: { session: string; id: string; navigation?: string; cleared?: boolean; index?: number; count?: number; done?: boolean };
+  findResult: { session: string; id: string; navigation?: string; ticket?: number; cleared?: boolean; index?: number; count?: number; done?: boolean };
   showDownloads: { session: string };
   openWebLink: { url: string };
 }
@@ -25,6 +25,8 @@ interface Held {
   error: string;
   /** The HTTPS address another browser may reach, set only for a normal tab's https page the network failed. */
   elsewhere: string;
+  /** The search under way, as the host tied it to the page and the ticket it was asked with. */
+  find?: { navigation: string; ticket?: number };
   /** The matches of what is being found, and the one stood on. */
   matches: number;
   match: number;
@@ -213,8 +215,8 @@ export function alphaBrowser(world: BrowserScene): Faked {
       };
     };
     const found = (tab: Held) => void Promise.resolve().then(() => {
-      if (!active) return;
-      emit("findResult", { session, id: tab.id, navigation: String(tab.navigation), index: tab.match, count: tab.matches, done: true });
+      if (!active || tab.find === undefined) return;
+      emit("findResult", { session, id: tab.id, ...tab.find, index: tab.match, count: tab.matches, done: true });
     });
     const told = (tab: Held) => {
       if (!active) return;
@@ -337,6 +339,9 @@ export function alphaBrowser(world: BrowserScene): Faked {
         const tab = held(options);
         const text = textOf(drawn(tab.history[tab.at] ?? "")).toLowerCase();
         const query = options.query.toLowerCase();
+        const navigation = String(tab.navigation);
+        if (options.ticket !== undefined && options.navigation !== navigation) throw rejection("The page moved on");
+        tab.find = query === "" ? undefined : { navigation, ...(options.ticket === undefined ? {} : { ticket: options.ticket }) };
         tab.matches = query === "" ? 0 : text.split(query).length - 1;
         tab.match = tab.matches > 0 ? 1 : 0;
         found(tab);
@@ -352,6 +357,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
         const tab = held(options);
         tab.matches = 0;
         tab.match = 0;
+        tab.find = undefined;
         emit("findResult", { session, id: tab.id, navigation: String(tab.navigation), cleared: true });
         return Promise.resolve(stateOf(tab));
       },

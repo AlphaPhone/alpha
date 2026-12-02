@@ -470,7 +470,7 @@ export const testReceipt = (root: string, mode: TestProfile = "normal") => path.
 const specDirContext = new AsyncLocalStorage<string>();
 export const withSpecDir = <T>(specDir: string, run: () => T): T => specDirContext.run(specDir, run);
 
-const QUOTED_HEADING = '(?:[^"\\\\]|\\\\["\\\\]|"(?=[^\\s"\';),`])[^"]*")+';
+const QUOTED_HEADING = '(?:[^"\\\\]|\\\\["\\\\]|"(?=[^\\s"\';),:`])[^"]*")+';
 const citationMatchers = new Map<string, { global: RegExp; test: RegExp }>();
 function citationMatcher(specDir: string) {
   let entry = citationMatchers.get(specDir);
@@ -546,7 +546,11 @@ export function packageFiles(root: string, keep: (file: string) => boolean,
     return skip || !enters(rel) ? [] : packageFiles(root, keep, { dir: rel, fixtures, enters });
   }).sort();
 }
-export const packageCode = (root: string) => packageFiles(root, (file) => /\.(?:[cm]?[jt]sx?|vibex?)$/.test(file) && !SIDECAR.test(file));
+/** A package's code (`packageFiles`): its scripts and VibeLang, not what a compiler writes beside them nor what git ignores and does not track, as build output is. */
+export function packageCode(root: string): string[] {
+  const ignored = gitIgnored(root);
+  return packageFiles(root, (file) => /\.(?:[cm]?[jt]sx?|vibex?)$/.test(file) && !SIDECAR.test(file) && !ignored.has(file), { enters: (dir) => !ignored.has(`${dir}/`) });
+}
 
 /** What git ignores and does not track in a package, as paths from it, a directory's ending in "/": nothing outside a repository. */
 function gitIgnored(root: string): Set<string> {

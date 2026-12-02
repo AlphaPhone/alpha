@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "start": "vite build --outDir .cache/explore --emptyOutDir --logLevel error && vite preview --outDir .cache/explore",
     "build": "vite build",
     "typecheck": "vibelang --noEmit -p .",
     "test": "vitest run"

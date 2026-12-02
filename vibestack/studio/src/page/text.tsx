@@ -163,6 +163,12 @@ function inline(s: string, file: string): ReactNode[] {
   return [...out, s.slice(end)];
 }
 
+/** `text` cut to at most `max` characters, ending in … when cut, and never between the halves of one character. */
+export function clip(text: string, max: number): string {
+  const chars = Array.from(text);
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : text;
+}
+
 /** Inline Markdown rendered as a span, for descriptions and labels outside full Markdown blocks. */
 export function InlineMarkdown({ text, file = "", className }: { text: string; file?: string; className?: string }) {
   return <span className={className}>{inline(text, file)}</span>;
