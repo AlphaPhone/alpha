@@ -331,6 +331,7 @@ it('Read aloud and New chat from here stay on every reply across chats (spec/app
 
   await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "start", replying: false, holding: false })));
   await until(alpha, runtime, Chats, (s) => s.chosen === 2 && s.page.status === "Loaded");
+  await until(alpha, runtime, Composer, (s) => s.binding.conversation === 2 && s.slot === "Open");
   await sendTurn("Fresh chat first");
   await sendTurn("Fresh chat second");
 
@@ -339,6 +340,7 @@ it('Read aloud and New chat from here stay on every reply across chats (spec/app
 
   await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "choose", conversation: 1, replying: false, holding: false })));
   await until(alpha, runtime, Chats, (s) => s.chosen === 1 && s.page.status === "Loaded");
+  await until(alpha, runtime, Composer, (s) => s.binding.conversation === 1 && s.slot === "Open");
   await sendTurn("Fourth prompt back in chat one");
 
   await expectReplyActions([
