@@ -184,15 +184,13 @@ function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: T
     });
   }
   if (auth.stage === "QrPending") {
+    const qr = status.qrUrl ? <WalletQr value={status.qrUrl} label="Telegram sign-in QR code" />
+      : auth.work === "PollingQr" ? <Spinner label="Getting a sign-in code" /> : undefined;
     return frame({
       platform: "Telegram", title: "Scan with Telegram", subtitle: "Settings › Devices › Link Desktop Device", error, waitNotice: wait, onBack: back,
       primaryAction: auth.qrExpiresAt <= status.now ? { label: "New code", disabled: busy, onClick: () => run(runtime, (desk) => desk.step({ kind: "qr" })) } : undefined,
       secondaryAction: { label: "Use phone number", onClick: back },
-      children: (
-        <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-secondary p-4">
-          {status.qrUrl ? <WalletQr value={status.qrUrl} label="Telegram sign-in QR code" /> : <Spinner label="Getting a sign-in code" />}
-        </div>
-      ),
+      children: qr && <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-secondary p-4">{qr}</div>,
     });
   }
   return frame({
