@@ -32,7 +32,7 @@ export type AuthStepFrameProps = Omit<ComponentProps<"section">, "title"> & {
   title: string;
   /** Optional concise step subtitle, such as destination phone or workspace name. */
   subtitle?: string;
-  /** Explicit user-account statement shown on every sign-in step; defaults to `"User account · no bot token"`. */
+  /** Optional account notice shown on a sign-in step when provided. */
   accountNotice?: string;
   /** Error message rendered in a destructive banner. */
   error?: string;
@@ -60,7 +60,7 @@ export function AuthStepFrame({
   platform,
   title,
   subtitle,
-  accountNotice = "User account · no bot token",
+  accountNotice,
   error,
   waitNotice,
   banner,
@@ -90,10 +90,12 @@ export function AuthStepFrame({
             {subtitle ? <p className="text-sm text-muted-foreground">{subtitle}</p> : null}
           </div>
         </div>
-        <div className="flex items-center gap-2 rounded-lg bg-secondary px-3 py-2 text-xs font-medium text-secondary-foreground">
-          <ShieldCheck aria-hidden className="size-4 shrink-0 text-ok" />
-          <span>{accountNotice}</span>
-        </div>
+        {accountNotice ? (
+          <div className="flex items-center gap-2 rounded-lg bg-secondary px-3 py-2 text-xs font-medium text-secondary-foreground">
+            <ShieldCheck aria-hidden className="size-4 shrink-0 text-ok" />
+            <span>{accountNotice}</span>
+          </div>
+        ) : null}
         {error ? <Banner variant="destructive">{error}</Banner> : null}
         {waitNotice ? <Banner variant="warn">{waitNotice}</Banner> : null}
         {banner}

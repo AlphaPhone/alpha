@@ -21,6 +21,10 @@ import {
   ReactionBar,
   Screen,
   SearchField,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
   Sheet,
   SheetContent,
   Skeleton,
@@ -37,6 +41,14 @@ import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
 import { backButton, messagingComposerClearance } from "../messaging/back.tsx";
 import { TelegramDesk, type TelegramShown } from "./desk.vibe";
+import {
+  DEFAULT_TELEGRAM_COUNTRY,
+  TELEGRAM_COUNTRIES,
+  countryByCode,
+  matchTelegramCountry,
+  normalizeTelegramPhone,
+  stripCountryPrefix,
+} from "./phone.ts";
 
 /** The runtime the Telegram screen reads: the Telegram desk Alpha keeps from launch. */
 export type TelegramRuntime = ManagedRuntime.ManagedRuntime<TelegramDesk, unknown>;
@@ -98,6 +110,7 @@ function Field({ id, label, children }: { id: string; label: string; children: R
 }
 
 function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: TelegramShown; onBack?: (() => void) | undefined }) {
+  const [countryCode, setCountryCode] = useState(DEFAULT_TELEGRAM_COUNTRY.code);
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
@@ -116,6 +129,21 @@ function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: T
   const wait = auth.floodUntil > status.now ? `Too many attempts — wait ${Math.max(1, Math.ceil((auth.floodUntil - status.now) / 1000))}s.` : undefined;
   const error = status.configured ? TROUBLE[auth.trouble] : "Telegram sign-in isn’t set up on this phone.";
   const back = () => run(runtime, (desk) => desk.step({ kind: "back" }));
+  const country = countryByCode(countryCode);
+  const normalizedPhone = normalizeTelegramPhone(country.dial, phone);
+  const submitPhone = () => {
+    if (busy || !status.configured || normalizedPhone === undefined) return;
+    run(runtime, (desk) => desk.step({ kind: "phone", phone: normalizedPhone }));
+  };
+  const handlePhoneChange = (next: string) => {
+    setPhone(next);
+    const matched = matchTelegramCountry(next);
+    if (matched !== undefined) setCountryCode(matched.code);
+  };
+  const handleCountryChange = (nextCode: string) => {
+    setPhone((current) => stripCountryPrefix(current, country.dial));
+    setCountryCode(nextCode);
+  };
   const frame = (content: Parameters<typeof AuthStepFrame>[0]) => (
     <Screen title="Telegram" leading={backButton(onBack)} data-alpha-sensitive="true" data-alpha-telegram-auth={auth.stage}>
       <AuthStepFrame {...content} />
@@ -128,7 +156,7 @@ function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: T
       secondaryAction: auth.resendAt <= status.now ? { label: "Send a new code", disabled: busy, onClick: () => run(runtime, (desk) => desk.step({ kind: "resend" })) } : undefined,
       children: (
         <Field id="telegram-code" label="Code">
-          <Input id="telegram-code" aria-label="Code" inputMode="numeric" autoComplete="one-time-code" value={code} disabled={busy} onChange={(event) => setCode(event.target.value)} />
+          <Input id="telegram-code" aria-label="Code" inputMode="numeric" autoComplete="one-time-code" autoCorrect="off" autoCapitalize="none" spellCheck={false} value={code} disabled={busy} onChange={(event) => setCode(event.target.value)} />
         </Field>
       ),
     });
@@ -157,12 +185,53 @@ function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: T
     });
   }
   return frame({
-    platform: "Telegram", title: auth.stage === "SessionExpired" ? "Sign in again" : "Sign in to Telegram", accountNotice: "Your agent keeps this sign-in", error, waitNotice: wait,
-    primaryAction: { label: "Send code", loading: busy, disabled: busy || !status.configured || phone.trim() === "", onClick: () => run(runtime, (desk) => desk.step({ kind: "phone", phone: phone.trim() })) },
+    platform: "Telegram", title: auth.stage === "SessionExpired" ? "Sign in again" : "Sign in to Telegram", error, waitNotice: wait,
+    primaryAction: { label: "Send code", loading: busy, disabled: busy || !status.configured || normalizedPhone === undefined, onClick: submitPhone },
     secondaryAction: { label: "Sign in with QR", disabled: busy || !status.configured, onClick: () => run(runtime, (desk) => desk.step({ kind: "qr" })) },
     children: (
       <Field id="telegram-phone" label="Phone number">
-        <Input id="telegram-phone" aria-label="Phone number" type="tel" placeholder="+15550101234" value={phone} disabled={busy} onChange={(event) => setPhone(event.target.value)} />
+        <div className="flex items-center gap-2">
+          <Select value={country.code} disabled={busy} onValueChange={handleCountryChange}>
+            <SelectTrigger
+              id="telegram-country-code"
+              aria-label="Country code"
+              className="w-30 shrink-0 px-3 tabular-nums [&_[data-country-name]]:hidden"
+            />
+            <SelectContent className="max-h-72 min-w-60">
+              {TELEGRAM_COUNTRIES.map((option) => (
+                <SelectItem key={option.code} value={option.code} textValue={`${option.name} ${option.code} ${option.dial}`}>
+                  <span className="inline-flex items-center gap-2">
+                    <span className="font-medium tabular-nums">{option.code} {option.dial}</span>
+                    <span data-country-name className="text-muted-foreground">{option.name}</span>
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Input
+            id="telegram-phone"
+            name="phone"
+            aria-label="Phone number"
+            type="tel"
+            inputMode="tel"
+            autoComplete="tel-national"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            enterKeyHint="send"
+            placeholder="555 010 1234"
+            className="min-w-0 flex-1 tabular-nums"
+            value={phone}
+            disabled={busy}
+            onChange={(event) => handlePhoneChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                submitPhone();
+              }
+            }}
+          />
+        </div>
       </Field>
     ),
   });

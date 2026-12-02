@@ -50,6 +50,7 @@ export const meta: ComponentMeta<AuthStepFrameProps> = {
       platform: "Slack",
       title: "Connect Slack workspace",
       subtitle: "Alpha acts as your account only when you tap Send or Approve.",
+      accountNotice: "Your agent keeps this sign-in",
       scopes: [
         { scope: "channels:read", description: "List public channels in your workspace" },
         { scope: "channels:history", description: "Read messages in channels you join" },
@@ -65,7 +66,7 @@ export const meta: ComponentMeta<AuthStepFrameProps> = {
       onPrimary.mockClear();
       onSecondary.mockClear();
       const canvas = within(canvasElement);
-      await expect(canvas.getByText("User account · no bot token")).toBeTruthy();
+      await expect(canvas.queryByText(/no bot token/i)).toBeNull();
       await userEvent.click(canvas.getByRole("button", { name: "Continue" }));
       await userEvent.click(canvas.getByRole("button", { name: "Sign in with QR" }));
       await expect([onPrimary.mock.calls.length, onSecondary.mock.calls.length]).toEqual([1, 1]);
