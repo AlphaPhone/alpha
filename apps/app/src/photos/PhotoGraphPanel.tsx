@@ -490,14 +490,14 @@ function AskPhotoMemoryCard({
   readonly question: string;
   readonly setQuestion: (next: string) => void;
   readonly asking: boolean;
-  readonly canAsk: boolean;
+  readonly canAsk: (question: string) => boolean;
   readonly answer: PhotoGraphAnswer | undefined;
   readonly runtime: PhotoGraphPanelProps["runtime"];
   readonly onSelectRecord: (record: PhotoGraphRecord) => void;
 }) {
   function submitPrompt(raw: string) {
     const trimmed = raw.trim();
-    if (trimmed === "" || !canAsk) return;
+    if (!canAsk(trimmed)) return;
     setQuestion(trimmed);
     void runtime.runPromiseExit(askPhotoGraphMemory(trimmed));
   }
@@ -522,7 +522,7 @@ function AskPhotoMemoryCard({
           value={question}
           onChange={(event) => setQuestion(event.currentTarget.value)}
         />
-        <Button type="submit" size="sm" disabled={question.trim() === "" || !canAsk}>
+        <Button type="submit" size="sm" disabled={!canAsk(question.trim())}>
           {asking ? <Spinner size="sm" label="Searching memory" /> : "Ask"}
         </Button>
       </form>
@@ -531,7 +531,7 @@ function AskPhotoMemoryCard({
           <Chip
             key={item.label}
             pressed={false}
-            disabled={!canAsk || asking}
+            disabled={!canAsk(item.prompt)}
             onPressedChange={() => submitPrompt(item.prompt)}
           >
             {item.label}
@@ -733,8 +733,8 @@ export function PhotoGraphPanel({ runtime }: PhotoGraphPanelProps) {
         question={question}
         setQuestion={setQuestion}
         asking={state.asking}
-        canAsk={graph.can({ type: "askMemory" })}
-        answer={snap.answer}
+        canAsk={(prompt) => graph.can({ type: "askMemory", question: prompt })}
+        answer={state.answered && snap.answer?.ticket === state.askTicket ? snap.answer.value : undefined}
         runtime={runtime}
         onSelectRecord={(rec) => setSelectedRecord(rec)}
       />
