@@ -15,7 +15,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Machine as Layers, pageInert } from "../../gen/app__shell__layers.effect.vibe"
 import { Machine as Toasts, duration } from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, offer, say, withdraw } from "../notices/index.vibe"
-import { Agent, Device, NoteStore, isDomainRefreshEvent, isIOS, noteStore, ownerAt } from "../platform/index.vibe"
+import { Agent, Device, NoteStore, withDomainRefreshes, isIOS, noteStore, ownerAt } from "../platform/index.vibe"
 import { type Job, answer, reacting, run, started, stream, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { actions } from "./actions.vibe"
@@ -361,13 +361,18 @@ const opening = started(effect {
 // spec/app/notes/index.md, "Story: See my notes"
 /** Refresh the Notes list now when idle, without disturbing an open editor, bin, link, voice view, or active selection. */
 export effect function syncNotesNow(): void!!(Notes.Machine | Editor.Machine | Trash.Machine | Link.Machine | Voice.Machine) {
+  try refreshUndisturbed((read) => read === "Loaded")
+}
+
+/** Refresh the Notes list when its read is `ready` and nothing open would be disturbed: no editor, bin, link, voice view or selection. */
+effect function refreshUndisturbed(ready: (read: Notes.Notes["read"]["status"]) => boolean): void!!(Notes.Machine | Editor.Machine | Trash.Machine | Link.Machine | Voice.Machine) {
   const list = try Notes.Machine
   const state = try list.get()
   const editor = try (try Editor.Machine).get()
   const binOpen = (try (try Trash.Machine).get()).showing
   const linkOpen = (try (try Link.Machine).get()).showing
   const voiceOpen = (try (try Voice.Machine).get()).showing
-  if (!editor.showing && !Editor.waiting(editor) && !binOpen && !linkOpen && !voiceOpen && state.selection === "NoSelection" && state.read.status === "Loaded" && Notes.canRefresh(state)) {
+  if (!editor.showing && !Editor.waiting(editor) && !binOpen && !linkOpen && !voiceOpen && state.selection === "NoSelection" && ready(state.read.status) && Notes.canRefresh(state)) {
     try ignore(list.send({ type: "refresh" }, phone))
   }
 }
@@ -376,7 +381,6 @@ export effect function syncNotesNow(): void!!(Notes.Machine | Editor.Machine | T
 const liveRefresh = started(effect {
   const shell = try Shell
   const device = try Device
-  const list = try Notes.Machine
   const agent = try Agent
   const active = Stream.changes(Stream.map(
     Stream.zipLatest(
@@ -387,28 +391,13 @@ const liveRefresh = started(effect {
   ))
   const refreshNotes = (fromLiveEvent: boolean) => effect {
     if (!(try inFront())) return
-    if (!fromLiveEvent) {
-      try syncNotesNow()
-      return
-    }
-    const state = try list.get()
-    const editor = try (try Editor.Machine).get()
-    const binOpen = (try (try Trash.Machine).get()).showing
-    const linkOpen = (try (try Link.Machine).get()).showing
-    const voiceOpen = (try (try Voice.Machine).get()).showing
-    if (!editor.showing && !Editor.waiting(editor) && !binOpen && !linkOpen && !voiceOpen && state.selection === "NoSelection" && state.read.status !== "Idle" && Notes.canRefresh(state)) {
-      try ignore(list.send({ type: "refresh" }, phone))
-    }
+    try refreshUndisturbed(fromLiveEvent ? (read) => read !== "Idle" : (read) => read === "Loaded")
   }
   try Stream.runDrain(Stream.switchMap(active, (live) => {
     if (!live) return Stream.empty
     const periodic = Stream.mapEffect(Stream.fromSchedule(Schedule.spaced("30 seconds")), () => refreshNotes(false))
     if (!isIOS()) return periodic
-    const liveEvents = Stream.mapEffect(
-      Stream.filter(Stream.catch(agent.feed("view"), () => Stream.empty), (event) => isDomainRefreshEvent(event, "notes")),
-      () => refreshNotes(true),
-    )
-    return Stream.merge(periodic, liveEvents)
+    return withDomainRefreshes(periodic, agent.feed("view"), "notes", () => refreshNotes(true))
   }))
 }, "auto-refreshing Notes")
 

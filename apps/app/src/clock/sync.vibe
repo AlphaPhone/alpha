@@ -8,7 +8,7 @@ import * as Timers from "../../gen/app__clock__timers.effect.vibe"
 import type { Timer } from "../../gen/app__clock__timers.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as World from "../../gen/app__clock__world.effect.vibe"
-import { Agent, Device, PhoneClockAlerts, ask, isDomainRefreshEvent, isIOS, launchSiblingApp } from "../platform/index.vibe"
+import { Agent, Device, PhoneClockAlerts, ask, withDomainRefreshes, isIOS, launchSiblingApp } from "../platform/index.vibe"
 import { contained, started, together, Time } from "../runtime/index.vibe"
 import { alarms, persistClockMeta } from "./alarms.vibe"
 import { alert } from "./alert.vibe"
@@ -538,11 +538,7 @@ const syncWhileClockOpen = started(effect {
       }
     })
     if (!isIOS()) return periodic
-    const liveEvents = Stream.mapEffect(
-      Stream.filter(Stream.catch(agent.feed("view"), () => Stream.empty), (event) => isDomainRefreshEvent(event, "clock")),
-      () => Effect.asVoid(syncClockNow()),
-    )
-    return Stream.merge(periodic, liveEvents)
+    return withDomainRefreshes(periodic, agent.feed("view"), "clock", () => Effect.asVoid(syncClockNow()))
   }))
 }, "auto-polling Clock from agent while open")
 

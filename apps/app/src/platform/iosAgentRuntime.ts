@@ -18,6 +18,7 @@ import {
   type State,
   type UUID,
 } from "@elizaos/core";
+import { type Effect, Stream } from "effect";
 import type {
   ClockSound,
   ReminderItemRecord,
@@ -175,6 +176,20 @@ export function isDomainRefreshEvent(event: unknown, domain: IosAgentLiveEvent["
   if (typeof event !== "object" || event === null) return false;
   const rec = event as Record<string, unknown>;
   return rec.stream === "domain-refresh" && rec.domain === domain;
+}
+
+/** `periodic` merged with a `refresh` each time the resident agent's view feed says `domain` changed; a failing feed only ends the merged refreshes. */
+export function withDomainRefreshes<A, E, R, B, E2, R2>(
+  periodic: Stream.Stream<A, E, R>,
+  view: Stream.Stream<unknown, unknown>,
+  domain: IosAgentLiveEvent["domain"],
+  refresh: () => Effect.Effect<B, E2, R2>,
+): Stream.Stream<A | B, E | E2, R | R2> {
+  const liveEvents = Stream.mapEffect(
+    Stream.filter(Stream.catch(view, () => Stream.empty), (event) => isDomainRefreshEvent(event, domain)),
+    () => refresh(),
+  );
+  return Stream.merge(periodic, liveEvents);
 }
 
 /** Structured tool call returned by `ElizaLocalLlm`, `AppleFoundationModel`, or parsed from model output. */
@@ -579,6 +594,7 @@ const QWEN_FUNCTION_BLOCK_RE = /^<function=([^>\s]+)>([\s\S]*?)<\/function>$/;
 const QWEN_PARAMETER_RE = /<parameter=([^>\s]+)>([\s\S]*?)<\/parameter>/g;
 const GEMMA_QUOTED_RE = /<\|"\|>([\s\S]*?)<\|"\|>/g;
 const UNQUOTED_KEY_RE = /([{,]\s*)([A-Za-z_][A-Za-z0-9_-]*)\s*:/g;
+const JSON_LITERAL_RE = /^(?:true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|\{[\s\S]*\}|\[[\s\S]*\])$/;
 const FENCED_BLOCK_RE = /```(?:json)?\s*([\s\S]*?)\s*```/gi;
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -845,42 +861,29 @@ function resolveDefaultCalendar(): ElizaNativeCalendarPlugin | undefined {
   return capacitorPlugin<ElizaNativeCalendarPlugin>("ElizaNativeCalendar");
 }
 
-function parseJsonRecord(raw: string): Record<string, unknown> | undefined {
+function parseJsonValue(raw: string): unknown {
   try {
-    const parsed: unknown = JSON.parse(raw);
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined;
+    return JSON.parse(raw) as unknown;
   } catch {
     return undefined;
   }
 }
 
-function parseGemmaArgs(raw: string): Record<string, unknown> | undefined {
-  const direct = parseJsonRecord(raw.trim());
-  if (direct !== undefined) return direct;
-  const quoted = raw.trim().replace(GEMMA_QUOTED_RE, (_m, inner: string) => JSON.stringify(inner));
-  const jsonified = quoted.replace(UNQUOTED_KEY_RE, '$1"$2":');
-  return parseJsonRecord(jsonified);
+function parseJsonRecord(raw: string): Record<string, unknown> | undefined {
+  const parsed = parseJsonValue(raw);
+  return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
 }
 
-function parsePrimitiveValue(raw: string): unknown {
+function parseGemmaArgs(raw: string): Record<string, unknown> | undefined {
   const trimmed = raw.trim();
-  if (trimmed === "true") return true;
-  if (trimmed === "false") return false;
-  if (trimmed === "null") return null;
-  if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
-    try {
-      return JSON.parse(trimmed) as unknown;
-    } catch {
-      return raw;
-    }
-  }
-  if (/^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(trimmed)) {
-    const parsed = Number(trimmed);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return raw;
+  return parseJsonRecord(trimmed)
+    ?? parseJsonRecord(trimmed.replace(GEMMA_QUOTED_RE, (_m, inner: string) => JSON.stringify(inner)).replace(UNQUOTED_KEY_RE, '$1"$2":'));
+}
+
+function parseParameterValue(raw: string): unknown {
+  const trimmed = raw.trim();
+  const literal = JSON_LITERAL_RE.test(trimmed) ? parseJsonValue(trimmed) : undefined;
+  return literal === undefined || (typeof literal === "number" && !Number.isFinite(literal)) ? raw : literal;
 }
 
 function normalizeToolArguments(rawArgs: unknown): Record<string, unknown> {
@@ -993,7 +996,7 @@ export function parsePlannerToolCallsFromText(
       const args: Record<string, unknown> = {};
       const paramsBody = fnMatch[2] ?? "";
       paramsBody.replace(QWEN_PARAMETER_RE, (_p, key: string, rawValue: string) => {
-        args[key.trim()] = parsePrimitiveValue(rawValue.replace(/^\r?\n/, "").replace(/\r?\n$/, ""));
+        args[key.trim()] = parseParameterValue(rawValue.replace(/^\r?\n/, "").replace(/\r?\n$/, ""));
         return "";
       });
       calls.push(makeToolCall(name, args));
