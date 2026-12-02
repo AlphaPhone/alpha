@@ -19,6 +19,8 @@ import { Machine as Inbox } from "../gen/app__inbox.effect.vibe";
 import { Machine as Drafts } from "../gen/app__inbox__drafts.effect.vibe";
 import { Letters } from "../src/inbox/composer.vibe";
 import { agentFilter, agentOpen, agentRead, approved, fileAction, offer, reviewFileAction, shownAt } from "../src/files/agent.vibe";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
+import { showPlace } from "../src/files/files.vibe";
 import type { Place } from "../src/areas.ts";
 import browser from "../src/browser/index.tsx";
 import files from "../src/files/index.tsx";
@@ -1296,6 +1298,50 @@ describe("Files on a phone", () => {
     await press("Deselect all");
     await until(alpha, runtime, Bin, (s) => s.marked.length === 0);
     expect([button("Select all") !== undefined, button("Deselect all")]).toEqual([true, undefined]);
+  });
+
+  it.each([
+    { text: "The shipment arrives on Wednesday", secret: false },
+    { text: "Your verification code is 482913", secret: true },
+  ])('Withholds text preview contents from screen descriptions while keeping preview controls reachable ($secret) (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card"; spec/app/files/preview.md, "A file that holds a verification code or another secret is never handed to Ask Alpha")', async ({ text, secret }) => {
+    const { alpha, runtime, world } = await onFiles();
+    world.files.texts["Documents/notes.txt"] = text;
+    await until(alpha, runtime, Browser, (s) => s.storage.status === "Loaded");
+    await drawn(() => runtime.runPromise(showPlace("Documents")));
+    await until(alpha, runtime, Browser, (s) => s.inCategory && s.category === "Document" && s.listing.status === "Loaded");
+    await press("notes.txt");
+    await until(alpha, runtime, Shown, (s) => s.content.status === "Loaded" && s.secret === secret);
+    expect(shownText()).toBe(text);
+    const seenScreen = seeScreen(document);
+    expect(seenScreen?.text).not.toContain(text);
+    expect(seenScreen?.controls.map(({ control }) => control.label)).toEqual(expect.arrayContaining(["Close", "File actions"]));
+  });
+
+  it('Navigates directly between Downloads, All files, Documents, and Trash via showPlace (spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"; spec/app/files/index.md, "The top offers the Trash, which shows until the owner goes back or anywhere else")', async () => {
+    const { alpha, runtime } = await onFiles();
+    await until(alpha, runtime, Browser, (s) => s.storage.status === "Loaded");
+    const heading = () => document.querySelector("h1")?.textContent;
+    const goTo = async (place: Parameters<typeof showPlace>[0]) => {
+      let ok = false;
+      await drawn(async () => { ok = await runtime.runPromise(showPlace(place)); });
+      return ok;
+    };
+
+    expect(await goTo("Downloads")).toBe(true);
+    await until(alpha, runtime, Browser, (s) => !s.inCategory && s.trail.length === 2 && s.listing.status === "Loaded");
+    expect(heading()).toBe("Download");
+
+    expect(await goTo("AllFiles")).toBe(true);
+    await until(alpha, runtime, Browser, (s) => !s.inCategory && s.trail.length === 1 && s.listing.status === "Loaded");
+    expect(heading()).toBe("All files");
+
+    expect(await goTo("Documents")).toBe(true);
+    await until(alpha, runtime, Browser, (s) => s.inCategory && s.category === "Document" && s.listing.status === "Loaded");
+    expect(heading()).toBe("Documents");
+
+    expect(await goTo("Trash")).toBe(true);
+    await until(alpha, runtime, Browser, (s) => s.trash);
+    expect(heading()).toBe("Trash");
   });
 });
 
