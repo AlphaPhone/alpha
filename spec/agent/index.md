@@ -50,7 +50,9 @@ which was meant, where the old phone went to its home screen. So the prompt
 tells the agent that the phone's screens are its views and Home is the home
 screen, and that a request to go to one of these screens by its name, with no
 directions, route or travel asked for, means that screen, shown with VIEWS
-without asking. In a long chat the model once wrote its own reasoning back
+without asking. When the person asks to start a new text and gives only its
+recipient, the system prompt directs the model to open the addressed
+conversation with an empty composer. In a long chat the model once wrote its own reasoning back
 to the owner, naming an action ("I don't have access to the OWNER_REMINDERS
 tool"), so the prompt also tells the agent to say in plain words what it
 did or cannot do, and to keep how it does it behind the scenes, and what any

@@ -441,16 +441,24 @@ describe("Contacts on an Alpha image", () => {
     expect(world.telephony.people).not.toContain(ben);
 
     // spec/app/contacts/agent.md, "Story: Learn how the request ended": a change approved in chat answers the agent as the phone's request ended.
-    expect(await alpha.runtime.runPromise(contactAction({ type: "contact_delete", query: "Nobody Here" }, async () => true)))
+    expect(await alpha.runtime.runPromise(contactAction({ type: "contact_delete", query: "Nobody Here" }, () => Promise.resolve(true))))
       .toEqual({ kind: "refused", code: "DEVICE_NOT_DISPATCHED", result: { kind: "contact-write", status: "not-found" } });
     let answered: unknown;
-    const changing = alpha.runtime.runPromise(contactAction({ type: "contact_update", query: "5550177", add: { emailAddresses: ["maya@example.com"] } }, async () => true)).then((answer) => { answered = answer; });
+    const changing = alpha.runtime.runPromise(contactAction({ type: "contact_update", query: "5550177", add: { emailAddresses: ["maya@example.com"] } }, () => Promise.resolve(true))).then((answer) => { answered = answer; });
     await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Shown" && s.ask === "ChangeContact");
     expect(document.querySelector("[role=dialog]")?.textContent).toContain("Add maya@example.com");
     await press("Save changes to Maya Chen");
     await drawn(() => changing);
     expect(answered).toEqual({ kind: "applied", result: { kind: "contact-write", status: "saved" } });
     expect(world.telephony.people.find((one) => one.phoneNumbers.some((phone) => phone.number === "+14155550177"))?.emailAddresses.map((email) => email.address)).toEqual(["maya@example.com"]);
+
+    let authorized = true;
+    const deleting = alpha.runtime.runPromise(contactAction({ type: "contact_delete", query: "5550177" }, () => Promise.resolve(authorized)));
+    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Shown" && s.ask === "DeleteContact");
+    authorized = false;
+    await press("Delete Maya Chen");
+    await expect(deleting).resolves.toEqual({ kind: "refused", code: "DEVICE_NOT_DISPATCHED", result: { kind: "contact-write", status: "cancelled" } });
+    expect(world.telephony.people.some((one) => one.phoneNumbers.some(({ number }) => number === "+14155550177"))).toBe(true);
   });
 
   it("Let the agent read what I have open, and draft a reply that never sends (spec/app/contacts/agent.md, \"Story: Let the agent read what I have open\"; spec/app/messages/composer.md, \"Story: Let Alpha suggest a draft\")", async () => {
