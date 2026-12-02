@@ -1239,10 +1239,18 @@ const AGENT_RUNNING = /Detached agent health check passed|adopting it \(no relau
 const AGENT_REFUSED = /Private IPC recovery refused/;
 
 /** What dumpsys says of the installed package: its version and the identity an in-place update keeps. */
-export function packageFacts(dump: string) {
-  const field = (name: string) => new RegExp(`${name}=([^\\s]+)`).exec(dump)?.[1];
-  return { versionCode: Number(field("versionCode") ?? Number.NaN), identity: { uid: field("userId") ?? "", firstInstall: field("firstInstallTime") ?? "" } };
+export function packageFacts(dump: string, user = "0") {
+  const [global = "", ...users] = dump.split(/^[ \t]*User (\d+):[^\r\n]*/m);
+  const stamp = /^[ \t]*firstInstallTime=(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)[ \t]*\r?$/m;
+  const profile = users.find((section, index) => index % 2 === 1 && users[index - 1] === user && /^[ \t]*firstInstallTime=/m.test(section));
+  const legacy = users.some((section) => /^[ \t]*firstInstallTime=/m.test(section)) ? "" : global;
+  const firstInstall = stamp.exec(profile ?? legacy)?.[1] ?? "";
+  const appId = /^[ \t]*(?:appId|userId)=([1-9]\d{0,4})(?=\s|$)/m.exec(global)?.[1];
+  const uid = appId && /^(0|[1-9]\d{0,4})$/.test(user) ? String(Number(user) * 100_000 + Number(appId)) : "";
+  return { versionCode: Number(/^[ \t]*versionCode=(\d+)\b/m.exec(dump)?.[1] ?? Number.NaN), identity: { uid, firstInstall } };
 }
+
+const hasInstallIdentity = ({ uid, firstInstall }: Observed["identity"]) => uid !== "" && firstInstall !== "";
 
 const quiet = (adb: Adb, args: readonly string[]) => { try { return adb(args); } catch (failure) { return failure instanceof Error ? failure.message : String(failure); } };
 
@@ -1330,7 +1338,8 @@ export function pilotUpdate({ adb, serial, apk, stockHome, locks = PILOT_LOCKS }
     const original = homeOf(adb, user);
     const observe = () => { const now = homeOf(adb, user).home; if (can({ type: "observeHome", home: now })) take({ type: "observeHome", home: now }); };
     take({ type: "claim", alphaHome: original.home === "AlphaHome" });
-    const before = packageFacts(adb(["shell", "dumpsys", "package", PACKAGE]));
+    const before = packageFacts(adb(["shell", "dumpsys", "package", PACKAGE]), user);
+    if (!hasInstallIdentity(before.identity)) throw new ReleaseRefused({ message: "Could not read Alpha's install identity before the pilot update" });
     try {
       if (original.home === "AlphaHome") {
         const stock = stockHomeOf(adb, user, stockHome);
@@ -1354,8 +1363,9 @@ export function pilotUpdate({ adb, serial, apk, stockHome, locks = PILOT_LOCKS }
       take({ type: "installerReturned", returned });
       if (returned) {
         observe();
-        const after = packageFacts(adb(["shell", "dumpsys", "package", PACKAGE]));
-        const path = /^package:(\/\S+\.apk)$/m.exec(adb(["shell", "pm", "path", PACKAGE]))?.[1] ?? "";
+        const after = packageFacts(adb(["shell", "dumpsys", "package", PACKAGE]), user);
+        if (!hasInstallIdentity(after.identity)) throw new ReleaseRefused({ message: "Could not read Alpha's install identity after the pilot update" });
+        const path = /^package:(\/\S+\.apk)$/m.exec(adb(["shell", "pm", "path", "--user", user, PACKAGE]))?.[1] ?? "";
         const installed = /^([0-9a-f]{64})\b/.exec(adb(["shell", "sha256sum", path]).trim())?.[1] ?? "";
         receipt = apkUpdateReceipt({
           candidate: { sha256: apk.sha256, versionCode: apk.versionCode }, installed: { sha256: installed, versionCode: after.versionCode },
@@ -1415,8 +1425,8 @@ export interface Observed {
 export function readBack({ adb, offer, before }: { readonly adb: Adb; readonly offer: Offer; readonly before?: Observed | undefined }) {
   const user = adb(["shell", "am", "get-current-user"]).trim();
   const dump = adb(["shell", "dumpsys", "package", PACKAGE]);
-  const facts = packageFacts(dump);
-  const path = /^package:(\/\S+\.apk)$/m.exec(adb(["shell", "pm", "path", PACKAGE]))?.[1] ?? "";
+  const facts = packageFacts(dump, user);
+  const path = /^package:(\/\S+\.apk)$/m.exec(adb(["shell", "pm", "path", "--user", user, PACKAGE]))?.[1] ?? "";
   const home = homeOf(adb, user);
   const observed: Observed = {
     offer, versionCode: facts.versionCode, identity: facts.identity,
@@ -1426,7 +1436,8 @@ export function readBack({ adb, offer, before }: { readonly adb: Adb; readonly o
   };
   if (before === undefined) return { observed, readback: undefined, passed: false };
   const readback: Readback = {
-    sameInstall: observed.identity.uid === before.identity.uid && observed.identity.firstInstall === before.identity.firstInstall && observed.identity.uid !== "",
+    sameInstall: hasInstallIdentity(observed.identity)
+      && observed.identity.uid === before.identity.uid && observed.identity.firstInstall === before.identity.firstInstall,
     advanced: before.versionCode < offer.versionCode && observed.versionCode === offer.versionCode,
     exact: observed.sha256 === offer.sha256,
     selfInitiated: observed.initiator === PACKAGE,
