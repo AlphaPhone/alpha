@@ -62,7 +62,7 @@ export function Trash({ runtime, onBack }: TrashProps) {
           {owner({ type: "markAll" }) && <Button variant="ghost" size="icon" aria-label="Select items" onClick={() => setChoosing(true)}><Check /></Button>}
         </AppHeader>
       )}
-      <div className={cn("min-h-0 flex-1 touch-pan-y space-y-3 overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,0px)))]" : dockClearance)}>
+      <div className={cn("min-h-0 flex-1 touch-pan-y space-y-3 overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]" : dockClearance)}>
       {(ended === "Refused" || ended === "Unknown") && <Alert variant="warn">{ended === "Unknown" ? "Action unconfirmed" : "Some items failed"}</Alert>}
       {shown === "NoAccess" && <Alert variant="warn">Files access needed</Alert>}
       {shown === "Reading" && <div className="mx-2 my-2"><Spinner label="Loading" /></div>}

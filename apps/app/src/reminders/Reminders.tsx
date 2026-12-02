@@ -857,7 +857,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
           onNewReminder={openNewEditor}
         />
 
-        <div className={cn("flex flex-1 flex-col gap-3.5 px-4 pt-2", dockClearance)}>
+        <div className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-3.5 overflow-y-auto px-4 pt-2", dockClearance)}>
           {!drilledIn || searching ? (
             <SearchField
               aria-label="Search reminders"

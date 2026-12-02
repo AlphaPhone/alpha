@@ -2753,4 +2753,22 @@ describe("the agent on a phone", () => {
     await until(alpha, runtime, View, (state) => state.google.ticket > ticketWithForm && state.google.status === "Loaded");
     expect((await runtime.runPromise(Effect.flatMap(Editor, (machine) => machine.get()))).shown).toBe(true);
   });
+
+  it('Associates every New event form field with an explicit label for/id and accessible name (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
+    const world = morning(false);
+    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar"), (state) => state.front && state.googleRows === 2);
+
+    await press("New event");
+    await until(alpha, runtime, Editor, (state) => state.shown);
+
+    const expected = ["Title", "Calendar date", "Start time", "End time", "End date", "Location", "Notes"] as const;
+    for (const name of expected) {
+      const control = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-alpha-subview="calendar-form"] [aria-label="${name}"]`);
+      expect(control, `missing control ${name}`).not.toBeNull();
+      expect(control?.id, `missing id on ${name}`).not.toBe("");
+      const explicitLabel = control?.id ? document.querySelector<HTMLLabelElement>(`label[for="${CSS.escape(control.id)}"]`) : null;
+      expect(explicitLabel, `missing explicit label[for] for ${name}`).not.toBeNull();
+      expect(control?.labels?.length).toBeGreaterThanOrEqual(1);
+    }
+  });
 });

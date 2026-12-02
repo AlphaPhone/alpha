@@ -959,4 +959,28 @@ describe("Clock journeys", () => {
     await session.waitFor(Alarms.Machine, (s) => !s.hasHidden);
     await session.waitFor(Toasts.Machine, (t) => !t.showing && t.undos.length === 0);
   });
+
+  it('Shows a single New timer action in both empty and populated Timers states (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
+    const startMs = new Date(2026, 10, 24, 9, 0, 0, 0).getTime();
+    const session = await mountClock(startMs, emptyRemote(startMs));
+
+    await clickTab("Timers");
+    await session.waitFor(ClockView.Machine, (s) => s.tab === "Timers");
+
+    const newTimerButtons = () => [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Timers'] button")]
+      .filter((btn) => (btn.getAttribute("aria-label") ?? btn.textContent?.trim() ?? "") === "New timer");
+
+    expect(newTimerButtons()).toHaveLength(1);
+    expect(newTimerButtons()[0]?.textContent?.trim()).toBe("New timer");
+
+    await press("Start 1m timer");
+    await session.waitFor(Timers.Machine, (s) => s.items.length === 1);
+    expect(newTimerButtons()).toHaveLength(1);
+    expect(newTimerButtons()[0]?.getAttribute("aria-label")).toBe("New timer");
+
+    await press("Delete 1m timer");
+    await session.waitFor(Timers.Machine, (s) => s.items.length === 0);
+    expect(newTimerButtons()).toHaveLength(1);
+    expect(newTimerButtons()[0]?.textContent?.trim()).toBe("New timer");
+  });
 });
