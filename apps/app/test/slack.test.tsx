@@ -195,6 +195,28 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
   });
 
+  // spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
+  it("opens the thread or direct message a tapped notice names when the tap started Alpha", async () => {
+    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+    vi.stubEnv("VITE_ALPHA_VIEW", "");
+    const world = { ...scene(), phone: true };
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
+    world.slack.conversations.set("T1", [conversation("C1", { name: "design", title: "design" }), conversation("D1", { kind: "direct", name: "ana", title: "Ana Lima" })]);
+    world.slack.messages.set("T1/C1", [
+      message("1700000003.000100", "Reply in the thread", { threadTs: "1700000002.000100" }),
+      message("1700000002.000100", "Can you review the mockups?", { replyCount: 1, latestReply: "1700000003.000100" }),
+    ]);
+    world.slack.messages.set("T1/D1", [message("1700000004.000100", "Lunch at noon?")]);
+    tapNotice(world.noticeTaps, "alphaphone://slack/conversations/T1/C1/1700000002.000100");
+    const { alpha } = await open(world, only("home", "view:Slack"));
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+    await vi.waitFor(() => expect({ thread: shownText().includes("Reply in the thread"), back: button("Back to channel") !== undefined, waiting: world.noticeTaps.pending }).toEqual({ thread: true, back: true, waiting: undefined }));
+    await goHome(alpha);
+    tapNotice(world.noticeTaps, "alphaphone://slack/conversations/T1/D1");
+    await vi.waitFor(() => expect({ direct: shownText().includes("Lunch at noon?"), back: button("Back to conversations") !== undefined, waiting: world.noticeTaps.pending }).toEqual({ direct: true, back: true, waiting: undefined }));
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+  });
+
   it("connects from the standalone Slack app through its own native callback", async () => {
     vi.stubEnv("VITE_ALPHA_SURFACE", "app");
     vi.stubEnv("VITE_ALPHA_VIEW", "Slack");

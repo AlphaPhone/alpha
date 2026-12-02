@@ -215,7 +215,7 @@ and opens the conversation, and its thread when the notice names one, as
 the owner would from the list, which reads it. A draft's notice, or one
 of a workspace the agent no longer holds, closes what was open and shows
 the list, above which every draft waiting for the owner's approval is
-shown.
+shown. A tap that started Alpha opens the same once Slack can be shown.
 
 ```quint
 type SlackNoticeOpens = SlackOpensList | SlackOpensConversation | SlackOpensThread
