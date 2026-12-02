@@ -88,6 +88,7 @@ function bootPrototype(config = {}) {
 
   function applyScenario(name) {
     S.scenario = name;
+    S.telegram = { chat: null, menu: false, signedOut: name === "signed-out" };
     S.homeEditing = false;
     S.addHomeOpen = false;
     S.voice.open = false;
@@ -160,6 +161,12 @@ function bootPrototype(config = {}) {
   function goBack() {
     if (S.drawerOpen) { S.drawerOpen = false; render(); return; }
     if (S.assistantDetent !== "bar") { S.assistantDetent = "bar"; render(); return; }
+    if (S.view === "Telegram" && (S.telegram.menu || S.telegram.chat)) {
+      if (S.telegram.menu) S.telegram.menu = false;
+      else S.telegram.chat = null;
+      render();
+      return;
+    }
     const prev = S.trail.pop();
     S.view = prev || "Home";
     render();
@@ -273,6 +280,22 @@ function bootPrototype(config = {}) {
       case "open-tile":
         if (id && id.startsWith("view:")) navTo(id.slice(5));
         else showToast(`Opened ${id || "app"}`);
+        return;
+      case "telegram-open-chat":
+        S.telegram.chat = id;
+        S.telegram.menu = false;
+        render();
+        return;
+      case "telegram-options":
+        S.telegram.menu = !S.telegram.menu;
+        render();
+        return;
+      case "telegram-sign-out":
+      case "telegram-sign-in":
+        S.telegram.signedOut = act === "telegram-sign-out";
+        S.telegram.menu = false;
+        S.telegram.chat = null;
+        render();
         return;
       case "home-begin-edit":
         S.homeEditing = true;
