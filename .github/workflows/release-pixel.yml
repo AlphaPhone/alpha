@@ -203,8 +203,17 @@ jobs:
       source: ${{ steps.source.outputs.source }}
       attempt: ${{ steps.attempt.outputs.number }}
 
-  build:
+  host:
     needs: admit
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/pixel-host.yml
+    with:
+      source: ${{ needs.admit.outputs.source }}
+
+  build:
+    needs: [admit, host]
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     environment: release
@@ -228,8 +237,8 @@ jobs:
           path: ${{ runner.temp }}/delivery
       - uses: ./.github/actions/pixel-vm
         with:
-          image: ${{ vars.PIXEL_RELEASE_IMAGE }}
-          image-id: ${{ vars.PIXEL_RELEASE_IMAGE_ID }}
+          image: ${{ needs.host.outputs.image }}
+          image-id: ${{ needs.host.outputs.image_id }}
       - run: bash "$VM" create
       - id: image
         run: echo "id=$PIXEL_RELEASE_IMAGE_ID" >> "$GITHUB_OUTPUT"
@@ -248,7 +257,7 @@ jobs:
         run: if test -f "$RUNNER_TEMP/pixel-build/created"; then bash "$VM" delete; fi
 
   finish-build:
-    needs: [admit, build]
+    needs: [admit, host, build]
     if: needs.build.outputs.ready == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 340
@@ -265,8 +274,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/pixel-vm
         with:
-          image: ${{ vars.PIXEL_RELEASE_IMAGE }}
-          image-id: ${{ vars.PIXEL_RELEASE_IMAGE_ID }}
+          image: ${{ needs.host.outputs.image }}
+          image-id: ${{ needs.host.outputs.image_id }}
       - run: bash "$VM" connect
       - id: wait
         run: bash "$VM" wait 19200
@@ -287,7 +296,7 @@ jobs:
       ota_object: ${{ steps.signed.outputs.object }}
       ota_generation: ${{ steps.signed.outputs.generation }}
       ota_sha256: ${{ steps.signed.outputs.sha256 }}
-    needs: [admit, build, finish-build]
+    needs: [admit, host, build, finish-build]
     if: >-
       ${{ !cancelled() && needs.build.result == 'success' &&
       (needs.build.outputs.ready == 'true' || needs.finish-build.result == 'success') }}
@@ -316,18 +325,18 @@ jobs:
       - name: Verify the build used the admitted image and launcher
         env:
           BUILT_IMAGE: ${{ needs.build.outputs.image_id }}
-          PIXEL_RELEASE_IMAGE_ID: ${{ vars.PIXEL_RELEASE_IMAGE_ID }}
+          HOST_IMAGE_ID: ${{ needs.host.outputs.image_id }}
         run: |
           set -euo pipefail
-          test "$BUILT_IMAGE" = "$PIXEL_RELEASE_IMAGE_ID"
+          test "$BUILT_IMAGE" = "$HOST_IMAGE_ID"
           jq -en --slurpfile build "$RUNNER_TEMP/build/build-receipt.json" --slurpfile delivery "$RUNNER_TEMP/delivery/private-storage-receipt.json" \
             '$build[0].commit == env.PIXEL_SOURCE and ($build[0].purpose // "release") == env.PIXEL_PURPOSE and $build[0].launcherSha256 == $delivery[0].sha256 and ($delivery[0].sha256 | test("^[a-f0-9]{64}$"))'
           echo "BUILD_SHA=$(sha256sum "$RUNNER_TEMP/build/build-receipt.json" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
           echo "LAUNCHER_SHA=$(jq -er .sha256 "$RUNNER_TEMP/delivery/private-storage-receipt.json")" >> "$GITHUB_ENV"
       - uses: ./.github/actions/pixel-vm
         with:
-          image: ${{ vars.PIXEL_RELEASE_IMAGE }}
-          image-id: ${{ vars.PIXEL_RELEASE_IMAGE_ID }}
+          image: ${{ needs.host.outputs.image }}
+          image-id: ${{ needs.host.outputs.image_id }}
       - run: bash "$VM" create
       - run: bash "$VM" connect
       - run: bash "$VM" prepare "$RUNNER_TEMP/build/build-receipt.json"
