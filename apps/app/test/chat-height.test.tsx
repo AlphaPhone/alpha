@@ -194,7 +194,7 @@ describe("observation.chatHeight", () => {
     await tuckBar(alpha, area);
     await press("Talk");
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
-    await speakAndWait(alpha, area, world, "Spoken from tucked Home pill", "turn-6");
+    await speakAndWait(alpha, area, world, "Hello from the tucked Home pill", "turn-6");
     expect(metaAt(world, 5)?.observation).toMatchObject({ view: "home", sensitive: false, chatHeight: "hidden" });
   });
 
