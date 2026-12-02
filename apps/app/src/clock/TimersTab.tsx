@@ -138,7 +138,7 @@ export function TimersTab({ runtime }: TimersTabProps) {
 
   return (
     <section aria-label="Timers" className="flex flex-col gap-3.5">
-      <div className="grid grid-cols-7 gap-2">
+      <div className={items.length > 0 ? "grid grid-cols-7 gap-2" : "grid grid-cols-6 gap-2"}>
         {TIMER_PRESETS.map((preset) => {
           const canCreatePreset = timers.can({ type: "create", durationMs: preset.durationMs, autoStart: true, at: untimed });
           return (
@@ -155,15 +155,17 @@ export function TimersTab({ runtime }: TimersTabProps) {
             </Button>
           );
         })}
-        <Button
-          size="sm"
-          className="min-h-11 min-w-0 rounded-full px-0"
-          aria-label="New timer"
-          disabled={!canOpenCustom}
-          onClick={openCustomPage}
-        >
-          <Plus aria-hidden className="size-4.5" />
-        </Button>
+        {items.length > 0 && (
+          <Button
+            size="sm"
+            className="min-h-11 min-w-0 rounded-full px-0"
+            aria-label="New timer"
+            disabled={!canOpenCustom}
+            onClick={openCustomPage}
+          >
+            <Plus aria-hidden className="size-4.5" />
+          </Button>
+        )}
       </div>
 
       {items.length === 0 ? (

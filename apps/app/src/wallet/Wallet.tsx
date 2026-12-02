@@ -1,5 +1,5 @@
 // spec/app/wallet/index.md, "Story: Make my wallet"; spec/app/wallet/index.md, "Story: See what I hold"; spec/app/wallet/index.md, "Story: Decide what my agent asked"; spec/app/wallet/index.md, "Story: See what happened"; spec/app/wallet/index.md, "Story: Switch the wallet off and on"
-import { Alert, Banner, Button, EmptyState, ListGroup, ListRow, Spinner, StatusDot, WalletAmount } from "@repo/ui";
+import { Alert, Banner, Button, EmptyState, ListGroup, ListRow, Spinner, StatusDot, WalletAmount, cn, dockClearance } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { ArrowDownLeft, ArrowUpRight, Bot, PowerOff, Wallet as WalletIcon, X } from "lucide-react";
 import type { Machine } from "../../gen/app__wallet.effect.vibe";
@@ -185,7 +185,7 @@ export function Wallet({ runtime, alpha }: WalletProps) {
   const refused = state.changing.outcome === "Refused";
   const making = state.change === "Making" && state.changing.outcome === "Sent";
   return (
-    <section aria-label="Wallet" className="flex flex-1 flex-col gap-4 px-4 pt-2 pb-28">
+    <section aria-label="Wallet" className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-y-auto px-4 pt-2", dockClearance)}>
       {state.standing.status === "Failed" && (
         <Banner variant="warn" action={can(refresh) && <Button size="sm" variant="secondary" onClick={() => void send(refresh)}>Try again</Button>}>
           Wallet unreachable
