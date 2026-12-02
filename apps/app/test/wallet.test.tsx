@@ -365,4 +365,24 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await until(second.alpha, second.runtime, Sending, (s) => s.said === "Declined");
     expect([world.wallet.decisions.at(-1), world.wallet.operations]).toEqual([{ id: 1, decision: "decline" }, []]);
   });
+
+  // spec/app/wallet/transfer.md, "The owner asks for a transfer of an amount written exactly in the asset's own units, to a recipient, once"
+  it("Send falls back to a remaining sendable holding if the selected holding disappears on refresh", async () => {
+    const world = holding(phone);
+    const { alpha, runtime } = await opened(world);
+    await until(alpha, runtime, Ledger, (s) => s.holdings.status === "Loaded" && s.held.length === 2);
+
+    await press("Send");
+    await press("Send from 4 SOL on Solana");
+    world.wallet.holdings = world.wallet.holdings.filter((item) => item.family !== "solana");
+    await later(alpha, 20_000);
+    await until(alpha, runtime, Ledger, (s) => s.holdings.status === "Loaded" && s.held.length === 1);
+
+    await fill("Recipient", friend);
+    await fill("Amount", "0.5");
+    expect(button("Review")?.disabled).toBe(false);
+    await pressOnTop("Review");
+    await until(alpha, runtime, Sending, (s) => s.stage === "Reviewing");
+    expect(world.wallet.askings.at(-1)).toEqual({ family: "evm", recipient: friend, amount: "0.5" });
+  });
 });

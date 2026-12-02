@@ -37,13 +37,75 @@ function LocalHero({ runtime, hour24 }: WorldClockTabProps & { hour24: boolean }
   );
 }
 
+/** Sheet for searching and adding a city to World Clock; unmounts on close so search input resets cleanly. */
+function AddCitySheet({
+  cities,
+  minuteNow,
+  hour24,
+  hostZone,
+  hostRef,
+  canAddCity,
+  onAddCity,
+  onClose,
+}: {
+  readonly cities: readonly number[];
+  readonly minuteNow: number;
+  readonly hour24: boolean;
+  readonly hostZone: string;
+  readonly hostRef: ReturnType<typeof hostClockReference> | undefined;
+  readonly canAddCity: (cityId: number) => boolean;
+  readonly onAddCity: (cityId: number) => void;
+  readonly onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const matches = useMemo(() => searchCities(query), [query]);
+  const pickerReadings = useMemo(() => {
+    const out = new Map<number, CityClockReading>();
+    if (minuteNow <= 0 || !hostRef) return out;
+    for (const entry of matches) {
+      out.set(entry.id, formatCityClock(entry.timeZone, minuteNow, hour24, hostZone, hostRef));
+    }
+    return out;
+  }, [matches, minuteNow, hour24, hostZone, hostRef]);
+
+  return (
+    <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
+      <SheetContent title="Add city">
+        <div className="flex flex-col gap-3 py-1">
+          <SearchField aria-label="Search cities" placeholder="Search cities" value={query} onValueChange={setQuery} />
+          {matches.length === 0 ? (
+            <p role="status" className="px-4 py-6 text-center text-sm text-muted-foreground">No matching cities</p>
+          ) : (
+            <ListGroup>
+              {matches.map((entry) => {
+                const pinned = cities.includes(entry.id);
+                const reading = pickerReadings.get(entry.id);
+                const canAdd = !pinned && canAddCity(entry.id);
+                return (
+                  <ListRow
+                    key={entry.id}
+                    title={entry.city}
+                    detail={`${entry.region} · ${reading ? reading.offsetLabel : entry.timeZone}`}
+                    trailing={pinned ? "Added" : reading ? `${reading.time}${reading.period ? ` ${reading.period}` : ""}` : undefined}
+                    disabled={!canAdd}
+                    onClick={() => onAddCity(entry.id)}
+                  />
+                );
+              })}
+            </ListGroup>
+          )}
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
 /** World Clock tab with local hero clock, pinned city cards, reordering, and city picker sheet. */
 export function WorldClockTab({ runtime }: WorldClockTabProps) {
   const world = useWorld(runtime);
   const view = useClockView(runtime);
   const meta = useClockMeta(runtime);
   const minuteNow = useClockMinute(runtime);
-  const [query, setQuery] = useState("");
 
   const hostZone = localTimeZone();
   const cities = world.state?.cities ?? [];
@@ -55,16 +117,6 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
   const pickerOpen = view.state?.sheet.tag === "AddCity";
   const canOpenAddCity = view.can({ type: "openSheet", sheet: { tag: "AddCity" } });
   const canCloseSheet = view.can({ type: "closeSheet" });
-  const matches = useMemo(() => (pickerOpen ? searchCities(query) : []), [pickerOpen, query]);
-
-  const pickerReadings = useMemo(() => {
-    const out = new Map<number, CityClockReading>();
-    if (!pickerOpen || minuteNow <= 0 || !hostRef) return out;
-    for (const entry of matches) {
-      out.set(entry.id, formatCityClock(entry.timeZone, minuteNow, meta.hour24, hostZone, hostRef));
-    }
-    return out;
-  }, [pickerOpen, matches, minuteNow, meta.hour24, hostZone, hostRef]);
 
   const openAddCity = () => {
     if (canOpenAddCity) void view.send({ type: "openSheet", sheet: { tag: "AddCity" } });
@@ -77,7 +129,6 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
   const handleAddCity = (cityId: number) => {
     if (!world.can({ type: "addCity", cityId })) return;
     void world.send({ type: "addCity", cityId });
-    setQuery("");
     closeSheet();
   };
 
@@ -182,30 +233,16 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
       )}
 
       {pickerOpen && (
-        <Sheet open onOpenChange={(opened) => (opened ? undefined : closeSheet())}>
-          <SheetContent title="Add city">
-            <div className="flex flex-col gap-3 py-1">
-              <SearchField aria-label="Search cities" placeholder="Search cities" value={query} onValueChange={setQuery} />
-              <ListGroup>
-                {matches.map((entry) => {
-                  const pinned = cities.includes(entry.id);
-                  const reading = pickerReadings.get(entry.id);
-                  const canAdd = !pinned && world.can({ type: "addCity", cityId: entry.id });
-                  return (
-                    <ListRow
-                      key={entry.id}
-                      title={entry.city}
-                      detail={`${entry.region} · ${reading ? reading.offsetLabel : entry.timeZone}`}
-                      trailing={pinned ? "Added" : reading ? `${reading.time}${reading.period ? ` ${reading.period}` : ""}` : undefined}
-                      disabled={!canAdd}
-                      onClick={() => handleAddCity(entry.id)}
-                    />
-                  );
-                })}
-              </ListGroup>
-            </div>
-          </SheetContent>
-        </Sheet>
+        <AddCitySheet
+          cities={cities}
+          minuteNow={minuteNow}
+          hour24={meta.hour24}
+          hostZone={hostZone}
+          hostRef={hostRef}
+          canAddCity={(cityId) => world.can({ type: "addCity", cityId })}
+          onAddCity={handleAddCity}
+          onClose={closeSheet}
+        />
       )}
     </section>
   );

@@ -1074,4 +1074,37 @@ describe("Reminders full journeys", () => {
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Held");
     expect(storeView().hiddenIds.has(nearFullItems[0].id)).toBe(true);
   });
+
+  // spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"
+  it("guards New list and Quick Add against double-tap duplicates", async () => {
+    const { storeView, writeId, waitConfirmedAfter } = await launchReminders(baseNow);
+
+    await press("New list");
+    await drawn(() => {
+      const nameField = labelled("Name");
+      if (!nameField) throw new Error("no field Name");
+      typeInto(nameField, "Groceries");
+    });
+    const prevListWrite = await writeId();
+    await drawn(() => {
+      const createBtn = offered("Create list")[0];
+      if (!createBtn) throw new Error("no Create list button");
+      createBtn.click();
+      createBtn.click();
+    });
+    await waitConfirmedAfter(prevListWrite);
+    expect(storeView().snapshot.lists.filter((list) => list.name === "Groceries")).toHaveLength(1);
+
+    await press(/All$/);
+    await fill("Quick add reminder", "Buy milk");
+    const prevItemWrite = await writeId();
+    await drawn(() => {
+      const addBtn = button("Add");
+      if (!addBtn) throw new Error("no Add button");
+      addBtn.click();
+      addBtn.click();
+    });
+    await waitConfirmedAfter(prevItemWrite);
+    expect(storeView().snapshot.items.filter((item) => item.title === "Buy milk")).toHaveLength(1);
+  });
 });

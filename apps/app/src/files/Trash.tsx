@@ -42,6 +42,7 @@ export function Trash({ runtime, onBack }: TrashProps) {
   const restore = detail === undefined ? undefined : { type: "restore", entry: detail, now: untimed } as const;
   const erase = detail === undefined ? undefined : { type: "askToErase", entry: detail } as const;
   const selecting = choosing || state.marked.length > 0;
+  const allMarked = state.entries.length > 0 && state.marked.length === state.entries.length;
   const closeDetails = () => { if (owner({ type: "closeItemDetails" })) tell({ type: "closeItemDetails" }); };
   const stopChoosing = () => {
     setChoosing(false);
@@ -52,7 +53,7 @@ export function Trash({ runtime, onBack }: TrashProps) {
     <section aria-label="Trash" className={cn("relative flex min-h-0 flex-1 flex-col", launcherTop)}>
       {selecting ? (
         <AppHeader title={`${state.marked.length} selected`} detail className="in-data-[alpha-launcher]:min-h-14 [&>h1]:ms-1.5 [&>h1]:font-display [&>h1]:text-2xl [&>h1]:font-light in-data-[alpha-title-row]:[&>h1]:ms-0" leading={<Button variant="ghost" size="icon" aria-label="Cancel selection" onClick={stopChoosing}><X /></Button>}>
-          {owner({ type: "markAll" }) && <Button variant="ghost" className="h-11 px-3" onClick={() => tell(state.marked.length === state.entries.length ? { type: "unmark" } : { type: "markAll" })}>Select all</Button>}
+          {(allMarked ? owner({ type: "unmark" }) : owner({ type: "markAll" })) && <Button variant="ghost" className="h-11 px-3" onClick={() => tell(allMarked ? { type: "unmark" } : { type: "markAll" })}>{allMarked ? "Deselect all" : "Select all"}</Button>}
         </AppHeader>
       ) : (
         <AppHeader title="Trash" detail className="in-data-[alpha-launcher]:min-h-14 [&>h1]:ms-1.5 in-data-[alpha-title-row]:[&>h1]:ms-0" leading={onBack && <Button variant="ghost" size="icon" aria-label="Files" onClick={onBack}><ChevronLeft /></Button>}>
