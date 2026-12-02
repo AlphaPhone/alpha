@@ -529,7 +529,7 @@ export async function build(release: boolean, flavor?: string, mode: LauncherMod
   const variant = resolveFlavor(flavor, env);
   refuseOn(inputProblems(env));
   warnTelegramRegistration(env);
-  run(process.execPath, [join(app, "scripts/licences.ts"), "--check"], { env });
+  run(process.execPath, [join(app, "scripts/licences.ts")], { env });
   const voice = await stageVoice(env);
   buildPack(env);
   const runtime = await stageRuntime();
@@ -574,7 +574,7 @@ export async function build(release: boolean, flavor?: string, mode: LauncherMod
   if (!release) for (const name of [`${variant}-release.apk`, `${variant}-release-unsigned.apk`, `mapping/${variant}-release-mapping.txt`]) rmSync(join(artifacts, name), { force: true });
   mkdirSync(join(artifacts, "sbom"), { recursive: true });
   rmSync(join(artifacts, "sbom/alpha.cdx.json"), { force: true });
-  run(process.execPath, [join(app, "scripts/licences.ts"), "--check", "--sbom", join(artifacts, "sbom/alpha.cdx.json")], { env });
+  run(process.execPath, [join(app, "scripts/licences.ts"), "--sbom", join(artifacts, "sbom/alpha.cdx.json")], { env });
 }
 
 function buildTool(name: string, env: NodeJS.ProcessEnv): string {

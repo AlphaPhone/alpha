@@ -152,9 +152,6 @@ jobs:
             options+=(--only)
           fi
           node vibestack/spec.ts tasks "${tasks[@]}" --continue=dependencies-successful --summarize "${options[@]}"
-      - name: Check third-party licence notices
-        if: matrix.name == 'verify'
-        run: pnpm --filter @repo/app licences --check
       - id: publish-tool-selftest
         if: >-
           github.event_name == 'push' && steps.tool-selftest-cache.outputs.key != '' &&

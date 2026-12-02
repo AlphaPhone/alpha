@@ -8,9 +8,12 @@ trap 'report failed' ERR
 export DEBIAN_FRONTEND=noninteractive
 export ALPHA_ELIZA_DIR=/srv/eliza
 export npm_config_store_dir=/srv/pnpm-store
-sha=$(read_input alpha-commit)
+list=$(read_input alpha-commits)
+read -ra commits <<< "$list"
+sha=${commits[0]}
 tools_sha=$(read_input alpha-tools-sha)
-[[ "$sha" =~ ^[0-9a-f]{40}$ && "$tools_sha" =~ ^[0-9a-f]{64}$ ]]
+for commit in "${commits[@]}"; do [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; done
+[[ "$tools_sha" =~ ^[0-9a-f]{64}$ ]]
 apt-get update -q
 apt-get install -y bc bison build-essential ca-certificates curl file flex fontconfig git git-lfs jq \
   lib32z1-dev libc6-dev-i386 libgl1-mesa-dev liblz4-tool libncurses-dev libssl-dev libx11-dev \
@@ -30,8 +33,8 @@ umount /mnt/pixel-source
 stage=$(mktemp -d /opt/alpha-image-XXXXXXXX)
 cd "$stage"
 git init -q repo
-git -C repo fetch --depth=1 https://github.com/AlphaPhone/alpha.git "$sha"
-git -C repo checkout --quiet --detach FETCH_HEAD
+for commit in "${commits[@]}"; do git -C repo fetch --depth=1 https://github.com/AlphaPhone/alpha.git "$commit"; done
+git -C repo checkout --quiet --detach "$sha"
 test "$(git -C repo rev-parse HEAD)" = "$sha"
 declare -A node_sha256=([26.13.0]=d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997)
 declare -A pnpm_sha512=([10.24.0]='Af+K5xtEGZA7ZcYPstydNM+LtuBtA73hEu8496NNaQTEJLpmvqXNzxKJAjC/OflYBHMUDtnJRv7zKLblI4o0Wg==')
@@ -93,12 +96,18 @@ if (checked.state.verdict !== "Match" || checked.problems.length !== 0) {
   throw new Error(`Pixel source lock refused the input snapshot: ${JSON.stringify(checked.problems)}`);
 }
 JS
-git -C "$stage/repo" worktree add --quiet --detach "$stage/offline" "$sha"
-test ! -e /srv/alpha
-test ! -L /srv/alpha
-ln -s "$stage/offline" /srv/alpha
-unshare --net -- bash "$stage/repo/.github/actions/pixel-vm/guest.sh" prepare "$sha"
-rm /srv/alpha
+for commit in "${commits[@]:1}"; do
+  git -C "$stage/repo" worktree add --quiet --detach "$stage/fetch-$commit" "$commit"
+  (cd "$stage/fetch-$commit" && pnpm fetch --frozen-lockfile)
+done
+for commit in "${commits[@]}"; do
+  git -C "$stage/repo" worktree add --quiet --detach "$stage/offline-$commit" "$commit"
+  test ! -e /srv/alpha
+  test ! -L /srv/alpha
+  ln -s "$stage/offline-$commit" /srv/alpha
+  unshare --net -- bash "$stage/repo/.github/actions/pixel-vm/guest.sh" prepare "$commit"
+  rm /srv/alpha
+done
 cd /
 rm -rf "$stage"
 apt-get clean

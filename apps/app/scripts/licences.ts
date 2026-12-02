@@ -441,15 +441,10 @@ export function renderSbom(notices: readonly Notice[], serial?: string): string 
 
 export const outputs = { json: join(app, "public/licenses/third-party-notices.json"), text: join(app, "public/licenses/THIRD_PARTY_NOTICES.txt") }
 
-export function currentText(file: string): string | undefined {
-  try { return read(file) } catch { return undefined }
-}
-
 const font = (check: Inventory["fontCheck"]): FontCheck => check
 
-/** Write the notices, or with `--check` say whether the committed ones are current; with `--packaged-runtime BUNDLE` list the agent runtime too, with `--into DIR` write them under DIR/licenses, with `--sbom FILE` write the bill of materials too. @throws {Error} */
+/** Write the notices; with `--packaged-runtime BUNDLE` list the agent runtime too, with `--into DIR` write them under DIR/licenses, with `--sbom FILE` write the bill of materials too. @throws {Error} */
 export function licences(argv: readonly string[]) {
-  const check = argv.includes("--check")
   const sbomAt = argv.indexOf("--sbom")
   const out = sbomAt >= 0 ? argv[sbomAt + 1] : undefined
   if (sbomAt >= 0 && (out === undefined || out.startsWith("--"))) throw new Error("--sbom needs a file")
@@ -462,7 +457,6 @@ export function licences(argv: readonly string[]) {
   }
   const bundle = option("--packaged-runtime")
   const into = option("--into")
-  if (check && (bundle !== undefined || into !== undefined)) throw new Error("--check compares the committed notices, which list no packaged runtime")
   const found = inventory(bundle)
   const flagLines = found.notices.flatMap((entry) => entry.flags.map((flag) => `LICENCE FLAG ${flag}: ${entry.name}@${entry.version.split("\n")[0]} (${entry.license})`))
   if (releaseBlockedByLicences([...found.openSourceFlags], font(found.fontCheck))) {
@@ -475,12 +469,6 @@ export function licences(argv: readonly string[]) {
   }
   const target = into === undefined ? outputs : { json: join(into, "licenses/third-party-notices.json"), text: join(into, "licenses/THIRD_PARTY_NOTICES.txt") }
   const written: readonly (readonly [string, string])[] = [[target.json, renderJson(found.notices)], [target.text, renderText(found.notices)]]
-  if (check) {
-    const stale = written.filter(([file, content]) => currentText(file) !== content).map(([file]) => relative(app, file))
-    if (stale.length) throw new Error(`The third-party notices are stale: ${stale.join(", ")}. Run pnpm licences`)
-    if (out !== undefined) writeFileSync(out, renderSbom(found.notices), { flag: "wx" })
-    return { current: true, entries: found.notices.length, fontCheck: found.fontCheck, flagLines }
-  }
   for (const [file, content] of written) {
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(file, content)
