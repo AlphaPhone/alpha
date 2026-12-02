@@ -195,7 +195,11 @@ eliza's names, and Alpha's `alpha-apps` product plugin registers
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
-model's to decide. `DEVICE_CONTROL` lets the agent observe and act inside
+model's to decide. Its list names when each alarm next rings, so a question
+about today's alarms is answered from those times, and `delete_all` deletes
+every alarm, as `CLOCK_TIMER`'s `cancel_all` cancels every timer, each
+answering with what it removed. The stopwatch is the phone's own, kept by
+its Clock, so no action starts or stops it; the agent opens its tab. `DEVICE_CONTROL` lets the agent observe and act inside
 an owner-approved third-party app within the lease and screen-safety rules
 of `spec/app/control/index.md`. `MEMORY_GRAPH` searches unified Safari
 and Photo Graph memory and `SAFARI_COPILOT` inspects an active Safari tab;
@@ -357,8 +361,11 @@ would refuse to start. So the host file names Home and Alpha's other apps, in th
 phone lists them (`apps/app/src/shell/order.ts`), and eliza's agent service
 writes them into the launch (`spec/os/agentService/config.md`). Each id is
 the app's name in lower case, which the phone's renderer opens as that app.
-Clock and Reminders keep the other names the product plugin gave them, at
-most four each, as a launch allows. Home is also named the home screen and
+Clock's four tabs follow Clock as views of their own, by a path inside
+Clock: World Clock, Alarms, Timers and Stopwatch, which the phone opens as
+Clock on that tab, so asking for the stopwatch opens the Stopwatch tab and
+not Clock's first one. Reminders keeps the other names the product plugin
+gave it, at most four, as a launch allows. Home is also named the home screen and
 the launcher, the phone's own names for it, so that next to Maps' directions
 home it reads as a screen and not a place. The model chooses which view a request means, by one of
 these names; nothing matches the owner's words. Whether a prepared view
@@ -376,7 +383,11 @@ pure val launchViews: List[LaunchView] = List(
   { id: "telegram", label: "Telegram", path: "/telegram", aliases: List() },
   { id: "slack", label: "Slack", path: "/slack", aliases: List() },
   { id: "calendar", label: "Calendar", path: "/calendar", aliases: List() },
-  { id: "clock", label: "Clock", path: "/clock", aliases: List("alarms", "timers", "stopwatch", "world clock") },
+  { id: "clock", label: "Clock", path: "/clock", aliases: List() },
+  { id: "world", label: "World Clock", path: "/clock/world", aliases: List() },
+  { id: "alarms", label: "Alarms", path: "/clock/alarms", aliases: List("alarm") },
+  { id: "timers", label: "Timers", path: "/clock/timers", aliases: List("timer") },
+  { id: "stopwatch", label: "Stopwatch", path: "/clock/stopwatch", aliases: List() },
   { id: "reminders", label: "Reminders", path: "/reminders", aliases: List("reminder", "to-do", "todo", "tasks") },
   { id: "camera", label: "Camera", path: "/camera", aliases: List() },
   { id: "photos", label: "Photos", path: "/photos", aliases: List() },
