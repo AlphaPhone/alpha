@@ -109,7 +109,8 @@ const senderAddress = (from: string) => /<([^>]+)>/u.exec(from)?.[1] ?? from;
 
 /** Why the list has nothing to show, as the list's state says it, else that the accounts are being checked or could not be; none where it has rows to show or is reading. */
 function emptyOf(s: Mailbox): InboxListStateKind | undefined {
-  if (!s.signedIn || s.failure === "LeaseNeeded") return "signedOut";
+  if (!s.signedIn) return "signedOut";
+  if (s.failure === "LeaseNeeded") return "leaseNeeded";
   if (s.accounts.status === "Loaded" && s.selected.account === 0 && s.connected.length === 0) return "notConnected";
   if (s.accounts.status === "Loaded" && s.selected.account !== 0 && !readable(s)) return "needsAccess";
   if (readable(s) && !searchableIn(s.selected.folder, s)) return "unavailable";
@@ -122,7 +123,8 @@ function emptyOf(s: Mailbox): InboxListStateKind | undefined {
 
 /** What the list tells the owner above its messages, most pressing first. */
 function noticeOf(s: Mailbox): InboxNoticeKind | undefined {
-  if (s.failure === "Revoked" || s.failure === "LeaseNeeded") return "reconnect";
+  if (s.failure === "Revoked") return "reconnect";
+  if (s.failure === "LeaseNeeded") return "leaseNeeded";
   if (s.list.status === "Failed" && s.pages > 0) return s.failure === "Offline" ? "offline" : "unreachable";
   if (s.saved) return "savedList";
   if (s.doubtful) return "listOutOfDate";
@@ -614,11 +616,11 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
     return changes.can(event, "Owner") ? () => void changes.send(event, From.owner) : undefined;
   };
   const kind = letters.length === 0 ? emptyOf(state) : undefined;
-  const notice = kind === "signedOut" ? undefined : noticeOf(state);
+  const asksSignIn = kind === "signedOut" || kind === "leaseNeeded";
   // spec/app/inbox/index.md, "Select all chooses every message the list shows, in one change"
   const chooseAll = { type: "chooseAll", shown: letters.map((letter) => letter.message) } as const;
   const canSearch = !draftsFolder && readable(state) && searchableIn(folder, state);
-  const canOpenSearch = canSearch || (kind === "signedOut" && signIn !== undefined);
+  const canOpenSearch = canSearch || (asksSignIn && signIn !== undefined);
   const clearSearch = { type: "clearSearch" } as const;
   const clearSelection = () => {
     for (const message of chosenMessages) void send({ type: "unchoose", message });
@@ -657,6 +659,8 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
     };
   });
   const mustChoose = state.accounts.status === "Loaded" && account === 0 && state.connected.length > 0;
+  const rows = draftsFolder ? [...shelved, ...letters.map(row)] : letters.map(row);
+  const notice = asksSignIn && rows.length === 0 ? undefined : noticeOf(state);
   return (
     <>
       <div className="flex h-full min-h-0 min-w-0">
@@ -685,13 +689,13 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           onSearch={canSearch ? (text) => {
             const event = { type: "search", query: text } as const;
             if (can(event)) void send(event);
-          } : kind === "signedOut" && signIn ? (text) => {
+          } : asksSignIn && signIn ? (text) => {
             if (text !== "") signIn();
           } : undefined}
           notice={notice}
-          onNoticeAction={notice === "reconnect" ? reconnect : retryList}
+          onNoticeAction={notice === "reconnect" || notice === "leaseNeeded" ? reconnect : retryList}
           state={mustChoose ? undefined : kind}
-          onStateAction={kind === "offline" || kind === "failed" ? retryList : kind === "signedOut" ? signIn : connectGmail}
+          onStateAction={kind === "offline" || kind === "failed" ? retryList : asksSignIn ? signIn : connectGmail}
           chosen={draftsFolder ? shelf.picks.length : state.chosen.length}
           onStartSelection={draftsFolder
             ? !state.saved && readable(state) && drafts.can(startDrafts, "Owner") ? () => void drafts.send(startDrafts, From.owner) : undefined
@@ -717,7 +721,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           onChooseAccount={chooseAccount}
           aside={!draftsFolder && !can({ type: "chooseFolder", folder: "DraftsFolder" })
             ? shelved.flatMap(({ id, onOpen }) => onOpen ? [{ id, onOpen }] : []) : undefined}
-          rows={draftsFolder ? [...shelved, ...letters.map(row)] : letters.map(row)}
+          rows={rows}
           loading={state.list.status === "Loading" && !state.further}
           onLoadMore={can({ type: "loadMore" }) ? () => void send({ type: "loadMore" }) : undefined}
           loadingMore={state.list.status === "Loading" && state.further}

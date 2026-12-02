@@ -401,22 +401,25 @@ pure def sometimesEndedByCloud(s: Session): bool = s.account == 0 and s.notice =
 ## Story: Use Alpha before signing in
 
 > As the owner, I want Alpha usable without a sign-in when I bring my
-> own key, and never to be sent to the sign-in page just because the
-> phone is offline or its store could not be read.
+> own key or keep the AI on the phone, and never to be sent to the
+> sign-in page just because the phone is offline or its store could not
+> be read.
 
-### Alpha asks for a sign-in only when the phone has said none is saved and the owner's own key is not in use
+### Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use
 
-Offline or not, a saved sign-in is used as it is; reconnecting it only
-checks the plan again ([Plan](./plan.md)) and never restarts the agent.
-[Sign-in](./signIn.md), startup and the shell take this fact.
+The account is optional while the owner's own key is in use or the owner
+chose to continue without an account, with the AI on the phone. Offline or
+not, a saved sign-in is used as it is; reconnecting it only checks the plan
+again ([Plan](./plan.md)) and never restarts the agent. [Sign-in](./signIn.md),
+startup and the shell take this fact.
 
 ```quint
-pure def signInRequired(s: Session, ownKey: bool): bool =
-  s.account == 0 and s.known and s.store.status != R::Loading and not(ownKey)
+pure def signInRequired(s: Session, accountOptional: bool): bool =
+  s.account == 0 and s.known and s.store.status != R::Loading and not(accountOptional)
 
-pure def lawASavedSignInIsNeverAskedFor(ownKey: bool): bool =
-  not(signInRequired({ ...initial, account: 1, signIn: 1 }, ownKey)) and (signInRequired(initial, ownKey) iff not(ownKey))
-    and not(signInRequired({ ...initial, known: false }, ownKey))
+pure def lawASavedSignInIsNeverAskedFor(accountOptional: bool): bool =
+  not(signInRequired({ ...initial, account: 1, signIn: 1 }, accountOptional)) and (signInRequired(initial, accountOptional) iff not(accountOptional))
+    and not(signInRequired({ ...initial, known: false }, accountOptional))
 ```
 
 ## Story: Keep my sign-in across a restart

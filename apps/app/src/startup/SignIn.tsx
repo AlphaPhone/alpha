@@ -1,4 +1,4 @@
-// spec/app/account/signIn.md, "Story: Sign in when Alpha needs it"; spec/app/update/page.md, "A page that was not mounted mounts its editors only once no update is pending"
+// spec/app/account/signIn.md, "Story: Sign in when Alpha needs it"; spec/app/update/page.md, "A page that was not mounted mounts its editors only once no update is pending"; spec/app/account/signIn.md, "Saving the owner's own key, or continuing without an account, ends a required sign-in, and drops any code on screen"
 import { Button, StartupSignIn as SignInScreen } from "@repo/ui";
 import { Exit } from "effect";
 import { useMemo, useSyncExternalStore } from "react";
@@ -94,8 +94,9 @@ export function SignIn({ alpha, read, state }: { alpha: Alpha; read?: FirstRun; 
         className="min-h-13 w-full rounded-list-icon text-base leading-tight font-medium"
         onClick={startLocal}
       >
-        Use On-Device AI (No Sign-In)
+        Continue without an account
       </Button>
+      <p className="mt-2 text-center text-caption text-muted-foreground">The language model runs on this phone. Mail, Calendar and Slack need an account.</p>
     </div>
   );
   if (read.stage === "Unavailable") return (

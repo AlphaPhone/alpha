@@ -1001,6 +1001,23 @@ pure def fetchesLocalModel(localMode: bool, onDevice: bool, network: Network, ro
   localMode and not(onDevice) and network == Unmetered and room and not(ownerStopped)
 ```
 
+### In local mode a text turn is answered on the phone or not at all
+
+While local mode is chosen, the agent's text model stays pinned to the
+phone's own provider, `alpha-local-llm`, whether or not the agent was given
+a way to reach the phone's model. Without one, eliza finds no handler for
+the pinned provider and the turn fails; it never falls through to Cloud,
+which would answer it and bill the owner's account. In Cloud mode and with
+the owner's own key nothing is pinned. Being signed in to Alpha Cloud, for
+mail or anything else, never changes this.
+
+```quint
+pure val localTextProvider: str = "alpha-local-llm"
+pure def brainPin(localMode: bool, transport: bool): str = if (localMode) localTextProvider else ""
+pure def lawLocalModeNeverUnpins(localMode: bool, transport: bool): bool =
+  (brainPin(localMode, transport) == localTextProvider) iff localMode
+```
+
 ## Story: Build the pack only from the pinned eliza
 
 > As the maker of Alpha, I want the pack on the phone to be exactly the

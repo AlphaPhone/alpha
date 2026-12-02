@@ -10,6 +10,15 @@ on waits for a reply in flight to finish, holds the [agent](./index.md)
 stopped first and lets it go after; the assistant says whether a turn is
 in flight.
 
+The phone's own model, local mode, is the agent's choice and not this
+page's: it needs no sign-in, signing in or out never changes it, and while
+it is chosen no text turn reaches Cloud ([agent](../../agent/index.md), "In
+local mode a text turn is answered on the phone or not at all"). Only the
+language model is pinned: signed in, a photo the owner shares is still
+described by Alpha Cloud, so Account and startup say where the language
+model runs, never that all of the AI stays on the phone. Account says it
+beside the sign-in, which mail, Calendar and Slack need whatever the model.
+
 ## Story: See where my requests go
 
 > As the owner, I want to know where Alpha sends what I ask, and what it

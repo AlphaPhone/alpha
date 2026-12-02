@@ -308,8 +308,8 @@ pure def lawAHoldForBillingReauthReadsAs428(hold: Hold): bool =
 ### The owner's tap on a mail sign-in control starts the phone's one more sign-in for mail where the phone wants it, then reads again once
 
 The controls are the ones Inbox already shows when it cannot read mail for
-want of a sign-in, the mail lease included: Connect Eliza Cloud and
-Reconnect. A tap on one
+want of a sign-in, the mail lease included: Sign in and
+Reconnect Gmail. A tap on one
 first asks the phone for the sign-in that gives this phone its mail lease
 (eliza's `upgradeMailLease`, a Google sign-in in the browser), which the
 phone starts only for a phone signed in before mail leases existed, and

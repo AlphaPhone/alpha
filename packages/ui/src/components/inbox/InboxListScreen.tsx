@@ -116,8 +116,9 @@ export function InboxListScreen({
     focusSearchAfterCloseRef.current = true;
     onCloseSearch?.();
   };
-  const emptyState = state === "empty" ? emptyIn[folder] : state === "signedOut" && searching ? "searchPrompt" : state;
-  const compose = onCompose ?? (state === "signedOut" ? onStateAction : undefined);
+  const asksSignIn = state === "signedOut" || state === "leaseNeeded";
+  const emptyState = state === "empty" ? emptyIn[folder] : asksSignIn && searching ? "searchPrompt" : state;
+  const compose = onCompose ?? (asksSignIn ? onStateAction : undefined);
   const hasAccount = account !== undefined;
   const hasOptions = hasAccount || Boolean(onStartSelection || onFinishSelection || onRefresh || loading);
   const actions = (
@@ -164,7 +165,7 @@ export function InboxListScreen({
       actions={searching ? undefined : actions}
       className={cn("@container [&_main>div]:gap-0 [&_main>div]:pt-1 in-data-[alpha-wide]:[&>header]:max-w-none", searching ? searchHeader : launcherHeader)}
     >
-      {!searching && hasAccount && state !== "signedOut" ? <InboxFolderBar folder={folder} unavailable={unavailable} onChoose={onChooseFolder} /> : null}
+      {!searching && hasAccount && !asksSignIn ? <InboxFolderBar folder={folder} unavailable={unavailable} onChoose={onChooseFolder} /> : null}
       {!searching && (aside.length > 0 || accounts.length > 1) ? (
         <div role="group" aria-label="Mail actions" className="-mx-4 flex touch-pan-x gap-2 overflow-x-auto px-5 pb-2">
           {aside.map(({ id, onOpen }) => (
@@ -175,7 +176,6 @@ export function InboxListScreen({
           )) : null}
         </div>
       ) : null}
-      {state === "signedOut" && onStateAction ? <Button variant="secondary" size="sm" data-focus-key="inbox-connect-cloud" className="mt-1.5 ml-1 self-start px-3 text-caption font-normal" onClick={onStateAction}>Connect Eliza Cloud</Button> : null}
       {notice ? <InboxNotice kind={notice} onAction={onNoticeAction} plain /> : null}
       {rows.length === 0 && loading ? <InboxListState kind="loading" />
         : emptyState && rows.length === 0 ? <InboxListState kind={emptyState} onAction={onStateAction} />
