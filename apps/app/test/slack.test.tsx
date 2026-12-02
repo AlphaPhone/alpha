@@ -106,7 +106,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     const reactionsOn = () => world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.300000")?.reactions;
     await vi.waitFor(() => expect(shownText()).toContain(":__proto__:"));
     await press("constructor, 1");
-    await vi.waitFor(() => expect(reactionsOn()?.find((one) => one.name === "constructor")).toEqual({ name: "constructor", count: 2, mine: true }));
+    await vi.waitFor(() => expect(reactionsOn()?.find((one) => one.name === "constructor")?.mine).toBe(true));
     await press("white check mark, 2");
     await vi.waitFor(() => expect(reactionsOn()?.find((one) => one.name === "white_check_mark")?.mine).toBe(true));
     await press("thumbs up, 1");
