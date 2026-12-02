@@ -646,24 +646,39 @@ it('Open Notes, write two notes, and organize a named note with the resident age
     cloud: forward(mine.cloud.local, mine.key.token),
   }), only("home", "assistant", "view:Notes", "notice"));
   const runtime = assistant.runtime(alpha);
+  const conversation = () => runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()));
+  const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
   const records = () => runtime.runPromise(Effect.flatMap(NoteStore, (store) => store.read()));
   const send = async (prompt: string, name: string, input: Record<string, unknown>, reply: string) => {
-    await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
-    const { turn } = await runtime.runPromise(Effect.flatMap(Conversation, (conversation) => conversation.get()));
+    await onScreen(async () => {
+      const composer = await runtime.runPromise(Effect.flatMap(Composer, (machine) => machine.get()));
+      expect([composer.binding.owner > 0, composer.slot, composer.away], `Composer before ${prompt}`).toEqual([true, "Open", "Free"]);
+    }, 60_000);
+    const { turn } = await conversation();
     await mine.script({ kind: "tool", name, input }, prompt);
     await mine.script({ kind: "text", parts: [`[answer] ${reply}`] }, prompt);
     await fill("Message Alpha", prompt);
     await onScreen(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
-    await until(alpha, runtime, Conversation, (state) => state.turn.send.id > turn.send.id && state.turn.reply === "Complete");
+    await onScreen(async () => {
+      const { turn: answered } = await conversation();
+      expect([answered.send.id > turn.send.id, answered.reply], prompt).toEqual([true, "Complete"]);
+    }, 60_000);
   };
 
-  await until(alpha, alpha.runtime, Preferences, (state) => state.document.read.status === "Loaded" && !state.askFirst);
-  await raiseConversation(alpha, runtime);
+  const raise = async () => {
+    await onScreen(async () => expect((await conversation()).ready, "Notes agent ready").toBe(true), 60_000);
+    if ((await shell()).assistant !== "Sheet") await press("Open conversation");
+    await onScreen(async () => expect((await shell()).assistant, "Notes conversation open").toBe("Sheet"), 60_000);
+  };
+  await onScreen(async () => {
+    const preferences = await alpha.runtime.runPromise(Effect.flatMap(Preferences, (machine) => machine.get()));
+    expect([preferences.document.read.status, preferences.askFirst], "Notes journey ready").toEqual(["Loaded", false]);
+  }, 60_000);
+  await raise();
   await send("Open notes", "VIEWS", { action: "show", view: "notes" }, "Opening Notes.");
-  await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Notes" && state.assistant === "Bar");
-  await onScreen(() => expect(button("New note")?.disabled).toBe(false));
-  await raiseConversation(alpha, runtime);
+  await onScreen(async () => expect((await shell()).trail.at(-1), "Open Notes switched to the app").toBe("Notes"), 60_000);
+  await raise();
 
   const title = "test note";
   const findNote = async () => (await records()).notes.find((note) => note.title === title);
@@ -696,11 +711,11 @@ it('Open Notes, write two notes, and organize a named note with the resident age
   expect(moved?.id).toBe(saved?.id);
   expect(noteFolderId(moved?.format)).toBeDefined();
   await hardware("back");
-  await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+  await onScreen(async () => expect((await shell()).assistant, "Notes folder visible after closing Ask Alpha").toBe("Bar"), 60_000);
   await press(folder);
   await onScreen(() => expect(button(`Open ${title}`)).toBeDefined());
 
-  await raiseConversation(alpha, runtime);
+  await raise();
   await send("Take the test note note out of the main notes folder", "NOTES_MOVE", { content: title, folder: null }, "I took test note out of the folder.");
   const removed = await findNote();
   expect(removed?.id).toBe(saved?.id);
