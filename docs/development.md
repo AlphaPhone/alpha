@@ -276,7 +276,7 @@ operator's Google account and the reviewed bake subnet, run:
 bash infra/pixel-release/image/bake.sh bake-signer "$SIGNER_COMMIT"
 ```
 
-The command creates a fresh worker from the pinned Ubuntu image and R3 snapshot,
+The command creates a fresh `alpha-owner-signer-bake-*` worker and disks outside the compiler identity’s permissions. It uses the pinned Ubuntu image and R3 snapshot,
 installs the signer checkout offline, and checks the resulting GCE image's
 `sourceDiskId` against the owner worker. Keep the reported image ID and link with
 the operator's bake log and reviewed Terraform plan. In the main-only GitHub
@@ -285,8 +285,8 @@ the operator's bake log and reviewed Terraform plan. In the main-only GitHub
 compiler image changes keep using this signer. A change to the signer's trusted workflow,
 software or hardware policy requires a new owner bake and a reviewed identity binding.
 
-**Recover an interrupted image bake.** A bake's VM and input clone carry the run's
-`alpha-pixel-bake-RUN-ATTEMPT` name, and the workflow deletes both when the bake ends.
+**Recover an interrupted image bake.** Compiler workers use `alpha-pixel-bake-RUN-ATTEMPT`. Owner signer workers use
+`alpha-owner-signer-bake-RUN-ATTEMPT`. Both remove the VM and input disk when the bake ends.
 If its runner is lost, the VM expires after 12 hours. Compute Engine retains a
 disk attached read-only when its VM disappears. After confirming the originating
 run has ended, set `BAKE_INSTANCE` from its log and `SOURCE_SNAPSHOT_ID` from its plan,
@@ -296,8 +296,8 @@ gone. Repeating it on an already-cleaned bake succeeds.
 ```bash
 (
   set -euo pipefail
-  [[ "$BAKE_INSTANCE" =~ ^alpha-pixel-bake-([1-9][0-9]*-[1-9][0-9]*)$ ]]
-  token=${BASH_REMATCH[1]}
+  [[ "$BAKE_INSTANCE" =~ ^alpha-(pixel-bake|owner-signer-bake)-([1-9][0-9]*-[1-9][0-9]*)$ ]]
+  token=${BASH_REMATCH[2]}
   [[ "$SOURCE_SNAPSHOT_ID" =~ ^[1-9][0-9]*$ ]]
   clone="$BAKE_INSTANCE-input"
   scope=(--project=alpha-aosp-lab-20261024 --zones=us-east1-b)
