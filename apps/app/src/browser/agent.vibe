@@ -1,5 +1,6 @@
 // spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time"; spec/app/browser/index.md, "The agent searches, opens, switches, lists and closes tabs and moves through a tab's pages only as the owner's own taps would"; spec/app/browser/index.md, "The agent gives its tab up when it is done"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/shell/index.md, "A page the agent opens in Browser lowers Ask Alpha to its bar"
 import type { DeviceOperation } from "@elizaos/agent"
+import type { BrowserPageBinding } from "@elizaos/os-bridges"
 import * as Tabs from "../../gen/app__browser.effect.vibe"
 import * as Address from "../../gen/app__browser__address.effect.vibe"
 import { Machine as Shell, canAgentShowPage, showing } from "../../gen/app__shell.effect.vibe"
@@ -232,21 +233,33 @@ effect function showTabSwitcher(tabs: Tabs.Browser): boolean!!(Tabs.Machine | Sh
 const siteTries = 20
 const siteRetry = 600
 const siteSearched = Schema.decodeUnknownOption(Schema.Struct({ submitted: Schema.Boolean, ready: Schema.Boolean }))
+type SiteSearchResult = "Submitted" | "Fallback" | "Changed"
 
-/** Whether the page of `tab` took `query` in its own search field and submitted it, asked again while the page is still loading its document, `siteTries` times at most. */
-effect function submittedInPage(tab: number, query: string): boolean!!(TabHost | Pages) {
+/** Submit the words on the first page the new tab commits. Wait for the field only while that page and tab still show. */
+effect function submittedInPage(tab: number, query: string): SiteSearchResult!!(TabHost | Pages | Tabs.Machine) {
+  const { session } = try TabHost
+  const tabs = try Tabs.Machine
+  const id = idOf(tab)
+  let binding: BrowserPageBinding | undefined
   for (let attempt = 0; attempt < siteTries; attempt += 1) {
+    if ((try tabs.get()).selected !== tab || (binding !== undefined && !(try sync(() => session.current(binding, id))))) return "Changed"
     const page = try pageOf(tab)
-    if (page.phase === "Failed" || page.phase === "Stopped") return false
+    if (page.phase === "Failed" || page.phase === "Stopped") return "Fallback"
     if (page.phase === "Shown") {
-      const answer = try Effect.orElseSucceed(hosted("searchSite", (plugin, session) => plugin.searchSite({ session, id: idOf(tab), query })), (): unknown => undefined)
-      const read = Option.getOrUndefined(siteSearched(answer))
-      if (read?.submitted === true) return true
-      if (read?.ready === true) return false
+      binding ??= try sync(() => session.pageBinding(id, { https: true }))
+      if (binding?.private) return "Changed"
+      if (binding !== undefined) {
+        const guard = session.guard(binding)
+        const answer = try Effect.orElseSucceed(hosted("searchSite", (plugin) => plugin.searchSite({ ...guard, query })), (): unknown => undefined)
+        const read = Option.getOrUndefined(siteSearched(answer))
+        if (read?.submitted === true) return "Submitted"
+        if ((try tabs.get()).selected !== tab || !(try sync(() => session.current(binding, id)))) return "Changed"
+        if (read?.ready === true) return "Fallback"
+      }
     }
-    try sleep(siteRetry)
+    if (attempt + 1 < siteTries) try sleep(siteRetry)
   }
-  return false
+  return "Fallback"
 }
 
 /** A search of `site` for `query`: the site opens in a tab of the agent's and its own search field takes the words, or the same tab searches the web for the words and the site. */
@@ -254,7 +267,10 @@ effect function searchedSite(site: string, query: string): boolean!!(Tabs.Machin
   if (!opens(site)) return false
   const tab = try shownTab(site, site)
   if (tab === undefined) return false
-  if (Option.isSome((try TabHost).plugin) && (try submittedInPage(tab, query))) return true
+  if (Option.isSome((try TabHost).plugin)) {
+    const result = try submittedInPage(tab, query)
+    if (result !== "Fallback") return result === "Submitted"
+  }
   const words = `${query} ${URL.parse(site)?.hostname ?? site}`
   try (try Pages).aim(tab, addressOf(words, true))
   return try tellPage(tab, { type: "submit", i: inputOf(words) })
