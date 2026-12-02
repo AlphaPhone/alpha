@@ -277,7 +277,7 @@ export function sameFiles(before: FilesReadContext, after: FilesReadContext | un
 type ReplyAction = "Review" | "Direct" | "Conflicted"
 
 /** The resident's review and direct-execution terminals bind distinct authorities to a fresh reply. */
-function repliedDeviceActions(actions: DeviceActionReply["actionResults"]): ReadonlyMap<string, ReplyAction> {
+export function repliedDeviceActions(actions: DeviceActionReply["actionResults"]): ReadonlyMap<string, ReplyAction> {
   const kept = new Map<string, ReplyAction>()
   for (const { action, data } of actions) {
     if (action !== "PROPOSE_DEVICE_ACTION" || typeof data !== "object" || data === null

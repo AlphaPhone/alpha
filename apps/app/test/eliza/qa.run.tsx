@@ -10,7 +10,7 @@ import { Machine as Tabs } from "../../gen/app__browser.effect.vibe";
 import { Machine as Shell, parseEvent } from "../../gen/app__shell.effect.vibe";
 import { mounts } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
-import { type MediaCard, MediaReview } from "../../src/assistant/media-review.vibe";
+import { type MediaCard, MediaReview, repliedDeviceActions } from "../../src/assistant/media-review.vibe";
 import { Talk } from "../../src/assistant/talk.vibe";
 import { idOf } from "../../src/browser/browser.vibe";
 import browser from "../../src/browser/index.tsx";
@@ -256,6 +256,17 @@ async function say(page: Page, one: Planned, unmet: string[]) {
         }
         await approve(chat, card, seen);
       }
+      await quiet(heard, 15_000);
+    }
+    const receipts = [...repliedDeviceActions(turn?.actions ?? [])].flatMap(([id, action]) =>
+      action === "Direct" ? [`/api/client-devices/proposals/${id}/receipt`] : []);
+    if (receipts.length > 0) {
+      await vi.waitFor(async () => {
+        await drawn(() => undefined);
+        const finished = new Set(heard.slice(mark).filter((exchange) =>
+          exchange.method === "POST" && exchange.ended && exchange.status >= 200 && exchange.status < 300).map((exchange) => exchange.path));
+        expect(receipts.filter((route) => !finished.has(route)), "Direct actions still waiting for their phone receipts").toEqual([]);
+      }, { timeout: 30_000, interval: 250 });
       await quiet(heard, 15_000);
     }
   } catch (cause) {
