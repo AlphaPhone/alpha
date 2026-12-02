@@ -26,6 +26,7 @@ import { answer, contained, filledStore, hearing, reacting, run, started, stream
 import { Time } from "../runtime/index.vibe"
 import { calendarInFront } from "./calendar.vibe"
 import { type Target, eventKey, originOwner, storeOrigin } from "./noteOrigin.vibe"
+import { OwnerReady } from "./owner.vibe"
 import { type Row, androidWindowOf, deletionScope, pickOf } from "./shown.ts"
 import { Shown } from "./stores.vibe"
 import { civilDay, feedParams, readHolds, utcStart, wallDateTime, zone } from "./time.ts"
@@ -228,8 +229,9 @@ type NewEvent = Extract<DeviceOperation, { type: "calendar_create_local" }>
 /** The form a new event the agent proposed opens with: what the owner gave over a blank event, at its own time when the owner gave one. */
 function draftFields({ fields }: NewEvent, now: number): Fields {
   const begin = fields.start === undefined ? Number.NaN : Date.parse(fields.start)
-  const end = fields.end === undefined ? Number.NaN : Date.parse(fields.end)
-  const timed = Number.isFinite(begin) && end > begin
+  const rawEnd = fields.end === undefined ? Number.NaN : Date.parse(fields.end)
+  const end = Number.isFinite(rawEnd) && rawEnd > begin ? rawEnd : begin + 3_600_000
+  const timed = Number.isFinite(begin)
   return {
     ...blank(timed ? civilDay(begin) : civilDay(now), now), title: fields.title ?? "", place: fields.location ?? "", notes: fields.description ?? "",
     ...(timed ? { begin, end } : {}),
@@ -240,6 +242,10 @@ function draftFields({ fields }: NewEvent, now: number): Fields {
 effect function openDraft(fields: Fields, current: () => Promise<boolean>): boolean!!(Device | Shell.Machine | Editor.Machine | KeyValueStore.KeyValueStore) {
   const approved = tryPromise(current) catch () => false
   if (!approved || !(try (try Device).showing())) return false
+  const ready = Context.getOption(try Effect.context<never>(), OwnerReady)
+  if (Option.isSome(ready)) try ready.value.wait()
+  const still = tryPromise(current) catch () => false
+  if (!still || !(try (try Device).showing())) return false
   const shell = try Shell.Machine
   if (!Shell.showing(try shell.get(), "Calendar") && !(try contained(shell.send({ type: "agentOpenView", view: "Calendar" }), "opening Calendar for the new event"))) return false
   if ((try shell.get()).assistant === "Full" && !(try contained(shell.send({ type: "goBack" }), "showing the new event beside Ask Alpha"))) return false

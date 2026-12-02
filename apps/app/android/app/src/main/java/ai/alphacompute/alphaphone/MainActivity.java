@@ -231,6 +231,7 @@ public class MainActivity extends BridgeActivity {
   registerPlugin(ai.eliza.plugins.passwords.PasswordsPlugin.class);
   registerPlugin(AlphaBrowserPlugin.class);
   registerPlugin(AlphaCalendarPlugin.class);
+  registerPlugin(AlphaRemindersPlugin.class);
   registerPlugin(AlphaNotificationsPlugin.class);
   registerPlugin(AlphaHostedDigestDeliveryPlugin.class);
   registerPlugin(AlphaPhotosPermissionsPlugin.class);
