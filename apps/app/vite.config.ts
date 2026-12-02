@@ -1,4 +1,5 @@
 import { readFileSync, readdirSync, realpathSync } from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -89,10 +90,9 @@ const shared = [
  * have none that Alpha needs from a module it imports nothing of: one Alpha imports from keeps its own top-level code,
  * such as the os-bridges plugin a module registers as it loads, and runs in the same order.
  */
-const elizaModules = readdirSync(new URL("node_modules/@elizaos/", import.meta.url)).map((name) => ({
-  test: new RegExp(`^${RegExp.escape(realpathSync(new URL(`node_modules/@elizaos/${name}`, import.meta.url)))}[\\\\/]dist[\\\\/]`),
-  sideEffects: false,
-}));
+const elizaBuilds = readdirSync(new URL("node_modules/@elizaos/", import.meta.url))
+  .map((name) => path.join(realpathSync(new URL(`node_modules/@elizaos/${name}`, import.meta.url)), "dist", path.sep));
+const elizaSideEffects = (id: string) => (elizaBuilds.some((built) => id.startsWith(built)) ? false : undefined);
 
 /** Prune unreachable `areas.ts` mount entries during targeted overlay or single-app builds so thin APKs stay lean. */
 function pruneSurfaceMounts(surface: AlphaSurface): Plugin {
@@ -118,7 +118,7 @@ export default defineConfig(({ mode }) => ({
   build: {
     rolldownOptions: {
       input: [mode === "hosted-slack" ? "slack.html" : "index.html", "alpha-slack-return.html"].map((page) => fileURLToPath(new URL(page, import.meta.url))),
-      treeshake: { moduleSideEffects: elizaModules },
+      treeshake: { moduleSideEffects: elizaSideEffects },
       output: { codeSplitting: { groups: shared } },
     },
   },

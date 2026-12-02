@@ -131,6 +131,32 @@ pure def lawSlackNeverAsksForOlderEvents(seen: int, answered: int): bool =
   slackSeenThrough(seen, answered) >= seen and slackSeenThrough(seen, answered) >= answered
 ```
 
+## Story: Search my Slack workspace
+
+> As the owner, I want to search my conversations and messages as I type,
+> without Slack being asked again for every key I press.
+
+### A search goes to the agent once typing pauses, and clearing it shows the conversations at once
+
+Each key typed into the search asks eliza's screen machine afresh, under a
+new ticket, so an answer to what was typed before is refused. The phone
+asks the agent for the conversations and messages that match only once
+no key has been typed for the [typing pause](../../kit/read.md), and only
+for the newest ticket. A cleared search, or a section or workspace chosen,
+reads the conversations at once.
+
+```quint
+import read as R from "../../kit/read"
+
+pure def slackSearchWait(query: str): int = if (query == "") 0 else R::typingPause
+
+pure def slackSearchGoesOut(ticket: int, newest: int, query: str, waited: int): bool =
+  ticket == newest and waited >= slackSearchWait(query)
+
+pure def lawSlackSearchesOnlyWhatTypingStoppedAt(ticket: int, newest: int, query: str, waited: int): bool =
+  slackSearchGoesOut(ticket, newest, query, waited) implies (ticket == newest and (query == "" or waited >= R::typingPause))
+```
+
 ## Story: Open Slack from its notice
 
 > As the owner, when I tap a Slack notice I want Slack to open on what it

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
+import { typingPause } from "../gen/kit__read.ts";
 import { Machine as Composer } from "../gen/app__messages__composer.effect.vibe";
 import { Machine as Contacts } from "../gen/app__contacts.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
@@ -411,14 +412,16 @@ describe("Messages on an Alpha image", () => {
     await press("Allow Contacts access");
     await ready(alpha.runtime, Messages, "New draft", (s) => s.pane === "New" && s.book.grant === "Granted" && s.picker.status === "Loaded" && s.choices === 2);
 
-    // spec/app/messages/index.md, "A search starts the choices afresh, and more are read only when the phone said there are more"; spec/app/messages/index.md, "A read of the choices that found no one is told apart from a failed read and missing access": a search that matches no one says so
+    // spec/app/messages/index.md, "A search starts the choices afresh, the one typed in To once typing pauses, and more are read only when the phone said there are more"; spec/app/messages/index.md, "A read of the choices that found no one is told apart from a failed read and missing access": a search that matches no one says so
     await fill("To", "Zed");
+    await later(alpha, typingPause);
     await ready(alpha.runtime, Messages, "No contact matches", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.choices === 0);
     await vi.waitFor(async () => {
       await drawn(() => undefined);
       expect(document.querySelector("[data-alpha-messages-picks]")?.textContent).toBe("No matching contacts");
     }, { timeout: 12_000 });
     await fill("To", "");
+    await later(alpha, typingPause);
     await ready(alpha.runtime, Messages, "Every contact again", (s) => s.pane === "New" && s.picker.status === "Loaded" && s.choices === 2);
     const body = "Meet at five";
     const message = () => document.querySelector<HTMLTextAreaElement>("[data-alpha-messages-composer] textarea");
@@ -1339,6 +1342,7 @@ describe("Messages on an Alpha image", () => {
     await openMessages(alpha);
     await ready(alpha.runtime, Messages, "two unread threads", (s) => s.list.status === "Loaded" && s.threads === 2);
     await fill("Search or ask", "Maya");
+    await later(alpha, typingPause);
     await ready(alpha.runtime, Messages, "filtered to Maya", (s) => s.sought && s.list.status === "Loaded" && s.threads === 1);
     await hardware("home");
     await ready(alpha.runtime, Messages, "Messages closed on Home", (s) => !s.front);
@@ -1537,12 +1541,14 @@ describe("Messages search", () => {
     const words = document.querySelector("ul[aria-label='Conversations'] button")?.getAttribute("aria-label")?.split(" ")[0] ?? "";
 
     await fill("Search or ask", "Nobody by this name");
+    await later(alpha, typingPause);
     await until(alpha, runtime, Messages, (state) => state.sought && !state.searching && state.list.status === "Loaded" && state.threads === 0);
     await press("Search messages");
     await until(alpha, runtime, Messages, (state) => state.searching && !state.sought && state.list.status === "Loaded" && everyone > 0 && state.threads === everyone);
     await vi.waitFor(() => expect(searchField()?.value).toBe(""));
 
     await fill("Search conversations", words);
+    await later(alpha, typingPause);
     await until(alpha, runtime, Messages, (state) => state.sought && state.list.status === "Loaded" && state.threads > 0);
     const found = (await runtime.runPromise(Effect.flatMap(Messages, (machine) => machine.get()))).threads;
     await drawn(() => document.querySelector<HTMLButtonElement>("ul[aria-label='Conversations'] button")?.click());

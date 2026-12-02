@@ -7,7 +7,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import home from "../src/home/index.tsx";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
-import { button, choose, closeAll, drawn, fill, goHome, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, goHome, later, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { slackChanged, slackScene, tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
 
@@ -80,6 +80,18 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     const card = () => alpha.runtime.runSync(Effect.map(MessagingBridge, (bridge) => bridge.snapshot().cards.Slack));
     await vi.waitFor(() => expect(card()).toEqual({ connected: true, unread: 2, mentions: 1, rows: [{ title: "#design", detail: "1 mentioned you" }], current: true }));
     expect(waiting.snapshot().get("Slack")).toBe("2 unread");
+
+    // spec/app/slack/index.md, "A search goes to the agent once typing pauses, and clearing it shows the conversations at once"
+    await fill("Search Slack", "mock");
+    await fill("Search Slack", "mockups");
+    await later(alpha, 200);
+    expect(world.slack.searched).toEqual([]);
+    await later(alpha, 300);
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Messages"]')?.textContent).toContain("Can you review the mockups?"));
+    expect(world.slack.searched).toEqual(["mockups"]);
+    await fill("Search Slack", "");
+    await vi.waitFor(() => expect(shownText()).toContain("#design"));
+    expect({ searched: world.slack.searched, matches: document.querySelector('[aria-label="Messages"]') }).toEqual({ searched: ["mockups"], matches: null });
 
     await press(/^#design/);
     await vi.waitFor(() => expect(shownText()).toContain("Can you review the mockups?"));

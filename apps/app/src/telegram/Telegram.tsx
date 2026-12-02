@@ -6,6 +6,10 @@ import {
   Banner,
   Button,
   ChatComposer,
+  ChatList,
+  type ChatListEntry,
+  ChatTimeline,
+  type ChatTimelineMessage,
   cn,
   ConfirmDialog,
   type ConversationKind,
@@ -17,8 +21,6 @@ import {
   MenuContent,
   MenuItem,
   MenuTrigger,
-  MessageItem,
-  ReactionBar,
   Screen,
   SearchField,
   Select,
@@ -289,25 +291,6 @@ function opening(chat: TelegramChat) {
   return { type: "openChat", chat: chat.chat, kind: chat.kind, canPost: chat.canPost, front: true } as const;
 }
 
-/** One chat of the list, drawn again only when it, its muting or whether it may be opened changes, not on each keystroke in the search. */
-const ChatRow = memo(function ChatRow({ runtime, chat, muted, selfUserId, selectable }: {
-  runtime: TelegramRuntime; chat: TelegramChat; muted: boolean; selfUserId: number | undefined; selectable: boolean;
-}) {
-  return (
-    <ConversationRow
-      title={chatTitle(chat, chat.chat, selfUserId)}
-      kind={kinds[chat.kind]}
-      time={chat.lastMessage ? timeOf(chat.lastMessage.date) : undefined}
-      preview={chat.lastMessage?.text}
-      muted={muted}
-      pinned={chat.pinned}
-      unreadCount={chat.unread}
-      mentionCount={chat.mentions}
-      onSelect={selectable ? () => run(runtime, (d) => d.chat(opening(chat))) : undefined}
-    />
-  );
-});
-
 function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; onClearQuery: () => void }) {
   const { list } = shown;
   const { selected } = list.state;
@@ -409,6 +392,24 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
   const now = (shown.status?.now ?? 0);
   const selfUserId = shown.status?.user?.id;
   const searching = state.selected.query !== "";
+  const { chats } = list;
+  const conversation = shown.conversation.state;
+  const entries = useMemo(() => chats.map((chat): ChatListEntry => ({
+    id: chat.chat,
+    title: chatTitle(chat, chat.chat, selfUserId),
+    kind: kinds[chat.kind],
+    time: chat.lastMessage ? timeOf(chat.lastMessage.date) : undefined,
+    preview: chat.lastMessage?.text,
+    muted: chat.muteUntil * 1000 > now,
+    pinned: chat.pinned,
+    unreadCount: chat.unread,
+    mentionCount: chat.mentions,
+    selectable: ConversationMachine.enabled(conversation, opening(chat)),
+  })), [chats, now, selfUserId, conversation]);
+  const openChat = useCallback((id: string) => {
+    const chat = desk.shown.get().list.chats.find((one) => one.chat === id);
+    if (chat !== undefined && desk.chatCan(opening(chat))) run(runtime, (d) => d.chat(opening(chat)));
+  }, [runtime, desk]);
   return (
     <Screen
       as="div"
@@ -426,9 +427,7 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
         clearLabel="Clear search"
         onValueChange={(next) => {
           setQuery(next);
-          const event = { type: "search", query: next.trim() } as const;
-          if (desk.listCan(event)) run(runtime, (d) => d.list(event));
-          run(runtime, (d) => d.searchMessages(next));
+          run(runtime, (d) => d.search(next));
         }}
       />
       <ChatFilters runtime={runtime} desk={desk} shown={shown} onClearQuery={() => setQuery("")} />
@@ -448,13 +447,7 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
       ) : list.chats.length === 0 && !searching ? (
         <EmptyState title="No chats" icon={<MessageSquare />} />
       ) : (
-        <ul aria-label="Telegram chats" className="flex flex-col gap-1">
-          {list.chats.map((chat) => (
-            <li key={chat.chat}>
-              <ChatRow runtime={runtime} chat={chat} muted={chat.muteUntil * 1000 > now} selfUserId={selfUserId} selectable={desk.chatCan(opening(chat))} />
-            </li>
-          ))}
-        </ul>
+        <ChatList aria-label="Telegram chats" entries={entries} onSelect={openChat} />
       )}
       {searching && (shown.found?.messages.length ?? 0) > 0 ? (
         <ul aria-label="Messages" className="flex flex-col gap-1">
@@ -506,68 +499,55 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
   );
 }
 
-function Bubble({ runtime, desk, state, message, messages, title, grouped, onEdit }: {
-  runtime: TelegramRuntime; desk: Desk; state: ChatState; message: TelegramMessage; messages: readonly TelegramMessage[]; title: string; grouped: boolean; onEdit: (message: TelegramMessage) => void;
-}) {
-  const quoted = message.replyTo === undefined ? undefined : messages.find((one) => one.id === message.replyTo);
-  const replying = { type: "setReply", msg: message.id } as const;
-  const removing = { type: "askDelete", msg: message.id } as const;
-  const reacting = { type: "react", msg: message.id, emoji: QUICK_REACTION } as const;
-  const reactWith = (emoji: string) => {
-    const event = { type: "react", msg: message.id, emoji } as const;
-    if (desk.chatCan(event)) run(runtime, (d) => d.chat(event));
-  };
-  const sender = (one: TelegramMessage) => one.out ? "You" : one.fromName ?? title;
-  return (
-    <MessageItem
-      layout="bubble"
-      sender={sender(message)}
-      grouped={grouped}
-      own={message.out}
-      time={timeOf(message.date)}
-      body={message.text}
-      edited={message.editDate !== undefined}
-      replyTo={quoted === undefined ? undefined : { sender: sender(quoted), excerpt: quoted.text }}
-      onReply={ConversationMachine.enabled(state, replying) ? () => run(runtime, (d) => d.chat(replying)) : undefined}
-      onEdit={message.out && ConversationMachine.enabled(state, { type: "edit", msg: message.id, text: message.text }) ? () => onEdit(message) : undefined}
-      onDelete={ConversationMachine.enabled(state, removing) ? () => run(runtime, (d) => d.chat(removing)) : undefined}
-      onReact={ConversationMachine.enabled(state, reacting) ? reactWith : undefined}
-      reactions={message.reactions.length > 0 ? (
-        <ReactionBar
-          reactions={message.reactions.map((reaction) => ({ emoji: reaction.emoji, count: reaction.count, reacted: reaction.chosen }))}
-          onToggle={reactWith}
-        />
-      ) : undefined}
-    />
-  );
-}
-
 /** A chat's messages, as the conversation's `state` allows acting on them; typing in the composer draws none of it again. */
 const Timeline = memo(function Timeline({ runtime, desk, state, messages, title, onEdit }: {
-  runtime: TelegramRuntime; desk: Desk; state: ChatState; messages: readonly TelegramMessage[]; title: string; onEdit: (message: TelegramMessage) => void;
+  runtime: TelegramRuntime; desk: Desk; state: ChatState; messages: readonly TelegramMessage[]; title: string; onEdit: (id: number, text: string) => void;
 }) {
+  const byId = new Map(messages.map((message) => [message.id, message]));
+  const sender = (one: TelegramMessage) => one.out ? "You" : one.fromName ?? title;
+  const rows = messages.map((message, index): ChatTimelineMessage => {
+    const quoted = message.replyTo === undefined ? undefined : byId.get(message.replyTo);
+    return {
+      id: message.id,
+      sender: sender(message),
+      grouped: sameSender(index > 0 ? messages[index - 1] : undefined, message),
+      own: message.out,
+      time: timeOf(message.date),
+      body: message.text,
+      edited: message.editDate !== undefined,
+      quoteSender: quoted === undefined ? undefined : sender(quoted),
+      quoteExcerpt: quoted?.text,
+      reactions: message.reactions.map((reaction) => ({ emoji: reaction.emoji, count: reaction.count, reacted: reaction.chosen })),
+      canReply: ConversationMachine.enabled(state, { type: "setReply", msg: message.id }),
+      canReact: ConversationMachine.enabled(state, { type: "react", msg: message.id, emoji: QUICK_REACTION }),
+      canEdit: message.out && ConversationMachine.enabled(state, { type: "edit", msg: message.id, text: message.text }),
+      canRemove: ConversationMachine.enabled(state, { type: "askDelete", msg: message.id }),
+    };
+  });
+  const reply = useCallback((msg: number) => run(runtime, (d) => d.chat({ type: "setReply", msg })), [runtime]);
+  const react = useCallback((msg: number, emoji: string) => {
+    const event = { type: "react", msg, emoji } as const;
+    if (desk.chatCan(event)) run(runtime, (d) => d.chat(event));
+  }, [runtime, desk]);
+  const remove = useCallback((msg: number) => run(runtime, (d) => d.chat({ type: "askDelete", msg })), [runtime]);
   return (
-    <div role="log" aria-label="Telegram messages" className="flex flex-col gap-1.5">
-      {messages.map((message, index) => (
-        <Bubble
-          key={message.id}
-          runtime={runtime}
-          desk={desk}
-          state={state}
-          message={message}
-          messages={messages}
-          title={title}
-          grouped={sameSender(index > 0 ? messages[index - 1] : undefined, message)}
-          onEdit={onEdit}
-        />
-      ))}
-    </div>
+    <ChatTimeline
+      role="log"
+      aria-label="Telegram messages"
+      className="gap-1.5"
+      layout="bubble"
+      messages={rows}
+      onReply={reply}
+      onReact={react}
+      onEdit={onEdit}
+      onDelete={remove}
+    />
   );
 });
 
 function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown }) {
   const [draft, setDraft] = useState("");
-  const [editing, setEditing] = useState<TelegramMessage | undefined>(undefined);
+  const [editing, setEditing] = useState<{ readonly id: number; readonly text: string } | undefined>(undefined);
   const { conversation, list } = shown;
   const { state } = conversation;
   const row = list.chats.find((one) => one.chat === state.chat);
@@ -575,7 +555,7 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
   const muted = (row?.muteUntil ?? 0) * 1000 > (shown.status?.now ?? 0) || list.state.mutedChats.includes(state.chat);
   const muting = { type: "toggleMute", chat: state.chat, muted: !muted } as const;
   const messages = useMemo(() => [...conversation.messages].reverse(), [conversation.messages]);
-  const startEdit = useCallback((one: TelegramMessage) => { setEditing(one); setDraft(one.text); }, []);
+  const startEdit = useCallback((id: number, text: string) => { setEditing({ id, text }); setDraft(text); }, []);
   const replying = state.replyTo > 0 ? messages.find((one) => one.id === state.replyTo) : undefined;
   const text = draft.trim();
   const sending = editing !== undefined ? { type: "edit", msg: editing.id, text } as const : { type: "send", text } as const;

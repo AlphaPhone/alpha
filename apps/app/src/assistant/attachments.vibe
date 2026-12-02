@@ -44,6 +44,8 @@ export effect function attachToAlpha(source: AttachmentSource, current?: Effect.
 }
 
 module web {
+  import type { Attached } from "./talk.vibe"
+
   /** The file's base64 payload without the data URL wrapper. */
   export function read(file: Blob): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -63,7 +65,7 @@ module web {
 
   /** The file's bytes as an address of this page, given up once the file is; none for a payload that is not base64. */
   function blobOf(file: Attached): string | undefined {
-    let bytes: Uint8Array
+    let bytes: Uint8Array<ArrayBuffer>
     try {
       bytes = Uint8Array.from(atob(file.data), (value) => value.charCodeAt(0))
     } catch {

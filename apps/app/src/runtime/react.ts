@@ -57,7 +57,7 @@ export interface Readable<T> {
 export function useStore<T>(store: Readable<T>): T;
 export function useStore<T, S>(store: Readable<T>, select: (value: T) => S): S;
 export function useStore<T, S>(store: Readable<T>, select?: (value: T) => S): T | S {
-  const read = select === undefined ? store.snapshot : () => select(store.snapshot());
+  const read: () => T | S = select === undefined ? store.snapshot : () => select(store.snapshot());
   return useSyncExternalStore(store.subscribe, read, read);
 }
 

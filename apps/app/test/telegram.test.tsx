@@ -6,7 +6,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
-import { button, choose, closeAll, drawn, fill, goHome, only, open, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, goHome, later, only, open, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
 
@@ -60,6 +60,18 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     const card = () => alpha.runtime.runSync(Effect.map(MessagingBridge, (bridge) => bridge.snapshot().cards.Telegram));
     await vi.waitFor(() => expect(card()).toEqual({ connected: true, unread: 2, mentions: 0, rows: [{ title: "Alex", detail: "Dinner at 7?" }], current: true }));
     expect(waiting.snapshot().get("Telegram")).toBe("2 unread");
+
+    // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
+    await fill("Search Telegram", "Din");
+    await fill("Search Telegram", "Dinner");
+    await later(alpha, 200);
+    expect(world.telegram.searched).toEqual([]);
+    await later(alpha, 300);
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Messages"]')?.textContent).toContain("Dinner at 7?"));
+    expect(world.telegram.searched).toEqual(["dinner"]);
+    await fill("Search Telegram", "");
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Messages"]')).toBeNull());
+    expect(world.telegram.searched).toEqual(["dinner"]);
 
     await press(/^Alex/);
     await vi.waitFor(() => expect(shownText()).toContain("Hi!"));

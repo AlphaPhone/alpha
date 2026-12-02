@@ -49,6 +49,26 @@ pure def telegramChatBehind(listed: int, shown: int): bool = listed > shown
 pure def lawTelegramReadsAgainOnlyForNewer(listed: int, shown: int): bool = telegramChatBehind(listed, shown) implies listed > shown
 ```
 
+### A search goes to the agent once typing pauses, and clearing it shows the chats at once
+
+The phone hands eliza's chat list a search typed into Telegram, and asks
+the agent for the messages that match, only once no key has been typed
+for the [typing pause](../../kit/read.md), and only for the newest thing
+typed, so the agent is not asked again for every key. A cleared search,
+or a filter or folder chosen, shows the chats at once.
+
+```quint
+import read as R from "../../kit/read"
+
+pure def telegramSearchWait(query: str): int = if (query == "") 0 else R::typingPause
+
+pure def telegramSearchGoesOut(typed: int, newest: int, query: str, waited: int): bool =
+  typed == newest and waited >= telegramSearchWait(query)
+
+pure def lawTelegramSearchesOnlyWhatTypingStoppedAt(typed: int, newest: int, query: str, waited: int): bool =
+  telegramSearchGoesOut(typed, newest, query, waited) implies (typed == newest and (query == "" or waited >= R::typingPause))
+```
+
 ## Story: Open Telegram from its notice
 
 > As the owner, when I tap a Telegram notice I want Telegram to open on

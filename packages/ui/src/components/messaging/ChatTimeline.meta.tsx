@@ -1,4 +1,4 @@
-import { expect, fn, userEvent, within } from "storybook/test";
+import { expect, fn, screen, userEvent, within } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
 import type { ChatTimelineProps } from "./ChatTimeline.tsx";
 
@@ -11,7 +11,6 @@ const onOpenThread = fn();
 export const meta: ComponentMeta<ChatTimelineProps> = {
   args: {
     layout: "bubble",
-    quickReaction: "👍",
     messages: [
       {
         id: 1,
@@ -50,7 +49,6 @@ export const meta: ComponentMeta<ChatTimelineProps> = {
   examples: {
     "Compact with a thread": {
       layout: "compact",
-      quickReaction: "thumbsup",
       onOpenThread,
       messages: [
         {
@@ -77,8 +75,12 @@ export const meta: ComponentMeta<ChatTimelineProps> = {
       onEdit.mockClear();
       const canvas = within(canvasElement);
       await userEvent.click(canvas.getByRole("button", { name: "👍, 2" }));
-      await userEvent.click(canvas.getByRole("button", { name: "Edit" }));
-      await expect([onReact.mock.calls, onEdit.mock.calls]).toEqual([[[1, "👍", true]], [[2, "Yes, 3pm in the studio."]]]);
+      const actionsOf = (name: string) => within(canvas.getByRole("article", { name })).getByRole("button", { name: "Message actions" });
+      await userEvent.click(actionsOf("Maya Chen at 09:41"));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "React with Heart" }));
+      await userEvent.click(actionsOf("You at 09:43"));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
+      await expect([onReact.mock.calls, onEdit.mock.calls]).toEqual([[[1, "👍", true], [1, "❤️", true]], [[2, "Yes, 3pm in the studio."]]]);
     },
   },
 };

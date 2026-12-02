@@ -608,6 +608,20 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
         await vi.waitFor(() => expect(world.settings.copied.at(-1)).toBe(plain));
       }
     }
+
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent": an answer tapped twice is sent as the owner's words once.
+    const asked = (await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).turn.send.id;
+    world.ask.nextReplyChunks = ["It is a short walk.\n[CHOICE:maps-share id=maps-share-1]\nYes, share the location of Blue Bottle.=Share location\nNo, do not share it.=Don't share\n[/CHOICE]"];
+    write("How far is Blue Bottle?");
+    await press("Send");
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === asked + 1 && s.turn.reply === "Complete");
+    await until(alpha, runtime, Reply, (s) => s.status === "Settled");
+    await drawn(() => vi.waitFor(() => expect(button("Share location")).toBeDefined()));
+    const share = button("Share location");
+    act(() => { share?.click(); share?.click(); });
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === asked + 2 && s.turn.reply === "Complete");
+    await until(alpha, runtime, Chats, (s) => s.answered.includes("maps-share-1"));
+    expect(world.ask.said.filter((words) => words === "Yes, share the location of Blue Bottle.")).toHaveLength(1);
   });
 
   // spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/chats.md, "Story: Open a message that search found"

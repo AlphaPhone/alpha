@@ -5,7 +5,7 @@ import {
   type SlackScreenEvent, type SlackSearchPage, type SlackSection, type SlackSectionName, type SlackSendOutcome, type SlackUserView,
 } from "@elizaos/plugin-slack-client"
 import { Machine as Shell, canOpenView, showing } from "../../gen/app__shell.effect.vibe"
-import { retiredSlackSignIn, slackHandsBack, slackNoticeOpens, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
+import { retiredSlackSignIn, slackHandsBack, slackNoticeOpens, slackSearchGoesOut, slackSearchWait, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, type MessagingHomeCardSnapshot } from "../messaging/bridge.vibe"
 import { Agent, AgentNoticeTaps, Device, type MessagingSlot, type NoticeLink, Vault, agentHttp, agentOrigin, authorizeSlack, cancelSlackAuthorization } from "../platform/index.vibe"
@@ -70,6 +70,8 @@ export service SlackDesk {
   act(event: SlackScreenEvent): void!!
   /** The screen's number for the workspace, conversation or thread the agent names `id`. */
   numberOf(kind: "workspace" | "channel" | "thread", id: string): number
+  /** The id the agent names for the screen's number `number` of a workspace, conversation or thread, once one was given. */
+  idOf(kind: "workspace" | "channel" | "thread", number: number): string | undefined
   accountShown(): SlackAccountView | undefined
   connect(): void!!
   /** Stop waiting for a sign-in the owner left in the browser, so that Slack can be connected again. */
@@ -196,9 +198,6 @@ function cardOf(connected: boolean, pages: readonly (readonly SlackConversationV
   }
 }
 
-/** How long a search waits for the owner to stop typing before it asks Slack. */
-const searchPause = "400 millis"
-
 const made = effect {
   const screen = try SlackScreenMachine
   const http = Layer.provide(agentHttp, Layer.succeed(Agent, try Agent))
@@ -266,9 +265,11 @@ const made = effect {
     const account = accountOf(fx.workspace)
     if (account === undefined) return
     switch (fx.tag) {
+      // spec/app/slack/index.md, "A search goes to the agent once typing pauses, and clearing it shows the conversations at once"
       case "ListSlackConversations": {
-        if (fx.query !== "") try Effect.sleep(searchPause)
-        if (shown.get().screen.listTicket !== fx.ticket) return
+        const wait = slackSearchWait(fx.query)
+        if (wait > 0) try Effect.sleep(wait)
+        if (!slackSearchGoesOut(fx.ticket, shown.get().screen.listTicket, fx.query, wait)) return
         const page = client.conversations(account, sectionNames[fx.section], fx.query) catch () => undefined
         const found = fx.query === "" ? undefined : client.search(account, fx.query) catch () => undefined
         if (shown.get().screen.listTicket !== fx.ticket) return
@@ -367,6 +368,7 @@ const made = effect {
       try carry(try sent(event))
     },
     numberOf: (kind, id) => (kind === "workspace" ? workspaces : kind === "channel" ? channels : threads).of(id),
+    idOf: (kind, number) => (kind === "workspace" ? workspaces : kind === "channel" ? channels : threads).id(number),
     accountShown: shownAccount,
     connect,
     effect stopJoining() {
