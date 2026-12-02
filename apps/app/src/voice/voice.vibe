@@ -19,7 +19,7 @@ import { Talk, type Attached, type DraftSeat } from "../assistant/talk.vibe"
 import type { MessageSmsRequest } from "../messages/agent-sim.vibe"
 import { SystemSettings, classifyVoiceFault, interruptedByCall, refusedForFunds, type NativePageSpeech, type VoiceEvent, type VoicePreview, VoiceBridge } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
-import { type Job, Time, answer, applying, contained, due, following, hearing, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
+import { type Job, Time, answer, applying, contained, due, filledStore, following, hearing, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { signedIn } from "./account.vibe"
 import { replyBlocks } from "../assistant/words.ts"
@@ -1076,8 +1076,8 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
       const prepare = (try VoiceWords).memory.prepareInterim
       const preview = prepare === undefined ? undefined : try prepare(session)
       return effect {
-        try bridge.openMic(session, network, preview)
-        return { type: "micOpened", session } as Voice.Event
+        const duplex = try bridge.openMic(session, network, preview)
+        return { type: "micOpened", session, duplex } as Voice.Event
       } catch effect (failure) => {
         preview?.retire()
         if (interruptedByCall(failure.cause)) {
@@ -1374,7 +1374,7 @@ function stored(key: string, start?: Voice.Voice) {
   return Layer.unwrap(effect {
     const store = try KeyValueStore.KeyValueStore
     const current = store.get(key) catch () => undefined
-    if (current !== undefined) return Voice.stored(key, start)
+    if (current !== undefined) return Layer.provide(Voice.stored(key, start), filledStore(key, (kept) => ({ ...Voice.initial, ...kept }), Voice.parseState))
     const earlier = store.get("alpha/app/voice/index@2") catch () => undefined
     const raw = earlier ?? (store.get("alpha/app/voice/index@1") catch () => undefined)
     const old = raw === undefined ? undefined : rememberedVoice(raw)
