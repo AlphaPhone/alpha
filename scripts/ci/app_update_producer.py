@@ -1,6 +1,7 @@
 """Admit the reviewed producer route and the immutable GitHub candidate archive."""
 import argparse
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 import hashlib
 import http.client
 from io import BytesIO
@@ -429,6 +430,32 @@ def release_artifact(run, artifact_id, name, members, expected_digest=None):
     return files, {"artifactId": meta["id"], "digest": digest, "run": run["id"], "attempt": run["run_attempt"]}
 
 
+def release_archive_marker(job, log, action, marker):
+    name = re.compile(rf"Run actions/{action}-artifact@[\w.-]+")
+    steps = [step for step in job["steps"]
+             if step["conclusion"] == "success" and matches(name, step["name"])]
+    require(len(steps) == 1, f"Expected one successful publication artifact {action} step")
+    step = steps[0]
+    start = datetime.fromisoformat(step["started_at"])
+    end = datetime.fromisoformat(step["completed_at"]) + timedelta(seconds=1)
+    heading = f"##[group]{step['name']}"
+    in_step, groups = False, 0
+    found = []
+    for line in log.splitlines():
+        stamp, _, message = line.removeprefix("\ufeff").partition(" ")
+        if message.startswith("##[group]Run ") or message in ("Post job cleanup.", "##[group]Post job cleanup."):
+            in_step = message == heading
+            if in_step:
+                require(start <= datetime.fromisoformat(stamp) < end, "Artifact action heading is outside its step")
+                groups += 1
+        match = marker.fullmatch(message) if in_step else None
+        if match:
+            require(start <= datetime.fromisoformat(stamp) < end, "Artifact marker is outside its step")
+            found.append(match.groups())
+    require(groups == len(found) == 1, f"Expected one original publication artifact {action} marker")
+    return found[0]
+
+
 def publication_inputs(run_id, attempt, directory):
     original = launcher_run(run_id, attempt, "workflow_dispatch", "failure")
     release_ancestor(original["head_sha"], os.environ["GITHUB_SHA"])
@@ -451,18 +478,17 @@ def publication_inputs(run_id, attempt, directory):
     approvals = gh_json(f"repos/{REPOSITORY}/actions/runs/{run_id}/approvals")
     require(any(a["state"] == "approved" and any(e["name"] == "release" for e in a["environments"])
                 for a in approvals), "Original protected release approval is missing")
-    log = subprocess.run(["gh", "run", "view", "--repo", REPOSITORY, "--job", str(job["id"]), "--log"],
+    log = subprocess.run(["gh", "api", f"repos/{REPOSITORY}/actions/jobs/{job['id']}/logs"],
                          check=True, capture_output=True, text=True, timeout=180).stdout
-    step = r"^publish\tRun actions/{}-artifact@[\w.-]+\t[0-9T:.Z-]+ "
-    delivery_ids = re.findall(step.format("download") + r"- release-delivery-([1-9]\d*)-([1-9]\d*) "
-                              r"\(ID: ([1-9]\d*), Size: [0-9]+, Expected Digest: (sha256:[0-9a-f]{64})\)$", log, re.M)
-    ledger_ids = re.findall(step.format("upload") + r"Artifact release-ledger\.zip successfully finalized\. Artifact ID ([1-9]\d*)$", log, re.M)
-    require(len(delivery_ids) == len(ledger_ids) == 1, "Expected one original consumed delivery and one archived ledger")
-    delivery_id, delivery_attempt, artifact_id, digest = delivery_ids[0]
+    delivery_id, delivery_attempt, artifact_id, digest = release_archive_marker(job, log, "download", re.compile(
+        r"- release-delivery-([1-9]\d*)-([1-9]\d*) \(ID: ([1-9]\d*), Size: [0-9]+, "
+        r"Expected Digest: (sha256:[0-9a-f]{64})\)"))
+    ledger_id, = release_archive_marker(job, log, "upload", re.compile(
+        r"Artifact release-ledger\.zip successfully finalized\. Artifact ID ([1-9]\d*)"))
     delivery = launcher_run(delivery_id, delivery_attempt, "workflow_dispatch")
     release_job(delivery, "deliver", "success")
     release_ancestor(delivery["head_sha"], original["head_sha"])
-    ledger, publication_pin = release_artifact(original, ledger_ids[0], "release-ledger",
+    ledger, publication_pin = release_artifact(original, ledger_id, "release-ledger",
                                                ["run.json", "upstream.json", "alpha-update-stable.json"])
     signed, delivery_pin = release_artifact(delivery, artifact_id, f"release-delivery-{delivery_id}-{delivery_attempt}",
                                             ["run.json", "upstream.json", "receipt.json", "private-storage-receipt.json"], digest)
