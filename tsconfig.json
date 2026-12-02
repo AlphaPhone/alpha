@@ -4,17 +4,11 @@
     "erasableSyntaxOnly": true,
     "types": [
       "node"
-    ],
-    "paths": {
-      "vibestack/machine": [
-        "./vibestack/machine.ts"
-      ]
-    }
+    ]
   },
   "include": [
     "vibestack",
-    "gen/*.ts",
-    "gen/*.vibe"
+    "gen/*.ts"
   ],
   "exclude": [
     "vibestack/examples",
