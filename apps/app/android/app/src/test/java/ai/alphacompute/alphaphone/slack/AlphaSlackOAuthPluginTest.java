@@ -1,6 +1,7 @@
 // spec/app/slack/index.md, "Android brings the owner back to the Slack surface that opened consent"; spec/app/slack/index.md, "When Slack hands its sign-in to Slack's own app, the launcher opens the waiting consent again once"
 package ai.alphacompute.alphaphone.slack;
 
+import java.lang.ref.Reference;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -171,6 +172,7 @@ public class AlphaSlackOAuthPluginTest {
    assertEquals(activity.getComponentName(), Shadows.shadowOf(carrier).getNextStartedActivity().getComponent());
    assertEquals("sample", call.answer.getString("code"));
    assertEquals(1, call.settlements);
+   Reference.reachabilityFence(plugin);
   }
  }
 
