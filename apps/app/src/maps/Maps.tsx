@@ -127,18 +127,7 @@ function lineOf(way: Way): ReadonlyArray<ReturnType<typeof degreesOf>> {
 /** Where the world map first stands: North America, as develop opens it, a little closer on the provider's raster tiles. */
 const openings = { raster: { at: { lat: 45, lng: -98 }, zoom: 2 }, vector: { at: { lat: 45, lng: -98 }, zoom: 2.4 } } as const;
 
-type Tiles = NonNullable<Extract<Coverage, { available: true }>["tiles"]>;
-type RasterStyle = Extract<MapStyle, { kind: "raster" }>;
 const worldMap: MapStyle = { kind: "vector", url: worldStyle };
-const rasters = new WeakMap<Tiles, RasterStyle>();
-/** The provider's raster style for `tiles`, made once per coverage, so the map keeps one style while Maps renders for anything else. */
-function rasterOf(tiles: Tiles, tile: RasterStyle["tile"]): RasterStyle {
-  const known = rasters.get(tiles);
-  if (known !== undefined) return known;
-  const style: RasterStyle = { kind: "raster", tileSize: tiles.tileSize, minZoom: tiles.minZoom, maxZoom: tiles.maxZoom, tile };
-  rasters.set(tiles, style);
-  return style;
-}
 
 /** develop's 24px stroke icon of each manoeuvre a provider names; a step with none goes straight on. */
 const manoeuvres: Record<string, string> = {
@@ -302,6 +291,15 @@ function useMapInputs(runtime: MapsRuntime, { state, can, send }: Screen, store:
   const searching = state !== undefined && mode(state) === "Search";
   const results = state?.results ?? 0;
   const place = state?.place ?? 0;
+  const coverage = state === undefined ? undefined : coverageOf(state, store);
+  const tiles = coverage?.available ? coverage.tiles : undefined;
+  const basemap = state?.link.basemap;
+  const style = useMemo<MapStyle>(
+    () => basemap === "Cloud" && tiles !== undefined
+      ? { kind: "raster", tileSize: tiles.tileSize, minZoom: tiles.minZoom, maxZoom: tiles.maxZoom, tile: (z, x, y, signal) => runtime.runPromise(tile(z, x, y, signal)) }
+      : worldMap,
+    [basemap, tiles, runtime],
+  );
   const pins = useMemo(() => pinsOf(store, seen, searching, results, place), [store, seen, searching, results, place]);
   const here = useMemo(() => seen.here === undefined ? undefined : degreesOf(seen.here.at), [seen.here]);
   const following = state !== undefined && followsThePhone(state) && seen.here !== undefined;
@@ -323,7 +321,7 @@ function useMapInputs(runtime: MapsRuntime, { state, can, send }: Screen, store:
       onMenu: (at) => sent({ type: "menuPin", lat: Math.round(at.lat * 1e6), lng: Math.round(normalizeLng(at.lng) * 1e6) }),
     } satisfies Partial<MapViewProps>;
   }, [runtime, can, send]);
-  return { pins, here, following, compass, mapEvents };
+  return { pins, here, following, compass, mapEvents, style, coverage, tiles };
 }
 
 /**
@@ -341,7 +339,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const { launcher, visible } = useCanvas(alpha.runtime, canvasOf, shallow).state;
   const { state, can, send } = screen;
   const setTyped = (text: string) => setField({ text, query: state?.query ?? "" });
-  const { pins, here, following, compass, mapEvents } = useMapInputs(runtime, screen, store, seen);
+  const { pins, here, following, compass, mapEvents, style, coverage, tiles } = useMapInputs(runtime, screen, store, seen);
   if (screen.cause) return <Alert variant="destructive" className="m-4">Couldn't open Maps</Alert>;
   const info = credits.state;
   if (!state || !info) return null;
@@ -349,13 +347,8 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const now = mode(state);
   const spot: Spot | undefined = store.spot(state.place);
   const way = store.way(state.trip.route, state.chosen);
-  const coverage = coverageOf(state, store);
-  const tiles = coverage?.available ? coverage.tiles : undefined;
   const googleMapMissing = state.link.google && tiles === undefined;
   const { saved, kept } = savedPlaces(state, store);
-  const style = state.link.basemap === "Cloud" && tiles !== undefined
-    ? rasterOf(tiles, (z, x, y, signal) => runtime.runPromise(tile(z, x, y, signal)))
-    : worldMap;
   const submit = () => {
     const at = pointIn(typed);
     if (at !== undefined && can({ type: "pinAt", lat: at.lat, lng: at.lng })) return void send({ type: "pinAt", lat: at.lat, lng: at.lng });

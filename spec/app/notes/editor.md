@@ -244,7 +244,7 @@ pure def saved(e: Editor, ticket: int, verdict: Verdict, revision: int, id: int,
   val landed = { ...D::land(e.draft), base: revision }
   if (verdict == Landed)
     { ...e, draft: landed, failed: false, note: if (e.fresh) id else e.note, fresh: false, made: 0, folder: 0,
-      full: e.full and D::unsaved(landed) }
+      full: e.full and D::unsaved(landed), keepAt: if (D::unsaved(landed)) e.keepAt else 0 }
   else if (verdict == Collided) { ...e, draft: D::collide(e.draft, revision), failed: false, asked: false, binning: false, pinning: Unasked }
   else if (verdict == Gone) { ...e, draft: D::interrupt(e.draft), gone: true, failed: false, asked: false, binning: false, pinning: Unasked }
   else { ...e, draft: D::interrupt(e.draft), failed: true, asked: false, binning: false, pinning: Unasked }
@@ -263,7 +263,7 @@ pure def keepMine(e: Editor, by: Actor): Editor = { ...e, draft: D::keepMine(e.d
 pure def canTakeSaved(e: Editor, by: Actor): bool =
   by == Owner and D::canChoose(e.draft) and not(e.unreadable) and not(e.gone) and not(e.fresh)
 
-pure def takeSaved(e: Editor, by: Actor): Editor = { ...e, draft: D::takeSaved(e.draft), full: false }
+pure def takeSaved(e: Editor, by: Actor): Editor = { ...e, draft: D::takeSaved(e.draft), full: false, keepAt: 0 }
 ```
 
 ### When the note was deleted meanwhile, only the owner keeps the draft as a new note or discards it
@@ -332,7 +332,7 @@ saved. Closing forgets a share, a deletion or a pin the owner asked for.
 ```quint
 pure def canClose(e: Editor): bool = e.showing and not(e.deleting)
 
-pure def close(e: Editor): Editor = if (D::unsaved(e.draft)) { ...e, showing: false, asked: false, binning: false, pinning: Unasked } else letGo(e.owner, e)
+pure def close(e: Editor): Editor = if (D::unsaved(e.draft)) { ...e, showing: false, asked: false, binning: false, pinning: Unasked, keepAt: 0 } else letGo(e.owner, e)
 ```
 
 ### Only the owner discards an unsaved draft, or a new note open in the editor, and never one being saved
@@ -688,7 +688,7 @@ pure def canRestart(e: Editor, by: Actor): bool = by == Phone
 
 pure def restart(e: Editor, readable: bool, by: Actor): Editor =
   if (D::unsaved(e.draft))
-    { ...e, showing: false, full: false, unreadable: e.unreadable or not(readable) or e.full, asked: false, binning: false, pinning: Unasked,
+    { ...e, showing: false, full: false, unreadable: e.unreadable or not(readable) or e.full, asked: false, binning: false, pinning: Unasked, keepAt: 0,
       draft: if (e.draft.sync == D::Saving) D::interrupt(e.draft) else e.draft }
   else letGo(e.owner, e)
 

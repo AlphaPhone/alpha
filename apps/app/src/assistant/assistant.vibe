@@ -2328,14 +2328,19 @@ const sendsWaiting = new WeakSet<object>()
  * mark never races it. A second press while the first waits, which Send still offered, sends nothing more: it would
  * otherwise take the field the first had just cleared as its message, and write that empty text over the first's.
  */
-export effect function holdAndSend(hold: Composer.Event): void!!(Composer.Machine | Talk) {
+export effect function holdAndSend(): void!!(Composer.Machine | Conversation.Machine | Talk) {
   const composer = try Composer.Machine
+  const conversation = try Conversation.Machine
   const { board } = try Talk
   if (sendsWaiting.has(board)) return
   sendsWaiting.add(board)
   try Effect.ensuring(effect {
+    const starting = (try composer.get()).binding
     try Stream.runHead(Stream.filter(composer.changes, (writing) => writing.draft.sync !== "Saving"))
-    if (!Composer.enabled(try composer.get(), hold)) return
+    const current = try composer.get()
+    if (current.binding.owner !== starting.owner || current.binding.conversation !== starting.conversation) return
+    const hold: Composer.Event = { type: "hold", askable: Conversation.askable(try conversation.get()) }
+    if (!Composer.enabled(current, hold)) return
     const text = board.snapshot().typed
     board.hold(text)
     board.type("")

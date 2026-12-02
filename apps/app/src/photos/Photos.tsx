@@ -225,7 +225,6 @@ type Library = ReturnType<typeof useLibrary>;
 type Bin = ReturnType<typeof useTrash>;
 type Opener = Pick<ReturnType<typeof useViewer>, "can" | "send">;
 
-/** What the grid asks of the library, kept the same between renders so the grid redraws only when what it shows changes. */
 /** The sheet that names a new album or renames one: typing re-renders only this sheet, never Photos under it. */
 function AlbumNameSheet({ title, start, outcome, can, save, cancel }: {
   readonly title: string;
@@ -248,6 +247,7 @@ function AlbumNameSheet({ title, start, outcome, can, save, cancel }: {
   );
 }
 
+/** What the grid asks of the library, kept the same between renders so the grid redraws only when what it shows changes. */
 function useGridActions({ library, trash, viewer, inTrash, selection, ids, secure, secureItems }: {
   readonly library: Library;
   readonly trash: Bin;

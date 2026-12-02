@@ -1,5 +1,5 @@
 import type { ManagedRuntime } from "effect";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { stamped } from "./reactor.vibe";
 import { Time } from "./time.vibe";
 
@@ -61,6 +61,13 @@ export function useStore<T, S>(store: Readable<T>, select?: (value: T) => S): T 
   return useSyncExternalStore(store.subscribe, read, read);
 }
 
+type TypedStore = {
+  pending: number;
+  typed: string;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly notify: () => void;
+};
+
 /**
  * A text field over machine state: what was typed shows at once, and the machine's own text shows again once every
  * edit sent from here has been answered. A machine answers after the change event that sent it, so a field that
@@ -70,19 +77,33 @@ export function useStore<T, S>(store: Readable<T>, select?: (value: T) => S): T 
  * when the machine's text is not what the field already shows, as when the rules normalize or refuse it.
  */
 export function useTyped(value: string, send: (text: string) => Promise<unknown> | undefined): readonly [string, (text: string) => void] {
-  const field = useRef({ pending: 0, shown: value });
-  const [typed, setTyped] = useState(value);
-  field.current.shown = value;
+  const [store] = useState<TypedStore>(() => {
+    const listeners = new Set<() => void>();
+    return {
+      pending: 0,
+      typed: value,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+      notify: () => {
+        for (const listener of listeners) listener();
+      },
+    };
+  });
+  const read = () => (store.pending > 0 ? store.typed : value);
+  const shown = useSyncExternalStore(store.subscribe, read, read);
   const settle = () => {
-    field.current.pending -= 1;
-    if (field.current.pending === 0) setTyped((was) => (was === field.current.shown ? was : field.current.shown));
+    store.pending -= 1;
+    if (store.pending === 0) store.notify();
   };
   const type = (text: string) => {
     const sent = send(text);
     if (sent === undefined) return;
-    field.current.pending += 1;
-    setTyped(text);
+    store.pending += 1;
+    store.typed = text;
+    store.notify();
     void sent.then(settle, settle);
   };
-  return [field.current.pending > 0 ? typed : value, type] as const;
+  return [shown, type] as const;
 }

@@ -1806,6 +1806,18 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await drawn(() => vi.waitFor(() => expect(lines()).toContain("You said: Book a table")));
     await until(alpha, runtime, Composer, (s) => s.away === "Free" && s.draft.sync === "Kept");
     expect([world.ask.said, composerText()]).toEqual([["First", "Book a table"], ""]);
+    const blocked = Promise.withResolvers<void>();
+    world.ask.beforeDraftExchange = () => blocked.promise;
+    write("Hold on");
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Saving" && s.editor.text);
+    act(() => { button("Send")?.click(); });
+    const before = await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()));
+    await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.send({ ...before.context, type: "look", sensitive: true })));
+    await until(alpha, runtime, Conversation, (s) => s.context.sensitive);
+    delete world.ask.beforeDraftExchange;
+    await drawn(() => blocked.resolve());
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
+    expect([world.ask.said, composerText()]).toEqual([["First", "Book a table"], "Hold on"]);
   });
 
   // spec/app/assistant/composer.md, "A send holds the message: the composer clears, and the slot is marked as sending before anything is asked"; spec/app/assistant/composer.md, "Story: Send what I wrote"

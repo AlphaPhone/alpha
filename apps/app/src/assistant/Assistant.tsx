@@ -488,7 +488,6 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const quoted = quotedLine === undefined ? undefined : quotedWords(quotedLine);
   if (conversation.cause || chats.cause || composer.cause || reply.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Ask Alpha</Alert>;
   if (!talking || !shown || !writing || search.state === undefined) return null;
-  const hold = { type: "hold", askable: askable(talking) } as const;
   const startNew = { type: "start", ...freedom(inFlight(talking.turn), false, 0) } as const;
   const newChat = shown.chosen === 0;
   const sends = askable(talking) ? writing.sendsWhenAskable : writing.sendsWhenNot;
@@ -514,7 +513,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
       void runtime.runPromise(startAndSend(startNew));
       return;
     }
-    void runtime.runPromise(holdAndSend(hold));
+    void runtime.runPromise(holdAndSend());
   };
   const view = talking.context.showing.tag === "App" ? talking.context.showing.view : "Home";
   const full = assistantDetent === "Full";
