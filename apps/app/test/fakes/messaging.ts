@@ -99,8 +99,9 @@ export function agentNotices(scene: NoticeTapsScene): Faked {
     return {
       pendingTap: () => Promise.resolve(scene.pending ?? {}),
       consumeTap: ({ token }: { token: string }) => {
-        if (scene.pending?.token === token) scene.pending = undefined;
-        return Promise.resolve();
+        const taken = scene.pending?.token === token;
+        if (taken) scene.pending = undefined;
+        return Promise.resolve({ taken });
       },
     };
   };
