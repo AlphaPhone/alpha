@@ -78,7 +78,7 @@ type MessageBodySegment =
   | { readonly kind: "text"; readonly value: string; readonly key: number }
   | { readonly kind: "link"; readonly value: string; readonly href: string; readonly key: number };
 
-const MESSAGE_LINK_PATTERN = /https?:\/\/[^\s<>]+/giu;
+const MESSAGE_LINK_PATTERN = /https?:\/\/[^\s<>|]+/giu;
 
 function trimUrlToken(candidate: string): string {
   let clean = candidate.replace(/[.,!?;:]+$/u, "");
