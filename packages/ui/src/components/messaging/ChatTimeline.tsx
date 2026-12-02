@@ -23,6 +23,10 @@ export type ChatTimelineMessage = {
   quoteSender?: string | undefined;
   /** Excerpt of the quoted message this one replies to. */
   quoteExcerpt?: string | undefined;
+  /** Id of the quoted message; with `onJumpToQuote`, the quote jumps to it. */
+  quoteId?: number | undefined;
+  /** Marks the message the reader just jumped to. */
+  highlighted?: boolean | undefined;
   /** Aggregated reactions on the message. */
   reactions: ReadonlyArray<MessageReaction>;
   /** Number of thread replies; a thread footer shows only when given. */
@@ -31,7 +35,7 @@ export type ChatTimelineMessage = {
   lastReplyTime?: string | undefined;
   /** Offers the reply action. */
   canReply: boolean;
-  /** Offers the quick reaction and lets reaction chips toggle. */
+  /** Offers the quick reactions and lets reaction chips toggle. */
   canReact: boolean;
   /** Offers the edit action. */
   canEdit: boolean;
@@ -40,7 +44,7 @@ export type ChatTimelineMessage = {
 };
 
 /** What the timeline asks of its app, by message id. Pass stable functions so unchanged rows are not drawn again. */
-export type ChatTimelineHandlers = {
+type ChatTimelineHandlers = {
   /** Starts a reply to the message. */
   onReply: (id: number) => void;
   /** Adds (`add`) or removes the current user's `emoji` reaction. */
@@ -51,6 +55,8 @@ export type ChatTimelineHandlers = {
   onDelete: (id: number) => void;
   /** Opens the message's thread. */
   onOpenThread?: ((id: number) => void) | undefined;
+  /** Jumps to the quoted message `id`, written by `sender`. */
+  onJumpToQuote?: ((id: number, sender: string) => void) | undefined;
 };
 
 export type ChatTimelineProps = Omit<ComponentProps<"div">, "children"> & ChatTimelineHandlers & {
@@ -58,11 +64,9 @@ export type ChatTimelineProps = Omit<ComponentProps<"div">, "children"> & ChatTi
   layout: "bubble" | "compact";
   /** Messages in display order. */
   messages: ReadonlyArray<ChatTimelineMessage>;
-  /** Emoji the quick React action toggles. */
-  quickReaction: string;
 };
 
-type ItemProps = ChatTimelineMessage & ChatTimelineHandlers & { layout: "bubble" | "compact"; quickReaction: string };
+type ItemProps = ChatTimelineMessage & ChatTimelineHandlers & { layout: "bubble" | "compact" };
 
 const itemContainment = "[contain-intrinsic-size:auto_4rem] [content-visibility:auto] focus-within:[content-visibility:visible]";
 
@@ -89,7 +93,6 @@ function sameItem(a: ItemProps, b: ItemProps): boolean {
 
 const ChatTimelineItem = memo(function ChatTimelineItem({
   layout,
-  quickReaction,
   id,
   sender,
   own,
@@ -99,6 +102,8 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
   edited,
   quoteSender,
   quoteExcerpt,
+  quoteId,
+  highlighted,
   reactions,
   replyCount,
   lastReplyTime,
@@ -111,10 +116,13 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
   onEdit,
   onDelete,
   onOpenThread,
+  onJumpToQuote,
 }: ItemProps) {
-  const quickReacted = reactions.some((item) => (item.value ?? item.emoji) === quickReaction && item.reacted === true);
+  const react = (emoji: string) => { onReact(id, emoji, !reactions.some((item) => (item.value ?? item.emoji) === emoji && item.reacted === true)); };
   return (
     <MessageItem
+      data-message-id={id}
+      tabIndex={-1}
       layout={layout}
       className={itemContainment}
       sender={sender}
@@ -123,23 +131,21 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
       time={time}
       body={body}
       edited={edited}
-      replyTo={quoteSender === undefined ? undefined : { sender: quoteSender, excerpt: quoteExcerpt ?? "" }}
+      highlighted={highlighted ?? false}
+      replyTo={quoteSender === undefined ? undefined : {
+        sender: quoteSender,
+        excerpt: quoteExcerpt ?? "",
+        ...(quoteId === undefined || onJumpToQuote === undefined ? {} : { onJump: () => { onJumpToQuote(quoteId, quoteSender); } }),
+      }}
       onReply={canReply ? () => { onReply(id); } : undefined}
-      onReact={canReact ? () => { onReact(id, quickReaction, !quickReacted); } : undefined}
+      onReact={canReact ? react : undefined}
       onEdit={canEdit ? () => { onEdit(id, body); } : undefined}
       onDelete={canRemove ? () => { onDelete(id); } : undefined}
       thread={replyCount === undefined || onOpenThread === undefined
         ? undefined
         : { replyCount, lastReplyTime, onOpen: () => { onOpenThread(id); } }}
       reactions={reactions.length > 0 ? (
-        <ReactionBar
-          reactions={reactions}
-          onToggle={(emoji) => {
-            if (!canReact) return;
-            const found = reactions.find((item) => (item.value ?? item.emoji) === emoji);
-            onReact(id, emoji, !(found?.reacted ?? false));
-          }}
-        />
+        <ReactionBar reactions={reactions} onToggle={canReact ? react : undefined} />
       ) : undefined}
     />
   );
@@ -152,12 +158,12 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
 export const ChatTimeline = memo(function ChatTimeline({
   layout,
   messages,
-  quickReaction,
   onReply,
   onReact,
   onEdit,
   onDelete,
   onOpenThread,
+  onJumpToQuote,
   className,
   ...props
 }: ChatTimelineProps) {
@@ -168,12 +174,12 @@ export const ChatTimeline = memo(function ChatTimeline({
           key={message.id}
           {...message}
           layout={layout}
-          quickReaction={quickReaction}
           onReply={onReply}
           onReact={onReact}
           onEdit={onEdit}
           onDelete={onDelete}
           onOpenThread={onOpenThread}
+          onJumpToQuote={onJumpToQuote}
         />
       ))}
     </div>

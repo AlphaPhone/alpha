@@ -21,6 +21,7 @@ import calendar from "../src/calendar/index.tsx";
 import { kept } from "../src/calendar/editor.vibe";
 import home from "../src/home/index.tsx";
 import { agentOpen } from "../src/notes/agent.vibe";
+import { NoteContent } from "../src/notes/content.vibe";
 import { reviewNoteSchedule } from "../src/notes/calendar.vibe";
 import notes from "../src/notes/index.tsx";
 import { clock, dated, preview } from "../src/notes/present.ts";
@@ -346,6 +347,16 @@ describe("Notes", () => {
     // spec/app/notes/editor.md, "The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background"
     await fill("Title", "Enclave launch plan");
     await until(alpha, runtime, Editor, (s) => s.draft.sync === "Edited");
+    await hardware("home");
+    await until(alpha, runtime, Editor, (s) => !s.showing && waiting(s));
+    const content = runtime.runSync(NoteContent);
+    const kept = await runtime.runPromise(content.rawDraft(content.snapshot().collection.owner));
+    expect(JSON.parse(kept ?? "{}")).toMatchObject({ id: "enclave", title: "Enclave launch plan" });
+    await drawn(() => runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
+    await control("Reopen");
+    await press("Reopen");
+    await until(alpha, runtime, Editor, (s) => s.showing && s.draft.sync === "Edited");
+    expect(editorTitle()).toBe("Enclave launch plan");
 
     // spec/app/notes/editor.md, "A save lands, finds a newer revision, finds the note deleted, or fails, and only the phone's answer to the last save counts"
     await press("Done");

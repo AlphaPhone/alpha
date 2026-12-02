@@ -7,7 +7,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { createShelf } from "../src/runtime/index.vibe";
 import { TelegramDesk, type TelegramShown } from "../src/telegram/desk.vibe";
 import { TelegramScreen } from "../src/telegram/Telegram.tsx";
-import { button, choose, closeAll, drawn, fill, only, open, press, shownText, underAct } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, later, only, open, press, shownText, underAct } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 
 underAct();
@@ -75,7 +75,9 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
     await press("All");
     await vi.waitFor(() => expect(shownText()).toContain("Remember milk"));
 
+    // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
     await fill("Search Telegram", "milk");
+    await later(alpha, 300);
     await vi.waitFor(() => expect(document.querySelector('ul[aria-label="Messages"]')?.textContent).toContain("Saved Messages"));
     await fill("Search Telegram", "");
     await vi.waitFor(() => expect(button(/^Saved Messages/)).toBeDefined());
@@ -158,7 +160,7 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
       chat: () => Effect.void,
       step: () => Effect.void,
       signOut: () => Effect.void,
-      searchMessages: () => Effect.void,
+      search: () => Effect.void,
       findPerson: () => Effect.void,
       approve: () => Effect.void,
       decline: () => Effect.void,

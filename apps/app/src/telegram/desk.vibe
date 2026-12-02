@@ -4,7 +4,7 @@ import {
   type ChatListScreen, type ChatListView, type ConversationScreen, type ConversationView, type Person, type Proposal, type SearchPage, type Status, type TelegramAccountClient, type Told,
 } from "@elizaos/plugin-telegram-client"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { retiredTelegramSignIn, telegramChatBehind, telegramNoticeOpens, telegramOffered, telegramShowsChats } from "../../gen/app__telegram.effect.vibe"
+import { retiredTelegramSignIn, telegramChatBehind, telegramNoticeOpens, telegramOffered, telegramSearchGoesOut, telegramSearchWait, telegramShowsChats } from "../../gen/app__telegram.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot } from "../messaging/bridge.vibe"
 import { Agent, Device, type MessagingSlot, type NoticeLinkFor, type Reached, Vault, agentRoute } from "../platform/index.vibe"
@@ -42,7 +42,8 @@ export service TelegramDesk {
   chat(event: ConversationMachine.Event): void!!
   step(step: TelegramStep): void!!
   signOut(): void!!
-  searchMessages(text: string): void!!
+  /** Search the chats and messages for what the owner typed, once typing pauses. */
+  search(text: string): void!!
   findPerson(name: string): void!!
   approve(): void!!
   decline(): void!!
@@ -80,6 +81,8 @@ const made = effect {
   const shown = createShelf<TelegramShown>({
     status: undefined, absent: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, person: undefined, missing: false,
   })
+
+  let typed = 0
 
   effect function show(patch: Partial<TelegramShown>): void!! {
     shown.set({ ...shown.get(), ...patch, list: try lists.view(), conversation: try chats.view() })
@@ -128,6 +131,7 @@ const made = effect {
     shown,
     listCan: (event) => ChatListMachine.enabled(shown.get().list.state, event),
     effect list(event) {
+      if (event.type === "search" || event.type === "chooseFilter") typed += 1
       try lists.send(event)
       try show({})
     },
@@ -154,9 +158,24 @@ const made = effect {
       const status = client.signOut() catch () => undefined
       if (status !== undefined) try took(status)
     },
-    effect searchMessages(text) {
-      const found = text.trim() === "" ? undefined : client.search(text.trim()) catch () => undefined
-      try show({ found })
+    // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
+    effect search(text) {
+      typed += 1
+      const mine = typed
+      const query = text.trim()
+      const wait = telegramSearchWait(query)
+      if (wait > 0) try Effect.sleep(wait)
+      if (!telegramSearchGoesOut(mine, typed, query, wait)) return
+      const searching = { type: "search", query } as const
+      const listed = effect {
+        if (ChatListMachine.enabled(shown.get().list.state, searching)) try lists.send(searching)
+        try show({})
+      }
+      const matched = effect {
+        const found = query === "" ? undefined : client.search(query) catch () => undefined
+        if (mine === typed) try show({ found })
+      }
+      try Effect.all([listed, matched], { concurrency: "unbounded" })
     },
     effect findPerson(name) {
       const person = name.trim() === "" ? undefined : client.resolve(name.trim()) catch () => undefined

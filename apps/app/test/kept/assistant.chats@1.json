@@ -1,10 +1,10 @@
 {
   "key": "alpha/app/assistant/chats@1",
   "spec": "spec/app/assistant/chats.md",
-  "shape": "b8a01dc9e45ab7cb",
+  "shape": "375b40e80f311a64",
   "sealed": {
-    "shape": "b8a01dc9e45ab7cb",
-    "state": "d3e28a8fc014a48e"
+    "shape": "375b40e80f311a64",
+    "state": "e12cb57a6cb6dbeb"
   },
   "state": {
     "list": {
@@ -28,7 +28,9 @@
       "outcome": "Planned"
     },
     "forkAt": 0,
-    "fresh": false
+    "fresh": false,
+    "mapped": [],
+    "answered": []
   },
   "earlier": [
     {
@@ -56,6 +58,34 @@
           "outcome": "Planned"
         },
         "forkAt": 0
+      }
+    },
+    {
+      "from": "9e783ddf28 (#1785)",
+      "until": "58126eb37e",
+      "state": {
+        "list": {
+          "status": "Loaded",
+          "ticket": 1
+        },
+        "ids": [
+          12,
+          15
+        ],
+        "chosen": 0,
+        "origin": 0,
+        "page": {
+          "status": "Idle",
+          "ticket": 0
+        },
+        "around": 0,
+        "messages": 0,
+        "make": {
+          "id": 0,
+          "outcome": "Planned"
+        },
+        "forkAt": 0,
+        "fresh": false
       }
     }
   ]
