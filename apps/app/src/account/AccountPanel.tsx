@@ -163,7 +163,7 @@ export function AccountPanel({
               {signingOut || savingSignIn ? (
                 <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
                   <Spinner size="sm" label={signingOut ? "Signing out" : "Saving sign-in"} />
-                  <span>{signingOut ? "Signing out..." : "Saving sign-in..."}</span>
+                  <span>{signingOut ? "Signing out…" : "Saving sign-in…"}</span>
                 </div>
               ) : null}
               {signedIn && profile.tag !== "SignInRequired" && shelf.identity ? (
