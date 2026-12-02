@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "The speech pipeline warms on startup, foreground return and account readiness without opening the microphone"; spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/voice/index.md, "Story: Go where the conversation takes me"; spec/app/voice/index.md, "A spoken reply says a written date, clock time, range and percentage in words"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"
+// spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "The speech pipeline warms on startup, foreground return and account readiness without opening the microphone"; spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/voice/index.md, "Story: Go where the conversation takes me"; spec/app/voice/index.md, "A spoken reply says a written date, clock time, range and percentage in words"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"; spec/app/voice/dictation.md, "Story: Dictate instead of typing"
 import { type Context, Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -10,6 +10,7 @@ import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
 import { together, untimed, whole } from "../src/runtime/reactor.vibe";
 import { shell } from "../src/shell/shell.vibe";
 import { placeOf, VoiceWords, voicing } from "../src/voice/voice.vibe";
+import { normalizeSpokenDomains } from "../src/voice/spoken-domain.ts";
 import { DictationClock } from "../src/voice/dictation-clock.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
@@ -3055,5 +3056,122 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect(fundingRows()).toBe(0);
     await streamRefused("insufficient_credits", 1);
     await startRefused();
+  });
+});
+
+describe('Rejoin spoken domains in what voice hears (spec/app/voice/index.md, "Story: Hold a spoken conversation")', () => {
+  it("rejoins STT-split spoken domains across common TLDs, schemes, subdomains, and emails", () => {
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      ["alphacompute. AI", "alphacompute.ai"],
+      ["Alphacompute. AI", "alphacompute.ai"],
+      ["alphacompute. AI.", "alphacompute.ai."],
+      ["Can you open alphacompute. AI in the browser, please?", "Can you open alphacompute.ai in the browser, please?"],
+      ["Can you open alphacompute. AI, please?", "Can you open alphacompute.ai, please?"],
+      ["Go to alphacompute. AI", "Go to alphacompute.ai"],
+      ["Visit example. com", "Visit example.com"],
+      ["Open example. Com", "Open example.com"],
+      ["Open example. COM", "Open example.com"],
+      ["Check docs.github. io", "Check docs.github.io"],
+      ["Open www. alphacompute. AI", "Open www.alphacompute.ai"],
+      ["Open https://alphacompute. AI", "Open https://alphacompute.ai"],
+      ["Email alice@alphacompute. AI", "Email alice@alphacompute.ai"],
+      ["Visit bbc. co. uk", "Visit bbc.co.uk"],
+      ["Open bbc. Co. UK", "Open bbc.co.uk"],
+      ["Open alphacompute. AI/docs", "Open alphacompute.ai/docs"],
+      ["Send Bob alphacompute. AI", "Send Bob alphacompute.ai"],
+      ["Try alphacompute. ai", "Try alphacompute.ai"],
+      ["Check site. dev", "Check site.dev"],
+      ["Open x. com", "Open x.com"],
+      ["Compare example. com and alphacompute. AI", "Compare example.com and alphacompute.ai"],
+    ];
+    for (const [input, expected] of cases) {
+      expect(normalizeSpokenDomains(input)).toBe(expected);
+      expect(normalizeSpokenDomains(expected)).toBe(expected);
+    }
+  });
+
+  it("never mangles normal two-sentence prose, abbreviations, numbers, file names or app names", () => {
+    const unchanged: readonly string[] = [
+      "",
+      "Hello world",
+      "I went home. A dog barked.",
+      "Yes. It works.",
+      "Good morning. AI is changing everything.",
+      "I finished the report. AI helped me write it.",
+      "We built Alpha. AI runs locally.",
+      "Tell me about robotics. AI has improved a lot.",
+      "I like robotics. AI and ML are cool.",
+      "We study robotics. AI, ML, and math.",
+      "Check the site. AI will summarize it.",
+      "Open the door. AI is listening.",
+      "Open Maps. AI, help me.",
+      "Open Settings. AI, help me.",
+      "Yes. AI.",
+      "Hello. AI.",
+      "Step 1. AI is ready.",
+      "Release v1.2. AI works.",
+      "U.S. AI policy",
+      "Use a tool, e.g. app or web.",
+      "Dr. AI is fictional.",
+      "It works. In fact, yes.",
+      "I tried. So what?",
+      "Done. No problem.",
+      "Nice. Fun times!",
+      "We shipped. App crashed.",
+      "Revenue rose. Net profit grew.",
+      "I checked the docs. Org chart updated.",
+      "Visit alphacompute.ai. It works.",
+      "Visit https://alphacompute.ai. It works.",
+      "Email alice@alphacompute.ai. In fact, send it now.",
+      "See alphacompute.ai. AI is amazing.",
+      "Open example.com. So fast!",
+      "Open example.com. Me too.",
+      "I used Node.js. It works.",
+      "Open README.md. It explains setup.",
+      "I like Node.js. AI rocks.",
+      "alphacompute.\nAI",
+      "alphacompute.ai",
+    ];
+    for (const sample of unchanged) {
+      expect(normalizeSpokenDomains(sample)).toBe(sample);
+    }
+  });
+
+  it("normalizes split spoken domains in Talk final transcripts while keeping prose intact", async () => {
+    const heard = async (utterance: string) => {
+      const world = { ...scene(), phone: true, signedIn: false };
+      const runtime = bootVoice(world);
+      await until(runtime, Voice.Machine, (s) => s.warmed);
+      await sendVoice(runtime, { type: "permissionChanged", grant: "Granted" });
+      await sendVoice(runtime, { type: "startTalking", now: untimed });
+      await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
+      speakUtterance(world, utterance);
+      await until(runtime, Voice.Machine, (s) => s.phase === "Thinking");
+      const { memory } = runtime.runSync(VoiceWords);
+      return { heard: memory.heardText?.text, said: memory.saidSnapshot()?.text };
+    };
+    expect(await heard("Can you open alphacompute. AI in the browser, please?")).toEqual({
+      heard: "Can you open alphacompute.ai in the browser, please?",
+      said: "Can you open alphacompute.ai in the browser, please?",
+    });
+    expect(await heard("Good morning. AI is changing everything.")).toEqual({
+      heard: "Good morning. AI is changing everything.",
+      said: "Good morning. AI is changing everything.",
+    });
+  });
+});
+
+describe('Rejoin spoken domains in dictation (spec/app/voice/dictation.md, "Story: Dictate instead of typing")', () => {
+  it("normalizes split spoken domains in Dictation recognition while preserving prose", async () => {
+    const dictated = async (raw: string) => {
+      const world = { ...scene(), phone: true, signedIn: false };
+      world.voice.dictationTranscript = raw;
+      const runtime = await startComposerRecording(world);
+      await sendVoice(runtime, { type: "stopRecording", now: untimed });
+      await until(runtime, Voice.Machine, (s) => s.recorder.stage === "Review");
+      return runtime.runSync(VoiceWords).memory.dictatedText;
+    };
+    expect(await dictated("Visit example. com and alphacompute. AI")).toBe("Visit example.com and alphacompute.ai");
+    expect(await dictated("I went home. A dog barked.")).toBe("I went home. A dog barked.");
   });
 });
