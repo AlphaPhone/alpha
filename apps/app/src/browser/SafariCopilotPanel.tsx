@@ -25,7 +25,7 @@ import { useMachine as useSafariCopilot } from "../../gen/app__browser__safariCo
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import type { ApprovalDesk } from "../approvals/approvals.vibe";
 import { Device, type SafariExtension, type SafariPageSummary, type SafariTabAnalysis } from "../platform/index.vibe";
-import type { Time } from "../runtime/index.vibe";
+import { From, type Time } from "../runtime/index.vibe";
 import {
   SafariCopilotShelf,
   analyzeSafariActiveTab,
@@ -237,7 +237,7 @@ export function SafariCopilotPanel({ runtime }: SafariCopilotPanelProps) {
                     targetDomain: activeDomain || "safari",
                     url: status?.activeTabUrl ?? undefined,
                     reason: `Extract structured details from ${status?.activeTabTitle ?? activeDomain} in Safari`,
-                  }, "Owner"));
+                  }, From.owner));
                 }}
               >
                 <Wand2 aria-hidden className="size-4" />

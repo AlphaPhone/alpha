@@ -51,7 +51,7 @@ import {
   type SafariExtensionStatus,
   type SafariPageSummary,
 } from "../src/platform/index.vibe"
-import { install, timeOver, together, whole } from "../src/runtime/index.vibe"
+import { From, install, timeOver, together, whole } from "../src/runtime/index.vibe"
 
 const sampleRecords: readonly PhotoGraphRecord[] = [
   {
@@ -496,7 +496,7 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
         targetDomain: "www.zillow.com",
         url: "https://www.zillow.com/homedetails/123-main-st",
         reason: "Extract HOA fee breakdown",
-      }, "Agent")
+      }, From.agent)
       expect(proposed).toBe(true)
       try Effect.yieldNow
       expect(calls.enqueued).toHaveLength(0)
@@ -515,7 +515,7 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
         available: true,
         signedIn: 1,
         protectedScreen: false,
-      }, "Owner")
+      }, From.owner)
       for (let step = 0; step < 8; step += 1) try Effect.yieldNow
       expect(calls.enqueued).toHaveLength(1)
       expect(calls.enqueued[0]?.approvedByOwner).toBe(true)

@@ -2,6 +2,7 @@
 import type { Result as ApprovalResult } from "../../gen/app__approvals__proposal.ts"
 import * as Copilot from "../../gen/app__browser__safariCopilot.effect.vibe"
 import type { Actor, Effect as Out, Event } from "../../gen/app__browser__safariCopilot.effect.vibe"
+import type { Sender } from "vibestack/machine"
 import { submitProposal } from "../approvals/approvals.vibe"
 import {
   SafariExtension,
@@ -11,7 +12,7 @@ import {
   type SafariPageSummary,
   type SafariTabAnalysis,
 } from "../platform/index.vibe"
-import { type Job, Time, answer, contained, createShelf, reacting, run, started, together } from "../runtime/index.vibe"
+import { From, type Job, type SentBy, Time, answer, contained, createShelf, reacting, run, started, together } from "../runtime/index.vibe"
 
 /** Snapshot of Safari Web Extension status, captured pages, active-tab analysis, and pending action detail. */
 export interface SafariCopilotSnapshot {
@@ -70,7 +71,7 @@ effect function syncFromExtension(): void!!CopilotWorld {
   const machine = try Copilot.Machine
   const shelf = try SafariCopilotShelf
   if (Copilot.canBind(try machine.get(), service.present, "Phone")) {
-    try contained(machine.send({ type: "bind", present: service.present }, "Phone"), "binding Safari extension")
+    try contained(machine.send({ type: "bind", present: service.present }, From.phone), "binding Safari extension")
   }
   if (!service.present) return
   const status = service.status() catch () => undefined
@@ -80,11 +81,11 @@ effect function syncFromExtension(): void!!CopilotWorld {
     const hasTab = status.activeTabUrl !== null && status.activeTabUrl !== ""
     const sensitive = isSensitiveSafariUrl(status.activeTabUrl)
     if (Copilot.canSyncTab(try machine.get(), hasTab, sensitive, "Phone")) {
-      try contained(machine.send({ type: "syncTab", hasTab, sensitive }, "Phone"), "syncing active Safari tab")
+      try contained(machine.send({ type: "syncTab", hasTab, sensitive }, From.phone), "syncing active Safari tab")
     }
     const current = try machine.get()
     if (pages.length > current.captured && Copilot.canCapturePage(current, false, "Phone")) {
-      try contained(machine.send({ type: "capturePage", sensitive: false }, "Phone"), "recording captured Safari pages")
+      try contained(machine.send({ type: "capturePage", sensitive: false }, From.phone), "recording captured Safari pages")
     }
   }
 }
@@ -122,11 +123,11 @@ effect function runApprovedAction(actionId: number): Event!!CopilotWorld {
   return { type: "completeAction", actionId, ok }
 }
 
-function carry(fx: Out): Job<Event, CopilotWorld, [Actor]> {
+function carry(fx: Out): Job<Event, CopilotWorld, SentBy<Actor>> {
   return match (fx) {
-    when { tag: "SavePolicy", let passiveCapture, let overlayPill }: run("safari-save-policy", savePolicy(passiveCapture, overlayPill), "Phone" as Actor);
-    when { tag: "AnalyzeTab", let ticket }: answer(`safari-analyze-${ticket}`, runTabAnalysis(ticket), { type: "finishAnalysis", ticket, ok: false }, "Phone" as Actor);
-    when { tag: "ExecuteSafariAction", let actionId }: answer(`safari-exec-${actionId}`, runApprovedAction(actionId), { type: "completeAction", actionId, ok: false }, "Phone" as Actor);
+    when { tag: "SavePolicy", let passiveCapture, let overlayPill }: run("safari-save-policy", savePolicy(passiveCapture, overlayPill), From.phone);
+    when { tag: "AnalyzeTab", let ticket }: answer(`safari-analyze-${ticket}`, runTabAnalysis(ticket), { type: "finishAnalysis", ticket, ok: false }, From.phone);
+    when { tag: "ExecuteSafariAction", let actionId }: answer(`safari-exec-${actionId}`, runApprovedAction(actionId), { type: "completeAction", actionId, ok: false }, From.phone);
   }
 }
 
@@ -151,14 +152,14 @@ export const openSafariUrl = (url: string) => effect {
 export const updateSafariPolicy = (passiveCapture: boolean, overlayPill: boolean) => effect {
   const machine = try Copilot.Machine
   if (!Copilot.canSetPolicy(try machine.get(), passiveCapture, overlayPill, "Owner")) return false
-  return try contained(machine.send({ type: "setPolicy", passiveCapture, overlayPill }, "Owner"), "updating Safari capture policy")
+  return try contained(machine.send({ type: "setPolicy", passiveCapture, overlayPill }, From.owner), "updating Safari capture policy")
 }
 
 /** Run an on-device BS and fee check on the active non-sensitive Safari tab. */
 export const analyzeSafariActiveTab = effect {
   const machine = try Copilot.Machine
   if (!Copilot.canAnalyzeTab(try machine.get(), "Owner")) return false
-  return try contained(machine.send({ type: "analyzeTab" }, "Owner"), "analyzing active Safari tab")
+  return try contained(machine.send({ type: "analyzeTab" }, From.owner), "analyzing active Safari tab")
 }
 
 /**
@@ -166,7 +167,7 @@ export const analyzeSafariActiveTab = effect {
  */
 export const proposeSafariAction = (
   payload: Omit<SafariActionPayload, "approvedByOwner">,
-  actor: Actor = "Agent",
+  actor: Sender<Actor> = From.agent,
 ) => effect {
   const machine = try Copilot.Machine
   const shelf = try SafariCopilotShelf
@@ -191,7 +192,7 @@ export const proposeSafariAction = (
       execute: async (): Promise<ApprovalResult> => {
         const current = await Effect.runPromise(machine.get())
         if (!Copilot.canApproveAction(current, actionId, "Owner")) return "Failed"
-        const approved = await Effect.runPromise(contained(machine.send({ type: "approveAction", actionId }, "Owner"), "approving Safari action"))
+        const approved = await Effect.runPromise(contained(machine.send({ type: "approveAction", actionId }, From.owner), "approving Safari action"))
         return approved ? "Done" : "Failed"
       },
     },
@@ -202,7 +203,7 @@ export const proposeSafariAction = (
     shelf.takeAction(actionId)
     shelf.set({ pendingAction: undefined })
     if (Copilot.canDeclineAction(try machine.get(), actionId, "Owner")) {
-      try contained(machine.send({ type: "declineAction", actionId }, "Owner"), "clearing unqueued Safari action")
+      try contained(machine.send({ type: "declineAction", actionId }, From.owner), "clearing unqueued Safari action")
     }
   }
   return queued
