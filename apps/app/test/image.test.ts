@@ -375,6 +375,37 @@ describe("Qualify and publish a release", () => {
     expect(await published(overtaken, overtaking)).toMatchObject({ ok: false });
     expect(overtaken.run.state).toMatchObject({ stage: "Abandoned", pointer: 140, floor: 140 });
     // spec/release/index.md, "A previously moved launcher manifest can be confirmed without writing it again once the exact public manifest and retained APK are read back"
+    execFileSync("python3", ["-c", String.raw`
+import subprocess, sys
+from unittest.mock import patch
+sys.path.insert(0, "scripts/ci")
+import app_update_producer as producer
+stamp = "2026-12-01T10:55:18.3495408Z "
+digest = "sha256:" + "a" * 64
+delivery = stamp + f"- release-delivery-42-2 (ID: 70, Size: 1647, Expected Digest: {digest})"
+downloaded = delivery + "\r\n" + stamp + "SHA256 digest of downloaded artifact is " + "a" * 64
+ledger = stamp + "Artifact release-ledger.zip successfully finalized. Artifact ID 71"
+def step(number, action, outcome):
+    return {"number": number, "name": f"Run actions/{action}-artifact@v5", "status": "completed", "conclusion": outcome}
+job = {"id": 85, "steps": [step(4, "upload", "skipped"), step(6, "download", "success"), step(11, "upload", "success")]}
+prefix = "repos/AlphaPhone/alpha/actions/jobs/85/steps/"
+logs = {prefix + "6/logs": downloaded, prefix + "11/logs": ledger}
+def github(args, **options):
+    return subprocess.CompletedProcess(args, 0, stdout=logs[args[-1]].encode("utf-8-sig"))
+with patch("subprocess.run", side_effect=github):
+    assert producer.published_artifact_record(job, "download") == ("42", "2", "70", digest)
+    assert producer.published_artifact_record(job, "upload") == ("71",)
+    for bad_upload in (delivery, ledger + "\r\n" + ledger):
+        logs[prefix + "11/logs"] = bad_upload
+        try: producer.published_artifact_record(job, "upload")
+        except ValueError: pass
+        else: raise AssertionError("Invalid original publication ledger admitted")
+    for bad_download in (delivery, downloaded[:-1] + "b"):
+        logs[prefix + "6/logs"] = bad_download
+        try: producer.published_artifact_record(job, "download")
+        except ValueError: pass
+        else: raise AssertionError("Unverified original publication delivery admitted")
+`], { cwd: place("../..") });
     const delayed = qualified(141);
     const previous = channel.assets["alpha-update-stable.json"];
     let staleReads = 1;
