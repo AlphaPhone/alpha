@@ -67,13 +67,14 @@ public final class AlphaReviewedReading {
  private static final String ISOLATED_MESSAGE="Isolated page reading is unavailable. Update Android System WebView, then reload this page.";
  private void review(PluginCall call,String tab,WebView web,BrowserReadingWorld world,BooleanSupplier stillCurrent,boolean question){
   cancel();final long expected=generation;tabId=tab;
-  if(world==null||!world.available()){call.reject(BrowserPageReading.UNSUPPORTED_MESSAGE,BrowserPageReading.READING_UNSUPPORTED);return;}
+  boolean isolated=world!=null&&world.available();
+  if(!isolated&&web==null){call.reject(BrowserPageReading.UNSUPPORTED_MESSAGE,BrowserPageReading.READING_UNSUPPORTED);return;}
   try{if(!question)binding=binding(call);}catch(Exception error){call.reject("Select an available speech route before reading");return;}
   if(BrowserPageReading.sensitiveUrl(web.getUrl())){call.reject("Reading unavailable on a sensitive or unverified page",BrowserPageReading.SENSITIVE_PAGE);return;}
-  if(!world.ready()){call.reject("This page is not ready for private reading. Reload this page, then try again.",BrowserPageReading.READING_NOT_READY);return;}
+  if(isolated&&!world.ready()){call.reject("This page is not ready for private reading. Reload this page, then try again.",BrowserPageReading.READING_NOT_READY);return;}
   current=stillCurrent;pending=call;expires=System.currentTimeMillis()+120000;
   scheduleTimeout(expected,120000);
-  world.evaluate(BrowserPageReading.EXTRACT,encoded->{
+  Consumer<String> onEncoded=encoded->{
    if(expected!=generation)return;
    try{
     if(!current.getAsBoolean())throw new IllegalStateException();
@@ -88,9 +89,18 @@ public final class AlphaReviewedReading {
      if(expected!=generation||!valid()){cancel();return;}if(question){PluginCall accepted=pending;pending=null;JSObject response=new JSObject();response.put("text",text);cancel();accepted.resolve(response);return;}approved=true;PluginCall accepted=pending;pending=null;dialog=null;JSObject response=new JSObject();response.put("readingToken",token);accepted.resolve(response);
     }).setOnCancelListener(d->cancel()).create();dialog.show();
    }catch(Exception error){cancel();}
-  },()->{
-   if(expected!=generation)return;PluginCall rejected=pending;pending=null;cancel();if(rejected!=null)rejected.reject(ISOLATED_MESSAGE,BrowserPageReading.ISOLATED_WORLD_UNAVAILABLE);
-  });
+  };
+  if(isolated){
+   world.evaluate(BrowserPageReading.EXTRACT,onEncoded,()->{
+    if(expected!=generation)return;PluginCall rejected=pending;pending=null;cancel();if(rejected!=null)rejected.reject(ISOLATED_MESSAGE,BrowserPageReading.ISOLATED_WORLD_UNAVAILABLE);
+   });
+  }else{
+   web.evaluateJavascript(BrowserPageReading.EXTRACT,value->{
+    if(expected!=generation)return;
+    if(value==null||"null".equals(value)){cancel();return;}
+    onEncoded.accept(value);
+   });
+  }
  }
  private void scheduleTimeout(long expected,long delay){
   if(pendingTimeout!=null){timeoutHandler.removeCallbacks(pendingTimeout);pendingTimeout=null;}
