@@ -17,6 +17,15 @@ pnpm eliza
 `eliza.lock.json` pins the reviewed upstream `elizaOS/eliza` `develop` commit. Never edit `.eliza`
 directly; land shared changes upstream and update `eliza.lock.json` to the reviewed commit.
 
+The launcher currently pins `f9b7eeba8bc`, the latest pin with a passing Alpha
+Android build. With `aed732b06dc`, `pnpm --filter @repo/app android build --release`
+fails with `TS2345` in `apps/app/src/update/updates.vibe` and `page.vibe`.
+The Eliza launcher helpers require acceptance proofs branded for Eliza OS, while
+Alpha's update machines return proofs branded for Alpha. Advance the pin after
+the SDK accepts Alpha's update drivers and the launcher release build passes.
+[Passing build](https://github.com/AlphaPhone/alpha/actions/runs/46921561937) ·
+[Failed build](https://github.com/AlphaPhone/alpha/actions/runs/46922496667/job/143607668443)
+
 ### Core verification commands
 
 ```sh
