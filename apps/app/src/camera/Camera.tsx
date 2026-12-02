@@ -18,6 +18,7 @@ import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { approveCapture, CameraAssets, focus, shutter, type CameraThumbnails, type camera } from "./camera.vibe";
 import { Effect, type Layer } from "effect";
+import { From } from "../runtime/index.vibe";
 
 type Runtime = Layer.Success<typeof camera> | Resident;
 type Can = (event: Event) => boolean;
@@ -304,7 +305,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const lens = runtime.runSync(assets.lens(state.preview));
   const last = state.last === 0 ? undefined : runtime.runSync(assets.read(state.last));
   const can: Can = (event) => permits(event, "Owner");
-  const fire: Fire = (event) => { if (can(event)) void send(event, "Owner"); };
+  const fire: Fire = (event) => { if (can(event)) void send(event, From.owner); };
   const video = state.mode === "Video";
   const inProgress = recording(state);
   const active = ready(state);
@@ -315,7 +316,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const currentZoom = (level: number) => {
     const event = { type: "zoomTo", level: clampZoom(level) } satisfies Event;
     if (event.level === state.zoom || !can(event)) return state.zoom;
-    void send(event, "Owner");
+    void send(event, From.owner);
     return event.level;
   };
   const click = () => void runtime.runPromiseExit(shutter());

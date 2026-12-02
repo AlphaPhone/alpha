@@ -512,7 +512,7 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
 /** A chat's messages, as the conversation's `state` allows acting on them; typing in the composer draws none of it again. */
 const Timeline = memo(function Timeline({ runtime, desk, state, messages, title, highlightedId, onEdit, onJump }: {
   runtime: TelegramRuntime; desk: Desk; state: ChatState; messages: readonly TelegramMessage[]; title: string; highlightedId: number | undefined;
-  onEdit: (id: number, text: string) => void;
+  onEdit: (id: number) => void;
   onJump: (id: number, sender: string) => void;
 }) {
   const byId = new Map(messages.map((message) => [message.id, message]));
@@ -571,7 +571,12 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
   const muted = (row?.muteUntil ?? 0) * 1000 > (shown.status?.now ?? 0) || list.state.mutedChats.includes(state.chat);
   const muting = { type: "toggleMute", chat: state.chat, muted: !muted } as const;
   const messages = useMemo(() => [...conversation.messages].reverse(), [conversation.messages]);
-  const startEdit = useCallback((id: number, text: string) => { setEditing({ id, text }); setDraft(text); }, []);
+  const startEdit = useCallback((id: number) => {
+    const text = messages.find((message) => message.id === id)?.text;
+    if (text === undefined) return;
+    setEditing({ id, text });
+    setDraft(text);
+  }, [messages]);
   const { highlightedId, announcement, jumpTo, bindJumpScroller } = useReplyJump(runtime, state.chat);
   const { awayFromBottom, bindScroll, jumpToBottom, handleJumpBlur } = useChatScroll(runtime, state.chat);
   const bindScroller = useCallback((element: HTMLDivElement | null) => {

@@ -1,6 +1,6 @@
 import { type ComponentProps, memo } from "react";
 import { cn } from "../../lib/cn.ts";
-import { MessageItem } from "./MessageItem.tsx";
+import { type MessageBodyPart, MessageItem } from "./MessageItem.tsx";
 import { type MessageReaction, ReactionBar } from "./ReactionBar.tsx";
 
 /** One message of a chat timeline, already projected from its app's wire shape, with what may be done to it. */
@@ -15,8 +15,8 @@ export type ChatTimelineMessage = {
   grouped?: boolean;
   /** Formatted timestamp of the message. */
   time: string;
-  /** Message body text. */
-  body: string;
+  /** Message body: text, or text between the people it mentions. */
+  body: string | readonly MessageBodyPart[];
   /** Marks the message as edited after sending. */
   edited: boolean;
   /** Author of the quoted message this one replies to. */
@@ -49,8 +49,8 @@ type ChatTimelineHandlers = {
   onReply: (id: number) => void;
   /** Adds (`add`) or removes the current user's `emoji` reaction. */
   onReact: (id: number, emoji: string, add: boolean) => void;
-  /** Starts editing the message, whose current text is `body`. */
-  onEdit: (id: number, body: string) => void;
+  /** Starts editing the message. */
+  onEdit: (id: number) => void;
   /** Asks to delete the message. */
   onDelete: (id: number) => void;
   /** Opens the message's thread. */
@@ -139,7 +139,7 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
       }}
       onReply={canReply ? () => { onReply(id); } : undefined}
       onReact={canReact ? react : undefined}
-      onEdit={canEdit ? () => { onEdit(id, body); } : undefined}
+      onEdit={canEdit ? () => { onEdit(id); } : undefined}
       onDelete={canRemove ? () => { onDelete(id); } : undefined}
       thread={replyCount === undefined || onOpenThread === undefined
         ? undefined

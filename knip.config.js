@@ -30,7 +30,8 @@ export default {
   "ignore": [
     "legacy/**",
     "vibestack/examples/**",
-    "**/test/fixtures/**"
+    "**/test/fixtures/**",
+    "prototype/**"
   ],
   "ignoreExportsUsedInFile": true,
   "ignoreIssues": {
@@ -44,6 +45,7 @@ export default {
         "vibestack/remote-cache.ts",
         "vibestack/alchemy.ts",
         "vibestack/vite.ts",
+        "vibestack/machine.ts",
         "vibestack/remote/box.ts",
         "vibestack/*/test/*.test.ts",
         "vibestack/testing/test/fixture/*/src/*.{schema,contract}.{ts,vibe}"
@@ -55,7 +57,8 @@ export default {
       "ignoreBinaries": [
         "alchemy",
         "boat",
-        "systemd-run"
+        "systemd-run",
+        "xz"
       ],
       "ignoreDependencies": [
         "lemmascript",

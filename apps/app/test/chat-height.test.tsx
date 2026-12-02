@@ -16,6 +16,7 @@ import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { closeAll, drawn, fill, open, press, underAct, until } from "./alpha.tsx";
 import { prepared } from "./fakes/notes.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -252,7 +253,7 @@ describe("observation.chatHeight", () => {
     const recentMessages = [{ id: "m9", sender: "Morgan", at: 2000, text: "Ping me later", isOwn: false }];
     await drawn(() => bridge.publishContext("Telegram", { platform: "telegram", authenticated: true, sensitive: false, pane: "conversation", accountLabel: "@me", conversation, recentMessages }));
     await until(sensitiveAlpha, sensitiveArea, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Telegram" && !s.context.sensitive && s.context.selected);
-    await drawn(() => sensitiveAlpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.send({ type: "setShare", share: "TelegramContext", on: false, at: 0 }, "Owner"))));
+    await drawn(() => sensitiveAlpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.send({ type: "setShare", share: "TelegramContext", on: false, at: 0 }, From.owner))));
     await until(sensitiveAlpha, sensitiveAlpha.runtime, Prefs.Machine, (s) => !Prefs.allows(s, "TelegramContext"));
     await fill("Message Alpha", "Hello from private Telegram");
     await press("Send");
@@ -262,7 +263,7 @@ describe("observation.chatHeight", () => {
     expect(sensitiveObs).toMatchObject({ view: "telegram", sensitive: true });
     expect(sensitiveObs?.chatHeight).toBeUndefined();
 
-    await drawn(() => sensitiveAlpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.send({ type: "setShare", share: "TelegramContext", on: true, at: 1 }, "Owner"))));
+    await drawn(() => sensitiveAlpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.send({ type: "setShare", share: "TelegramContext", on: true, at: 1 }, From.owner))));
     await until(sensitiveAlpha, sensitiveAlpha.runtime, Prefs.Machine, (s) => Prefs.allows(s, "TelegramContext"));
     await fill("Message Alpha", "Hello from shared Telegram");
     await press("Send");

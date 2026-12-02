@@ -86,7 +86,7 @@ export const meta: ComponentMeta<ChatTimelineProps> = {
       await waitFor(async () => {
         await expect(screen.queryByRole("menu")).toBeNull();
       });
-      await expect([onReact.mock.calls, onEdit.mock.calls]).toEqual([[[1, "👍", true], [1, "❤️", true]], [[2, "Yes, 3pm in the studio."]]]);
+      await expect([onReact.mock.calls, onEdit.mock.calls]).toEqual([[[1, "👍", true], [1, "❤️", true]], [[2]]]);
     },
     "Compact with a thread": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       onReact.mockClear();

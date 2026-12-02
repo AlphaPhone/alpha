@@ -11,6 +11,7 @@ const onRetry = fn();
 const onDiscard = fn();
 const onOpenThread = fn();
 const onJump = fn();
+const onOpenProfile = fn();
 
 export const meta: ComponentMeta<MessageItemProps> = {
   args: {
@@ -52,6 +53,12 @@ export const meta: ComponentMeta<MessageItemProps> = {
       thread: { replyCount: 4, lastReplyTime: "10:41", onOpen: onOpenThread },
       onReply,
       onReact,
+    },
+    "Compact with mentions": {
+      layout: "compact",
+      sender: "Bruno Costa",
+      time: "10:18",
+      body: ["Thanks ", { kind: "mention", name: "Ana Lima", picture: {}, onOpen: onOpenProfile }, ", and ", { kind: "mention", name: "unknown member" }, " for the review"],
     },
     "Compact grouped": {
       layout: "compact",

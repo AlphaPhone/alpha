@@ -3,10 +3,12 @@ import type { Actor } from "../../gen/app__approvals__operation.ts"
 import * as Notices from "../../gen/app__notices.effect.vibe"
 import type * as Posting from "../../gen/app__notices__posting.effect.vibe"
 import type * as Toasts from "../../gen/app__notices__toasts.effect.vibe"
-import { type Job, answer, contained, reacting, run, together } from "../runtime/index.vibe"
+import { type Job, answer, contained, reacting, run, together, type SentBy } from "../runtime/index.vibe"
 import { createDeskStore } from "./desk.ts"
 import { markNoticeSpent } from "./posting.vibe"
 import { type Said, say } from "./toasts.vibe"
+import { From } from "../runtime/index.vibe"
+import type { Sender } from "vibestack/machine"
 
 /** Metadata carried alongside a notice tap token. */
 export interface TapDetail {
@@ -216,11 +218,11 @@ function spendNoticeAnswer(
       return { type: "spent", token, ok, signedIn: ctx.signedIn, composer: ctx.composerAvailable } as const
     },
     { type: "spent", token, ok: false, signedIn: 0, composer: false } as const,
-    "Phone" as Actor,
+    From.phone,
   )
 }
 
-function carry(fx: Notices.Effect): Job<Notices.Event, NoticeDesk | Posting.Machine | Toasts.Machine | Said, [Actor]> {
+function carry(fx: Notices.Effect): Job<Notices.Event, NoticeDesk | Posting.Machine | Toasts.Machine | Said, SentBy<Actor>> {
   return match (fx.does) {
     when "Open": answer(
       `notice-open-${fx.token}`,
@@ -229,7 +231,7 @@ function carry(fx: Notices.Effect): Job<Notices.Event, NoticeDesk | Posting.Mach
         return { type: "shown", token: fx.token, showed } as const
       },
       { type: "shown", token: fx.token, showed: "Unreadable" } as const,
-      "Phone" as Actor,
+      From.phone,
     );
     when "Spend": spendNoticeAnswer(`notice-spend-${fx.token}`, fx.token, (desk) => desk.performSpend(fx.token, fx.source));
     when "CheckSpend": spendNoticeAnswer(`notice-check-spend-${fx.token}`, fx.token, (desk) => desk.performCheckSpend(fx.token, fx.source));
@@ -240,13 +242,13 @@ function carry(fx: Notices.Effect): Job<Notices.Event, NoticeDesk | Posting.Mach
         return { type: "excerpted", ticket: fx.ticket, excerpt } as const
       },
       { type: "excerpted", ticket: fx.ticket, excerpt: "Unread" } as const,
-      "Phone" as Actor,
+      From.phone,
     );
-    when "Draft": run(`notice-draft-${fx.token}`, effect { try (try NoticeDesk).performDraft(fx.token, fx.source) }, "Phone" as Actor);
-    when "Closed": run(`notice-closed-${fx.token}`, effect { try (try NoticeDesk).performClosed(fx.token, fx.source) }, "Phone" as Actor);
-    when "NotKept": run(`notice-not-kept-${fx.token}`, ignore(say("Couldn't add that notice to Ask Alpha", true)), "Phone" as Actor);
-    when "CannotAsk": run(`notice-cannot-ask-${fx.token}`, ignore(say("Alpha can't preview this notice to ask about it", true)), "Phone" as Actor);
-    when "Unavailable": run(`notice-unavailable-${fx.token}`, ignore(say("That notice is no longer available", true)), "Phone" as Actor);
+    when "Draft": run(`notice-draft-${fx.token}`, effect { try (try NoticeDesk).performDraft(fx.token, fx.source) }, From.phone);
+    when "Closed": run(`notice-closed-${fx.token}`, effect { try (try NoticeDesk).performClosed(fx.token, fx.source) }, From.phone);
+    when "NotKept": run(`notice-not-kept-${fx.token}`, ignore(say("Couldn't add that notice to Ask Alpha", true)), From.phone);
+    when "CannotAsk": run(`notice-cannot-ask-${fx.token}`, ignore(say("Alpha can't preview this notice to ask about it", true)), From.phone);
+    when "Unavailable": run(`notice-unavailable-${fx.token}`, ignore(say("That notice is no longer available", true)), From.phone);
   }
 }
 
@@ -263,7 +265,7 @@ export effect function tapNotice(
   const token = before.issued + 1
   desk.registerTap({ ...input, token })
   const ok = try contained(
-    machine.send({ type: "tap", source: input.source, asks: input.asks, reviewable: input.reviewable, owner: input.owner, signedIn }, "Phone"),
+    machine.send({ type: "tap", source: input.source, asks: input.asks, reviewable: input.reviewable, owner: input.owner, signedIn }, From.phone),
     "recording notice tap",
   )
   return ok ? token : 0
@@ -275,7 +277,7 @@ export effect function openWaitingTap(): boolean!!(Notices.Machine | NoticeDesk)
   const machine = try Notices.Machine
   const { signedIn, blocked } = (try NoticeDesk).snapshot()
   if (!Notices.canOpen(try machine.get(), signedIn, blocked, "Phone")) return false
-  return try contained(machine.send({ type: "open", signedIn, blocked }, "Phone"), "opening waiting notice tap")
+  return try contained(machine.send({ type: "open", signedIn, blocked }, From.phone), "opening waiting notice tap")
 }
 
 // spec/app/notices/index.md, "For the question about the waiting tap Alpha reads the notice's excerpt, for its own owner, one at a time, when the notice is of a kind it can show, and again when the notice changed under review"
@@ -285,15 +287,15 @@ export effect function askAboutWaitingTap(): boolean!!(Notices.Machine | NoticeD
   const { signedIn, blocked } = (try NoticeDesk).snapshot()
   const state = try machine.get()
   if (Notices.canRefuse(state, "Phone")) {
-    return try contained(machine.send({ type: "refuse" }, "Phone"), "refusing non-reviewable notice question")
+    return try contained(machine.send({ type: "refuse" }, From.phone), "refusing non-reviewable notice question")
   }
   if (!Notices.canAsk(state, signedIn, blocked, "Phone")) return false
-  return try contained(machine.send({ type: "ask", signedIn, blocked }, "Phone"), "reading notice excerpt")
+  return try contained(machine.send({ type: "ask", signedIn, blocked }, From.phone), "reading notice excerpt")
 }
 
 // spec/app/notices/index.md, "The owner confirming the question as shown, while the message composer can take it, asks Android to spend its tap"
 /** Confirm the reviewed "Ask Alpha about this notice" prompt as the Owner. */
-export effect function confirmNoticeQuestion(by: Actor = "Owner"): boolean!!(Notices.Machine | NoticeDesk) {
+export effect function confirmNoticeQuestion(by: Sender<Actor> = From.owner): boolean!!(Notices.Machine | NoticeDesk) {
   const machine = try Notices.Machine
   const { signedIn, blocked, composerAvailable } = (try NoticeDesk).snapshot()
   if (!Notices.canConfirmQuestion(try machine.get(), signedIn, blocked, composerAvailable, by)) return false
@@ -302,7 +304,7 @@ export effect function confirmNoticeQuestion(by: Actor = "Owner"): boolean!!(Not
 
 // spec/app/notices/index.md, "The owner closing the review gives the tap back: nothing is drafted, the notice can be tapped again, and the publisher is told once"
 /** Close the question review dialog without drafting or spending the tap. */
-export effect function closeNoticeQuestion(by: Actor = "Owner"): boolean!!Notices.Machine {
+export effect function closeNoticeQuestion(by: Sender<Actor> = From.owner): boolean!!Notices.Machine {
   const machine = try Notices.Machine
   if (!Notices.canCloseQuestion(try machine.get(), by)) return false
   return try contained(machine.send({ type: "closeQuestion" }, by), "closing notice question")
@@ -313,7 +315,7 @@ export effect function closeNoticeQuestion(by: Actor = "Owner"): boolean!!Notice
 export effect function markReviewedNoticeChanged(): boolean!!Notices.Machine {
   const machine = try Notices.Machine
   if (!Notices.canChange(try machine.get(), "Phone")) return false
-  return try contained(machine.send({ type: "change" }, "Phone"), "marking notice changed")
+  return try contained(machine.send({ type: "change" }, From.phone), "marking notice changed")
 }
 
 // spec/app/notices/index.md, "Changing owner drops the tap waiting for someone else, puts down the tap in hand and closes the question"
@@ -322,7 +324,7 @@ export effect function switchNoticeOwner(signedIn: number): boolean!!(Notices.Ma
   ;(try NoticeDesk).setContext({ signedIn })
   const machine = try Notices.Machine
   if (!Notices.canSwitchOwner(try machine.get(), signedIn, "Phone")) return false
-  return try contained(machine.send({ type: "switchOwner", signedIn }, "Phone"), "switching notice owner")
+  return try contained(machine.send({ type: "switchOwner", signedIn }, From.phone), "switching notice owner")
 }
 
 // spec/app/notices/index.md, "A restart keeps the newest tap waiting, puts down what was in hand, and asks Android whether the tap being spent was spent"
@@ -330,7 +332,7 @@ export effect function switchNoticeOwner(signedIn: number): boolean!!(Notices.Ma
 export effect function restartNotices(): boolean!!Notices.Machine {
   const machine = try Notices.Machine
   if (!Notices.canRestart(try machine.get(), "Phone")) return false
-  return try contained(machine.send({ type: "restart" }, "Phone"), "restarting notices")
+  return try contained(machine.send({ type: "restart" }, From.phone), "restarting notices")
 }
 
 const noticesMachine = reacting(Notices, { carry })

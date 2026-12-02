@@ -331,8 +331,9 @@ public class MainActivity extends BridgeActivity {
 
  @Override public void onConfigurationChanged(Configuration newConfig) {
   super.onConfigurationChanged(newConfig);
-  if (handingOff || webViewEnded) return;
-  AlphaDevicePlugin.applyTextScale(this);
+  if (handingOff || webViewEnded || getBridge() == null) return;
+  WebView page = getBridge().getWebView();
+  if (page != null) page.getSettings().setTextZoom(AlphaDevicePlugin.effectiveTextZoom(this, 100));
  }
 
  @Override public void onResume() {

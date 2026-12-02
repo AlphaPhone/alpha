@@ -29,6 +29,8 @@ export interface SlackScene {
   /** Each conversation's messages, newest first, as Slack answers them, under `<account>/<channel>`. */
   readonly messages: Map<string, SlackMessageView[]>;
   readonly users: Map<string, SlackUserView[]>;
+  /** Each query the directory was asked, in order. */
+  readonly userLookups: string[];
   drafts: SlackDraftView[];
   events: SlackActivityView[];
   sequence: number;
@@ -50,7 +52,7 @@ export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/ca
     approveCalls: 0,
     joins: { accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
     accounts: [], conversations: new Map(), messages: new Map(), users: new Map(), drafts: [], events: [], sequence: 0,
-    started: new Set(), marked: [], posted: [], revoked: [], searched: [],
+    started: new Set(), marked: [], posted: [], revoked: [], searched: [], userLookups: [],
   };
 }
 
@@ -240,7 +242,8 @@ export function slackRoutes(scene: SlackScene): Route[] {
             scene.holdUsers?.delete(query);
             await held;
           }
-          return Response.json({ users: (scene.users.get(owner.accountId) ?? []).filter((one) => `${one.name} ${one.realName}`.toLowerCase().includes(query)) });
+          scene.userLookups.push(query);
+          return Response.json({ users: (scene.users.get(owner.accountId) ?? []).filter((one) => one.id.toLowerCase() === query || `${one.name} ${one.realName}`.toLowerCase().includes(query)) });
         }
         if (!get && rest === "direct") {
           const person = (scene.users.get(owner.accountId) ?? []).find((one) => one.id === body.user);
