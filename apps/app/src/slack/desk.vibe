@@ -1,18 +1,21 @@
-// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it"; spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
+// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/slack/index.md, "Story: Know who a message mentions"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Sign in to Slack again now that my agent holds it"; spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
 import {
   SlackScreenMachine, slackAgent, slackScreenEnabled, slackScreenInitial, slackScreenMachine,
   type SlackAccountView, type SlackAgent, type SlackConversationView, type SlackDraftView, type SlackMessageView, type SlackScreen, type SlackScreenEffect,
   type SlackScreenEvent, type SlackSearchPage, type SlackSection, type SlackSectionName, type SlackSendOutcome, type SlackUserView,
 } from "@elizaos/plugin-slack-client"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { retiredSlackSignIn, slackHandsBack, slackNoticeOpens, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
+import { retiredSlackSignIn, slackAskedAfter, slackAsksDirectory, slackHandsBack, slackNoticeOpens, slackSearchGoesOut, slackSearchWait, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, type MessagingHomeCardSnapshot } from "../messaging/bridge.vibe"
 import { Agent, Device, type MessagingSlot, type NoticeLinkFor, Vault, agentHttp, agentOrigin, authorizeSlack, cancelSlackAuthorization } from "../platform/index.vibe"
 import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { followAgentNotices } from "../shell/index.vibe"
 import { builtSurface } from "../surface.ts"
-import { formatSlackTitle } from "./format.ts"
+import { formatSlackTitle, slackMentionedMembers } from "./format.ts"
+
+/** What the agent's directory of a workspace answered about one member: the person it found, or that it does not know them. */
+export type SlackPerson = { readonly kind: "found"; readonly user: SlackUserView } | { readonly kind: "unknown" }
 
 /** What the Slack screen shows: eliza's screen machine, and what the agent answered for it. */
 export interface SlackShown {
@@ -30,6 +33,8 @@ export interface SlackShown {
   readonly replies: readonly SlackMessageView[]
   readonly drafts: readonly SlackDraftView[]
   readonly people: readonly SlackUserView[]
+  /** What the directory answered about the members shown messages mention, by the agent's account id and then the member's id. */
+  readonly directory: Readonly<Record<string, Readonly<Record<string, SlackPerson>>>>
   readonly told: SlackSendOutcome | undefined
   /** The conversations with something unread in each workspace, by the agent's account id. */
   readonly unreadIn: Readonly<Record<string, readonly SlackConversationView[]>>
@@ -43,7 +48,7 @@ const emptyWorkspace: Partial<SlackShown> = {
 
 const nothingShown: SlackShown = {
   screen: slackScreenInitial, signIn: "unknown", accounts: [], joining: false, trouble: undefined, conversations: [], more: undefined, matches: [],
-  open: undefined, messages: [], older: undefined, replies: [], drafts: [], people: [], told: undefined, unreadIn: {},
+  open: undefined, messages: [], older: undefined, replies: [], drafts: [], people: [], directory: {}, told: undefined, unreadIn: {},
   card: { connected: false, unread: 0, mentions: 0, rows: [], current: false },
 }
 
@@ -57,6 +62,11 @@ const sectionHolds: Readonly<Record<SlackSection, (conversation: SlackConversati
   SlackMentionsSection: (conversation) => conversation.mentions > 0 || conversation.threadReplies > 0,
   SlackChannelsSection: (conversation) => conversation.kind === "channel" || conversation.kind === "private",
   SlackDirectSection: (conversation) => conversation.kind === "direct" || conversation.kind === "group",
+}
+
+/** The members the shown conversation, thread and search results mention, each once. */
+function mentionsShown(shown: SlackShown): readonly string[] {
+  return [...new Set([...shown.messages, ...shown.replies, ...shown.matches].flatMap((one) => slackMentionedMembers(one.text)))]
 }
 
 /** How many conversations with something unread each section of the workspace `accountId` holds. */
@@ -76,6 +86,8 @@ export service SlackDesk {
   act(event: SlackScreenEvent): void!!
   /** The screen's number for the workspace, conversation or thread the agent names `id`. */
   numberOf(kind: "workspace" | "channel" | "thread", id: string): number
+  /** The id the agent names for the screen's number `number` of a workspace, conversation or thread, once one was given. */
+  idOf(kind: "workspace" | "channel" | "thread", number: number): string | undefined
   accountShown(): SlackAccountView | undefined
   connect(): void!!
   /** Stop waiting for a sign-in the owner left in the browser, so that Slack can be connected again. */
@@ -89,6 +101,8 @@ export service SlackDesk {
   react(ts: string, name: string, add: boolean): void!!
   mute(channel: string, muted: boolean): void!!
   findPeople(query: string): void!!
+  /** Ask the directory about each member the shown messages mention that it was not asked about in this workspace. */
+  meet(): void!!
   openDirect(user: string): void!!
   /** Post the draft as the owner approves it: with `text`, revised to it first when it differs. */
   approve(draftId: string, revision: number, text: string): void!!
@@ -234,9 +248,6 @@ function cardOf(connected: boolean, pages: readonly (readonly SlackConversationV
   }
 }
 
-/** How long a search waits for the owner to stop typing before it asks Slack. */
-const searchPause = "400 millis"
-
 /** Clears stale workspace, conversation, thread or search view data immediately on a screen transition. */
 function transitionPatch(
   event: SlackScreenEvent,
@@ -276,9 +287,11 @@ effect function carryOne(ctx: CarryContext, fx: SlackScreenEffect, text: string,
   const account = ctx.accountOf(fx.workspace)
   if (account === undefined) return
   switch (fx.tag) {
+    // spec/app/slack/index.md, "A search goes to the agent once typing pauses, and clearing it shows the conversations at once"
     case "ListSlackConversations": {
-      if (fx.query !== "") try Effect.sleep(searchPause)
-      if (ctx.shown.get().screen.listTicket !== fx.ticket) return
+      const wait = slackSearchWait(fx.query)
+      if (wait > 0) try Effect.sleep(wait)
+      if (!slackSearchGoesOut(fx.ticket, ctx.shown.get().screen.listTicket, fx.query, wait)) return
       const page = ctx.client.conversations(account, sectionNames[fx.section], fx.query) catch () => undefined
       const found = fx.query === "" ? undefined : ctx.client.search(account, fx.query) catch () => undefined
       if (ctx.shown.get().screen.listTicket !== fx.ticket) return
@@ -340,6 +353,7 @@ const made = effect {
   let seen = 0
   let looked = false
   let peopleTicket = 0
+  const asked = new Set<string>()
   const signIns = signInOpenings()
 
   const accountOf = (workspace: number) => workspaces.id(workspace)
@@ -373,8 +387,11 @@ const made = effect {
     const listed = client.accounts() catch () => undefined
     if (listed === undefined) return
     const before = shown.get().accounts
-    try show({ accounts: listed.accounts, signIn: listed.signIn })
-    for (const gone of before.filter((old) => !listed.accounts.some((account) => account.accountId === old.accountId))) {
+    const listedId = (id: string) => listed.accounts.some((account) => account.accountId === id)
+    const directory = Object.fromEntries(Object.entries(shown.get().directory).filter(([id]) => listedId(id)))
+    try show({ accounts: listed.accounts, signIn: listed.signIn, directory })
+    for (const gone of before.filter((old) => !listedId(old.accountId))) {
+      for (const key of [...asked]) if (key.startsWith(`${gone.accountId}:`)) asked.delete(key)
       try carry(try sent({ type: "workspaceGone", workspace: workspaces.of(gone.accountId) }))
     }
     for (const account of listed.accounts) try carry(try sent({ type: "workspaceShown", workspace: workspaces.of(account.accountId) }))
@@ -454,6 +471,7 @@ const made = effect {
       try carry(try sent(event))
     },
     numberOf: (kind, id) => (kind === "workspace" ? workspaces : kind === "channel" ? channels : threads).of(id),
+    idOf: (kind, number) => (kind === "workspace" ? workspaces : kind === "channel" ? channels : threads).id(number),
     accountShown: shownAccount,
     connect,
     effect stopJoining() {
@@ -526,6 +544,29 @@ const made = effect {
       if (ticket !== peopleTicket || shownAccount()?.accountId !== account.accountId) return
       try show({ people })
     },
+    // spec/app/slack/index.md, "The phone asks the agent's directory about each member a shown message mentions once per workspace, and keeps its answer"
+    effect meet() {
+      const account = shownAccount()
+      if (account === undefined) return
+      const known = shown.get().directory[account.accountId] ?? {}
+      const wanted = mentionsShown(shown.get()).filter((member) => known[member] === undefined && slackAsksDirectory(asked.has(`${account.accountId}:${member}`)))
+      if (wanted.length === 0) return
+      for (const member of wanted) asked.add(`${account.accountId}:${member}`)
+      const answers = try Effect.forEach(wanted, effect (member) => {
+        const found = client.users(account.accountId, member) catch () => undefined
+        return { member, found }
+      })
+      const answered: Record<string, SlackPerson> = {}
+      for (const { member, found } of answers) {
+        if (!slackAskedAfter(true, found !== undefined)) asked.delete(`${account.accountId}:${member}`)
+        if (found === undefined) continue
+        const user = found.find((one) => one.id === member)
+        answered[member] = user === undefined ? { kind: "unknown" } : { kind: "found", user }
+      }
+      if (!shown.get().accounts.some((one) => one.accountId === account.accountId)) return
+      const directory = shown.get().directory
+      try show({ directory: { ...directory, [account.accountId]: { ...directory[account.accountId], ...answered } } })
+    },
     effect openDirect(user) {
       const account = shownAccount()
       if (account === undefined) return
@@ -597,6 +638,17 @@ const watching = started(effect {
   })
 }, "watching Slack")
 
+/** The members the shown workspace's messages mention, as one key that changes when they do. */
+function mentionedIn(shown: SlackShown): string {
+  return `${shown.screen.workspace}:${[...mentionsShown(shown)].sort().join(",")}`
+}
+
+/** Each time the shown messages mention someone new, the directory is asked who they are. */
+const naming = started(effect {
+  const desk = try SlackDesk
+  try Stream.runForEach(Stream.changes(Stream.map(shelfChanges(desk.shown), mentionedIn)), () => desk.meet())
+}, "naming whom Slack messages mention")
+
 /** Home's Slack card and tile, and what Ask Alpha may be told, follow what the Slack desk shows. */
 const telling = started(effect {
   const desk = try SlackDesk
@@ -650,4 +702,4 @@ export const slackBack = effect {
 }
 
 /** The Slack desk, kept from launch: Home's card and badge read its counts, and the Slack screen shows it. */
-export const slackResident = together(desk, reading, watching, telling, opening)
+export const slackResident = together(desk, reading, watching, telling, opening, naming)

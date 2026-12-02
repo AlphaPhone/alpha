@@ -3023,7 +3023,7 @@ function VoiceModeCard({
     ? "On-device"
     : voiceCloudFallback
       ? "On-device fallback"
-      : "Eliza Cloud";
+      : "Alpha Cloud";
   return (
     <Card className="space-y-3 p-4" data-alpha-voice-selector="">
       <div className="flex items-center justify-between gap-2">
@@ -3045,7 +3045,7 @@ function VoiceModeCard({
           aria-pressed={voiceMode === "cloud"}
           onClick={() => { void setAccountVoiceMode(runtime, "cloud"); }}
         >
-          Eliza Cloud
+          Alpha Cloud
         </Button>
       </div>
       <div className="flex items-center justify-between gap-2 text-caption text-muted-foreground">
@@ -3118,7 +3118,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
       ? "Own key"
       : llmNeedsSignIn
         ? "Sign in needed"
-        : "Eliza Cloud";
+        : "Alpha Cloud";
 
   return (
     <div className="space-y-3">
@@ -3155,7 +3155,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
               if (provider.can(useCloudEvent)) void provider.send(useCloudEvent);
             }}
           >
-            Eliza Cloud
+            Alpha Cloud
           </Button>
           <Button
             variant={aiMode === "own-key" ? "primary" : "secondary"}
@@ -3176,7 +3176,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
         </div>
         {llmNeedsSignIn && signIn.can(beginSignInEvent) ? (
           <div className="flex items-center justify-between gap-2 pt-1">
-            <span className="text-caption text-muted-foreground">Sign in for Eliza Cloud</span>
+            <span className="text-caption text-muted-foreground">Sign in for Alpha Cloud</span>
             <Button size="sm" variant="secondary" onClick={() => { void signIn.send(beginSignInEvent); }}>
               Sign in
             </Button>

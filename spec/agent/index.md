@@ -1001,13 +1001,32 @@ that file is on the device. While local mode is chosen and the file is not
 there, the phone starts fetching it, resuming any part already fetched,
 whenever the agent starts, the owner chooses local mode or another model, or
 a local reply cannot open the model, and the network is not metered. On a metered network,
-or without room for the file, it waits for the owner to start the download in
-Account. Cloud and the owner's own key never fetch it.
+or without room for the file beside what other fetches still have to write, it waits for
+the owner to start the download in Account. Once the owner cancels the model's download or
+deletes it, the phone leaves that model to the owner until they download it again or choose
+another. Cloud and the owner's own key never fetch it.
 
 ```quint
 type Network = Unmetered | Metered
-pure def fetchesLocalModel(localMode: bool, onDevice: bool, network: Network, room: bool): bool =
-  localMode and not(onDevice) and network == Unmetered and room
+pure def fetchesLocalModel(localMode: bool, onDevice: bool, network: Network, room: bool, ownerStopped: bool): bool =
+  localMode and not(onDevice) and network == Unmetered and room and not(ownerStopped)
+```
+
+### In local mode a text turn is answered on the phone or not at all
+
+While local mode is chosen, the agent's text model stays pinned to the
+phone's own provider, `alpha-local-llm`, whether or not the agent was given
+a way to reach the phone's model. Without one, eliza finds no handler for
+the pinned provider and the turn fails; it never falls through to Cloud,
+which would answer it and bill the owner's account. In Cloud mode and with
+the owner's own key nothing is pinned. Being signed in to Alpha Cloud, for
+mail or anything else, never changes this.
+
+```quint
+pure val localTextProvider: str = "alpha-local-llm"
+pure def brainPin(localMode: bool, transport: bool): str = if (localMode) localTextProvider else ""
+pure def lawLocalModeNeverUnpins(localMode: bool, transport: bool): bool =
+  (brainPin(localMode, transport) == localTextProvider) iff localMode
 ```
 
 ## Story: Build the pack only from the pinned eliza

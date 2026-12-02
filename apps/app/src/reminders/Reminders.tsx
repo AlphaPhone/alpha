@@ -37,7 +37,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Effect } from "effect";
-import { memo, useCallback, useDeferredValue, useMemo, useState } from "react";
+import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
 import { type DeleteMode, offersDeleteItem, offersToggleComplete, type Priority, type SmartView, type SortKey } from "../../gen/app__reminders.ts";
 import { useMachine as useRemindersMachine } from "../../gen/app__reminders.react.ts";
 import { useMachine as useEditorMachine } from "../../gen/app__reminders__editor.react.ts";
@@ -224,6 +224,8 @@ function QuickAddBar({
 }) {
   const [title, setTitle] = useState("");
   const [preset, setPreset] = useState<"default" | "today" | "tomorrow">("default");
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const presets = quickDatePresets(nowMs);
   const todayStr = presets.today;
   const tomorrowStr = presets.tomorrow;
@@ -231,10 +233,17 @@ function QuickAddBar({
 
   async function submit() {
     const trimmed = title.trim();
-    if (!canCreate || trimmed === "") return;
-    if (await onAdd(trimmed, resolvedDue)) {
-      setTitle("");
-      setPreset("default");
+    if (submittingRef.current || !canCreate || trimmed === "") return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      if (await onAdd(trimmed, resolvedDue)) {
+        setTitle("");
+        setPreset("default");
+      }
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   }
 
@@ -249,7 +258,7 @@ function QuickAddBar({
           onChange={(event) => setTitle(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Enter") void submit(); }}
         />
-        <Button type="button" size="sm" className="min-h-11" disabled={!canCreate || title.trim() === ""} onClick={() => { void submit(); }}>
+        <Button type="button" size="sm" className="min-h-11" disabled={!canCreate || submitting || title.trim() === ""} onClick={() => { void submit(); }}>
           Add
         </Button>
       </div>
@@ -857,7 +866,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
           onNewReminder={openNewEditor}
         />
 
-        <div className={cn("flex flex-1 flex-col gap-3.5 px-4 pt-2", dockClearance)}>
+        <div className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-3.5 overflow-y-auto px-4 pt-2", dockClearance)}>
           {!drilledIn || searching ? (
             <SearchField
               aria-label="Search reminders"

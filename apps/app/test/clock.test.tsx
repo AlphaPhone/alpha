@@ -900,6 +900,37 @@ describe("Clock journeys", () => {
     expect((await session.runtime.runPromise(Alarms.Machine.use((m) => m.get()))).items).toHaveLength(1);
   });
 
+  it('Resets World Clock city search when Add city closes and guards New timer Start against double-tap duplicates (spec/app/clock/world.md, "Story: Track times around the world"; spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
+    const startMs = new Date(2026, 10, 24, 10, 0, 0, 0).getTime();
+    const session = await mountClock(startMs, emptyRemote(startMs));
+
+    await press("Add city");
+    await fill("Search cities", "zzz-no-city");
+    expect(document.querySelector("[role=dialog]")?.textContent).toContain("No matching cities");
+    await drawn(() => session.runtime.runPromise(ClockView.Machine.use((m) => m.send({ type: "closeSheet" }))));
+    await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
+
+    await press("Add city");
+    const searchField = document.querySelector<HTMLInputElement>('input[aria-label="Search cities"]');
+    expect(searchField?.value).toBe("");
+    await drawn(() => session.runtime.runPromise(ClockView.Machine.use((m) => m.send({ type: "closeSheet" }))));
+    await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
+
+    await clickTab("Timers");
+    await press("New timer");
+    await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NewTimer");
+    await fill("Timer label", "Pasta");
+    await drawn(() => {
+      const startBtn = button("Start");
+      if (!startBtn) throw new Error("missing Start button");
+      startBtn.click();
+      startBtn.click();
+    });
+    await session.waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet");
+    const created = await session.runtime.runPromise(Timers.Machine.use((m) => m.get()));
+    expect(created.items).toHaveLength(1);
+  });
+
   it('Commits the previous pending alarm deletion when deleting a second alarm inside the Undo window (spec/app/clock/alarms.md, "Deleting an alarm holds it for a five-second Undo window before committing removal")', async () => {
     const startMs = new Date(2026, 10, 24, 8, 0, 0, 0).getTime();
     const remote = emptyRemote(startMs);
@@ -958,5 +989,29 @@ describe("Clock journeys", () => {
     await session.advance(5_000);
     await session.waitFor(Alarms.Machine, (s) => !s.hasHidden);
     await session.waitFor(Toasts.Machine, (t) => !t.showing && t.undos.length === 0);
+  });
+
+  it('Shows a single New timer action in both empty and populated Timers states (spec/app/clock/timers.md, "Story: Run multiple countdown timers")', async () => {
+    const startMs = new Date(2026, 10, 24, 9, 0, 0, 0).getTime();
+    const session = await mountClock(startMs, emptyRemote(startMs));
+
+    await clickTab("Timers");
+    await session.waitFor(ClockView.Machine, (s) => s.tab === "Timers");
+
+    const newTimerButtons = () => [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Timers'] button")]
+      .filter((btn) => (btn.getAttribute("aria-label") ?? btn.textContent?.trim() ?? "") === "New timer");
+
+    expect(newTimerButtons()).toHaveLength(1);
+    expect(newTimerButtons()[0]?.textContent?.trim()).toBe("New timer");
+
+    await press("Start 1m timer");
+    await session.waitFor(Timers.Machine, (s) => s.items.length === 1);
+    expect(newTimerButtons()).toHaveLength(1);
+    expect(newTimerButtons()[0]?.getAttribute("aria-label")).toBe("New timer");
+
+    await press("Delete 1m timer");
+    await session.waitFor(Timers.Machine, (s) => s.items.length === 0);
+    expect(newTimerButtons()).toHaveLength(1);
+    expect(newTimerButtons()[0]?.textContent?.trim()).toBe("New timer");
   });
 });

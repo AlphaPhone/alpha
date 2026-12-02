@@ -256,7 +256,7 @@ function ZoomStops({ state, lens, top, zoom, can, hidden }: { state: Visit; lens
           className={cn("pointer-events-auto grid size-11 place-items-center rounded-full font-bold", focusRing)}
           onClick={() => zoom(level)}
         >
-          <span className={cn("relative isolate grid size-10 place-items-center transition-colors duration-base before:absolute before:inset-0 before:-z-10 before:rounded-full before:transition-[scale,background-color] before:duration-base", state.zoom === level ? "text-meta text-background before:bg-foreground" : "text-xs text-foreground before:scale-85 before:bg-background/65")}>
+          <span className={cn("relative isolate grid size-10 place-items-center transition-colors duration-base before:absolute before:inset-0 before:-z-10 before:rounded-full before:transition-[scale,background-color] before:duration-base motion-reduce:transition-none motion-reduce:before:transition-none", state.zoom === level ? "text-meta text-background before:bg-foreground" : "text-xs text-foreground before:scale-85 before:bg-background/65")}>
             {label}
           </span>
         </button>
@@ -424,10 +424,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
           onClick={click}
           className={cn("flex size-20 shrink-0 items-center justify-center rounded-full ring-4 ring-foreground ring-inset", focusRing)}
         >
-          <span
-            aria-hidden
-            // eslint-disable-next-line better-tailwindcss/no-restricted-classes -- the stop square is the full-size dot scaled down on the compositor, so its corner is rounded-frame scaled up by the same ratio
-            className={cn("size-15.5 transition-[scale,border-radius,background-color] duration-base ease-standard motion-reduce:transition-none", inProgress ? "scale-[calc(7.5/15.5)] rounded-[calc(var(--radius-frame)*15.5/7.5)] bg-record-shutter" : cn("rounded-full", video ? "bg-record-shutter" : "bg-foreground"))} />
+          <span aria-hidden className={cn("size-15.5 transition-[clip-path,background-color] duration-base ease-standard motion-reduce:transition-none", inProgress ? "bg-record-shutter [clip-path:inset(--spacing(4)_round_var(--radius-frame))]" : cn("[clip-path:inset(0_round_50%)]", video ? "bg-record-shutter" : "bg-foreground"))} />
         </button>
         <span aria-hidden className="size-13" />
       </div>

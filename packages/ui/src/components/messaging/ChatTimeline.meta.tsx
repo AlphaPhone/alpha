@@ -11,7 +11,6 @@ const onOpenThread = fn();
 export const meta: ComponentMeta<ChatTimelineProps> = {
   args: {
     layout: "bubble",
-    quickReaction: "👍",
     messages: [
       {
         id: 1,
@@ -50,7 +49,6 @@ export const meta: ComponentMeta<ChatTimelineProps> = {
   examples: {
     "Compact with a thread": {
       layout: "compact",
-      quickReaction: "thumbsup",
       onOpenThread,
       messages: [
         {
@@ -77,13 +75,18 @@ export const meta: ComponentMeta<ChatTimelineProps> = {
       onEdit.mockClear();
       const canvas = within(canvasElement);
       await userEvent.click(canvas.getByRole("button", { name: "👍, 2" }));
-      const ownMessage = canvas.getByRole("article", { name: "You at 09:43" });
-      await userEvent.click(within(ownMessage).getByRole("button", { name: "Message actions" }));
+      const actionsOf = (name: string) => within(canvas.getByRole("article", { name })).getByRole("button", { name: "Message actions" });
+      await userEvent.click(actionsOf("Maya Chen at 09:41"));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "React with Heart" }));
+      await waitFor(async () => {
+        await expect(screen.queryByRole("menu")).toBeNull();
+      });
+      await userEvent.click(actionsOf("You at 09:43"));
       await userEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
       await waitFor(async () => {
         await expect(screen.queryByRole("menu")).toBeNull();
       });
-      await expect([onReact.mock.calls, onEdit.mock.calls]).toEqual([[[1, "👍", true]], [[2, "Yes, 3pm in the studio."]]]);
+      await expect([onReact.mock.calls, onEdit.mock.calls]).toEqual([[[1, "👍", true], [1, "❤️", true]], [[2]]]);
     },
     "Compact with a thread": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       onReact.mockClear();

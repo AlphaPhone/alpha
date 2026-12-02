@@ -1,7 +1,7 @@
-// spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/session.md, "Story: Sign out"; spec/app/account/session.md, "Story: Renew my sign-in"
-import { Banner, Button, Card, CardTitle, ConfirmDialog, Spinner, StatusDot, Tabs, TabsContent, TabsList, TabsTrigger } from "@repo/ui";
+// spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/session.md, "Story: Sign out"; spec/app/account/session.md, "Story: Renew my sign-in"; spec/app/account/session.md, "Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use"
+import { Banner, Button, Card, CardTitle, ConfirmDialog, ListRow, Spinner, StatusDot, Tabs, TabsContent, TabsList, TabsTrigger } from "@repo/ui";
 import { Cpu } from "lucide-react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { renewOffered, type Trouble as SessionTrouble } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
@@ -15,7 +15,7 @@ import type { Profile } from "./profile.vibe";
 import { ProviderView, useIosLiveAiSummary } from "./ProviderView.tsx";
 import { RecordsView } from "./RecordsView.tsx";
 import { SignInView } from "./SignInView.tsx";
-import { type AccountRuntime, setAccountAiMode, setAccountVoiceMode, useAccountShelf, useAccountTime } from "./useAccount.ts";
+import { type AccountRuntime, useAccountShelf, useAccountTime } from "./useAccount.ts";
 
 const sessionTroubles: Partial<Record<SessionTrouble, string>> = {
   NotStored: "Couldn’t save sign-in",
@@ -24,23 +24,18 @@ const sessionTroubles: Partial<Record<SessionTrouble, string>> = {
   Unconfirmed: "Rechecking sign-in…",
 };
 
+/** Where the agent's language model runs, as Account names it beside the sign-in. */
+const modelRunsOn: Record<AiMode, string> = { local: "This phone", cloud: "Alpha Cloud", "own-key": "Your key" };
+
 /** Verified Cloud profile read summary matching Settings's account read contract. */
-function VerifiedProfileSummary({ profile, aiMode }: { readonly profile: Profile; readonly aiMode: AiMode }) {
+function VerifiedProfileSummary({ profile }: { readonly profile: Profile }) {
   switch (profile.tag) {
     case "Reading":
       return <Spinner label="Reading account" className="text-muted-foreground" />;
     case "SignInRequired":
-      return (
-        <p role="status" className="text-sm text-muted-foreground">
-          {aiMode === "local" ? "On-device AI" : "Sign-in required"}
-        </p>
-      );
+      return null;
     case "Unavailable":
-      return (
-        <p role="status" className="text-sm text-muted-foreground">
-          {aiMode === "local" ? "On-device AI · Cloud offline" : "Account unavailable"}
-        </p>
-      );
+      return <p role="status" className="text-sm text-muted-foreground">Account unavailable</p>;
     case "Read": {
       const primary = profile.contact || profile.name || "Signed in";
       const secondary = profile.contact && profile.name && profile.contact !== profile.name ? profile.name : undefined;
@@ -58,42 +53,41 @@ function VerifiedProfileSummary({ profile, aiMode }: { readonly profile: Profile
 export function AccountPanel({
   runtime,
   profile,
-  onRefresh,
 }: {
   readonly runtime: AccountRuntime;
   readonly profile: Profile;
-  readonly onRefresh?: () => void;
 }) {
   const session = useTimed(runtime, useSession);
   const signIn = useTimed(runtime, useSignIn);
   const shelf = useAccountShelf(runtime);
   const tabsListRef = useRef<HTMLDivElement | null>(null);
+  const onIOS = isIOS();
+  const iosAiSummary = useIosLiveAiSummary(shelf.aiMode === "cloud" && shelf.providerMode === "CloudAi");
+  const [tab, setTab] = useState(onIOS ? "provider" : "overview");
 
   const sesState = session.state;
   const sigState = signIn.state;
-  const signedIn = sesState !== undefined && sesState.account > 0 && sesState.known;
+  const known = sesState?.known === true;
+  const signedIn = known && sesState.account > 0;
   const signingOut = sesState?.work === "Leaving" || sesState?.work === "Removing";
   const savingSignIn = sesState?.work === "Holding" || sesState?.work === "Storing";
   const showRenew = useAccountTime(runtime, (now) => sesState !== undefined && renewOffered(sesState, now));
   const troubleText = sesState ? sessionTroubles[sesState.trouble] : undefined;
   const beginEvent = { type: "begin", origin: "ByOwner" } as const;
-  const localMode = shelf.aiMode === "local";
-  const onIOS = isIOS();
-  const iosAiSummary = useIosLiveAiSummary(shelf.aiMode === "cloud" && shelf.providerMode === "CloudAi");
-  const sessionDotStatus = signingOut || savingSignIn ? "busy" : signedIn || localMode ? "ok" : "off";
-  const sessionDotLabel = signingOut
-    ? "Signing out"
-    : savingSignIn
-      ? "Saving sign-in"
-      : signedIn
-        ? "Signed in"
-        : localMode
-          ? "On-device AI"
-          : "Signed out";
+  const sessionDotStatus = signingOut || savingSignIn || !known ? "busy" : signedIn ? "ok" : "off";
+  const sessionDotLabel = signingOut ? "Signing out" : savingSignIn ? "Saving sign-in" : signedIn ? "Signed in" : known ? "Signed out" : "Checking sign-in";
+  const chooseTab = (next: string) => {
+    setTab(next);
+    if (!onIOS) {
+      tabsListRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
+        ?.scrollIntoView?.({ block: "nearest", inline: "nearest", container: "nearest" } as ScrollIntoViewOptions);
+    }
+    if (next === "billing") runtime.runFork(openBillingOffers());
+  };
 
   return (
     <div className="min-h-[min(65dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(73)))] space-y-3 overflow-y-auto">
-      {!onIOS || profile.tag === "Read" ? <VerifiedProfileSummary profile={profile} aiMode={shelf.aiMode} /> : null}
+      {!onIOS || profile.tag === "Read" ? <VerifiedProfileSummary profile={profile} /> : null}
 
       {sesState && sesState.notice === "SignedOut" ? (
         <Banner
@@ -137,15 +131,9 @@ export function AccountPanel({
         <SignInView runtime={runtime} />
       ) : (
         <Tabs
-          defaultValue={onIOS ? "provider" : "overview"}
+          value={tab}
           className={onIOS ? "gap-2.5" : "space-y-3"}
-          onValueChange={(next) => {
-            if (!onIOS) {
-              tabsListRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
-                ?.scrollIntoView?.({ block: "nearest", inline: "nearest", container: "nearest" } as ScrollIntoViewOptions);
-            }
-            if (next === "billing") runtime.runFork(openBillingOffers());
-          }}
+          onValueChange={chooseTab}
         >
           {onIOS ? (
             <TabsList className="grid w-full grid-cols-4">
@@ -166,12 +154,8 @@ export function AccountPanel({
           <TabsContent value="overview" className="space-y-3">
             <Card className="space-y-2 p-4">
               <div className="flex items-center justify-between gap-2">
-                <CardTitle>Alpha Cloud session</CardTitle>
-                <StatusDot
-                  status={sessionDotStatus}
-                  label={sessionDotLabel}
-                  showLabel
-                />
+                <CardTitle>Alpha account</CardTitle>
+                <StatusDot status={sessionDotStatus} label={sessionDotLabel} showLabel />
               </div>
               {signingOut || savingSignIn ? (
                 <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
@@ -181,11 +165,8 @@ export function AccountPanel({
               ) : null}
               {signedIn && profile.tag !== "SignInRequired" && shelf.identity ? (
                 <p className="text-sm text-muted-foreground">{shelf.identity.email || shelf.identity.phone || shelf.identity.userId}</p>
-              ) : localMode ? (
-                <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
-                  <Cpu aria-hidden className="size-4 shrink-0" />
-                  <span className="truncate">{onIOS ? (iosAiSummary?.shortLabel ?? iosOnDeviceEngine()) : shelf.localModel}</span>
-                </p>
+              ) : known && !signedIn ? (
+                <p className="text-sm text-muted-foreground">Mail, Calendar and Slack need an account.</p>
               ) : null}
               {showRenew ? (
                 <Banner variant="warn">Sign-in expires soon</Banner>
@@ -200,20 +181,6 @@ export function AccountPanel({
                     {showRenew ? "Renew sign-in" : "Sign in"}
                   </Button>
                 ) : null}
-                {!signedIn && !localMode && !savingSignIn ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      void Promise.all([
-                        setAccountAiMode(runtime, "local", shelf.localModel),
-                        setAccountVoiceMode(runtime, "local"),
-                      ]).then(() => { onRefresh?.(); });
-                    }}
-                  >
-                    Use on-device AI
-                  </Button>
-                ) : null}
                 {signedIn && session.can({ type: "askSignOut" }) ? (
                   <Button
                     size="sm"
@@ -224,6 +191,15 @@ export function AccountPanel({
                   </Button>
                 ) : null}
               </div>
+            </Card>
+            <Card className="overflow-hidden p-0">
+              <ListRow
+                title="Language model"
+                detail={shelf.aiMode === "local" ? (onIOS ? (iosAiSummary?.shortLabel ?? iosOnDeviceEngine()) : shelf.localModel) : undefined}
+                leading={<Cpu />}
+                trailing={shelf.aiMode === "cloud" && known && !signedIn ? "Sign in needed" : modelRunsOn[shelf.aiMode]}
+                onClick={() => { chooseTab("provider"); }}
+              />
             </Card>
             <RecordsView runtime={runtime} />
           </TabsContent>

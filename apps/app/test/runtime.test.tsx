@@ -441,7 +441,7 @@ describe("single.ts lock error handling", () => {
     }
   });
 
-  it("settles whenFree once the page holding the lock lets it go (spec/app/startup/instance.md, \"Story: Stay one Home\")", async () => {
+  it('settles whenFree once the page holding the lock lets it go (spec/app/startup/instance.md, "Story: Stay one Home")', async () => {
     const descriptor = Object.getOwnPropertyDescriptor(navigator, "locks");
     try {
       const held = Promise.withResolvers<void>();

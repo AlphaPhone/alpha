@@ -1115,4 +1115,21 @@ describe("Maps in a browser", () => {
     expect(world.maps.guidance.session).toBeUndefined();
     expect(world.maps.watches.size).toBe(0);
   });
+
+  it(`Offers all six quick-category search chips in the Kinds of place nav and searches Pharmacy on tap (spec/app/maps/index.md, "Story: Search for a place")`, async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await openMaps(world);
+
+    await press("Search");
+    await until(alpha, runtime, Screen, (s) => s.searching);
+
+    const nav = document.querySelector<HTMLElement>("nav[aria-label='Kinds of place']");
+    expect(nav).not.toBeNull();
+    const chipNames = [...(nav?.querySelectorAll("button") ?? [])].map((btn) => btn.textContent?.trim());
+    expect(chipNames).toEqual(["Coffee", "Food", "Gas", "Pharmacy", "Groceries", "Gym"]);
+
+    await press("Pharmacy");
+    await until(alpha, runtime, Screen, (s) => s.search.status === "Loaded");
+    expect((world.maps.asked.at(-1)?.body as { query?: string } | undefined)?.query).toBe("pharmacy");
+  });
 });

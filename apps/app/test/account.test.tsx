@@ -4,7 +4,7 @@ import { type Context, Effect, Exit, Layer, type ManagedRuntime, Stream } from "
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { TestClock } from "effect/testing";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as Resident from "../gen/app__account.effect.vibe";
 import * as Access from "../gen/app__account__access.effect.vibe";
 import * as Billing from "../gen/app__account__billing.effect.vibe";
@@ -297,17 +297,25 @@ describe("Account", () => {
     }
   });
 
-  it("signs in by email and E.164 phone OTP, enforces resend cooldown, and adopts Google tab return (spec/app/account/signIn.md, \"Story: Sign in with a code\")", async () => {
+  it("signs in by email and E.164 phone OTP, enforces resend cooldown, and adopts Google tab return, with the AI kept on the phone (spec/app/account/signIn.md, \"Story: Sign in with a code\"; spec/app/account/session.md, \"Story: Use Alpha before signing in\")", async () => {
     // spec/app/account/signIn.md, "A restart ends whatever was under way and orphans an open browser visit"
     localStorage.setItem(storeKey(SignIn.Machine.key, 1), JSON.stringify({
       ...SignIn.initial, step: "Second", factor: "Passkey", ticket: 41, attempt: 23,
     }));
+    localStorage.setItem(LLM_MODE_KEY, "local");
+    onTestFinished(() => localStorage.removeItem(LLM_MODE_KEY));
     const { alpha, scene, runtime, advance } = await bootAccount({ signedIn: false });
     await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0);
     expect(await runtime.runPromise(SignIn.Machine.use((m) => m.get()))).toMatchObject({
       step: "Closed", factor: "Totp", ticket: 41, attempt: 23,
     });
     await drawn(() => alpha.runtime.runPromise(openAccount()));
+
+    // spec/app/account/session.md, "Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use": signed out with the AI on the phone, Overview says the account is signed out and what needs it, offers Sign in, and names where the AI runs, with no second way to choose the model there.
+    const panel = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
+    await vi.waitFor(() => expect(panel()).toContain("Language model"));
+    expect([panel().includes("Alpha account"), panel().includes("Signed out"), panel().includes("Mail, Calendar and Slack need an account."), panel().includes("This phone"), Boolean(button("Sign in")), Boolean(button("Use on-device AI"))])
+      .toEqual([true, true, true, true, true, false]);
 
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.sms && s.google);
@@ -343,6 +351,13 @@ describe("Account", () => {
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.work === "Resting" && s.how === "Phone");
     await waitFor(runtime, Resident.Machine, (s) => s.phase === "Up" && !s.forSignIn);
+
+    // spec/app/account/session.md, "Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use": signed in, the AI stays on the phone, and the row opens where it is chosen.
+    await vi.waitFor(() => expect(panel()).toContain("Signed in"));
+    expect([panel().includes("This phone"), panel().includes("Mail, Calendar and Slack need an account."), localStorage.getItem(LLM_MODE_KEY), runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode])
+      .toEqual([true, false, "local", "local"]);
+    await press(/^Language model/);
+    await vi.waitFor(() => expect([document.querySelector('[data-tab="provider"]')?.getAttribute("aria-selected"), panel().includes("Language Model")]).toEqual(["true", true]));
 
     // spec/app/account/signIn.md, "Story: Sign in with Google"
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
@@ -807,7 +822,7 @@ describe("Account", () => {
     await drawn(() => alpha.runtime.runPromise(openAccount()));
     await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Account");
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Alpha Cloud session");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Alpha account");
 
     // spec/app/account/index.md, "Story: Come back after a failure"; spec/app/account/index.md, "After that the owner starts the agent only when asked, from Account or from the assistant's card, and the agent never starts itself"
     scene.agentStartFailuresLeft = Resident.maxTries;
@@ -854,8 +869,9 @@ describe("Account", () => {
       await startupRoot.runtime.runPromise(Effect.void);
     });
 
-    expect(container.textContent).toContain("Use On-Device AI (No Sign-In)");
-    const localBtn = Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent?.includes("Use On-Device AI"));
+    // spec/app/account/signIn.md, "Saving the owner's own key, or continuing without an account, ends a required sign-in, and drops any code on screen"
+    expect(container.textContent).toContain("The language model runs on this phone. Mail, Calendar and Slack need an account.");
+    const localBtn = Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent === "Continue without an account");
     expect(localBtn).toBeDefined();
     await drawn(async () => {
       localBtn?.click();
@@ -899,7 +915,7 @@ describe("Account", () => {
       coldReactRoot.render(<AccountStatus alpha={coldAlpha} />);
       await coldRoot.runtime.runPromise(Effect.map(profileShelf, (shelf) => { shelf.publish({ tag: "SignInRequired" }); }));
     });
-    await vi.waitFor(() => expect(coldHost.textContent).toContain("On-device AI"));
+    await vi.waitFor(() => expect(coldHost.textContent).toContain("Signed out"));
   });
 
   it("counts down first-run sign-in resend from 60s in milliseconds, unlocks resend after 60s, and expires verification after 10 minutes (spec/app/account/signIn.md, \"Story: Sign in with a code\")", async () => {
@@ -1020,7 +1036,7 @@ describe("Account", () => {
     });
     expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode).toBe("local");
 
-    const cloudVoiceBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-alpha-voice-selector] button")).find((btn) => btn.textContent === "Eliza Cloud");
+    const cloudVoiceBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-alpha-voice-selector] button")).find((btn) => btn.textContent === "Alpha Cloud");
     await drawn(async () => {
       cloudVoiceBtn?.click();
       await vi.waitFor(() => expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).voiceMode).toBe("cloud"));
@@ -2109,16 +2125,27 @@ describe("Account", () => {
     expect(groupHeading?.className).toContain("text-caption");
   });
 
-  it("completes interactive email OTP sign-in when native signInSettled fires before verify resolves, keeping Resident unheld for subsequent sign-out (spec/app/account/session.md, \"Story: Store a new sign-in\"; spec/app/account/session.md, \"Story: Sign out\")", async () => {
+  it("completes interactive email OTP sign-in when native signInSettled fires before verify resolves, and while a read of the phone's sign-in started before it is still unanswered, keeping Resident unheld for subsequent sign-out (spec/app/account/session.md, \"Story: Store a new sign-in\"; spec/app/account/session.md, \"Story: Sign out\"; spec/app/account/session.md, \"Adopting a sign-in made outside Alpha never ends what is under way\")", async () => {
     const { alpha, scene, runtime } = await bootAccount({
       signedIn: false,
       emitSignInSettledOnVerify: true,
     });
     await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0 && s.work === "Resting");
+    const statusGate = Promise.withResolvers<void>();
+    const stopGate = Promise.withResolvers<void>();
+    scene.holdSignInStatus = statusGate.promise;
+    await seen(false);
+    await seen(true);
+    await vi.waitFor(() => expect(scene.holdSignInStatus).toBeUndefined());
     await openAccountSheet(alpha);
 
+    scene.holdAgentStop = stopGate.promise;
     await completeEmailOtpSignIn(runtime, "owner@alpha.test", "123456");
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
+    await waitFor(runtime, Session.Machine, (s) => s.work === "Holding" && !s.deferred);
+    statusGate.resolve();
+    await drawn(() => statusGate.promise);
+    stopGate.resolve();
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting" && s.how === "Email");
     await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && !r.forSignIn);
     expect((await runtime.runPromise(Session.Machine.use((m) => m.get()))).trouble).toBe("Fine");
@@ -2149,8 +2176,11 @@ describe("Account", () => {
 
     stopGate.resolve();
     await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "SignedOut" && s.work === "Resting");
-    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Sign-in required"));
-    expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("owner@alpha.test");
+    await vi.waitFor(() => {
+      const dialog = document.querySelector('[role="dialog"]')?.textContent ?? "";
+      expect(dialog).toContain("Alpha accountSigned out");
+      expect(dialog).not.toContain("owner@alpha.test");
+    });
 
     await press("Close Account");
     await waitFor(alpha.runtime, Layers.Machine, (l) => !Layers.listed(l, accountLayer));

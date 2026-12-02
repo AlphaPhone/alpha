@@ -156,8 +156,8 @@ public class AlphaSlackOAuthPluginTest {
    AlphaSlackCallbackActivity handoff = Robolectric.buildActivity(AlphaSlackCallbackActivity.class, handoff()).create().get();
    assertTrue(handoff.isFinishing());
    assertNull(handoff.getIntent().getData());
-   assertNull(Shadows.shadowOf(handoff).getNextStartedActivity());
    assertEquals(authorization(STATE), expectFallbackBrowser(activity).getData());
+   assertNull(Shadows.shadowOf(handoff).getNextStartedActivity());
    assertEquals(0, call.settlements);
 
    AlphaSlackCallbackActivity again = Robolectric.buildActivity(AlphaSlackCallbackActivity.class, handoff()).create().get();

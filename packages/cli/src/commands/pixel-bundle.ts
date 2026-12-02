@@ -1,0 +1,336 @@
+// spec/release/os.md, "Story: Publish a signed OS update"; spec/app/image/index.md, "Story: Stage Alpha into an image"
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdtemp, readFile, rm, stat, statfs, truncate, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { defineCommand } from "../runner.ts";
+
+const repo = "AlphaPhone/alpha";
+const bucket = "alpha-aosp-lab-20261024-private-apks";
+const githubLimit = 2 ** 31;
+const partBytes = 2 ** 30;
+const sha = /^[0-9a-f]{64}$/;
+const commit = /^[0-9a-f]{40}$/;
+const positive = /^[1-9][0-9]{0,24}$/;
+const sourceName = "alpha-release-source.json";
+const bundleName = "alpha-release-bundle.json";
+type Json = Record<string, unknown>;
+type Bytes = { bytes: number; sha256: string };
+type File = Bytes & { name: string };
+type ObjectFile = File & { object: string; generation: string };
+type Release = { id: number; draft: boolean; tag: string; target: string };
+type Asset = File & { id: number; state: string };
+
+function record(x: unknown): Json {
+  if (!x || typeof x !== "object" || Array.isArray(x)) throw new Error("Expected a release record");
+  return x as Json;
+}
+function string(x: unknown, pattern: RegExp, what: string) {
+  if (typeof x !== "string" || !pattern.test(x)) throw new Error("Invalid " + what);
+  return x;
+}
+function number(x: unknown, what: string) {
+  if (typeof x !== "number" || !Number.isSafeInteger(x) || x <= 0) throw new Error("Invalid " + what);
+  return x;
+}
+async function json(file: string) {
+  if ((await stat(file)).size > 1024 * 1024) throw new Error("Oversized release record");
+  return record(JSON.parse(await readFile(file, "utf8")));
+}
+function stored(x: unknown, object: string, name: string): ObjectFile {
+  const value = record(x);
+  if (value.bucket !== bucket || value.object !== object) throw new Error("Unexpected production object");
+  return { name, object, generation: string(value.generation, positive, "generation"),
+    bytes: number(value.bytes, "object size"), sha256: string(value.sha256, sha, "object digest") };
+}
+function publicFile({ name, bytes, sha256 }: File): File { return { name, bytes, sha256 }; }
+function hash(bytes: Buffer) { return createHash("sha256").update(bytes).digest("hex"); }
+function github(args: string[], input?: Buffer) {
+  return execFileSync("gh", args, { input, maxBuffer: 16 * 1024 * 1024, stdio: ["pipe", "pipe", "inherit"] });
+}
+function api(route: string, data?: Json, method = "POST") {
+  return record(JSON.parse(github(["api", "repos/" + repo + "/" + route, ...(data ? ["-X", method, "--input", "-"] : [])],
+    data ? Buffer.from(JSON.stringify(data)) : undefined).toString()));
+}
+function rows(route: string, query: string): Json[] {
+  const out = github(["api", "--paginate", "repos/" + repo + "/" + route, "--jq", query]).toString().trim();
+  return out ? out.split("\n").map(line => record(JSON.parse(line))) : [];
+}
+function releaseFor(tag: string, target: string): Release | undefined {
+  const matches = rows("releases?per_page=100", '.[] | select(.tag_name == "' + tag + '") | {id,draft,target_commitish}');
+  if (matches.length > 1) throw new Error("Duplicate versioned release");
+  const refs = rows("git/matching-refs/tags/" + tag, '.[] | select(.ref == "refs/tags/' + tag + '") | {ref}');
+  if (refs.length) {
+    if (refs.length !== 1) throw new Error("Ambiguous release tag");
+    let object = record(api("git/ref/tags/" + tag).object);
+    for (let depth = 0; object.type === "tag" && depth < 8; depth++) {
+      object = record(api("git/tags/" + string(object.sha, commit, "annotated tag")).object);
+    }
+    if (object.type !== "commit" || object.sha !== target) throw new Error("Release Git tag points at another commit");
+  }
+  const release = matches[0];
+  if (!release) return undefined;
+  if (release.target_commitish !== target || typeof release.draft !== "boolean") throw new Error("Release target differs");
+  if (!release.draft && refs.length !== 1) throw new Error("Published release lacks its exact tag");
+  return { tag, target, id: number(release.id, "release ID"), draft: release.draft };
+}
+function assets(release: Release): Asset[] {
+  return rows("releases/" + release.id + "/assets?per_page=100", ".[] | {id,name,state,size,digest}").map(a => {
+    const name = string(a.name, /^[A-Za-z0-9][A-Za-z0-9._-]*$/, "asset name");
+    const id = number(a.id, "asset ID");
+    if (a.state === "starter" && a.size === 0 && a.digest === null) return { name, id, bytes: 0, state: "starter", sha256: "" };
+    if (a.state !== "uploaded") throw new Error("Incomplete GitHub asset: " + name);
+    return { name, id, state: "uploaded", bytes: number(a.size, "asset size"), sha256: string(a.digest, /^sha256:[0-9a-f]{64}$/, "GitHub asset digest").slice(7) };
+  });
+}
+function smallAsset(list: Asset[], name: string) {
+  const found = list.filter(a => a.name === name);
+  if (found.length !== 1 || found[0].state !== "uploaded" || found[0].bytes > 32768) throw new Error("Missing verified " + name);
+  const a = found[0];
+  const raw = github(["api", "repos/" + repo + "/releases/assets/" + a.id, "-H", "Accept: application/octet-stream"]);
+  if (raw.length !== a.bytes || hash(raw) !== a.sha256) throw new Error("Downloaded release record differs");
+  return { raw, asset: publicFile(a), data: record(JSON.parse(raw.toString())) };
+}
+function pixelSourceCI(source: string, sourceRecord: Json, prior?: Json) {
+  if (sourceRecord.sourceSha === source) return { run: String(sourceRecord.ciRun), attempt: number(sourceRecord.ciAttempt, "CI attempt") };
+  const found = prior ? [{ id: Number(string(prior.run, positive, "prior CI run")), run_attempt: number(prior.attempt, "prior CI attempt") }] : rows("actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=" + source + "&status=success&per_page=100",
+    ".workflow_runs[] | {id,run_attempt}");
+  for (const foundRun of found) {
+    const run = String(number(foundRun.id, "CI run"));
+    const attempt = number(foundRun.run_attempt, "CI attempt");
+    const info = api("actions/runs/" + run + "/attempts/" + attempt);
+    if (info.id === foundRun.id && info.run_attempt === attempt && info.path === ".github/workflows/ci.yml" &&
+        info.event === "push" && info.head_branch === "main" && info.head_sha === source &&
+        info.status === "completed" && info.conclusion === "success" &&
+        record(info.repository).id === 1396333361 && record(info.head_repository).id === 1396333361) return { run, attempt };
+  }
+  throw new Error("No successful main push CI for the exact Pixel source");
+}
+
+export function pixelBundleInputs(input: { run: string; attempt: string; source: string; sdk: string; inventory: string; avbSha: string;
+  delivery: Json; build: Json; sign: Json; manifest: Json }) {
+  const { delivery, build, sign, manifest } = input;
+  const id = string(input.run, positive, "Pixel run");
+  const attempt = string(input.attempt, positive, "admitted Pixel attempt");
+  const source = string(input.source, commit, "Pixel source");
+  const buildNumber = "alpha." + id + "." + attempt;
+  for (const [receipt, schema] of [[build, "alpha-pixel-build/v1"], [sign, "alpha-pixel-signing/v1"]] as const) {
+    if (receipt.schema !== schema || receipt.commit !== source || receipt.run !== id || receipt.attempt !== attempt ||
+        receipt.sdkCommit !== string(input.sdk, commit, "reviewed SDK") || receipt.buildNumber !== buildNumber ||
+        receipt.purpose !== undefined || receipt.qualificationSha256 !== undefined) throw new Error("Different Pixel production attempt");
+  }
+  if (build.sourceLockSha256 !== string(input.inventory, sha, "reviewed source inventory") ||
+      build.launcherSha256 !== delivery.sha256 || sign.launcherSha256 !== delivery.sha256 || delivery.public !== false) throw new Error("Different admitted source or launcher");
+  const version = number(delivery.number, "launcher version");
+  if (version > 2100000000) throw new Error("Invalid launcher version");
+  const apkName = "alpha-phone-" + version + ".apk";
+  const apk = stored(delivery, string(delivery.object, new RegExp("^delivered/[1-9][0-9]*-[1-9][0-9]*/alpha-phone-" + version + "\\.apk$"), "qualified delivery"), apkName);
+  const prefix = "pixel-builds/" + id + "/" + attempt + "/sign/";
+  const image = stored(sign.image, prefix + "fastboot-image.zip", "alpha-pixel10a-" + buildNumber + "-fastboot.zip");
+  const avb = stored(sign.avb, prefix + "avb_pkmd.bin", "avb_pkmd.bin");
+  if (avb.sha256 !== string(input.avbSha, sha, "enrolled AVB public key") || avb.bytes > 65536 || apk.bytes >= githubLimit ||
+      Math.ceil(image.bytes / partBytes) + 4 > 1000) throw new Error("Unpublishable size or unenrolled AVB key");
+  const fingerprint = string(sign.fingerprint, /^Alpha\/alpha_stallion_phone\/stallion:17\/[A-Za-z0-9._-]+\/alpha\.[0-9]+\.[0-9]+:user\/release-keys$/, "production fingerprint");
+  const otaSha = string(manifest.sha256, sha, "OTA digest");
+  const key = createHash("sha256").update(id + ":" + attempt).digest("hex").slice(0, 32);
+  const ota = stored(sign.ota, "signed/os-ota/" + otaSha + "/" + key + "/ota.zip", "ota.zip");
+  if (manifest.schema !== 1 || manifest.device !== "stallion" || manifest.product !== "alpha_stallion_phone" ||
+      !fingerprint.endsWith("/" + buildNumber + ":user/release-keys") || manifest.buildFingerprint !== fingerprint ||
+      manifest.sizeBytes !== ota.bytes || ota.bytes >= githubLimit) throw new Error("Signed OTA differs from the published manifest");
+  const url = string(manifest.url, /^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/os-pilot\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/, "canonical OTA URL");
+  return { id, attempt, source, version, buildNumber, fingerprint, apk, image, avb, ota: { ...ota, url } };
+}
+
+async function transfer(from: AsyncIterable<Uint8Array>, size: number, dest?: string): Promise<string> {
+  const digest = createHash("sha256");
+  let bytes = 0;
+  const inspect = new Transform({ transform(chunk: Buffer, _, done) {
+    bytes += chunk.length;
+    if (bytes > size) return done(new Error("Release file exceeds its pinned length"));
+    digest.update(chunk);
+    done(null, dest ? chunk : undefined);
+  } });
+  if (dest) await pipeline(from, inspect, createWriteStream(dest, { flags: "wx", mode: 0o600 }));
+  else await pipeline(from, inspect);
+  if (bytes !== size) throw new Error("Truncated release file");
+  return digest.digest("hex");
+}
+
+export async function bundleParts(file: File, dir: string, limit = githubLimit, width = partBytes): Promise<File[]> {
+  if (file.bytes < limit) return [publicFile(file)];
+  const parts: File[] = [];
+  for (let i = Math.ceil(file.bytes / width); i > 0; i--) {
+    const offset = (i - 1) * width;
+    const bytes = Math.min(width, file.bytes - offset);
+    const name = file.name + ".part" + String(i).padStart(3, "0");
+    const sha256 = await transfer(createReadStream(path.join(dir, file.name), { start: offset, end: offset + bytes - 1 }), bytes, path.join(dir, name));
+    parts.unshift({ name, bytes, sha256 });
+    await truncate(path.join(dir, file.name), offset);
+  }
+  return parts;
+}
+
+async function getObject(file: ObjectFile, dir: string) {
+  const token = process.env.PIXEL_STORAGE_TOKEN;
+  if (!token) throw new Error("Missing protected read-only storage identity");
+  const url = new URL("https://storage.googleapis.com/storage/v1/b/" + bucket + "/o/" + encodeURIComponent(file.object));
+  url.search = new URLSearchParams({ alt: "media", generation: file.generation }).toString();
+  const response = await fetch(url, { headers: { authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(45 * 60_000) });
+  if (!response.ok || !response.body) throw new Error("Could not read the exact object generation (" + response.status + ")");
+  if (await transfer(response.body, file.bytes, path.join(dir, file.name)) !== file.sha256) throw new Error("Private release object digest differs");
+}
+
+async function anonymous(tag: string, file: File) {
+  let url = new URL("https://github.com/" + repo + "/releases/download/" + tag + "/" + file.name);
+  const signal = AbortSignal.timeout(45 * 60_000);
+  for (let hop = 0; hop <= 3; hop++) {
+    if (url.protocol !== "https:" || url.port || url.username || url.password ||
+        !["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].includes(url.hostname)) throw new Error("Unapproved GitHub download redirect");
+    const response = await fetch(url, { redirect: "manual", signal });
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const next = response.headers.get("location");
+      await response.body?.cancel();
+      if (!next) break;
+      url = new URL(next, url);
+      continue;
+    }
+    if (!response.ok || !response.body || await transfer(response.body, file.bytes) !== file.sha256) throw new Error("Public download differs: " + file.name);
+    return;
+  }
+  throw new Error("Too many GitHub download redirects");
+}
+
+function compareAssets(actual: Asset[], expected: File[], complete: boolean) {
+  const byName = new Map(expected.map(file => [file.name, file]));
+  const seen = new Set<string>();
+  for (const asset of actual) {
+    const file = byName.get(asset.name);
+    if (!file || file.bytes !== asset.bytes || file.sha256 !== asset.sha256 || asset.state !== "uploaded" || seen.has(asset.name))
+      throw new Error("Unexpected or conflicting release asset: " + asset.name);
+    seen.add(asset.name);
+  }
+  if (complete && seen.size !== expected.length) throw new Error("Incomplete public release");
+  return seen;
+}
+
+async function finalize(dir: string, receipts: string, root: string, manifest: Json, checkOnly: boolean) {
+  const pins = await json(path.join(receipts, "pins.json"));
+  const input = pixelBundleInputs({
+    run: string(pins.run, positive, "Pixel run"), attempt: string(pins.attempt, positive, "receipt attempt"),
+    source: string(pins.source, commit, "Pixel source"), sdk: string(pins.sdk, commit, "reviewed SDK"),
+    inventory: string(pins.inventory, sha, "source inventory"), avbSha: string(pins.avb, sha, "reviewed AVB digest"),
+    delivery: await json(path.join(receipts, "private-storage-receipt.json")), build: await json(path.join(receipts, "build-receipt.json")),
+    sign: await json(path.join(receipts, "sign-receipt.json")), manifest,
+  });
+  const { apk, avb, image, ota, source, version } = input;
+  const launcher = string(pins.launcher, commit, "qualified launcher source");
+  const tag = "alpha-v" + version;
+  const green = releaseFor(tag, launcher);
+  if (!green) throw new Error("No existing CI-created versioned launcher release");
+  const marker = smallAsset(assets(green), sourceName);
+  const markerFile = path.join(dir, sourceName);
+  await writeFile(markerFile, marker.raw);
+  const verified = record(JSON.parse(execFileSync("python3", [path.join(root, "scripts/ci/app_update_producer.py"),
+    "launcher-verify-release-source", markerFile], { encoding: "utf8" })));
+  if (verified.sourceSha !== launcher || verified.version !== version) throw new Error("Green draft differs from the admitted launcher");
+  if (input.ota.object !== pins.otaObject || input.ota.generation !== pins.otaGeneration) throw new Error("Selected OTA generation differs from signed Pixel receipt");
+
+  const attempt = { run: input.id, attempt: input.attempt, signAttempt: string(pins.signAttempt, positive, "sign job attempt") };
+  let release = green;
+  if (!green.draft) {
+    const previous = smallAsset(assets(green), bundleName).data;
+    const first = record(previous.pixel);
+    if (previous.schema !== "alpha-release-bundle/v1" || previous.launcherSource !== launcher || previous.version !== version ||
+        record(previous.apk).sha256 !== apk.sha256 || record(previous.apk).bytes !== apk.bytes) throw new Error("Existing release names another launcher");
+    if (first.run !== attempt.run || first.attempt !== attempt.attempt) {
+      const osTag = "alpha-os-" + input.buildNumber;
+      const found = releaseFor(osTag, source);
+      if (found) release = found;
+      else if (checkOnly) {
+        return { version, source, osCI: pixelSourceCI(source, verified), tag: osTag, signedOta: ota.sha256 };
+      } else {
+        api("releases", { tag_name: osTag, target_commitish: source, name: "Alpha Pixel 10a " + input.buildNumber, draft: true });
+        const created = releaseFor(osTag, source);
+        if (!created?.draft) throw new Error("Could not create exact OS release draft");
+        release = created;
+      }
+    }
+  }
+  const current = assets(release);
+  const oldCI = current.some(a => a.name === bundleName && a.state === "uploaded") ? record(record(smallAsset(current, bundleName).data.pixel).ci) : undefined;
+  const osCI = pixelSourceCI(source, verified, oldCI);
+  const known = new Map<string, { bytes: number; sha256?: string }>([marker.asset, publicFile(apk), publicFile(avb)].map(f => [f.name, f]));
+  if (image.bytes < githubLimit) known.set(image.name, image);
+  else for (let offset = 0, i = 1; offset < image.bytes; offset += partBytes, i++) {
+    known.set(image.name + ".part" + String(i).padStart(3, "0"), { bytes: Math.min(partBytes, image.bytes - offset) });
+  }
+  for (const item of current) {
+    const fact = known.get(item.name);
+    if (!fact && item.name !== bundleName) throw new Error("Unexpected asset in release draft: " + item.name);
+    if (item.state === "starter") {
+      if (!release.draft) throw new Error("A public release has an unfinished asset");
+    } else if (fact && (fact.bytes !== item.bytes || (fact.sha256 !== undefined && fact.sha256 !== item.sha256))) {
+      throw new Error("Conflicting release asset: " + item.name);
+    }
+  }
+  if (checkOnly) return { version, source, osCI, tag: release.tag, signedOta: ota.sha256 };
+  await anonymous("os-pilot", { name: path.posix.basename(ota.url), bytes: ota.bytes, sha256: ota.sha256 });
+  const space = await statfs(dir, { bigint: true });
+  const needed = BigInt(apk.bytes + image.bytes + avb.bytes + Math.min(image.bytes, partBytes));
+  if (space.bavail * space.bsize < needed) throw new Error("Insufficient space for the signed downloads");
+  for (const file of [apk, image, avb]) await getObject(file, dir);
+  const parts = await bundleParts(image, dir);
+  const index = {
+    schema: "alpha-release-bundle/v1", version, launcherSource: launcher, launcherCI: { run: verified.ciRun, attempt: verified.ciAttempt },
+    pixel: { ...attempt, source, sdk: pins.sdk, sourceInventorySha256: pins.inventory, ci: osCI, buildNumber: input.buildNumber, fingerprint: input.fingerprint },
+    apk: publicFile(apk), fastboot: { ...publicFile(image), parts }, avb: publicFile(avb), ota: { url: ota.url, bytes: ota.bytes, sha256: ota.sha256 },
+  };
+  const out = Buffer.from(JSON.stringify(index, null, 2) + "\n");
+  await writeFile(path.join(dir, bundleName), out);
+  const expected = [marker.asset, publicFile(apk), ...parts, publicFile(avb), { name: bundleName, bytes: out.length, sha256: hash(out) }];
+  const items = assets(release);
+  const starters = items.filter(item => item.state === "starter");
+  const seen = compareAssets(items.filter(item => item.state === "uploaded"), expected, !release.draft);
+  if (starters.length) {
+    const ref = releaseFor(release.tag, release.target);
+    if (!release.draft || !ref?.draft || ref.id !== release.id || starters.some(item => seen.has(item.name) || !expected.some(f => f.name === item.name))) {
+      throw new Error("Unexpected unfinished asset outside the verified draft");
+    }
+    for (const item of starters) github(["api", "-X", "DELETE", "repos/" + repo + "/releases/assets/" + item.id]);
+  }
+  if (release.draft) {
+    for (const file of expected) if (!seen.has(file.name)) github(["release", "upload", release.tag, path.join(dir, file.name), "--repo", repo]);
+    compareAssets(assets(release), expected, true);
+    const ref = releaseFor(release.tag, release.target);
+    if (!ref || ref.id !== release.id) throw new Error("Release identity changed before publication");
+    const how = parts.length === 1 ? "" : "\nJoin the fastboot parts in order with \x60cat " + image.name + ".part* > " + image.name + "\x60. Verify the complete ZIP against the index before flashing.\n";
+    const body = "Qualified Alpha launcher v" + version + " and signed Pixel 10a fastboot image " + input.buildNumber + ".\n\n" +
+      "Launcher source \x60" + launcher + "\x60. Pixel source \x60" + source + "\x60.\n\n[Signed preserving OTA](" + ota.url + "). " +
+      "File sizes, SHA-256 digests and source verification are in \x60" + bundleName + "\x60.\n" + how;
+    api("releases/" + release.id, { draft: false, body, make_latest: release.tag === tag ? "legacy" : "false" }, "PATCH");
+  }
+  const published = releaseFor(release.tag, release.target);
+  if (!published || published.id !== release.id || published.draft) throw new Error("Expected a published release at the exact target");
+  compareAssets(assets(published), expected, true);
+  for (const file of expected) await anonymous(published.tag, file);
+  return { tag: published.tag, verified: expected.map(f => f.name), ota: index.ota };
+}
+
+export const pixelBundleCommand = defineCommand({
+  name: "pixel-bundle", summary: "Verify and publish a qualified launcher and signed Pixel fastboot image",
+  usage: "pixel-bundle --receipts DIRECTORY --manifest FILE [--check] --json", flags: {
+    check: { kind: "boolean", description: "Verify the attributed production receipts before advancing the OTA pointer" },
+    receipts: { kind: "string", description: "Directory of the authenticated Pixel attempt receipts and reviewed pins" },
+    manifest: { kind: "string", description: "Manifest read back by the protected OS publisher" },
+  },
+  run: async ({ flags, positionals }, ctx) => {
+    if (!flags.receipts || !flags.manifest || positionals.length) throw new Error("Provide the Pixel receipts and qualified OS manifest");
+    const receipts = path.resolve(ctx.cwd, flags.receipts);
+    const dir = await mkdtemp(path.join(receipts, "bundle-"));
+    try { return { ok: true, data: await finalize(dir, receipts, ctx.rootDir, await json(path.resolve(ctx.cwd, flags.manifest)), flags.check) }; }
+    finally { await rm(dir, { recursive: true, force: true }); }
+  },
+});

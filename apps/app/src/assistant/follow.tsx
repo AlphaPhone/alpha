@@ -32,7 +32,8 @@ const openingTransition = RESIZE_TRANSITION.split(", ").filter((part) => !part.s
 const settlingTransition = PANEL_TRANSITION.split(", ").filter((part) => !part.startsWith("height")).join(", ");
 
 /** Whether the page runs Web Animations, which carry a sheet's opening and closing; a page without them changes at once. */
-const animates = () => typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.animate === "function";
+const reducedMotion = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+const animates = () => typeof HTMLElement !== "undefined" && typeof HTMLElement.prototype.animate === "function" && !reducedMotion();
 
 /** v119 composerBlock (:297-305): the sheet's composer, from its top to the sheet's bottom edge. */
 function composerBlock(section: HTMLElement) {
@@ -154,7 +155,6 @@ function slide(sheet: HTMLElement, from: number, to: number, timing: KeyframeAni
 }
 
 /** Whether the owner asked for reduced motion, matching AssistantComposer's dock entrance check. */
-const reducedMotion = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 
 /** Clears inline styles applied while dragging the resting bar downward. */
 function clearBarDismiss(bar: HTMLElement) {
@@ -193,7 +193,7 @@ function unpaintBar(paintedBar: RefObject<HTMLElement | null>, spring = false) {
   const fromTransform = bar.style.transform;
   const fromOpacity = bar.style.opacity;
   clearBarDismiss(bar);
-  if (spring && (fromTransform || fromOpacity) && animates() && !reducedMotion()) {
+  if (spring && (fromTransform || fromOpacity) && animates()) {
     const motion = bar.animate(
       [{ transform: fromTransform || "none", opacity: fromOpacity ? Number(fromOpacity) : 1 }, { transform: "none", opacity: 1 }],
       { duration: 240, easing: SHEET_EASE },

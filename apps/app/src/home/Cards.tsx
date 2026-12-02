@@ -28,24 +28,26 @@ const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 const sameDay = (a: number, b: number) => startOfDay(a) === startOfDay(b);
 /** The time today, else the day and the time. */
 const whenLabel = (at: number, now: number) => (sameDay(at, now) ? clock(at) : `${day(at)} ${clock(at)}`);
-const titleOf = (item: Cards.Item) => named.title(item.origin, item.id) || "Untitled event";
+/** The titles of the items read, by `<origin>:<id>`. */
+type Titles = { readonly map: ReadonlyMap<string, string> };
+const titleOf = (item: Cards.Item, titles: Titles) => titles.map.get(`${item.origin}:${item.id}`) || "Untitled event";
 
-function shown(item: Cards.Item, now: number): HomeAgendaItem {
+function shown(item: Cards.Item, now: number, titles: Titles): HomeAgendaItem {
   const start = clock(item.begin);
   const end = sameDay(item.begin, item.end) ? clock(item.end) : `${day(item.end)}, ${clock(item.end)}`;
   return {
-    title: titleOf(item),
+    title: titleOf(item, titles),
     when: item.overdue ? `Due ${whenLabel(item.begin, now)}` : item.allDay ? "All day" : item.end > item.begin ? `${start} – ${end}` : start,
   };
 }
 
 /** The item named under an overdue reminder: "Next:", its title and when it begins. */
-function following(item: Cards.Item, now: number): HomeAgendaNext {
+function following(item: Cards.Item, now: number, titles: Titles): HomeAgendaNext {
   const today = sameDay(item.begin, now);
   const time = item.begin <= now ? (item.allDay ? "All day" : "Now")
     : item.allDay ? (today ? "All day" : day(item.begin))
       : today ? clock(item.begin) : `${day(item.begin)} ${clock(item.begin)}`;
-  return { text: `Next: ${titleOf(item)} ${time}`, source: where[item.origin] };
+  return { text: `Next: ${titleOf(item, titles)} ${time}`, source: where[item.origin] };
 }
 
 /** The day an item begins, as the agenda card's icon shows it. */
@@ -129,7 +131,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
         const items = Cards.candidates(state, told);
         const first = Cards.lead(items, now)[0];
         if (first === undefined) return null;
-        const lead = shown(first, now);
+        const lead = shown(first, now, titles);
         const next = first.overdue ? Cards.following(items, now)[0] : undefined;
         const overdueCount = items.filter((item) => item.overdue).length;
         const readLine = !first.overdue && Cards.agendaCard(state, now, told) === "NotUpdated" ? readLineOf(state, first, now) || "Not up to date" : undefined;
@@ -139,7 +141,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
             mark={first.overdue ? { kind: "Overdue", count: overdueCount } : dayMark(first.begin)}
             origin={first.overdue ? undefined : where[first.origin]}
             item={lead}
-            next={next && following(next, now)}
+            next={next && following(next, now, titles)}
             readLine={readLine}
             {...open("AgendaCard")}
           />
@@ -178,6 +180,5 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
     };
     const cards = Cards.row(state, now, told).map((kind) => drawn[kind]());
     return { cards, settled: answered || cards.some(Boolean) };
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- titles is the version of the store titleOf reads, so the row is built again when a title changes
   }, [runtime, state, shell, beside, titles, given, messaging, now, can, send]);
 }

@@ -61,6 +61,18 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(card()).toEqual({ connected: true, unread: 2, mentions: 0, rows: [{ title: "Alex", detail: "Dinner at 7?" }], current: true }));
     expect(waiting.snapshot().get("Telegram")).toBe("2 unread");
 
+    // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
+    await fill("Search Telegram", "Din");
+    await fill("Search Telegram", "Dinner");
+    await later(alpha, 200);
+    expect(world.telegram.searched).toEqual([]);
+    await later(alpha, 300);
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Messages"]')?.textContent).toContain("Dinner at 7?"));
+    expect(world.telegram.searched).toEqual(["dinner"]);
+    await fill("Search Telegram", "");
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Messages"]')).toBeNull());
+    expect(world.telegram.searched).toEqual(["dinner"]);
+
     await press(/^Alex/);
     await vi.waitFor(() => expect(shownText()).toContain("Hi!"));
     expect(shownText()).toContain("@alex_dev");
@@ -179,5 +191,29 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await press("New code");
     await vi.waitFor(() => expect(qrImage()).not.toBeNull());
     expect(button("New code")).toBeUndefined();
+  });
+
+  it("clears the New chat input when dismissed without submitting", async () => {
+    const world = { ...scene(), phone: true, now: 1_700_000_300_000 };
+    world.telegram.status = {
+      ...world.telegram.status,
+      auth: { ...world.telegram.status.auth, stage: "Authenticated", account: 1, credentialRev: 1 },
+      user: world.telegram.me,
+    };
+    const { alpha } = await open(world, only("home", "view:Telegram"));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await vi.waitFor(() => expect(shownText()).toContain("No chats"));
+
+    await choose("Telegram options", "New chat");
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).not.toBeNull());
+    await fill("Username or phone number", "@abandoned");
+    expect(document.querySelector<HTMLInputElement>("#telegram-person")?.value).toBe("@abandoned");
+
+    await pressOnTop("Close new chat");
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).toBeNull());
+
+    await choose("Telegram options", "New chat");
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).not.toBeNull());
+    expect(document.querySelector<HTMLInputElement>("#telegram-person")?.value).toBe("");
   });
 });

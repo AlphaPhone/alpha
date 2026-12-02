@@ -64,8 +64,8 @@ async function backFromAccount(alpha: Awaited<ReturnType<typeof open>>["alpha"])
   expect(await page(alpha)).toBe("Top");
 }
 
-/** Once Account has closed, Settings is back on its first page with focus on the Account row. */
-async function backAtAccountRow(alpha: Awaited<ReturnType<typeof open>>["alpha"]) {
+/** Account closes back to Settings' top page with focus restored to its Account row. */
+async function returnedToAccountRow(alpha: Awaited<ReturnType<typeof open>>["alpha"]) {
   await until(alpha, alpha.runtime, Layers.Machine, (state) => !Layers.listed(state, "account"));
   await vi.waitFor(() => expect(document.activeElement).toBe(titled("Account")));
   expect(await page(alpha)).toBe("Top");
@@ -127,7 +127,7 @@ describe("Settings", () => {
       await vi.waitFor(() => expect(document.activeElement).toBe(button("Back to Settings")));
       expect(document.activeElement?.closest('[data-settings-page="Account"]')).not.toBeNull();
       await leave();
-      await backAtAccountRow(alpha);
+      await returnedToAccountRow(alpha);
     }
   });
 
@@ -149,7 +149,7 @@ describe("Settings", () => {
     await tap("Account");
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Unavailable"));
     await press("Back");
-    await backAtAccountRow(alpha);
+    await returnedToAccountRow(alpha);
   });
 
   it(`On the launcher, Settings' and Workflows' first pages draw no Back and Android's Back still leaves them (spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it")`, async () => {

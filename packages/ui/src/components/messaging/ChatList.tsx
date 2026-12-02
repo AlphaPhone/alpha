@@ -9,6 +9,8 @@ export type ChatListEntry = Pick<
 > & {
   /** Key naming the conversation; `onSelect` is called with it. */
   id: string;
+  /** Offers opening the conversation; `false` shows the row without it. */
+  selectable?: boolean;
 };
 
 export type ChatListProps = Omit<ComponentProps<"ul">, "children" | "onSelect"> & {
@@ -20,8 +22,8 @@ export type ChatListProps = Omit<ComponentProps<"ul">, "children" | "onSelect"> 
 
 const entryContainment = "[contain-intrinsic-size:auto_4.5rem] [content-visibility:auto] focus-within:[content-visibility:visible]";
 
-const ChatListItem = memo(function ChatListItem({ id, onSelect, ...entry }: ChatListEntry & { onSelect: (id: string) => void }) {
-  return <ConversationRow {...entry} onSelect={() => { onSelect(id); }} />;
+const ChatListItem = memo(function ChatListItem({ id, selectable, onSelect, ...entry }: ChatListEntry & { onSelect: (id: string) => void }) {
+  return <ConversationRow {...entry} onSelect={selectable === false ? undefined : () => { onSelect(id); }} />;
 });
 
 /** A list of `ConversationRow`s whose rows are drawn again only when what they show changes, and skip layout and paint off screen. */

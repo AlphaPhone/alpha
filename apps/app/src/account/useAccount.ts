@@ -121,7 +121,7 @@ export function setAccountAiMode(runtime: AccountRuntime, mode: AiMode, localMod
   return runtime.runPromise(AccountShelf.use((service) => service.setAiMode(mode, localModel))).catch(() => false);
 }
 
-/** Switches the persisted independent Voice provider (`local` Paradee or `cloud` Eliza Cloud) via AccountShelf. */
+/** Switches the persisted independent Voice provider (`local` Paradee or `cloud` Alpha Cloud) via AccountShelf. */
 export function setAccountVoiceMode(runtime: AccountRuntime, mode: VoiceMode): Promise<boolean> {
   return runtime.runPromise(AccountShelf.use((service) => service.setVoiceMode(mode))).catch(() => false);
 }

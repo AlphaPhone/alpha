@@ -236,7 +236,7 @@ const reaches = (quoted: string) => {
  * it calls in the same file; it is covered by a citation in it, on the `describe` or layer around it, or in the
  * file's header. Nothing, if the file cannot be read as tokens.
  */
-const QUOTED_HEADING = '(?:[^"]|"(?=[^\\s"\';),`])[^"]*")+';
+const QUOTED_HEADING = '(?:[^"\\\\]|\\\\["\\\\]|"(?=[^\\s"\';),:`])[^"]*")+';
 const citationSpanRegexes = new Map<string, RegExp>();
 function citationSpansIn(text: string, specDir: string): [start: number, end: number][] {
   if (!text.includes(`${specDir}/`)) return [];

@@ -29,6 +29,8 @@ export interface SlackScene {
   /** Each conversation's messages, newest first, as Slack answers them, under `<account>/<channel>`. */
   readonly messages: Map<string, SlackMessageView[]>;
   readonly users: Map<string, SlackUserView[]>;
+  /** Each query the directory was asked, in order. */
+  readonly userLookups: string[];
   drafts: SlackDraftView[];
   events: SlackActivityView[];
   sequence: number;
@@ -36,6 +38,8 @@ export interface SlackScene {
   readonly marked: string[];
   readonly posted: SlackSendRequest[];
   revoked: string[];
+  /** What the messages were searched for, in order. */
+  readonly searched: string[];
 }
 
 export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/callback"): SlackScene {
@@ -48,7 +52,7 @@ export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/ca
     approveCalls: 0,
     joins: { accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
     accounts: [], conversations: new Map(), messages: new Map(), users: new Map(), drafts: [], events: [], sequence: 0,
-    started: new Set(), marked: [], posted: [], revoked: [],
+    started: new Set(), marked: [], posted: [], revoked: [], searched: [], userLookups: [],
   };
 }
 
@@ -238,7 +242,8 @@ export function slackRoutes(scene: SlackScene): Route[] {
             scene.holdUsers?.delete(query);
             await held;
           }
-          return Response.json({ users: (scene.users.get(owner.accountId) ?? []).filter((one) => `${one.name} ${one.realName}`.toLowerCase().includes(query)) });
+          scene.userLookups.push(query);
+          return Response.json({ users: (scene.users.get(owner.accountId) ?? []).filter((one) => one.id.toLowerCase() === query || `${one.name} ${one.realName}`.toLowerCase().includes(query)) });
         }
         if (!get && rest === "direct") {
           const person = (scene.users.get(owner.accountId) ?? []).find((one) => one.id === body.user);
@@ -268,6 +273,7 @@ export function slackRoutes(scene: SlackScene): Route[] {
         }
         if (get && rest === "search") {
           const query = (url.searchParams.get("query") ?? "").toLowerCase();
+          scene.searched.push(query);
           const matches = conversations.flatMap((conversation) => (scene.messages.get(key(owner.accountId, conversation.id)) ?? [])
             .filter((one) => one.text.toLowerCase().includes(query))
             .map((one) => ({ channel: conversation.id, channelName: conversation.name, ts: one.ts, user: one.user, userName: one.userName, text: one.text, permalink: "" })));
@@ -297,6 +303,8 @@ export interface TelegramScene {
   proposal: Proposal | undefined;
   readonly sent: Array<{ readonly chat: string; readonly text: string; readonly key: string }>;
   readonly read: string[];
+  /** What the chats and the messages were searched for, in order. */
+  readonly searched: string[];
 }
 
 const auth = (stage: Status["auth"]["stage"], credentialRev = 0): Status["auth"] => ({
@@ -306,7 +314,7 @@ const auth = (stage: Status["auth"]["stage"], credentialRev = 0): Status["auth"]
 export function telegramScene(): TelegramScene {
   return {
     served: true, configured: true, status: { configured: true, auth: auth("SignedOut"), now: 1 }, code: "12345", password: undefined,
-    me: { id: 7, firstName: "Owner" }, chats: [], messages: new Map(), people: [], proposal: undefined, sent: [], read: [],
+    me: { id: 7, firstName: "Owner" }, chats: [], messages: new Map(), people: [], proposal: undefined, sent: [], read: [], searched: [],
   };
 }
 
@@ -363,6 +371,7 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
           case "history": return Response.json({ messages: shown, cursor: "", unread: scene.chats.find((one) => one.chat === chat)?.unread ?? 0, readUpTo: 0 });
           case "search": {
             const query = (url.searchParams.get("query") ?? "").toLowerCase();
+            scene.searched.push(query);
             return Response.json({ messages: [...scene.messages.values()].flat().filter((one) => one.text.toLowerCase().includes(query)), chats: scene.chats, cursor: "" });
           }
           case "resolve": {

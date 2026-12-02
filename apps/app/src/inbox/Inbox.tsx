@@ -109,7 +109,8 @@ const senderAddress = (from: string) => /<([^>]+)>/u.exec(from)?.[1] ?? from;
 
 /** Why the list has nothing to show, as the list's state says it, else that the accounts are being checked or could not be; none where it has rows to show or is reading. */
 function emptyOf(s: Mailbox): InboxListStateKind | undefined {
-  if (!s.signedIn || s.failure === "LeaseNeeded") return "signedOut";
+  if (!s.signedIn) return "signedOut";
+  if (s.failure === "LeaseNeeded") return "leaseNeeded";
   if (s.accounts.status === "Loaded" && s.selected.account === 0 && s.connected.length === 0) return "notConnected";
   if (s.accounts.status === "Loaded" && s.selected.account !== 0 && !readable(s)) return "needsAccess";
   if (readable(s) && !searchableIn(s.selected.folder, s)) return "unavailable";
@@ -122,7 +123,8 @@ function emptyOf(s: Mailbox): InboxListStateKind | undefined {
 
 /** What the list tells the owner above its messages, most pressing first. */
 function noticeOf(s: Mailbox): InboxNoticeKind | undefined {
-  if (s.failure === "Revoked" || s.failure === "LeaseNeeded") return "reconnect";
+  if (s.failure === "Revoked") return "reconnect";
+  if (s.failure === "LeaseNeeded") return "leaseNeeded";
   if (s.list.status === "Failed" && s.pages > 0) return s.failure === "Offline" ? "offline" : "unreachable";
   if (s.saved) return "savedList";
   if (s.doubtful) return "listOutOfDate";
@@ -147,53 +149,45 @@ interface RowActions {
   readonly swipe: () => void;
 }
 
-/**
- * Each letter's row actions, the same functions for as long as the letter is, so a row is drawn again only when what
- * it shows changes. Each builds its event from the machines as they are when it is pressed.
- */
+/** A letter's row actions, each building its event from the machines as they are when it is pressed. */
 function useRowActions({ runtime, remote, openingRowRef, onUnopened, list: { can, send }, shown, changes }: {
   runtime: Runtime; remote: boolean; openingRowRef: RefObject<number | undefined>; onUnopened: (account: number | undefined) => void;
   list: Pick<ReturnType<typeof useList>, "can" | "send">; shown: Pick<ReturnType<typeof useMessage>, "can" | "send">; changes: Pick<ReturnType<typeof useChanges>, "can" | "send">;
 }) {
   const { can: openable, send: show } = shown;
   const { can: changeable, send: change } = changes;
-  return useMemo(() => {
-    const listed = () => runtime.runSync(List.use((list) => list.get()));
-    const bound = new WeakMap<Letter, RowActions>();
-    return (letter: Letter): RowActions => {
-      const known = bound.get(letter);
-      if (known) return known;
-      const { message: number, card, draftId } = letter;
-      const actions: RowActions = {
-        open: () => {
-          const opening = openingOf(listed(), number, remote, openable);
-          if (!opening) return;
-          openingRowRef.current = number;
-          void show(opening);
-        },
-        edit: () => {
-          if (draftId === undefined) return;
-          const account = listed().selected.account;
-          onUnopened(undefined);
-          void runtime.runPromise(openGmailDraft(account, draftId)).then((opened) => {
-            if (!opened) onUnopened(account);
-          });
-        },
-        choose: (chosen) => {
-          const event = chosen ? { type: "choose", message: number } as const : { type: "unchoose", message: number } as const;
-          if (can(event)) void send(event);
-        },
-        swipe: () => void send({ type: "swipe", message: number }).then((applied) => {
-          if (applied._tag !== "Success") return;
-          const archive = changeOf(applied.value.state, "Archive", [number], revisionOf(card));
-          if (changeable(archive, "Owner")) void change(archive, From.owner);
-        }),
-      };
-      bound.set(letter, actions);
-      return actions;
+  return useCallback((letter: Letter): RowActions => {
+    const listed = () => runtime.runSync(Effect.flatMap(List, (list) => list.get()));
+    const { message: number, card, draftId } = letter;
+    return {
+      open: () => {
+        const opening = openingOf(listed(), number, remote, openable);
+        if (!opening) return;
+        openingRowRef.current = number;
+        void show(opening);
+      },
+      edit: () => {
+        if (draftId === undefined) return;
+        const account = listed().selected.account;
+        onUnopened(undefined);
+        void runtime.runPromise(openGmailDraft(account, draftId)).then((opened) => {
+          if (!opened) onUnopened(account);
+        });
+      },
+      choose: (chosen) => {
+        const event = chosen ? { type: "choose", message: number } as const : { type: "unchoose", message: number } as const;
+        if (can(event)) void send(event);
+      },
+      swipe: () => void send({ type: "swipe", message: number }).then((applied) => {
+        if (applied._tag !== "Success") return;
+        const archive = changeOf(applied.value.state, "Archive", [number], revisionOf(card));
+        if (changeable(archive, "Owner")) void change(archive, From.owner);
+      }),
     };
   }, [runtime, remote, openingRowRef, onUnopened, can, send, openable, show, changeable, change]);
 }
+
+const noLetters: ReadonlyArray<Letter> = [];
 
 /** Archive, Trash or a restore of `messages` on the list's account, as the list's revision has them. */
 function changeOf(list: Mailbox, kind: Change, messages: number[], history: number) {
@@ -548,7 +542,9 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const split = readerOpen && canvas.split;
   const covered = composingNow || (readerOpen && !split);
   const { lastPaneRef, openingRowRef, listPaneRef, readerPaneRef } = useInboxPaneFocus({ readerOpen, split, covered });
-  const actionsOf = useRowActions({ runtime, remote, openingRowRef, onUnopened: setUnopenedDraft, list: { can, send }, shown: message, changes });
+  const actionsFor = useRowActions({ runtime, remote, openingRowRef, onUnopened: setUnopenedDraft, list: { can, send }, shown: message, changes });
+  const shownLetters = state === undefined ? noLetters : runtime.runSync(Mail).shown(state);
+  const rowActions = useMemo(() => new Map(shownLetters.map((letter) => [letter, actionsFor(letter)] as const)), [shownLetters, actionsFor]);
   if (cause) return <Alert variant="destructive" className="m-4">Couldn't open Inbox</Alert>;
   if (!state || !message.state || !drafts.state) return null;
   const mail = runtime.runSync(Mail);
@@ -581,7 +577,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   };
   const reconnect = state.failure === "Revoked" ? connectGmail : signIn;
   const hidden = new Set(changes.state ? aside(changes.state) : []);
-  const letters = mail.shown(state).filter(({ message: number }) => !hidden.has(number));
+  const letters = shownLetters.filter(({ message: number }) => !hidden.has(number));
   const { account, folder, query } = state.selected;
   const draftsFolder = folder === "DraftsFolder";
   const shelf = drafts.state.shelfSelection;
@@ -599,7 +595,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const swipeable = !selecting && !draftsFolder && folder !== "Archived" && folder !== "Trashed";
   const row = (letter: Letter): InboxListRow => {
     const { message: number, card, draftId } = letter;
-    const actions = actionsOf(letter);
+    const actions = rowActions.get(letter) ?? actionsFor(letter);
     const chosen = chosenMessages.has(number);
     const toggle = chosen ? ({ type: "unchoose", message: number } as const) : ({ type: "choose", message: number } as const);
     const archivable = swipeable && can({ type: "swipe", message: number }) && changes.can(changeOf(state, "Archive", [number], revisionOf(card)), "Owner");
@@ -620,11 +616,11 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
     return changes.can(event, "Owner") ? () => void changes.send(event, From.owner) : undefined;
   };
   const kind = letters.length === 0 ? emptyOf(state) : undefined;
-  const notice = kind === "signedOut" ? undefined : noticeOf(state);
+  const asksSignIn = kind === "signedOut" || kind === "leaseNeeded";
   // spec/app/inbox/index.md, "Select all chooses every message the list shows, in one change"
   const chooseAll = { type: "chooseAll", shown: letters.map((letter) => letter.message) } as const;
   const canSearch = !draftsFolder && readable(state) && searchableIn(folder, state);
-  const canOpenSearch = canSearch || (kind === "signedOut" && signIn !== undefined);
+  const canOpenSearch = canSearch || (asksSignIn && signIn !== undefined);
   const clearSearch = { type: "clearSearch" } as const;
   const clearSelection = () => {
     for (const message of chosenMessages) void send({ type: "unchoose", message });
@@ -663,6 +659,8 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
     };
   });
   const mustChoose = state.accounts.status === "Loaded" && account === 0 && state.connected.length > 0;
+  const rows = draftsFolder ? [...shelved, ...letters.map(row)] : letters.map(row);
+  const notice = asksSignIn && rows.length === 0 ? undefined : noticeOf(state);
   return (
     <>
       <div className="flex h-full min-h-0 min-w-0">
@@ -691,13 +689,13 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           onSearch={canSearch ? (text) => {
             const event = { type: "search", query: text } as const;
             if (can(event)) void send(event);
-          } : kind === "signedOut" && signIn ? (text) => {
+          } : asksSignIn && signIn ? (text) => {
             if (text !== "") signIn();
           } : undefined}
           notice={notice}
-          onNoticeAction={notice === "reconnect" ? reconnect : retryList}
+          onNoticeAction={notice === "reconnect" || notice === "leaseNeeded" ? reconnect : retryList}
           state={mustChoose ? undefined : kind}
-          onStateAction={kind === "offline" || kind === "failed" ? retryList : kind === "signedOut" ? signIn : connectGmail}
+          onStateAction={kind === "offline" || kind === "failed" ? retryList : asksSignIn ? signIn : connectGmail}
           chosen={draftsFolder ? shelf.picks.length : state.chosen.length}
           onStartSelection={draftsFolder
             ? !state.saved && readable(state) && drafts.can(startDrafts, "Owner") ? () => void drafts.send(startDrafts, From.owner) : undefined
@@ -723,7 +721,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           onChooseAccount={chooseAccount}
           aside={!draftsFolder && !can({ type: "chooseFolder", folder: "DraftsFolder" })
             ? shelved.flatMap(({ id, onOpen }) => onOpen ? [{ id, onOpen }] : []) : undefined}
-          rows={draftsFolder ? [...shelved, ...letters.map(row)] : letters.map(row)}
+          rows={rows}
           loading={state.list.status === "Loading" && !state.further}
           onLoadMore={can({ type: "loadMore" }) ? () => void send({ type: "loadMore" }) : undefined}
           loadingMore={state.list.status === "Loading" && state.further}

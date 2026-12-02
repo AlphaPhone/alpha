@@ -42,7 +42,7 @@ export function Clock({ runtime }: ClockProps) {
   const view = useClockView(runtime);
   const state = view.state;
   const delivery = useClockDelivery(runtime);
-  if (!state) return <div aria-busy className={cn("flex flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden px-4 pt-2", dockClearance)}><Tabs value={initial.tab}><ClockTabs activeTab={initial.tab} /></Tabs></div>;
+  if (!state) return <div aria-busy className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 pt-2", dockClearance)}><Tabs value={initial.tab}><ClockTabs activeTab={initial.tab} /></Tabs></div>;
 
   const closeSheet = () => {
     if (view.can({ type: "closeSheet" })) void view.send({ type: "closeSheet" });
@@ -51,7 +51,7 @@ export function Clock({ runtime }: ClockProps) {
   if (state.sheet.tag === "NewTimer") return <NewTimerPage runtime={runtime} />;
 
   return (
-    <div className={cn("flex flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden px-4 pt-2", dockClearance)}>
+    <div className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-x-hidden overflow-y-auto px-4 pt-2", dockClearance)}>
       {delivery ? (
         <Alert variant="warn" className="flex items-center justify-between gap-2">
           <span>{delivery === "notifications" ? "Notifications off" : delivery === "exact" ? "Exact alarms off" : "Background alerts unavailable"}</span>

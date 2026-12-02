@@ -447,7 +447,7 @@ export effect function writeStoredVoiceMode(mode: VoiceMode): boolean!!KeyValueS
   } catch () => false
 }
 
-/** Switches the independent Voice provider (`"local"` Paradee TTS+STT vs `"cloud"` Eliza Cloud Speech). */
+/** Switches the independent Voice provider (`"local"` Paradee TTS+STT vs `"cloud"` Alpha Cloud Speech). */
 export effect function setVoiceMode(mode: VoiceMode): boolean!!KeyValueStore.KeyValueStore {
   return try writeStoredVoiceMode(mode)
 }

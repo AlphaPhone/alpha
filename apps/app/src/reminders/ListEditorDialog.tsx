@@ -1,7 +1,7 @@
 // spec/app/reminders/index.md, "Creating, renaming and deleting custom lists protects the default Reminders list and keeps every item in a valid list"
 import type { ReminderListColor, ReminderListIcon, ReminderListRecord } from "@repo/launcher-records";
 import { Button, Dialog, DialogContent, DialogDescription, DialogTitle, Input, Label, cn, focusRing } from "@repo/ui";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { DeleteMode } from "../../gen/app__reminders.ts";
 import { LIST_COLORS, LIST_ICONS, ListIcon, listColorBadgeClass, listColorLabel, listIconLabel } from "./visuals.tsx";
 
@@ -22,11 +22,20 @@ export function ListEditorDialog({
   const [name, setName] = useState(initial?.name ?? "");
   const [color, setColor] = useState<ReminderListColor>(initial?.color ?? "blue");
   const [icon, setIcon] = useState<ReminderListIcon>(initial?.icon ?? "list");
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const trimmed = name.trim();
 
   async function handleSave() {
-    if (!canSubmit || trimmed === "") return;
-    if (await onSubmit(trimmed, color, icon)) onClose();
+    if (submittingRef.current || !canSubmit || trimmed === "") return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      if (await onSubmit(trimmed, color, icon)) onClose();
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -96,7 +105,7 @@ export function ListEditorDialog({
           </div>
           <div className="grid grid-cols-2 gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
-            <Button type="button" disabled={!canSubmit || trimmed === ""} onClick={() => { void handleSave(); }}>{initial ? "Save list" : "Create list"}</Button>
+            <Button type="button" disabled={!canSubmit || submitting || trimmed === ""} onClick={() => { void handleSave(); }}>{initial ? "Save list" : "Create list"}</Button>
           </div>
         </div>
       </DialogContent>

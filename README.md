@@ -447,15 +447,16 @@ or conversation text.
 
 ### Releases
 
-The app is `ai.alphacompute.alphaphone`, always. Merging source publishes no
-update. [`spec/release/`](spec/release/index.md) is how a release reaches
-phones: an unsigned candidate numbered by its run, above the retired
-channel's version 75 and every version published. It is retained as a
-workflow artifact, signed under a reviewed plan, qualified for voice, and published on
-`app-stable-alphacompute`, the APK first and its anonymous download verified
-before the manifest moves. Use the [release procedure](CONTRIBUTING.md#releasing)
-to deliver the signed APK privately, qualify its exact bytes on a phone, and
-publish it.
+Each successful main-push CI run opens a GitHub release draft for the exact
+launcher source, named `alpha-v<version>`. Protected jobs build and sign
+`ai.alphacompute.alphaphone`. The release owner qualifies the signed APK on a
+phone before the launcher feed can advance. After the protected production OS
+publication and recovery checks, the public GitHub release provides the APK,
+Pixel 10a fastboot image, AVB public key and bundle index. The index gives
+the SHA-256 for each download and the qualified whole OS OTA URL.
+[GitHub Releases](https://github.com/AlphaPhone/alpha/releases) ·
+[Release procedure](CONTRIBUTING.md#releasing)
+
 Record the content-free Cartesia checks for consent, session, acoustic
 input, the listening indicator, transcript, audible reply, mute, unmute
 and stop. Verify the public download and the

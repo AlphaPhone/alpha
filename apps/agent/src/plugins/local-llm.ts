@@ -1,10 +1,10 @@
-// spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all"
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
-import { localLlmControlLimit } from "../../gen/agent.ts";
+import { brainPin, localLlmControlLimit, localTextProvider } from "../../gen/agent.ts";
 import { type AgentRoute, asRecord, readString } from "./types.ts";
 
 /** Supported AI provider routing modes on Alpha. */
@@ -73,9 +73,6 @@ export interface LocalLlmStatus {
   readonly lastError: string | null;
   readonly models: readonly LocalLlmCatalogEntry[];
 }
-
-/** Provider name registered on the resident runtime for on-device text generation. */
-export const LOCAL_LLM_PROVIDER_NAME = "alpha-local-llm";
 
 /** Runtime setting key read by eliza's model dispatcher for dynamic text-provider selection. */
 export const BRAIN_PROVIDER_SETTING = "ELIZA_BRAIN_PROVIDER";
@@ -611,11 +608,6 @@ export class AlphaLocalLlmController {
     return this.socketPath !== undefined || this.loopbackUrl !== undefined;
   }
 
-  /** True when the resident agent should register local text model handlers. */
-  shouldServeLocalText(): boolean {
-    return this.currentMode === "local" && this.hasLocalTransport();
-  }
-
   /** Binds the resident runtime so LLM mode switches hot-update {@code ELIZA_BRAIN_PROVIDER} without restarting Node. */
   bindRuntime(runtime: unknown): void {
     this.boundRuntime = runtime as RegisterableRuntime | undefined;
@@ -624,7 +616,7 @@ export class AlphaLocalLlmController {
 
   private syncBrainProvider(): void {
     if (typeof this.boundRuntime?.setSetting !== "function") return;
-    this.boundRuntime.setSetting(BRAIN_PROVIDER_SETTING, this.shouldServeLocalText() ? LOCAL_LLM_PROVIDER_NAME : "");
+    this.boundRuntime.setSetting(BRAIN_PROVIDER_SETTING, brainPin(this.currentMode === "local", this.hasLocalTransport()));
   }
 
   /** Returns the current status snapshot, probing the UDS host when configured. */
@@ -1118,19 +1110,19 @@ export class AlphaLocalLlmController {
 }
 
 /**
- * Registers local {@code TEXT_SMALL} and {@code TEXT_LARGE} handlers at low priority ({@code -10})
- * whenever a local transport is configured, and binds {@code ELIZA_BRAIN_PROVIDER} so Cloud and
- * on-device Gemma 4 hot-switch cleanly per turn with zero agent restart.
+ * Binds {@code ELIZA_BRAIN_PROVIDER} so Cloud and on-device Gemma 4 hot-switch cleanly per turn with
+ * zero agent restart, pinned to the phone in local mode even without a local transport, and registers
+ * local {@code TEXT_SMALL} and {@code TEXT_LARGE} handlers at low priority ({@code -10}) whenever one
+ * is configured; true when they were registered.
  */
 export function registerLocalLlmModels(runtime: unknown, controller: AlphaLocalLlmController): boolean {
-  if (!controller.hasLocalTransport()) return false;
+  controller.bindRuntime(runtime);
   const target = runtime as RegisterableRuntime | undefined;
-  if (typeof target?.registerModel !== "function") return false;
+  if (!controller.hasLocalTransport() || typeof target?.registerModel !== "function") return false;
   const handler = (_agent: unknown, params: unknown) => controller.generate(params);
   const metadata = { local: true, streamable: true, displayModel: controller.activeModelId() };
-  target.registerModel("TEXT_SMALL", handler, LOCAL_LLM_PROVIDER_NAME, -10, metadata);
-  target.registerModel("TEXT_LARGE", handler, LOCAL_LLM_PROVIDER_NAME, -10, metadata);
-  controller.bindRuntime(runtime);
+  target.registerModel("TEXT_SMALL", handler, localTextProvider, -10, metadata);
+  target.registerModel("TEXT_LARGE", handler, localTextProvider, -10, metadata);
   return true;
 }
 

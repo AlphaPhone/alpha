@@ -1277,6 +1277,26 @@ describe("Files on a phone", () => {
     expect(state.done.map((entry) => entry.name)).toEqual(["gone.txt"]);
     expect(state.entries.map((entry) => entry.name)).toEqual(["stuck.txt"]);
   });
+
+  it('Toggles Select all to Deselect all when every Trash item is marked (spec/app/files/trash.md, "The owner marks listed entries, one by one or every one, and a mark lasts while its entry is listed and no job has started")', async () => {
+    const { alpha, runtime, world } = await onFiles();
+    await until(alpha, runtime, Browser, (s) => s.storage.status === "Loaded");
+    world.files.trash.push(
+      { id: "40", was: { volume: "primary", path: "Download/one.txt", directory: false, mimeType: "text/plain", size: 1, modified: 1 }, deletedAt: world.files.now },
+      { id: "41", was: { volume: "primary", path: "Download/two.txt", directory: false, mimeType: "text/plain", size: 1, modified: 1 }, deletedAt: world.files.now },
+    );
+
+    await press("Trash");
+    await until(alpha, runtime, Bin, (s) => s.open && s.listing.status === "Loaded" && s.entries.length === 2);
+    await press("Select items");
+    expect(button("Select all")).toBeDefined();
+    await press("Select all");
+    await until(alpha, runtime, Bin, (s) => s.marked.length === 2);
+    expect([button("Deselect all") !== undefined, button("Select all")]).toEqual([true, undefined]);
+    await press("Deselect all");
+    await until(alpha, runtime, Bin, (s) => s.marked.length === 0);
+    expect([button("Select all") !== undefined, button("Deselect all")]).toEqual([true, undefined]);
+  });
 });
 
 describe("Files in a browser", () => {

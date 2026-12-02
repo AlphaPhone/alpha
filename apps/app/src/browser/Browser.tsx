@@ -263,32 +263,35 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   });
   const safariCopilotAvailable = runtime.runSync(SafariExtension).present;
   const privateNotice = tabHost.web === undefined ? undefined : "Not saved in history";
+  const fullOverlay = tabs.layer === "Library" || tabs.layer === "Switcher";
   return (
     <div className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
     <div className="relative flex min-h-0 flex-1 flex-col">
-      {editing
-        ? <BrowserAddressBar leading={leading} value={typed} onValueChange={(value) => { setTyped(value); setRefusal(undefined); }} onSubmit={() => submit(typed, "Address")} onCancel={() => { setRefusal(undefined); uncover(); }} />
-        : <BrowserBar
-            leading={leading}
-            host={host}
-            path={path}
-            hint={addressHint(state)}
-            secure={showsTheLock(state, native)}
-            private={privateTab}
-            tabs={tabs.open.length}
-            onEdit={browser.can({ type: "cover", layer: "Address" }) ? edit : undefined}
-            onStop={can({ type: "stop" }) ? () => void send({ type: "stop" }) : undefined}
-            onBack={can({ type: "goBack" }) ? () => void send({ type: "goBack" }) : undefined}
-            onForward={can({ type: "goForward" }) ? () => void send({ type: "goForward" }) : undefined}
-            onTabs={cover("Switcher")}
-            onMenu={tabs.layer === "Menu" ? uncover : browser.can({ type: "cover", layer: "Menu" }) ? menu : undefined}
-          />}
-      {state.phase === "Loading" && <div role="progressbar" aria-label="Loading website" className="h-0.75 shrink-0 overflow-hidden bg-secondary"><div className="h-full w-[35%] bg-alpha motion-safe:animate-page-loading motion-reduce:w-full" /></div>}
-      {offerElsewhere && (
-        <div className="flex shrink-0 justify-center px-4 py-2">
-          <Button variant="outline" onClick={() => void share.send(elsewhere)}>Open in browser<ExternalLink aria-hidden className="size-4" /></Button>
-        </div>
-      )}
+      <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">
+        {editing
+          ? <BrowserAddressBar leading={leading} value={typed} onValueChange={(value) => { setTyped(value); setRefusal(undefined); }} onSubmit={() => submit(typed, "Address")} onCancel={() => { setRefusal(undefined); uncover(); }} />
+          : <BrowserBar
+              leading={leading}
+              host={host}
+              path={path}
+              hint={addressHint(state)}
+              secure={showsTheLock(state, native)}
+              private={privateTab}
+              tabs={tabs.open.length}
+              onEdit={browser.can({ type: "cover", layer: "Address" }) ? edit : undefined}
+              onStop={can({ type: "stop" }) ? () => void send({ type: "stop" }) : undefined}
+              onBack={can({ type: "goBack" }) ? () => void send({ type: "goBack" }) : undefined}
+              onForward={can({ type: "goForward" }) ? () => void send({ type: "goForward" }) : undefined}
+              onTabs={cover("Switcher")}
+              onMenu={tabs.layer === "Menu" ? uncover : browser.can({ type: "cover", layer: "Menu" }) ? menu : undefined}
+            />}
+        {state.phase === "Loading" && <div role="progressbar" aria-label="Loading website" className="h-0.75 shrink-0 overflow-hidden bg-secondary"><div className="h-full w-[35%] bg-alpha motion-safe:animate-page-loading motion-reduce:w-full" /></div>}
+        {offerElsewhere && (
+          <div className="flex shrink-0 justify-center px-4 py-2">
+            <Button variant="outline" onClick={() => void share.send(elsewhere)}>Open in browser<ExternalLink aria-hidden className="size-4" /></Button>
+          </div>
+        )}
+      </div>
       <div inert={tabs.layer !== "Uncovered"} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
         {state.phase === "Blank"
           ? <>
@@ -330,12 +333,12 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       <ConfirmDialog open={reviewed !== undefined && "load" in reviewed} title="Open private page?" confirmLabel="Open in browser"
         onConfirm={() => void runtime.runPromise(confirmExternal())}
         onCancel={() => void runtime.runPromise(cancelExternal())}>
-        The other browser may save {reviewed ? new URL(reviewed.url).host : "this page"} in its history.
+        The other browser may save {reviewed ? URL.parse(reviewed.url)?.host ?? reviewed.url : "this page"} in its history.
       </ConfirmDialog>
       <BrowserReview open={nativeReview !== undefined} title="Leave private browsing?" confirmLabel="Choose browser"
         onConfirm={() => void runtime.runPromise(confirmExternal())}
         onCancel={() => void runtime.runPromise(cancelExternal())}>
-        {nativeReview ? `Open ${new URL(nativeReview.url).hostname} externally?\n${nativeReview.url}` : undefined}
+        {nativeReview ? `Open ${URL.parse(nativeReview.url)?.hostname ?? nativeReview.url} externally?\n${nativeReview.url}` : undefined}
       </BrowserReview>
       <AgentPageCard runtime={runtime} />
       {question && <BrowserQuestion source={question.source} question={question.question} excerpt={question.excerpt}
@@ -345,7 +348,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
         onExcerpt={(value) => void runtime.runPromise(editQuestion("excerpt", value))}
         onConfirm={() => void runtime.runPromise(confirmQuestion())}
         onCancel={() => void runtime.runPromise(cancelReading())} />}
-      {aloud && <BrowserReadAloud origin={new URL(aloud.page.url).origin} excerpt={aloud.excerpt}
+      {aloud && <BrowserReadAloud origin={URL.parse(aloud.page.url)?.origin ?? aloud.page.url} excerpt={aloud.excerpt}
         pending={reader.state?.phase === "Reading"} reading={reader.state?.phase === "Sent"} blocked={reader.state?.phase === "Blocked"}
         status={reader.state?.phase === "Blocked" ? "Contains secrets" : aloud.status}
         onExcerpt={(value) => void runtime.runPromise(editPageExcerpt(value))}
