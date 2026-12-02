@@ -1,9 +1,12 @@
 locals {
-  instance_path = "projects/${local.project}/zones/${local.zone}/instances/${local.name}"
-  disk_path     = "projects/${local.project}/zones/${local.zone}/disks/${local.name}"
-  object_path   = "projects/_/buckets/${local.artifact_bucket}/objects"
-  build_path    = "${local.object_path}/pixel-builds/"
-  ota_path      = "${local.object_path}/signed/os-ota/"
+  instance_path      = "projects/${local.project}/zones/${local.zone}/instances/${local.name}"
+  disk_path          = "projects/${local.project}/zones/${local.zone}/disks/${local.name}"
+  image_path         = "projects/${local.project}/global/images/alpha-pixel-"
+  bake_instance_path = "projects/${local.project}/zones/${local.zone}/instances/${local.bake}-"
+  bake_disk_path     = "projects/${local.project}/zones/${local.zone}/disks/${local.bake}-"
+  object_path        = "projects/_/buckets/${local.artifact_bucket}/objects"
+  build_path         = "${local.object_path}/pixel-builds/"
+  ota_path           = "${local.object_path}/signed/os-ota/"
   guest_files = {
     build = ["receipt.json", "target-files.zip", "physical-product.json", "enrollment.json"]
     sign  = ["receipt.json", "release-record.json", "signed-target-files.zip", "fastboot-image.zip", "avb_pkmd.bin"]
@@ -176,11 +179,114 @@ resource "google_compute_subnetwork_iam_member" "dispatch_subnet" {
   member     = google_service_account.dispatch.member
 }
 
-resource "google_compute_image_iam_member" "dispatch_image" {
+resource "google_project_iam_member" "dispatch_image" {
   project = local.project
-  image   = data.google_compute_image.release.name
   role    = "roles/compute.imageUser"
   member  = google_service_account.dispatch.member
+
+  condition {
+    title       = "alpha_pixel_host_images"
+    description = "Boot only the Pixel host images that the main pixel-host workflow bakes."
+    expression  = "resource.type == 'compute.googleapis.com/Image' && resource.name.startsWith('${local.image_path}')"
+  }
+}
+
+resource "google_service_account" "bake" {
+  project      = local.project
+  account_id   = local.bake
+  display_name = "Alpha Pixel host image bake"
+  depends_on   = [google_project_service.release]
+}
+
+resource "google_iam_workload_identity_pool_provider" "host" {
+  project                            = local.project
+  workload_identity_pool_id          = google_iam_workload_identity_pool.release.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github-host"
+  display_name                       = "Protected main Pixel host bake"
+
+  attribute_mapping = {
+    "google.subject"          = "assertion.sub"
+    "attribute.host_repo_id"  = "assertion.repository_id"
+  }
+  attribute_condition = join(" && ", [
+    "assertion.repository_id == '${local.repository_id}'",
+    "assertion.repository_owner_id == '${local.owner_id}'",
+    "assertion.ref == 'refs/heads/main'",
+    "assertion.environment == 'release'",
+    "assertion.job_workflow_ref == '${local.host_workflow}'",
+    "assertion.event_name in ['push', 'workflow_dispatch']",
+  ])
+
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_service_account_iam_member" "github_bake" {
+  service_account_id = google_service_account.bake.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.release.name}/attribute.host_repo_id/${local.repository_id}"
+}
+
+resource "google_project_iam_custom_role" "bake_compute" {
+  project     = local.project
+  role_id     = "alphaPixelHostBake"
+  title       = "Alpha Pixel host bake"
+  description = "Bake Pixel host images from the reviewed input snapshot on credential-free VMs, and prune old ones."
+  permissions = [
+    "compute.disks.create",
+    "compute.disks.delete",
+    "compute.disks.get",
+    "compute.disks.setLabels",
+    "compute.disks.use",
+    "compute.disks.useReadOnly",
+    "compute.globalOperations.get",
+    "compute.images.create",
+    "compute.images.delete",
+    "compute.images.get",
+    "compute.images.getFromFamily",
+    "compute.images.list",
+    "compute.instances.create",
+    "compute.instances.delete",
+    "compute.instances.get",
+    "compute.instances.getGuestAttributes",
+    "compute.instances.setLabels",
+    "compute.instances.setMetadata",
+    "compute.instances.stop",
+    "compute.machineTypes.get",
+    "compute.projects.get",
+    "compute.snapshots.get",
+    "compute.snapshots.list",
+    "compute.snapshots.useReadOnly",
+    "compute.zoneOperations.get",
+    "compute.zones.get",
+    "resourcemanager.projects.get",
+  ]
+}
+
+resource "google_project_iam_member" "bake_compute" {
+  project = local.project
+  role    = google_project_iam_custom_role.bake_compute.name
+  member  = google_service_account.bake.member
+
+  condition {
+    title       = "alpha_pixel_host_bake"
+    description = "Bake instance, disk and host image names plus project-level checks."
+    expression  = <<-CEL
+      (resource.type == 'compute.googleapis.com/Instance' && resource.name.startsWith('${local.bake_instance_path}')) ||
+      (resource.type == 'compute.googleapis.com/Disk' && resource.name.startsWith('${local.bake_disk_path}')) ||
+      (resource.type == 'compute.googleapis.com/Image' && resource.name.startsWith('${local.image_path}')) ||
+      (resource.type != 'compute.googleapis.com/Instance' && resource.type != 'compute.googleapis.com/Disk' && resource.type != 'compute.googleapis.com/Image')
+    CEL
+  }
+}
+
+resource "google_compute_subnetwork_iam_member" "bake_subnet" {
+  project    = local.project
+  region     = local.region
+  subnetwork = google_compute_subnetwork.bake.name
+  role       = google_project_iam_custom_role.dispatch_subnet.name
+  member     = google_service_account.bake.member
 }
 
 resource "google_project_iam_member" "dispatch_iap" {
