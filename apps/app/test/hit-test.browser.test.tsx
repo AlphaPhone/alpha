@@ -34,16 +34,18 @@ describe("Browser hit-test", () => {
   it("layers Home, Ask Alpha, Attach sheet, and Toast", async () => {
     await page.viewport(390, 844);
     const { alpha } = await open(scene(), only("home", "assistant", "notice", "view:Browser", "view:Settings"));
-    await coverLifted(alpha);
-
     const notesTile = page.getByRole("button", { name: "Notes" });
     await expect.element(notesTile).toBeVisible();
+    await coverLifted(alpha);
+    await expect.element(page.getByRole("status", { name: "Loading Alpha" })).not.toBeInTheDocument();
+
     const notesEl = notesTile.element();
-    expect(hitAtCenter(notesEl)).toContain(notesEl);
+    expect(notesEl.contains(hitAtCenter(notesEl)[0] ?? null)).toBe(true);
 
     const openConv = page.getByRole("button", { name: "Open conversation" });
     await expect.element(openConv).toBeVisible();
-    expect(hitAtCenter(openConv.element())).toContain(openConv.element());
+    const openConvEl = openConv.element();
+    expect(openConvEl.contains(hitAtCenter(openConvEl)[0] ?? null)).toBe(true);
     await openConv.click();
 
     await alpha.runtime.runPromise(Effect.flatMap(Shell, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.assistant === "Sheet"))));
