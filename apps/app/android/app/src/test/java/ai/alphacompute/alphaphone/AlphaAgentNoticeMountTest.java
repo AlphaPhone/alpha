@@ -20,13 +20,21 @@ public class AlphaAgentNoticeMountTest {
   final List<Exception> failures = new ArrayList<>();
   String shown;
   int failRetirements, failMounts, failProjectionRetirements;
+  boolean reconnect;
 
   @Override public AlphaAgentNoticeMount.Mounted mount(String owner) throws IOException {
    if (failMounts > 0) { failMounts--; throw new IOException("no_backup unreadable"); }
    steps.add("mount " + owner);
-   return () -> {
-    steps.add("retire mount " + owner);
-    return failProjectionRetirements-- > 0 ? CompletableFuture.failedFuture(new IOException("receipts not saved")) : CompletableFuture.completedFuture(null);
+   return new AlphaAgentNoticeMount.Mounted() {
+    @Override public void resume() {
+     if (reconnect) steps.add("retry connection " + owner);
+     reconnect = false;
+    }
+
+    @Override public CompletableFuture<Void> retire() {
+     steps.add("retire mount " + owner);
+     return failProjectionRetirements-- > 0 ? CompletableFuture.failedFuture(new IOException("receipts not saved")) : CompletableFuture.completedFuture(null);
+    }
    };
   }
 
@@ -80,6 +88,11 @@ public class AlphaAgentNoticeMountTest {
   shade.settle(A);
   assertEquals(List.of("mount " + A), phone.steps);
   assertEquals(1, phone.failures.size());
+  phone.reconnect = true;
+  shade.settle(A);
+  shade.settle(A);
+  assertEquals(List.of("mount " + A, "retry connection " + A), phone.steps);
+  assertEquals(A, phone.shown);
  }
 
  @Test public void aStartTakesDownWhatAnAccountNoLongerSignedInLeft() {

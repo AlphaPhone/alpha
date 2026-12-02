@@ -6,9 +6,12 @@ import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.ChannelPolicy;
 import ai.eliza.plugins.notifications.NativeNotificationProjection;
 import ai.eliza.plugins.notifications.NativeNotificationProjector;
+import ai.eliza.plugins.signin.CredentialPolicy;
 import ai.eliza.plugins.signin.CredentialPolicy.Account;
+import ai.eliza.plugins.signin.CredentialPolicy.Custody;
 import ai.eliza.plugins.signin.CredentialPolicy.Notice;
 import ai.eliza.plugins.signin.CredentialReader;
+import ai.eliza.plugins.signin.DeviceCredentialStore;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -26,10 +29,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -48,9 +54,8 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
  record Tap(String token, String link) {}
 
  static void observe(Context context, CredentialReader reader, Notice notice) {
-  if (notice == null || notice instanceof Notice.ExpiredNotice) follow(context, ownerOf(signedIn(reader)));
-  else if (notice instanceof Notice.Announce announce) follow(context, ownerOf(announce.account()));
-  else if (notice instanceof Notice.SignedOutNotice) follow(context, null);
+  if (reader instanceof DeviceCredentialStore store && (notice == null || notice instanceof Notice.ExpiredNotice
+   || notice instanceof Notice.Announce || notice instanceof Notice.SignedOutNotice)) follow(context, store);
  }
 
  /** Turns a verified tap on one of the agent's notices into the newest tap waiting, before anything else reads the intent. */
@@ -70,9 +75,13 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
   synchronized (LOCK) { return tapped; }
  }
 
- private static void follow(Context context, String next) {
+ private static void follow(Context context, DeviceCredentialStore store) {
   synchronized (LOCK) {
-   if (shade == null) shade = new AlphaAgentNoticeMount(host(context.getApplicationContext()), failure -> Log.w(TAG, "The agent's notices could not be brought to the account signed in; trying again later", failure));
+   if (shade == null) {
+    shade = new AlphaAgentNoticeMount(host(context.getApplicationContext(), store), failure -> Log.w(TAG, "The agent's notices could not be brought to the account signed in; trying again later", failure));
+    AgentService.onReady(AlphaAgentNoticesPlugin::settle);
+   }
+   String next = ownerOf(signedIn(store));
    if (!Objects.equals(owner, next)) tapped = null;
    owner = next;
   }
@@ -91,9 +100,9 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
   });
  }
 
- private static AlphaAgentNoticeMount.Host host(Context app) {
+ private static AlphaAgentNoticeMount.Host host(Context app, DeviceCredentialStore store) {
   return new AlphaAgentNoticeMount.Host() {
-   @Override public AlphaAgentNoticeMount.Mounted mount(String owner) throws Exception { return project(app, owner); }
+   @Override public AlphaAgentNoticeMount.Mounted mount(String owner) throws Exception { return project(app, store, owner); }
    @Override public void retire(String owner) throws Exception { NativeNotificationProjector.retireOwner(app, owner); }
    @Override public String shown() { return app.getSharedPreferences(SHOWN, Context.MODE_PRIVATE).getString("owner", null); }
    @Override public void shown(String owner) throws Exception {
@@ -102,49 +111,141 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
   };
  }
 
- private static AlphaAgentNoticeMount.Mounted project(Context app, String owner) throws IOException {
+ private static AlphaAgentNoticeMount.Mounted project(Context app, DeviceCredentialStore store, String owner) throws IOException {
+  var feed = new NoticeFeed(store, owner);
   NativeNotificationProjection projection = new NativeNotificationProjection(app.getNoBackupFilesDir().toPath().toRealPath(), owner,
    new NativeNotificationProjection.Shade() {
     @Override public boolean post(JSONObject notification) throws Exception {
-     return AlphaAgentNoticeMount.shows(notification.optString("deepLink", "")) && NativeNotificationProjector.post(app, MainActivity.class, owner, notification);
+     if (!AlphaAgentNoticeMount.shows(notification.optString("deepLink", ""))) return false;
+     synchronized (LOCK) {
+      if (!owner.equals(AlphaAgentNoticesPlugin.owner)) throw new SecurityException("Notice presentation owner changed");
+      feed.check();
+      boolean posted = NativeNotificationProjector.post(app, MainActivity.class, owner, notification);
+      if (posted && !feed.account().equals(signedIn(store))) {
+       NativeNotificationProjector.withdraw(app, owner, notification.getString("id"));
+       throw new SecurityException("Notice presentation owner changed");
+      }
+      return posted;
+     }
     }
-    @Override public void withdraw(String id) throws Exception { NativeNotificationProjector.withdraw(app, owner, id); }
-    @Override public Map<String, String> postedReceipts() { return NativeNotificationProjector.postedReceipts(app, owner); }
-    @Override public void withdrawIfCurrent(String id, String token) throws Exception { NativeNotificationProjector.withdrawIfCurrent(app, owner, id, token); }
+    @Override public void withdraw(String id) throws Exception {
+     feed.check();
+     NativeNotificationProjector.withdraw(app, owner, id);
+    }
+    @Override public Map<String, String> postedReceipts() throws Exception {
+     feed.check();
+     return NativeNotificationProjector.postedReceipts(app, owner);
+    }
+    @Override public void withdrawIfCurrent(String id, String token) throws Exception {
+     feed.check();
+     NativeNotificationProjector.withdrawIfCurrent(app, owner, id, token);
+    }
     @Override public void retire() throws Exception { NativeNotificationProjector.retireOwner(app, owner); }
    },
-   NativeNotificationProjector::syncDirectory, AGENT, Executors.newSingleThreadExecutor(), RETIREMENTS,
-   error -> Log.w(TAG, "The agent's notices wait until the agent is ready again", error));
-  AutoCloseable ready = AgentService.onReady(projection::connect);
-  return () -> {
-   try {
+   NativeNotificationProjector::syncDirectory, feed, Executors.newSingleThreadExecutor(), RETIREMENTS, feed::failed);
+  projection.connect();
+  return new AlphaAgentNoticeMount.Mounted() {
+   @Override public void resume() {
+    if (feed.needsConnection()) projection.connect();
+   }
+
+   @Override public CompletionStage<Void> retire() {
+    feed.close();
     return projection.retire();
-   } finally {
-    ready.close();
    }
   };
  }
 
- private static final NativeNotificationProjection.Agent AGENT = new NativeNotificationProjection.Agent() {
-  @Override public AutoCloseable watch(NativeNotificationProjection.Watcher watcher) {
-   return AgentService.subscribe(ChannelPolicy.Topic.NOTICES, new AgentChannel.Listener() {
-    @Override public void head(String id, long index, int status, Map<String, String> headers) { }
-    @Override public void chunk(String id, long index, byte[] data) { }
-    @Override public void event(String id, long index, JSONObject event) { watcher.frame(event.toString()); }
-    @Override public void settled(String id, ChannelPolicy.Outcome outcome, byte[] body) { }
-   });
+ private static final class NoticeFeed implements NativeNotificationProjection.Agent {
+  private final ResidentDigestChannel resident;
+  private final String owner;
+  private final ChannelPolicy policy = AgentService.channel().policy();
+  private final AtomicBoolean retry = new AtomicBoolean();
+  private ResidentDigestChannel.Session lease;
+  private AgentChannel.Call subscription;
+  private boolean closed;
+
+  NoticeFeed(DeviceCredentialStore store, String owner) {
+   this.resident = new ResidentDigestChannel(store, () -> CredentialPolicy.activeVersion(store.state()));
+   this.owner = owner;
+  }
+
+  @Override public AutoCloseable watch(NativeNotificationProjection.Watcher watcher) throws Exception {
+   var attested = resident.openAccount();
+   synchronized (policy) {
+    if (!owner.equals(ownerOf(attested.account()))) throw new SecurityException("Resident notice account changed");
+    lease = attested;
+    check();
+    retry.set(false);
+    subscription = AgentService.subscribe(ChannelPolicy.Topic.NOTICES, new AgentChannel.Listener() {
+     @Override public void head(String id, long index, int status, Map<String, String> headers) { }
+     @Override public void chunk(String id, long index, byte[] data) { }
+     @Override public void event(String id, long index, JSONObject event) {
+      try {
+       attested.check();
+       watcher.frame(event.toString());
+      } catch (IOException | SecurityException | DeviceCredentialStore.StorageFailure unavailable) {
+       retry.set(true);
+      }
+     }
+     @Override public void settled(String id, ChannelPolicy.Outcome outcome, byte[] body) {
+      if (outcome.kind() != ChannelPolicy.OutcomeKind.ABORTED) retry.set(true);
+     }
+    });
+    return subscription;
+   }
   }
 
   @Override public NativeNotificationProjection.Answer page(String path) throws Exception {
-   AgentChannel.Response answer = AgentService.request("GET", path, null).get(30, TimeUnit.SECONDS);
+   CompletableFuture<AgentChannel.Response> pending;
+   synchronized (policy) {
+    check();
+    pending = AgentService.request("GET", path, null);
+   }
+   AgentChannel.Response answer = pending.get(30, TimeUnit.SECONDS);
+   check();
    return new NativeNotificationProjection.Answer(answer.status(), new String(answer.body(), StandardCharsets.UTF_8));
   }
- };
 
- private static Account signedIn(CredentialReader reader) {
+  void check() throws IOException {
+   synchronized (policy) {
+    if (closed || lease == null) throw new IOException("Resident notice feed unavailable");
+    lease.check();
+   }
+  }
+
+  Account account() {
+   synchronized (policy) { return lease.account(); }
+  }
+
+  boolean needsConnection() {
+   try {
+    check();
+    return retry.get();
+   } catch (IOException | SecurityException | DeviceCredentialStore.StorageFailure unavailable) {
+    return true;
+   }
+  }
+
+  void failed(Exception error) {
+   retry.set(true);
+   Log.w(TAG, "The agent's notices wait until the agent is ready again", error);
+  }
+
+  void close() {
+   AgentChannel.Call leaving;
+   synchronized (policy) {
+    closed = true;
+    leaving = subscription;
+   }
+   if (leaving != null) leaving.close();
+  }
+ }
+
+ private static Account signedIn(DeviceCredentialStore store) {
   try {
-   CredentialReader.Credential credential = reader.current();
-   return credential == null ? null : credential.account();
+   var state = store.state();
+   return state.custody() instanceof Custody.Active active && active.keyExpiresAt() > state.now() ? active.account() : null;
   } catch (Exception unavailable) {
    return null;
   }
