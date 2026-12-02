@@ -13,7 +13,10 @@ const decodeRead = Schema.decodeUnknownOption(Schema.Struct({
   missedOnly: Schema.optionalKey(Schema.Boolean),
 }))
 
-/** Add the phone's civil-day and reply-candidate searches to Eliza's existing owner-gated Inbox read. */
+/**
+ * Add the phone's civil-day and reply-candidate searches to Eliza's existing owner-gated Inbox read.
+ * @public main.vibe imports it by name in the generated host entry.
+ */
 export function withInboxReads(plugin: AgentPlugin): AgentPlugin {
   const action = plugin.actions?.find(({ name }) => name === "INBOX_READ")
   if (action === undefined || configuredActions.has(action)) return plugin
