@@ -477,7 +477,7 @@ export function licences(argv: readonly string[]) {
   const written: readonly (readonly [string, string])[] = [[target.json, renderJson(found.notices)], [target.text, renderText(found.notices)]]
   if (check) {
     const stale = written.filter(([file, content]) => currentText(file) !== content).map(([file]) => relative(app, file))
-    if (stale.length) throw new Error(`The third-party notices are stale: ${stale.join(", ")}. Run pnpm licences`)
+    if (stale.length) throw new Error(`The third-party notices are stale: ${stale.join(", ")}: run pnpm --filter @repo/app licences, or pnpm cli eliza-pin when moving the eliza pin`)
     if (out !== undefined) writeFileSync(out, renderSbom(found.notices), { flag: "wx" })
     return { current: true, entries: found.notices.length, fontCheck: found.fontCheck, flagLines }
   }

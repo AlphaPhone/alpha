@@ -15,7 +15,10 @@ pnpm eliza
 ```
 
 `eliza.lock.json` pins the reviewed upstream `elizaOS/eliza` `develop` commit. Never edit `.eliza`
-directly; land shared changes upstream and update `eliza.lock.json` to the reviewed commit.
+directly; land shared changes upstream and advance the pin with `pnpm cli eliza-pin` (the newest
+`develop` commit, or `--commit SHA`). It writes `eliza.lock.json`, runs `pnpm eliza` and regenerates
+the third-party notices, which name the pinned commit; commit the lock and `apps/app/public/licenses/`
+together. Never hand-edit the lock: the app's `test` script runs `licences --check` and refuses it.
 
 ### Core verification commands
 
@@ -799,7 +802,8 @@ See [pixel-cutover-baseline.md](pixel-cutover-baseline.md) for Pixel hardware ba
 
 ```sh
 pnpm --filter @repo/app licences                   # Regenerate apps/app/public/licenses/{THIRD_PARTY_NOTICES.txt,third-party-notices.json}
-pnpm --filter @repo/app licences --check           # Fail if committed notices are stale
+pnpm --filter @repo/app licences --check           # Fail if committed notices are stale (also run by the app's test script)
+pnpm cli eliza-pin [--commit SHA] [--json]         # Advance eliza.lock.json, build it and regenerate the notices
 pnpm --filter @repo/app licences --sbom apps/app/artifacts/sbom/alpha.cdx.json
 ```
 
