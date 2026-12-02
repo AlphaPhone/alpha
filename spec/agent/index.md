@@ -56,8 +56,22 @@ tool"), so the prompt also tells the agent to say in plain words what it
 did or cannot do, and to keep how it does it behind the scenes, and what any
 of that is called, out of its replies. The sentence names no tools itself:
 one that said "never mention your tools" did no better in 100 real-model
-asks. The model still decides what a request means; nothing matches the
-owner's words, and nothing is taken out of a reply. The words are in `apps/agent/host/character.json`.
+asks. The prompt also grounds Alpha in its actual on-screen setup paths and
+capability boundaries: exact labels for connecting Gmail (`Inbox > Connect
+Gmail` or `Settings > Account > Google > Connect Google`, not a phone
+settings change or nonexistent providers), Calendar, Slack, Telegram,
+Voice/Listening, and Permissions; using the open Settings or Account section
+identifier instead of repeating already-open steps or guessing unseen screen
+contents; explaining plainly when Contacts, Phone, or Messages are unavailable
+because they belong only to the Alpha phone system image (not the installed
+Alpha app on stock Android) while using them normally when offered;
+explaining plainly that Alpha cannot modify Android system settings (such as
+brightness, volume, Wi-Fi, Bluetooth, battery saver, or Do Not Disturb)
+directly and opening the matching Settings section instead; and telling the
+owner to tap Open or Approve on an existing approval card rather than
+re-proposing when they confirm in chat. The model still decides what a
+request means; nothing matches the owner's words, and nothing is taken out
+of a reply. The words are in `apps/agent/host/character.json`.
 
 ```quint
 pure val characterName: str = "Alpha"
@@ -396,7 +410,14 @@ the app's name in lower case, which the phone's renderer opens as that app.
 Clock's four tabs follow Clock as views of their own, by a path inside
 Clock: World Clock, Alarms, Timers and Stopwatch, which the phone opens as
 Clock on that tab, so asking for the stopwatch opens the Stopwatch tab and
-not Clock's first one. Reminders keeps the other names the product plugin
+not Clock's first one. Settings' seven addressable sections
+(`spec/app/settings/index.md`, "A notice or Ask Alpha may open a section
+directly, at its top, and Back from it goes to its parent") follow Settings
+the same way, by paths under `/settings/`: General Settings, Display
+Settings, Sound Settings, Notifications Settings, Battery Settings, Privacy
+Settings, and App Permissions, so asking about brightness, volume, battery
+saver, Wi-Fi, privacy, or permissions opens that Settings section directly
+instead of Settings' first page. Reminders keeps the other names the product plugin
 gave it, at most four, as a launch allows. Home is also named the home screen and
 the launcher, the phone's own names for it, so that next to Maps' directions
 home it reads as a screen and not a place. The model chooses which view a request means, by one of
@@ -429,6 +450,13 @@ pure val launchViews: List[LaunchView] = List(
   { id: "workflows", label: "Workflows", path: "/workflows", aliases: List() },
   { id: "wallet", label: "Wallet", path: "/wallet", aliases: List() },
   { id: "settings", label: "Settings", path: "/settings", aliases: List() },
+  { id: "general", label: "General Settings", path: "/settings/general", aliases: List("wifi", "bluetooth") },
+  { id: "display", label: "Display Settings", path: "/settings/display", aliases: List("brightness", "text size", "appearance") },
+  { id: "sound", label: "Sound Settings", path: "/settings/sound", aliases: List("volume", "do not disturb") },
+  { id: "notifications", label: "Notifications Settings", path: "/settings/notifications", aliases: List("alerts") },
+  { id: "battery", label: "Battery Settings", path: "/settings/battery", aliases: List("battery saver") },
+  { id: "privacy", label: "Privacy Settings", path: "/settings/privacy", aliases: List() },
+  { id: "permissions", label: "App Permissions", path: "/settings/permissions", aliases: List("access", "permission settings") },
 )
 pure def viewsAdmitted(views: List[LaunchView]): bool = views == launchViews
 ```
