@@ -50,7 +50,11 @@ export effect function showInbox(): boolean!!Shell.Machine {
 /** The one email address the phone's contacts hold for the person named `name`, or nothing where they hold none, several, or cannot be read. */
 effect function contactAddress(name: string): (string | undefined)!!Telephony {
   const wanted = name.trim().toLowerCase()
-  const page = readAddressBook("find a named email recipient", (contacts) => contacts.list({ kind: "ExplicitRead", query: name, limit: 20 })) catch () => undefined
+  const page = effect {
+    const book = try readAddressBook("open contacts for a named email recipient", (contacts) => contacts.open())
+    if (!book.available || !book.readable) return undefined
+    return try readAddressBook("find a named email recipient", (contacts) => contacts.list({ kind: "ExplicitRead", query: name, limit: 20 }))
+  } catch () => undefined
   if (page === undefined) return undefined
   const named = page.contacts.flatMap((row) => "incomplete" in row ? [] : [row])
   const exact = named.filter((row) => row.name.trim().toLowerCase() === wanted)
