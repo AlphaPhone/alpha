@@ -429,6 +429,52 @@ it('Ask my resident agent about one reviewed photo (spec/app/photos/viewer.md, "
   })]);
 }, 300_000);
 
+it('Open Photos and switch between Albums and Library with the resident agent (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/photos/index.md, "Switching between Library and Albums lists the new tab afresh and ends the selection")', async () => {
+  const world = { ...scene(), phone: true, image: true, now: Date.now() };
+  world.photos.access = { scope: "full", images: "full", videos: "full" };
+  world.photos.albums.push({ id: "summer", name: "Summer trip", revision: "1", count: 0, memberIds: [] });
+  const results: unknown[] = [];
+  const forwardAgent = forward(mine.agent.origin, mine.agent.token);
+  const { alpha } = await openOver(fakeWorld(world, {
+    agent: async (request) => {
+      if (new URL(request.url).pathname === "/api/views/interact-result") results.push(await request.clone().json());
+      return forwardAgent(request);
+    },
+    cloud: forward(mine.cloud.local, mine.key.token),
+  }), only("home", "assistant", "view:Photos", "notice"));
+  const chat = assistant.runtime(alpha);
+  const library = photos.runtime(alpha);
+  const composer = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]');
+  const askFor = async (prompt: string, view: string, reply: string) => {
+    await mine.script({ kind: "tool", name: "VIEWS", input: { action: "show", view } }, prompt);
+    await mine.script({ kind: "text", parts: [`[answer] ${reply}`] }, prompt);
+    await onScreen(() => expect(composer()).not.toBeNull());
+    if (composer()?.hidden) await press("Type");
+    await onScreen(() => expect(composer()?.hidden).toBe(false));
+    const sent = await chat.runPromise(Conversation.use((machine) => machine.get()));
+    await fill("Message Alpha", prompt);
+    await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await until(alpha, chat, Conversation, (state) => state.turn.send.id > sent.turn.send.id && state.turn.reply === "Complete");
+  };
+
+  await raiseConversation(alpha, chat);
+  await askFor("Open photos", "photos", "Opening Photos.");
+  await until(alpha, library, Library, (state) => state.visible && state.library.status === "Loaded" && state.tab === "Library");
+  await onScreen(() => expect(button("Park.jpg")).toBeDefined());
+
+  await askFor("Show photo albums", "albums", "Opening Photo Albums.");
+  await until(alpha, library, Library, (state) => state.library.status === "Loaded" && state.tab === "Albums");
+  await onScreen(() => expect(button("Summer trip")).toBeDefined());
+
+  await askFor("Show photo library", "photo-library", "Opening Photo Library.");
+  await until(alpha, library, Library, (state) => state.library.status === "Loaded" && state.tab === "Library");
+  await onScreen(() => expect(button("Park.jpg")).toBeDefined());
+  await onScreen(() => expect(results).toEqual(["photos", "albums", "photo-library"].map((viewId) =>
+    expect.objectContaining({ viewId, success: true, result: { switched: true } }))));
+  expect(world.photos.promptCount).toBe(0);
+}, 300_000);
+
 it('Approve a photo requested by the resident agent (spec/app/camera/index.md, "Story: Let Alpha take a photo"); (spec/app/camera/agent.md, "A confirmed capture can be offered in the same draft for the owner to send")', async () => {
   const world = { ...scene(), phone: true, image: true, now: Date.now() };
   world.camera.galleryVolume = "external_primary";

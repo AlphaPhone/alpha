@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { Effect } from "effect";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
 import { Machine as Trash } from "../gen/app__photos__trash.effect.vibe";
@@ -16,10 +16,11 @@ import { Drafts as MessageDrafts } from "../src/messages/composer.vibe";
 import photosArea from "../src/photos/index.tsx";
 import { photoAction as agentAsks } from "../src/photos/agent.vibe";
 import { headingOf } from "../src/runtime/dateHeading.ts";
-import { button, closeAll, drawn, fill, hardware, later, only, open, press, readInboxFirst, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, readInboxFirst, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import type { FixturePicture, PhotosScene } from "./fakes/photos.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -456,4 +457,37 @@ it('Shows and executes Ask Alpha review cards for selected-photo share and album
     operationId: "photos-share-selected",
     result: { kind: "photos_share", status: "review_opened", count: 1, missing: 0 },
   });
+});
+
+it('Show the Photos section requested from the Android assistant (spec/app/photos/index.md, "Switching between Library and Albums lists the new tab afresh and ends the selection")', async () => {
+  const world = { ...scene(), phone: true };
+  world.photos.access = { scope: "full", images: "full", videos: "full" };
+  world.photos.albums.push({ id: "family", name: "Family", revision: "1", count: 0, memberIds: [] });
+  const handoff = (photoTab: string, claimId: string, view = "Photos") =>
+    ({ uri: "alpha://photos/", claimId, payload: JSON.stringify({ view, photoTab }) });
+  const phone = window as Window & { __alphaPendingAppIntent?: ReturnType<typeof handoff> };
+  phone.__alphaPendingAppIntent = handoff("albums", "first-albums");
+  onTestFinished(() => { delete phone.__alphaPendingAppIntent; });
+
+  const { alpha } = await openOver(fakeWorld(world), only("view:Photos", "notice"), { world, surface: { mode: "app", view: "Photos" } });
+  const runtime = photosArea.runtime(alpha);
+  const show = (photoTab: string, claimId: string, view = "Photos") => drawn(() => {
+    const detail = handoff(photoTab, claimId, view);
+    phone.__alphaPendingAppIntent = detail;
+    window.dispatchEvent(new CustomEvent("alpha-intent", { detail }));
+  });
+  await until(alpha, runtime, Library, (state) => state.tab === "Albums" && state.library.status === "Loaded");
+  expect(phone.__alphaPendingAppIntent).toBeUndefined();
+  await show("photo-library", "");
+  await show("photo-library", "wrong-app", "Settings");
+  expect(runtime.runSync(Library.use((library) => library.get())).tab).toBe("Albums");
+  await press("Family");
+  await until(alpha, runtime, Library, (state) => state.album !== 0 && state.library.status === "Loaded");
+  await show("albums", "return-to-albums");
+  await until(alpha, runtime, Library, (state) => state.tab === "Albums" && state.album === 0 && state.library.status === "Loaded");
+  await show("photo-library", "return-to-library");
+  await until(alpha, runtime, Library, (state) => state.tab === "Library" && state.library.status === "Loaded");
+  await drawn(() => expect(button("Park.jpg")).toBeDefined());
+  expect(phone.__alphaPendingAppIntent).toBeUndefined();
+  expect(world.photos.promptCount).toBe(0);
 });

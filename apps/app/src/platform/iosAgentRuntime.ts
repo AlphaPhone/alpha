@@ -566,6 +566,8 @@ const VIEW_ALIASES: ReadonlyArray<{ readonly id: string; readonly label: string;
   { id: "home", label: "Home", patterns: ["home", "home screen", "launcher", "start screen"] },
   { id: "notes", label: "Notes", patterns: ["notes", "note", "sticky notes"] },
   { id: "photos", label: "Photos", patterns: ["photos", "photo", "photo graph", "gallery", "screenshots", "memory graph"] },
+  { id: "photo-library", label: "Photo library", patterns: ["photo grid", "all photos"] },
+  { id: "albums", label: "Photo albums", patterns: ["albums"] },
   { id: "clock", label: "Clock", patterns: ["clock", "alarms", "timers", "world clock", "stopwatch"] },
   { id: "reminders", label: "Reminders", patterns: ["reminders", "reminder", "tasks", "to do", "todo"] },
   { id: "browser", label: "Browser", patterns: ["browser", "safari", "web", "co-pilot", "copilot"] },

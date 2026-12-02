@@ -240,6 +240,7 @@ export effect function pageInFront(onBrowser: boolean, allowed: boolean, now: nu
   const plugin = host.plugin.value
   const asked = Effect.orElseSucceed(tryPromise(() => plugin.pageContext(host.session.guard(binding))), (): unknown => undefined)
   const read = try Effect.timeoutOption(asked, pageWait)
+  if (!host.session.current(binding, presented(host.session.session))) return undefined
   const answer = Option.isNone(read) ? undefined : read.value
   const decoded = typeof answer === "object" && answer !== null ? Option.getOrUndefined(readPage({ ...answer, tabId: selection.id, revision: selection.revision, capturedAt: Math.trunc(now) })) : undefined
   const page = normalizePage(decoded)

@@ -8,6 +8,7 @@ export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | 
 
 /** How a press or fill of the control a label names may run now: at once, after the owner's review, or not at all. */
 export type ScreenRun = ReturnType<typeof screenControlRun>
+export type ConfirmedPress = (element: HTMLElement, press: () => boolean) => Promise<boolean | undefined>
 
 const refused = { kind: "refused", code: NOT_DISPATCHED } as const
 const settleMillis = 150
@@ -55,14 +56,32 @@ export function screenWords(operation: ScreenOperation): { readonly title: strin
 }
 
 /** Presses or fills the one control `operation` names in the view in front, while the owner's request is still `current`: never on a sensitive or withheld view, and a consequential control only when `reviewed`. */
-export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: boolean) {
-  const { context } = try (try Conversation).get()
+export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: boolean, confirmPress?: ConfirmedPress) {
+  const conversation = try Conversation
+  const { context, turn } = try conversation.get()
+  const view = viewNamed(context.showing)
   const still = tryPromise(current) catch () => false
-  if (!screenStepAllowed(context.sensitive, shownAs(viewNamed(context.showing)), still)) return refused
+  if (!screenStepAllowed(context.sensitive, shownAs(view), still)) return refused
   const target = named(operation)
   if (target === undefined || screenControlRun(target.control, reviewed) !== "ControlRunsNow") return refused
   if (operation.type === "screen_fill") {
     if (!fillElement(target.element, operation.value)) return refused
+  } else if (view === "camera" && confirmPress !== undefined) {
+    const press = () => {
+      const ready = named(operation)
+      if (ready?.element !== target.element || screenControlRun(ready.control, reviewed) !== "ControlRunsNow") return false
+      pressElement(ready.element)
+      return true
+    }
+    const confirmed = tryPromise(() => confirmPress(target.element, press)) catch () => false
+    if (confirmed !== undefined) {
+      const after = try conversation.get()
+      const stillFront = viewNamed(after.context.showing) === view && after.context.revision === context.revision &&
+        !after.context.sensitive && after.turn.send.id === turn.send.id && !after.turn.stopping
+      return confirmed && stillFront ? { kind: "applied" } as const : refused
+    }
+    const currentPress = tryPromise(current) catch () => false
+    if (!currentPress || !press()) return refused
   } else {
     pressElement(target.element)
   }
