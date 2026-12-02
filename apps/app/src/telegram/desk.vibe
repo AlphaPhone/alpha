@@ -3,12 +3,13 @@ import {
   ChatListMachine, ConversationMachine, TelegramAccountRefused, TelegramAccountUnreachable, chatListScreen, conversationScreen, telegramAccountClient,
   type ChatListScreen, type ChatListView, type ConversationScreen, type ConversationView, type Person, type Proposal, type SearchPage, type Status, type TelegramAccountClient, type Told,
 } from "@elizaos/plugin-telegram-client"
-import { Machine as Shell, canOpenView, showing } from "../../gen/app__shell.effect.vibe"
+import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { retiredTelegramSignIn, telegramChatBehind, telegramNoticeOpens, telegramOffered, telegramShowsChats } from "../../gen/app__telegram.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot } from "../messaging/bridge.vibe"
-import { Agent, AgentNoticeTaps, Device, type MessagingSlot, type NoticeLink, type Reached, Vault, agentRoute } from "../platform/index.vibe"
+import { Agent, Device, type MessagingSlot, type NoticeLink, type Reached, Vault, agentRoute } from "../platform/index.vibe"
 import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
+import { followAgentNotices } from "../shell/index.vibe"
 
 /** A sign-in step the owner takes on the phone, as the agent's sign-in routes take it. */
 export type TelegramStep =
@@ -248,19 +249,8 @@ effect function openNotice(desk: TelegramDesk.Shape, link: Extract<NoticeLink, {
 
 /** A tap on the agent's Telegram notice opens Telegram on what it is about, once. */
 const opening = started(effect {
-  const taps = try AgentNoticeTaps
   const desk = try TelegramDesk
-  const shell = try Shell
-  try Stream.runForEach(taps.changed, effect () => {
-    const tap = try taps.pending()
-    if (tap === undefined || tap.link.app !== "Telegram") return
-    const state = try shell.get()
-    if (canOpenView(state, "Telegram")) {
-      shell.send({ type: "openView", view: "Telegram" }) catch () => undefined
-    } else if (!showing(state, "Telegram")) return
-    try openNotice(desk, tap.link)
-    try taps.consume(tap.token)
-  })
+  try followAgentNotices("Telegram", (link) => openNotice(desk, link))
 }, "opening Telegram notices")
 
 /** Telegram's own step back: an open chat closes first, then a search. */
