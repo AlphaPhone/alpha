@@ -10,6 +10,7 @@ import static org.robolectric.Shadows.shadowOf;
 
 import ai.alphacompute.alphaphone.browser.AlphaPageContext;
 import ai.alphacompute.alphaphone.browser.AlphaReviewedReading;
+import ai.alphacompute.alphaphone.browser.SiteSearch;
 import ai.eliza.plugins.browsersurface.BrowserPageReading;
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -392,5 +393,56 @@ public final class AlphaBrowserPageContextTest {
    assertEquals(BrowserPageReading.SENSITIVE_PAGE, sensitiveCall.code);
    assertEquals(callsBeforeSensitive, page.evaluateCalls);
   }
+ }
+
+ @Test public void searchSiteEnforcesPageGuardSensitivityAndVisibleTextInputFilters() throws Exception {
+  String generated = SiteSearch.script("felines");
+  assertTrue(generated.contains("input[type=password]"));
+  assertTrue(generated.contains("getComputedStyle"));
+  assertTrue(generated.contains("textTypes"));
+  assertTrue(generated.contains("[data-secret]"));
+  assertTrue(generated.contains("not\\u0028\\u005btype\\u003dsubmit\\u005d\\u0029"));
+
+  JSObject staleNav = new JSObject();
+  staleNav.put("session", SESSION);
+  staleNav.put("id", TAB_ID);
+  staleNav.put("query", "felines");
+  staleNav.put("url", PAGE_URL);
+  staleNav.put("navigation", "999");
+  TestCall staleCall = new TestCall(staleNav);
+  plugin.runSearchSite(staleCall);
+  assertEquals(1, staleCall.settlements);
+  assertEquals("page-changed", staleCall.code);
+  assertEquals(0, engine.evaluateCalls);
+
+  tab.url = "https://accounts.google.com/signin";
+  JSObject sensitive = new JSObject();
+  sensitive.put("session", SESSION);
+  sensitive.put("id", TAB_ID);
+  sensitive.put("query", "felines");
+  sensitive.put("url", tab.url);
+  sensitive.put("navigation", String.valueOf(tab.navigation));
+  TestCall sensitiveCall = new TestCall(sensitive);
+  plugin.runSearchSite(sensitiveCall);
+  assertEquals(1, sensitiveCall.settlements);
+  assertEquals("sensitive-page", sensitiveCall.code);
+  assertEquals(0, engine.evaluateCalls);
+
+  tab.url = PAGE_URL;
+  engine.scriptedEvaluations.add("\"submitted\"");
+  JSObject valid = new JSObject();
+  valid.put("session", SESSION);
+  valid.put("id", TAB_ID);
+  valid.put("query", "felines");
+  valid.put("url", PAGE_URL);
+  valid.put("navigation", String.valueOf(tab.navigation));
+  TestCall okCall = new TestCall(valid);
+  plugin.runSearchSite(okCall);
+  assertEquals(1, okCall.settlements);
+  assertNull(okCall.failure);
+  assertNotNull(okCall.answer);
+  assertTrue(okCall.answer.getBoolean("submitted"));
+  assertTrue(okCall.answer.getBoolean("ready"));
+  assertEquals(1, engine.evaluateCalls);
  }
 }
