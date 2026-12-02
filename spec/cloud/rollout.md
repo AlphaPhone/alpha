@@ -186,6 +186,18 @@ pure def renderAccepted(problems: List[RenderProblem], namesElizaCloud: bool): b
   problems == List() and not(namesElizaCloud)
 ```
 
+### The rendered Alpha Cloud profile includes Maps with every valid plan
+
+Both hosted environments use Eliza's included Maps funding for a configured
+provider. Alpha Cloud pays the provider costs for Maps on the free plan and
+on paid plans. Maps use draws no account credits or allowance. The renderer
+sets this policy before it bundles and pins the profile, including for
+operator profiles saved before the policy was added.
+
+```quint
+pure def includesMapsFunding(funding: str): bool = funding == "included"
+```
+
 ## Story: Serve one reviewed profile from the API Worker
 
 > As the owner, I want the API Worker to serve exactly the profile the
