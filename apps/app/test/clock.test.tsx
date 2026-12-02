@@ -155,6 +155,7 @@ describe("Clock journeys", () => {
     expect(clockArea).toBeDefined();
     expect(alertOverlayArea).toBeDefined();
     expect(clockCardsArea).toBeDefined();
+    await clickTab("Alarms");
     await press("Add alarm");
     await waitFor(ClockView.Machine, (s) => s.sheet.tag === "NewAlarm");
     await drawn(() => runtime.runPromise(ClockView.Machine.use((m) => m.send({ type: "back" }))));
@@ -351,6 +352,20 @@ describe("Clock journeys", () => {
     await waitFor(ClockView.Machine, (s) => s.ringingTimer === 2);
     expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("5m timer");
     await press("Stop");
+
+    // spec/app/clock/index.md, "Back closes an open sheet before leaving Clock": New timer is a page of its own, and Back returns to Timers
+    await press("New timer");
+    await waitFor(ClockView.Machine, (s) => s.sheet.tag === "NewTimer");
+    expect({ tabs: document.querySelector("[role=tablist]"), dialog: document.querySelector("[role=dialog]") }).toEqual({ tabs: null, dialog: null });
+    await press("Back to timers");
+    await waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet" && s.tab === "Timers");
+    await press("New timer");
+    await fill("Timer minutes", "2");
+    await fill("Timer label", "Tea");
+    await press("Start");
+    await waitFor(Timers.Machine, (s) => s.items.some((t) => t.durationMs === 120_000 && t.status === "Running"));
+    await waitFor(ClockView.Machine, (s) => s.sheet.tag === "NoSheet" && s.tab === "Timers");
+    expect(document.body.textContent).toContain("Tea");
     await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((m) => m.send({ type: "goHome" }))));
     expect(host.foreground()).toBe("");
     await press("Clock");
@@ -430,8 +445,9 @@ describe("Clock journeys", () => {
     const remote = emptyRemote(startMs);
     const { waitFor, close } = await mountClock(startMs, remote);
 
-    await clickTab("World");
+    // spec/app/clock/index.md, "Clock holds its active tab, starting on World, the sheet showing over it, any ringing alarm or timer, and whether alert audio is active"
     await waitFor(ClockView.Machine, (s) => s.tab === "World");
+    expect([...document.querySelectorAll("[role=tab]")].map((tab) => tab.textContent)).toEqual(["World", "Alarms", "Timers", "Stopwatch"]);
 
     // spec/app/clock/world.md, "Adding a city appends it once while under the limit"
     await press("Add city");
@@ -481,6 +497,7 @@ describe("Clock journeys", () => {
     const remote = emptyRemote(startMs);
     const first = await mountClock(startMs, remote);
 
+    await clickTab("Alarms");
     await first.waitFor(ClockView.Machine, (s) => s.tab === "Alarms");
     const pushed = remote.waitForPut();
     await press("Add alarm");
@@ -620,6 +637,7 @@ describe("Clock journeys", () => {
   async function mountWithDailyAlarm(startMs: number, label: string) {
     const remote = emptyRemote(startMs);
     const first = await mountClock(startMs, remote);
+    await clickTab("Alarms");
     await press("Add alarm");
     await fill("Alarm label", label);
     await pressOnTop("Every day");
@@ -782,6 +800,7 @@ describe("Clock journeys", () => {
     const startMs = new Date(2026, 10, 24, 9, 0, 0, 0).getTime();
     const remote = emptyRemote(startMs);
     let session = await mountClock(startMs, remote);
+    await clickTab("Alarms");
 
     const alarmPushed = remote.waitForPut();
     await press("Add alarm");
@@ -886,6 +905,7 @@ describe("Clock journeys", () => {
     const remote = emptyRemote(startMs);
     const session = await mountClock(startMs, remote);
 
+    await clickTab("Alarms");
     await press("Add alarm");
     await fill("Alarm label", "First alarm");
     await pressOnTop("Save");
@@ -910,6 +930,7 @@ describe("Clock journeys", () => {
   it('Never leaves a stale Undo toast when two alarms are deleted concurrently or expire (spec/app/clock/alarms.md, "Deleting an alarm holds it for a five-second Undo window before committing removal")', async () => {
     const when = Date.UTC(2026, 10, 24, 9, 30);
     const session = await mountClock(when, emptyRemote(when));
+    await clickTab("Alarms");
 
     for (const [count, label] of [[1, "Early alarm"], [2, "Late alarm"]] as const) {
       await press("Add alarm");
