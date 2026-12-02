@@ -137,7 +137,7 @@ public final class RemoteSignInPlugin extends Plugin {
                     if (statusQuery) {
                         call.resolve(signedOutStatus());
                     } else {
-                        call.reject("SignInUnavailable", "SignInUnavailable");
+                        call.reject("Sign-in service unavailable", "unavailable");
                     }
                     return;
                 }
@@ -148,7 +148,7 @@ public final class RemoteSignInPlugin extends Plugin {
                         if (statusQuery) {
                             call.resolve(signedOutStatus());
                         } else {
-                            call.reject("Rejected", "Rejected");
+                            call.reject("Sign-in request rejected", "rejected");
                         }
                         return;
                     }
@@ -158,7 +158,7 @@ public final class RemoteSignInPlugin extends Plugin {
                             call.resolve(signedOutStatus());
                             return;
                         }
-                        String code = parsed.optString("error", "Rejected");
+                        String code = normalizeFailureCode(parsed.optString("error", "rejected"), "rejected");
                         String message = parsed.optString("message", code);
                         call.reject(message, code);
                         return;
@@ -172,14 +172,14 @@ public final class RemoteSignInPlugin extends Plugin {
                     if (statusQuery) {
                         call.resolve(signedOutStatus());
                     } else {
-                        call.reject("MalformedSignInReply", "MalformedSignInReply");
+                        call.reject("Malformed sign-in reply", "unavailable");
                     }
                 } catch (RemoteException | SecurityException refused) {
                     if (statusQuery && refused instanceof RemoteException) {
                         call.resolve(signedOutStatus());
                         return;
                     }
-                    String code = refused instanceof SecurityException ? "Rejected" : "SignInUnavailable";
+                    String code = refused instanceof SecurityException ? "rejected" : "unavailable";
                     call.reject(code, code);
                 }
             });
@@ -187,9 +187,21 @@ public final class RemoteSignInPlugin extends Plugin {
             if ("status".equals(method)) {
                 call.resolve(signedOutStatus());
             } else {
-                call.reject("SignInUnavailable", "SignInUnavailable");
+                call.reject("Sign-in service unavailable", "unavailable");
             }
         }
+    }
+
+    /** Normalizes broker error codes to the lowercase {@code FailureWire} codes expected by {@code @elizaos/os-bridges}. */
+    static String normalizeFailureCode(String code, String fallback) {
+        if (code == null || code.isEmpty()) return fallback;
+        return switch (code) {
+            case "cancelled", "busy", "invalid-input", "wrong-code", "expired",
+                "too-many-attempts", "unavailable", "google-unavailable", "wrong-account", "rejected" -> code;
+            case "Unavailable", "SignInUnavailable", "MalformedSignInReply" -> "unavailable";
+            case "Rejected", "UNIMPLEMENTED" -> "rejected";
+            default -> fallback;
+        };
     }
 
     private static JSObject signedOutStatus() {
@@ -203,7 +215,8 @@ public final class RemoteSignInPlugin extends Plugin {
             .put("account", new JSObject().put("signedIn", false));
     }
 
-    private static JSObject normalizeStatusReply(JSObject raw) throws JSONException {
+    /** Normalizes a broker {@code ElizaSignIn.status()} reply to match {@code @elizaos/os-bridges}'s schema. */
+    static JSObject normalizeStatusReply(JSObject raw) throws JSONException {
         JSObject out = new JSObject();
         out.put("environment", raw.optString("environment", "production"));
         out.put("methodsKnown", raw.optBoolean("methodsKnown", false));
@@ -222,17 +235,14 @@ public final class RemoteSignInPlugin extends Plugin {
             String userId = rawAccount.optString("userId", "");
             String orgId = rawAccount.optString("organizationId", "");
             String credId = rawAccount.optString("credentialId", raw.optString("credentialId", ""));
-            if (!userId.isEmpty() && !orgId.isEmpty() && !credId.isEmpty()) {
+            Object expiresAt = rawAccount.opt("keyExpiresAt");
+            long expiresAtMs = expiresAt instanceof Number number ? number.longValue() : 0L;
+            if (!userId.isEmpty() && !orgId.isEmpty() && !credId.isEmpty() && expiresAtMs > 0L) {
                 account.put("signedIn", true);
                 account.put("userId", userId);
                 account.put("organizationId", orgId);
                 account.put("credentialId", credId);
-                Object expiresAt = rawAccount.opt("keyExpiresAt");
-                if (expiresAt instanceof Number number) {
-                    account.put("keyExpiresAt", number.longValue());
-                } else {
-                    account.put("keyExpiresAt", JSONObject.NULL);
-                }
+                account.put("keyExpiresAt", expiresAtMs);
             } else {
                 account.put("signedIn", false);
             }

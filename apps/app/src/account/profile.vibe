@@ -81,6 +81,13 @@ export const profileShelf = effect {
   return (try AccountProfile).shelf
 }
 
+/** Triggers a profile shelf refresh when AccountProfile is present in the runtime context. */
+export effect function refreshProfileIfPresent(): void!! {
+  const ctx = try Effect.context<never>()
+  const profile = Context.getOption(ctx, AccountProfile)
+  if (Option.isSome(profile)) try sync(() => profile.value.shelf.refresh())
+}
+
 /** Runtime-scoped Account profile and catalog shelf, reset when the runtime closes. */
 export const accountProfile = Layer.effect(AccountProfile, effect {
   const store = createShelf<{ readonly profile: Profile; readonly catalog: Catalog | undefined }>(
@@ -352,6 +359,7 @@ export function profileLive<R = never>(shelf: ProfileShelf, catalog?: {
         ? Stream.map(Stream.fromSchedule(Schedule.spaced("30 seconds")), () => true)
         : Stream.empty
       return Stream.switchMap(Stream.mergeAll([Stream.succeed(false), Stream.map(shelf.refreshed, () => true), periodic], { concurrency: "unbounded" }), (forced) => {
+        if (forced) cached.last = undefined
         if (!forced && place === "Settings" && cached.last !== undefined && cached.last.tag !== "Reading") {
           return Stream.succeed(cached.last)
         }
