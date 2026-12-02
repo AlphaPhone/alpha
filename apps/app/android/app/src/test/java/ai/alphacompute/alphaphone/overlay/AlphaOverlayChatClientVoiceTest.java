@@ -149,6 +149,59 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
+    public void overlayVoiceNormalizesSplitSpokenDomainsAndPreservesProse() {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "cloud"));
+        RecordingListener listener = new RecordingListener();
+        AtomicReference<String> nextTranscript = new AtomicReference<>("Can you open alphacompute. AI in the browser, please?");
+
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            if ("startRecording".equals(method)) {
+                try {
+                    resolve.accept(new JSONObject().put("recordingId", "rec-1"));
+                } catch (JSONException impossible) {
+                    throw new AssertionError(impossible);
+                }
+                return true;
+            }
+            if ("stopRecording".equals(method)) {
+                try {
+                    resolve.accept(new JSONObject().put("recordingId", "rec-1"));
+                } catch (JSONException impossible) {
+                    throw new AssertionError(impossible);
+                }
+                return true;
+            }
+            if ("transcribeLocalRecording".equals(method)) {
+                try {
+                    resolve.accept(new JSONObject().put("text", nextTranscript.get()));
+                } catch (JSONException impossible) {
+                    throw new AssertionError(impossible);
+                }
+                return true;
+            }
+            return true;
+        });
+
+        try {
+            client.toggleVoiceInput();
+            client.toggleVoiceInput();
+            nextTranscript.set("Good morning. AI is changing everything.");
+            client.toggleVoiceInput();
+            client.toggleVoiceInput();
+
+            assertEquals(
+                List.of(
+                    "Can you open alphacompute.ai in the browser, please?",
+                    "Good morning. AI is changing everything."
+                ),
+                listener.transcripts
+            );
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
     public void sheetCollapseCancelsActiveRecordingWithoutTranscribing() {
         List<String> calls = new ArrayList<>();
         RecordingListener listener = new RecordingListener();

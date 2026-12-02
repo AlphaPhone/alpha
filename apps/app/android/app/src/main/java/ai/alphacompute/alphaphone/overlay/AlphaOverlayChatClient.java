@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
+import ai.alphacompute.alphaphone.SpokenDomainNormalizer;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlBridgeClient;
@@ -586,7 +587,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (speechHost == null) {
                 speechHost = new AlphaCoreSpeechHost(appContext, (pluginName, eventName, data) -> {
                     if ("transcript".equals(eventName) && data != null) {
-                        String text = data.optString("text", "").trim();
+                        String text = SpokenDomainNormalizer.normalize(data.optString("text", "").trim());
                         if (!text.isEmpty()) {
                             listener.onVoiceTranscript(text);
                         }
@@ -695,7 +696,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             "overlay-tx-" + UUID.randomUUID(),
             opts,
             result -> {
-                String text = result == null ? "" : result.optString("text", "").trim();
+                String text = result == null ? "" : SpokenDomainNormalizer.normalize(result.optString("text", "").trim());
                 listener.onVoiceState(false, "");
                 if (!text.isEmpty()) {
                     listener.onVoiceTranscript(text);
