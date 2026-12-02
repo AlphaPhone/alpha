@@ -90,6 +90,13 @@ export function pluginChanges(subscribe: (notify: () => void) => Promise<{ remov
     (handle) => Option.isSome(handle) ? ignore(tryPromise(() => handle.value.remove())) : Effect.void,
   )))
 }
+/** Open a page through a native plugin's `openUrl`, answering whether the host opened it. */
+export function openedThrough<E>(
+  called: (run: () => Promise<{ readonly opened: boolean }>) => { readonly opened: boolean }!E,
+  open: (options: { readonly url: string }) => Promise<{ readonly opened: boolean }>,
+) {
+  return (url: string) => Effect.map(called(() => open({ url })), (reply) => reply.opened)
+}
 export { iosOnDeviceEngine, isAndroidNative, isIOS, native, registered }
 
 const CheckoutReturn = Schema.Struct({ session: Schema.NullOr(Schema.String.check(Schema.isPattern(/^cs_[A-Za-z0-9_]{1,250}$/))) })

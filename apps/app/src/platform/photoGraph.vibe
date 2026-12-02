@@ -1,6 +1,6 @@
 // spec/app/platform/index.md, "On-device Safari co-pilot and Photo Graph stay gated to hosts that register their native plugins"; spec/app/photos/memoryGraph.md, "Story: Index screenshots on device for Photo Graph"
 import { nativeExtensionAdmitted } from "../../gen/app__platform.effect.vibe"
-import { native, registered } from "./device.vibe"
+import { native, openedThrough, registered } from "./device.vibe"
 
 /** Photos library authorization level reported by iOS `PHPhotoLibrary`. */
 export type PhotoGraphAccess = "full" | "limited" | "denied" | "notDetermined"
@@ -459,7 +459,7 @@ export const phonePhotoGraph = Layer.sync(PhotoGraph, () => {
     armGeofences: () => Effect.map(called(() => client().armGeofences()), (reply) => ({ ok: reply.ok, armedCount: reply.armedCount ?? 0 })),
     askMemory: (question: string) => Effect.map(called(() => client().askMemory({ question })), decodeAnswer),
     deleteRecord: (id: string) => Effect.map(called(() => client().deleteRecord({ id })), (reply) => reply.ok),
-    openUrl: (url: string) => Effect.map(called(() => client().openUrl({ url })), (reply) => reply.opened),
+    openUrl: openedThrough(called, (options) => client().openUrl(options)),
   }
 })
 

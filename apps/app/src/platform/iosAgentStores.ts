@@ -31,12 +31,10 @@ import type {
   ReminderListColor,
   ReminderListIcon,
   ReminderListRecord,
-  ReminderPriority,
-  ReminderRecurrence,
   RemindersSnapshot,
   WorldCityRecord,
 } from "@repo/launcher-records";
-import { plugin as capacitorPlugin } from "./capacitor.ts";
+import { plugin as capacitorPlugin, isNativePluginAvailable } from "./capacitor.ts";
 
 const STORAGE_PREFIX = "alpha.ios.eliza.v1.";
 
@@ -95,19 +93,9 @@ export interface IosStoredConversation {
 
 const memoryStorageFallback = new Map<string, string>();
 
-function isNativeStoreBridgeAvailable(): boolean {
-  const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean; PluginHeaders?: ReadonlyArray<{ readonly name?: string }> } }).Capacitor;
-  if (!cap?.isNativePlatform?.()) return false;
-  if (Array.isArray(cap.PluginHeaders)) {
-    const headers: ReadonlyArray<{ readonly name?: string }> = cap.PluginHeaders;
-    return headers.some((header) => header.name === "ElizaNativeStore");
-  }
-  return true;
-}
-
 /** Resolve the native iOS `ElizaNativeStore` Capacitor plugin proxy when registered. */
 export function resolveDefaultNativeStore(): ElizaNativeStorePlugin | undefined {
-  if (!isNativeStoreBridgeAvailable()) return undefined;
+  if (!isNativePluginAvailable("ElizaNativeStore")) return undefined;
   return capacitorPlugin<ElizaNativeStorePlugin>("ElizaNativeStore");
 }
 
@@ -1186,53 +1174,60 @@ export class IosNotesStore {
   }
 }
 
-/** Persistent Clock store matching `@repo/launcher-records` `ClockSnapshot`. */
-export class IosClockStore {
-  private state: ClockSnapshot;
+/** A launcher-records snapshot kept under one storage key, read locally at once and from native SQLite (`ElizaNativeStore`) when hydrated. */
+abstract class IosSnapshotStore<S> {
+  protected state: S;
   private nativeStore: ElizaNativeStorePlugin | undefined;
+  private readonly key: string;
+  private readonly fromSaved: (saved: Partial<S>) => S;
 
-  constructor(nativeStore?: ElizaNativeStorePlugin) {
+  constructor(key: string, fromSaved: (saved: Partial<S>) => S, nativeStore?: ElizaNativeStorePlugin) {
+    this.key = key;
+    this.fromSaved = fromSaved;
     this.nativeStore = nativeStore;
-    const saved = readStorageJson<Partial<ClockSnapshot>>("clock", {}, nativeStore !== undefined);
-    this.state = {
-      version: typeof saved.version === "number" ? saved.version : 0,
-      updatedAtMs: typeof saved.updatedAtMs === "number" ? saved.updatedAtMs : Date.now(),
-      alarms: Array.isArray(saved.alarms) ? saved.alarms : [],
-      timers: Array.isArray(saved.timers) ? saved.timers : [],
-      world: Array.isArray(saved.world) ? saved.world : [],
-      deletedAlarmIds: Array.isArray(saved.deletedAlarmIds) ? saved.deletedAlarmIds : [],
-      deletedTimerIds: Array.isArray(saved.deletedTimerIds) ? saved.deletedTimerIds : [],
-    };
+    this.state = fromSaved(readStorageJson<Partial<S>>(key, {}, nativeStore !== undefined));
   }
 
-  /** Hydrate Clock state from native SQLite (`ElizaNativeStore`), migrating local data on first run. */
+  /** Hydrate the snapshot from native SQLite (`ElizaNativeStore`), migrating local data on first run. */
   async hydrateFromNativeStore(overrideStore?: ElizaNativeStorePlugin): Promise<{ readonly hydrated: boolean; readonly migrated: boolean }> {
     if (overrideStore !== undefined) this.nativeStore = overrideStore;
-    const outcome = await hydrateStorageKey<Partial<ClockSnapshot>>(
-      "clock",
-      this.nativeStore,
-      () => (this.state.alarms.length > 0 || this.state.timers.length > 0 || this.state.world.length > 0 || this.state.version > 0
-        ? this.state
-        : undefined),
-    );
-    if (outcome.hydrated && outcome.value) {
-      const saved = outcome.value;
-      this.state = {
-        version: typeof saved.version === "number" ? saved.version : 0,
-        updatedAtMs: typeof saved.updatedAtMs === "number" ? saved.updatedAtMs : Date.now(),
-        alarms: Array.isArray(saved.alarms) ? saved.alarms : [],
-        timers: Array.isArray(saved.timers) ? saved.timers : [],
-        world: Array.isArray(saved.world) ? saved.world : [],
-        deletedAlarmIds: Array.isArray(saved.deletedAlarmIds) ? saved.deletedAlarmIds : [],
-        deletedTimerIds: Array.isArray(saved.deletedTimerIds) ? saved.deletedTimerIds : [],
-      };
-    }
+    const outcome = await hydrateStorageKey<Partial<S>>(this.key, this.nativeStore, () => (this.holdsLocalData() ? this.state : undefined));
+    if (outcome.hydrated && outcome.value) this.state = this.fromSaved(outcome.value);
     return { hydrated: outcome.hydrated, migrated: outcome.migrated };
   }
 
-  /** Return the current canonical `ClockSnapshot`. */
-  snapshot(): ClockSnapshot {
+  /** Return the current canonical snapshot. */
+  snapshot(): S {
     return this.state;
+  }
+
+  protected abstract holdsLocalData(): boolean;
+
+  protected persist(): void {
+    writeStorageJson(this.key, this.state, this.nativeStore);
+  }
+}
+
+function clockFromSaved(saved: Partial<ClockSnapshot>): ClockSnapshot {
+  return {
+    version: typeof saved.version === "number" ? saved.version : 0,
+    updatedAtMs: typeof saved.updatedAtMs === "number" ? saved.updatedAtMs : Date.now(),
+    alarms: Array.isArray(saved.alarms) ? saved.alarms : [],
+    timers: Array.isArray(saved.timers) ? saved.timers : [],
+    world: Array.isArray(saved.world) ? saved.world : [],
+    deletedAlarmIds: Array.isArray(saved.deletedAlarmIds) ? saved.deletedAlarmIds : [],
+    deletedTimerIds: Array.isArray(saved.deletedTimerIds) ? saved.deletedTimerIds : [],
+  };
+}
+
+/** Persistent Clock store matching `@repo/launcher-records` `ClockSnapshot`. */
+export class IosClockStore extends IosSnapshotStore<ClockSnapshot> {
+  constructor(nativeStore?: ElizaNativeStorePlugin) {
+    super("clock", clockFromSaved, nativeStore);
+  }
+
+  protected holdsLocalData(): boolean {
+    return this.state.alarms.length > 0 || this.state.timers.length > 0 || this.state.world.length > 0 || this.state.version > 0;
   }
 
   /** Replace the synchronized clock state from a `PUT /api/alpha/clock` payload. */
@@ -1344,9 +1339,6 @@ export class IosClockStore {
     return entry;
   }
 
-  private persist(): void {
-    writeStorageJson("clock", this.state, this.nativeStore);
-  }
 }
 
 const VALID_REMINDER_LIST_COLORS = new Set<ReminderListColor>(["accent", "blue", "green", "amber", "rose", "violet"]);
@@ -1373,49 +1365,27 @@ function defaultReminderList(nowMs: number): ReminderListRecord {
   };
 }
 
+function remindersFromSaved(saved: Partial<RemindersSnapshot>): RemindersSnapshot {
+  const now = Date.now();
+  return {
+    version: typeof saved.version === "number" ? saved.version : 0,
+    updatedAtMs: typeof saved.updatedAtMs === "number" ? saved.updatedAtMs : now,
+    lists: Array.isArray(saved.lists) && saved.lists.length > 0 ? saved.lists : [defaultReminderList(now)],
+    items: Array.isArray(saved.items) ? saved.items : [],
+  };
+}
+
+type NewReminderItem = Pick<ReminderItemRecord, "title">
+  & Partial<Pick<ReminderItemRecord, "id" | "listId" | "notes" | "dueDate" | "dueMinute" | "alertMinutes" | "recurrence" | "priority" | "flagged" | "subtasks">>;
+
 /** Persistent Reminders store matching `@repo/launcher-records` `RemindersSnapshot`. */
-export class IosRemindersStore {
-  private state: RemindersSnapshot;
-  private nativeStore: ElizaNativeStorePlugin | undefined;
-
+export class IosRemindersStore extends IosSnapshotStore<RemindersSnapshot> {
   constructor(nativeStore?: ElizaNativeStorePlugin) {
-    this.nativeStore = nativeStore;
-    const now = Date.now();
-    const saved = readStorageJson<Partial<RemindersSnapshot>>("reminders", {}, nativeStore !== undefined);
-    const lists = Array.isArray(saved.lists) && saved.lists.length > 0 ? saved.lists : [defaultReminderList(now)];
-    this.state = {
-      version: typeof saved.version === "number" ? saved.version : 0,
-      updatedAtMs: typeof saved.updatedAtMs === "number" ? saved.updatedAtMs : now,
-      lists,
-      items: Array.isArray(saved.items) ? saved.items : [],
-    };
+    super("reminders", remindersFromSaved, nativeStore);
   }
 
-  /** Hydrate Reminders state from native SQLite (`ElizaNativeStore`), migrating local data on first run. */
-  async hydrateFromNativeStore(overrideStore?: ElizaNativeStorePlugin): Promise<{ readonly hydrated: boolean; readonly migrated: boolean }> {
-    if (overrideStore !== undefined) this.nativeStore = overrideStore;
-    const outcome = await hydrateStorageKey<Partial<RemindersSnapshot>>(
-      "reminders",
-      this.nativeStore,
-      () => (this.state.items.length > 0 || this.state.lists.length > 1 || this.state.version > 0 ? this.state : undefined),
-    );
-    if (outcome.hydrated && outcome.value) {
-      const now = Date.now();
-      const saved = outcome.value;
-      const lists = Array.isArray(saved.lists) && saved.lists.length > 0 ? saved.lists : [defaultReminderList(now)];
-      this.state = {
-        version: typeof saved.version === "number" ? saved.version : 0,
-        updatedAtMs: typeof saved.updatedAtMs === "number" ? saved.updatedAtMs : now,
-        lists,
-        items: Array.isArray(saved.items) ? saved.items : [],
-      };
-    }
-    return { hydrated: outcome.hydrated, migrated: outcome.migrated };
-  }
-
-  /** Return the current canonical `RemindersSnapshot`. */
-  snapshot(): RemindersSnapshot {
-    return this.state;
+  protected holdsLocalData(): boolean {
+    return this.state.items.length > 0 || this.state.lists.length > 1 || this.state.version > 0;
   }
 
   /** Find a reminder list by id. */
@@ -1494,19 +1464,7 @@ export class IosRemindersStore {
   }
 
   /** Create a reminder item. */
-  createItem(input: {
-    readonly id?: string;
-    readonly listId?: string;
-    readonly title: string;
-    readonly notes?: string;
-    readonly dueDate?: string | null;
-    readonly dueMinute?: number | null;
-    readonly alertMinutes?: number | null;
-    readonly recurrence?: ReminderRecurrence;
-    readonly priority?: ReminderPriority;
-    readonly flagged?: boolean;
-    readonly subtasks?: readonly { readonly id: string; readonly title: string; readonly done: boolean }[];
-  }): ReminderItemRecord {
+  createItem(input: NewReminderItem): ReminderItemRecord {
     const now = Date.now();
     const item: ReminderItemRecord = {
       id: input.id ?? makeUuid(),
@@ -1529,8 +1487,7 @@ export class IosRemindersStore {
       createdAtMs: now,
       updatedAtMs: now,
     };
-    this.state = { ...this.state, version: this.state.version + 1, updatedAtMs: now, items: [...this.state.items, item] };
-    this.persist();
+    this.commitItems(now, [...this.state.items, item]);
     return item;
   }
 
@@ -1546,13 +1503,7 @@ export class IosRemindersStore {
       revision: existing.revision + 1,
       updatedAtMs: now,
     };
-    this.state = {
-      ...this.state,
-      version: this.state.version + 1,
-      updatedAtMs: now,
-      items: this.state.items.map((item) => (item.id === id ? updated : item)),
-    };
-    this.persist();
+    this.commitItems(now, this.state.items.map((item) => (item.id === id ? updated : item)));
     return updated;
   }
 
@@ -1595,13 +1546,7 @@ export class IosRemindersStore {
         revision: Math.max(existing.revision, typeof prior?.revision === "number" ? prior.revision : existing.revision) + 1,
         updatedAtMs: now,
       };
-      this.state = {
-        ...this.state,
-        version: this.state.version + 1,
-        updatedAtMs: now,
-        items: this.state.items.map((item) => (item.id === id ? restored : item)),
-      };
-      this.persist();
+      this.commitItems(now, this.state.items.map((item) => (item.id === id ? restored : item)));
       return restored;
     }
     const title = typeof prior?.title === "string" ? prior.title.trim() : "";
@@ -1628,13 +1573,7 @@ export class IosRemindersStore {
       createdAtMs: typeof prior?.createdAtMs === "number" && Number.isFinite(prior.createdAtMs) ? prior.createdAtMs : now,
       updatedAtMs: now,
     };
-    this.state = {
-      ...this.state,
-      version: this.state.version + 1,
-      updatedAtMs: now,
-      items: [...this.state.items, restored],
-    };
-    this.persist();
+    this.commitItems(now, [...this.state.items, restored]);
     return restored;
   }
 
@@ -1643,19 +1582,15 @@ export class IosRemindersStore {
     const existing = this.state.items.find((item) => item.id === id);
     if (!existing) return undefined;
     const now = Date.now();
-    this.state = {
-      ...this.state,
-      version: this.state.version + 1,
-      updatedAtMs: now,
-      items: this.state.items.filter((item) => item.id !== id),
-    };
-    this.persist();
+    this.commitItems(now, this.state.items.filter((item) => item.id !== id));
     return existing;
   }
 
-  private persist(): void {
-    writeStorageJson("reminders", this.state, this.nativeStore);
+  private commitItems(now: number, items: readonly ReminderItemRecord[]): void {
+    this.state = { ...this.state, version: this.state.version + 1, updatedAtMs: now, items };
+    this.persist();
   }
+
 }
 
 /** Persistent conversation history store for Ask Alpha on iOS. */

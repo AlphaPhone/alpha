@@ -1,5 +1,5 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
-import { plugin as capacitorPlugin } from "./capacitor.ts";
+import { plugin as capacitorPlugin, isNativePluginAvailable } from "./capacitor.ts";
 import {
   loadIosAgentHostConfig,
   saveIosAgentHostConfig,
@@ -21,18 +21,8 @@ export interface IosNativeAgentProxyPlugin {
   }): Promise<{ readonly ok: boolean; readonly status: number; readonly latencyMs: number; readonly error?: string }>;
 }
 
-function hasNativeAgentProxy(): boolean {
-  const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean; PluginHeaders?: ReadonlyArray<{ readonly name?: string }> } }).Capacitor;
-  if (!cap?.isNativePlatform?.()) return false;
-  if (Array.isArray(cap.PluginHeaders)) {
-    const headers: ReadonlyArray<{ readonly name?: string }> = cap.PluginHeaders;
-    return headers.some((header) => header.name === "ElizaAgent");
-  }
-  return true;
-}
-
 function nativeAgentProxy(): IosNativeAgentProxyPlugin | undefined {
-  if (!hasNativeAgentProxy()) return undefined;
+  if (!isNativePluginAvailable("ElizaAgent")) return undefined;
   return capacitorPlugin<IosNativeAgentProxyPlugin>("ElizaAgent");
 }
 

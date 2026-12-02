@@ -120,7 +120,7 @@ const waits = { startupTimeoutMs: 30_000, pollMs: 250, requestTimeoutMs: 10_000 
 schema Health { readonly ready: boolean }
 
 /** The request path and query; the native agent gate preserves literal plus signs and expects spaces percent-encoded. */
-function located(request: HttpClientRequest.HttpClientRequest): string {
+export function agentGatePath(request: HttpClientRequest.HttpClientRequest): string {
   const query = UrlParams.toString(request.urlParams).replaceAll("+", "%20")
   return query === "" ? request.url : `${request.url}?${query}`
 }
@@ -142,10 +142,10 @@ interface Plain { readonly path: string; readonly body?: unknown; readonly heade
 /** `request` as eliza's client takes one, a path, a JSON body or none, and the headers it names: it carries only GET, and POST with a body. */
 effect function plain(request: HttpClientRequest.HttpClientRequest): Option.Option<Plain>!! {
   const headers = named(request)
-  if (request.method === "GET") return request.body._tag === "Empty" ? Option.some({ path: located(request), headers }) : Option.none()
+  if (request.method === "GET") return request.body._tag === "Empty" ? Option.some({ path: agentGatePath(request), headers }) : Option.none()
   if (request.method !== "POST") return Option.none()
   const body = carried(request) catch () => Option.none<unknown>()
-  return Option.map(body, (json) => ({ path: located(request), body: json, headers }))
+  return Option.map(body, (json) => ({ path: agentGatePath(request), body: json, headers }))
 }
 
 /** What eliza's client refuses before it sends anything: a path or a header it does not admit. */
@@ -324,7 +324,7 @@ effect function relayed(request: HttpClientRequest.HttpClientRequest): AgentRout
   if (!methods.includes(request.method)) throw new Unsent({ cause: `the phone relays no ${request.method}` })
   const body = try carried(request)
   const headers = named(request)
-  const route: AgentRoute = { method: request.method as AgentMethod, path: located(request), ...(Object.keys(headers).length === 0 ? {} : { headers }) }
+  const route: AgentRoute = { method: request.method as AgentMethod, path: agentGatePath(request), ...(Object.keys(headers).length === 0 ? {} : { headers }) }
   if (Option.isNone(body)) return route
   if (typeof body.value !== "object" || body.value === null || Array.isArray(body.value)) throw new Unsent({ cause: "only a JSON object is relayed" })
   return { ...route, body: body.value as Record<string, unknown> }

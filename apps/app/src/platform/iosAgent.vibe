@@ -2,7 +2,7 @@
 import { createRuntimeJsonClient, RuntimeRequestError, type RuntimeJsonBridge, type RuntimeRequestHeaders, type RuntimeStatus, type RuntimeStreamFrame } from "@elizaos/agent"
 import type { AgentMethod, AgentRoute, AgentStatus, AgentStreamData, AgentStreamEnd, AgentTopic, ElizaAgentPlugin } from "@elizaos/os-bridges"
 import { fresh } from "../runtime/index.vibe"
-import { Agent, type Life, type Reached } from "./agent.vibe"
+import { Agent, type Life, type Reached, agentGatePath } from "./agent.vibe"
 import { getSharedIosElizaAgentHost, type IosElizaAgentHost } from "./iosAgentRuntime.ts"
 import { loadIosAgentHostConfig } from "./iosAgentStores.ts"
 import { type Failure, type Listening, type Opened, type Remote, Unreachable, Unsent, parsed, patience, refusal, sse } from "./remote.vibe"
@@ -52,11 +52,6 @@ function isRemoteActive(): boolean {
   return cfg.mode === "remote" && cfg.remoteUrl !== ""
 }
 
-function located(request: HttpClientRequest.HttpClientRequest): string {
-  const query = UrlParams.toString(request.urlParams).replaceAll("+", "%20")
-  return query === "" ? request.url : `${request.url}?${query}`
-}
-
 function namedHeaders(request: HttpClientRequest.HttpClientRequest): RuntimeRequestHeaders {
   return Object.fromEntries(Object.entries(request.headers).filter(([name]) => name !== "content-type" && name !== "content-length"))
 }
@@ -75,7 +70,7 @@ effect function toRoute(request: HttpClientRequest.HttpClientRequest): AgentRout
   const headers = namedHeaders(request)
   return {
     method: request.method as AgentMethod,
-    path: located(request),
+    path: agentGatePath(request),
     ...(Object.keys(headers).length === 0 ? {} : { headers }),
     ...(body === undefined ? {} : { body }),
   }
@@ -179,6 +174,15 @@ export function localStreamFrames(host: IosElizaAgentHost, route: AgentRoute, si
   }
 }
 
+function routed(method: AgentRoute["method"], input: { readonly path: string; readonly body?: unknown; readonly headers?: RuntimeRequestHeaders }): AgentRoute {
+  return {
+    method,
+    path: input.path,
+    ...(input.body === undefined ? {} : { body: input.body as Record<string, unknown> }),
+    ...(input.headers && Object.keys(input.headers).length > 0 ? { headers: input.headers } : {}),
+  }
+}
+
 function unifiedBridge(host: IosElizaAgentHost): RuntimeJsonBridge {
   const status = async (): Promise<RuntimeStatus> => {
     await host.ensureRuntime()
@@ -189,24 +193,14 @@ function unifiedBridge(host: IosElizaAgentHost): RuntimeJsonBridge {
     start: status,
     restart: status,
     request: async (input) => {
-      const route: AgentRoute = {
-        method: input.method,
-        path: input.path,
-        ...(input.body === undefined ? {} : { body: input.body as Record<string, unknown> }),
-        ...(input.headers && Object.keys(input.headers).length > 0 ? { headers: input.headers } : {}),
-      }
+      const route = routed(input.method, input)
       if (isRemoteActive()) {
         return nativeRemotePlugin().request({ ...route, id: fresh() })
       }
       return host.request(route)
     },
     requestStream: (input, signal) => {
-      const route: AgentRoute = {
-        method: "POST",
-        path: input.path,
-        ...(input.body === undefined ? {} : { body: input.body as Record<string, unknown> }),
-        ...(input.headers && Object.keys(input.headers).length > 0 ? { headers: input.headers } : {}),
-      }
+      const route = routed("POST", input)
       return isRemoteActive()
         ? remoteStreamFrames(nativeRemotePlugin(), route, signal)
         : localStreamFrames(host, route, signal)

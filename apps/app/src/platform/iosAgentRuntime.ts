@@ -26,7 +26,7 @@ import type {
   ReminderPriority,
   ReminderRecurrence,
 } from "@repo/launcher-records";
-import { plugin as capacitorPlugin } from "./capacitor.ts";
+import { plugin as capacitorPlugin, isNativePluginAvailable } from "./capacitor.ts";
 import {
   IosClockStore,
   IosConversationStore,
@@ -600,16 +600,6 @@ function asCoercedNumber(value: unknown): number | undefined {
     if (Number.isFinite(parsed)) return parsed;
   }
   return undefined;
-}
-
-function isNativePluginAvailable(name: string): boolean {
-  const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean; PluginHeaders?: ReadonlyArray<{ readonly name?: string }> } }).Capacitor;
-  if (!cap?.isNativePlatform?.()) return false;
-  if (Array.isArray(cap.PluginHeaders)) {
-    const headers: ReadonlyArray<{ readonly name?: string }> = cap.PluginHeaders;
-    return headers.some((header) => header.name === name);
-  }
-  return true;
 }
 
 function hasNativePluginMethod(pluginName: string, methodName: string): boolean {
@@ -1575,18 +1565,20 @@ function runBridgeStream(
   });
 }
 
-function nativeToolStream(
+function runNativeToolStream(
   bridge: ElizaLocalLlmPlugin | ElizaDirectLlmPlugin,
-  streamId: string,
-  start: () => Promise<{ readonly started: boolean }>,
-): BridgeStream {
-  return {
+  streamPrefix: string,
+  input: ModelStreamInput,
+  start: (streamId: string) => Promise<{ readonly started: boolean }>,
+): Promise<ModelStreamResult> {
+  const streamId = `${streamPrefix}-${makeUuid().slice(0, 12)}`;
+  return runBridgeStream({
     listen: (eventName, listener) => bridge.addListener(eventName, listener),
     listenErrors: (listener) => bridge.addListener("streamError", listener),
     abort: () => bridge.abort({ streamId }),
     matches: (payload) => payload.streamId === streamId || payload.id === streamId,
-    start,
-  };
+    start: () => start(streamId),
+  }, input);
 }
 
 function messageNames(m: PlannerMessage): { readonly name?: string; readonly toolCallId?: string } {
@@ -1607,9 +1599,8 @@ function toolsField(tools: readonly PlannerToolSpec[]): { readonly tools?: Reado
   return tools.length > 0 ? { tools: toolPayloadsOf(tools) } : {};
 }
 
-async function runLocalLlmStream(bridge: ElizaLocalLlmPlugin, input: ModelStreamInput): Promise<ModelStreamResult> {
-  const streamId = `gguf-${makeUuid().slice(0, 12)}`;
-  return runBridgeStream(nativeToolStream(bridge, streamId, () =>
+function runLocalLlmStream(bridge: ElizaLocalLlmPlugin, input: ModelStreamInput): Promise<ModelStreamResult> {
+  return runNativeToolStream(bridge, "gguf", input, (streamId) =>
     bridge.generateStream({
       streamId,
       messages: chatMessagesOf(input, (m) => ({
@@ -1624,12 +1615,11 @@ async function runLocalLlmStream(bridge: ElizaLocalLlmPlugin, input: ModelStream
       maxTokens: input.maxTokens,
       temperature: input.temperature,
       ...toolsField(input.tools),
-    })), input);
+    }));
 }
 
-async function runDirectLlmStream(bridge: ElizaDirectLlmPlugin, input: ModelStreamInput): Promise<ModelStreamResult> {
-  const streamId = `direct-${makeUuid().slice(0, 12)}`;
-  return runBridgeStream(nativeToolStream(bridge, streamId, () =>
+function runDirectLlmStream(bridge: ElizaDirectLlmPlugin, input: ModelStreamInput): Promise<ModelStreamResult> {
+  return runNativeToolStream(bridge, "direct", input, (streamId) =>
     bridge.generateStream({
       streamId,
       messages: chatMessagesOf(input, (m) => ({
@@ -1642,7 +1632,7 @@ async function runDirectLlmStream(bridge: ElizaDirectLlmPlugin, input: ModelStre
       ...toolsField(input.tools),
       ...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
       ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
-    })), input);
+    }));
 }
 
 async function runFoundationStream(

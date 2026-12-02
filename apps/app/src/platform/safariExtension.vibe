@@ -1,6 +1,6 @@
 // spec/app/platform/index.md, "On-device Safari co-pilot and Photo Graph stay gated to hosts that register their native plugins"; spec/app/browser/safariCopilot.md, "Story: Co-pilot Safari with privacy controls and owner-approved actions"
 import { nativeExtensionAdmitted } from "../../gen/app__platform.effect.vibe"
-import { native, pluginChanges, registered } from "./device.vibe"
+import { native, openedThrough, pluginChanges, registered } from "./device.vibe"
 
 /** One captured Safari page summary returned by the native Safari Web Extension bridge. */
 export interface SafariPageSummary {
@@ -129,7 +129,7 @@ export const phoneSafariExtension = Layer.sync(SafariExtension, () => {
     updatePolicy: (patch: SafariPolicyPatch) => Effect.map(called(() => client().updatePolicy(patch)), (reply) => reply.ok),
     enqueueAction: (action: SafariActionPayload) => called(() => client().enqueueAction(action)),
     analyzeActiveTab: (question?: string) => called(() => client().analyzeActiveTab(question === undefined ? undefined : { question })),
-    openUrl: (url: string) => Effect.map(called(() => client().openUrl({ url })), (reply) => reply.opened),
+    openUrl: openedThrough(called, (options) => client().openUrl(options)),
   }
 })
 
