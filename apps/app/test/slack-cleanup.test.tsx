@@ -60,8 +60,8 @@ function makeSlackFixture() {
     own: true,
   };
   world.slack.accounts = [world.slack.joins];
-  world.slack.conversations.set("T1:U1", [channel, dm]);
-  world.slack.messages.set("T1:U1/C-POLISH", [outgoing, incoming]);
+  world.slack.conversations.set("T1", [channel, dm]);
+  world.slack.messages.set("T1/C-POLISH", [outgoing, incoming]);
   return world;
 }
 
@@ -118,7 +118,7 @@ describe('Slack UI cleanup (spec/app/slack/index.md, "Story: Connect a Slack wor
       expect(button("Conversation options")).toBeDefined();
 
       await choose("Conversation options", "Mute conversation");
-      await vi.waitFor(() => expect(world.slack.conversations.get("T1:U1")?.find((c) => c.id === "C-POLISH")?.muted).toBe(true));
+      await vi.waitFor(() => expect(world.slack.conversations.get("T1")?.find((c) => c.id === "C-POLISH")?.muted).toBe(true));
 
       expect(button("Reply")).toBeUndefined();
       expect(button("React")).toBeUndefined();
@@ -136,7 +136,7 @@ describe('Slack UI cleanup (spec/app/slack/index.md, "Story: Connect a Slack wor
       expect(fireItem).not.toBeNull();
       await drawn(() => { fireItem?.click(); });
       await vi.waitFor(() => {
-        const msg = world.slack.messages.get("T1:U1/C-POLISH")?.find((one) => one.ts === "1700000015.000100");
+        const msg = world.slack.messages.get("T1/C-POLISH")?.find((one) => one.ts === "1700000015.000100");
         expect(msg?.reactions).toEqual([{ name: "fire", count: 1, mine: true }]);
       });
       await vi.waitFor(() => expect(shownText()).toContain("🔥"));
