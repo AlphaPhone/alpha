@@ -720,6 +720,11 @@ pure def alwaysStoppedForSureIsTheAgentsWord(c: Conversation): bool =
 
 ### When another conversation is shown, the last turn stays behind with its own
 
+A message spoken to Alpha in the conversation showing leaves the last
+typed turn behind the same way, once that turn has ended: the
+conversation has moved on, so Check for reply no longer offers to read
+it.
+
 ```quint
 pure def canLeave(c: Conversation): bool = not(inFlight(c.turn))
 
