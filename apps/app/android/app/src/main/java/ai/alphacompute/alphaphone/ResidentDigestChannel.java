@@ -60,6 +60,8 @@ final class ResidentDigestChannel {
 
   Scope scope() { return scope; }
 
+  Account account() { return lease.account(); }
+
   long epoch() { return lease.epoch(); }
 
   String organizationId() { return lease.account().organizationId(); }

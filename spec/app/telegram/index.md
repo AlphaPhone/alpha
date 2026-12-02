@@ -39,13 +39,37 @@ pure def lawTelegramAbsentOnlyForNoRoute(status: int): bool = not(telegramOffere
 
 ### The open chat is read again when its row in the list names a newer message than the chat shows
 
-Telegram refreshes the chat list while it is open. When the open chat's row
-names a message newer than the newest one on screen, Telegram reads that
-chat's newest page again.
+The list and the open chat are read again while Telegram is open. When
+the chat's row then names a message newer than the newest the chat shows,
+the chat reads its newest page again; otherwise it is left as the owner
+sees it.
 
 ```quint
 pure def telegramChatBehind(listed: int, shown: int): bool = listed > shown
 pure def lawTelegramReadsAgainOnlyForNewer(listed: int, shown: int): bool = telegramChatBehind(listed, shown) implies listed > shown
+```
+
+## Story: Open Telegram from its notice
+
+> As the owner, when I tap a Telegram notice I want Telegram to open on
+> the chat it is about, or on the message my agent proposes to send.
+
+### A Telegram notice opens its chat while the account is signed in and the list holds the chat; any other opens the chats, above which the agent's proposal waits
+
+The agent's notice names a chat, or a proposal of the agent's waiting for
+the owner's approval. Tapping one opens Telegram and reads the sign-in and
+the list again. A chat's notice opens that chat, as the owner would from
+the list, which reads it, while the account is signed in and the list
+holds the chat. A proposal's notice, or a chat's notice otherwise, closes
+the open chat and shows the chats, above which the proposal waiting for
+the owner is shown.
+
+```quint
+type TelegramNoticeOpens = TelegramOpensChats | TelegramOpensChat
+pure def telegramNoticeOpens(signedIn: bool, chat: bool, listed: bool): TelegramNoticeOpens =
+  if (signedIn and chat and listed) TelegramOpensChat else TelegramOpensChats
+pure def lawTelegramNoticeOpensOnlyAListedChat(signedIn: bool, chat: bool, listed: bool): bool =
+  telegramNoticeOpens(signedIn, chat, listed) == TelegramOpensChat implies (signedIn and chat and listed)
 ```
 
 ## Story: Sign in to Telegram again now that my agent holds it
@@ -56,10 +80,10 @@ pure def lawTelegramReadsAgainOnlyForNewer(listed: int, shown: int): bool = tele
 ### The phone erases the Telegram session it kept itself, and Telegram asks the owner to sign in through the agent
 
 The phone once kept the exported Telegram session in its own secure store.
-The agent holds the session now, so Telegram erases that slot whenever it
-starts, which erases nothing once it is gone, and shows the owner the
-agent's sign-in. The slot an earlier phone shared between Slack and
-Telegram is erased as Slack's spec says
+The agent holds the session now, so the phone erases that slot whenever
+Alpha starts, which erases nothing once it is gone, and Telegram shows the
+owner the agent's sign-in. The slot an earlier phone shared between Slack
+and Telegram is erased as Slack's spec says
 ([Slack](../slack/index.md), "The phone erases the Slack sign-ins it kept
 itself…").
 

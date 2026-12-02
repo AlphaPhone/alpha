@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Machine as Screen, type Maps as ScreenState } from "../gen/app__maps.effect.vibe";
 import { Machine as Credits } from "../gen/app__maps__credits.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
 import { Atlas } from "../src/maps/atlas.vibe";
 import { mapsSelected, readSelected } from "../src/maps/agent.vibe";
 import { measured, meters, pointIn, toLine } from "../src/maps/geometry.ts";
@@ -375,6 +376,38 @@ describe("Maps on a phone", () => {
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
     await showMaps(alpha);
     await until(alpha, runtime, Screen, (s) => s.link.known && s.link.account !== 0 && s.link.provider !== 0);
+  });
+
+  it('Recenter and the map credits yield while a raised sheet crowds a short keyboard viewport, and come back on a tall one (spec/app/maps/index.md, "Story: Search for a place"; spec/app/shell/keyboard.md, "Story: Type without the page turning sideways")', async () => {
+    const { alpha, runtime } = await onMaps({ ...scene(), phone: true });
+    const resizeViewport = (height: number) => drawn(() =>
+      alpha.runtime.runPromise(Effect.ignore(Effect.flatMap(Canvas, (canvas) => canvas.send({ type: "resize", width: 412, height, visible: height })))),
+    );
+    const setSheet = (sheet: "Peek" | "Half") => drawn(() =>
+      runtime.runPromise(Effect.ignore(Effect.flatMap(Screen, (m) => m.send({ type: "resize", sheet })))),
+    );
+    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0);
+
+    await resizeViewport(915);
+    await press("Search");
+    await until(alpha, runtime, Screen, (s) => s.searching && s.sheet === "Half");
+    expect(button("Recenter")).toBeDefined();
+    expect(document.body.textContent).toContain("OpenFreeMap");
+
+    await resizeViewport(560);
+    expect(button("Recenter")).toBeUndefined();
+    expect(document.body.textContent).not.toContain("OpenFreeMap");
+
+    await setSheet("Peek");
+    await until(alpha, runtime, Screen, (s) => s.sheet === "Peek");
+    expect(button("Recenter")).toBeDefined();
+    expect(document.body.textContent).toContain("OpenFreeMap");
+
+    await setSheet("Half");
+    await resizeViewport(915);
+    await until(alpha, runtime, Screen, (s) => s.sheet === "Half");
+    expect(button("Recenter")).toBeDefined();
+    expect(document.body.textContent).toContain("OpenFreeMap");
   });
 });
 
@@ -870,6 +903,7 @@ describe("Maps in a browser", () => {
     await until(alpha, runtime, Screen, (s) => s.link.disclosed && !s.link.prompting && s.link.location.grant === "Denied");
     expect(world.maps.watches.size).toBe(0);
     // spec/app/maps/index.md, "Settings opens only once Android has said no"; spec/app/maps/index.md, "\"Use my location\" locates once when allowed, asks when it may, and otherwise opens Settings"
+    expect(button("Location settings")).toBeUndefined();
     await press("My location");
     await until(alpha, runtime, Screen, () => world.settings.opened.includes("location"));
     expect(world.maps.watches.size).toBe(0);

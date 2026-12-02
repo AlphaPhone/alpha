@@ -1,4 +1,4 @@
-// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+// spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone"
 import type {
   SlackAccountView, SlackActivityView, SlackConversationView, SlackDraftView, SlackMessageView, SlackSendRequest, SlackUserView,
 } from "@elizaos/plugin-slack-client";
@@ -16,7 +16,6 @@ export interface SlackScene {
   /** Approve the open browser request after the owner returns to it. */
   resumeConsent: (() => void) | undefined;
   accountReads: number;
-  /** Hold the next activity reply until the test records changes at the agent. */
   holdActivity?: Promise<void>;
   /** The workspace the next sign-in connects. */
   joins: SlackAccountView;
@@ -41,7 +40,7 @@ export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/ca
     consent: "approves",
     resumeConsent: undefined,
     accountReads: 0,
-    joins: { accountId: "T1:U1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
+    joins: { accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
     accounts: [], conversations: new Map(), messages: new Map(), users: new Map(), drafts: [], events: [], sequence: 0,
     started: new Set(), marked: [], posted: [], revoked: [],
   };
@@ -82,6 +81,37 @@ export function slackConsent(scene: SlackScene, answer: (state: string) => { sta
       await held;
     },
   }));
+}
+
+/** The newest tap on one of the agent's notices that no app has taken yet, as `AlphaAgentNotices` holds it once eliza verified the tap. */
+export interface NoticeTapsScene {
+  pending: { token: string; link: string } | undefined;
+  taps: number;
+  told: () => void;
+}
+
+export const noticeTapsScene = (): NoticeTapsScene => ({ pending: undefined, taps: 0, told: () => undefined });
+
+/** `AlphaAgentNotices`: the tap waiting, which the app that opens it takes by its token. */
+export function agentNotices(scene: NoticeTapsScene): Faked {
+  return (emit) => {
+    scene.told = () => emit("noticeOpen", {});
+    return {
+      pendingTap: () => Promise.resolve(scene.pending ?? {}),
+      consumeTap: ({ token }: { token: string }) => {
+        const taken = scene.pending?.token === token;
+        if (taken) scene.pending = undefined;
+        return Promise.resolve({ taken });
+      },
+    };
+  };
+}
+
+/** The owner taps the agent's notice that opens `link`, as Android hands it to Alpha after eliza checked the tap. */
+export function tapNotice(scene: NoticeTapsScene, link: string) {
+  scene.taps += 1;
+  scene.pending = { token: `tap-${scene.taps}`, link };
+  scene.told();
 }
 
 /** Slack's change `kind` in `account`, numbered as the agent numbers it. */
@@ -226,6 +256,7 @@ export interface TelegramScene {
   served: boolean;
   configured: boolean;
   status: Status;
+  qrReply?: Promise<Status>;
   /** The code Telegram sends, and the two-step password where the account has one. */
   readonly code: string;
   password: string | undefined;
@@ -280,7 +311,14 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
           case "sign-in/code": return Response.json(body.code !== scene.code ? { ...at("CodePending"), auth: { ...scene.status.auth, trouble: "WrongCode" } }
             : scene.password === undefined ? at("Authenticated") : at("TwoFactorRequired", { passwordHint: "pet" }));
           case "sign-in/password": return Response.json(body.password === scene.password ? at("Authenticated") : { ...at("TwoFactorRequired"), auth: { ...scene.status.auth, trouble: "WrongPassword" } });
-          case "sign-in/qr": return Response.json(at("QrPending", { qrUrl: "tg://login?token=fake" }));
+          case "sign-in/qr": {
+            const reply = scene.qrReply;
+            const pending = auth("QrPending", scene.status.auth.credentialRev);
+            if (reply === undefined) return Response.json(at("QrPending", { auth: { ...pending, qrExpiresAt: now() + 30_000 }, qrUrl: "tg://login?token=fake" }));
+            at("QrPending", { auth: { ...pending, work: "PollingQr" } });
+            scene.status = await reply;
+            return Response.json(scene.status);
+          }
           case "sign-in/back": return Response.json(at("PhoneEntry"));
           case "sign-out": return Response.json(at("SignedOut"));
         }

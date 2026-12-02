@@ -27,7 +27,7 @@ import { agentAt } from "../src/platform/agent.vibe";
 import { phoneClockAlerts } from "../src/platform/clock-alerts.vibe";
 import { cloudAt } from "../src/platform/cloud.vibe";
 import { pagePlatform } from "../src/platform/platform.vibe";
-import { button, closeAll, drawn, fill, only, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, only, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { installClockScheduler, syncedClock } from "./fakes/clock.ts";
 import { answering, fetched } from "./fakes/routes.ts";
 
@@ -187,9 +187,11 @@ describe("Clock journeys", () => {
     await waitFor(Alarms.Machine, (s) => s.items.length === 2);
     await drawn(() => runtime.runPromise(syncClockNow()));
 
-    const deleteButtons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => (b.getAttribute("aria-label") ?? "").startsWith("Delete alarm"));
-    if (deleteButtons.length < 2) throw new Error("missing delete alarm buttons");
-    await drawn(() => deleteButtons[0]?.click());
+    const bareDeletes = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => (b.getAttribute("aria-label") ?? "").startsWith("Delete alarm"));
+    expect(bareDeletes).toHaveLength(0);
+    const alarmMenus = () => [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => (b.getAttribute("aria-label") ?? "").startsWith("Alarm options "));
+    if (alarmMenus().length < 2) throw new Error("missing alarm option menus");
+    await choose(alarmMenus()[0]?.getAttribute("aria-label") ?? "", "Delete");
     await waitFor(Alarms.Machine, (s) => s.items.length === 1 && s.hasHidden);
     await waitFor(Toasts.Machine, (s) => s.showing && s.current.undo);
 
@@ -220,8 +222,7 @@ describe("Clock journeys", () => {
       .toEqual({ labels: ["Backup alarm", "Morning workout"], deleted: [] });
     await waitFor(Alarms.Machine, (s) => s.items.length === 2);
 
-    const secondDelete = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((b) => (b.getAttribute("aria-label") ?? "").startsWith("Delete alarm"))[1];
-    await drawn(() => secondDelete?.click());
+    await choose(alarmMenus()[1]?.getAttribute("aria-label") ?? "", "Delete");
     await waitFor(Alarms.Machine, (s) => s.items.length === 1 && s.hasHidden);
     await advance(5_500);
     await waitFor(Alarms.Machine, (s) => s.items.length === 1 && !s.hasHidden);
@@ -448,13 +449,16 @@ describe("Clock journeys", () => {
     await waitFor(World.Machine, (s) => s.cities.length === 2);
 
     // spec/app/clock/world.md, "Moving a city places it immediately before or after another pinned city without changing the set of cities"
-    await press("Move London up");
+    expect([button("Move London up"), button("Remove Tokyo")].every((entry) => entry === undefined)).toBe(true);
+    await choose("London options", "Move up");
     await waitFor(World.Machine, (s) => s.cities.length === 2);
-    const firstCityButton = button("Move London up");
-    expect(firstCityButton?.disabled).toBe(true);
+    await drawn(() => button("London options")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    const firstMoveUp = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => one.textContent === "Move up");
+    expect(firstMoveUp?.getAttribute("aria-disabled")).toBe("true");
+    await drawn(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
 
     // spec/app/clock/world.md, "Removing a city drops it from the list"
-    await press("Remove Tokyo");
+    await choose("Tokyo options", "Remove");
     await waitFor(World.Machine, (s) => s.cities.length === 1);
     expect(document.body.textContent).not.toContain("Tokyo");
 
@@ -469,7 +473,7 @@ describe("Clock journeys", () => {
     const updated = await mountClock(startMs, offline);
     await clickTab("World");
     await updated.waitFor(World.Machine, (s) => s.cities.length === 2);
-    expect([button("Remove Tokyo"), button("Remove London")].map(Boolean)).toEqual([true, true]);
+    expect([button("Tokyo options"), button("London options")].map(Boolean)).toEqual([true, true]);
   });
 
   it('Bidirectional agent sync, zero spurious PUTs on pull, deletedTimerIds tombstones, offline preservation, and restart persistence (spec/app/clock/alarms.md, "Syncing from the resident agent admits only valid, unique, bounded alarm lists"; spec/app/clock/timers.md, "Reopening after a restart finishes elapsed running timers and updates live remaining times")', async () => {
@@ -892,12 +896,12 @@ describe("Clock journeys", () => {
     await pressOnTop("Save");
     await session.waitFor(Alarms.Machine, (s) => s.items.length === 2);
 
-    const deleteButtons = () => [...document.querySelectorAll<HTMLButtonElement>("button")]
-      .filter((b) => (b.getAttribute("aria-label") ?? "").startsWith("Delete alarm"));
-    await drawn(() => deleteButtons()[0]?.click());
+    const alarmMenus = () => [...document.querySelectorAll<HTMLButtonElement>("button")]
+      .filter((b) => (b.getAttribute("aria-label") ?? "").startsWith("Alarm options "));
+    await choose(alarmMenus()[0]?.getAttribute("aria-label") ?? "", "Delete");
     await session.waitFor(Alarms.Machine, (s) => s.items.length === 1 && s.hasHidden);
 
-    await drawn(() => deleteButtons()[0]?.click());
+    await choose(alarmMenus()[0]?.getAttribute("aria-label") ?? "", "Delete");
     const afterSecond = await session.runtime.runPromise(Alarms.Machine.use((m) => m.get()));
     expect(afterSecond.items).toHaveLength(0);
     expect(afterSecond.hasHidden).toBe(true);

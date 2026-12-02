@@ -2,7 +2,7 @@
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
-import { Device } from "../platform/index.vibe"
+import { AgentNoticeTaps, Device, type NoticeLink, type NoticeLinkFor } from "../platform/index.vibe"
 import { contained, following, reacting } from "../runtime/index.vibe"
 import { currentSurface } from "../surface.ts"
 
@@ -105,6 +105,29 @@ export effect function home(): void!!(Shell.Machine | Layers.Machine | Backs) {
   if (Layers.canHome(over)) try contained(layers.send({ type: "home" }), "home")
   try (try Backs).take("home/finished")
   try contained((try Shell.Machine).send({ type: "goHome" }), "home")
+}
+
+// spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/shell/index.md, "Opening an app shows it on top and lowers Ask Alpha to its bar"
+/** Open the newest tap for this app when the shell can show it. */
+export effect function followAgentNotices<App extends NoticeLink["app"]>(
+  app: App,
+  open: (link: NoticeLinkFor<App>) => void!!,
+): void!!(Shell.Machine | AgentNoticeTaps) {
+  const taps = try AgentNoticeTaps
+  const shell = try Shell.Machine
+  const ready = (state: Shell.Shell) => state.textAsk.tag === "NoTextAsk" && (Shell.canOpenView(state, app) || Shell.showing(state, app))
+  const available = Stream.filter(Stream.changes(Stream.map(shell.changes, ready)), (shows) => shows)
+  const admit = effect {
+    const before = try shell.get()
+    if (!ready(before)) return false
+    if (Shell.canOpenView(before, app)) shell.send({ type: "openView", view: app }) catch () => undefined
+    const shown = try shell.get()
+    return shown.textAsk.tag === "NoTextAsk" && Shell.showing(shown, app)
+  }
+  try Stream.runForEach(Stream.merge(taps.changed, Stream.as(available, undefined)), effect () => {
+    const link = try taps.take(app, admit)
+    if (link !== undefined) try open(link)
+  })
 }
 
 // spec/app/shell/index.md, "The phone says what it admits, and an app it no longer admits leaves the trail"

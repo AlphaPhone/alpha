@@ -131,6 +131,32 @@ pure def lawSlackNeverAsksForOlderEvents(seen: int, answered: int): bool =
   slackSeenThrough(seen, answered) >= seen and slackSeenThrough(seen, answered) >= answered
 ```
 
+## Story: Open Slack from its notice
+
+> As the owner, when I tap a Slack notice I want Slack to open on what it
+> is about: the conversation, the reply in its thread, or the draft that
+> waits for my approval.
+
+### A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait
+
+The agent's notice names a workspace and a conversation, and the thread
+for a reply in one; a draft's notice names the draft. Tapping one opens
+Slack. Where the agent holds that workspace, by Slack's own read of the
+workspaces first when the screen has not read them yet, Slack chooses it
+and opens the conversation, and its thread when the notice names one, as
+the owner would from the list, which reads it. A draft's notice, or one
+of a workspace the agent no longer holds, closes what was open and shows
+the list, above which every draft waiting for the owner's approval is
+shown.
+
+```quint
+type SlackNoticeOpens = SlackOpensList | SlackOpensConversation | SlackOpensThread
+pure def slackNoticeOpens(held: bool, conversation: bool, thread: bool): SlackNoticeOpens =
+  if (not(held and conversation)) SlackOpensList else if (thread) SlackOpensThread else SlackOpensConversation
+pure def lawSlackNoticeOpensAConversationOnlyInAHeldWorkspace(held: bool, conversation: bool, thread: bool): bool =
+  slackNoticeOpens(held, conversation, thread) != SlackOpensList implies (held and conversation)
+```
+
 ## Story: Sign in to Slack again now that my agent holds it
 
 > As the owner, I want my phone to keep no Slack sign-in of its own now
@@ -139,9 +165,9 @@ pure def lawSlackNeverAsksForOlderEvents(seen: int, answered: int): bool =
 ### The phone erases the Slack sign-ins it kept itself, and Slack asks the owner to connect a workspace through the agent
 
 The phone once kept each workspace's Slack grant in its own secure store.
-The agent holds them now, so Slack erases that slot whenever it starts,
-which erases nothing once it is gone, and shows the owner how to connect a
-workspace again. Android erases the slot an earlier
+The agent holds them now, so the phone erases that slot whenever Alpha
+starts, which erases nothing once it is gone, and Slack shows the owner
+how to connect a workspace again. Android erases the slot an earlier
 phone shared between Slack and Telegram (`retiredSharedSignIn`) the
 same way, for both apps, rather than moving its grants on.
 
