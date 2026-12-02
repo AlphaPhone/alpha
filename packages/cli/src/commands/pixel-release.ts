@@ -284,6 +284,15 @@ function qualificationBinding(guest: Guest): QualificationBinding {
   return guest.purpose === "qualification" ? { purpose: guest.purpose, qualificationSha256: guest.enrollment.qualificationSha256 } : {};
 }
 
+/** Verifies the unique packaged launcher directly in the unsigned or signed target-files archive. */
+export function verifyPixelLauncher(archive: string, expected: string, work: string) {
+  const member = capture("unzip", ["-Z1", archive, "*/AlphaPhone.apk"], work);
+  if (!/^(?:PRODUCT|SYSTEM|SYSTEM_EXT)\/priv-app\/AlphaPhone\/AlphaPhone\.apk$/.test(member)) throw new Error("Expected one privileged AlphaPhone launcher");
+  const observed = capture("bash", ["-e", "-o", "pipefail", "-c", 'unzip -p "$1" "$2" | sha256sum', "launcher-digest", archive, member], work).split(/\s+/)[0];
+  if (observed !== expected) throw new Error("Packaged launcher differs from the voice-qualified APK");
+  return expected;
+}
+
 /** Reads the compiled updater resources in the exact target-files archive. */
 async function verifyUpdaterEnrollment(archive: string, work: string, guest: Guest, run: Run) {
   if (guest.purpose === "qualification") {
@@ -496,9 +505,7 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
     releasetools: path.join(tools, "bin"), targetFiles, targetFilesSha256: built.targetFiles.sha256, out: output,
     keyMap: mapping.keyMap, apexKeys: mapping.apexKeys,
   }), { flag: "wx", mode: 0o600 });
-  const embedded = capture("bash", ["-e", "-o", "pipefail", "-c",
-    'unzip -p "$1" "*/AlphaPhone.apk" | sha256sum', "launcher-digest", targetFiles], work);
-  if (embedded.split(/\s+/)[0] !== built.launcherSha256) throw new Error("Packaged launcher differs from the voice-qualified APK");
+  verifyPixelLauncher(targetFiles, built.launcherSha256, work);
   runCommand("unshare", ["--net", "--mount", "--propagation", "private", "--", "bash", "-e", "-c", [
     "exec 3<&0 </dev/null",
     "ulimit -c 0",
@@ -509,6 +516,7 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
   "pixel-sign", "--request", request, "--scratch", "/dev/shm"], guest.app, { stdin: 0 });
 
   const signedFiles = path.join(output, "signed-target_files.zip");
+  const launcherSha256 = verifyPixelLauncher(signedFiles, built.launcherSha256, work);
   await verifyUpdaterEnrollment(signedFiles, work, guest, run);
   const signedRecordFile = path.join(output, "release-record.json");
   const release = await readJson(signedRecordFile, "signed Pixel release record");
@@ -531,7 +539,7 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
   const body = {
     schema: "alpha-pixel-signing/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
     ...qualificationBinding(guest),
-    buildNumber: built.buildNumber, fingerprint,
+    buildNumber: built.buildNumber, fingerprint, launcherSha256,
     ...(built.enrollment === undefined ? {} : { enrollment: built.enrollment }),
     targetFiles: await upload(signedFiles, run.bucket, `${run.prefix}/sign/signed-target-files.zip`),
     image: await upload(signedImage, run.bucket, `${run.prefix}/sign/fastboot-image.zip`),

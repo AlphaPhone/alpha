@@ -338,7 +338,9 @@ opens. The first production OS publication requires the four physical Pixel
 recovery drills. The launcher's voice-qualified stable feed can advance
 independently while its Pixel download page is still a draft. All public OTA
 downloads stay on GitHub. A signed whole OTA at or above 2 GiB holds both
-publication paths before any public OS upload or manifest change.
+publication paths before any public OS upload or manifest change. The
+handset's general limit for reading an OS update manifest remains 12 GiB
+for the archive it describes.
 
 Open `alpha-v<version>` in GitHub Releases, or download its assets to an empty
 directory. Set `VERSION` to the launcher version printed by the release.
