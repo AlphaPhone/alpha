@@ -1,21 +1,21 @@
 // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
 import type { SlackConversationView } from "@elizaos/plugin-slack-client";
 
-const QUICK_REACTION_CODES: Readonly<Record<string, string>> = {
+const QUICK_REACTION_CODES: ReadonlyMap<string, string> = new Map(Object.entries({
   "👍": "+1",
   "❤️": "heart",
   "😂": "joy",
   "🔥": "fire",
   "👀": "eyes",
-};
+}));
 
-const SKIN_TONE_MODIFIERS: Readonly<Record<string, string>> = {
+const SKIN_TONE_MODIFIERS: ReadonlyMap<string, string> = new Map(Object.entries({
   "2": "🏻",
   "3": "🏼",
   "4": "🏽",
   "5": "🏾",
   "6": "🏿",
-};
+}));
 
 const TONEABLE_REACTIONS: ReadonlySet<string> = new Set([
   "+1",
@@ -39,7 +39,7 @@ const TONEABLE_REACTIONS: ReadonlySet<string> = new Set([
   "person_facepalming",
 ]);
 
-const REACTION_GLYPHS: Readonly<Record<string, string>> = {
+const REACTION_GLYPHS: ReadonlyMap<string, string> = new Map(Object.entries({
   "+1": "👍",
   thumbsup: "👍",
   "-1": "👎",
@@ -155,12 +155,12 @@ const REACTION_GLYPHS: Readonly<Record<string, string>> = {
   mag: "🔍",
   plus: "➕",
   heavy_plus_sign: "➕",
-};
+}));
 
-const REACTION_LABEL_OVERRIDES: Readonly<Record<string, string>> = {
+const REACTION_LABEL_OVERRIDES: ReadonlyMap<string, string> = new Map(Object.entries({
   "+1": "thumbs up",
   "-1": "thumbs down",
-};
+}));
 
 const SLACK_TOKEN = /<([^<>]+)>/gu;
 
@@ -171,15 +171,15 @@ function splitSkinTone(name: string): { readonly base: string; readonly tone: st
 
 /** Converts a quick-reaction emoji glyph or Slack reaction shortcode into the wire shortcode Slack expects. */
 export function slackReactionCode(input: string): string {
-  return QUICK_REACTION_CODES[input] ?? input;
+  return QUICK_REACTION_CODES.get(input) ?? input;
 }
 
 /** Renders a Slack reaction shortcode (including `::skin-tone-N` suffixes) as a Unicode emoji glyph when known. */
 export function slackReactionGlyph(name: string): string {
   const { base, tone } = splitSkinTone(name);
-  const glyph = REACTION_GLYPHS[base];
+  const glyph = REACTION_GLYPHS.get(base);
   if (glyph === undefined) return `:${base}:`;
-  const modifier = tone !== undefined && TONEABLE_REACTIONS.has(base) ? SKIN_TONE_MODIFIERS[tone] : undefined;
+  const modifier = tone !== undefined && TONEABLE_REACTIONS.has(base) ? SKIN_TONE_MODIFIERS.get(tone) : undefined;
   if (modifier === undefined) return glyph;
   return `${glyph.replace(/\uFE0F$/u, "")}${modifier}`;
 }
@@ -187,7 +187,7 @@ export function slackReactionGlyph(name: string): string {
 /** Returns a human-readable accessible label for a Slack reaction shortcode. */
 export function slackReactionLabel(name: string): string {
   const { base } = splitSkinTone(name);
-  return REACTION_LABEL_OVERRIDES[base] ?? base.replaceAll("_", " ").replaceAll("-", " ");
+  return REACTION_LABEL_OVERRIDES.get(base) ?? base.replaceAll("_", " ").replaceAll("-", " ");
 }
 
 function decodeSlackEntities(text: string): string {
