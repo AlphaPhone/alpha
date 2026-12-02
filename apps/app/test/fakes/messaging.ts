@@ -10,13 +10,18 @@ import { type Route, readJsonBody } from "./routes.ts";
 export interface SlackScene {
   readonly callbackPath: "/oauth/callback" | "/oauth/standalone";
   signIn: "available" | "unconfigured";
-  /** Whether the owner approves Slack's consent, or leaves the browser without answering, which Android never reports. */
-  consent: "approves" | "leaves";
+  /** Whether the owner approves Slack's consent, denies it, closes the browser, or leaves it open without answering. */
+  consent: "approves" | "leaves" | "denies" | "closes";
   holdConsentCancel?: Promise<void>;
   /** Approve the open browser request after the owner returns to it. */
   resumeConsent: (() => void) | undefined;
   accountReads: number;
   holdActivity?: Promise<void>;
+  holdHistory?: Promise<void>;
+  holdUsers?: Map<string, Promise<void>>;
+  holdApprove?: Promise<void>;
+  approvePhase?: "sent" | "not_sent" | "unconfirmed";
+  approveCalls: number;
   /** The workspace the next sign-in connects. */
   joins: SlackAccountView;
   accounts: SlackAccountView[];
@@ -24,6 +29,8 @@ export interface SlackScene {
   /** Each conversation's messages, newest first, as Slack answers them, under `<account>/<channel>`. */
   readonly messages: Map<string, SlackMessageView[]>;
   readonly users: Map<string, SlackUserView[]>;
+  /** Each query the directory was asked, in order. */
+  readonly userLookups: string[];
   drafts: SlackDraftView[];
   events: SlackActivityView[];
   sequence: number;
@@ -42,9 +49,10 @@ export function slackScene(callbackPath: SlackScene["callbackPath"] = "/oauth/ca
     consent: "approves",
     resumeConsent: undefined,
     accountReads: 0,
+    approveCalls: 0,
     joins: { accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
     accounts: [], conversations: new Map(), messages: new Map(), users: new Map(), drafts: [], events: [], sequence: 0,
-    started: new Set(), marked: [], posted: [], revoked: [], searched: [],
+    started: new Set(), marked: [], posted: [], revoked: [], searched: [], userLookups: [],
   };
 }
 
@@ -62,6 +70,8 @@ export function slackConsent(scene: SlackScene, answer: (state: string) => { sta
       waiting?.reject(new Error("Slack authorization superseded"));
       clear();
       const state = query.get("state") ?? "";
+      if (scene.consent === "closes") return Promise.reject(new Error("Slack authorization closed"));
+      if (scene.consent === "denies") return Promise.resolve({ state, code: "", error: "access_denied" });
       if (scene.consent === "leaves") return new Promise((resolve, reject) => {
         const opened = { state, reject };
         waiting = opened;
@@ -157,8 +167,17 @@ export function slackRoutes(scene: SlackScene): Route[] {
         if (!get && path[0] === "drafts") {
           const draft = scene.drafts.find((one) => one.id === path[1]);
           if (draft === undefined) return refused(404, "SlackDraftRefused");
+          if (path[2] === "approve") {
+            scene.approveCalls += 1;
+            const held = scene.holdApprove;
+            if (held !== undefined) {
+              delete scene.holdApprove;
+              await held;
+            }
+          }
+          const approvePhase = scene.approvePhase ?? "sent";
           const next: SlackDraftView = path[2] === "revise" ? { ...draft, text: String(body.text), revision: draft.revision + 1 }
-            : path[2] === "approve" ? (body.revision === draft.revision ? { ...draft, phase: "sent", ts: "1700000999.000100" } : draft)
+            : path[2] === "approve" ? (body.revision === draft.revision ? { ...draft, phase: approvePhase, ...(approvePhase === "sent" ? { ts: "1700000999.000100" } : {}) } : draft)
             : { ...draft, phase: "declined" };
           if (path[2] === "approve" && next.phase === "sent") scene.posted.push({ channel: draft.channel, text: draft.text });
           scene.drafts = scene.drafts.map((one) => one.id === draft.id ? next : one);
@@ -196,7 +215,14 @@ export function slackRoutes(scene: SlackScene): Route[] {
           const found = conversations.find((one) => one.id === channel);
           const messages = scene.messages.get(key(owner.accountId, channel)) ?? [];
           if (found === undefined) return refused(404, "SlackRefused");
-          if (path[4] === "history") return Response.json({ messages: messages.filter((one) => one.threadTs === undefined || one.threadTs === one.ts) });
+          if (path[4] === "history") {
+            const held = scene.holdHistory;
+            if (held !== undefined) {
+              delete scene.holdHistory;
+              await held;
+            }
+            return Response.json({ messages: messages.filter((one) => one.threadTs === undefined || one.threadTs === one.ts) });
+          }
           if (path[4] === "info") return Response.json(found);
           if (path[4] === "replies") return Response.json({ messages: messages.filter((one) => one.threadTs === url.searchParams.get("thread")).reverse() });
           if (path[4] === "mark") {
@@ -211,7 +237,13 @@ export function slackRoutes(scene: SlackScene): Route[] {
         }
         if (get && rest === "users") {
           const query = (url.searchParams.get("query") ?? "").toLowerCase();
-          return Response.json({ users: (scene.users.get(owner.accountId) ?? []).filter((one) => `${one.name} ${one.realName}`.toLowerCase().includes(query)) });
+          const held = scene.holdUsers?.get(query);
+          if (held !== undefined) {
+            scene.holdUsers?.delete(query);
+            await held;
+          }
+          scene.userLookups.push(query);
+          return Response.json({ users: (scene.users.get(owner.accountId) ?? []).filter((one) => one.id.toLowerCase() === query || `${one.name} ${one.realName}`.toLowerCase().includes(query)) });
         }
         if (!get && rest === "direct") {
           const person = (scene.users.get(owner.accountId) ?? []).find((one) => one.id === body.user);

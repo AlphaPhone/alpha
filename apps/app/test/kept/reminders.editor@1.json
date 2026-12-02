@@ -1,14 +1,15 @@
 {
   "key": "alpha/app/reminders/editor@1",
   "spec": "spec/app/reminders/editor.md",
-  "shape": "2fc0db9ba9ac415d",
+  "shape": "23760a7764f9cdb9",
   "sealed": {
-    "shape": "2fc0db9ba9ac415d",
-    "state": "37867e0f6108f0a4"
+    "shape": "23760a7764f9cdb9",
+    "state": "b46cbe3a97eb0efc"
   },
   "state": {
     "open": false,
     "itemId": 0,
+    "page": "FormPage",
     "draft": {
       "sync": "Kept",
       "edits": 0,
@@ -23,7 +24,32 @@
     "hasDueTime": false,
     "dueMinute": 0,
     "hasRepeat": false,
-    "subtaskCount": 0,
     "savedCount": 0
-  }
+  },
+  "earlier": [
+    {
+      "from": "8eecd921b2",
+      "until": "7a653883f2",
+      "state": {
+        "open": false,
+        "itemId": 0,
+        "draft": {
+          "sync": "Kept",
+          "edits": 0,
+          "carried": 0,
+          "base": 0
+        },
+        "titleValid": false,
+        "notesValid": true,
+        "listId": 1,
+        "hasDueDate": false,
+        "dueDay": 0,
+        "hasDueTime": false,
+        "dueMinute": 0,
+        "hasRepeat": false,
+        "subtaskCount": 0,
+        "savedCount": 0
+      }
+    }
+  ]
 }

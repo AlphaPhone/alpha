@@ -6,6 +6,7 @@ import { useMachine } from "../../gen/app__sample__size.react.ts";
 import { useTimed } from "../../src/runtime/react.ts";
 import { untimed } from "../../src/runtime/reactor.vibe";
 import type { Time } from "../../src/runtime/time.vibe";
+import * as From from "../../src/runtime/senders.auth.vibe";
 
 export interface TextSizeProps {
   /** Provides the text size machine, `size` of size.vibe, and Alpha's time, at which `can` is asked. */
@@ -23,7 +24,7 @@ export function TextSize({ runtime }: TextSizeProps) {
       {state.unkept && <Alert variant="warn">The phone did not keep that size</Alert>}
       {sizes.map((percent) => {
         const choose = { type: "choose", percent, at: untimed } as const;
-        return can(choose, "Owner") && <Button key={percent} variant="outline" onClick={() => void send(choose, "Owner")}>{`Text at ${percent}%`}</Button>;
+        return can(choose, "Owner") && <Button key={percent} variant="outline" onClick={() => void send(choose, From.owner)}>{`Text at ${percent}%`}</Button>;
       })}
     </section>
   );

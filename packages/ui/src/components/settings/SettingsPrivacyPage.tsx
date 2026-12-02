@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Ear, ListChecks, SlidersHorizontal } from "lucide-react";
+import { CalendarDays, Ear, ListChecks, LockKeyhole, Mail, SlidersHorizontal } from "lucide-react";
 import { ListGroup } from "../ListGroup.tsx";
 import { SettingsDeviceSwitch, type SettingsDeviceSwitchProps } from "./SettingsDeviceSwitch.tsx";
 import { SettingsNavRow } from "./SettingsNavRow.tsx";
@@ -14,6 +14,8 @@ const connectedShares: SettingsShare[] = ["gmail-changes", "calendar-edits", "te
 export type SettingsPrivacyPageProps = SettingsPlaceProps & {
   /** The phone can share its Android location. */
   onPhone?: boolean;
+  /** Whether the Access setup walkthrough row is offered on this host. */
+  showAccessSetup?: boolean;
   /** How the phone's read of the device preferences stands. */
   read: SettingsDeviceSwitchProps["read"];
   /** Whether Alpha asks before it acts, or the safe value when it could not be read. */
@@ -44,10 +46,11 @@ export type SettingsPrivacyPageProps = SettingsPlaceProps & {
 
 /**
  * Privacy: what Alpha may access, whether Alpha asks before it acts, what it may share with a chat turn or change,
- * where speech goes, the listener on an Alpha image, and the walkthrough to set up access.
+ * where speech goes, the listener on an Alpha image, the walkthrough to set up access, and Inbox, Calendar and
+ * Password manager, the apps with something of their own to set.
  * @model spec/app/settings/index.md
  */
-export function SettingsPrivacyPage({ onPhone = true, read, askFirst, saving, recovering, onAskFirstChange, shares = {}, onShareChange, onRecover, onBack, onOpen, onSetUpAccess, onListener, place, onPlace, children }: SettingsPrivacyPageProps) {
+export function SettingsPrivacyPage({ onPhone = true, showAccessSetup = true, read, askFirst, saving, recovering, onAskFirstChange, shares = {}, onShareChange, onRecover, onBack, onOpen, onSetUpAccess, onListener, place, onPlace, children }: SettingsPrivacyPageProps) {
   const at = (row: number) => placed({ place, onPlace }, row);
   const permissionSwitch = (share: SettingsShare) => (
     <SettingsDeviceSwitch key={share} setting={share} read={read} checked={read === "loaded" && shares[share] === true} saving={saving} onChange={onShareChange && ((on) => onShareChange(share, on))} />
@@ -60,15 +63,22 @@ export function SettingsPrivacyPage({ onPhone = true, read, askFirst, saving, re
         {onPhone ? permissionSwitch("agent-location") : null}
         {permissionSwitch("browser-page")}
       </ListGroup>
+      <ListGroup>
+        <SettingsNavRow title="Inbox" icon={<Mail />} onOpen={onOpen && (() => onOpen("inbox"))} {...at(3)} />
+        <SettingsNavRow title="Calendar" icon={<CalendarDays />} onOpen={onOpen && (() => onOpen("calendar"))} {...at(4)} />
+        <SettingsNavRow title="Password manager" icon={<LockKeyhole />} onOpen={onOpen && (() => onOpen("passwords"))} {...at(5)} />
+      </ListGroup>
       {children}
       {onListener ? (
         <ListGroup>
           <SettingsNavRow title="Listener" icon={<Ear />} onOpen={onListener} {...at(2)} />
         </ListGroup>
       ) : null}
-      <ListGroup>
-        <SettingsNavRow title="Access setup" aria-label="Review access setup" icon={<ListChecks />} onOpen={onSetUpAccess} {...at(1)} />
-      </ListGroup>
+      {showAccessSetup ? (
+        <ListGroup>
+          <SettingsNavRow title="Access setup" aria-label="Review access setup" icon={<ListChecks />} onOpen={onSetUpAccess} {...at(1)} />
+        </ListGroup>
+      ) : null}
       <ListGroup>
         {connectedShares.map(permissionSwitch)}
       </ListGroup>

@@ -69,7 +69,7 @@ do next.
   `shadow-float` lifts the search bar, a round control and the directions card, `shadow-chip` a saved-place chip and
   `shadow-credit` the credit links, each with a `-dark` variant; `shadow-banner` is Maps guidance's turn banner.
 - **Layers.** `z-dock` is the Ask Alpha bar, `z-assistant-sheet` the expanded Ask Alpha sheet, `z-sheet` modal bottom sheets, `z-dialog` a
-  dialog, `z-alert` urgent system banners (ringing alarms, live calls, due reminders), `z-toast` a notice, `z-voice` the voice overlay. `z-10`, `z-20` and `z-50` order things inside one view.
+  dialog, `z-alert` urgent system banners (ringing alarms, live calls, due reminders), `z-toast` a notice, `z-voice` the voice overlay. `z-below` is a web page drawn below Alpha, seen through Alpha's cleared surface. `z-10`, `z-20` and `z-50` order things inside one view.
 - **Motion.** `fast` for press, `base` for most changes, `slow` for entering and leaving, on
   `ease-standard`; `animate-rise` brings in a sheet, `animate-drop` a menu, `animate-fade` a screen, `animate-fadein` a photo or preview fading in on `ease-standard`, `animate-startup` the Alpha mark at launch (a 0.3 s pause, then a 0.7 s fade),
   `animate-sweep` the band that crosses a skeleton, an unknown progress bar or the label of a turn Alpha is working on (a transform, on the compositor), `animate-blink` the dots of a reply being written, `animate-wiggle` an app tile on Home while Home is being edited.
@@ -297,6 +297,7 @@ this prose into tokens. To change the design, describe it, and have the change w
 | `z.10` | 10 |
 | `z.20` | 20 |
 | `z.50` | 50 |
+| `z.below` | -1 |
 | `z.dock` | 100 |
 | `z.assistant-sheet` | 180 |
 | `z.sheet` | 200 |

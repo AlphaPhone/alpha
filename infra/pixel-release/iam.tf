@@ -19,11 +19,24 @@ locals {
     build = local.guest_files.build
     sign  = concat(local.guest_files.sign, ["ota.zip", "qualification-manifest.json"])
   }
+  qualification_path = "projects/_/buckets/${google_storage_bucket.qualification.name}/objects/pixel-qualification/"
   qualification_objects = {
     for lane, files in local.qualification_files : lane => format(
       "resource.name.startsWith('%s') && (%s)",
-      "projects/_/buckets/${google_storage_bucket.qualification.name}/objects/pixel-qualification/",
+      local.qualification_path,
       join(" || ", [for file in files : "resource.name.endsWith('/${lane}/${file}')"]),
+    )
+  }
+  signer_outputs = {
+    for scope, outputs in {
+      production    = { prefix = local.build_path, lanes = local.guest_files }
+      qualification = { prefix = local.qualification_path, lanes = local.qualification_files }
+      } : scope => format(
+      "resource.name.startsWith('%s') && (%s)",
+      outputs.prefix,
+      join(" || ", flatten([for lane, files in outputs.lanes : [
+        for file in files : "resource.name.endsWith('/${lane}/${file}')"
+      ]])),
     )
   }
   resolution_path = "projects/_/buckets/${google_storage_bucket.qualification.name}/objects/owner-resolutions"
@@ -37,7 +50,7 @@ locals {
   guest_read_objects = {
     qa-build = [local.delivered_objects]
     build    = [local.delivered_objects, local.guest_objects.build]
-    sign     = [local.guest_objects.build, local.guest_objects.sign, local.ota_objects]
+    sign     = [local.signer_outputs.production, local.ota_objects]
   }
   guest_write_objects = {
     build = [local.guest_objects.build]
@@ -249,6 +262,61 @@ resource "google_storage_bucket_iam_member" "qa_read_objects" {
   }
 }
 
+resource "google_service_account" "publisher" {
+  project      = local.project
+  account_id   = "alpha-pixel-publish"
+  display_name = "Alpha Pixel download publisher"
+  depends_on   = [google_project_service.release]
+}
+
+resource "google_iam_workload_identity_pool_provider" "publisher" {
+  project                            = local.project
+  workload_identity_pool_id          = google_iam_workload_identity_pool.release.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github-publish"
+  display_name                       = "Protected Pixel publication"
+
+  attribute_mapping = {
+    "google.subject"            = "assertion.sub"
+    "attribute.publish_repo_id" = "assertion.repository_id"
+  }
+  attribute_condition = join(" && ", [
+    "assertion.repository_id == '${local.repository_id}'",
+    "assertion.repository_owner_id == '${local.owner_id}'",
+    "assertion.ref == 'refs/heads/main'",
+    "assertion.environment == 'release'",
+    "assertion.event_name == 'workflow_dispatch'",
+    "assertion.workflow_ref == 'AlphaPhone/alpha/.github/workflows/release-os-ota-publish.yml@refs/heads/main'",
+  ])
+
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_service_account_iam_member" "publisher_identity" {
+  service_account_id = google_service_account.publisher.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.release.name}/attribute.publish_repo_id/${local.repository_id}"
+  depends_on         = [google_iam_workload_identity_pool_provider.publisher]
+}
+
+resource "google_storage_bucket_iam_member" "publisher_downloads" {
+  bucket = data.google_storage_bucket.artifacts.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = google_service_account.publisher.member
+
+  condition {
+    title       = "read_production_pixel_downloads"
+    description = "Read the approved launcher, signed OTA, fastboot image and public AVB key."
+    expression = join(" ", [
+      "resource.type == 'storage.googleapis.com/Object' &&",
+      "((${local.delivered_objects}) || (${local.ota_objects}) ||",
+      "(resource.name.startsWith('${local.build_path}') &&",
+      "(resource.name.endsWith('/sign/fastboot-image.zip') || resource.name.endsWith('/sign/avb_pkmd.bin'))))",
+    ])
+  }
+}
+
 resource "google_storage_bucket" "qualification" {
   project                     = local.project
   name                        = "${local.project}-pixel-qualification"
@@ -277,7 +345,7 @@ resource "google_storage_bucket_iam_member" "qualification_create" {
 resource "google_storage_bucket_iam_member" "qualification_read" {
   for_each = {
     build = [local.qualification_objects.build]
-    sign  = [local.qualification_objects.build, local.qualification_objects.sign]
+    sign  = [local.signer_outputs.qualification]
   }
 
   bucket = google_storage_bucket.qualification.name

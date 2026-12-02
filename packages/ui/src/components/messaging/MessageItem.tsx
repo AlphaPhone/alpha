@@ -19,6 +19,20 @@ export type MessageReplyQuote = {
   onJump?: () => void;
 };
 
+/** A person the message mentions, drawn as their picture and name in place of the mention. */
+export type MessageMention = {
+  readonly kind: "mention";
+  /** The name the mention reads as, without the leading `@`. */
+  readonly name: string;
+  /** The person's picture, with their initials standing in without a `src`; a mention without it shows no picture. */
+  readonly picture?: { readonly src?: string };
+  /** Opens who the person is; without it the mention is not a control. */
+  readonly onOpen?: () => void;
+};
+
+/** A piece of a message body: text, whose links are drawn as links, or a person it mentions. */
+export type MessageBodyPart = string | MessageMention;
+
 /** Thread reply summary displayed beneath a parent message. */
 export type MessageThreadSummary = {
   /** Number of replies in the thread. */
@@ -42,8 +56,8 @@ export type MessageItemProps = Omit<ComponentProps<"article">, "children"> & {
   own?: boolean;
   /** Formatted timestamp of the message. */
   time: string;
-  /** Message body text. */
-  body: string;
+  /** Message body: text, or text between the people it mentions. */
+  body: string | readonly MessageBodyPart[];
   /** Optional quoted reply reference shown above the body. */
   replyTo?: MessageReplyQuote;
   /** Marks the message as edited after sending. */
@@ -116,7 +130,42 @@ function segmentMessageBody(body: string): readonly MessageBodySegment[] {
   return segments;
 }
 
-function MessageBody({ body, onOpenLink }: { body: string; onOpenLink?: (href: string) => void }) {
+function Mention({ mention }: { mention: MessageMention }) {
+  const inner = (
+    <>
+      {mention.picture ? <Avatar size="xs" name={mention.name} src={mention.picture.src} aria-hidden /> : null}
+      <span>@{mention.name}</span>
+    </>
+  );
+  const base = cn("inline-flex max-w-full items-center gap-1 rounded-full bg-primary/10 py-px pr-1.5 align-baseline font-medium text-primary", mention.picture ? "pl-0.5" : "pl-1.5");
+  if (!mention.onOpen) return <span className={base}>{inner}</span>;
+  return (
+    <button
+      type="button"
+      onClick={mention.onOpen}
+      className={cn(focusRing, base, "relative transition-colors duration-fast ease-standard before:absolute before:-inset-x-1 before:-inset-y-3 motion-reduce:transition-none hover:bg-primary/20")}
+    >
+      {inner}
+    </button>
+  );
+}
+
+function MessageBody({ body, onOpenLink }: { body: string | readonly MessageBodyPart[]; onOpenLink?: (href: string) => void }) {
+  if (typeof body !== "string") {
+    const placed = body.reduce<{ readonly at: number; readonly parts: readonly { readonly part: MessageBodyPart; readonly at: number }[] }>(
+      (sofar, part) => ({ at: sofar.at + (typeof part === "string" ? part.length : part.name.length) + 1, parts: [...sofar.parts, { part, at: sofar.at }] }),
+      { at: 0, parts: [] },
+    ).parts;
+    return (
+      <>
+        {placed.map(({ part, at }) => (
+          typeof part === "string"
+            ? <MessageBody key={at} body={part} onOpenLink={onOpenLink} />
+            : <Mention key={at} mention={part} />
+        ))}
+      </>
+    );
+  }
   const segments = segmentMessageBody(body);
   if (segments.length === 0) return null;
   if (segments.length === 1 && segments[0]?.kind === "text") return <>{segments[0].value}</>;

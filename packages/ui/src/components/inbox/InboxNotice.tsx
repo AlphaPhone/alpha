@@ -12,6 +12,7 @@ const notices = {
   savedMessage: { variant: "info", text: "Saved copy. Links and attachments are off." },
   imagesHidden: { variant: "info", text: "Images are hidden", action: "Show images" },
   reconnect: { variant: "warn", text: "Gmail access was withdrawn", action: "Reconnect Gmail" },
+  leaseNeeded: { variant: "warn", text: "Mail on this phone needs one more Google sign-in", action: "Reconnect Gmail" },
   offline: { variant: "warn", text: "You are offline", action: "Try again" },
   unreachable: { variant: "warn", text: "Gmail could not be reached", action: "Try again" },
   sendingOff: { variant: "warn", text: "Sending is off for this account", action: "Turn on" },

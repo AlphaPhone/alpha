@@ -65,6 +65,11 @@ const dueAt = (date: string, minute: number | null) => {
 };
 const monthLength = (year: number, month: number) => new Date(year, month, 0).getDate();
 
+const monthsOn = (year: number, month: number, day: number, span: number) => {
+  const next = month + span > 12 ? { year: year + 1, month: month + span - 12 } : { year, month: month + span };
+  return civil(new Date(next.year, next.month - 1, Math.min(day, monthLength(next.year, next.month))));
+};
+
 /** The date after `date` on which a reminder repeating `recurrence` is next due, as the agent's store steps it. */
 function nextDate(date: string, recurrence: ReminderItemRecord["recurrence"]): string {
   const [year, month, day] = parts(date);
@@ -72,11 +77,12 @@ function nextDate(date: string, recurrence: ReminderItemRecord["recurrence"]): s
   switch (recurrence) {
     case "daily": return civil(new Date(year, month - 1, day + 1));
     case "weekdays": return civil(new Date(year, month - 1, day + (weekday === 5 ? 3 : weekday === 6 ? 2 : 1)));
+    case "weekends": return civil(new Date(year, month - 1, day + (weekday === 6 ? 1 : weekday === 0 ? 6 : 6 - weekday)));
     case "weekly": return civil(new Date(year, month - 1, day + 7));
-    case "monthly": {
-      const next = month === 12 ? { year: year + 1, month: 1 } : { year, month: month + 1 };
-      return civil(new Date(next.year, next.month - 1, Math.min(day, monthLength(next.year, next.month))));
-    }
+    case "biweekly": return civil(new Date(year, month - 1, day + 14));
+    case "monthly": return monthsOn(year, month, day, 1);
+    case "quarterly": return monthsOn(year, month, day, 3);
+    case "halfyearly": return monthsOn(year, month, day, 6);
     case "yearly": return civil(new Date(year + 1, month - 1, Math.min(day, monthLength(year + 1, month))));
     case "none": return date;
   }

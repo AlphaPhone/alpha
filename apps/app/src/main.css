@@ -60,3 +60,41 @@ html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
 [data-alpha-desktop-preview] {
   box-shadow: 0 12px 60px oklch(0% 0 0deg / 13%);
 }
+
+[data-alpha-jump-latest] {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  scale: 0.9;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-alpha-jump-latest] {
+    transition:
+      visibility 200ms,
+      opacity 200ms ease,
+      scale 200ms ease;
+  }
+}
+
+[data-alpha-chat-scroller][data-away-from-bottom="true"] [data-alpha-jump-latest] {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  scale: 1;
+}
+
+@supports (container-type: scroll-state) {
+  [data-alpha-chat-scroller] {
+    container-type: scroll-state;
+  }
+
+  @container scroll-state(scrollable: bottom) {
+    [data-alpha-jump-latest] {
+      visibility: visible;
+      opacity: 1;
+      pointer-events: auto;
+      scale: 1;
+    }
+  }
+}

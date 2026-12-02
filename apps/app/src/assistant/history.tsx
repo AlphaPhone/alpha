@@ -12,6 +12,7 @@ import * as Composer from "../../gen/app__assistant__composer.effect.vibe";
 import { useMachine as useComposer } from "../../gen/app__assistant__composer.react.ts";
 import type * as Search from "../../gen/app__assistant__search.effect.vibe";
 import { useMachine as useSearch } from "../../gen/app__assistant__search.react.ts";
+import { isIOS } from "../platform/index.vibe";
 import { freedom, holds } from "./assistant.vibe";
 import type { MessageSelection } from "./message-actions.vibe";
 import { pictureOf } from "./attachments.vibe";
@@ -174,7 +175,7 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
       const previous = prepared[at - 1]?.line;
       // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
       const asked = live && onChoose !== undefined ? choices.filter((choice) => Chats.enabled(chats, { type: "answerQuestion", question: choice.id })) : [];
-      const forkable = recorded && Chats.enabled(chats, { type: "fork", message, replying, holding: false });
+      const forkable = !isIOS() && recorded && Chats.enabled(chats, { type: "fork", message, replying, holding: false });
       const quotable = Composer.enabled(writing, quote);
       const editable = Composer.enabled(writing, editAgain);
       const copyable = copy !== undefined && Chats.copyableText(recorded, blank);

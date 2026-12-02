@@ -54,7 +54,7 @@ export schema Fields {
   readonly reminderSpecId?: number
   readonly reminderRevision?: number
   readonly reminderDateOnly?: boolean
-  readonly reminderRepeat?: "none" | "daily" | "weekdays" | "weekly" | "monthly" | "yearly"
+  readonly reminderRepeat?: "none" | "daily" | "weekdays" | "weekends" | "weekly" | "biweekly" | "monthly" | "quarterly" | "halfyearly" | "yearly"
   readonly reminderAlert?: number | null
 }
 

@@ -447,10 +447,14 @@ describe("The Browser on a phone", () => {
     const { tab, page } = await goSecure(alpha, runtime, "news.example/on-device-agents");
     const full = { id: `tab${tab}`, x: 0, y: 104, width: 390, height: 650 };
     await drawn(() => vi.waitFor(() => expect(world.browser.shown).toEqual(full)));
-    expect([world.browser.layer, world.browser.hostRects]).toEqual(["above-host", []]);
-    expect(document.documentElement.dataset.alphaBrowserUnder).toBeUndefined();
+    // spec/app/browser/address.md, "The find bar opens over a shown page": a shown page is drawn below Alpha, whose surface clears over it, so Ask Alpha's bar is drawn over the page
+    expect([world.browser.layer, world.browser.hostRects]).toEqual(["below-host", []]);
+    expect(document.documentElement.dataset.alphaBrowserUnder).toBe("");
 
     await press("Menu");
+    // spec/app/browser/index.md, "One layer at a time covers the page, and Back uncovers it": the page stays drawn behind the menu, all of it Alpha's to touch
+    await drawn(() => vi.waitFor(() => expect([world.browser.layer, world.browser.hostRects]).toEqual(["below-host", [{ x: 0, y: 104, width: 390, height: 650, cornerRadius: 0 }]])));
+    expect(world.browser.shown).toEqual(full);
     await press("Find in page");
     await until(alpha, page, Page, (p) => p.finding);
     // spec/app/browser/address.md, "The find bar opens over a shown page": as on v119, the page is drawn below Alpha, whose surface clears over it, so the bar's ring and shadow fall on the page
@@ -469,9 +473,9 @@ describe("The Browser on a phone", () => {
 
     await press("Close find in page");
     await until(alpha, page, Page, (p) => !p.finding);
-    await drawn(() => vi.waitFor(() => expect([world.browser.layer, world.browser.hostRects]).toEqual(["above-host", []])));
+    await drawn(() => vi.waitFor(() => expect([world.browser.layer, world.browser.hostRects]).toEqual(["below-host", []])));
     expect(world.browser.shown).toEqual(full);
-    expect(document.documentElement.dataset.alphaBrowserUnder).toBeUndefined();
+    expect(document.documentElement.dataset.alphaBrowserUnder).toBe("");
   });
 
   async function openFindBelowHost(alpha: Awaited<ReturnType<typeof onBrowser>>["alpha"], runtime: Awaited<ReturnType<typeof onBrowser>>["runtime"], extra?: (node: Element) => DOMRect | undefined) {
@@ -1303,5 +1307,26 @@ describe("The Browser on a phone", () => {
     });
     await until(alpha, page, Page, (p) => p.find.status === "Loaded" && p.matches === 2 && p.position === 1);
     expect(document.querySelector('[role="search"][aria-label="Find in page"] [role="status"]')?.textContent).toBe("1 of 2");
+  });
+
+  it('Marks underlying Browser bar inert while fullscreen Library or Tabs Switcher covers it (spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/library.md, "Story: Keep bookmarks")', async () => {
+    const { alpha, runtime } = await openHydratedPhoneBrowser();
+    const barButton = () => button(/^Edit address/);
+    expect(barButton()?.closest("[inert]")).toBeNull();
+
+    const assertInertWhile = async (layer: "Library" | "Switcher", openLayer: () => Promise<void>) => {
+      await openLayer();
+      await until(alpha, runtime, Tabs, (s) => s.layer === layer);
+      expect(barButton()?.closest("[inert]")).not.toBeNull();
+      await press("Back to page");
+      await until(alpha, runtime, Tabs, (s) => s.layer === "Uncovered");
+      expect(barButton()?.closest("[inert]")).toBeNull();
+    };
+
+    await assertInertWhile("Library", async () => {
+      await press("Menu");
+      await press("Library, bookmarks and history");
+    });
+    await assertInertWhile("Switcher", () => press(/^Tabs,/));
   });
 });

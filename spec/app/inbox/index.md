@@ -183,8 +183,9 @@ Both need read access. A folder starts without a search. Spam and Trash
 are chosen only where they can be searched. A signed-out owner can open
 and type into the search field. Submitting a nonempty search there opens
 Cloud sign-in before any mail is requested. When the phone has no mail sign-in
-to ask for, Search and Connect Eliza Cloud open Account above the current Inbox
-visit. Back closes Account and keeps the search field and its text.
+to ask for, Search and the signed-out list's Sign in open Account above the
+current Inbox visit, where a signed-out owner can sign in. Back closes Account
+and keeps the search field and its text.
 
 ```quint
 pure def canChooseFolder(s: Mailbox, folder: Folder): bool =
@@ -525,8 +526,11 @@ pure def sometimesTheListMayBeOutOfDate(s: Mailbox): bool = s.doubtful and s.pag
 Connect Gmail, Give access and Reconnect open Google's authorization for
 the same signed-in Cloud owner. The request covers reading, sending,
 saving drafts and organizing mail. Reconnecting keeps the selected
-account's existing Calendar access. Inbox checks the grants again on
-return and only uses the access Google actually granted.
+account's existing Calendar access. On the phone the request names Alpha's
+connect return ([cloud](../../cloud/index.md)), so once Google answers the
+owner is brought back to Alpha on the Inbox they left, with no page to
+close. Inbox checks the grants again on return and only uses the access
+Google actually granted.
 
 ```quint
 pure val fullGmailRequest: Grant = { read: true, send: true, modify: true }
@@ -546,8 +550,9 @@ pure def lawGmailAuthUsesOnlyGranted(signedIn: bool, sameOwner: bool, grant: Gra
 
 ### Opening Inbox, and every change to Google access, checks the accounts again, even while a check is out
 
-Only the newest check's answer is taken, so one computed before a
-withdrawal is refused. Until it answers, the list kept for the selection
+Coming back to Inbox from Account above it counts as opening it, so a
+sign-in or sign-out there shows at once. Only the newest check's answer is
+taken, so one computed before a withdrawal is refused. Until it answers, the list kept for the selection
 is shown as saved.
 
 ```quint
@@ -734,7 +739,13 @@ pure def alwaysNothingIsShownWithoutReadAccess(s: Mailbox): bool =
 ### The owner can be signed out, have no account connected, have several to choose from, lack read access, be asked to reconnect Gmail, and a check can be asked again before the last answers
 
 The list then asks the owner to sign in, to connect Gmail, to choose an
-account, or to give access.
+account, or to give access. Signed out, it says that Gmail reaches Alpha
+through the owner's Alpha account and that the language model can stay on
+the phone: the account is needed for mail whatever model the agent runs on.
+Signed in but waiting for the mail lease, it never says the owner is signed
+out: it asks to reconnect Gmail on this phone, above the rows where it still
+has some to show, such as drafts set aside on the phone, so the owner always
+has the way back.
 
 ```quint
 pure def sometimesTheOwnerIsSignedOut(s: Mailbox): bool = not(s.signedIn) and s.revision >= 1

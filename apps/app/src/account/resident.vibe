@@ -1,4 +1,5 @@
 // spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/index.md, "Story: Come back after a failure"; spec/app/account/index.md, "Story: Change what the agent runs on"; spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"; spec/app/account/records.md, "Story: Restart after a failure that kept records"
+import type { AgentStatus } from "@elizaos/os-bridges"
 import * as Resident from "../../gen/app__account.effect.vibe"
 import * as Binding from "../../gen/app__account__binding.effect.vibe"
 import * as Plan from "../../gen/app__account__plan.effect.vibe"
@@ -7,40 +8,58 @@ import * as Records from "../../gen/app__account__records.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Page from "../../gen/app__update__page.effect.vibe"
 import { Agent, type Cloud } from "../platform/index.vibe"
-import { type Job, answer, contained, due, following, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, answer, contained, due, following, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { AccountShelf, readSignInStatus } from "./bridge.vibe"
+import { From } from "../runtime/index.vibe"
 
-const residentBy: Resident.Changer = "SignInChange"
+const residentBy = From.signInChange
 
 type ResidentPorts = Agent | Session.Machine | Provider.Machine | Binding.Machine
 
+function landed(status: AgentStatus): Resident.Outcome {
+  if (status.state === "running") return "Came"
+  if (status.state === "failed" && status.failure === "storage") return "KeptRecords"
+  if (status.state === "unavailable") return "RefusedToStart"
+  return "Crashed"
+}
+
+/**
+ * Starts the agent and answers once the phone reports how the start ended. The phone only starts its service and
+ * answers with the status it had before, then reports the launch on its status feed under a newer epoch, so the start
+ * is waited for there, as long as the phone itself waits for a launch to be ready, and read once more if no report
+ * came. A start the phone was already making is joined under its own epoch.
+ */
 effect function launchAgent(ticket: number, joining: boolean): Resident.Event!!Agent {
   const life = (try Agent).life
   const before = life.status() catch () => undefined
-  if (before?.state === "failed" && before.failure === "storage") {
-    return { type: "started", ticket, result: "KeptRecords", now: untimed }
+  if (before !== undefined && landed(before) !== "Crashed" && (joining || before.state !== "running")) {
+    return { type: "started", ticket, result: landed(before), now: untimed }
   }
-  if (before?.state === "unavailable") {
-    return { type: "started", ticket, result: "RefusedToStart", now: untimed }
+  const answered = life.start() catch () => undefined
+  if (answered === undefined) {
+    return { type: "started", ticket, result: before?.state === "running" ? "Came" : "Crashed", now: untimed }
   }
-  if (joining && before?.state === "running") {
-    return { type: "started", ticket, result: "Came", now: untimed }
-  }
-  const startedStatus = life.start() catch () => undefined
-  if (startedStatus === undefined) {
-    if (before?.state === "running") return { type: "started", ticket, result: "Came", now: untimed }
-    return { type: "started", ticket, result: "Crashed", now: untimed }
-  }
-  if (startedStatus.state === "running") return { type: "started", ticket, result: "Came", now: untimed }
-  if (startedStatus.state === "failed" && startedStatus.failure === "storage") return { type: "started", ticket, result: "KeptRecords", now: untimed }
-  if (startedStatus.state === "unavailable") return { type: "started", ticket, result: "RefusedToStart", now: untimed }
-  return { type: "started", ticket, result: "Crashed", now: untimed }
+  if (landed(answered) !== "Crashed") return { type: "started", ticket, result: landed(answered), now: untimed }
+  const since = answered.state === "starting" ? answered.epoch - 1 : answered.epoch
+  const settled = (status: AgentStatus) => status.state === "unavailable" || (status.state !== "starting" && status.epoch > since)
+  const reported = timeout(Stream.runHead(Stream.filter(Stream.merge(life.changes, Stream.fromEffect(life.status())), settled)), "8 minutes") catch () => Option.none()
+  const last = Option.isSome(reported) ? reported.value : life.status() catch () => undefined
+  return { type: "started", ticket, result: last === undefined ? "Crashed" : landed(last), now: untimed }
 }
 
+/**
+ * Stops the agent and confirms it once the phone reports it stopped. The phone only queues a stop and answers with the
+ * status it had before taking it, then reports the change on its status feed, so a stop not yet taken is waited for
+ * there, and read once more if no report came.
+ */
 effect function haltAgent(ticket: number): Resident.Event!!Agent {
   const life = (try Agent).life
-  const stopped = life.stop() catch () => undefined
-  return { type: "halted", ticket, confirmed: stopped?.state === "stopped", now: untimed }
+  const stopped = (status: { readonly state: string }) => status.state === "stopped"
+  const answered = life.stop() catch () => undefined
+  if (answered === undefined || stopped(answered)) return { type: "halted", ticket, confirmed: answered !== undefined, now: untimed }
+  const reported = timeout(Stream.runHead(Stream.filter(Stream.merge(life.changes, Stream.fromEffect(life.status())), stopped)), "30 seconds") catch () => Option.none()
+  const settled = Option.isSome(reported) ? reported.value : life.status() catch () => undefined
+  return { type: "halted", ticket, confirmed: settled !== undefined && stopped(settled), now: untimed }
 }
 
 effect function probeAgent(check: number): Resident.Event!!Agent {
@@ -74,7 +93,7 @@ effect function notifyKept(): void!! {
   if (Records.canOpened(try records.value.get())) try contained(records.value.send({ type: "opened" }), "records opened")
 }
 
-function carryResident(fx: Resident.Effect): Job<Resident.Event, ResidentPorts, [Resident.Changer]> {
+function carryResident(fx: Resident.Effect): Job<Resident.Event, ResidentPorts, SentBy<Resident.Changer>> {
   return match (fx) {
     when { tag: "Launch", let ticket, join: let joining }: answer("launch agent", launchAgent(ticket, joining), { type: "started", ticket, result: "Crashed", now: untimed }, residentBy);
     when { tag: "Halt", let ticket }: answer("halt agent", haltAgent(ticket), { type: "halted", ticket, confirmed: false, now: untimed }, residentBy);
@@ -87,7 +106,7 @@ function carryResident(fx: Resident.Effect): Job<Resident.Event, ResidentPorts, 
 
 function residentTimers(state: Resident.Resident) {
   return Resident.waitsForRetry(state)
-    ? [due<Resident.Event, [Resident.Changer]>("retry", state.downAt + Resident.wait(state.tries), { type: "retry", now: untimed }, residentBy)]
+    ? [due<Resident.Event, SentBy<Resident.Changer>>("retry", state.downAt + Resident.wait(state.tries), { type: "retry", now: untimed }, residentBy)]
     : []
 }
 
@@ -112,7 +131,7 @@ const watchAgentStatus = started(effect {
   })
 }, "resident status watcher")
 
-const updatePause: Resident.Changer = "UpdatePause"
+const updatePause = From.updatePause
 
 // spec/app/account/index.md, "A sign-in or key change, or an update, holds the agent: a running agent is stopped first, and the holder is told once it is down"; spec/app/account/index.md, "The change ends when its holder lets go, and an agent stopped for it is then started on the new sign-in or key"
 const pausedForUpdate = following(

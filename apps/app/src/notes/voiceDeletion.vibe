@@ -10,12 +10,13 @@ import { Device } from "../platform/index.vibe"
 import { NoteDevice } from "../platform/index.vibe"
 import { NoteStore } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
-import { type Job, answer, reacting, run, started, together } from "../runtime/index.vibe"
+import { type Job, answer, reacting, run, started, together, type SentBy } from "../runtime/index.vibe"
 import { numberOf } from "./content.vibe"
+import { From } from "../runtime/index.vibe"
 
 export { Recovery }
 
-const phone: Actor = "Phone"
+const phone = From.phone
 const marker = (owner: number, operation: string) => `alpha/notes-recording-cleanup/${owner}/${operation}`
 type Scope = Agent | NoteDevice | NoteStore | Recovery.Machine | KeyValueStore.KeyValueStore
 
@@ -42,7 +43,7 @@ effect function finish(change: Extract<Recovery.Effect, { readonly tag: "Finishe
   return { type: "planDone", ticket, ok, known: ok }
 }
 
-function carry(out: Recovery.Effect): Job<Recovery.Event, Scope, [Actor]> {
+function carry(out: Recovery.Effect): Job<Recovery.Event, Scope, SentBy<Actor>> {
   switch (out.tag) {
     case "FinishesCanonical":
       return answer("finish recording cleanup", finish(out), { type: "planDone", ticket: out.ticket, ok: false, known: false }, phone)

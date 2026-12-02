@@ -186,7 +186,7 @@ function EnterCode(props: Challenge) {
             disabled={busy}
             required
             onChange={(event) => setDigits(event.currentTarget.value.replace(/\D/g, "").slice(0, 6))}
-            className="absolute inset-0 size-full caret-transparent opacity-0"
+            className="absolute inset-0 size-full caret-transparent opacity-0 disabled:opacity-0"
           />
         </div>
         {problem ? <p id={errorId} role="alert" className="rounded-md bg-destructive/12 p-3 text-destructive">{problem}</p> : null}

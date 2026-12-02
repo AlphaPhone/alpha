@@ -56,10 +56,6 @@ module page {
   function touchable(element: HTMLElement): boolean {
     return drawn(element) && element.closest('[inert],[aria-hidden="true"]') === null && getComputedStyle(element).pointerEvents !== "none"
   }
-  /** Whether the find bar is drawn over the page, which the phone then draws below Alpha. @throws {never} */
-  export function findBarDrawn(): boolean {
-    return typeof document !== "undefined" && [...document.querySelectorAll<HTMLElement>(findBar)].some(drawn)
-  }
   /**
    * Alpha's controls drawn over the page below it, in the same pixels as `placeOfPage`, rounded as drawn: the find bar and each
    * innermost piece of Alpha's chrome (`data-host-chrome`) over the page, such as Ask Alpha's bar
@@ -173,7 +169,7 @@ module page {
       : undefined
   }
 }
-import { addressOf, consumeViewIntentEvent, findBarDrawn, inputOf, messageHref, overPage, overPageChrome, placeOfPage, presented, presenting, secure, takePendingViewIntent, viewIntentTarget, type ViewIntentDetail } from page
+import { addressOf, consumeViewIntentEvent, inputOf, messageHref, overPage, overPageChrome, placeOfPage, presented, presenting, secure, takePendingViewIntent, viewIntentTarget, type ViewIntentDetail } from page
 export { addressOf, inputOf, overPageChrome }
 
 /** The native tab of a tab number: numbers are never used twice, so neither is an id. */
@@ -659,8 +655,11 @@ const told = started(effect {
 /** Whether Ask Alpha is raised over the app, where all of a page drawn below it is Alpha's to touch. */
 const raised = (view: { readonly assistant: string }): boolean => view.assistant !== "Bar"
 
+/** Whether all of a page drawn below Alpha is Alpha's to touch: Ask Alpha is raised over it, or the menu covers it. */
+const alphaOwnsPage = (s: Browser, view: { readonly assistant: string }): boolean => raised(view) || !Tabs.pageShown(s)
+
 function presentable(s: Browser, where: ShellState, above: Layers.Layers, deviceShowing: boolean): number {
-  return deviceShowing && showing(where, "Browser") && where.assistant !== "Full" && !Layers.pageInert(above) && Tabs.pageShown(s) && s.erasing === "Kept"
+  return deviceShowing && showing(where, "Browser") && where.assistant !== "Full" && !Layers.pageInert(above) && Tabs.pageDrawn(s)
     ? s.selected
     : 0
 }
@@ -685,20 +684,23 @@ const shown = started(effect {
       const p = try pageOf(s.selected)
       if (p.phase === "Blank") try tellPage(s.selected, { type: "submit", i: inputOf(aimed.value) })
     }
-    try present(presentable(s, where, above, deviceShowing), host, raised(where))
+    try present(presentable(s, where, above, deviceShowing), host, alphaOwnsPage(s, where))
   })
 }, "showing the page")
 
-effect function present(tab: number, host: TabHost.Shape, assistantRaised: boolean): void!! {
+effect function present(tab: number, host: TabHost.Shape, alphaOwnsAll: boolean): void!! {
   const place = placeOfPage()
   if (host.web !== undefined) {
-    try sync(() => host.web?.present(tab === 0 || place === undefined ? null : { id: idOf(tab), ...place }))
+    const below = alphaOwnsAll && tab !== 0 ? place : undefined
+    const ticket = presenting(below)
+    try sync(() => host.web?.present(tab === 0 || place === undefined ? null : { id: idOf(tab), ...place, below: below !== undefined }))
+    presented(ticket, below !== undefined)
     return
   }
   const plugin = host.plugin
   if (Option.isNone(plugin)) return
   if (tab !== 0 && place !== undefined) {
-    try ignore(drawPage(host, idOf(tab), place, assistantRaised))
+    try ignore(drawPage(host, idOf(tab), place, alphaOwnsAll))
     return
   }
   presented(presenting(undefined), false)
@@ -707,18 +709,16 @@ effect function present(tab: number, host: TabHost.Shape, assistantRaised: boole
 
 // spec/app/browser/address.md, "The find bar opens over a shown page"
 /**
- * Draw tab `id`'s page at `place`: above Alpha, or below it while the find bar is drawn over it, leaving Alpha its controls
- * over the page, or all of it while Ask Alpha is raised. Whether the tab host drew it.
+ * Draw tab `id`'s page at `place`, below Alpha, leaving Alpha its controls over the page, such as Ask Alpha's bar and the
+ * find bar, or all of it when `alphaOwnsAll`. Whether the tab host drew it.
  */
-effect function drawPage(host: TabHost.Shape, id: string, place: { x: number; y: number; width: number; height: number }, assistantRaised: boolean): boolean!! {
+effect function drawPage(host: TabHost.Shape, id: string, place: { x: number; y: number; width: number; height: number }, alphaOwnsAll: boolean): boolean!! {
   const plugin = host.plugin
   if (Option.isNone(plugin)) return false
-  const below = findBarDrawn()
-  const ticket = presenting(below ? place : undefined)
-  const drew = try contained(tryPromise(() => plugin.value.present(below
-    ? { session: host.session.session, id, ...place, layer: "below-host", hostRects: assistantRaised ? [{ ...place, cornerRadius: 0 }] : overPage(place) }
-    : { session: host.session.session, id, ...place })), "showing the Browser page")
-  presented(ticket, below && drew)
+  const ticket = presenting(place)
+  const drew = try contained(tryPromise(() => plugin.value.present(
+    { session: host.session.session, id, ...place, layer: "below-host", hostRects: alphaOwnsAll ? [{ ...place, cornerRadius: 0 }] : overPage(place) })), "showing the Browser page")
+  presented(ticket, drew)
   return drew
 }
 
@@ -794,7 +794,7 @@ export const placed: void!!(Tabs.Machine | Shell | Layers.Machine | Device | Tab
   const where = try (try Shell).get()
   const above = try (try Layers.Machine).get()
   const deviceShowing = try (try Device).showing()
-  try present(presentable(s, where, above, deviceShowing), try TabHost, raised(where))
+  try present(presentable(s, where, above, deviceShowing), try TabHost, alphaOwnsPage(s, where))
 }
 
 effect function openNormalTab(address: string, input: Address.Input): (number | undefined)!!(Tabs.Machine | Pages) {

@@ -17,6 +17,7 @@ import { NoteContent, numberOf } from "./content.vibe"
 import { NoteEditor } from "./editor.vibe"
 import { enter } from "./notes.vibe"
 import { notesSelection } from "./selection.vibe"
+import { From } from "../runtime/index.vibe"
 
 export type NotesOperation = Extract<DeviceOperation, { readonly type: "notes_move" | "notes_folder_create" | "notes_restore" }>
 
@@ -52,16 +53,16 @@ effect function allowed(fromHome: boolean): boolean!!(Device | Shell | Layers) {
 effect function settled(prepared: Notes.Change) {
   const listing = try Notes.Machine
   const owner = (try listing.get()).owner
-  const asked = listing.send({ type: "propose", c: prepared }, "Agent") catch () => undefined
+  const asked = listing.send({ type: "propose", c: prepared }, From.agent) catch () => undefined
   if (asked === undefined) return refused
-  const review = listing.send({ type: "showProposal", covered: false }, "Owner") catch () => undefined
+  const review = listing.send({ type: "showProposal", covered: false }, From.owner) catch () => undefined
   if (review === undefined) {
-    try ignore(listing.send({ type: "decline" }, "Owner"))
+    try ignore(listing.send({ type: "decline" }, From.owner))
     return refused
   }
-  const accepted = listing.send({ type: "approve" }, "Owner") catch () => undefined
+  const accepted = listing.send({ type: "approve" }, From.owner) catch () => undefined
   if (accepted === undefined) {
-    try ignore(listing.send({ type: "decline" }, "Owner"))
+    try ignore(listing.send({ type: "decline" }, From.owner))
     return refused
   }
   const ticket = accepted.state.writing.id
@@ -74,11 +75,11 @@ effect function settled(prepared: Notes.Change) {
 
 effect function recovery(noteId: string, owner: number) {
   const trash = try Trash.Machine
-  const opened = trash.send({ type: "show", covered: false }, "Owner") catch () => undefined
+  const opened = trash.send({ type: "show", covered: false }, From.owner) catch () => undefined
   if (opened === undefined) return refused
   const closeIfStillShowing = effect {
     const current = try trash.get()
-    if (current.showing && Trash.canLeave(current)) try ignore(trash.send({ type: "leave" }, "Owner"))
+    if (current.showing && Trash.canLeave(current)) try ignore(trash.send({ type: "leave" }, From.owner))
   }
   const listened = Stream.runHead(Stream.filter(trash.changes, (state) => state.owner !== owner || state.read.status === "Loaded" || state.read.status === "Failed"))
     |> timeout(%, "12 seconds") catch () => Option.none()
@@ -87,7 +88,7 @@ effect function recovery(noteId: string, owner: number) {
     return refused
   }
   const id = numberOf("note", noteId)
-  const written = trash.send({ type: "recover", id, now: untimed, storage: true }, "Owner") catch () => undefined
+  const written = trash.send({ type: "recover", id, now: untimed, storage: true }, From.owner) catch () => undefined
   if (written === undefined) {
     try closeIfStillShowing
     return refused

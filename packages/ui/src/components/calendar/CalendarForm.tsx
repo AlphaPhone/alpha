@@ -1,8 +1,7 @@
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, type ReactNode, useId } from "react";
 import { ChevronLeft, Clock, Minus, Plus, Search, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
-import { pageMark } from "../../lib/pageMark.ts";
-import { safeBottomClearance } from "../../lib/styles.ts";
+import { dockClearance } from "../../lib/styles.ts";
 import { CalendarHeaderAction } from "./CalendarHeader.tsx";
 
 type InputProps = Omit<ComponentProps<"input">, "children" | "dangerouslySetInnerHTML">;
@@ -21,7 +20,7 @@ export type CalendarFormPageProps = ComponentProps<"div"> & {
 /** A new or changed event, rising over the days as Alpha's earlier build drew it (v119 45f6bed30 template.html:1362 `class="enter"`): Back and Save, then its fields. */
 export function CalendarFormPage({ onBack, onSave, actions, saving = false, className, children, ...props }: CalendarFormPageProps) {
   return (
-    <div ref={pageMark("alpha-covers-assistant")} data-alpha-subview="calendar-form" data-alpha-covers-assistant="" className={cn("absolute inset-0 z-50 flex flex-col bg-background motion-safe:animate-rise", className)} {...props}>
+    <div data-alpha-subview="calendar-form" className={cn("absolute inset-0 z-50 flex flex-col bg-background motion-safe:animate-rise", className)} {...props}>
       <div data-host-chrome="" className="flex h-13 shrink-0 items-center gap-0.5 pr-4 pl-2">
         <CalendarHeaderAction aria-label="Back to calendar" onClick={onBack}><ChevronLeft aria-hidden /></CalendarHeaderAction>
         <span className="grow" />
@@ -31,7 +30,7 @@ export function CalendarFormPage({ onBack, onSave, actions, saving = false, clas
               onSave ? "bg-alpha text-alpha-foreground" : "bg-secondary text-muted-foreground")}>Save</button>
         )}
       </div>
-      <div role="region" aria-label="Event details" tabIndex={0} className={cn(focusRing, safeBottomClearance, "min-h-0 grow touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain pt-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden")}>
+      <div role="region" aria-label="Event details" tabIndex={0} className={cn(focusRing, dockClearance, "min-h-0 grow touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain pt-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden")}>
         {children}
       </div>
     </div>
@@ -39,10 +38,13 @@ export function CalendarFormPage({ onBack, onSave, actions, saving = false, clas
 }
 
 /** The form's title, in the display face. */
-export function CalendarFormTitle({ className, ...props }: InputProps) {
+export function CalendarFormTitle({ id, className, ...props }: InputProps) {
+  const generatedId = useId();
+  const inputId = id ?? generatedId;
   return (
-    <div className="px-6">
-      <input aria-label="Title" placeholder="Title" className={cn(focusRing, "w-full rounded-sm border-0 bg-transparent py-1.5 font-display text-display-sm font-light text-foreground placeholder:text-muted-foreground", className)} {...props} />
+    <div className="px-4">
+      <label htmlFor={inputId} className="sr-only">Title</label>
+      <input id={inputId} aria-label="Title" placeholder="Title" className={cn(focusRing, "w-full rounded-sm border-0 bg-transparent px-2 py-1.5 font-display text-display-sm font-light text-foreground placeholder:text-muted-foreground", className)} {...props} />
     </div>
   );
 }
@@ -55,19 +57,21 @@ export type CalendarFormDateProps = Omit<InputProps, "type"> & {
 };
 
 /** A date field with its words before it. */
-export function CalendarFormDate({ label, inset = false, className, ...props }: CalendarFormDateProps) {
+export function CalendarFormDate({ label, inset = false, id, className, ...props }: CalendarFormDateProps) {
+  const generatedId = useId();
+  const inputId = id ?? generatedId;
   if (inset) {
     return (
-      <label className={cn("flex flex-wrap items-center gap-2 py-2 pr-2 text-sm leading-plain", className)}>
+      <label htmlFor={inputId} className={cn("flex flex-wrap items-center gap-2 py-2 pr-2 text-sm leading-plain", className)}>
         {label}
-        <input type="date" className={cn(focusRing, "h-15 min-w-0 flex-1 rounded-option border-0 bg-background p-2 text-foreground scheme-normal")} {...props} />
+        <input id={inputId} type="date" className={cn(focusRing, "h-15 min-w-0 flex-1 rounded-option border-0 bg-background p-2 text-foreground scheme-normal")} {...props} />
       </label>
     );
   }
   return (
-    <label className={cn("mx-6 my-3 flex flex-wrap items-center gap-3 text-base leading-plain", className)}>
+    <label htmlFor={inputId} className={cn("mx-6 my-3 flex flex-wrap items-center gap-3 text-base leading-plain", className)}>
       {label}
-      <input type="date" className={cn(focusRing, "h-15 min-w-0 flex-1 rounded-sm border-0 bg-secondary p-2 text-foreground scheme-normal")} {...props} />
+      <input id={inputId} type="date" className={cn(focusRing, "h-15 min-w-0 flex-1 rounded-sm border-0 bg-secondary p-2 text-foreground scheme-normal")} {...props} />
     </label>
   );
 }
@@ -121,14 +125,15 @@ export type CalendarTimeRowProps = {
 
 /** A start or end time: its time field, and buttons a quarter of an hour earlier or later. */
 export function CalendarTimeRow({ icon, caption, label, value, onChange, earlierLabel, laterLabel, onEarlier, onLater }: CalendarTimeRowProps) {
+  const inputId = useId();
   const step = cn(focusRing, "inline-flex size-13 shrink-0 items-center justify-center rounded-tile bg-background disabled:opacity-50");
   return (
     <div className="box-border flex min-h-14 items-center gap-3.5 py-1">
       <span aria-hidden className={cn("flex shrink-0 text-muted-foreground [&_svg]:size-5.5", icon === null && "w-6")}>{icon === undefined ? <Clock /> : icon}</span>
-      <span className="min-w-0 flex-[1_1_0] text-sm leading-plain">{caption}
-        <input aria-label={label} type="time" step={60} value={value} onChange={(event) => onChange(event.target.value)}
+      <label htmlFor={inputId} className="min-w-0 flex-[1_1_0] text-sm leading-plain">{caption}
+        <input id={inputId} aria-label={label} type="time" step={60} value={value} onChange={(event) => onChange(event.target.value)}
           className={cn(focusRing, "block min-h-11 w-full min-w-0 rounded-sm border-0 bg-transparent pl-px text-date text-foreground scheme-normal")} />
-      </span>
+      </label>
       <button type="button" aria-label={earlierLabel} disabled={!onEarlier} onClick={onEarlier} className={step}><Minus aria-hidden className="size-4.5" /></button>
       <button type="button" aria-label={laterLabel} disabled={!onLater} onClick={onLater} className={step}><Plus aria-hidden className="size-4.5" /></button>
     </div>
@@ -198,12 +203,15 @@ export type CalendarFieldRowProps = InputProps & {
 };
 
 /** A one-line field of the form on the quiet fill, such as Location: its icon, then the field. */
-export function CalendarFieldRow({ icon, className, ...props }: CalendarFieldRowProps) {
+export function CalendarFieldRow({ icon, id, "aria-label": ariaLabel, className, ...props }: CalendarFieldRowProps) {
+  const generatedId = useId();
+  const inputId = id ?? generatedId;
   return (
-    <div className={cn(fieldFocus, "flex h-14 items-center gap-3.5 rounded-lg bg-secondary px-4", className)}>
+    <label htmlFor={inputId} className={cn(fieldFocus, "flex h-14 items-center gap-3.5 rounded-lg bg-secondary px-4", className)}>
       <span aria-hidden className="flex shrink-0 text-muted-foreground [&_svg]:size-5.5">{icon}</span>
-      <input className={cn(bare, "h-11.5")} {...props} />
-    </div>
+      <span className="sr-only">{ariaLabel}</span>
+      <input id={inputId} aria-label={ariaLabel} className={cn(bare, "h-11.5")} {...props} />
+    </label>
   );
 }
 
@@ -213,12 +221,15 @@ export type CalendarNotesFieldProps = Omit<ComponentProps<"textarea">, "children
 };
 
 /** The event's notes: its icon, then a field of three lines that grows. */
-export function CalendarNotesField({ icon, className, ...props }: CalendarNotesFieldProps) {
+export function CalendarNotesField({ icon, id, "aria-label": ariaLabel, className, ...props }: CalendarNotesFieldProps) {
+  const generatedId = useId();
+  const textareaId = id ?? generatedId;
   return (
-    <div className={cn(fieldFocus, "flex min-h-14 items-start gap-3.5 rounded-lg bg-secondary px-4 py-3", className)}>
+    <label htmlFor={textareaId} className={cn(fieldFocus, "flex min-h-14 items-start gap-3.5 rounded-lg bg-secondary px-4 py-3", className)}>
       <span aria-hidden className="flex shrink-0 text-muted-foreground [&_svg]:size-5.5">{icon}</span>
-      <textarea rows={3} className={cn(bare, "resize-y py-0.5 leading-plain")} {...props} />
-    </div>
+      <span className="sr-only">{ariaLabel}</span>
+      <textarea id={textareaId} aria-label={ariaLabel} rows={3} className={cn(bare, "resize-y py-0.5 leading-plain")} {...props} />
+    </label>
   );
 }
 
@@ -231,11 +242,14 @@ export type CalendarPickerFieldProps = InputProps & {
 };
 
 /** A field to find someone or something by name, with a button that closes it: on the page's own color, inside a group. */
-export function CalendarPickerField({ onDone, doneLabel, className, ...props }: CalendarPickerFieldProps) {
+export function CalendarPickerField({ onDone, doneLabel, id, "aria-label": ariaLabel, className, ...props }: CalendarPickerFieldProps) {
+  const generatedId = useId();
+  const inputId = id ?? generatedId;
   return (
     <div className={cn(fieldFocus, "mt-1.5 flex h-12 items-center gap-2 rounded-lg bg-background pr-1 pl-3.5", className)}>
       <Search aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
-      <input className={cn(bare, "h-11.5")} {...props} />
+      <label htmlFor={inputId} className="sr-only">{ariaLabel}</label>
+      <input id={inputId} aria-label={ariaLabel} className={cn(bare, "h-11.5")} {...props} />
       <button type="button" aria-label={doneLabel} onClick={onDone} className={cn(focusRing, "inline-flex size-13 shrink-0 items-center justify-center rounded-tile active:bg-accent")}><X aria-hidden className="size-4.5" /></button>
     </div>
   );

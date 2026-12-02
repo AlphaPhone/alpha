@@ -40,6 +40,7 @@ import { button, closeAll, drawn, later, only, open, openOver, press, underAct, 
 import { accountPlatform, accountScene } from "./fakes/account.ts";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 const react = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 
@@ -216,10 +217,10 @@ describe("startup", () => {
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("Something went wrong");
 
     // spec/app/startup/actor.md, "Each event names the owner, agent or Alpha as its sender, and only the owner answers"
-    expect(await runtime.runPromise(requestReload("HomeSide", "Agent"))).toBe(false);
+    expect(await runtime.runPromise(requestReload("HomeSide", From.agent))).toBe(false);
 
     // spec/app/startup/recovery.md, "Switch Home opens Android's choice of Home, then its default apps, then its Settings, from the failure screen or a phone without WebView, only where Alpha is Home"
-    expect(await runtime.runPromise(requestSwitchHome(true, "Owner"))).toBe(true);
+    expect(await runtime.runPromise(requestSwitchHome(true, From.owner))).toBe(true);
     await until(alpha, runtime, Recovery, (s) => s.switch.status === "Loaded" && s.route === "Chooser");
     expect(world.settings.opened).toEqual(["home"]);
 
@@ -288,13 +289,14 @@ describe("startup", () => {
     underAct();
     const mode = "alpha.aiMode";
     const model = "alpha.localModel";
-    const before = [[mode, "local"], [model, "gemma-4-e2b-it-q4"]] as const;
+    const before = [[mode, "local"], [model, "gemma-4-e2b-it-q4"], ["alpha.textScale", "115"]] as const;
     for (const [key, value] of before) localStorage.setItem(key, value);
     const kept = new Map<string, string>();
     let reachable = false;
     const owner = upgradedAccount(kept, () => reachable);
 
     for (const opening of ["uncommitted", "upgrade", "restart"]) {
+      document.documentElement.style.removeProperty("font-size");
       reachable = opening !== "uncommitted";
       const { alpha, close } = await openOver(accountPlatform(owner), startupMounts(), { requireNativeSignIn: true });
       const runtime = startupArea.runtime(alpha);
@@ -303,6 +305,11 @@ describe("startup", () => {
         const { stage, accountConfirmed } = await runtime.runPromise(Effect.map(signInShelf, (shelf) => shelf.snapshot()));
         expect({ stage, accountConfirmed }, opening).toEqual({ stage: reachable ? "Admitted" : "Required", accountConfirmed: false });
       });
+      if (reachable) {
+        await until(alpha, alpha.runtime, Preferences, (state) => state.size > 0);
+        const preferences = await alpha.runtime.runPromise(Effect.flatMap(Preferences, (prefs) => prefs.get()));
+        expect([preferences.size, document.documentElement.style.fontSize]).toEqual([115, "115%"]);
+      }
       for (const [key, value] of before) {
         expect(kept.get(key)).toBe(reachable ? value : undefined);
         expect(localStorage.getItem(key)).toBe(reachable ? null : value);

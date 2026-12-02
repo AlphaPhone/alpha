@@ -1,14 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { verifyDeviceSource } from "@elizaos/os";
-import { Cause, Effect, Exit } from "effect";
+import { Cause, Effect, Exit, Schema } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
-import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification } from "../scripts/aosp.ts";
+import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
@@ -121,6 +121,19 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     const production = join(directory, "production.json");
     expect(await run("descriptor", "--apk-sha256", digest("launcher"), "--certificate-sha256", digest("signer"), "--output", production)).toMatchObject({ ok: true });
     expect(JSON.parse(readFileSync(production, "utf8"))).toEqual(descriptor({ defaultPermissions: grants, privilegedPermissions: alphaPrivileged }));
+  });
+});
+
+describe("Keep the phone and messages on Alpha's phone (spec/app/image/index.md, \"Story: Keep the phone and messages on Alpha's phone\")", () => {
+  it('names Alpha the default dialer and SMS app of an image with telephony (spec/app/image/index.md, "Image telephony is staged for a production stage, a listener image and an owner telephony stage, and for no other")', () => {
+    const output = scratch();
+    writeFileSync(join(output, "product.mk"), "PRODUCT_PACKAGES += AlphaPhone\n");
+    const config = writeTelephonyDefaults(output, "ai.alphacompute.alphaphone");
+    const defaults = [...readFileSync(join(output, config), "utf8").matchAll(/<string name="(\w+)" translatable="false">([^<]+)<\/string>/g)].map(([, name, value]) => [name, value]);
+    expect(defaults).toEqual([["config_defaultDialer", "ai.alphacompute.alphaphone"], ["config_defaultSms", "ai.alphacompute.alphaphone"]]);
+    expect(config).toBe("telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml");
+    expect(readFileSync(join(output, "product.mk"), "utf8")).toContain("PRODUCT_PACKAGE_OVERLAYS += $(alpha_telephony_defaults_dir)/overlay\n");
+    expect(() => writeTelephonyDefaults(output, "ai.alphacompute.alphaphone")).toThrow("EEXIST");
   });
 });
 
@@ -577,6 +590,176 @@ const candidateRow = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe("Build a candidate and sign it (spec/release/index.md, \"Story: Build a candidate\"; spec/release/index.md, \"Story: Sign a release\")", () => {
+  it('opens one versioned draft and resumes its protected stages (spec/release/index.md, "A successful main push CI run opens or resumes the draft for its exact source and launcher version")', () => {
+    const directory = scratch();
+    const sha = "a".repeat(40);
+    const repository = { id: 1396333361 };
+    const run = (id: number, path: string, event: string) => ({
+      id, path: `.github/workflows/${path}.yml`, event, head_sha: sha, head_branch: "main", run_attempt: 1,
+      status: "completed", conclusion: "success", repository, head_repository: repository, created_at: "2026-12-01T00:00:00Z",
+    });
+    const path = write(directory, "github.json", {
+      ci: run(20, "ci", "push"), reservation: { ...run(30, "release", "push"), run_number: 410 },
+      releases: [], assets: [], dispatched: [], runs: [], tags: [], marker: "", reservationJob: "reserve-version",
+    });
+    const row = Schema.Record(Schema.String, Schema.Unknown);
+    const stateOf = Schema.decodeUnknownSync(Schema.StructWithRest(Schema.Struct({
+      ci: row, releases: Schema.Array(row), dispatched: Schema.Array(row), marker: Schema.String,
+    }), [row]));
+    const read = () => stateOf(JSON.parse(readFileSync(path, "utf8")));
+    const save = (state: Record<string, unknown>) => write(directory, "github.json", state);
+    writeFileSync(join(directory, "gh"), `#!/usr/bin/env python3
+import hashlib,json,os,sys
+from pathlib import Path
+from urllib.parse import urlsplit
+file=Path(os.environ["GH_FIXTURE"])
+state=json.loads(file.read_text())
+a=sys.argv[1:]
+def emit(x):
+    print(json.dumps(x))
+if a[:2]==["release","upload"]:
+    assert a[2]=="alpha-v1410"
+    data=Path(a[3]).read_bytes()
+    state["marker"]=data.decode()
+    state["assets"].append(dict(id=99,name="alpha-release-source.json",state="uploaded",size=len(data),digest="sha256:"+hashlib.sha256(data).hexdigest()))
+elif a[:3]==["api","--method","POST"]:
+    endpoint=a[3].split("AlphaPhone/alpha/")[1]
+    body=json.load(sys.stdin)
+    if endpoint=="releases":
+        assert body["draft"] and body["target_commitish"]==state["reservation"]["head_sha"]
+        item=dict(id=77,**body);state["releases"].append(item);emit(item)
+    else:
+        assert endpoint=="actions/workflows/release.yml/dispatches" and body["ref"]=="main"
+        state["dispatched"].append(body["inputs"])
+elif a[:3]==["api","-H","Accept: application/octet-stream"]:
+    assert a[3].endswith("/releases/assets/99")
+    sys.stdout.write(state["marker"])
+else:
+    endpoint=urlsplit(a[1].split("AlphaPhone/alpha/")[1]).path
+    if endpoint.startswith("actions/runs/20/attempts/"): emit(dict(state["ci"],run_attempt=int(endpoint.split("/")[-1])))
+    elif endpoint=="actions/runs/22/attempts/1": emit(dict(state["ci"],id=22))
+    elif endpoint=="actions/runs/21/attempts/1": emit(state["osCI"])
+    elif endpoint.startswith("compare/"):
+        older,newer=endpoint.removeprefix("compare/").split("...")
+        history=state["history"]
+        if older in history and newer in history and history.index(older)<history.index(newer):
+            emit(dict(status="ahead", merge_base_commit=dict(sha=older)))
+        else: emit(dict(status="diverged",merge_base_commit=dict(sha=None)))
+    elif endpoint in ("actions/runs/30","actions/runs/30/attempts/1"): emit(state["reservation"])
+    elif endpoint=="actions/runs/30/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name=state["reservationJob"],conclusion="success")]))
+    elif endpoint=="actions/workflows/release.yml/runs":
+        items=[state["reservation"]] if "event=push" in a[1] else state["runs"]
+        emit(dict(total_count=len(items),workflow_runs=items))
+    elif endpoint.startswith("git/matching-refs/"): emit(state["tags"])
+    elif endpoint.startswith("commits/"): emit(dict(sha=state["tagSha"]))
+    elif endpoint=="releases": emit([r for r in state["releases"] if not r["draft"] or state.get("canReadDrafts",True)])
+    elif endpoint=="releases/77/assets": emit(state["assets"])
+    elif endpoint=="actions/runs/40/attempts/1": emit(state["runs"][0])
+    elif endpoint=="actions/runs/40/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="candidate",conclusion="success")]))
+    elif endpoint=="actions/runs/40/artifacts": emit(dict(total_count=1,artifacts=[state["artifact"]]))
+    elif endpoint=="actions/artifacts/88": emit(state["artifact"])
+    elif endpoint=="actions/artifacts/88/zip":
+        sys.stdout.buffer.write(Path(os.environ["GH_ARCHIVE"]).read_bytes())
+    elif endpoint=="actions/runs/50/attempts/1": emit(state["runs"][0])
+    elif endpoint=="actions/runs/50/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="deliver",conclusion="success")]))
+    else: raise AssertionError(endpoint)
+file.write_text(json.dumps(state))
+`, { mode: 0o700 });
+    const archive = join(directory, "candidate.zip");
+    let buildAttempt = "1";
+    let controller = sha;
+    const invoke = (...args: string[]) => execFileSync("python3", [place("../../scripts/ci/app_update_producer.py"), ...args], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: controller, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: buildAttempt, GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
+    });
+    const register = (run = "20", attempt = "1") => invoke("launcher-register", run, attempt).trim();
+    const resume = () => invoke("launcher-resume", "30", "1");
+    const manual = (): unknown => JSON.parse(invoke("launcher-admit-build", "30", "1", "", "1"));
+    const initial = read();
+    save({ ...initial, ci: { ...initial.ci, conclusion: "failure" } });
+    expect(manual).toThrow(/draft has not been registered/);
+    save({ ...initial, reservationJob: "queue-candidate" });
+    expect(manual()).toMatchObject({ pushRun: "30", version: 1410, sourceSha: sha });
+    save(initial);
+    const registered = register();
+    expect(read().dispatched).toEqual([]);
+    expect(register("22")).toBe(registered);
+    resume();
+    expect(manual()).toMatchObject({ pushRun: "30", version: 1410, sourceSha: sha });
+    const state = read();
+    const proof = { schema: "alpha-release-source/v1", ciRun: "20", ciAttempt: 1, pushRun: "30", pushAttempt: 1, sourceSha: sha, version: 1410 };
+    expect([JSON.parse(registered), JSON.parse(state.marker)]).toEqual([proof, proof]);
+    expect(JSON.parse(invoke("launcher-verify-release-source", write(directory, "source.json", proof)))).toEqual(proof);
+    expect(state.dispatched).toEqual([{ operation: "prepare", "ci-run": "20", "ci-attempt": "1", candidate: "30", attempt: "1" }]);
+    const waiting = { ...state, runs: [{ ...run(40, "release", "workflow_dispatch"), status: "in_progress", conclusion: null, display_title: "Launcher prepare for CI 20" }] };
+    save(waiting); resume();
+    expect(read().dispatched).toHaveLength(1);
+    save({ ...read(), canReadDrafts: false });
+    invoke("launcher-auto-deliver", "30", "1", "20", "1", "40", "1", "d".repeat(64));
+    expect(read().dispatched[1]).toEqual({ operation: "deliver", "ci-run": "20", "ci-attempt": "1", candidate: "40", attempt: "1", "plan-sha256": "d".repeat(64) });
+    const planFile = write(directory, "plan.json", { number: 1410, attempt: 1 });
+    const planDigest = digestOf(readFileSync(planFile));
+    const unsignedReceipt = {
+      pushRun: "30", pushAttempt: "1", sourceSha: sha, version: 1410, prepareRun: "40", prepareAttempt: "1",
+      bucket: "alpha-aosp-lab-20261024-private-apks", object: "unsigned/launcher/30-1/40-1/alpha-phone-1410-unsigned.apk",
+      generation: "100", bytes: 250, sha256: "e".repeat(64), planSha256: planDigest,
+    };
+    write(directory, "unsigned-receipt.json", unsignedReceipt);
+    execFileSync("zip", ["-q", archive, "plan.json", "unsigned-receipt.json"], { cwd: directory });
+    const prepared = { ...state, runs: [{ ...run(40, "release", "workflow_dispatch"), display_title: "Launcher prepare for CI 20" }], artifact: {
+      id: 88, name: "release-candidate-40-1", expired: false, size_in_bytes: statSync(archive).size, digest: `sha256:${digestOf(readFileSync(archive))}`,
+      workflow_run: { id: 40, repository_id: repository.id, head_repository_id: repository.id, head_branch: "main", head_sha: sha },
+    } };
+    const handoff = (candidateRunId: number, unsignedCandidate?: typeof unsignedReceipt, ciRun = "", ciAttempt = "", purpose = "release"): unknown =>
+      JSON.parse(invoke("launcher-pixel-source", write(directory, "delivery.json", { number: 1410, candidateRunId, unsignedCandidate }), purpose, ciRun, ciAttempt));
+    const osSource = "b".repeat(40);
+    controller = "c".repeat(40);
+    const osCI = { ...run(21, "ci", "push"), head_sha: osSource };
+    const published = { ...prepared, history: [sha, osSource, controller], osCI };
+    const legacy = { era: "legacy", launcher: sha, source: controller };
+    save({ ...published, reservationJob: "candidate" });
+    expect(handoff(30)).toEqual(legacy);
+    save({ ...published, reservationJob: "queue-candidate" });
+    expect(handoff(40, unsignedReceipt)).toEqual(legacy);
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/versioned production release/);
+    save(published);
+    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: sha });
+    expect(handoff(40, unsignedReceipt, "21", "1")).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    expect(handoff(40, unsignedReceipt, "", "", "qualification")).toEqual({ ...legacy, era: "versioned" });
+    expect(() => handoff(40, unsignedReceipt, "21", "1", "qualification")).toThrow(/versioned production release/);
+    expect(() => handoff(40, unsignedReceipt, "21")).toThrow(/both OS CI coordinates/);
+    expect(() => handoff(30)).toThrow(/Unexpected launcher receipt/);
+    save({ ...published, osCI: { ...osCI, status: "in_progress", conclusion: null } });
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/has not completed/);
+    save({ ...published, osCI: { ...osCI, conclusion: "failure" } });
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/did not succeed/);
+    save({ ...published, history: [sha, controller, osSource] });
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/outside main history/);
+    controller = sha;
+    save(prepared);
+    resume();
+    expect(read().dispatched[1]).toMatchObject({ operation: "deliver", candidate: "40", "plan-sha256": planDigest });
+    const delivered = read();
+    buildAttempt = "2";
+    save(waiting); invoke("launcher-auto-deliver", "30", "1", "20", "1", "40", "1", planDigest);
+    expect(read().dispatched[1]).toMatchObject({ operation: "prepare", candidate: "30" });
+    buildAttempt = "1";
+    const signed = { ...delivered, runs: [{ ...run(50, "release", "workflow_dispatch"), display_title: "Launcher deliver for CI 20" }] };
+    save(signed); resume();
+    expect(register("20", "2")).toBe(registered);
+    resume();
+    expect([read().dispatched.length, JSON.parse(read().marker)]).toEqual([2, proof]);
+    save({ ...signed, tags: [{ ref: "refs/tags/alpha-v1410" }], tagSha: "b".repeat(40) });
+    expect(register).toThrow(/another commit/);
+    save({ ...signed, tags: [], ci: { ...signed.ci, conclusion: "failure" } });
+    expect(register).toThrow(/did not succeed/);
+    save({ ...signed, tags: [], ci: { ...signed.ci, event: "pull_request" } });
+    expect(register).toThrow(/main push CI/);
+    save({ ...signed, tags: [], releases: [{ ...signed.releases[0], draft: false }], runs: [] });
+    expect(register()).toBe("");
+    resume();
+    expect([read().releases.length, read().dispatched.length]).toEqual([1, 2]);
+  });
+
   it("numbers each candidate above the floor, mirrors it once, and signs only from the reviewed plan of its own attempt", async () => {
     const directory = scratch();
     const run = join(directory, "run.json");
@@ -1160,6 +1343,20 @@ describe("Publish a signed OS update", () => {
     const channel = osChannelAt({ "alpha-os-update.json": json({ ...manifest1, buildTimestamp: 1796000000 }) });
     const runFile = join(directory, "os-run.json");
     const run = ledger<Os.Os, Os.Event>(Os, runFile);
+    const oversized = join(directory, "oversized-ota.zip");
+    writeFileSync(oversized, "");
+    for (const bytes of [2 ** 31, 2 ** 31 + 1]) {
+      truncateSync(oversized, bytes);
+      const refused = await released("os-manifest", "--ota", oversized, "--asset", firstAsset, "--out", join(directory, "oversized.json"));
+      expect(refused).toMatchObject({ ok: false, said: "GitHub requires the complete preserving OTA to be smaller than 2 GiB" });
+      const attempt = await Effect.runPromiseExit(publishOsRelease({
+        run, port: channel.port, ota: oversized, manifestFile: manifest1File, assetName: firstAsset, manifest: manifest1,
+        modelManifest: osManifestFacts(manifest1, 1, true),
+      }));
+      expect(Exit.isFailure(attempt)).toBe(true);
+      expect(channel.uploads).toEqual([]);
+    }
+    rmSync(oversized);
     const published = await Effect.runPromiseExit(publishOsRelease({
       run, port: channel.port, ota: ota1, manifestFile: manifest1File, assetName: firstAsset, manifest: manifest1,
       modelManifest: osManifestFacts(manifest1, 1, true),

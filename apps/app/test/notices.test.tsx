@@ -67,6 +67,7 @@ import noticesArea, {
 import { Said } from "../src/notices/toasts.vibe";
 import { button, closeAll, drawn, later, only, open, press, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -237,8 +238,8 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
       clearable: true,
     }));
     await runtime.runPromise(Effect.flatMap(ShadeShelf, (shelf) => Effect.sync(() => shelf.setSourceRows(batch))));
-    await drawn(() => runtime.runPromise(setCollectionConsent(true, true, true, 1, "Owner")));
-    await drawn(() => runtime.runPromise(chooseCollectionApp("Owner")));
+    await drawn(() => runtime.runPromise(setCollectionConsent(true, true, true, 1, From.owner)));
+    await drawn(() => runtime.runPromise(chooseCollectionApp(From.owner)));
     await drawn(() => runtime.runPromise(observeListenerAccess("Granted", true)));
     await until(alpha, runtime, Collection, (c) => c.rows === 25 && c.kept === CollectionGen.maxKept);
 
@@ -255,11 +256,11 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     await drawn(() => runtime.runPromise(setPhoneLocked(false)));
     await until(alpha, runtime, Collection, (c) => !c.locked && c.rows === 25);
 
-    await drawn(() => runtime.runPromise(clearAllShadeRows("Owner")));
+    await drawn(() => runtime.runPromise(clearAllShadeRows(From.owner)));
     await until(alpha, runtime, Collection, (c) => c.rows === 0);
 
     await drawn(() => runtime.runPromise(showOwnNotices([{ id: 8, title: "Reminder", text: "Call dentist", at: 20 }], true)));
-    await drawn(() => runtime.runPromise(dismissOwnRow(8, "Owner")));
+    await drawn(() => runtime.runPromise(dismissOwnRow(8, From.owner)));
     await until(alpha, runtime, Collection, (c) => c.own === 0);
 
     // spec/app/notices/collection.md, "Changing owner forgets everything collected, the consent, which is the new owner's to give, and the own rows of the owner before"
@@ -300,7 +301,7 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     expect(document.body.textContent).toContain("Ask Alpha about this notice");
     expect(document.body.textContent).toContain("Contract draft");
 
-    await drawn(() => runtime.runPromise(closeNoticeQuestion("Owner")));
+    await drawn(() => runtime.runPromise(closeNoticeQuestion(From.owner)));
     await until(alpha, runtime, Notices, (s) => !s.review.showing && s.waiting.token === 0);
 
     // spec/app/notices/index.md, "The notice can change while its question is under review, and the review then no longer counts until it is read again"
@@ -316,12 +317,12 @@ describe("notices shade, taps, deletions, posting, and reminders", () => {
     await drawn(() => runtime.runPromise(askAboutWaitingTap()));
     await until(alpha, runtime, Notices, (s) => s.review.showing);
     await runtime.runPromise(markReviewedNoticeChanged());
-    expect(await runtime.runPromise(confirmNoticeQuestion("Owner"))).toBe(false);
+    expect(await runtime.runPromise(confirmNoticeQuestion(From.owner))).toBe(false);
     await drawn(() => runtime.runPromise(askAboutWaitingTap()));
     await until(alpha, runtime, Notices, (s) => s.review.showing && s.review.shown === s.review.revision);
 
     // spec/app/notices/index.md, "The question is drafted only once its tap is spent, from the notice that was confirmed, for its owner still signed in; a spent tap that drafts nothing is reported, and one Android would not spend keeps its tap"
-    await drawn(() => runtime.runPromise(confirmNoticeQuestion("Owner")));
+    await drawn(() => runtime.runPromise(confirmNoticeQuestion(From.owner)));
     await until(alpha, runtime, Notices, (s) => s.spending.token === 0 && s.waiting.token === 0);
     const deskSnap2 = await runtime.runPromise(Effect.flatMap(NoticeDesk, (d) => Effect.sync(() => d.snapshot())));
     expect(deskSnap2.spentTokens).toEqual([second, askToken]);

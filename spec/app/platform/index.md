@@ -61,6 +61,23 @@ pure def lawTheBrowserReachesNoPlugin(reach: Reach): bool = not(reachable(reach,
 pure def lawTheImageReachesEveryPlugin(reach: Reach): bool = reachable(reach, Image)
 ```
 
+### On-device Safari co-pilot and Photo Graph stay gated to hosts that register their native plugins
+
+A phone host admits Safari co-pilot or Photo Graph only when it runs as a
+native phone host and registers that plugin; a browser page or a phone host
+without that plugin treats the capability as absent.
+
+```quint
+pure def nativeExtensionAdmitted(onPhone: bool, pluginRegistered: bool): bool =
+  onPhone and pluginRegistered
+
+pure def lawBrowserNeverAdmitsNativeExtensions(pluginRegistered: bool): bool =
+  not(nativeExtensionAdmitted(false, pluginRegistered))
+
+pure def lawUnregisteredExtensionNeverAdmitted(onPhone: bool): bool =
+  not(nativeExtensionAdmitted(onPhone, false))
+```
+
 ## Story: Talk to the resident agent
 
 > As the owner, I want my requests to go to the agent running on my phone,
@@ -308,8 +325,8 @@ pure def lawAHoldForBillingReauthReadsAs428(hold: Hold): bool =
 ### The owner's tap on a mail sign-in control starts the phone's one more sign-in for mail where the phone wants it, then reads again once
 
 The controls are the ones Inbox already shows when it cannot read mail for
-want of a sign-in, the mail lease included: Connect Eliza Cloud and
-Reconnect. A tap on one
+want of a sign-in, the mail lease included: Sign in and
+Reconnect Gmail. A tap on one
 first asks the phone for the sign-in that gives this phone its mail lease
 (eliza's `upgradeMailLease`, a Google sign-in in the browser), which the
 phone starts only for a phone signed in before mail leases existed, and

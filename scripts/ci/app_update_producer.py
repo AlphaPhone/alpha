@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
+import time
 from urllib.parse import quote, urlencode
 from zipfile import ZipFile
 
@@ -272,11 +274,202 @@ def launcher_run(run_id, attempt, event, conclusion="success"):
     return release_producer(run, run_id, event, conclusion)
 
 
-def launcher_source(run_id, attempt):
-    run = launcher_run(run_id, attempt, "push")
+def source_of_push(run):
     version = 1000 + run["run_number"]
     require(1000 < version <= 2100000000, "Launcher version exceeds Android's limit")
-    return {"pushRun": run_id, "pushAttempt": attempt, "sourceSha": run["head_sha"], "version": version}
+    return {"pushRun": str(run["id"]), "pushAttempt": str(run["run_attempt"]), "sourceSha": run["head_sha"], "version": version}
+
+
+def launcher_source(run_id, attempt):
+    return source_of_push(launcher_run(run_id, attempt, "push"))
+
+
+def green_ci(run_id, attempt, wait=False):
+    require(positive_id(run_id) and positive_id(str(attempt)), "Invalid main CI identity")
+    endpoint = f"repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}"
+    for remaining in range(12 if wait else 1, 0, -1):
+        run = gh_json(endpoint)
+        require(run["id"] == int(run_id) and run["run_attempt"] == int(attempt)
+                and run["path"] == ".github/workflows/ci.yml" and run["event"] == "push"
+                and run["head_branch"] == "main" and matches(COMMIT, run["head_sha"])
+                and all(run[key]["id"] == REPOSITORY_ID for key in ("repository", "head_repository")),
+                "Expected an exact main push CI attempt in Alpha")
+        if run["status"] == "completed":
+            require(run["conclusion"] == "success", "The main CI attempt did not succeed")
+            return run
+        require(remaining > 1, "The main CI attempt has not completed")
+        time.sleep(5)
+
+
+def verify_release_source(record):
+    ci = green_ci(record["ciRun"], record["ciAttempt"])
+    require(type(record["pushAttempt"]) is int and type(record["ciAttempt"]) is int,
+            "Release attempts must be positive integers")
+    source = launcher_source(record["pushRun"], str(record["pushAttempt"]))
+    expected = {**source, "pushAttempt": int(source["pushAttempt"]), "schema": "alpha-release-source/v1",
+                "ciRun": record["ciRun"], "ciAttempt": ci["run_attempt"]}
+    require(record == expected and ci["head_sha"] == source["sourceSha"], "CI and release reservation do not match")
+    return expected
+
+
+def github_rows(path, field=None):
+    rows = []
+    for page in range(1, 1001):
+        joiner = "&" if "?" in path else "?"
+        response = gh_json(f"repos/{REPOSITORY}/{path}{joiner}per_page=25&page={page}")
+        batch = response if field is None else response[field]
+        rows.extend(batch)
+        if len(batch) < 25:
+            require(field is None or response["total_count"] == len(rows), "Incomplete GitHub release history")
+            return rows
+    raise ValueError("Incomplete GitHub release history")
+
+
+def draft_record(source, create=False):
+    tag = f"alpha-v{source['version']}"
+    releases = [r for r in github_rows("releases") if r["tag_name"] == tag]
+    require(len(releases) <= 1, "More than one release has the versioned tag")
+    refs = gh_json(f"repos/{REPOSITORY}/git/matching-refs/tags/{tag}")
+    if any(ref["ref"] == f"refs/tags/{tag}" for ref in refs):
+        require(gh_json(f"repos/{REPOSITORY}/commits/{tag}")["sha"] == source["sourceSha"],
+                "Release tag points at another commit")
+    if not releases:
+        require(create, "The release draft has not been registered")
+        body = {"tag_name": tag, "target_commitish": source["sourceSha"], "draft": True, "name": f"Alpha v{source['version']}",
+                "body": f"Alpha launcher and Pixel 10a release from `{source['sourceSha']}`."}
+        release = decode(subprocess.check_output(["gh", "api", "--method", "POST", f"repos/{REPOSITORY}/releases", "--input", "-"],
+                         input=json.dumps(body).encode()))
+    else:
+        release = releases[0]
+    require(release["target_commitish"] == source["sourceSha"] and release["tag_name"] == tag, "Release has another source")
+    assets = github_rows(f"releases/{release['id']}/assets")
+    marker = "alpha-release-source.json"
+    recorded = [a for a in assets if a["name"] == marker]
+    if (create and release["draft"] and len(assets) == len(recorded) == 1
+            and recorded[0]["state"] == "starter" and recorded[0]["size"] == 0):
+        subprocess.run(["gh", "api", "--method", "DELETE", f"repos/{REPOSITORY}/releases/assets/{recorded[0]['id']}"], check=True)
+        assets, recorded = [], []
+    if not recorded:
+        require(create and release["draft"] and not assets, "Existing release lacks its source receipt")
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / marker
+            path.write_text(json.dumps(source, indent=2) + "\n")
+            subprocess.run(["gh", "release", "upload", tag, str(path), "--repo", REPOSITORY], check=True, stdout=sys.stderr)
+        recorded = [a for a in github_rows(f"releases/{release['id']}/assets") if a["name"] == marker]
+    require(len(recorded) == 1 and recorded[0]["state"] == "uploaded" and 0 < recorded[0]["size"] <= 4096,
+            "Expected one complete versioned release source receipt")
+    raw = subprocess.check_output(["gh", "api", "-H", "Accept: application/octet-stream",
+                                    f"repos/{REPOSITORY}/releases/assets/{recorded[0]['id']}"])
+    require(len(raw) == recorded[0]["size"] and "sha256:" + hashlib.sha256(raw).hexdigest() == recorded[0]["digest"],
+            "Release source asset differs from its GitHub digest")
+    existing = verify_release_source(decode(raw))
+    require(all(existing[k] == source[k] for k in ("sourceSha", "version", "pushRun")), "Version already belongs to another push")
+    return existing, release["draft"]
+
+
+def automatic_run(stage, source, runs):
+    title = f"Launcher {stage} for CI {source['ciRun']}"
+    for run in runs:
+        if run["display_title"] != title:
+            continue
+        require(run["path"] == ".github/workflows/release.yml" and run["event"] == "workflow_dispatch"
+                and run["head_branch"] == "main" and all(run[k]["id"] == REPOSITORY_ID for k in ("repository", "head_repository")),
+                "Unexpected automatic launcher stage")
+        if run["status"] != "completed":
+            return run
+        if run["conclusion"] == "success":
+            attempt = launcher_run(str(run["id"]), str(run["run_attempt"]), "workflow_dispatch")
+            jobs = github_rows(f"actions/runs/{run['id']}/attempts/{attempt['run_attempt']}/jobs", "jobs")
+            if any(j["name"] == ("candidate" if stage == "prepare" else "deliver") and j["conclusion"] == "success"
+                   for j in jobs):
+                return run
+    return None
+
+
+def automatic_runs(ci):
+    query = urlencode({"event": "workflow_dispatch", "branch": "main", "created": ">=" + ci["created_at"]})
+    return github_rows("actions/workflows/release.yml/runs?" + query, "workflow_runs")
+
+
+def dispatch_stage(stage, source, inputs):
+    payload = {"ref": "main", "inputs": {"operation": stage, "ci-run": source["ciRun"],
+               "ci-attempt": str(source["ciAttempt"]), **inputs}}
+    subprocess.run(["gh", "api", "--method", "POST", f"repos/{REPOSITORY}/actions/workflows/release.yml/dispatches",
+                    "--input", "-"], input=json.dumps(payload).encode(), check=True)
+
+
+def resume_launcher(source, exclude_run=None):
+    runs = [r for r in automatic_runs(green_ci(source["ciRun"], source["ciAttempt"])) if str(r["id"]) != exclude_run]
+    if automatic_run("deliver", source, runs):
+        return
+    prior = automatic_run("prepare", source, runs)
+    if prior:
+        if prior["status"] != "completed":
+            return
+        attempt, run = str(prior["run_attempt"]), str(prior["id"])
+        artifacts = github_rows(f"actions/runs/{run}/artifacts", "artifacts")
+        name = f"release-candidate-{run}-{attempt}"
+        matches = [a for a in artifacts if a["name"] == name and not a["expired"]]
+        require(len(matches) <= 1, "Ambiguous protected candidate evidence")
+        if matches:
+            files, _ = release_artifact(prior, str(matches[0]["id"]), name, ["unsigned-receipt.json", "plan.json"])
+            receipt = decode(files["unsigned-receipt.json"])
+            admitted = private_launcher_source(receipt, run, attempt)
+            digest = hashlib.sha256(files["plan.json"]).hexdigest()
+            require(admitted["sourceSha"] == source["sourceSha"] and admitted["version"] == source["version"]
+                    and receipt["planSha256"] == digest, "Prior signing plan differs from the release draft")
+            dispatch_stage("deliver", source, {"candidate": run, "attempt": attempt, "plan-sha256": digest})
+            return
+    dispatch_stage("prepare", source, {"candidate": source["pushRun"], "attempt": str(source["pushAttempt"])})
+
+
+def register_launcher(ci_run, ci_attempt):
+    ci = green_ci(ci_run, ci_attempt, wait=True)
+    release_ancestor(ci["head_sha"], os.environ["GITHUB_SHA"])
+    query = urlencode({"event": "push", "branch": "main", "head_sha": ci["head_sha"]})
+    for remaining in range(24, 0, -1):
+        runs = github_rows("actions/workflows/release.yml/runs?" + query, "workflow_runs")
+        require(len(runs) <= 1, "Ambiguous release push reservations for this CI commit")
+        if runs and runs[0]["status"] == "completed":
+            break
+        require(remaining > 1, "The release push reservation for this CI commit has not completed")
+        time.sleep(5)
+    push = runs[0]
+    source = launcher_source(str(push["id"]), str(push["run_attempt"]))
+    require(source["sourceSha"] == ci["head_sha"], "Release reservation differs from the successful CI commit")
+    source, draft = draft_record({**source, "pushAttempt": int(source["pushAttempt"]), "schema": "alpha-release-source/v1",
+                                  "ciRun": ci_run, "ciAttempt": int(ci_attempt)}, create=True)
+    return source if draft else None
+
+
+def checked_push_ci(source, ci_run, ci_attempt):
+    return verify_release_source({**source, "pushAttempt": int(source["pushAttempt"]), "schema": "alpha-release-source/v1",
+                                  "ciRun": ci_run, "ciAttempt": int(ci_attempt)})
+
+
+def reservation_job(source):
+    jobs = github_rows(f"actions/runs/{source['pushRun']}/attempts/{source['pushAttempt']}/jobs", "jobs")
+    completed = [j["name"] for j in jobs if j["conclusion"] == "success"
+                 and j["name"] in ("candidate", "queue-candidate", "reserve-version")]
+    require(len(completed) == 1, "Expected one successful launcher version producer")
+    return completed[0]
+
+
+def admit_build_source(push_run, push_attempt, ci_run, ci_attempt):
+    source = launcher_source(push_run, push_attempt)
+    if ci_run:
+        expected = checked_push_ci(source, ci_run, ci_attempt)
+        canonical, draft = draft_record(expected)
+        require(canonical == expected and draft, "Automatic release stage differs from its registered draft")
+    else:
+        producer = reservation_job(source)
+        if producer == "reserve-version":
+            _, draft = draft_record(source)
+            require(draft, "This versioned release is already published")
+        else:
+            require(producer == "queue-candidate", "Source has neither a verified draft nor a historical launcher queue")
+    release_ancestor(source["sourceSha"], os.environ["GITHUB_SHA"])
+    return source
 
 
 def launcher_object(source, build_run, build_attempt):
@@ -369,16 +562,41 @@ def private_launcher_source(receipt, build_run, build_attempt):
     return source
 
 
-def delivery_source(delivery):
+def delivery_push(delivery):
     run_id = str(delivery["candidateRunId"])
     require(positive_id(run_id), "Invalid delivered launcher producer")
     if "unsignedCandidate" not in delivery:
         run = gh_json(f"repos/{REPOSITORY}/actions/runs/{run_id}")
-        return release_producer(run, run_id, "push")["head_sha"]
+        return source_of_push(release_producer(run, run_id, "push"))
     receipt = delivery["unsignedCandidate"]
     source = private_launcher_source(receipt, run_id, receipt["prepareAttempt"])
     require(source["version"] == delivery["number"], "Signed and unsigned launcher versions differ")
-    return source["sourceSha"]
+    return source
+
+
+def delivery_source(delivery):
+    return delivery_push(delivery)["sourceSha"]
+
+
+def pixel_product(delivery, purpose, ci_run, ci_attempt):
+    require(purpose in ("release", "qualification") and bool(ci_run) == bool(ci_attempt),
+            "Select a Pixel purpose and supply both OS CI coordinates or neither")
+    push = delivery_push(delivery)
+    require(push["version"] == delivery["number"], "Delivery and reserved launcher versions differ")
+    kind = reservation_job(push)
+    require((kind == "candidate") == ("unsignedCandidate" not in delivery), "Unexpected launcher receipt for its producer")
+    era = "versioned" if kind == "reserve-version" else "legacy"
+    launcher = push["sourceSha"]
+    controller = os.environ["GITHUB_SHA"]
+    if era == "versioned" and purpose == "release":
+        recorded, _ = draft_record(push)
+        source = green_ci(ci_run, ci_attempt)["head_sha"] if ci_run else recorded["sourceSha"]
+    else:
+        require(not ci_run, "A separate OS CI source requires a versioned production release")
+        source = controller
+    release_ancestor(launcher, source)
+    release_ancestor(source, controller)
+    return {"era": era, "launcher": launcher, "source": source}
 
 
 def fetch_launcher(directory, build_run, build_attempt, reviewed):
@@ -514,8 +732,41 @@ def publication_inputs(run_id, attempt, directory):
 
 
 def launcher_command(argv):
+    if argv[0] == "launcher-verify-release-source" and len(argv) == 2:
+        print(json.dumps(verify_release_source(decode(Path(argv[1]).read_bytes()))))
+        return
+    if argv[0] == "launcher-register" and len(argv) == 3:
+        source = register_launcher(*argv[1:])
+        if source:
+            print(json.dumps(source))
+        return
+    if argv[0] == "launcher-resume" and len(argv) == 3:
+        push = launcher_source(*argv[1:])
+        release_ancestor(push["sourceSha"], os.environ["GITHUB_SHA"])
+        source, draft = draft_record(push)
+        if draft:
+            resume_launcher(source)
+        return
+    if argv[0] == "launcher-admit-build" and len(argv) == 5:
+        print(json.dumps(admit_build_source(*argv[1:])))
+        return
+    if argv[0] == "launcher-auto-deliver" and len(argv) == 8:
+        source = checked_push_ci(launcher_source(argv[1], argv[2]), argv[3], argv[4])
+        release_ancestor(source["sourceSha"], os.environ["GITHUB_SHA"])
+        require(positive_id(argv[5]) and positive_id(argv[6]) and matches(SHA, argv[7]), "Invalid protected signing plan")
+        require(argv[5] == os.environ["GITHUB_RUN_ID"], "Signing plan belongs to a different build run")
+        if argv[6] != os.environ["GITHUB_RUN_ATTEMPT"]:
+            resume_launcher(source, exclude_run=argv[5])
+            return
+        runs = automatic_runs(green_ci(source["ciRun"], source["ciAttempt"]))
+        if not automatic_run("deliver", source, runs):
+            dispatch_stage("deliver", source, {"candidate": argv[5], "attempt": argv[6], "plan-sha256": argv[7]})
+        return
     if argv[0] == "launcher-publication-inputs" and len(argv) == 4:
         publication_inputs(argv[1], argv[2], Path(argv[3]))
+        return
+    if argv[0] == "launcher-pixel-source" and len(argv) == 5:
+        print(json.dumps(pixel_product(decode(Path(argv[1]).read_bytes()), *argv[2:])))
         return
     if argv[0] == "launcher-delivery-source" and len(argv) == 2:
         print(delivery_source(decode(Path(argv[1]).read_bytes())))

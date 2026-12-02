@@ -18,6 +18,7 @@ import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { approveCapture, CameraAssets, focus, shutter, type CameraThumbnails, type camera } from "./camera.vibe";
 import { Effect, type Layer } from "effect";
+import { From } from "../runtime/index.vibe";
 
 type Runtime = Layer.Success<typeof camera> | Resident;
 type Can = (event: Event) => boolean;
@@ -255,7 +256,7 @@ function ZoomStops({ state, lens, top, zoom, can, hidden }: { state: Visit; lens
           className={cn("pointer-events-auto grid size-11 place-items-center rounded-full font-bold", focusRing)}
           onClick={() => zoom(level)}
         >
-          <span className={cn("relative isolate grid size-10 place-items-center transition-colors duration-base before:absolute before:inset-0 before:-z-10 before:rounded-full before:transition-[scale,background-color] before:duration-base", state.zoom === level ? "text-meta text-background before:bg-foreground" : "text-xs text-foreground before:scale-85 before:bg-background/65")}>
+          <span className={cn("relative isolate grid size-10 place-items-center transition-colors duration-base before:absolute before:inset-0 before:-z-10 before:rounded-full before:transition-[scale,background-color] before:duration-base motion-reduce:transition-none motion-reduce:before:transition-none", state.zoom === level ? "text-meta text-background before:bg-foreground" : "text-xs text-foreground before:scale-85 before:bg-background/65")}>
             {label}
           </span>
         </button>
@@ -304,7 +305,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const lens = runtime.runSync(assets.lens(state.preview));
   const last = state.last === 0 ? undefined : runtime.runSync(assets.read(state.last));
   const can: Can = (event) => permits(event, "Owner");
-  const fire: Fire = (event) => { if (can(event)) void send(event, "Owner"); };
+  const fire: Fire = (event) => { if (can(event)) void send(event, From.owner); };
   const video = state.mode === "Video";
   const inProgress = recording(state);
   const active = ready(state);
@@ -315,7 +316,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const currentZoom = (level: number) => {
     const event = { type: "zoomTo", level: clampZoom(level) } satisfies Event;
     if (event.level === state.zoom || !can(event)) return state.zoom;
-    void send(event, "Owner");
+    void send(event, From.owner);
     return event.level;
   };
   const click = () => void runtime.runPromiseExit(shutter());

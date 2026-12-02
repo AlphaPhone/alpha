@@ -1,4 +1,4 @@
-// spec/app/slack/index.md, "Android brings the owner back to the Slack surface that opened consent"
+// spec/app/slack/index.md, "Android brings the owner back to the Slack surface that opened consent"; spec/app/slack/index.md, "When Slack hands its sign-in to Slack's own app, the launcher opens the waiting consent again once"
 package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
@@ -31,7 +31,7 @@ public class AlphaSlackReturnActivityTest {
   assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
  }
 
- @Test public void onlyThePlainLauncherOpenLinkCanForegroundWithoutConsent() {
+ @Test public void onlyTheLauncherOpenLinkOrASlackHandoffCanForegroundWithoutConsent() {
   Intent open = new Intent(Intent.ACTION_VIEW, Uri.parse("alphaphone://slack/open"));
   AlphaSlackReturnActivity launcher = Robolectric.buildActivity(AlphaSlackReturnActivity.class, new Intent(open)).create().get();
   Intent next = Shadows.shadowOf(launcher).getNextStartedActivity();
@@ -39,6 +39,13 @@ public class AlphaSlackReturnActivityTest {
   assertEquals(MainActivity.class.getName(), next.getComponent().getClassName());
   assertNull(next.getData());
   assertNull(next.getExtras());
+
+  AlphaSlackReturnActivity handoff = Robolectric.buildActivity(AlphaSlackReturnActivity.class,
+      new Intent(Intent.ACTION_VIEW, Uri.parse("slack://T0123456789/magic-login/sample"))).create().get();
+  assertNull(handoff.getIntent().getData());
+  Intent opened = Shadows.shadowOf(handoff).getNextStartedActivity();
+  assertEquals(MainActivity.class.getName(), opened.getComponent().getClassName());
+  assertNull(opened.getData());
 
   for (String address : List.of("alphaphone://slack/open?state=sample", "alphaphone://slack/open#fragment",
       "alphaphone://other/open", "https://slack/open")) {

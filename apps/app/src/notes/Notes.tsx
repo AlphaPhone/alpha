@@ -36,6 +36,7 @@ import { clock, dated, preview, titleOf } from "./present.ts";
 import { MicrophoneUnavailable, Recording } from "./Recording.tsx";
 import { RecentlyDeleted } from "./RecentlyDeleted.tsx";
 import { VoiceReview, copyTranscript, generateTranscript, pageOf } from "./sides.vibe";
+import { From } from "../runtime/index.vibe";
 
 type Runtime = Alpha["runtime"];
 /** A row of the Notes options menu, whose icons are 22px. */
@@ -70,7 +71,7 @@ function TransferNotice({ runtime }: { readonly runtime: Runtime }) {
   const dismiss = { type: "dismiss" } as const;
   return <Alert variant={notice === "Done" ? "info" : "warn"} className="mb-2">
     {transferNotices[notice]}
-    {transfer.can(dismiss, "Owner") && <Button size="sm" variant="ghost" onClick={() => void transfer.send(dismiss, "Owner")}>Dismiss</Button>}
+    {transfer.can(dismiss, "Owner") && <Button size="sm" variant="ghost" onClick={() => void transfer.send(dismiss, From.owner)}>Dismiss</Button>}
   </Alert>;
 }
 
@@ -148,7 +149,7 @@ function useOrganise(runtime: Runtime, note: number) {
   const covered = useEditor(runtime, waitingOf).state;
   const listed = list.state;
   const entry = useMemo(() => (listed === undefined ? undefined : Notes.shown(listed).find((row) => row.id === note)), [listed, note]);
-  const organise = (event: Notes.Event) => list.can(event, "Owner") ? () => void list.send(event, "Owner") : undefined;
+  const organise = (event: Notes.Event) => list.can(event, "Owner") ? () => void list.send(event, From.owner) : undefined;
   const pin = entry && organise({ type: "change", c: { ...Notes.nothing, note: entry.id, base: entry.revision, op: entry.pinned ? "Unpin" : "Pin" }, covered });
   const moves = entry === undefined || list.state === undefined ? [] : [{ id: 0, name: "No folder" }, ...list.state.folders].flatMap((folder) => {
     const move = folder.id === entry.folder ? undefined : organise({ type: "change", c: { ...Notes.nothing, op: "Move", note: entry.id, base: entry.revision, folder: folder.id }, covered });
@@ -188,7 +189,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
   const current = writing.state;
   if (!current?.showing || kind === undefined) return null;
   const owner = (event: Editor.Event) => writing.can(event, "Owner");
-  const send = (event: Editor.Event) => void writing.send(event, "Owner");
+  const send = (event: Editor.Event) => void writing.send(event, From.owner);
   const action = (which: "close" | "save" | "takeSaved" | "keepMine" | "keepAsNew") =>
     void runtime.runPromise(writer[which]());
   const checklist = kind === "Checklist";
@@ -211,7 +212,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
   const closeShare = { type: "closeShare" } as const;
   const chooseDestination = (destination: Destination) => {
     const event = { type: "shareText", destination } as const;
-    if (reviewed && actions.can(event, "Owner")) void actions.send(event, "Owner");
+    if (reviewed && actions.can(event, "Owner")) void actions.send(event, From.owner);
   };
   const status = current.draft.sync === "Saving" ? "Saving…" : current.failed ? "Couldn't save"
     : current.full ? "Storage full" : current.told === "WasUnknown" ? "Delete unconfirmed"
@@ -226,7 +227,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
   const pinned = isFresh ? pinnedNew : pinAsked ? current.pinning === "ToPin" : organised.pinned;
   const pinWhenSaved = !isFresh && owner({ type: "pinWhenSaved", pinned: !organised.pinned });
   const shareChoice = isFresh ? sharingNew ? run(writer.shareNew()) : undefined
-    : menuBound ? actions.can(reviewShare, "Owner") ? staying(() => void actions.send(reviewShare, "Owner")) : undefined
+    : menuBound ? actions.can(reviewShare, "Owner") ? staying(() => void actions.send(reviewShare, From.owner)) : undefined
       : shareWhenSaved ? run(writer.shareWhenSaved())
         : actions.can(sharing, "Owner") ? staying(() => { setUnboundMenu(false); void runtime.runPromise(reviewSaved(sharing)); }) : undefined;
   const pinChoice = isFresh ? pinningNew ? run(writer.pinNew(!pinnedNew)) : undefined
@@ -237,9 +238,9 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
     <Menu open={(menuBound && actionsState.open) || (!menuBound && unboundMenu)} onOpenChange={(open) => {
       if (open && actions.can(sharing, "Owner")) {
         setUnboundMenu(false);
-        void actions.send(sharing, "Owner");
+        void actions.send(sharing, From.owner);
       } else setUnboundMenu(open);
-      if (!open && actions.can({ type: "closeMenu" }, "Owner")) void actions.send({ type: "closeMenu" }, "Owner");
+      if (!open && actions.can({ type: "closeMenu" }, "Owner")) void actions.send({ type: "closeMenu" }, From.owner);
     }}>
       <MenuTrigger ref={moreRef} aria-label="More" className={cn(focusRing, "flex h-13 w-11 shrink-0 items-center justify-center rounded-full active:bg-accent")}><Ellipsis aria-hidden className="size-5.5" /></MenuTrigger>
       <MenuContent aria-label="Note actions" aria-labelledby={undefined} align="end" alignOffset={-61} sideOffset={4} className={noteMenuPanel}>
@@ -249,7 +250,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
         <MenuItem className={noteMenuItem} disabled={deleteChoice === undefined} onSelect={deleteChoice}><Trash2 /> Delete</MenuItem>
         {(organised.moves.length > 0 || linkedExport) && <div role="separator" className="my-1 border-t border-border" />}
         {organised.moves.map(({ folder, move }) => <MenuItem className={noteMenuItem} key={folder.id} onSelect={move}><FolderInput /> {folder.id === 0 ? "Move out of folder" : `Move to ${folder.name}`}</MenuItem>)}
-        {linkedExport && <MenuItem className={noteMenuItem} onSelect={() => void transfer.send(exporting, "Owner")}><FileDown /> Save as text</MenuItem>}
+        {linkedExport && <MenuItem className={noteMenuItem} onSelect={() => void transfer.send(exporting, From.owner)}><FileDown /> Save as text</MenuItem>}
       </MenuContent>
     </Menu>;
   return (
@@ -273,7 +274,7 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
       feedback={<>
         <TransferNotice runtime={runtime} />
         <NoteSharePanel open={reviewed}
-          close={() => { if (actions.can(closeShare, "Owner")) void actions.send(closeShare, "Owner"); }}
+          close={() => { if (actions.can(closeShare, "Owner")) void actions.send(closeShare, From.owner); }}
           choose={chooseDestination} canSave={!native() || hasDocuments}
           restore={() => (shareRef.current ?? moreRef.current)?.focus({ preventScroll: true })} />
         {current.draft.sync === "Conflicted" && <Alert variant="warn" className="mb-2">Note changed
@@ -305,7 +306,7 @@ function LinkedNote({ runtime, collection }: { readonly runtime: Runtime; readon
   const liveMark = note === undefined ? state.link.mark : sourced(note).source.mark;
   const visitEvent = { type: "visit", mark: liveMark } as const;
   const backEvent = { type: "back" } as const;
-  const close = link.can(backEvent, "Owner") ? () => void link.send(backEvent, "Owner") : undefined;
+  const close = link.can(backEvent, "Owner") ? () => void link.send(backEvent, From.owner) : undefined;
   const askRemove = { type: "askRemove" } as const;
   const confirmRemove = { type: "confirmRemove" } as const;
   const discardEvent: Trash.Event = { type: "discard", id: state.note, revision: state.revision, recording: 0, asked: 1, now: untimed, storage: true };
@@ -319,13 +320,13 @@ function LinkedNote({ runtime, collection }: { readonly runtime: Runtime; readon
     domain={typeof data?.domain === "string" ? data.domain : URL.parse(page)?.hostname ?? ""}
     clips={clips}
     onBack={close}
-    onVisit={page !== "" && link.can(visitEvent, "Owner") ? () => void link.send(visitEvent, "Owner") : undefined}
+    onVisit={page !== "" && link.can(visitEvent, "Owner") ? () => void link.send(visitEvent, From.owner) : undefined}
     menu={(canAskRemove || canDelete || organised.pin !== undefined) && <Menu>
       <MenuTrigger aria-label="More" className={cn(focusRing, "flex size-13 shrink-0 items-center justify-center rounded-full active:bg-accent")}><Ellipsis aria-hidden className="size-5.5" /></MenuTrigger>
       <MenuContent sideOffset={4} alignOffset={2} className={noteMenuPanel}>
         {organised.pin && <MenuItem className={noteMenuItem} onSelect={organised.pin}><Pin /> {organised.pinned ? "Unpin" : "Pin"}</MenuItem>}
         {organised.pin && (canAskRemove || canDelete) && <div role="separator" className="my-1 border-t border-border" />}
-        {canAskRemove && <MenuItem className={noteMenuItem} destructive onSelect={() => void link.send(askRemove, "Owner")}>Remove source</MenuItem>}
+        {canAskRemove && <MenuItem className={noteMenuItem} destructive onSelect={() => void link.send(askRemove, From.owner)}>Remove source</MenuItem>}
         {canDelete && <MenuItem className={noteMenuItem} destructive onSelect={() => void runtime.runPromise(discardNote(state.note, state.revision, 0))}><Trash2 /> Delete</MenuItem>}
       </MenuContent>
     </Menu>}
@@ -336,7 +337,7 @@ function LinkedNote({ runtime, collection }: { readonly runtime: Runtime; readon
       {state.review.showing && <Alert variant="warn" className="mt-4">Remove web source?
         <div className="mt-2 flex gap-2">
           {close && <Button variant="secondary" onClick={close}>Cancel</Button>}
-          {link.can(confirmRemove, "Owner") && <Button variant="destructive" onClick={() => void link.send(confirmRemove, "Owner")}>Remove</Button>}
+          {link.can(confirmRemove, "Owner") && <Button variant="destructive" onClick={() => void link.send(confirmRemove, From.owner)}>Remove</Button>}
         </div>
       </Alert>}
     </>}
@@ -435,7 +436,7 @@ function VoiceNote({ runtime, collection }: { readonly runtime: Runtime; readonl
   const canDelete = current && note !== undefined && bin.can(discardVoice, "Owner");
   const chooseDestination = (destination: Destination) => {
     const event = { type: "shareText", destination } as const;
-    if (current && voice.can(event, "Owner")) void voice.send(event, "Owner");
+    if (current && voice.can(event, "Owner")) void voice.send(event, From.owner);
   };
   const canPin = current && note !== undefined && voice.can(pin, "Owner");
   const pinWrite = state.part === "Pin" || state.part === "Unpin";
@@ -450,7 +451,7 @@ function VoiceNote({ runtime, collection }: { readonly runtime: Runtime; readonl
   })) : undefined;
   const player = device.canPlay && audio;
   const canPlay = player && current && voice.can(play, "Owner");
-  const toggle = voice.can(stop, "Owner") ? () => void voice.send(stop, "Owner") : canPlay ? () => { review.seekTo(undefined); void voice.send(play, "Owner"); } : undefined;
+  const toggle = voice.can(stop, "Owner") ? () => void voice.send(stop, From.owner) : canPlay ? () => { review.seekTo(undefined); void voice.send(play, From.owner); } : undefined;
   const segments = Array.isArray(data?.segments) ? data.segments : undefined;
   const seek = canPlay && segments !== undefined && segments.length > 0 && saved !== undefined ? (lineIndex: number) => {
     const line = saved.lines[lineIndex];
@@ -459,7 +460,7 @@ function VoiceNote({ runtime, collection }: { readonly runtime: Runtime; readonl
     const event = { type: "play", from } as const;
     if (voice.can(event, "Owner")) {
       review.seekTo(offsetMs);
-      void voice.send(event, "Owner");
+      void voice.send(event, From.owner);
     }
   } : undefined;
   return <VoiceNoteView
@@ -471,40 +472,40 @@ function VoiceNote({ runtime, collection }: { readonly runtime: Runtime; readonl
     actions={saved?.actions}
     lines={lines}
     menu={note !== undefined && <NoteMenu pinned={pinned} triggerRef={moreRef}
-      onPin={canPin ? () => void voice.send(pin, "Owner") : undefined}
-      onShare={current && voice.can(share, "Owner") ? () => void voice.send(share, "Owner") : undefined}
+      onPin={canPin ? () => void voice.send(pin, From.owner) : undefined}
+      onShare={current && voice.can(share, "Owner") ? () => void voice.send(share, From.owner) : undefined}
       onDelete={canDelete ? () => void runtime.runPromise(discardNote(state.note, state.revision, recordingNumber)) : undefined} />}
-    onAskTranscript={canUseTranscript ? () => void voice.send(ask, "Owner") : undefined}
+    onAskTranscript={canUseTranscript ? () => void voice.send(ask, From.owner) : undefined}
     onCopyTranscript={copy}
-    onBack={voice.can(back, "Owner") ? () => void voice.send(back, "Owner") : undefined}
+    onBack={voice.can(back, "Owner") ? () => void voice.send(back, From.owner) : undefined}
     feedback={<>
       <TransferNotice runtime={runtime} />
       {state.shareNotice === "Copied" && <Alert variant="info" className="mt-4">Copied</Alert>}
       {state.shareNotice === "ShareUnavailable" && <Alert variant="warn" className="mt-4">Sharing unavailable</Alert>}
       <NoteSharePanel open={state.sharing && current}
-        close={() => { if (voice.can(closeShare, "Owner")) void voice.send(closeShare, "Owner"); }}
+        close={() => { if (voice.can(closeShare, "Owner")) void voice.send(closeShare, From.owner); }}
         choose={chooseDestination} canSave={!native() || runtime.runSync(NoteDocuments).available}
         restore={() => moreRef.current?.focus({ preventScroll: true })} />
       {canTranscribe && <Button className="mt-4" variant="secondary" onClick={() => generate()}>Generate transcript</Button>}
       {state.listen.status === "Loading" && <div className="mt-4 flex items-center gap-2">
         <Spinner label={native() ? "Transcribing on this phone" : "Transcribing on this computer"} />
         <span className="text-sm text-muted-foreground">Transcribing…</span>
-        {voice.can(cancel, "Owner") && <Button variant="ghost" size="sm" aria-label="Cancel transcription" onClick={() => void voice.send(cancel, "Owner")}>Cancel</Button>}
+        {voice.can(cancel, "Owner") && <Button variant="ghost" size="sm" aria-label="Cancel transcription" onClick={() => void voice.send(cancel, From.owner)}>Cancel</Button>}
       </div>}
       {state.deaf && <Alert variant="warn" className="mt-4">Transcription failed</Alert>}
       {canRetry && <Button className="mt-4" variant="secondary" onClick={() => generate(true)}>Try again</Button>}
-      {pending !== undefined && voice.can(showTranscript, "Owner") && <Button className="mt-4" variant="secondary" onClick={() => void voice.send(showTranscript, "Owner")}>Review transcript</Button>}
+      {pending !== undefined && voice.can(showTranscript, "Owner") && <Button className="mt-4" variant="secondary" onClick={() => void voice.send(showTranscript, From.owner)}>Review transcript</Button>}
       {state.writing.outcome === "Refused" && <Alert variant="warn" className="mt-4">{pinWrite ? "Couldn't update pin" : "Couldn't add transcript"}</Alert>}
       {state.writing.outcome === "Unknown" && <Alert variant="warn" className="mt-4">{pinWrite ? "Pin unconfirmed" : "Transcript unconfirmed"}</Alert>}
       {state.play.status === "Failed" && <Alert variant="warn" className="mt-4">Playback failed</Alert>}
       {state.unconfirmed && <Alert variant="warn" className="mt-4">Couldn't stop playback</Alert>}
-      <Dialog open={pending !== undefined && state.review.showing} onOpenChange={(open) => { if (!open && state.review.showing && voice.can(back, "Owner")) void voice.send(back, "Owner"); }}>
+      <Dialog open={pending !== undefined && state.review.showing} onOpenChange={(open) => { if (!open && state.review.showing && voice.can(back, "Owner")) void voice.send(back, From.owner); }}>
         <DialogContent aria-describedby={undefined}>
           <DialogTitle>Review transcript</DialogTitle>
           <div className="max-h-60 overflow-y-auto whitespace-pre-wrap">{pending?.lines.map((line) => <p key={`${line.at}:${line.t}`} className="mb-2">{line.t}</p>)}</div>
           <div className="flex justify-end gap-2">
-            {voice.can(back, "Owner") && <Button variant="secondary" onClick={() => void voice.send(back, "Owner")}>Cancel</Button>}
-            {voice.can(addTranscript, "Owner") && <Button onClick={() => void voice.send(addTranscript, "Owner")}>Add to note</Button>}
+            {voice.can(back, "Owner") && <Button variant="secondary" onClick={() => void voice.send(back, From.owner)}>Cancel</Button>}
+            {voice.can(addTranscript, "Owner") && <Button onClick={() => void voice.send(addTranscript, From.owner)}>Add to note</Button>}
           </div>
         </DialogContent>
       </Dialog>
@@ -530,7 +531,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   const writer = runtime.runSync(NoteEditor);
   const state = list.state;
   if (state === undefined) return null;
-  const listEvent = (event: Notes.Event) => void list.send(event, "Owner");
+  const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
   const can = (event: Notes.Event) => list.can(event, "Owner");
   const shown = Notes.shown(state).filter((item) => item.id !== hidden);
   const first = shown[0];
@@ -601,7 +602,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const state = list.state;
   const writing = editor.state;
   if (state === undefined || writing === undefined) return <NotesOpening alpha={alpha} />;
-  const listEvent = (event: Notes.Event) => void list.send(event, "Owner");
+  const listEvent = (event: Notes.Event) => void list.send(event, From.owner);
   const can = (event: Notes.Event) => list.can(event, "Owner");
   const over: { readonly key: string; readonly page: ReactNode } | undefined = previous.state?.showing ? { key: "previous", page: <Previous runtime={runtime} /> }
     : bin.state?.showing ? { key: "trash", page: <RecentlyDeleted runtime={runtime} collection={collection} /> }
@@ -614,7 +615,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   if (over === undefined && recorder.state !== undefined && unfinished(recorder.state)) return <Recording runtime={runtime} />;
   if (over === undefined && mic.state?.browserDenied && mic.state.owner === state.owner) {
     return <MicrophoneUnavailable onRecord={() => void runtime.runPromise(record)}
-      onDiscard={() => void mic.send({ type: "closeBrowserDenial" }, "Owner")} />;
+      onDiscard={() => void mic.send({ type: "closeBrowserDenial" }, From.owner)} />;
   }
   const available = Notes.readyForNew(state);
   const draftWaiting = Editor.waiting(writing);
@@ -680,8 +681,8 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
           <MenuTrigger asChild><Button ref={optionsRef} size="icon" variant="ghost" aria-label="Notes options"><Ellipsis /></Button></MenuTrigger>
           <MenuContent align="end" sideOffset={4} alignOffset={2} className={noteMenuPanel}>
             {canSelect && <MenuItem className={notesOption} onSelect={() => listEvent(startSelection)}><ListChecks /> Select</MenuItem>}
-            {canOpenTrash && <MenuItem className={notesOption} onSelect={() => void bin.send(openTrash, "Owner")}><Trash2 /> Recently deleted</MenuItem>}
-            {canShowPrevious && <MenuItem className={notesOption} onSelect={() => void previous.send(showPrevious, "Owner")}><Folder /> Previous notes</MenuItem>}
+            {canOpenTrash && <MenuItem className={notesOption} onSelect={() => void bin.send(openTrash, From.owner)}><Trash2 /> Recently deleted</MenuItem>}
+            {canShowPrevious && <MenuItem className={notesOption} onSelect={() => void previous.send(showPrevious, From.owner)}><Folder /> Previous notes</MenuItem>}
             {canAddFolder && <MenuItem className={notesOption} onSelect={() => { setForm({ op: "AddFolder" }); setFolderName(""); }}><Folder /> New folder</MenuItem>}
             {canRenameFolder && folder && <MenuItem className={notesOption} onSelect={() => { setForm({ op: "RenameFolder", folder }); setFolderName(folder.name); }}>Rename folder</MenuItem>}
             {canRemoveFolder && folder && <MenuItem className={notesOption} onSelect={() => listEvent(folderChange("RemoveFolder", folder.id, ""))}>Delete folder</MenuItem>}
@@ -700,17 +701,17 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
           })}
         </nav>}
         {!selecting && form && <form onSubmit={submit} className="flex flex-wrap items-center gap-2 pb-2">
-          <Input aria-label="Folder name" className="min-w-32 flex-1" value={folderName} maxLength={40} onChange={(event) => setFolderName(event.currentTarget.value)} autoFocus />
+          <Input aria-label="Folder name" placeholder="Folder name" className="min-w-32 flex-1" value={folderName} maxLength={40} onChange={(event) => setFolderName(event.currentTarget.value)} autoFocus />
           <Button type="submit" disabled={!canSubmitFolder}>Save</Button>
           <Button type="button" variant="ghost" onClick={() => { setForm(undefined); optionsRef.current?.focus({ preventScroll: true }); }}>Cancel</Button>
         </form>}
         {draftWaiting && !writing.showing && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-muted p-2">
           <span className="mr-auto text-sm">{writing.unreadable ? "Draft unreadable" : `Unsaved ${waitingTitle?.trim() || "note"}`}</span>
-          {writing.unreadable && hasDocuments && transfer.can(rescueDraft, "Owner") && <Button size="sm" onClick={() => void transfer.send(rescueDraft, "Owner")}>Save out draft</Button>}
-          {editor.can({ type: "askDrop" }, "Owner") && <Button size="sm" variant="secondary" onClick={() => void editor.send({ type: "askDrop" }, "Owner")}>Discard draft</Button>}
-          {writing.dropping && editor.can({ type: "cancelDrop" }, "Owner") && <Button size="sm" variant="secondary" onClick={() => void editor.send({ type: "cancelDrop" }, "Owner")}>Keep draft</Button>}
+          {writing.unreadable && hasDocuments && transfer.can(rescueDraft, "Owner") && <Button size="sm" onClick={() => void transfer.send(rescueDraft, From.owner)}>Save out draft</Button>}
+          {editor.can({ type: "askDrop" }, "Owner") && <Button size="sm" variant="secondary" onClick={() => void editor.send({ type: "askDrop" }, From.owner)}>Discard draft</Button>}
+          {writing.dropping && editor.can({ type: "cancelDrop" }, "Owner") && <Button size="sm" variant="secondary" onClick={() => void editor.send({ type: "cancelDrop" }, From.owner)}>Keep draft</Button>}
           {editor.can({ type: "dropDraft" }, "Owner") && <Button size="sm" variant="destructive" onClick={() => void runtime.runPromise(writer.discard())}>Discard permanently</Button>}
-          {editor.can(reopen, "Owner") && <Button size="sm" onClick={() => void editor.send(reopen, "Owner")}>Reopen</Button>}
+          {editor.can(reopen, "Owner") && <Button size="sm" onClick={() => void editor.send(reopen, From.owner)}>Reopen</Button>}
           {editor.can({ type: "discardDraft" }, "Owner") && <Button size="sm" variant="secondary" onClick={() => void runtime.runPromise(writer.discard())}>Discard</Button>}
         </div>}
         {state.writing.outcome === "Unknown" && <Alert variant="warn" className="mb-2">Change unconfirmed</Alert>}

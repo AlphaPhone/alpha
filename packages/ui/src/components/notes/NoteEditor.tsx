@@ -1,6 +1,6 @@
 import { type ComponentProps, memo, type ReactNode, useId } from "react";
 import { Check, ChevronLeft, Ellipsis, ListChecks, Plus, X } from "lucide-react";
-import { cn, focusRing } from "../../lib/cn.ts";
+import { cn, focusRing, launcherRing } from "../../lib/cn.ts";
 import { dockClearance } from "../../lib/styles.ts";
 
 /** One item of a checklist as the editor shows it. */
@@ -14,7 +14,7 @@ export interface NoteEditorItem {
 }
 
 export type NoteEditorProps = Omit<ComponentProps<"section">, "title"> & {
-  /** The note's title: a `NoteTitle`. What it says names the note, or New note while it says nothing. */
+  /** The note's title: a `NoteTitle`. What it says names the note; a new note's starts blank under the placeholder Title. */
   title: ReactNode;
   /** A text note's words, or a checklist's items. */
   kind: "text" | "list";
@@ -53,12 +53,12 @@ const box = (done: boolean) => cn("flex size-5.5 items-center justify-center rou
 
 /** The title field of a `NoteEditor`. */
 export function NoteTitle({ className, ...props }: ComponentProps<"input">) {
-  return <input aria-label="Title" placeholder="Title" className={cn(focusRing, "w-full rounded-sm border-0 bg-transparent py-1.5 font-display text-3xl leading-serif font-light text-foreground", className)} {...props} />;
+  return <input aria-label="Title" placeholder="Title" className={cn(launcherRing, "w-full rounded-sm border-0 bg-transparent px-2 py-1.5 font-display text-3xl leading-serif font-light text-foreground", className)} {...props} />;
 }
 
 /** The words of a text note in a `NoteEditor`. */
 export function NoteBody({ className, ...props }: ComponentProps<"textarea">) {
-  return <textarea aria-label="Note" placeholder="Note" className={cn(focusRing, dockClearance, "mx-auto min-h-0 w-full max-w-3xl grow touch-pan-y resize-none rounded-sm border-0 bg-transparent px-6 pt-2.5 text-lg leading-message text-foreground", className)} {...props} />;
+  return <textarea aria-label="Note" placeholder="Note" className={cn(launcherRing, dockClearance, "mx-auto min-h-0 w-full max-w-3xl grow touch-pan-y resize-none rounded-sm border-0 bg-transparent px-6 pt-2.5 text-lg leading-message text-foreground", className)} {...props} />;
 }
 
 type ChecklistRowProps = Pick<NoteChecklistProps, "onItem" | "onRemoveItem"> & {
@@ -77,7 +77,7 @@ const ChecklistRow = memo(function ChecklistRow({ id, index, text, done, locked,
       <button type="button" role="checkbox" aria-checked={done} aria-label={`${done ? "Uncheck" : "Check"} ${text}`} disabled={locked} onClick={() => onItem?.(index, { ...at, done: !done })} className={cn(focusRing, "flex size-12 shrink-0 items-center justify-center rounded-full")}>
         <span className={box(done)}><Check aria-hidden className="size-3.75" /></span>
       </button>
-      <input aria-label="Item" value={text} readOnly={locked} onChange={(event) => onItem?.(index, { ...at, text: event.currentTarget.value })} className={cn(focusRing, "h-11.5 min-w-0 grow rounded-sm border-0 bg-transparent px-0.5 text-lg text-foreground", done && "text-muted-foreground line-through")} />
+      <input aria-label="Item" value={text} readOnly={locked} onChange={(event) => onItem?.(index, { ...at, text: event.currentTarget.value })} className={cn(launcherRing, "h-11.5 min-w-0 grow rounded-sm border-0 bg-transparent px-0.5 text-lg text-foreground", done && "text-muted-foreground line-through")} />
       <button type="button" aria-label={`Remove ${text}`} disabled={locked} onClick={() => onRemoveItem?.(index)} className={cn(focusRing, "flex size-12 shrink-0 items-center justify-center rounded-full text-muted-foreground")}>
         <X aria-hidden className="size-4.5" />
       </button>
@@ -108,7 +108,7 @@ export function NoteChecklist({ items, next, locked = false, onItem, onRemoveIte
               onAddItem?.();
             }
           }}
-          className={cn(focusRing, "h-11.5 min-w-0 grow rounded-sm border-0 bg-transparent px-0.5 text-lg text-foreground")}
+          className={cn(launcherRing, "h-11.5 min-w-0 grow rounded-sm border-0 bg-transparent px-0.5 text-lg text-foreground")}
         />
       </div>
     </div>
@@ -133,7 +133,7 @@ export function NoteEditor({ title, kind, body, status, feedback, menu, onFormat
       </div>
       {status && <div role="status" aria-live="polite" className="px-6 pb-1 text-xs text-muted-foreground">{status}</div>}
       {feedback == null ? null : <div className="mx-auto w-full max-w-3xl shrink-0 px-6">{feedback}</div>}
-      <div id={titleId} className="mx-auto w-full max-w-3xl shrink-0 px-6 pt-1">{title}</div>
+      <div id={titleId} className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-1">{title}</div>
       {body}
     </section>
   );

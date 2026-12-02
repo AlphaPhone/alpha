@@ -65,6 +65,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -82,6 +83,7 @@ public final class AlphaCorePluginDispatch {
     private static final long SYNC_DISPATCH_TIMEOUT_MS = 25_000L;
     private static final Pattern DELETION_ID = Pattern.compile("[A-Za-z0-9_-]{1,128}");
     private static final Set<Consumer<JSONObject>> localLlmProgressListeners = new CopyOnWriteArraySet<>();
+    private static final AtomicInteger observedSignInSequence = new AtomicInteger();
 
     private AlphaCorePluginDispatch() {}
 
@@ -156,6 +158,18 @@ public final class AlphaCorePluginDispatch {
         return out;
     }
 
+    /** Builds a schema-valid synthetic {@code signInSettled} receipt for a device custody announcement. */
+    static JSONObject observedSignInReceipt(String credentialId) throws JSONException {
+        if (credentialId == null || credentialId.isBlank()) return null;
+        int seq = observedSignInSequence.updateAndGet(current -> current >= Integer.MAX_VALUE ? 1 : current + 1);
+        return new JSONObject()
+            .put("request", seq)
+            .put("attempt", seq)
+            .put("verdict", "signed-in-as")
+            .put("credentialId", credentialId)
+            .put("google", "not-requested");
+    }
+
     /** Subscribes to live device credential custody updates and emits {@code signInSettled} payloads. */
     public static AutoCloseable observeSignIn(Context context, Consumer<JSONObject> onSettled) {
         Context appContext = context.getApplicationContext();
@@ -164,17 +178,15 @@ public final class AlphaCorePluginDispatch {
             if (notice instanceof Notice.Announce) {
                 CredentialReader.Credential current = reader.current();
                 if (current == null) return;
-                JSONObject receipt = new JSONObject();
+                JSONObject receipt;
                 try {
-                    receipt.put("request", 0)
-                        .put("attempt", 0)
-                        .put("verdict", "signed-in-as")
-                        .put("credentialId", current.credentialId())
-                        .put("google", "none");
+                    receipt = observedSignInReceipt(current.credentialId());
                 } catch (JSONException ignored) {
                     return;
                 }
-                onSettled.accept(receipt);
+                if (receipt != null) {
+                    onSettled.accept(receipt);
+                }
             }
         });
         return sub::close;

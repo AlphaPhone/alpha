@@ -64,6 +64,7 @@ import { CommsTarget, type CommsTargetServices } from "../comms/ui.tsx";
 import { CommsBriefing, commsViewOf } from "../comms/index.vibe";
 import { wordsOf } from "./words.ts";
 import { type DictationKeyboard, useTalkKeyboard } from "../voice/useTalkKeyboard.ts";
+import { From } from "../runtime/index.vibe";
 
 export interface AssistantProps {
   runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail, unknown>;
@@ -467,7 +468,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const { send: sendComposer } = composer;
   const type = useCallback((text: string) => {
     if (subject !== undefined) {
-      void sendComms({ type: "requestTyped", about: subject, request: text }, "Owner");
+      void sendComms({ type: "requestTyped", about: subject, request: text }, From.owner);
       return;
     }
     board.type(text);

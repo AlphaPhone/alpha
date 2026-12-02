@@ -103,6 +103,28 @@ pure def lawSlackBrowserCancelRetiresOnlyItsOpening(pending: SlackBrowserPending
   else slackBrowserAfterCancel(pending, sameOpening) == pending
 ```
 
+### When Slack hands its sign-in to Slack's own app, the launcher opens the waiting consent again once
+
+Slack's sign-in in the phone's browser can end on a page that hands the
+session to Slack's own app through a `slack:` link instead of going on to
+the consent. The launcher takes that link. It reads nothing from it and
+keeps nothing of it. While a consent waits, the launcher opens that same
+consent again in the browser, which is now signed in, so the owner
+approves Alpha there and its return brings them back to Slack in Alpha. It
+does so once for each consent, so a page that keeps handing off cannot
+send the owner round in a loop; a second hand-off, or one with no consent
+waiting, brings Alpha to the front. A hand-off settles no attempt and
+starts none.
+
+```quint
+pure def slackHandoffReopens(pending: SlackBrowserPending, reopened: bool): bool =
+  pending.awaiting and pending.surface != UnknownSlackSurface and not(reopened)
+
+pure def lawSlackHandoffReopensOnlyAWaitingConsentOnce(pending: SlackBrowserPending, reopened: bool): bool =
+  (slackHandoffReopens(pending, reopened) implies (pending.awaiting and not(reopened)))
+    and not(slackHandoffReopens(pending, true))
+```
+
 ### The web return offers to reopen Alpha without carrying the sign-in
 
 An HTTPS return reached by a browser page can open Alpha on Android through
@@ -157,6 +179,52 @@ pure def lawSlackSearchWaitsForTypingOnlyWhenTyped(query: str): bool =
   (query == "" implies slackSearchWait(query) == 0) and (query != "" implies slackSearchWait(query) == R::typingPause)
 ```
 
+## Story: Know who a message mentions
+
+> As the owner, I want a person a Slack message mentions to read as their
+> name with their picture, and to open who they are from it.
+
+### A mention reads as the person the workspace's directory names, as the label Slack gave it until then, and never as their member id; only a person the directory found opens a profile
+
+Slack writes a mention as the member's id, sometimes with a label. A
+mention reads as the name the agent's directory of that workspace gives,
+with the person's picture where the directory has one and their initials
+where it has none; no other mention shows a picture. A mention the
+directory has not named reads as the label Slack wrote with it, and
+without one as a mention still being looked up until the directory
+answers, then as an unknown member if it does not know them. Tapping a
+mention the directory found opens that person's profile: their picture,
+their name and handle, and, unless the owner is already in their direct
+conversation, a way to message them directly. No other mention opens
+anything. A message the owner edits reads its mentions the same way in the
+composer, and keeps them as mentions when it is saved.
+
+```quint
+type SlackMentionReads = SlackMentionNamed | SlackMentionLabelled | SlackMentionLooking | SlackMentionUnknown
+pure def slackMentionReads(answered: bool, found: bool, labelled: bool): SlackMentionReads =
+  if (answered and found) SlackMentionNamed
+  else if (labelled) SlackMentionLabelled
+  else if (answered) SlackMentionUnknown
+  else SlackMentionLooking
+pure def slackMentionOpensProfile(answered: bool, found: bool): bool = answered and found
+pure def lawSlackMentionNamedExactlyWhenItOpensAProfile(answered: bool, found: bool, labelled: bool): bool =
+  (slackMentionReads(answered, found, labelled) == SlackMentionNamed) == slackMentionOpensProfile(answered, found)
+```
+
+### The phone asks the agent's directory about each member a shown message mentions once per workspace, and keeps its answer
+
+Each conversation, thread and search result the screen shows names the
+members it mentions. The phone asks the directory of that workspace about
+each one it has not asked about yet, one at a time, and keeps what the
+directory answered under that workspace, so a member mentioned again, in
+any conversation of it, reads at once. An ask that gets no answer is asked again the next time
+a message mentions that member.
+
+```quint
+pure def slackAsksDirectory(asked: bool): bool = not(asked)
+pure def slackAskedAfter(asked: bool, answered: bool): bool = asked and answered
+```
+
 ## Story: Open Slack from its notice
 
 > As the owner, when I tap a Slack notice I want Slack to open on what it
@@ -173,7 +241,7 @@ and opens the conversation, and its thread when the notice names one, as
 the owner would from the list, which reads it. A draft's notice, or one
 of a workspace the agent no longer holds, closes what was open and shows
 the list, above which every draft waiting for the owner's approval is
-shown.
+shown. A tap that started Alpha opens the same once Slack can be shown.
 
 ```quint
 type SlackNoticeOpens = SlackOpensList | SlackOpensConversation | SlackOpensThread

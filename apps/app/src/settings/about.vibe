@@ -3,9 +3,10 @@ import * as Developer from "../../gen/app__settings__developer.effect.vibe"
 import * as Licences from "../../gen/app__settings__licences.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import * as Pages from "../../gen/app__settings.effect.vibe"
-import { appVersion, Device, native, type PhoneReport, type Problem, SystemSettings, VoiceBridge } from "../platform/index.vibe"
+import { appVersion, Device, isIOS, native, type PhoneReport, type Problem, SystemSettings, VoiceBridge } from "../platform/index.vibe"
 import { type Job, answer, due, following, reacting, run, stop, together, untimed, type Shelf, createShelf, Time } from "../runtime/index.vibe"
 import { development } from "./build.ts"
+import { From } from "../runtime/index.vibe"
 
 module web {
   let activeDownloadUrl: string | undefined
@@ -152,7 +153,7 @@ function talkOf(answer: unknown) {
  * The support report: only the fields Alpha allows, each of a strict shape, and anything else left out, never
  * scrubbed. What the host says about its build is untrusted; Alpha's own roles say only whether Alpha holds them.
  */
-export function reportOf(input: { readonly at: number; readonly native: boolean; readonly facts: unknown; readonly phone: PhoneReport; readonly problems: ReadonlyArray<Problem>; readonly talk: unknown }) {
+export function reportOf(input: { readonly at: number; readonly native: boolean; readonly ios?: boolean; readonly facts: unknown; readonly phone: PhoneReport; readonly problems: ReadonlyArray<Problem>; readonly talk: unknown }) {
   const facts: Record<string, unknown> = typeof input.facts === "object" && input.facts !== null ? { ...input.facts } : {}
   const text = (value: unknown, shape: RegExp) => (typeof value === "string" && shape.test(value) ? value : undefined)
   const whole = (value: unknown, below: number) => (typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value < below ? value : undefined)
@@ -163,7 +164,7 @@ export function reportOf(input: { readonly at: number; readonly native: boolean;
   return {
     format: "alpha-diagnostics/v1",
     generatedAt: new Date(input.at).toISOString(),
-    platform: input.native ? "android" : "web",
+    platform: input.ios ? "ios" : input.native ? "android" : "web",
     app: {
       version: text(version, shapes.version) ?? text(app, shapes.version) ?? null, versionCode: whole(facts.versionCode, 2 ** 31),
       variant: text(facts.variant, shapes.variant), buildType: text(facts.buildType, shapes.buildType), mode, testMocks: development(),
@@ -189,6 +190,7 @@ effect function exported(exporting: number): Developer.Event!!(SystemSettings | 
   const report = reportOf({
     at: try (try Time).now(),
     native: native(),
+    ios: isIOS(),
     facts: Option.getOrUndefined(try device.buildFacts()),
     phone: try system.report(),
     problems: Option.getOrElse(logged, () => []),
@@ -200,7 +202,7 @@ effect function exported(exporting: number): Developer.Event!!(SystemSettings | 
 
 // spec/app/settings/developer.md, "Saved data that cannot be read is listed, and each such store is handed to its owner to recover"
 const recoverPreferences = effect {
-  try ignore((try Prefs.Machine).send({ type: "recover", at: untimed }, "Owner"))
+  try ignore((try Prefs.Machine).send({ type: "recover", at: untimed }, From.owner))
 }
 
 function carryDeveloper(fx: Developer.Effect): Job<Developer.Event, SystemSettings | Device | Time | VoiceBridge | Prefs.Machine | Developer.Machine, []> {

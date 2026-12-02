@@ -171,10 +171,12 @@ pure def stepARowIsTheOneNoted(before: Focus, via: str, after: Focus): bool =
 pure def sometimesARowGetsFocusBack(f: Focus): bool = f.lastRow != ""
 ```
 
-### Home's tiles and cards show a focus ring only while the owner moves by keyboard; every other control, a field above all, shows its ring whenever it has focus
+### Home's tiles and cards and a note's writing show a focus ring only while the owner moves by keyboard; every other control, a field in a box above all, shows its ring whenever it has focus
 
 A Tab or an arrow key starts moving by keyboard and a press ends it. Home's
-cards are launchers like its tiles. Home's first control is its first app,
+cards are launchers like its tiles. A note's title, words and checklist items
+are written on the page itself, with no box around them, so a tap into them
+shows no ring either. Home's first control is its first app,
 not a card, since the cards come and go as their areas read; it takes focus
 without scrolling.
 

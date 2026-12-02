@@ -46,7 +46,7 @@ function readingsIn(zones: Iterable<string>, minuteNow: number, hour24: boolean,
   return readings;
 }
 
-/** The Add city sheet: its search and the cities that match, each with its time now; a key typed redraws only this. */
+/** The Add city sheet: its search and the cities that match, each with its time now; a key typed redraws only this, and it unmounts on close so the search starts empty. */
 function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, onAdd, onClose }: WorldClockTabProps & {
   readonly cities: ReadonlyArray<number>;
   readonly minuteNow: number;
@@ -66,23 +66,27 @@ function CityPicker({ runtime, cities, minuteNow, hour24, hostZone, hostRef, onA
       <SheetContent title="Add city">
         <div className="flex flex-col gap-3 py-1">
           <SearchField aria-label="Search cities" placeholder="Search cities" value={query} onValueChange={setQuery} />
-          <ListGroup>
-            {matches.map((entry) => {
-              const pinned = cities.includes(entry.id);
-              const reading = readings.get(entry.timeZone);
-              const canAdd = !pinned && world.can({ type: "addCity", cityId: entry.id });
-              return (
-                <ListRow
-                  key={entry.id}
-                  title={entry.city}
-                  detail={`${entry.region} · ${reading ? reading.offsetLabel : entry.timeZone}`}
-                  trailing={pinned ? "Added" : reading ? `${reading.time}${reading.period ? ` ${reading.period}` : ""}` : undefined}
-                  disabled={!canAdd}
-                  onClick={() => onAdd(entry.id)}
-                />
-              );
-            })}
-          </ListGroup>
+          {matches.length === 0 ? (
+            <p role="status" className="px-4 py-6 text-center text-sm text-muted-foreground">No matching cities</p>
+          ) : (
+            <ListGroup>
+              {matches.map((entry) => {
+                const pinned = cities.includes(entry.id);
+                const reading = readings.get(entry.timeZone);
+                const canAdd = !pinned && world.can({ type: "addCity", cityId: entry.id });
+                return (
+                  <ListRow
+                    key={entry.id}
+                    title={entry.city}
+                    detail={`${entry.region} · ${reading ? reading.offsetLabel : entry.timeZone}`}
+                    trailing={pinned ? "Added" : reading ? `${reading.time}${reading.period ? ` ${reading.period}` : ""}` : undefined}
+                    disabled={!canAdd}
+                    onClick={() => onAdd(entry.id)}
+                  />
+                );
+              })}
+            </ListGroup>
+          )}
         </div>
       </SheetContent>
     </Sheet>

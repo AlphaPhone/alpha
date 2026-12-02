@@ -1,6 +1,6 @@
 // spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/index.md, "Story: Select photos"; spec/app/photos/index.md, "Story: Change albums from what I am looking at"; spec/app/photos/albums.md, "Story: Keep albums"; spec/app/photos/changes.md, "Story: Change many photos at once"; spec/app/photos/index.md, "The chooser takes only a JPEG, PNG or WebP of at most 16 MB"
 import { Effect } from "effect";
-import { Camera, ChevronLeft, ChevronRight, Ellipsis, Folder, Heart, Image, Images, ListChecks, Pencil, Plus, Search, Share2, Trash2, Video, X } from "lucide-react";
+import { Camera, ChevronLeft, ChevronRight, Ellipsis, Folder, Heart, Image, Images, ListChecks, Pencil, Plus, Search, Share2, Sparkles, Trash2, Video, X } from "lucide-react";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, AppHeader, Button, Chip, ConfirmDialog, Dialog, DialogContent, DialogTitle, EmptyState, Input, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Spinner, cn, dockClearance } from "@repo/ui";
 import { useMachine as useLibrary } from "../../gen/app__photos.react.ts";
@@ -21,7 +21,7 @@ import { MediaGrid, startOfDay } from "./Grid.tsx";
 import { MediaViewer } from "./Viewer.tsx";
 import type { agentPhotos } from "./agent.vibe";
 import { consumeImageChoice, importImageChoice, openCameraAlbum, PhotoChooser, type library } from "./photos.vibe";
-import { native, renderBrowserPhoto, type BrowserEditFrame } from "../platform/index.vibe";
+import { isIOS, native, renderBrowserPhoto, type BrowserEditFrame } from "../platform/index.vibe";
 import type { trash } from "./trash.vibe";
 import type { viewer } from "./viewer.vibe";
 import type { Layer } from "effect";
@@ -30,8 +30,12 @@ import { scanSelectedImage, type imageScan } from "../files/scan.vibe";
 import { useMachine as useScan } from "../../gen/app__files__scan.react.ts";
 import { AppBack } from "../shell/ui.tsx";
 import { launcherFirstHeader, launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
+import { useMachine as useMemoryGraph } from "../../gen/app__photos__memoryGraph.react.ts";
+import type { memoryGraph } from "./memoryGraph.vibe";
+import { PhotoGraphPanel } from "./PhotoGraphPanel.tsx";
+import { From } from "../runtime/index.vibe";
 
-type PhotosRuntime = Layer.Success<typeof agentPhotos> | Layer.Success<typeof library> | Layer.Success<typeof viewer> | Layer.Success<typeof trash> | Layer.Success<typeof imageScan> | Resident;
+type PhotosRuntime = Layer.Success<typeof agentPhotos> | Layer.Success<typeof library> | Layer.Success<typeof viewer> | Layer.Success<typeof trash> | Layer.Success<typeof imageScan> | Layer.Success<typeof memoryGraph> | Resident;
 
 interface Tool {
   readonly icon: ReactNode;
@@ -172,6 +176,51 @@ function ImageChoice({ runtime, choice, canScan, close, focusTools }: ImageChoic
   </Dialog>;
 }
 
+function PhotosSectionTabs({
+  activeTab,
+  memoryOpen,
+  memoryAvailable,
+  hasPrompts,
+  onSelectTab,
+  onOpenMemory,
+}: {
+  readonly activeTab: "Library" | "Albums";
+  readonly memoryOpen: boolean;
+  readonly memoryAvailable: boolean;
+  readonly hasPrompts: boolean;
+  readonly onSelectTab: (tab: "Library" | "Albums") => void;
+  readonly onOpenMemory: () => void;
+}) {
+  return (
+    <div role="group" aria-label="Photos sections" className={cn("mx-4 flex shrink-0 gap-0.75 rounded-segment bg-secondary p-1", activeTab === "Library" && !memoryOpen && !hasPrompts ? "mb-6" : "mb-3")}>
+      {([{ tab: "Library", icon: <Images /> }, { tab: "Albums", icon: <Folder /> }] as const).map(({ tab, icon }) => (
+        <button
+          key={tab}
+          type="button"
+          className={cn("flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-segment-option px-3 py-2 text-sm leading-tight font-semibold transition-colors duration-base focus-visible:outline-focus focus-visible:outline-offset-focus [&_svg]:size-4.5",
+            !memoryOpen && activeTab === tab ? "bg-foreground text-background" : "text-foreground")}
+          aria-pressed={!memoryOpen && activeTab === tab}
+          onClick={() => onSelectTab(tab)}
+        >
+          {icon}<span>{tab}</span>
+        </button>
+      ))}
+      {memoryAvailable && (
+        <button
+          key="Memory"
+          type="button"
+          className={cn("flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-segment-option px-3 py-2 text-sm leading-tight font-semibold transition-colors duration-base focus-visible:outline-focus focus-visible:outline-offset-focus [&_svg]:size-4.5",
+            memoryOpen ? "bg-foreground text-background" : "text-foreground")}
+          aria-pressed={memoryOpen}
+          onClick={onOpenMemory}
+        >
+          <Sparkles /><span>Memory</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
 type Library = ReturnType<typeof useLibrary>;
 type Bin = ReturnType<typeof useTrash>;
 type Opener = Pick<ReturnType<typeof useViewer>, "can" | "send">;
@@ -212,23 +261,23 @@ function useGridActions({ library, trash, viewer, inTrash, selection, ids, secur
   const { can: libraryCan, send: librarySend } = library;
   const { can: trashCan, send: trashSend } = trash;
   const { can: viewerCan, send: viewerSend } = viewer;
-  const talk = useCallback((event: Event) => { if (libraryCan(event, "Owner")) void librarySend(event, "Owner"); }, [libraryCan, librarySend]);
-  const binTalk = useCallback((event: TrashEvent) => { if (trashCan(event, "Owner")) void trashSend(event, "Owner"); }, [trashCan, trashSend]);
+  const talk = useCallback((event: Event) => { if (libraryCan(event, "Owner")) void librarySend(event, From.owner); }, [libraryCan, librarySend]);
+  const binTalk = useCallback((event: TrashEvent) => { if (trashCan(event, "Owner")) void trashSend(event, From.owner); }, [trashCan, trashSend]);
   const open = useCallback((number: number) => {
     if (selection) {
       if (inTrash) binTalk({ type: "toggle", photo: number }); else talk({ type: "toggle", photo: number });
       return;
     }
     const event = { type: "openItem" as const, photo: number, listed: ids.includes(number), secure, only: [...secureItems], reviewing: false, origin: "LibraryItem" as const };
-    if (viewerCan(event, "Owner")) void viewerSend(event, "Owner");
+    if (viewerCan(event, "Owner")) void viewerSend(event, From.owner);
   }, [selection, inTrash, ids, secure, secureItems, talk, binTalk, viewerCan, viewerSend]);
   const startSelect = useCallback(async (photo: number): Promise<boolean> => {
     if (inTrash) {
-      const sent = await trashSend({ type: "startSelect" }, "Owner");
-      return sent._tag === "Success" && (await trashSend({ type: "toggle", photo }, "Owner"))._tag === "Success";
+      const sent = await trashSend({ type: "startSelect" }, From.owner);
+      return sent._tag === "Success" && (await trashSend({ type: "toggle", photo }, From.owner))._tag === "Success";
     }
-    const sent = await librarySend({ type: "startSelect" }, "Owner");
-    return sent._tag === "Success" && (await librarySend({ type: "toggle", photo }, "Owner"))._tag === "Success";
+    const sent = await librarySend({ type: "startSelect" }, From.owner);
+    return sent._tag === "Success" && (await librarySend({ type: "toggle", photo }, From.owner))._tag === "Success";
   }, [inTrash, trashSend, librarySend]);
   const startWith = useCallback((photo: number) => { void startSelect(photo); }, [startSelect]);
   const more = useCallback(() => inTrash ? binTalk({ type: "loadMore" }) : talk({ type: "loadMore" }), [inTrash, talk, binTalk]);
@@ -244,6 +293,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const fromCamera = useShell(alpha.runtime, cameraBehindPhotos).state;
   const agent = useAgent(runtime);
   const scan = useScan(runtime);
+  const photoGraph = useMemoryGraph(runtime);
+  const [memoryOpen, setMemoryOpen] = useState(() => isIOS());
   const scanInputRef = useRef<HTMLInputElement>(null);
   const scanPicker = useCallback((node: HTMLInputElement | null) => {
     scanInputRef.current = node;
@@ -298,10 +349,10 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const select = (photo: number): Promise<boolean> => canStart ? startSelect(photo) : Promise.resolve(false);
   const viewerSelection = async (kind: "add" | "recover" | "delete") => {
     if (!ids.includes(opened) || !viewer.can({ type: "close" }, "Owner")) return;
-    const closed = await viewer.send({ type: "close" }, "Owner");
+    const closed = await viewer.send({ type: "close" }, From.owner);
     if (closed._tag !== "Success" || !await select(opened)) return;
-    if (kind === "add") void library.send({ type: "chooseAlbum" }, "Owner");
-    else void trash.send({ type: kind === "recover" ? "recoverSelected" : "deleteForever" }, "Owner");
+    if (kind === "add") void library.send({ type: "chooseAlbum" }, From.owner);
+    else void trash.send({ type: kind === "recover" ? "recoverSelected" : "deleteForever" }, From.owner);
   };
   const actions: Tool[] = [];
   const menu: Tool[] = [];
@@ -345,10 +396,12 @@ export function Photos({ runtime, alpha }: PhotosProps) {
     : request?.change === "Share" ? "Share photos?"
     : request?.change === "Unfavorite" ? "Remove from Favorites?" : "Favorite photos?";
   const accessPrompts: Array<{ readonly label: string; readonly event: Event }> = [];
-  if (owner({ type: "askAccess" })) accessPrompts.push({ label: "Allow access", event: { type: "askAccess" } });
-  if (owner({ type: "pickItems" })) accessPrompts.push({ label: "Choose items or allow all", event: { type: "pickItems" } });
-  if (owner({ type: "openSettings" })) {
-    accessPrompts.push({ label: state.access.grant === "Limited" ? "Allow all photos" : "Open settings", event: { type: "openSettings" } });
+  if (!isIOS()) {
+    if (owner({ type: "askAccess" })) accessPrompts.push({ label: "Allow access", event: { type: "askAccess" } });
+    if (owner({ type: "pickItems" })) accessPrompts.push({ label: "Choose items or allow all", event: { type: "pickItems" } });
+    if (owner({ type: "openSettings" })) {
+      accessPrompts.push({ label: state.access.grant === "Limited" ? "Allow all photos" : "Open settings", event: { type: "openSettings" } });
+    }
   }
   const customAlbumRows = [...content.albums].flatMap(([number, card]) => card.owned && owner({ type: "addTo", album: number })
     ? [<ListRow key={number} title={card.title} leading={<Folder />} onClick={() => talk({ type: "addTo", album: number })} />] : []);
@@ -379,13 +432,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
       <Scan runtime={runtime} alpha={alpha} />
       <div key={album ? `album-${state.album}` : "photos"} inert={opened !== 0} aria-hidden={opened !== 0 || undefined} className={cn("flex min-h-0 flex-1 flex-col", launcherTop, album && "motion-safe:animate-rise")} data-alpha-subview="photos-list">
         {header}
-        {!selection && !inTrash && !album && (owner({ type: "showTab", tab: "Library" }) || owner({ type: "showTab", tab: "Albums" })) &&
-          <div role="group" aria-label="Photos sections" className={cn("mx-4 flex shrink-0 gap-0.75 rounded-segment bg-secondary p-1", state.tab === "Library" && accessPrompts.length === 0 ? "mb-6" : "mb-3")}>
-            {([{ tab: "Library", icon: <Images /> }, { tab: "Albums", icon: <Folder /> }] as const).map(({ tab, icon }) => <button key={tab} type="button"
-              className={cn("flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-segment-option px-3 py-2 text-sm leading-tight font-semibold transition-colors duration-base focus-visible:outline-focus focus-visible:outline-offset-focus [&_svg]:size-4.5",
-                state.tab === tab ? "bg-foreground text-background" : "text-foreground")} aria-pressed={state.tab === tab}
-              onClick={() => talk({ type: "showTab", tab })}>{icon}<span>{tab}</span></button>)}
-          </div>}
+        {!selection && !inTrash && !album && (owner({ type: "showTab", tab: "Library" }) || owner({ type: "showTab", tab: "Albums" }) || Boolean(photoGraph.state?.available)) && <PhotosSectionTabs activeTab={state.tab} memoryOpen={memoryOpen} memoryAvailable={Boolean(photoGraph.state?.available)} hasPrompts={accessPrompts.length > 0} onSelectTab={(tab) => { setMemoryOpen(false); talk({ type: "showTab", tab }); }} onOpenMemory={() => setMemoryOpen(true)} />}
+        {memoryOpen && photoGraph.state?.available ? <PhotoGraphPanel runtime={runtime} /> : <>
         {!inTrash && !selection && !album && !browser && state.tab === "Library" && accessPrompts.map(({ label, event }) => (
           <Button key={label} variant="secondary" aria-label={label} className="mx-4 mb-2 justify-start rounded-xl px-4" onClick={() => talk(event)}>
             <Image className="shrink-0 text-alpha" />{label}<ChevronRight className="ms-auto size-4.5 shrink-0 text-muted-foreground" />
@@ -430,11 +478,12 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         {actions.length > 0 && <ToolBar tools={actions} />}
         {!inTrash && owner({ type: "cancelRun" }) && <div className={cn("flex shrink-0 justify-center pt-2", dockClearance)}><Button variant="secondary" onClick={() => talk({ type: "cancelRun" })}>Stop</Button></div>}
         {inTrash && binOwner({ type: "cancelRecovery" }) && <div className={cn("flex shrink-0 justify-center pt-2", dockClearance)}><Button variant="secondary" onClick={() => binTalk({ type: "cancelRecovery" })}>Stop recovery</Button></div>}
+        </>}
       </div>
       <ConfirmDialog open={request !== undefined} title={reviewTitle}
         confirmLabel={request?.change === "Share" ? "Share" : "Confirm"} destructive={request?.change === "Trash"}
-        onConfirm={() => { const event = { type: "confirm", revision: state.revision } as const; if (agent.can(event, "Owner")) void agent.send(event, "Owner"); }}
-        onCancel={() => { if (agent.can({ type: "decline" }, "Owner")) void agent.send({ type: "decline" }, "Owner"); }}>
+        onConfirm={() => { const event = { type: "confirm", revision: state.revision } as const; if (agent.can(event, "Owner")) void agent.send(event, From.owner); }}
+        onCancel={() => { if (agent.can({ type: "decline" }, "Owner")) void agent.send({ type: "decline" }, From.owner); }}>
         {request !== undefined && <span className="flex flex-col gap-1">
           <span>{request.items.length} {request.items.length === 1 ? "item" : "items"}</span>
           <span className="max-h-28 overflow-y-auto">{request.items.map((number) => content.rows.get(number)?.item.name ?? "Photo").join(" · ")}</span>

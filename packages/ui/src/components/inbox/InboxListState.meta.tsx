@@ -11,6 +11,7 @@ export const meta: ComponentMeta<InboxListStateProps> = {
     "Search prompt": { kind: "searchPrompt", onAction: undefined },
     "No matches": { kind: "noResults", onAction: undefined },
     Checking: { kind: "checking", onAction: undefined },
+    "Lease needed": { kind: "leaseNeeded" },
     "Not connected": { kind: "notConnected" },
     "Needs access": { kind: "needsAccess" },
     "Spam unavailable": { kind: "unavailable", onAction: undefined },
@@ -19,9 +20,11 @@ export const meta: ComponentMeta<InboxListStateProps> = {
   },
   play: {
     Default: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
+      onAction.mockClear();
       const canvas = within(canvasElement);
-      await expect(canvas.getByText("Connect Eliza Cloud")).toBeVisible();
-      await expect(canvas.queryByRole("button")).toBeNull();
+      await expect(canvas.getByText("Sign in to Alpha")).toBeVisible();
+      await userEvent.click(canvas.getByRole("button", { name: "Sign in" }));
+      await expect(onAction.mock.calls.length).toBe(1);
     },
     "Not connected": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       onAction.mockClear();

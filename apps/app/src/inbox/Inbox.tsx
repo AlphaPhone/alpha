@@ -53,6 +53,7 @@ import { AttachmentPreviews, canPreviewAttachment, canSaveAttachment } from "./a
 import { InboxAttachmentFiles } from "../platform/index.vibe";
 import type { Telephony } from "../platform/index.vibe";
 import { ThreadPages } from "./thread.vibe";
+import { From } from "../runtime/index.vibe";
 
 export interface InboxProps {
   /** Provides the list, the message open and its marks, the changes, the shell, Mail, which holds what Gmail said, and the phone's sign-in for mail. */
@@ -108,7 +109,8 @@ const senderAddress = (from: string) => /<([^>]+)>/u.exec(from)?.[1] ?? from;
 
 /** Why the list has nothing to show, as the list's state says it, else that the accounts are being checked or could not be; none where it has rows to show or is reading. */
 function emptyOf(s: Mailbox): InboxListStateKind | undefined {
-  if (!s.signedIn || s.failure === "LeaseNeeded") return "signedOut";
+  if (!s.signedIn) return "signedOut";
+  if (s.failure === "LeaseNeeded") return "leaseNeeded";
   if (s.accounts.status === "Loaded" && s.selected.account === 0 && s.connected.length === 0) return "notConnected";
   if (s.accounts.status === "Loaded" && s.selected.account !== 0 && !readable(s)) return "needsAccess";
   if (readable(s) && !searchableIn(s.selected.folder, s)) return "unavailable";
@@ -121,7 +123,8 @@ function emptyOf(s: Mailbox): InboxListStateKind | undefined {
 
 /** What the list tells the owner above its messages, most pressing first. */
 function noticeOf(s: Mailbox): InboxNoticeKind | undefined {
-  if (s.failure === "Revoked" || s.failure === "LeaseNeeded") return "reconnect";
+  if (s.failure === "Revoked") return "reconnect";
+  if (s.failure === "LeaseNeeded") return "leaseNeeded";
   if (s.list.status === "Failed" && s.pages > 0) return s.failure === "Offline" ? "offline" : "unreachable";
   if (s.saved) return "savedList";
   if (s.doubtful) return "listOutOfDate";
@@ -178,7 +181,7 @@ function useRowActions({ runtime, remote, openingRowRef, onUnopened, list: { can
       swipe: () => void send({ type: "swipe", message: number }).then((applied) => {
         if (applied._tag !== "Success") return;
         const archive = changeOf(applied.value.state, "Archive", [number], revisionOf(card));
-        if (changeable(archive, "Owner")) void change(archive, "Owner");
+        if (changeable(archive, "Owner")) void change(archive, From.owner);
       }),
     };
   }, [runtime, remote, openingRowRef, onUnopened, can, send, openable, show, changeable, change]);
@@ -207,7 +210,7 @@ function ChangeReview({ runtime, list, cards, selecting = false }: { runtime: Ru
   const restoring = () => {
     if (state.attempt.outcome !== "Confirmed" || (state.kind !== "Archive" && state.kind !== "Trash")) return undefined;
     const event = changeOf(list, state.kind === "Archive" ? "Unarchive" : "Untrash", state.messages, revisionOf(cards(state.messages[0] ?? 0)));
-    return can(event, "Owner") ? () => void send(event, "Owner") : undefined;
+    return can(event, "Owner") ? () => void send(event, From.owner) : undefined;
   };
   return (
     <>
@@ -219,11 +222,11 @@ function ChangeReview({ runtime, list, cards, selecting = false }: { runtime: Ru
           return { id: String(message), sender: senderName(card?.from ?? ""), subject: card?.subject ?? "" };
         })}
         changed={state.changed}
-        onConfirm={can(confirm, "Owner") ? () => void send(confirm, "Owner").then(() => {
+        onConfirm={can(confirm, "Owner") ? () => void send(confirm, From.owner).then(() => {
           if (!checksSelection(state.kind) && listed.can({ type: "held" })) void listed.send({ type: "held" });
         }) : undefined}
         onCancel={() => {
-          if (can(cancel, "Owner")) void send(cancel, "Owner");
+          if (can(cancel, "Owner")) void send(cancel, From.owner);
           if (!selecting) {
             for (const message of state.messages) {
               if (listed.can({ type: "unchoose", message })) void listed.send({ type: "unchoose", message });
@@ -231,7 +234,7 @@ function ChangeReview({ runtime, list, cards, selecting = false }: { runtime: Ru
           }
         }}
       />
-      <ToastRegion>{toastOf(state, operation, can(undo, "Owner") ? () => void send(undo, "Owner") : restoring(), can(dismiss, "Owner") ? () => void send(dismiss, "Owner") : undefined)}</ToastRegion>
+      <ToastRegion>{toastOf(state, operation, can(undo, "Owner") ? () => void send(undo, From.owner) : restoring(), can(dismiss, "Owner") ? () => void send(dismiss, From.owner) : undefined)}</ToastRegion>
     </>
   );
 }
@@ -260,7 +263,7 @@ function EarlierSend({ runtime }: { runtime: Runtime }) {
   const told = outcome === "Sent" ? "sending" : outcome === "Confirmed" ? "sent" : outcome === "Refused" ? "refused" : outcome === "Unknown" && !state.noticed ? "unknown" : undefined;
   if (told === undefined) return null;
   const dismiss = { type: "dismissOutcome" } as const;
-  return <InboxSendOutcome earlier outcome={told} onDismiss={can(dismiss, "Owner") ? () => void send(dismiss, "Owner") : undefined} />;
+  return <InboxSendOutcome earlier outcome={told} onDismiss={can(dismiss, "Owner") ? () => void send(dismiss, From.owner) : undefined} />;
 }
 
 type LinkReview = (at: number, facts: { readonly secure: boolean; readonly mismatch: boolean }) => void;
@@ -336,7 +339,7 @@ function Opened({ runtime, list, onRefresh, onBegin }: { runtime: Runtime; list:
   const changing = (kind: Change) => {
     if (!loaded || list.selected.account !== state.account) return undefined;
     const event = changeOf(list, kind, [state.message], history);
-    return changes.can(event, "Owner") ? () => void changes.send(event, "Owner") : undefined;
+    return changes.can(event, "Owner") ? () => void changes.send(event, From.owner) : undefined;
   };
   const fault = state.body.status === "Failed" && state.fault in faultNames ? faultNames[state.fault as keyof typeof faultNames] : undefined;
   const gmailId = fault === "tooLarge" && access.grant.read ? mail.gmailId(state.message, state.account) : undefined;
@@ -438,7 +441,7 @@ function Opened({ runtime, list, onRefresh, onBegin }: { runtime: Runtime; list:
           picker: destination === "picker",
         }))}
         unread={unread}
-        onToggleRead={loaded && marking.can(mark, "Owner") ? () => void marking.send(mark, "Owner") : undefined}
+        onToggleRead={loaded && marking.can(mark, "Owner") ? () => void marking.send(mark, From.owner) : undefined}
         onArchive={changing("Archive")}
         onTrash={changing("Trash")}
         onAskAlpha={can({ type: "askAlpha" }) ? () => void send({ type: "askAlpha" }) : undefined}
@@ -610,14 +613,14 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   };
   const chosenChange = (kind: Change) => {
     const event = changeOf(state, kind, [...state.chosen], revisionOf(cards(state.chosen[0] ?? 0)));
-    return changes.can(event, "Owner") ? () => void changes.send(event, "Owner") : undefined;
+    return changes.can(event, "Owner") ? () => void changes.send(event, From.owner) : undefined;
   };
   const kind = letters.length === 0 ? emptyOf(state) : undefined;
-  const notice = kind === "signedOut" ? undefined : noticeOf(state);
+  const asksSignIn = kind === "signedOut" || kind === "leaseNeeded";
   // spec/app/inbox/index.md, "Select all chooses every message the list shows, in one change"
   const chooseAll = { type: "chooseAll", shown: letters.map((letter) => letter.message) } as const;
   const canSearch = !draftsFolder && readable(state) && searchableIn(folder, state);
-  const canOpenSearch = canSearch || (kind === "signedOut" && signIn !== undefined);
+  const canOpenSearch = canSearch || (asksSignIn && signIn !== undefined);
   const clearSearch = { type: "clearSearch" } as const;
   const clearSelection = () => {
     for (const message of chosenMessages) void send({ type: "unchoose", message });
@@ -651,11 +654,13 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
       id: `shelf:${id}`, sender: "Draft", initial: "D", subject: words.subject || "(No subject)", snippet: words.text.slice(0, 160), time: "Draft",
       selecting: selectingDrafts,
       chosen: shelf.picks.some(({ draft }) => draft === id),
-      onChosenChange: selectingDrafts && drafts.can(pick, "Owner") ? () => void drafts.send(pick, "Owner") : undefined,
-      onOpen: !selectingDrafts && drafts.can(resume, "Owner") ? () => void drafts.send(resume, "Owner") : undefined,
+      onChosenChange: selectingDrafts && drafts.can(pick, "Owner") ? () => void drafts.send(pick, From.owner) : undefined,
+      onOpen: !selectingDrafts && drafts.can(resume, "Owner") ? () => void drafts.send(resume, From.owner) : undefined,
     };
   });
   const mustChoose = state.accounts.status === "Loaded" && account === 0 && state.connected.length > 0;
+  const rows = draftsFolder ? [...shelved, ...letters.map(row)] : letters.map(row);
+  const notice = asksSignIn && rows.length === 0 ? undefined : noticeOf(state);
   return (
     <>
       <div className="flex h-full min-h-0 min-w-0">
@@ -684,25 +689,25 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           onSearch={canSearch ? (text) => {
             const event = { type: "search", query: text } as const;
             if (can(event)) void send(event);
-          } : kind === "signedOut" && signIn ? (text) => {
+          } : asksSignIn && signIn ? (text) => {
             if (text !== "") signIn();
           } : undefined}
           notice={notice}
-          onNoticeAction={notice === "reconnect" ? reconnect : retryList}
+          onNoticeAction={notice === "reconnect" || notice === "leaseNeeded" ? reconnect : retryList}
           state={mustChoose ? undefined : kind}
-          onStateAction={kind === "offline" || kind === "failed" ? retryList : kind === "signedOut" ? signIn : connectGmail}
+          onStateAction={kind === "offline" || kind === "failed" ? retryList : asksSignIn ? signIn : connectGmail}
           chosen={draftsFolder ? shelf.picks.length : state.chosen.length}
           onStartSelection={draftsFolder
-            ? !state.saved && readable(state) && drafts.can(startDrafts, "Owner") ? () => void drafts.send(startDrafts, "Owner") : undefined
+            ? !state.saved && readable(state) && drafts.can(startDrafts, "Owner") ? () => void drafts.send(startDrafts, From.owner) : undefined
             : !selecting && can(chooseAll) ? () => setSelection(folderKey) : undefined}
-          onFinishSelection={selectingDrafts ? () => void drafts.send(finishDrafts, "Owner") : selecting || chosenMessages.size > 0 ? finishSelection : undefined}
+          onFinishSelection={selectingDrafts ? () => void drafts.send(finishDrafts, From.owner) : selecting || chosenMessages.size > 0 ? finishSelection : undefined}
           onClearSelection={selectingDrafts
-            ? shelf.picks.length > 0 && drafts.can(clearLocal, "Owner") ? () => void drafts.send(clearLocal, "Owner") : undefined
+            ? shelf.picks.length > 0 && drafts.can(clearLocal, "Owner") ? () => void drafts.send(clearLocal, From.owner) : undefined
             : selecting && chosenMessages.size > 0 ? clearSelection : undefined}
           onChooseAll={draftsFolder
-            ? selectingDrafts && !allLocalChosen && drafts.can(chooseLocal, "Owner") ? () => void drafts.send(chooseLocal, "Owner") : undefined
+            ? selectingDrafts && !allLocalChosen && drafts.can(chooseLocal, "Owner") ? () => void drafts.send(chooseLocal, From.owner) : undefined
             : can(chooseAll) ? () => void send(chooseAll) : undefined}
-          onDeleteDrafts={selectingDrafts && drafts.can(reviewDrafts, "Owner") ? () => void drafts.send(reviewDrafts, "Owner") : undefined}
+          onDeleteDrafts={selectingDrafts && drafts.can(reviewDrafts, "Owner") ? () => void drafts.send(reviewDrafts, From.owner) : undefined}
           onArchive={state.selected.folder === "Archived" ? undefined : chosenChange("Archive")}
           onTrash={state.selected.folder === "Trashed" ? undefined : chosenChange("Trash")}
           onRestore={state.selected.folder === "Archived" ? chosenChange("Unarchive") : state.selected.folder === "Trashed" ? chosenChange("Untrash") : undefined}
@@ -716,7 +721,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           onChooseAccount={chooseAccount}
           aside={!draftsFolder && !can({ type: "chooseFolder", folder: "DraftsFolder" })
             ? shelved.flatMap(({ id, onOpen }) => onOpen ? [{ id, onOpen }] : []) : undefined}
-          rows={draftsFolder ? [...shelved, ...letters.map(row)] : letters.map(row)}
+          rows={rows}
           loading={state.list.status === "Loading" && !state.further}
           onLoadMore={can({ type: "loadMore" }) ? () => void send({ type: "loadMore" }) : undefined}
           loadingMore={state.list.status === "Loading" && state.further}
@@ -731,8 +736,8 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
       <InboxDiscardDialog open={selectingDrafts && shelf.reviewing}
         drafts={shelf.picks.map(({ draft }) => ({ id: draft, subject: localLetters.words(draft).subject || "(No subject)" }))}
         gmailCopy={shelf.picks.some(({ draft }) => held(composing.shelf, draft).gmail !== 0)}
-        onDiscard={drafts.can(deleteDrafts, "Owner") ? () => void drafts.send(deleteDrafts, "Owner") : undefined}
-        onKeep={() => void drafts.send({ type: "closeShelfReview" }, "Owner")} />
+        onDiscard={drafts.can(deleteDrafts, "Owner") ? () => void drafts.send(deleteDrafts, From.owner) : undefined}
+        onKeep={() => void drafts.send({ type: "closeShelfReview" }, From.owner)} />
       {draftsFolder && unopenedDraft === account && drafts.state.notice === "NotEditable" ? (
         <InboxNotice kind="notEditable" onAction={() => {
           const email = mail.email(account);

@@ -9,7 +9,7 @@ import { PhotosPort, canReplaceBrowserEdit, isBrowserEdit, photoEmailMaxBytes, t
 import { browserPhotoThumbnail, forgetEditedPhoto, photoRefusal, renderEditedPhoto, type BrowserEditFrame, type PhotoLook } from "../platform/index.vibe"
 import { clipRefusal, renderBrowserClip } from "../platform/index.vibe"
 import { Catalog } from "./catalog.vibe"
-import { answer, applying, reacting, run, started, together, type Job, migratedStore } from "../runtime/index.vibe"
+import { answer, applying, reacting, run, started, together, type Job, migratedStore, type SentBy } from "../runtime/index.vibe"
 import { createShelf, type Shelf } from "../runtime/index.vibe"
 import { say, type Said } from "../notices/index.vibe"
 import { handOver } from "../inbox/adding.vibe"
@@ -17,6 +17,7 @@ import { attachToAlpha } from "../assistant/attachments.vibe"
 import { handOverPicture, pictureBytes, pictureMessagingReady } from "../messages/composer.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
+import { From } from "../runtime/index.vibe"
 
 module sources {
   import { Schema } from "effect"
@@ -283,7 +284,7 @@ effect function written(request: Save): Viewer.Event!!(Library.Machine | Viewer.
         try open.holdSession({ kind: "browser", value: { operationId: browserOperation() } })
         if (receipt.status === "stale") {
           try (try Catalog).changed()
-          try ignore((try Library.Machine).send({ type: "libraryChanged" }, "Phone"))
+          try ignore((try Library.Machine).send({ type: "libraryChanged" }, From.phone))
         }
       }
       return { ...answer, known: receipt !== undefined }
@@ -312,7 +313,7 @@ effect function written(request: Save): Viewer.Event!!(Library.Machine | Viewer.
         try open.hold({ photo, uri, local: false, item: refreshed })
       }
     }
-    try ignore((try Library.Machine).send({ type: "libraryChanged" }, "Phone"))
+    try ignore((try Library.Machine).send({ type: "libraryChanged" }, From.phone))
     return { ...answer, confirmed: true }
   }
   return { ...answer, known: reply !== undefined && reply.status !== "unknown" && reply.status !== "incomplete" }
@@ -333,6 +334,10 @@ effect function located(ticket: number, attempt: number): Viewer.Event!!(PhotosP
 
 effect function closeEditor() {
   const open = try OpenedPhoto
+  try open.rendering.withPermits(1)(closing(open))
+}
+
+effect function closing(open: OpenedPhoto.Shape) {
   try sync(() => forgetEditedPhoto())
   const session = try open.session()
   if (session === undefined) return
@@ -396,7 +401,7 @@ effect function askAboutPhoto(photo: number, revision: number, ticket: number) {
   const read = Effect.provideContext(selectedAskPhoto(view), scope)
   const close = Effect.provideContext(effect {
     if (!(try current)) return
-    try ignore(viewer.send({ type: "closeRemovedPhoto", photo, revision, ticket }, "Owner"))
+    try ignore(viewer.send({ type: "closeRemovedPhoto", photo, revision, ticket }, From.owner))
   }, scope)
   if (try attachToAlpha({ kind: "ViewedPhoto", read, close }, current)) return
   if (try current) try say("This photo could not be attached.", true)
@@ -460,18 +465,18 @@ effect function offerPhoto(photo: number, revision: number, ticket: number, use:
 type Needs = PhotosPort | Catalog | OpenedPhoto | Viewer.Machine | Library.Machine | KeyValueStore.KeyValueStore | Toasts | Said
   | Effect.Services<ReturnType<typeof askAboutPhoto>> | Effect.Services<ReturnType<typeof offerPhoto>>
 
-function carry(fx: Viewer.Effect): Job<Viewer.Event, Needs, [Actor]> {
+function carry(fx: Viewer.Effect): Job<Viewer.Event, Needs, SentBy<Actor>> {
   return match (fx) {
-    when { tag: "Load", let ticket, let photo }: answer("view", loaded(ticket, photo), failed(ticket), "Phone");
-    when { tag: "Render", let revision, let edit, let cropSource }: answer("preview", rendered(revision, edit, cropSource), { type: "previewed", revision, ok: false }, "Phone");
-    when { tag: "WriteCopy", let attempt }: answer(`write ${attempt}`, written(fx), { type: "saved", attempt, known: false, confirmed: false }, "Phone");
-    when { tag: "FindCopy", let ticket, let attempt }: answer("check", located(ticket, attempt), { type: "copyFound", ticket, ok: false, found: false }, "Phone");
+    when { tag: "Load", let ticket, let photo }: answer("view", loaded(ticket, photo), failed(ticket), From.phone);
+    when { tag: "Render", let revision, let edit, let cropSource }: answer("preview", rendered(revision, edit, cropSource), { type: "previewed", revision, ok: false }, From.phone);
+    when { tag: "WriteCopy", let attempt }: answer(`write ${attempt}`, written(fx), { type: "saved", attempt, known: false, confirmed: false }, From.phone);
+    when { tag: "FindCopy", let ticket, let attempt }: answer("check", located(ticket, attempt), { type: "copyFound", ticket, ok: false, found: false }, From.phone);
     when { tag: "Request", let change, let photo, let revision }: run("change", ignore(effect {
-      try (try Library.Machine).send({ type: "requested", change, photo, revision }, "Owner")
-    }), "Phone");
-    when { tag: "AskAbout", let photo, let revision, let ticket }: run("ask", askAboutPhoto(photo, revision, ticket), "Phone");
-    when { tag: "Compose", let photo, let revision, let ticket }: run("offer picture", offerPhoto(photo, revision, ticket, "email"), "Phone");
-    when { tag: "TextPicture", let photo, let revision, let ticket }: run("offer picture", offerPhoto(photo, revision, ticket, "message"), "Phone");
+      try (try Library.Machine).send({ type: "requested", change, photo, revision }, From.owner)
+    }), From.phone);
+    when { tag: "AskAbout", let photo, let revision, let ticket }: run("ask", askAboutPhoto(photo, revision, ticket), From.phone);
+    when { tag: "Compose", let photo, let revision, let ticket }: run("offer picture", offerPhoto(photo, revision, ticket, "email"), From.phone);
+    when { tag: "TextPicture", let photo, let revision, let ticket }: run("offer picture", offerPhoto(photo, revision, ticket, "message"), From.phone);
   }
 }
 
@@ -521,7 +526,7 @@ const nativeUpdates = started(effect {
     const now = try viewer.get()
     if (now.open !== view.open || now.origin !== "LibraryItem" || (try open.current()) !== current || !Viewer.canItemChanged(now, "Phone")) return
     if (fresh === undefined || (fresh.trashed === true && prior.trashed !== true)) {
-      try ignore(viewer.send({ type: "deleted" }, "Phone"))
+      try ignore(viewer.send({ type: "deleted" }, From.phone))
       return
     }
     const freshRev = fresh.mutationRevision ?? fresh.revision
@@ -530,7 +535,7 @@ const nativeUpdates = started(effect {
       const uri = fresh.kind === "video" ? (fresh.path ?? current.uri) : (fresh.image ?? current.uri)
       try open.hold({ photo: view.open, uri, local: false, item: fresh })
     }
-    try ignore(viewer.send({ type: "itemChanged", revision: state.revision, favourite }, "Phone"))
+    try ignore(viewer.send({ type: "itemChanged", revision: state.revision, favourite }, From.phone))
   })
 }, "refreshing an open native photo")
 
@@ -553,11 +558,11 @@ const browserUpdates = started(effect {
     if (Exit.isFailure(read) || now.open !== view.open || (try open.current()) !== current || !Viewer.canItemChanged(now, "Phone")) return
     const fresh = read.value
     if (fresh === undefined || fresh.item.trashedAt !== undefined && source.item.trashedAt === undefined) {
-      try ignore(viewer.send({ type: "deleted" }, "Phone"))
+      try ignore(viewer.send({ type: "deleted" }, From.phone))
       return
     }
     if (fresh.item.revision !== source.item.revision) try open.hold({ photo: view.open, uri: localUri(fresh.file), local: true, browser: fresh })
-    try ignore(viewer.send({ type: "itemChanged", revision: state.revision, favourite: fresh.item.favorite === true }, "Phone"))
+    try ignore(viewer.send({ type: "itemChanged", revision: state.revision, favourite: fresh.item.favorite === true }, From.phone))
   })
 }, "refreshing an open browser photo")
 
@@ -578,4 +583,4 @@ function storedViewer(key: string, start = Viewer.initial) {
 }
 
 /** The viewer's hands, over its rule-owned playback and edit state. */
-export const viewer = together(opened, reacting({ ...Viewer, stored: storedViewer }, { keep: 1, open: [{ type: "restart" }, "Phone"], carry }), releasing, swatching, nativeUpdates, browserUpdates)
+export const viewer = together(opened, reacting({ ...Viewer, stored: storedViewer }, { keep: 1, open: [{ type: "restart" }, From.phone], carry }), releasing, swatching, nativeUpdates, browserUpdates)

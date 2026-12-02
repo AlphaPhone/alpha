@@ -8,8 +8,9 @@ import type { Claim, Journal, Result } from "../../gen/app__approvals__proposal.
 import { askedAgain, decided, outstanding } from "../../gen/app__approvals__proposal.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { Agent, type Device, registered, ask } from "../platform/index.vibe"
-import { Job, answer, contained, due, reacting, run, started, stop, together, Time } from "../runtime/index.vibe"
+import { Job, answer, contained, due, reacting, run, started, stop, together, Time, type SentBy } from "../runtime/index.vibe"
 import type { ProposalDetail } from "./operation.ts"
+import { From } from "../runtime/index.vibe"
 
 /** The approvals overlay sheet's layer id in the shell's stack. */
 export const approvalLayer = "approvals"
@@ -227,7 +228,7 @@ effect function fetchWaiting(ticket: number): Event!!(ApprovalDesk | Approvals.M
   }
   const machine = try Approvals.Machine
   if (Approvals.canFetched(try machine.get(), ticket, "Phone")) {
-    try contained(machine.send({ type: "fetched", ticket, ok }, "Phone"), "fetching waiting approvals")
+    try contained(machine.send({ type: "fetched", ticket, ok }, From.phone), "fetching waiting approvals")
   }
   if (ok && ids !== undefined) {
     const after = try machine.get()
@@ -237,10 +238,10 @@ effect function fetchWaiting(ticket: number): Event!!(ApprovalDesk | Approvals.M
       const key = holder.detail(id)?.proposalId ?? `proposal-${id}`
       if (ids.includes(key)) {
         if (Approvals.canStillWaiting(try machine.get(), id, ticket, "Phone")) {
-          try contained(machine.send({ type: "stillWaiting", id, ticket }, "Phone"), "confirming pending approval")
+          try contained(machine.send({ type: "stillWaiting", id, ticket }, From.phone), "confirming pending approval")
         }
       } else if (Approvals.canMissing(try machine.get(), id, ticket, "Phone")) {
-        try contained(machine.send({ type: "missing", id, ticket }, "Phone"), "marking missing approval")
+        try contained(machine.send({ type: "missing", id, ticket }, From.phone), "marking missing approval")
       }
     }
   }
@@ -266,23 +267,23 @@ effect function askReadAnswer(id: number): Event!!(ApprovalDesk | Agent) {
 type Needs = ApprovalDesk | Approvals.Machine | Agent | Layers.Machine | Device | Time
 
 /** The agent's answer to what `asking` asked, where Alpha heard one; nothing where it did not, so the proposal waits to be asked again. */
-function heard(key: string, asking: (Event | undefined)!!Needs): Job<Event, Needs, [Actor]> {
+function heard(key: string, asking: (Event | undefined)!!Needs): Job<Event, Needs, SentBy<Actor>> {
   const answers = Stream.fromEffect(asking) |> Stream.filter(%, (event): event is Event => event !== undefined)
-  return Job.Run({ key, answers, lost: Option.none(), by: ["Agent" as Actor], allowEmpty: true })
+  return Job.Run({ key, answers, lost: Option.none(), by: [From.agent], allowEmpty: true })
 }
 
-function carry(fx: Out): Job<Event, Needs, [Actor]> {
+function carry(fx: Out): Job<Event, Needs, SentBy<Actor>> {
   return match (fx) {
-    when { tag: "About", let id, does: "Reserve" }: answer(`reserve-${id}`, reserveRow(id), { type: "reserved", id, journal: "Unwritable" }, "Phone" as Actor);
+    when { tag: "About", let id, does: "Reserve" }: answer(`reserve-${id}`, reserveRow(id), { type: "reserved", id, journal: "Unwritable" }, From.phone);
     when { tag: "About", let id, does: "AskClaim" }: heard(`claim-${id}`, requestClaim(id));
-    when { tag: "About", let id, does: "DoIt" }: answer(`do-${id}`, runProposal(id), { type: "performed", id, result: "Lost" }, "Phone" as Actor);
-    when { tag: "About", let id, does: "ReadBack" }: answer(`readback-${id}`, readBackProposal(id), { type: "performed", id, result: "Lost" }, "Phone" as Actor);
+    when { tag: "About", let id, does: "DoIt" }: answer(`do-${id}`, runProposal(id), { type: "performed", id, result: "Lost" }, From.phone);
+    when { tag: "About", let id, does: "ReadBack" }: answer(`readback-${id}`, readBackProposal(id), { type: "performed", id, result: "Lost" }, From.phone);
     when { tag: "About", let id, does: "Tell" }: heard(`tell-${id}`, tellAgent(id));
-    when { tag: "ListWaiting", let ticket }: run(`waiting-${ticket}`, fetchWaiting(ticket), "Phone" as Actor);
-    when { tag: "Leasing", read: let id, asks: "AskAnswer" }: answer(`lease-${id}`, askReadAnswer(id), { type: "completed", id, ok: false }, "Agent" as Actor);
+    when { tag: "ListWaiting", let ticket }: run(`waiting-${ticket}`, fetchWaiting(ticket), From.phone);
+    when { tag: "Leasing", read: let id, asks: "AskAnswer" }: answer(`lease-${id}`, askReadAnswer(id), { type: "completed", id, ok: false }, From.agent);
     when { tag: "Leasing", read: let id, asks: "StopContinuing" }: stop(`lease-${id}`);
-    when { tag: "Leasing", read: let id, asks: "ShowAnswer" }: run(`show-answer-${id}`, sync(() => { void id }), "Phone" as Actor);
-    when { tag: "Noticing", let card, let up }: run(`notice-${card}`, effect { (try ApprovalDesk).setNoticed(card, up) }, "Phone" as Actor);
+    when { tag: "Leasing", read: let id, asks: "ShowAnswer" }: run(`show-answer-${id}`, sync(() => { void id }), From.phone);
+    when { tag: "Noticing", let card, let up }: run(`notice-${card}`, effect { (try ApprovalDesk).setNoticed(card, up) }, From.phone);
   }
 }
 
@@ -300,7 +301,7 @@ const coordinator = started(effect {
     if (latest.running === 0) {
       for (const id of latest.ids) {
         if (Approvals.canPerform(latest, id, now, ctx.protectedScreen, ctx.signedIn, ctx.wanted, "Phone")) {
-          try contained(machine.send({ type: "perform", id, now, protectedScreen: ctx.protectedScreen, signedIn: ctx.signedIn, wanted: ctx.wanted }, "Phone"), "performing claimed proposal")
+          try contained(machine.send({ type: "perform", id, now, protectedScreen: ctx.protectedScreen, signedIn: ctx.signedIn, wanted: ctx.wanted }, From.phone), "performing claimed proposal")
           break
         }
       }
@@ -311,9 +312,9 @@ const coordinator = started(effect {
       const l = Approvals.leaseOf(afterPerform, id)
       if (l.status === "Held") {
         if (p.attempt.outcome === "Confirmed" && Approvals.canSucceeded(afterPerform, id, "Phone")) {
-          try contained(machine.send({ type: "succeeded", id, signedIn: ctx.signedIn, protectedScreen: ctx.protectedScreen }, "Phone"), "completing read lease")
+          try contained(machine.send({ type: "succeeded", id, signedIn: ctx.signedIn, protectedScreen: ctx.protectedScreen }, From.phone), "completing read lease")
         } else if (decided(p) && p.attempt.outcome !== "Confirmed" && Approvals.canEnded(afterPerform, id, "Phone")) {
-          try contained(machine.send({ type: "ended", id }, "Phone"), "ending read lease")
+          try contained(machine.send({ type: "ended", id }, From.phone), "ending read lease")
         }
       }
     }
@@ -333,7 +334,7 @@ const coordinator = started(effect {
 export effect function hearMessage(message: number): boolean!!Approvals.Machine {
   const machine = try Approvals.Machine
   if (!Approvals.canHear(try machine.get(), message, "Owner")) return false
-  return try contained(machine.send({ type: "hear", message }, "Owner"), "hearing owner message")
+  return try contained(machine.send({ type: "hear", message }, From.owner), "hearing owner message")
 }
 
 /** Submit a new agent proposal (or immediately forbid an emergency call). Optionally holds a read lease. */
@@ -343,7 +344,7 @@ export effect function submitProposal(detail: ProposalDetail, expires: number, o
   const ctx = holder.context()
   holder.register(detail)
   if (emergency(detail.operation)) {
-    const ok = try contained(machine.send({ type: "forbid", id: detail.id, operation: detail.operation, signedIn: ctx.signedIn }, "Agent"), "forbidding emergency call")
+    const ok = try contained(machine.send({ type: "forbid", id: detail.id, operation: detail.operation, signedIn: ctx.signedIn }, From.agent), "forbidding emergency call")
     if (ok) {
       holder.markForbidden(detail.id)
       const layers = try Layers.Machine
@@ -353,13 +354,13 @@ export effect function submitProposal(detail: ProposalDetail, expires: number, o
     }
     return ok
   }
-  const ok = try contained(machine.send({ type: "propose", id: detail.id, operation: detail.operation, expires, signedIn: ctx.signedIn }, "Agent"), "proposing action")
+  const ok = try contained(machine.send({ type: "propose", id: detail.id, operation: detail.operation, expires, signedIn: ctx.signedIn }, From.agent), "proposing action")
   if (!ok) return false
   if (options.holdLease && Approvals.canHold(try machine.get(), detail.id, "Agent")) {
-    try contained(machine.send({ type: "hold", id: detail.id }, "Agent"), "holding read lease")
+    try contained(machine.send({ type: "hold", id: detail.id }, From.agent), "holding read lease")
   }
   if (options.presentNow && Approvals.canPresent(try machine.get(), detail.id, ctx.signedIn, ctx.protectedScreen, "Phone")) {
-    try contained(machine.send({ type: "present", id: detail.id, signedIn: ctx.signedIn, protectedScreen: ctx.protectedScreen }, "Phone"), "presenting proposal card")
+    try contained(machine.send({ type: "present", id: detail.id, signedIn: ctx.signedIn, protectedScreen: ctx.protectedScreen }, From.phone), "presenting proposal card")
   }
   return true
 }
@@ -374,10 +375,10 @@ export effect function submitDirect(detail: ProposalDetail, input: { readonly me
     const startedOk = try contained(machine.send({
       type: "start", id: detail.id, operation: detail.operation, message: input.message, typed: input.typed,
       automated: input.automated, wanted: ctx.wanted, protectedScreen: ctx.protectedScreen, expires: input.expires, signedIn: ctx.signedIn,
-    }, "Agent"), "starting direct run")
+    }, From.agent), "starting direct run")
     if (startedOk) {
       if (input.holdLease && Approvals.canHold(try machine.get(), detail.id, "Agent")) {
-        try contained(machine.send({ type: "hold", id: detail.id }, "Agent"), "holding direct read lease")
+        try contained(machine.send({ type: "hold", id: detail.id }, From.agent), "holding direct read lease")
       }
       return "direct"
     }
@@ -398,16 +399,16 @@ export effect function setApprovalContext(next: Partial<ApprovalContext>): void!
   const state = try machine.get()
   for (const id of state.ids) {
     if ((ownerChanged || screenProtected) && Approvals.canShield(try machine.get(), id, after.signedIn, after.protectedScreen, "Phone")) {
-      try contained(machine.send({ type: "shield", id, signedIn: after.signedIn, protectedScreen: after.protectedScreen }, "Phone"), "shielding proposal card")
+      try contained(machine.send({ type: "shield", id, signedIn: after.signedIn, protectedScreen: after.protectedScreen }, From.phone), "shielding proposal card")
     }
     if (ownerChanged && Approvals.canRetire(try machine.get(), id, "OwnerChanged", after.signedIn, after.wanted, "Phone")) {
-      try contained(machine.send({ type: "retire", id, why: "OwnerChanged", signedIn: after.signedIn, wanted: after.wanted }, "Phone"), "retiring proposal on owner change")
+      try contained(machine.send({ type: "retire", id, why: "OwnerChanged", signedIn: after.signedIn, wanted: after.wanted }, From.phone), "retiring proposal on owner change")
     }
     if (reviewFirstTurnedOn && Approvals.canRetire(try machine.get(), id, "ReviewFirstOn", after.signedIn, after.wanted, "Phone")) {
-      try contained(machine.send({ type: "retire", id, why: "ReviewFirstOn", signedIn: after.signedIn, wanted: after.wanted }, "Phone"), "retiring direct run on review-first")
+      try contained(machine.send({ type: "retire", id, why: "ReviewFirstOn", signedIn: after.signedIn, wanted: after.wanted }, From.phone), "retiring direct run on review-first")
     }
     if ((ownerChanged || screenProtected) && Approvals.canGiveUp(try machine.get(), id, "Phone")) {
-      try contained(machine.send({ type: "giveUp", id }, "Phone"), "giving up read lease")
+      try contained(machine.send({ type: "giveUp", id }, From.phone), "giving up read lease")
     }
   }
 }
@@ -416,7 +417,7 @@ export effect function setApprovalContext(next: Partial<ApprovalContext>): void!
 export effect function fetchPendingApprovals(blocked = false): boolean!!Approvals.Machine {
   const machine = try Approvals.Machine
   if (!Approvals.canFetch(try machine.get(), blocked, "Phone")) return false
-  return try contained(machine.send({ type: "fetch", blocked }, "Phone"), "requesting waiting approvals")
+  return try contained(machine.send({ type: "fetch", blocked }, From.phone), "requesting waiting approvals")
 }
 
 /** Trigger recovery for any interrupted proposals whose details/read-back handlers are now registered. */
@@ -429,7 +430,7 @@ export effect function recoverPending(): void!!(Approvals.Machine | ApprovalDesk
     const p = Approvals.entry(current, id)
     if (outstanding(p) && askedAgain(p) !== "Reserve" && holder.detail(id) === undefined) continue
     if (Approvals.canRecover(current, id, "Phone")) {
-      try contained(machine.send({ type: "recover", id }, "Phone"), "recovering interrupted proposal")
+      try contained(machine.send({ type: "recover", id }, From.phone), "recovering interrupted proposal")
     }
   }
 }
@@ -443,12 +444,12 @@ export function resetApprovalJournal(): void {
 export const approvals = together(
   reacting(Approvals, {
     keep: 1,
-    open: [{ type: "restart" }, "Phone" as Actor],
+    open: [{ type: "restart" }, From.phone],
     carry,
     timers: (state) => state.ids.flatMap((id) => {
       const p = Approvals.entry(state, id)
       return (p.stage === "Pending" || p.stage === "Approved" || p.stage === "Claimed") && p.expires > 0
-        ? [due<Event, [Actor]>(`expire-${id}`, p.expires, { type: "expire", id, now: p.expires }, "Phone" as Actor)]
+        ? [due<Event, SentBy<Actor>>(`expire-${id}`, p.expires, { type: "expire", id, now: p.expires }, From.phone)]
         : []
     }),
   }),

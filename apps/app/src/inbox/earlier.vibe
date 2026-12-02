@@ -9,6 +9,7 @@ import { contained, started } from "../runtime/index.vibe"
 import { type Words, Letters, acceptable, mibOf, nothing } from "./composer.vibe"
 import { Mail, asked } from "./gmail.vibe"
 import { Earlier } from "./operations.vibe"
+import { From } from "../runtime/index.vibe"
 
 module digest {
   /** The SHA-256 of `text`, in lower-case hex, as the earlier Alpha named its slots by it. */
@@ -105,7 +106,7 @@ effect function adoptDraft(draft: EarlierDraft, account: number, grant: string, 
   if (!Drafts.canAdopt(state, event.account, event.kind, event.recipients, event.invalid, event.files, event.megabytes, event.textOnly, event.copy, event.before)) return false
   const number = state.made + 1
   if (!(try letters.adopt(number, words))) return false
-  const sent = try exit(composer.send(event, "World"))
+  const sent = try exit(composer.send(event, From.world))
   if (Exit.isSuccess(sent) && sent.value.state.made === number) return true
   try letters.forget([number])
   return false

@@ -2,7 +2,7 @@
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { Agent } from "./agent.vibe"
 import { subscribePluginListener } from "./capacitor.ts"
-import { registered } from "./device.vibe"
+import { iosOnDeviceEngine, isIOS, registered } from "./device.vibe"
 import { notifyLocalSharedPreference } from "./sharedStore.vibe"
 
 /** Earlier shared preference key mirrored alongside `alpha.llmMode` for compatibility. */
@@ -447,7 +447,7 @@ export effect function writeStoredVoiceMode(mode: VoiceMode): boolean!!KeyValueS
   } catch () => false
 }
 
-/** Switches the independent Voice provider (`"local"` Paradee TTS+STT vs `"cloud"` Eliza Cloud Speech). */
+/** Switches the independent Voice provider (`"local"` Paradee TTS+STT vs `"cloud"` Alpha Cloud Speech). */
 export effect function setVoiceMode(mode: VoiceMode): boolean!!KeyValueStore.KeyValueStore {
   return try writeStoredVoiceMode(mode)
 }
@@ -474,6 +474,20 @@ export effect function writeStoredLocalModel(modelId: string): boolean!!KeyValue
 /** Reads the on-device LLM catalog and status from `AlphaLocalLlm`, the resident agent, or pinned defaults. */
 export effect function readLocalLlmCatalog(): LocalLlmCatalogSnapshot!!(KeyValueStore.KeyValueStore | Agent) {
   const storedMode = (try readStoredAiMode()) ?? "cloud"
+  if (isIOS()) {
+    return {
+      status: {
+        mode: storedMode,
+        activeModelId: iosOnDeviceEngine(),
+        loaded: true,
+        nativeAvailable: false,
+        totalRamMb: 0,
+        freeDiskMb: 0,
+        metered: false,
+      },
+      models: [],
+    }
+  }
   const storedModel = try readStoredLocalModel()
   let statusRaw: unknown
   let catalogRaw: unknown

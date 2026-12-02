@@ -29,6 +29,8 @@ export type BrowserNewTabProps = {
   recent?: BrowserSite[];
   /** Opens a recent site. */
   onOpen?: (host: string) => void;
+  /** Compact vertical padding when native Safari Co-Pilot content renders directly below. */
+  compact?: boolean;
 };
 
 const tones = { ink: "bg-foreground text-background", blue: "bg-alpha text-alpha-foreground", green: "bg-call text-alpha-foreground" } as const;
@@ -67,9 +69,9 @@ const googleLetters = [
 ] as const;
 
 /** The Google wordmark, colored with theme tokens in normal tabs and monochrome in private tabs. */
-function GoogleWordmark({ monochrome }: { monochrome: boolean }) {
+function GoogleWordmark({ monochrome, compact = false }: { monochrome: boolean; compact?: boolean }) {
   return (
-    <svg role="img" aria-label="Google" viewBox="0 0 272 92" className="h-11.5 w-auto select-none">
+    <svg role="img" aria-label="Google" viewBox="0 0 272 92" className={cn(compact ? "h-8" : "h-11.5", "w-auto select-none")}>
       {googleLetters.map(({ key, tone, d }) => (
         <path key={key} d={d} fill="currentColor" className={monochrome ? "text-foreground" : tone} />
       ))}
@@ -78,14 +80,14 @@ function GoogleWordmark({ monochrome }: { monochrome: boolean }) {
 }
 
 /** A tab with no page: Google search landing with the wordmark, pill search input, and recent sites. */
-export function BrowserNewTab({ private: privateTab = false, privateNotice, onSearch, onSubmit, onQueryChange, refusal, recent = [], onOpen }: BrowserNewTabProps) {
+export function BrowserNewTab({ private: privateTab = false, privateNotice, onSearch, onSubmit, onQueryChange, refusal, recent = [], onOpen, compact = false }: BrowserNewTabProps) {
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
   const inline = onSubmit !== undefined;
   const disabled = !inline && onSearch === undefined;
   return (
-    <div className={cn(dockClearance, "flex flex-col items-center gap-7 px-6 pt-32")}>
-      <GoogleWordmark monochrome={privateTab} />
+    <div className={compact ? "flex flex-col items-center gap-3 px-6 pt-4 pb-3" : cn(dockClearance, "flex flex-col items-center gap-7 px-6 pt-32")}>
+      <GoogleWordmark monochrome={privateTab} compact={compact} />
       {inline ? (
         <form
           role="search"

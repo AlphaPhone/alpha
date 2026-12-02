@@ -41,6 +41,7 @@ type Request = {
   readonly run: Run;
 } & ({ readonly action: "build" } | {
   readonly action: "sign";
+  readonly controllerCommit: string;
   readonly buildSha256: string;
   readonly launcherSha256: string;
 });
@@ -101,6 +102,7 @@ function readRequest(flags: {
   readonly purpose: string | undefined;
   readonly delivery: string | undefined;
   readonly build: string | undefined;
+  readonly "controller-commit": string | undefined;
   readonly "build-sha256": string | undefined;
   readonly "launcher-sha256": string | undefined;
 }, positionals: readonly string[]): Request {
@@ -121,9 +123,11 @@ function readRequest(flags: {
   } satisfies Run };
   if (action === "sign") return {
     ...request, action,
+    controllerCommit: stringFrom(flags["controller-commit"] ?? commit, commitSha, "--controller-commit"),
     buildSha256: stringFrom(flags["build-sha256"], sha256, "--build-sha256"),
     launcherSha256: stringFrom(flags["launcher-sha256"], sha256, "--launcher-sha256"),
   };
+  if (flags["controller-commit"] !== undefined) throw new Error("--controller-commit belongs to pixel-release sign");
   if (flags["build-sha256"] !== undefined || flags["launcher-sha256"] !== undefined) {
     throw new Error("--build-sha256 and --launcher-sha256 belong to pixel-release sign");
   }
@@ -241,8 +245,11 @@ function qualificationManifestUrl(value: unknown) {
   return url.href;
 }
 
-async function readGuest(root: string, run: Run): Promise<Guest> {
-  if (capture("git", ["rev-parse", "HEAD"], root) !== run.commit) throw new Error("Guest Alpha commit differs from the reviewed main commit");
+async function readGuest(root: string, run: Run, checkout: string): Promise<Guest> {
+  if (capture("git", ["rev-parse", "HEAD"], root) !== checkout) throw new Error("Guest Alpha commit differs from the reviewed main commit");
+  if (checkout !== run.commit && capture("git", ["rev-parse", "--verify", run.commit + "^{commit}"], root) !== run.commit) {
+    throw new Error("The admitted Pixel product is absent from the signer checkout");
+  }
   const app = path.join(root, alphaApp);
   const release = await readJson(path.join(app, "aosp/pixel10a-release.json"), "Pixel release descriptor");
   const channel = await readJson(path.join(app, "aosp/pixel10a-ota-channel.json"), "Pixel channel");
@@ -282,6 +289,15 @@ function buildNumber(run: Run) {
 
 function qualificationBinding(guest: Guest): QualificationBinding {
   return guest.purpose === "qualification" ? { purpose: guest.purpose, qualificationSha256: guest.enrollment.qualificationSha256 } : {};
+}
+
+/** Verifies the unique packaged launcher directly in the unsigned or signed target-files archive. */
+export function verifyPixelLauncher(archive: string, expected: string, work: string) {
+  const member = capture("unzip", ["-Z1", archive, "*/AlphaPhone.apk"], work);
+  if (!/^(?:PRODUCT|SYSTEM|SYSTEM_EXT)\/priv-app\/AlphaPhone\/AlphaPhone\.apk$/.test(member)) throw new Error("Expected one privileged AlphaPhone launcher");
+  const observed = capture("bash", ["-e", "-o", "pipefail", "-c", 'unzip -p "$1" "$2" | sha256sum', "launcher-digest", archive, member], work).split(/\s+/)[0];
+  if (observed !== expected) throw new Error("Packaged launcher differs from the voice-qualified APK");
+  return expected;
 }
 
 /** Reads the compiled updater resources in the exact target-files archive. */
@@ -462,7 +478,7 @@ function qualificationManifest(approval: UpdaterEnrollment, release: JsonRecord,
   };
 }
 
-async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
+async function sign(guest: Guest, run: Run, controllerCommit: string, built: BuildReceipt, work: string) {
   if (built.sdkCommit !== guest.sdkCommit || built.sourceLockSha256 !== guest.sourceLockSha256) {
     throw new Error("Build receipt source differs from the prepared signing guest");
   }
@@ -496,9 +512,7 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
     releasetools: path.join(tools, "bin"), targetFiles, targetFilesSha256: built.targetFiles.sha256, out: output,
     keyMap: mapping.keyMap, apexKeys: mapping.apexKeys,
   }), { flag: "wx", mode: 0o600 });
-  const embedded = capture("bash", ["-e", "-o", "pipefail", "-c",
-    'unzip -p "$1" "*/AlphaPhone.apk" | sha256sum', "launcher-digest", targetFiles], work);
-  if (embedded.split(/\s+/)[0] !== built.launcherSha256) throw new Error("Packaged launcher differs from the voice-qualified APK");
+  verifyPixelLauncher(targetFiles, built.launcherSha256, work);
   runCommand("unshare", ["--net", "--mount", "--propagation", "private", "--", "bash", "-e", "-c", [
     "exec 3<&0 </dev/null",
     "ulimit -c 0",
@@ -509,6 +523,7 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
   "pixel-sign", "--request", request, "--scratch", "/dev/shm"], guest.app, { stdin: 0 });
 
   const signedFiles = path.join(output, "signed-target_files.zip");
+  const launcherSha256 = verifyPixelLauncher(signedFiles, built.launcherSha256, work);
   await verifyUpdaterEnrollment(signedFiles, work, guest, run);
   const signedRecordFile = path.join(output, "release-record.json");
   const release = await readJson(signedRecordFile, "signed Pixel release record");
@@ -529,9 +544,9 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
     await writeFile(qualificationManifestFile, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx", mode: 0o600 });
   }
   const body = {
-    schema: "alpha-pixel-signing/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
+    schema: "alpha-pixel-signing/v1", commit: run.commit, controllerCommit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
     ...qualificationBinding(guest),
-    buildNumber: built.buildNumber, fingerprint,
+    buildNumber: built.buildNumber, fingerprint, launcherSha256,
     ...(built.enrollment === undefined ? {} : { enrollment: built.enrollment }),
     targetFiles: await upload(signedFiles, run.bucket, `${run.prefix}/sign/signed-target-files.zip`),
     image: await upload(signedImage, run.bucket, `${run.prefix}/sign/fastboot-image.zip`),
@@ -549,13 +564,14 @@ async function sign(guest: Guest, run: Run, built: BuildReceipt, work: string) {
 export const pixelReleaseCommand = defineCommand({
   name: "pixel-release",
   summary: "Build or sign a Pixel 10a image on its prepared release guest",
-  usage: "pixel-release build --delivery FILE | sign --build FILE --build-sha256 SHA --launcher-sha256 SHA, each with --commit SHA --run ID --attempt ID [--purpose release|qualification]",
+  usage: "pixel-release build --delivery FILE | sign --build FILE --build-sha256 SHA --launcher-sha256 SHA [--controller-commit SHA], each with --commit SHA --run ID --attempt ID [--purpose release|qualification]",
   flags: {
     delivery: { kind: "string", description: "Protected launcher delivery receipt" },
     build: { kind: "string", description: "Pixel build receipt from this release attempt" },
     "build-sha256": { kind: "string", description: "SHA-256 of the exact private build receipt" },
     "launcher-sha256": { kind: "string", description: "SHA-256 of the independently admitted published launcher" },
-    commit: { kind: "string", description: "Reviewed main commit checked out on the guest" },
+    commit: { kind: "string", description: "Admitted Pixel product commit" },
+    "controller-commit": { kind: "string", description: "Protected signer checkout, defaults to the product commit" },
     run: { kind: "string", description: "GitHub workflow run ID" },
     attempt: { kind: "string", description: "GitHub workflow run attempt" },
     purpose: { kind: "string", description: "Release or private qualification output lane (default release)" },
@@ -565,12 +581,13 @@ export const pixelReleaseCommand = defineCommand({
     const file = path.resolve(ctx.cwd, request.receipt);
     const input = request.action === "build" ? { kind: "build" as const, delivery: await readDelivery(file) } :
       { kind: "sign" as const, receipt: await readBuild(file, request) };
-    const guest = await readGuest(ctx.rootDir, request.run);
+    const checkout = request.action === "sign" ? request.controllerCommit : request.run.commit;
+    const guest = await readGuest(ctx.rootDir, request.run, checkout);
     await mkdir(workRoot, { recursive: true, mode: 0o700 });
     const work = await mkdtemp(path.join(workRoot, `${input.kind}-`));
     try {
       const data = input.kind === "build" ? await build(guest, request.run, input.delivery, work) :
-        await sign(guest, request.run, input.receipt, work);
+        await sign(guest, request.run, checkout, input.receipt, work);
       return { ok: true, data, lines: [`Pixel release receipt gs://${data.stored.bucket}/${data.stored.object}#${data.stored.generation}`] };
     } finally {
       await rm(work, { recursive: true, force: true });

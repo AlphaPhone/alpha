@@ -1,5 +1,5 @@
 /* eslint-disable @eslint-react/no-array-index-key -- A reply's blocks and runs are read from its text in order and never move. */
-import { type ComponentProps, createContext, Fragment, type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, use, useId, useMemo, useState } from "react";
+import { type ComponentProps, createContext, Fragment, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, use, useId, useMemo, useRef, useState } from "react";
 import { ArrowLeft, AudioLines, Copy, CornerUpLeft, Ellipsis, GitBranch, Mail, Pencil, Square } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Mark } from "../Mark.tsx";
@@ -82,17 +82,21 @@ function roam(event: KeyboardEvent<HTMLDivElement>, close: () => void) {
 
 type Open = false | "pointer" | "keys" | "more" | "back";
 
+/** Keeps focus where it is as an action is pressed, so the press does not blur the message and close its row first. */
+const keepMenuFocus = (event: ReactPointerEvent<HTMLButtonElement> | MouseEvent<HTMLButtonElement>) => event.preventDefault();
+
 /**
  * The row of what can be done with an open message, each action only where it is offered: a new chat from here only
  * while the conversation is not held (`AssistantConversationHeldContext`), which only an open row reads.
  */
-function ActionsRow({ rowId, owner, open, setOpen, close, pick, onQuote, onCopy, onUseInEmail, onEditAgain, onFork, onReadAloud, readAloudActive }: Pick<AssistantMessageProps, "onQuote" | "onCopy" | "onUseInEmail" | "onEditAgain" | "onFork" | "onReadAloud"> & {
+function ActionsRow({ rowId, owner, open, setOpen, close, pick, pressMenu, onQuote, onCopy, onUseInEmail, onEditAgain, onFork, onReadAloud, readAloudActive }: Pick<AssistantMessageProps, "onQuote" | "onCopy" | "onUseInEmail" | "onEditAgain" | "onFork" | "onReadAloud"> & {
   rowId: string;
   owner: boolean;
   open: Exclude<Open, false>;
   setOpen: (open: Open) => void;
   close: () => void;
   pick: (event: MouseEvent<HTMLButtonElement>, act: () => void) => void;
+  pressMenu: (pressing: boolean) => void;
   readAloudActive: boolean;
 }) {
   const held = use(AssistantConversationHeldContext);
@@ -101,12 +105,27 @@ function ActionsRow({ rowId, owner, open, setOpen, close, pick, onQuote, onCopy,
   const dismissible = useCallback((node: HTMLDivElement | null) => {
     if (node) return watchMessageMenu(node, close);
   }, [close]);
+  const holdMenuPress = () => pressMenu(true);
+  const releaseMenuPress = () => pressMenu(false);
   return (
-    <div ref={dismissible} id={rowId} role="menu" aria-label={fork ? "More message actions" : "Message actions"} aria-orientation="horizontal" className={cn("flex max-w-full flex-wrap items-center gap-0.5 rounded-md bg-secondary p-1", owner ? "self-end justify-end" : "self-start")} onKeyDown={(event) => roam(event, fork ? () => setOpen("back") : close)}>
+    <div
+      ref={dismissible}
+      id={rowId}
+      role="menu"
+      aria-label={fork ? "More message actions" : "Message actions"}
+      aria-orientation="horizontal"
+      className={cn("flex max-w-full flex-wrap items-center gap-0.5 rounded-md bg-secondary p-1", owner ? "self-end justify-end" : "self-start")}
+      onPointerDownCapture={holdMenuPress}
+      onMouseDownCapture={holdMenuPress}
+      onTouchStartCapture={holdMenuPress}
+      onPointerCancelCapture={releaseMenuPress}
+      onClickCapture={releaseMenuPress}
+      onKeyDown={(event) => roam(event, fork ? () => setOpen("back") : close)}
+    >
       {fork ? (
         <>
-          <button type="button" role="menuitem" autoFocus className={actionItem} onClick={(event) => pick(event, fork)}><GitBranch aria-hidden />New chat from here</button>
-          <button type="button" role="menuitem" aria-label="Back to message actions" className={actionItem} onClick={() => setOpen("back")}><ArrowLeft aria-hidden /></button>
+          <button type="button" role="menuitem" autoFocus className={actionItem} onPointerDown={keepMenuFocus} onMouseDown={keepMenuFocus} onClick={(event) => pick(event, fork)}><GitBranch aria-hidden />New chat from here</button>
+          <button type="button" role="menuitem" aria-label="Back to message actions" className={actionItem} onPointerDown={keepMenuFocus} onMouseDown={keepMenuFocus} onClick={() => setOpen("back")}><ArrowLeft aria-hidden /></button>
         </>
       ) : (
         <>
@@ -117,9 +136,22 @@ function ActionsRow({ rowId, owner, open, setOpen, close, pick, onQuote, onCopy,
             onReadAloud && { key: "read", act: onReadAloud, icon: readAloudActive ? <Square aria-hidden /> : <AudioLines aria-hidden />, text: "Read aloud", label: readAloudActive ? "Stop reading" : undefined, className: "text-primary" },
             onEditAgain && { key: "edit", act: onEditAgain, icon: <Pencil aria-hidden />, text: "Edit", label: "Edit and resend" },
           ].filter((item) => item !== undefined).map((item, index) => (
-            <button key={item.key} type="button" role="menuitem" autoFocus={open === "keys" && index === 0} aria-label={item.label} className={cn(actionItem, item.className)} onClick={item.key === "read" ? item.act : (event) => pick(event, item.act)}>{item.icon}{item.text}</button>
+            <button
+              key={item.key}
+              type="button"
+              role="menuitem"
+              autoFocus={open === "keys" && index === 0}
+              aria-label={item.label}
+              className={cn(actionItem, item.className)}
+              onPointerDown={keepMenuFocus}
+              onMouseDown={keepMenuFocus}
+              onClick={item.key === "read" ? (event) => {
+                event.currentTarget.focus({ preventScroll: true });
+                item.act();
+              } : (event) => pick(event, item.act)}
+            >{item.icon}{item.text}</button>
           ))}
-          {forkable && <button type="button" role="menuitem" aria-label="More message actions" autoFocus={open === "back"} className={actionItem} onClick={() => setOpen("more")}><Ellipsis aria-hidden /></button>}
+          {forkable && <button type="button" role="menuitem" aria-label="More message actions" autoFocus={open === "back"} className={actionItem} onPointerDown={keepMenuFocus} onMouseDown={keepMenuFocus} onClick={() => setOpen("more")}><Ellipsis aria-hidden /></button>}
         </>
       )}
     </div>
@@ -142,16 +174,31 @@ export function AssistantMessage({ author, text, quote, attachments = [], childr
   const actions = Boolean(onQuote || onCopy || onUseInEmail || onEditAgain || onFork || onReadAloud);
   const [open, setOpen] = useState<Open>(false);
   const rowId = useId();
-  const close = useCallback(() => setOpen(false), [setOpen]);
+  const menuPressingRef = useRef(false);
+  const close = useCallback(() => {
+    menuPressingRef.current = false;
+    setOpen(false);
+  }, [setOpen]);
   const toggle = useCallback(() => setOpen((was) => (was ? false : "pointer")), [setOpen]);
   const press = useMessageText(actions, hold, { toggle, open: () => setOpen("pointer"), close });
+  const pressMenu = useCallback((pressing: boolean) => {
+    menuPressingRef.current = pressing;
+  }, []);
   const pick = (event: MouseEvent<HTMLButtonElement>, act: () => void) => {
     refocus(event.currentTarget);
     close();
     act();
   };
   return (
-    <article aria-label={owner ? "You" : "Alpha"} onBlur={(event) => { if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) close(); }} className={cn("flex flex-col gap-2", owner ? "ml-auto max-w-4/5 items-end" : "items-start", className)} {...props}>
+    <article
+      aria-label={owner ? "You" : "Alpha"}
+      onBlur={(event) => {
+        if (menuPressingRef.current && event.relatedTarget === null) return;
+        if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) close();
+      }}
+      className={cn("flex flex-col gap-2", owner ? "ml-auto max-w-4/5 items-end" : "items-start", className)}
+      {...props}
+    >
       {attachments.length ? (
         <div className={cn("flex flex-wrap gap-2", owner && "justify-end")}>
           {attachments.map((attachment) => <AssistantAttachmentChip key={attachment.id} attachment={attachment} onPreview={onPreview && (() => onPreview(attachment.id))} />)}
@@ -178,12 +225,12 @@ export function AssistantMessage({ author, text, quote, attachments = [], childr
                 }}
               />
             )}
-            <div {...press} data-alpha-message-text="" data-alpha-own-gesture="" className={cn(bubble, "relative select-text")}>{shown}</div>
+            <div {...press} data-alpha-message-text="" data-alpha-own-gesture="" className={cn(bubble, "relative select-text", actions && "cursor-pointer")}>{shown}</div>
           </div>
         </div>
       ) : null}
       {text && actions && open ? (
-        <ActionsRow rowId={rowId} owner={owner} open={open} setOpen={setOpen} close={close} pick={pick} onQuote={onQuote} onCopy={onCopy} onUseInEmail={onUseInEmail}
+        <ActionsRow rowId={rowId} owner={owner} open={open} setOpen={setOpen} close={close} pick={pick} pressMenu={pressMenu} onQuote={onQuote} onCopy={onCopy} onUseInEmail={onUseInEmail}
           onEditAgain={onEditAgain} onFork={onFork} onReadAloud={onReadAloud} readAloudActive={readAloudActive} />
       ) : null}
       {children ? <div className="flex w-full flex-col gap-3">{children}</div> : null}

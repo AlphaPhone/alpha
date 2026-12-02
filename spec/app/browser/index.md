@@ -13,6 +13,7 @@ What one tab does is in the specs beside it:
 - [Site](./site.md): clearing a site's data
 - [Share](./share.md): sharing a page, copying its link and opening it in another browser
 - [Reading](./reading.md): reading a page for Ask Alpha and reading it aloud
+- [Safari Co-Pilot](./safariCopilot.md): Safari Web Extension passive capture privacy controls, active-tab analysis and owner-approved Safari actions
 
 Whether Alpha is in the foreground comes from the [Shell](../shell/), and
 the owner's approval of a page the agent wants to open from the approvals
@@ -160,8 +161,10 @@ pure def popup(s: Browser, opener: int): Step =
 ### One layer at a time covers the page, and Back uncovers it
 
 The address being edited with its suggestions, the tab switcher, the menu
-the library or the reading review. The find bar, page history and leaving the Browser come
-after, in [Address](./address.md) and the [Shell](../shell/).
+the library or the reading review. The menu drops over the page, which stays
+drawn behind it; any other layer hides the page. The find bar, page history
+and leaving the Browser come after, in [Address](./address.md) and the
+[Shell](../shell/).
 
 ```quint
 pure def canCover(s: Browser, layer: Layer): bool = layer != Uncovered and layer != s.layer
@@ -173,6 +176,8 @@ pure def canUncover(s: Browser): bool = s.layer != Uncovered
 pure def uncover(s: Browser): Browser = { ...s, layer: Uncovered }
 
 pure def pageShown(s: Browser): bool = s.layer == Uncovered and s.erasing == Kept and s.native.contains(s.selected) and steady(s)
+
+pure def pageDrawn(s: Browser): bool = (s.layer == Uncovered or s.layer == Menu) and s.erasing == Kept and s.native.contains(s.selected) and steady(s)
 ```
 
 ### Between one and eight tabs are open, and the one shown is among them

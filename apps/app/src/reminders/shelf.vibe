@@ -1,5 +1,5 @@
 // spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"; spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"; spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"
-import type { ReminderItemRecord, ReminderListRecord, ReminderPriority, ReminderRecurrence, ReminderSubtaskRecord, RemindersSnapshot } from "@repo/launcher-records"
+import type { ReminderItemRecord, ReminderListRecord, ReminderPriority, ReminderRecurrence, RemindersSnapshot } from "@repo/launcher-records"
 import type { DeleteMode } from "../../gen/app__reminders.effect.vibe"
 import { type Shelf, createShelf } from "../runtime/index.vibe"
 import { together } from "../runtime/index.vibe"
@@ -29,8 +29,6 @@ export interface ReminderEditorFields {
   readonly alertMinutes: number | null
   readonly recurrence: ReminderRecurrence
   readonly priority: ReminderPriority
-  readonly flagged: boolean
-  readonly subtasks: readonly ReminderSubtaskRecord[]
   readonly revision: number
 }
 
@@ -46,8 +44,6 @@ export function blankEditorFields(listId = DEFAULT_LIST_ID): ReminderEditorField
     alertMinutes: 0,
     recurrence: "none",
     priority: "none",
-    flagged: false,
-    subtasks: [],
     revision: 0,
   }
 }

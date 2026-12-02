@@ -586,7 +586,7 @@ function SearchSheet({ screen, state, seen, store, saved, height, onRecent }: { 
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto", dockClearance)}>
         {state.search.status === "Loading" && <Spinner className="mx-5 my-2" label="Searching" />}
         {state.query === "" && (
-          <nav aria-label="Kinds of place" className="flex touch-pan-x gap-2 overflow-x-auto px-5 pt-1 pb-3.5 [scrollbar-width:none]">
+          <nav aria-label="Kinds of place" className="flex flex-wrap gap-2 px-5 pt-1 pb-3.5">
             {kindsOfPlace.map(({ label, query, icon: Icon }) => (
               <MapsChip key={query} tone="fill" label={label} icon={<Icon />} disabled={!can({ type: "search", query, chars: query.length })}
                 onClick={() => { onRecent(query); void send({ type: "search", query, chars: query.length }); }} />

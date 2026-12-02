@@ -2,7 +2,8 @@
 import * as Alerts from "../../gen/app__notices__browserAlerts.effect.vibe"
 import { browserAlertsEnabled, listenBrowserAlerts, saveBrowserAlerts } from "../platform/index.vibe"
 import { native } from "../platform/index.vibe"
-import { type Job, answer, hearing, reacting, together } from "../runtime/index.vibe"
+import { type Job, answer, hearing, reacting, together, type SentBy } from "../runtime/index.vibe"
+import { From } from "../runtime/index.vibe"
 
 effect function observe(read: number): Alerts.Event!! {
   const status = effect {
@@ -19,10 +20,10 @@ effect function save(write: number, enabled: boolean): Alerts.Event!! {
   return { type: "saved", write, ok }
 }
 
-function carry(out: Alerts.Effect): Job<Alerts.Event, never, [Alerts.Sender]> {
+function carry(out: Alerts.Effect): Job<Alerts.Event, never, SentBy<Alerts.Sender>> {
   return match (out) {
-    when { tag: "Read", let read }: answer("browser alerts", observe(read), { type: "readBack", read, status: "Unavailable" }, "Browser" as Alerts.Sender);
-    when { tag: "Save", let write, let desired }: answer("browser alerts", save(write, desired), { type: "saved", write, ok: false }, "Browser" as Alerts.Sender);
+    when { tag: "Read", let read }: answer("browser alerts", observe(read), { type: "readBack", read, status: "Unavailable" }, From.browser);
+    when { tag: "Save", let write, let desired }: answer("browser alerts", save(write, desired), { type: "saved", write, ok: false }, From.browser);
   }
 }
 
@@ -34,6 +35,6 @@ const revisits = Stream.suspend(() => native() ? Stream.empty
 
 /** One saved preference for the browser Settings and its alert presentation. */
 export const browserAlerts = together(
-  reacting(Alerts, { carry, open: effect { return [{ type: "start", web: !native() } as Alerts.Event, "Browser" as Alerts.Sender] as const } }),
-  hearing(revisits, Alerts.Machine, (): Alerts.Event => ({ type: "refresh" }), "Browser" as Alerts.Sender),
+  reacting(Alerts, { carry, open: effect { return [{ type: "start", web: !native() } as Alerts.Event, From.browser] as const } }),
+  hearing(revisits, Alerts.Machine, (): Alerts.Event => ({ type: "refresh" }), From.browser),
 )

@@ -32,6 +32,7 @@ import * as Access from "../gen/app__startup__access.effect.vibe";
 import { back, taking } from "./shell/shell.vibe";
 import { viewHasHeader, views } from "./shell/views.tsx";
 import { currentSurface } from "./surface.ts";
+import * as From from "./runtime/senders.auth.vibe";
 
 function ViewLoading({ alpha, place }: { alpha: Alpha; place: `view:${View}` }) {
   const view = place.slice("view:".length) as View;
@@ -328,7 +329,7 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
     const permissions = yield* Access.Machine;
     const access = yield* permissions.get();
     if (Access.canDone(access, "Owner")) {
-      const done = yield* Effect.exit(permissions.send({ type: "done" }, "Owner", current));
+      const done = yield* Effect.exit(permissions.send({ type: "done" }, From.owner, current));
       return done._tag === "Success";
     }
     return current() && !access.covered && (!access.begun || !Access.completed(access));

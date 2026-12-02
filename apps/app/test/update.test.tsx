@@ -443,7 +443,7 @@ describe("An open page during an update (spec/app/update/page.md, \"Story: Save 
     // spec/app/account/index.md, "The change ends when its holder lets go, and an agent stopped for it is then started on the new sign-in or key"
     await until(alpha, accountRuntime(alpha), Resident.Machine, (s) => !s.forUpdate && s.phase === "Up");
     await later(alpha, 0);
-    expect(world.update.health.length).toBeGreaterThan(reconnects);
+    await vi.waitFor(() => expect(world.update.health.length).toBeGreaterThan(reconnects));
     expect(document.body.textContent).not.toContain("Updating Alpha…");
     await alpha.back();
     expect((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).trail).toEqual([]);

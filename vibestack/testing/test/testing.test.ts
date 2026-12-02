@@ -208,7 +208,8 @@ const tree = (dir: string) => Object.fromEntries(fs.globSync("**/*", { cwd: dir,
   .map((f) => path.join(f.parentPath, f.name)).sort().map((f) => [path.relative(dir, f), fs.readFileSync(f, "utf8")]));
 /** The package's own test run: `vitest run` on its vitest.config.ts. */
 const vitest = (dir: string, env: Record<string, string> = {}, rerun?: string, mode = "normal", filters: string[] = []) => new Promise<{ status: number | null; said: string }>((resolve) => {
-  const options = { env: { ...process.env, NO_COLOR: "1", ...env } };
+  const { SPEC_TESTS: _, ...inherited } = process.env;
+  const options = { env: { ...inherited, NO_COLOR: "1", ...env } };
   const child = rerun
     ? spawn(rerun, { ...options, cwd: dir, shell: true })
     : spawn(process.execPath, [path.join(root, "node_modules/vitest/vitest.mjs"), "run", "--root", dir, "--mode", mode === "normal" ? "test" : mode, ...filters], options);
@@ -388,6 +389,25 @@ it.effect("uses the selected profile", () => Effect.gen(function* () {
     expect(rerun.status).toBe(1);
     expect(rerun.said).toContain("Shrunk input: -1");
   });
+
+  it("runs the built JavaScript of a workspace dependency as Node loads it, and transforms the package's own code", async () => {
+    const dir = fixture("built-dependency"), kit = `${dir}-kit`;
+    fs.rmSync(kit, { recursive: true, force: true });
+    for (const [file, text] of [
+      [path.join(kit, "package.json"), '{"name":"kit","type":"module","exports":"./dist/index.js"}'],
+      [path.join(kit, "dist/index.js"), "export const transformed = import.meta.env !== undefined;\n"],
+      [path.join(dir, "package.json"), '{"type":"module","dependencies":{"kit":"workspace:*"}}'],
+      [path.join(dir, "test/kit.test.ts"), 'import { expect, it } from "vitest";\nimport { transformed } from "kit";\nit("kit", () => expect([transformed, import.meta.env !== undefined]).toEqual([false, true]));\n'],
+    ]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text);
+    }
+    fs.mkdirSync(path.join(dir, "node_modules"));
+    fs.symlinkSync(kit, path.join(dir, "node_modules/kit"), "dir");
+    const run = await vitest(dir);
+    expect(run.status, run.said).toBe(0);
+    expect(run.said).toMatch(/Tests {2}15 passed \(15\)/);
+  }, 120_000);
 
   it("does not record a passing receipt for positional file filters or unmatched filters", async () => {
     const dir = fixture("positional-filter");

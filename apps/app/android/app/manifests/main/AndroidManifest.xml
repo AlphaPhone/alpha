@@ -119,9 +119,10 @@
    <meta-data android:name="ai.eliza.os.POWER_VOICE_ACTIVITY" android:value="ai.alphacompute.alphaphone.AlphaPowerVoiceActivity" />
   </activity>
   <activity android:name=".AlphaPowerVoiceActivity" android:enabled="false" android:exported="true" android:permission="android.permission.STATUS_BAR_SERVICE" android:taskAffinity="${applicationId}.assistant" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-  <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:screenOrientation="${appOrientation}" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|navigation" android:theme="@style/AppTheme.Launch" />
+  <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:screenOrientation="${appOrientation}" android:windowSoftInputMode="adjustResize" android:configChanges="mcc|mnc|orientation|keyboardHidden|keyboard|screenSize|locale|layoutDirection|smallestScreenSize|screenLayout|uiMode|density|fontScale|navigation" android:theme="@style/AppTheme.Launch" />
   <activity android:name=".AlphaCoreSignInActivity" android:exported="false" android:excludeFromRecents="true" android:noHistory="true" android:theme="@style/Theme.Alpha.Translucent" />
   <activity android:name=".AlphaBillingReturnActivity" android:exported="false" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+  <activity android:name=".AlphaGoogleReturnActivity" android:exported="false" android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
   <activity android:name=".AlphaSlackReturnActivity" android:exported="false" android:taskAffinity="" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
   <activity android:name="ai.eliza.plugins.signin.SignInCallbackActivity" android:exported="true" android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
    <intent-filter android:autoVerify="true"><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="https" android:host="${appLinkHost}" android:path="${signInCallbackPath}" /></intent-filter>
@@ -129,9 +130,13 @@
   <activity-alias android:name=".AlphaSlackReturn" android:targetActivity=".AlphaSlackReturnActivity" android:exported="true">
    <intent-filter><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="alphaphone" android:host="slack" android:path="/oauth/callback" /></intent-filter>
    <intent-filter><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="alphaphone" android:host="slack" android:path="/open" /></intent-filter>
+   <intent-filter><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="slack" /></intent-filter>
   </activity-alias>
   <activity-alias android:name=".AlphaCloudBillingReturn" android:targetActivity=".AlphaBillingReturnActivity" android:exported="true">
    <intent-filter android:autoVerify="true"><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="https" android:host="${appLinkHost}" android:path="/alphaphone/billing/return" /></intent-filter>
+  </activity-alias>
+  <activity-alias android:name=".AlphaGoogleConnectReturn" android:targetActivity=".AlphaGoogleReturnActivity" android:exported="true">
+   <intent-filter android:autoVerify="true"><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="https" android:host="${appLinkHost}" android:path="/alphaphone/connect/return" /></intent-filter>
   </activity-alias>
   <service android:name=".ipc.AlphaAgentBrokerService" android:exported="true" android:permission="ai.alphacompute.permission.AGENT_IPC">
    <intent-filter><action android:name="ai.alphacompute.ipc.ACTION_AGENT_BROKER" /></intent-filter>

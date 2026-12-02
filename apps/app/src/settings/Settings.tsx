@@ -17,7 +17,6 @@ import {
   type SettingsAndroidTold,
   SettingsAppPage,
   type SettingsAppPageProps,
-  SettingsAppsPage,
   SettingsBatteryPage,
   SettingsDeveloperPage,
   type SettingsDeviceRead,
@@ -25,6 +24,7 @@ import {
   SettingsFactRow,
   type SettingsFactReading,
   SettingsGeneralPage,
+  SettingsLayerPage,
   SettingsCarrierPage,
   type SettingsNeighbour,
   SettingsNotificationsPage,
@@ -68,14 +68,12 @@ import { useMachine as usePages, useMachineSelector as usePagesValue } from "../
 import type { Machine as PagesMachine } from "../../gen/app__settings.effect.vibe";
 import { useMachine as useDeveloper } from "../../gen/app__settings__developer.react.ts";
 import type { Machine as DeveloperMachine } from "../../gen/app__settings__developer.effect.vibe";
-import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
 import { useMachine as useLayers, useMachineSelector as useLayersValue } from "../../gen/app__shell__layers.react.ts";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import { type Layers as LayersState, listed, pageInert, top } from "../../gen/app__shell__layers.ts";
 import type { Alpha } from "../runtime/ui.tsx";
-import type { Device } from "../platform/index.vibe";
-import type { SystemSettings } from "../platform/index.vibe";
+import { isIOS, type Device, type SystemSettings } from "../platform/index.vibe";
 import { type Readable, shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import type { Time } from "../runtime/index.vibe";
@@ -87,7 +85,7 @@ import { AccessReview } from "../startup/SettingsAccess.tsx";
 import { AppBack } from "../shell/ui.tsx";
 import { closeLayer, openLayer } from "../shell/index.vibe";
 import { Layers, Over, Under } from "../shell/ui.tsx";
-import { AccountSheetFrame, AccountStatus } from "../account/index.tsx";
+import { AccountStatus } from "../account/index.tsx";
 import { accountLayer } from "../account/profile.vibe";
 import { systemUpdaterShelf } from "../update/updates.vibe";
 import { CalendarAccount, type CalendarConnection } from "./calendar.vibe";
@@ -97,6 +95,7 @@ import { ProtonPass } from "./ProtonPass.tsx";
 import { InboxNotices } from "../inbox/notices.vibe";
 import type * as BrowserAlerts from "../../gen/app__notices__browserAlerts.effect.vibe";
 import { useMachine as useBrowserAlerts } from "../../gen/app__notices__browserAlerts.react.ts";
+import { From } from "../runtime/index.vibe";
 
 /** What every Settings page reads: where the owner is, the phone's facts, the hand-overs to Android, the preferences, the reset and the developer tools. */
 export type SettingsRuntime = ManagedRuntime.ManagedRuntime<PagesMachine | CalendarAccount | FactsMachine | PasswordProviderShelf | AccessSurface | ActivityMachine | RecordsMachine | AndroidMachine | PrefsMachine | ResetMachine | DeveloperMachine | ListenerMachine | ShellMachine | LayersMachine | Time | Device | SystemSettings | InboxNotices | BrowserAlerts.Machine, unknown>;
@@ -123,8 +122,8 @@ export interface Common {
 
 const pageNames: Record<Exclude<Page, "BrowserPasswordsPage" | "CarrierInfoPage" | "PrivacyNotifications">, SettingsPageName> = {
   Top: "top", General: "general", Display: "display", Sound: "sound", Notifications: "notifications", Battery: "battery",
-  NetworkPage: "network", CarrierPage: "carrier", PhonePage: "phone", Privacy: "privacy", Permissions: "permissions", Apps: "apps",
-  InboxApp: "inbox", WorkflowsApp: "workflows", CalendarApp: "calendar", CameraApp: "camera", PhotosApp: "photos", MapsApp: "maps", NotesApp: "notes", PasswordsPage: "passwords",
+  NetworkPage: "network", CarrierPage: "carrier", PhonePage: "phone", Privacy: "privacy", Permissions: "permissions",
+  InboxApp: "inbox", CalendarApp: "calendar", PasswordsPage: "passwords",
   About: "about", Activity: "activity", Licences: "licences", Developer: "developer", Problems: "problems",
 };
 const pagesNamed = Object.fromEntries(Object.entries(pageNames).map(([page, name]) => [name, page])) as Record<SettingsPageName, Page>;
@@ -140,7 +139,7 @@ const targetNames: Record<Exclude<AndroidGen.Target, "SystemUpdate">, SettingsAn
   MobileNetworks: "mobile-networks", AirplaneMode: "airplane-mode", ScreenLock: "screen-lock", DefaultApps: "default-apps",
   PasswordAutofill: "password-autofill", DisplaySettings: "display-settings", Brightness: "brightness", SoundSettings: "sound-settings", DoNotDisturb: "do-not-disturb",
   BatterySaver: "battery-saver", AlphaAlerts: "alpha-alerts", AlertChannel: "alert-channel", NotificationAccess: "notification-access",
-  WorkflowAlerts: "workflow-alerts", AppPermissions: "app-permissions", PhotoPermissions: "photo-permissions", AllFilesAccess: "all-files-access",
+  AppPermissions: "app-permissions", PhotoPermissions: "photo-permissions", AllFilesAccess: "all-files-access",
   LocationSettings: "location-settings", InternetPanel: "internet-panel", SimCards: "sim-cards", AccessPointNames: "access-point-names",
   AboutPhone: "about-phone", DeveloperOptions: "developer-options",
 };
@@ -262,7 +261,7 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
   if (!state) return undefined;
   const read = deviceRead(state);
   const offer = <E extends PrefsGen.Event>(event: (value: boolean) => E) => (value: boolean) => {
-    if (can(event(value), "Owner")) void send(event(value), "Owner");
+    if (can(event(value), "Owner")) void send(event(value), From.owner);
   };
   const recover = { type: "recover", at: untimed } as const;
   return {
@@ -284,7 +283,7 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
         destructive
         onConfirm={() => {
           closeDialog();
-          if (can(recover, "Owner")) void send(recover, "Owner");
+          if (can(recover, "Owner")) void send(recover, From.owner);
         }}
         onCancel={closeDialog}
       >
@@ -353,6 +352,7 @@ function General({ runtime, alpha, common }: PageProps) {
       alerts={onPhone ? reading(facts, "Alerts") : browserAlertReading(browserAlerts)}
       image={image}
       onPhone={onPhone}
+      showCarrier={!isIOS()}
       reviewing={reset.state !== undefined && loading(reset.state.review)}
       onErase={reset.can(erase) ? () => void reset.send(erase) : undefined}
       said={reset.state && saidNames[reset.state.said]}
@@ -372,7 +372,7 @@ function Display({ runtime, common }: PageProps) {
   if (!state) return null;
   const size = ([75, 100, 115, 130, 150] as const).find((percent) => percent === state.size) ?? 0;
   const choose = (event: PrefsGen.Event) => {
-    if (can(event, "Owner")) void send(event, "Owner");
+    if (can(event, "Owner")) void send(event, From.owner);
   };
   return (
     <SettingsDisplayPage
@@ -401,7 +401,7 @@ function Privacy({ runtime, alpha, common }: PageProps) {
   return (
     <>
       {recovery}
-      <SettingsPrivacyPage {...common} {...shown} onPhone={phone} onSetUpAccess={reviewable ? () => void send(reviewAll) : undefined}>
+      <SettingsPrivacyPage {...common} {...shown} onPhone={phone} showAccessSetup={!isIOS()} onSetUpAccess={reviewable ? () => void send(reviewAll) : undefined}>
         {alpha.slot("settings/voice")}
         <ListenerControls runtime={runtime} common={common} />
       </SettingsPrivacyPage>
@@ -451,7 +451,7 @@ function Passwords({ runtime, common, alpha }: PageProps) {
   const page = usePagesValue(runtime, pageOf);
   const canChoose = service.word === "reported" && (service.value === "None" || service.value === "Other");
   return (
-    <SettingsPage title="Password manager" onBack={common.onBack} backLabel={page === "BrowserPasswordsPage" ? "Back to Settings" : "Back to Apps"} told={common.told} actions={common.actions}>
+    <SettingsPage title="Password manager" onBack={common.onBack} backLabel={page === "BrowserPasswordsPage" ? "Back to Settings" : "Back to Privacy"} told={common.told} actions={common.actions}>
       {phone ? (
         <>
           <PasswordEntries runtime={runtime} />
@@ -470,22 +470,6 @@ function Passwords({ runtime, common, alpha }: PageProps) {
   );
 }
 
-function Apps({ runtime, common }: PageProps) {
-  const shell = useShell(runtime);
-  const image = usePagesValue(runtime, imageOf);
-  const appViews = { browser: "Browser", files: "Files", messages: "Messages" } as const;
-  return (
-    <SettingsAppsPage
-      {...common}
-      image={image}
-      onOpenApp={(app) => {
-        const open = { type: "openView", view: appViews[app] } as const;
-        if (shell.can(open)) void shell.send(open);
-      }}
-    />
-  );
-}
-
 const calendarStatuses: Record<CalendarConnection, NonNullable<SettingsAppPageProps["calendarStatus"]>> = {
   Checking: "checking", NoGrant: "not-connected", ReadOnly: "read-only", Writable: "connected", Unchecked: "unchecked",
 };
@@ -498,7 +482,7 @@ const inboxWatchPhases: Record<MailBackgroundStatus["status"], NonNullable<Setti
 const inboxCheckedAt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const noInboxWatch: Readable<undefined> = { snapshot: () => undefined, subscribe: () => () => undefined };
 
-function App({ runtime, alpha, common, app }: PageProps & { app: "inbox" | "workflows" | "calendar" | "camera" | "photos" | "maps" | "notes" }) {
+function App({ runtime, alpha, common, app }: PageProps & { app: SettingsAppPageProps["app"] }) {
   const facts = useFacts(runtime).state;
   const phone = usePagesValue(runtime, phoneOf);
   const device = useDevice(runtime, alpha);
@@ -514,6 +498,7 @@ function App({ runtime, alpha, common, app }: PageProps & { app: "inbox" | "work
       {...common}
       app={app}
       onPhone={phone}
+      showAndroidRows={!isIOS()}
       calendarStatus={app === "calendar" ? calendarStatuses[status] : undefined}
       inboxWatch={notices?.supported && delivery ? {
         phase: delivery.notificationsAllowed === false ? "noLongerAllowed" : inboxWatchPhases[delivery.status],
@@ -631,7 +616,7 @@ function Notifications({ runtime, alpha, common }: PageProps) {
     reading: !web || web.phase === "Reading",
     saving: web?.phase === "Writing",
     saveFailed: web?.saveFailed,
-    onChoose: can(change, "Owner") ? (enabled: boolean) => void send({ type: "choose", desired: enabled }, "Owner") : undefined,
+    onChoose: can(change, "Owner") ? (enabled: boolean) => void send({ type: "choose", desired: enabled }, From.owner) : undefined,
   };
   return <SettingsNotificationsPage {...common} onPhone={phone} browserAlerts={browserAlerts}
     backLabel={page === "PrivacyNotifications" ? "Back to Privacy" : "Back to General"}
@@ -653,16 +638,10 @@ const drawn: Partial<Record<Page, Drawn>> = {
   PhonePage: Phone,
   Privacy,
   Permissions,
-  Apps,
   PasswordsPage: Passwords,
   BrowserPasswordsPage: Passwords,
   InboxApp: (props) => <App {...props} app="inbox" />,
-  WorkflowsApp: (props) => <App {...props} app="workflows" />,
   CalendarApp: (props) => <App {...props} app="calendar" />,
-  CameraApp: (props) => <App {...props} app="camera" />,
-  PhotosApp: (props) => <App {...props} app="photos" />,
-  MapsApp: (props) => <App {...props} app="maps" />,
-  NotesApp: (props) => <App {...props} app="notes" />,
   About,
   Activity,
   Developer,
@@ -758,12 +737,9 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
       <Layers>{pagesTo(page).map(layer)}</Layers>
       <AccessReview runtime={runtime} />
       {accountPanel && account.state !== undefined ? (
-        <AccountSheetFrame
-          open={account.state}
-          onClose={() => { if (account.can(closeAccount)) void account.send(closeAccount); }}
-        >
+        <SettingsLayerPage title="Account" opener="[data-settings-row=account]" open={account.state} onBack={() => { if (account.can(closeAccount)) void account.send(closeAccount); }}>
           {accountPanel}
-        </AccountSheetFrame>
+        </SettingsLayerPage>
       ) : null}
     </section>
   );
