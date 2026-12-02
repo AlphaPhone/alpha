@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Effect } from "effect";
-import { afterAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
@@ -53,6 +53,10 @@ underAct();
 const plan = JSON.parse(fs.readFileSync(process.env.ALPHA_QA_PLAN ?? "", "utf8")) as Plan;
 const services = servicesAt(plan.services);
 const started: StartedAgent[] = [];
+
+beforeAll(async () => {
+  await Promise.allSettled(mounts.map((mount) => mount.load()));
+}, 600_000);
 
 afterAll(async () => {
   await Promise.allSettled(started.map((agent) => services.stop(agent.id)));

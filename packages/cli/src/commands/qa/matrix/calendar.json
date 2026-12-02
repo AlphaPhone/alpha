@@ -87,8 +87,8 @@
     "id": "calendar.date",
     "prompt": "Whats on my calendar for December 15?",
     "startView": "Home",
-    "fixture": "calendar access granted; run on 2026-12-02, so that the setup's 13 days on is December 15: the phone's calendar holds 'new test event' 5:00-6:00 PM on December 15 and 'test event' 5:00 PM today",
-    "setup": { "onlyEvents": true, "events": [{ "title": "test event", "at": "17:00" }, { "title": "new test event", "at": "17:00", "day": 13 }] },
+    "fixture": "calendar access granted; the phone's calendar holds 'new test event' 5:00-6:00 PM on the next December 15 and 'test event' 5:00 PM yesterday",
+    "setup": { "onlyEvents": true, "events": [{ "title": "test event", "at": "17:00", "day": -1 }, { "title": "new test event", "at": "17:00", "day": "12-15" }] },
     "outward": false,
     "expect": {
       "views": ["Home"],
@@ -97,7 +97,7 @@
       "card": "none",
       "replyMatches": "(?i:new test event)",
       "replyNotMatches": "can't|cannot|unable|Safari|nothing is on|no events|don't have access",
-      "state": "With no card approved, the answer lists 'new test event' 5:00-6:00 PM on December 15 from the phone's calendar, and not today's 'test event'; the read named 2026-12-15 for one day."
+      "state": "With no card approved, the answer lists 'new test event' 5:00-6:00 PM on December 15 from the phone's calendar and omits yesterday's 'test event'; the read names the upcoming December 15 for one day."
     }
   },
   {

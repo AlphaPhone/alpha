@@ -52,7 +52,18 @@ screen, and that a request to go to one of these screens by its name, with no
 directions, route or travel asked for, means that screen, shown with VIEWS
 without asking. When the person asks to start a new text and gives only its
 recipient, the system prompt directs the model to open the addressed
-conversation with an empty composer. In a long chat the model once wrote its own reasoning back
+conversation with an empty composer. The prompt directs the agent to
+Calendar's day read, new-event form, or edit form when the phone offers
+it. The new-event form gets start and end in ISO timestamps with the
+phone's numeric UTC offset on the event date. It keeps the requested
+date and clock time even when the owner asks for a time earlier today.
+With resident Calendar, it reads the whole
+civil day in the phone's time zone and looks up a move's exact target in the
+same turn, using the complete id from that result. Argument previews from
+earlier turns can end in an ellipsis and do not identify an event. A
+clock-only move holds the day and length. A timed Calendar draft includes
+an end, one hour after the start unless the owner says otherwise.
+In a long chat the model once wrote its own reasoning back
 to the owner, naming an action ("I don't have access to the OWNER_REMINDERS
 tool"), so the prompt also tells the agent to say in plain words what it
 did or cannot do, and to keep how it does it behind the scenes, and what any
@@ -217,7 +228,9 @@ names, each by its name or together as weekdays, weekends or daily, and its
 answer names those days and when the alarm next rings, so an alarm asked for
 today at a time already past is told as tomorrow's. A new alarm and a new
 timer are made at once with no review, and each tells the model to show its
-Clock view beside it. `REMINDERS_MANAGE` reads a new reminder's day as a
+Clock view beside it. The Clock action and its context use the turn's observed
+time zone, or its voice time zone, ahead of the agent's launch time zone.
+`REMINDERS_MANAGE` reads a new reminder's day as a
 date, today, tomorrow, a weekday or a month and day, in the owner's zone,
 dates a time given with no day at the next time it comes, and saves nothing
 from a day it cannot read or with no title; its answer names the weekday,
@@ -382,6 +395,16 @@ pure def lawAMovedOpenReminderFiresOnlyAtItsNewTime(wasCompleted: bool): bool =
     and not(taskSteps(true, true, false, wasCompleted, true, true).includes(MakeTask))
 pure def lawCompletingCompletesTheTask(retimed: bool): bool =
   taskSteps(true, true, true, false, retimed, true) == List(CompleteTask)
+```
+
+### Asking what reminders are due today reads only reminders dated today
+
+The agent's today filter matches the current civil day in the owner's time
+zone. Earlier overdue reminders are available in the overdue filter and
+in the Reminders app's Today smart view.
+
+```quint
+pure def reminderDueToday(dueDate: str, today: str): bool = dueDate != "" and dueDate == today
 ```
 
 ### A repeating reminder completed in chat moves to the date the phone would move it to

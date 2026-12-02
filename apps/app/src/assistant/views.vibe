@@ -6,6 +6,7 @@ import { screenViews } from "../../gen/app__assistant.effect.vibe"
 import { resent } from "../../gen/app__assistant__context.effect.vibe"
 import type { Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe"
 import { type Detent, Machine as Shell, type View, parseEvent, showing } from "../../gen/app__shell.effect.vibe"
+import { showClockTab } from "../clock/clock.vibe"
 import { opensWithoutCard } from "../../gen/app__browser.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import { readOperation } from "@elizaos/agent"
@@ -51,6 +52,8 @@ schema Answered { readonly ok: boolean }
 schema PhotoTabReceipt { readonly photoTab: string }
 const photoTabReceiptOf = Schema.decodeUnknownOption(Schema.fromJsonString(PhotoTabReceipt))
 const preparedOf = Schema.decodeUnknownOption(Prepared)
+const clockTabReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ clockTab: Schema.String })))
+const reminderFormReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ reminderForm: Schema.Literal("new") })))
 
 /** A view prepared in answer to the owner's request numbered `asked`. */
 export interface Held {
@@ -322,20 +325,27 @@ effect function carriedOut<R>(held: Held, front: boolean!!R, atSource: boolean!!
       done = { switched: false, opened: false }
     } else {
       const accountView = place === "Settings" && accountSections.has(viewId) ? viewId : undefined
+      const clockTab = clockTabs.get(viewId)
+      const opensReminder = viewId === newReminderViewId
       const payload = JSON.stringify({
         view: place,
         ...(photoTab === undefined ? {} : { photoTab: viewId }),
+        ...(clockTab === undefined ? {} : { clockTab }),
+        ...(opensReminder ? { reminderForm: "new" } : {}),
         ...(held.handoff.subview === undefined ? {} : { subview: held.handoff.subview }),
         ...(target === undefined ? {} : { target }),
         ...(filesPlace === undefined ? {} : { filesPlace }),
         ...(accountView === undefined ? {} : { accountView }),
       })
-      const waitFor = filesPlace !== undefined ? 9_000 : photoTab !== undefined ? 20_000 : undefined
-      const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claim.claimId, payload, waitFor)
+      const targetTimeout = filesPlace !== undefined ? 9_000
+        : photoTab !== undefined || clockTab !== undefined || opensReminder ? 20_000 : undefined
+      const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claim.claimId, payload, targetTimeout)
       const switched = receipt.switched
         && (filesPlace === undefined || Option.getOrUndefined(filesPlaceReceipt(receipt.resultJson))?.filesPlace === filesPlace)
         && (photoTab === undefined || Option.getOrUndefined(photoTabReceiptOf(receipt.resultJson))?.photoTab === viewId)
         && (accountView === undefined || confirmedAccountOpen(receipt.resultJson, accountView))
+        && (clockTab === undefined || Option.getOrUndefined(clockTabReceipt(receipt.resultJson))?.clockTab === clockTab)
+        && (!opensReminder || Option.isSome(reminderFormReceipt(receipt.resultJson)))
       done = { switched, opened: saved && switched && confirmedNoteOpen(receipt.resultJson) }
     }
   } else if (photoTab !== undefined) {
@@ -366,10 +376,7 @@ effect function inTab<R>(held: Held, front: boolean!!R) {
   if (tab === undefined) return true
   const view = Context.getOption(try Effect.context<never>(), ClockView.Machine)
   if (Option.isNone(view)) return false
-  const shown = try view.value.get()
-  if (shown.tab === tab) return true
-  if (!ClockView.canSelectTab(shown, tab)) return false
-  return try contained(view.value.send({ type: "selectTab", tab }), "showing the Clock tab a reply named")
+  return try showClockTab(view.value, tab)
 }
 
 // spec/app/maps/index.md, "The agent may propose a route to a place from coordinates, another place or the phone, which is put to the owner when it arrives"
