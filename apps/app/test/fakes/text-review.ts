@@ -8,7 +8,7 @@ const key = "a".repeat(64);
 const attemptId = "device-attempt-1";
 
 type Sms = Extract<DeviceOperation, { type: "sms_send" }>;
-type ReviewOperation = Extract<DeviceOperation, { type: "sms_send" | "sms_compose" | "sms_latest_sender" | "messages_read_selected" | "voicemail_read_selected" | "voicemail_delete_selected" | "files_filter" | "files_open" | "files_move" | "files_share" | "files_trash" | "files_folder_create" | "browser_navigate" | "browser_search" | "browser_tab_new" | "browser_tab_switch" | "browser_tab_close" | "browser_tabs_show" | "browser_find" | "browser_history" | "photos_share" | "photos_album_create" | "camera_capture_photo" | "calendar_availability" | "create_note" | "post_notification" | "speak_text" | "screen_press" | "screen_fill" }>;
+type ReviewOperation = Extract<DeviceOperation, { type: "sms_send" | "sms_compose" | "sms_reply_selected" | "sms_latest_sender" | "messages_read_selected" | "messages_read_recent" | "calls_read_recent" | "voicemail_read_selected" | "voicemail_delete_selected" | "files_filter" | "files_open" | "files_move" | "files_share" | "files_trash" | "files_folder_create" | "browser_navigate" | "browser_search" | "browser_tab_new" | "browser_tab_switch" | "browser_tab_close" | "browser_tabs_show" | "browser_find" | "browser_history" | "photos_share" | "photos_album_create" | "camera_capture_photo" | "calendar_availability" | "calendar_read_day" | "calendar_edit_local" | "create_note" | "post_notification" | "speak_text" | "screen_press" | "screen_fill" | "system_volume" | "system_appearance" | "system_text_size" }>;
 interface ReadOrigin { readonly version: 1; readonly requestId: string; readonly conversationId: string; readonly inReplyTo: string }
 
 type Confirmation = Pick<Sms, "recipients" | "body" | "subscriptionId"> & { operationId: string; confirm(): void };
@@ -76,8 +76,11 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
   const baseCapabilities = {
     sms_send: ["sms.send.v1"],
     sms_compose: ["sms.compose.v1", "sms.compose.v2"],
+    sms_reply_selected: ["sms.compose.v1"],
     sms_latest_sender: ["includeAddress" in operation ? "sms.latest-sender.v2" : "sms.latest-sender.v1"],
     messages_read_selected: ["messages.read.v1"],
+    messages_read_recent: ["messages.recent-read.v1"],
+    calls_read_recent: ["calls.recent-read.v1"],
     voicemail_read_selected: ["voicemail.read.v1"],
     voicemail_delete_selected: ["voicemail.delete.v1"],
     files_filter: files,
@@ -98,11 +101,16 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
     photos_album_create: ["photos.library.v1", "photos.view.v1", ...("selected" in operation && operation.selected ? ["photos.view-selected.v1"] : [])],
     camera_capture_photo: ["camera.capture-photo.v1", ...(review.cameraLibraryId ? ["camera.capture-library-id.v1"] : [])],
     calendar_availability: ["calendar.availability-read.v1"],
+    calendar_read_day: ["calendar.day-read.v1"],
+    calendar_edit_local: ["calendar.edit-draft.v1"],
     create_note: files,
     post_notification: files,
     speak_text: files,
     screen_press: ["screen.control.v1"],
     screen_fill: ["screen.control.v1"],
+    system_volume: ["system.controls.v1"],
+    system_appearance: ["system.controls.v1"],
+    system_text_size: ["system.controls.v1"],
   }[operation.type];
   const capabilities = [...new Set([...baseCapabilities, ...review.extraCapabilities])];
   const prefix = "/api/client-devices/";

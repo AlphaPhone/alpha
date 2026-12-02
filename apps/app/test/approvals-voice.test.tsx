@@ -1,0 +1,360 @@
+// @vitest-environment happy-dom
+// spec/app/settings/preferences.md, "Asked to change the appearance, the agent chooses it as the owner would, and never the legible text"
+// spec/app/settings/preferences.md, "Ask before Alpha acts covers the agent's actions on the web, with the camera, in Photos and Files, its reading of the latest texter's number and its text drafts"
+// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+// spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
+// spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"
+// spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
+import { act } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Effect } from "effect";
+import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Messages } from "../gen/app__messages.effect.vibe";
+import { Machine as Phone } from "../gen/app__phone.effect.vibe";
+import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
+import * as Shell from "../gen/app__shell.effect.vibe";
+import * as Voice from "../gen/app__voice.effect.vibe";
+import assistant from "../src/assistant/index.tsx";
+import type { Alpha } from "../src/runtime/area.tsx";
+import { untimed } from "../src/runtime/reactor.vibe";
+import * as From from "../src/runtime/senders.auth.vibe";
+import { closeAll, drawn, later, only, open, press, typeInto, underAct, until } from "./alpha.tsx";
+import { prepared } from "./fakes/notes.ts";
+import { scene, type Scene } from "./fakes/scene.ts";
+import { alsoPending, textReview, type TextReviewScene } from "./fakes/text-review.ts";
+
+underAct();
+afterEach(closeAll);
+
+const mounts = only("home", "assistant", "view:Settings", "view:Messages", "view:Notes", "view:Phone", "notice");
+
+const directProposal = (proposalId: string) => ({
+  action: "PROPOSE_DEVICE_ACTION",
+  data: { proposalId, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true },
+});
+
+const reviewProposal = (proposalId: string) => ({
+  action: "PROPOSE_DEVICE_ACTION",
+  data: { proposalId, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
+});
+
+function lastOwnerTurn(world: Scene) {
+  const chat = [...world.ask.kept].at(-1);
+  const owner = chat?.[1].messages.at(-1);
+  if (!chat || owner?.role !== "user" || typeof owner.clientMessageId !== "string") {
+    throw new Error("The fake resident did not retain the owner turn");
+  }
+  return { conversationId: chat[0], messageId: owner.id, requestId: owner.clientMessageId };
+}
+
+function bindDirect(world: Scene, review: TextReviewScene) {
+  review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
+  return [directProposal(review.proposal.id)];
+}
+
+function bindDirectRead(world: Scene, review: TextReviewScene) {
+  const turn = lastOwnerTurn(world);
+  review.proposal.payload.requestMessageId = turn.messageId;
+  review.readOrigin = { version: 1, requestId: turn.requestId, conversationId: turn.conversationId, inReplyTo: turn.messageId };
+  return [directProposal(review.proposal.id)];
+}
+
+function nextProposal(review: TextReviewScene, id: string, operation: TextReviewScene["proposal"]["payload"]["operation"]) {
+  review.proposal.id = id;
+  review.proposal.state = "pending";
+  review.proposal.payload.operation = operation;
+  review.proposal.payload.requestMessageId = undefined;
+  review.readOrigin = undefined;
+  review.others.length = 0;
+}
+
+async function setAskFirst(alpha: Alpha, askFirst: boolean) {
+  await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded");
+  const current = await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.get()));
+  if (current.askFirst !== askFirst) {
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.send({ type: "setAskFirst", askFirst, at: untimed }, From.owner))));
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.askFirst === askFirst);
+  }
+}
+
+async function bootApp(world: Scene, askFirst: boolean, sheet = true) {
+  const { alpha, close } = await open(world, mounts);
+  const area = assistant.runtime(alpha);
+  await until(alpha, area, Composer, (s) => s.slot === "Open");
+  await until(alpha, area, Conversation, (s) => s.ready && s.observing);
+  await until(alpha, alpha.runtime, Shell.Machine, (s) => s.image);
+  await setAskFirst(alpha, askFirst);
+  if (sheet) {
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.send({ type: "raise", detent: "Sheet" }))));
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Sheet");
+  }
+  return { alpha, area, close };
+}
+
+async function sendTyped(alpha: Alpha, area: ReturnType<typeof assistant.runtime>, text: string) {
+  await drawn(() => vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull()));
+  act(() => {
+    const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+    if (!box) throw new Error("no composer");
+    typeInto(box, text);
+  });
+  await until(alpha, area, Composer, (s) => s.draft.sync === "Kept");
+  await press("Send");
+  await until(alpha, area, Conversation, (s) => s.turn.reply === "Complete");
+}
+
+async function startVoice(alpha: Alpha, area: ReturnType<typeof assistant.runtime>) {
+  await until(alpha, area, Voice.Machine, (s) => s.warmed);
+  await drawn(() => area.runPromise(Effect.flatMap(Voice.Machine, (m) => m.send({ type: "permissionChanged", grant: "Granted" }))));
+  await drawn(() => area.runPromise(Effect.flatMap(Voice.Machine, (m) => m.send({ type: "startTalking", now: untimed }))));
+  await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
+}
+
+function speak(world: Scene, text: string) {
+  world.voice.emitLocal?.("liveCaptureTranscript", {
+    captureId: world.voice.activeMicSession,
+    final: { turnId: `turn-${world.ask.said.length + 1}`, text, mode: "device" },
+  });
+}
+
+const approveButtons = () => [...document.querySelectorAll("button")].filter((one) => one.textContent === "Approve");
+const declineButtons = () => [...document.querySelectorAll("button")].filter((one) => one.textContent === "Decline");
+
+describe("Approvals mode, Legible text consequence, compound reviews, and Voice reads", () => {
+  // spec/app/settings/preferences.md, "Asked to change the appearance, the agent chooses it as the owner would, and never the legible text"
+  it("marks Legible text as outward so screen_press requires review even with Ask before Alpha acts off", async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const review = textReview(world.notes.owner, "press-legible", { type: "screen_press", label: "Legible text" });
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootApp(world, false, false);
+
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.send({ type: "openView", view: "Settings" }))));
+    await press("General");
+    await press(/^Display/);
+    await drawn(() => vi.waitFor(() => {
+      const label = [...document.querySelectorAll("label")].find((one) => one.textContent?.includes("Legible text"));
+      const toggle = label?.htmlFor ? document.getElementById(label.htmlFor) : null;
+      expect(toggle?.getAttribute("role")).toBe("switch");
+      expect(toggle?.getAttribute("data-consequence")).toBe("outward");
+    }));
+
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.send({ type: "raise", detent: "Sheet" }))));
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Sheet");
+    await until(alpha, area, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Settings");
+    world.ask.nextReplyChunks = ["Pressing Legible text."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await sendTyped(alpha, area, "Turn on Legible text");
+
+    await drawn(() => vi.waitFor(() => expect(approveButtons()).toHaveLength(1)));
+    expect(document.body.textContent).toContain("Press “Legible text”");
+    expect([review.claims, review.receipts]).toEqual([[], []]);
+    expect((await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.get()))).keptLegible).toBe(false);
+
+    await drawn(() => declineButtons()[0]?.click());
+    await drawn(() => vi.waitFor(() => expect(review.proposal.state).toBe("rejected")));
+    expect((await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.get()))).keptLegible).toBe(false);
+  });
+
+  // spec/app/settings/preferences.md, "Ask before Alpha acts covers the agent's actions on the web, with the camera, in Photos and Files, its reading of the latest texter's number and its text drafts"
+  it("keeps direct system_appearance and screen_press behind review cards when Ask before Alpha acts is on", async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const review = textReview(world.notes.owner, "ask-dark", { type: "system_appearance", theme: "dark" });
+    review.extraCapabilities.push("system.controls.v1", "screen.control.v1");
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootApp(world, true);
+
+    world.ask.nextReplyChunks = ["Switching to dark mode."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await sendTyped(alpha, area, "Switch to dark mode");
+
+    await drawn(() => vi.waitFor(() => expect(approveButtons()).toHaveLength(1)));
+    await later(alpha, 300);
+    expect([review.claims, review.receipts]).toEqual([[], []]);
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+
+    await drawn(() => approveButtons()[0]?.click());
+    await drawn(() => vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "ask-dark" })]), { timeout: 10_000 }));
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+
+    nextProposal(review, "ask-notes", { type: "screen_press", label: "Notes" });
+    world.ask.nextReplyChunks = ["Opening Notes."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await sendTyped(alpha, area, "Press Notes");
+
+    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Press “Notes”")));
+    await later(alpha, 300);
+    expect(review.claims).not.toContain("ask-notes");
+    expect(Shell.showing(await alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.get())), "Notes")).toBe(false);
+
+    await drawn(() => declineButtons()[0]?.click());
+    await drawn(() => vi.waitFor(() => expect(review.proposal.state).toBe("rejected")));
+    expect(Shell.showing(await alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.get())), "Notes")).toBe(false);
+  });
+
+  // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
+  it("keeps direct calls_read_recent behind a review card when Ask before Alpha acts is on, then completes on Approve", async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    world.telephony.calls.push({ id: 1, number: "+14155550100", name: "Maya Chen", date: Date.now() - 60_000, type: "missed", seconds: 0 });
+    const review = textReview(world.notes.owner, "ask-calls", { type: "calls_read_recent", window: "today", missedOnly: true });
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootApp(world, true);
+
+    world.ask.nextReplyChunks = ["Checking your missed calls."];
+    world.ask.nextActions = () => bindDirectRead(world, review);
+    await sendTyped(alpha, area, "Did I miss any calls today?");
+
+    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Share recent calls")));
+    await later(alpha, 300);
+    expect([review.claims, review.completions]).toEqual([[], []]);
+
+    await drawn(() => approveButtons()[0]?.click());
+    await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(1), { timeout: 10_000 }));
+    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("The reviewed read answered the original request.")));
+  });
+
+  // spec/app/settings/preferences.md, "Asked to change the appearance, the agent chooses it as the owner would, and never the legible text"
+  it("runs both openAsked and VIEWS for a non-owning view, falls back compound direct ops to review cards, and shows GroundedForReview system_*", async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const review = textReview(world.notes.owner, "dark-and-settings", { type: "system_appearance", theme: "dark" });
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootApp(world, false);
+
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Turning on dark mode and opening Settings."];
+    world.ask.nextActions = (metadata) => {
+      const rawClientId = (metadata as { viewClientId?: unknown } | undefined)?.viewClientId;
+      const clientId = typeof rawClientId === "string" ? rawClientId : "";
+      review.proposal.payload.requestMessageId = lastOwnerTurn(world).messageId;
+      return [directProposal(review.proposal.id), prepared(clientId, "settings", false)];
+    };
+    await sendTyped(alpha, area, "Turn on dark mode and open Settings");
+
+    await drawn(() => vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "dark-and-settings" })]), { timeout: 10_000 }));
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => Shell.showing(s, "Settings"));
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+
+    nextProposal(review, "comp-theme", { type: "system_appearance", theme: "light" });
+    alsoPending(review, "comp-vol", { type: "system_volume", stream: "media", percent: 50 });
+    await until(alpha, area, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Settings");
+    world.ask.nextReplyChunks = ["Updating appearance and volume."];
+    world.ask.nextActions = () => {
+      const id = lastOwnerTurn(world).messageId;
+      review.proposal.payload.requestMessageId = id;
+      if (review.others[0] !== undefined) review.others[0].payload.requestMessageId = id;
+      return [directProposal("comp-theme"), directProposal("comp-vol")];
+    };
+    await sendTyped(alpha, area, "Switch to light mode and set volume to 50 percent");
+
+    await drawn(() => vi.waitFor(() => expect(approveButtons()).toHaveLength(2)));
+    expect(review.claims).not.toContain("comp-theme");
+    expect(review.claims).not.toContain("comp-vol");
+
+    nextProposal(review, "rev-vol", { type: "system_volume", stream: "media", percent: 25 });
+    world.ask.nextReplyChunks = ["Review this volume change."];
+    world.ask.nextActions = () => [reviewProposal(review.proposal.id)];
+    await sendTyped(alpha, area, "Turn volume down to 25 percent");
+
+    await drawn(() => vi.waitFor(() => expect(approveButtons()).toHaveLength(1)));
+    await drawn(() => approveButtons()[0]?.click());
+    await drawn(() => vi.waitFor(() => expect(review.receipts).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "rev-vol" })), { timeout: 10_000 }));
+  });
+
+  // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"; spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"
+  it("in Voice with Ask before Alpha acts off, executes calls_read_recent and messages_read_recent directly and speaks the read-completion answer", async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    world.telephony.calls.push({ id: 1, number: "+14155550100", name: "Maya Chen", date: Date.now() - 60_000, type: "missed", seconds: 0 });
+    world.telephony.texts.push({ id: 2, thread: 2, address: "+14155550122", box: "inbox", date: Date.now() - 60_000, body: "Lunch at noon?", read: false });
+    const review = textReview(world.notes.owner, "voice-calls", { type: "calls_read_recent", window: "today" });
+    review.extraCapabilities.push("calls.recent-read.v1", "messages.recent-read.v1");
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootApp(world, false, false);
+    await startVoice(alpha, area);
+
+    const beforeCalls = world.voice.spoken.length;
+    world.ask.nextReplyChunks = ["Checking your recent calls."];
+    world.ask.nextActions = () => bindDirectRead(world, review);
+    await drawn(() => speak(world, "Did anyone call me today?"));
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.phase === "Listening" && s.mic === "On" && !s.reviewPending);
+    await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(1), { timeout: 10_000 }));
+    expect(review.receipts).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "voice-calls" }));
+    expect(world.voice.spoken.slice(beforeCalls).some((said) => said.text.includes("The reviewed read answered the original request."))).toBe(true);
+    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("The reviewed read answered the original request.")));
+
+    nextProposal(review, "voice-texts", { type: "messages_read_recent", window: "today", unreadOnly: true });
+    const beforeTexts = world.voice.spoken.length;
+    world.ask.nextReplyChunks = ["Checking your unread texts."];
+    world.ask.nextActions = () => bindDirectRead(world, review);
+    await drawn(() => speak(world, "Any unread texts today?"));
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 2 && s.phase === "Listening" && s.mic === "On" && !s.reviewPending);
+    await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(2), { timeout: 10_000 }));
+    expect(review.receipts).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "voice-texts" }));
+    expect(world.voice.spoken.slice(beforeTexts).some((said) => said.text.includes("The reviewed read answered the original request."))).toBe(true);
+  });
+
+  // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
+  it("in Voice with Ask before Alpha acts off, shows sms_reply_selected review card over open Messages and drafts on Approve", async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const review = textReview(world.notes.owner, "voice-reply", { type: "sms_reply_selected", body: "On my way" });
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootApp(world, false, false);
+
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.send({ type: "openView", view: "Messages" }))));
+    await until(alpha, alpha.runtime, Messages, (s) => s.front && s.sms.grant === "Granted" && s.list.status === "Loaded");
+    await until(alpha, alpha.runtime, Phone, (s) => s.telecom === "NoCall");
+    await press("Maya Chen");
+    await until(alpha, alpha.runtime, Messages, (s) => s.pane === "Conversation" && s.page.status === "Loaded");
+    await drawn(() => vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Text Maya']")).not.toBeNull()));
+    await until(alpha, area, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Messages");
+    await startVoice(alpha, area);
+
+    world.ask.nextReplyChunks = ["Ready to draft a reply."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await drawn(() => speak(world, "Draft a reply saying On my way"));
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.reviewPending && s.phase === "Listening" && s.mic === "On");
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Sheet");
+    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Draft a reply in Messages")));
+    expect([review.claims, review.receipts]).toEqual([[], []]);
+
+    await drawn(() => approveButtons()[0]?.click());
+    await drawn(() => vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "voice-reply" })]), { timeout: 10_000 }));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.send({ type: "goBack" }))));
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Bar");
+    await drawn(() => vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Text Maya']")?.value).toBe("On my way")));
+    expect(world.telephony.sent).toEqual([]);
+  });
+
+  // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/settings/preferences.md, "Ask before Alpha acts covers the agent's actions on the web, with the camera, in Photos and Files, its reading of the latest texter's number and its text drafts"
+  it("in Voice with Ask before Alpha acts on, raises review cards for direct calls_read_recent and system_appearance without executing unapproved", async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    world.telephony.calls.push({ id: 1, number: "+14155550100", name: "Maya Chen", date: Date.now() - 60_000, type: "missed", seconds: 0 });
+    const review = textReview(world.notes.owner, "voice-ask-calls", { type: "calls_read_recent", window: "today" });
+    review.extraCapabilities.push("calls.recent-read.v1", "system.controls.v1");
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootApp(world, true, false);
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Bar");
+    await startVoice(alpha, area);
+
+    world.ask.nextReplyChunks = ["Checking your calls."];
+    world.ask.nextActions = () => bindDirectRead(world, review);
+    await drawn(() => speak(world, "Did anyone call me today?"));
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.reviewPending && s.phase === "Listening" && s.mic === "On");
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Sheet");
+    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Share recent calls")));
+    expect([review.claims, review.completions]).toEqual([[], []]);
+
+    await drawn(() => declineButtons()[0]?.click());
+    await drawn(() => vi.waitFor(() => expect(review.proposal.state).toBe("rejected")));
+
+    nextProposal(review, "voice-ask-dark", { type: "system_appearance", theme: "dark" });
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.send({ type: "goBack" }))));
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Bar");
+    world.ask.nextReplyChunks = ["Turning on dark mode."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await drawn(() => speak(world, "Turn on dark mode"));
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 2 && s.reviewPending && s.phase === "Listening" && s.mic === "On");
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Sheet");
+    await drawn(() => vi.waitFor(() => expect(approveButtons()).toHaveLength(1)));
+    expect([review.claims, document.documentElement.classList.contains("dark")]).toEqual([[], false]);
+  });
+});

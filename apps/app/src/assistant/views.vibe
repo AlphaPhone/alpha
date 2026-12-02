@@ -61,7 +61,7 @@ export interface PageHeld {
   readonly page: AgentPage
 }
 
-type TypedHeld = Held | PageHeld | { readonly asked: number; readonly continueFiles: Effect.Effect<void> } | { readonly asked: number; readonly openAsked: Effect.Effect<void> }
+type TypedHeld = Held | PageHeld | { readonly asked: number; readonly continueFiles: Effect.Effect<void> } | { readonly asked: number; readonly openAsked: boolean!!; readonly handoff?: Handoff; readonly handoffAfter?: boolean }
 
 /** Where an agent's view goes: Home, or one of Alpha's apps. */
 type Place = View | "Home"
@@ -348,20 +348,30 @@ effect function inTab<R>(handoff: Handoff, front: boolean!!R) {
   return try contained(view.value.send({ type: "selectTab", tab }), "showing the Clock tab a reply named")
 }
 
+effect function openHandoff(ticket: number, held: Held) {
+  const place = placeFor(held.handoff)
+  if (place !== undefined) try carriedOut(held, inTab(held.handoff, navigated(ticket, place, savedNote(held.handoff))))
+}
+
 /** Carry out the view the complete reply of `ticket` prepared for this screen, if Alpha has that view or it is Home. */
 effect function openPrepared(ticket: number) {
   const views = try Views
   const held = try views.take(ticket)
   if (Option.isNone(held) || held.value.asked !== (try views.current())) return
   if ("continueFiles" in held.value) return try held.value.continueFiles
-  if ("openAsked" in held.value) return try held.value.openAsked
+  if ("openAsked" in held.value) {
+    const ran = try held.value.openAsked
+    if (held.value.handoff !== undefined && (held.value.handoffAfter === true || !ran)) {
+      try openHandoff(ticket, { asked: held.value.asked, handoff: held.value.handoff })
+    }
+    return
+  }
   if ("page" in held.value) {
     const allowed = try asAllowed(held.value.page)
     if (try navigated(ticket, "Browser", !allowed.atOnce)) try (try AgentPages).open(allowed, Effect.map(views.current(), (now) => now === held.value.asked))
     return
   }
-  const place = placeFor(held.value.handoff)
-  if (place !== undefined) try carriedOut(held.value, inTab(held.value.handoff, navigated(ticket, place, savedNote(held.value.handoff))))
+  try openHandoff(ticket, held.value)
 }
 
 schema BrowserSelection {
