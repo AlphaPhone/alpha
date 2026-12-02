@@ -101,7 +101,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     expect(world.telegram.status.auth.stage).toBe("SignedOut");
   });
 
-  it("sends a number typed without its country code under the country picked, and one typed with its +code as typed", async () => {
+  it("uses the right country code and lets the owner retry when a QR code expires", async () => {
     const world = { ...scene(), phone: true, now: 1_700_000_200_000 };
     const { alpha } = await open(world, only("home", "view:Telegram"));
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
@@ -126,7 +126,26 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     expect(document.querySelector("#telegram-country-code")?.textContent).toContain("DE +49");
     await sent("+49 30 123456", "+4930123456");
 
-    await press("Sign in with QR");
-    await vi.waitFor(() => expect(shownText()).toContain("Scan with Telegram"));
+    const qrImage = () => document.querySelector('[role="img"][aria-label="Telegram sign-in QR code"]');
+    const qrProgress = () => document.querySelector('[role="status"][aria-label="Getting a sign-in code"]');
+    const reply = Promise.withResolvers<typeof world.telegram.status>();
+    world.telegram.qrReply = reply.promise;
+    try {
+      await press("Sign in with QR");
+      await vi.waitFor(() => expect(world.telegram.status.auth.work).toBe("PollingQr"));
+      await drawn(() => alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, (desk) => desk.look())));
+      expect(qrProgress()).not.toBeNull();
+      expect(button("New code")?.disabled).toBe(true);
+    } finally {
+      const pending = world.telegram.status;
+      delete world.telegram.qrReply;
+      await drawn(() => reply.resolve({ ...pending, auth: { ...pending.auth, work: "Idle", trouble: "ExpiredCode" } }));
+    }
+
+    await vi.waitFor(() => expect(button("New code")?.disabled).toBe(false));
+    expect(qrProgress()).toBeNull();
+    await press("New code");
+    await vi.waitFor(() => expect(qrImage()).not.toBeNull());
+    expect(button("New code")).toBeUndefined();
   });
 });
