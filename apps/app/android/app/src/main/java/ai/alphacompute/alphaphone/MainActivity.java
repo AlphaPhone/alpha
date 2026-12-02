@@ -187,7 +187,7 @@ public class MainActivity extends BridgeActivity {
       && (!handoffUnavailable || frontStart)) {
    handingOff = true;
    super.onCreate(null);
-   discardUnusedWebView();
+   endWebView();
    handoffTo(live, frontStart);
    return;
   }
@@ -346,6 +346,7 @@ public class MainActivity extends BridgeActivity {
   SmsDraftOpenRequest.retire(this);
   if (livePage.get() == this) livePage.clear();
   super.onDestroy();
+  endWebView();
  }
 
  @Override public void onWindowFocusChanged(boolean focused) {
@@ -474,11 +475,11 @@ public class MainActivity extends BridgeActivity {
   }
  }
 
- private void discardUnusedWebView() {
-  WebView unused = findViewById(com.getcapacitor.android.R.id.webview);
-  if (unused == null) return;
-  if (unused.getParent() instanceof ViewGroup parent) parent.removeView(unused);
-  unused.destroy();
+ private void endWebView() {
+  WebView page = findViewById(com.getcapacitor.android.R.id.webview);
+  if (page == null) return;
+  if (page.getParent() instanceof ViewGroup parent) parent.removeView(page);
+  page.destroy();
  }
 
  private void handoffTo(MainActivity live, boolean frontStart) {
