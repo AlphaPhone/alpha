@@ -859,11 +859,12 @@ export const browser = Layer.provideMerge(together(tabs, told, shown, androidLin
 export effect function openMessageLink(href: string, from: "Messages" | "Inbox" | "Ask Alpha" = "Messages", current: Effect.Effect<boolean> = succeed(true)): boolean!!(Tabs.Machine | Pages | Shell | TabHost) {
   const address = messageHref(href)
   const shell = try Shell
+  const before = try shell.get()
   const host = try TabHost
-  if (address === undefined || (Option.isNone(host.plugin) && host.web === undefined) || (from !== "Ask Alpha" && !showing(try shell.get(), from)) || !(try current)) return false
+  if (address === undefined || (Option.isNone(host.plugin) && host.web === undefined) || (from !== "Ask Alpha" && !showing(before, from)) || !(try current)) return false
   const input = inputOf(address)
   if (Address.verdict(input) !== "Open") return false
-  if (!(try contained(shell.send({ type: "openView", view: "Browser" }), "opening a Message link"))) return false
+  if (!showing(try shell.get(), "Browser") && !(try contained(shell.send({ type: "openView", view: "Browser" }), "opening a Message link"))) return false
   const tabs = try Tabs.Machine
   const steady = try race(Stream.runHead(Stream.filter(tabs.changes, Tabs.steady)), Effect.as(sleep(2500), Option.none()))
   if (Option.isNone(steady) || !showing(try shell.get(), "Browser") || !(try current)) return false
