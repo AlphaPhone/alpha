@@ -154,40 +154,33 @@ function useRowActions({ runtime, remote, openingRowRef, onUnopened, list: { can
 }) {
   const { can: openable, send: show } = shown;
   const { can: changeable, send: change } = changes;
-  return useMemo(() => {
-    const listed = () => runtime.runSync(List.use((list) => list.get()));
-    const bound = new WeakMap<Letter, RowActions>();
-    return (letter: Letter): RowActions => {
-      const known = bound.get(letter);
-      if (known) return known;
-      const { message: number, card, draftId } = letter;
-      const actions: RowActions = {
-        open: () => {
-          const opening = openingOf(listed(), number, remote, openable);
-          if (!opening) return;
-          openingRowRef.current = number;
-          void show(opening);
-        },
-        edit: () => {
-          if (draftId === undefined) return;
-          const account = listed().selected.account;
-          onUnopened(undefined);
-          void runtime.runPromise(openGmailDraft(account, draftId)).then((opened) => {
-            if (!opened) onUnopened(account);
-          });
-        },
-        choose: (chosen) => {
-          const event = chosen ? { type: "choose", message: number } as const : { type: "unchoose", message: number } as const;
-          if (can(event)) void send(event);
-        },
-        swipe: () => void send({ type: "swipe", message: number }).then((applied) => {
-          if (applied._tag !== "Success") return;
-          const archive = changeOf(applied.value.state, "Archive", [number], revisionOf(card));
-          if (changeable(archive, "Owner")) void change(archive, From.owner);
-        }),
-      };
-      bound.set(letter, actions);
-      return actions;
+  return useCallback((letter: Letter): RowActions => {
+    const listed = () => runtime.runSync(Effect.flatMap(List, (list) => list.get()));
+    const { message: number, card, draftId } = letter;
+    return {
+      open: () => {
+        const opening = openingOf(listed(), number, remote, openable);
+        if (!opening) return;
+        openingRowRef.current = number;
+        void show(opening);
+      },
+      edit: () => {
+        if (draftId === undefined) return;
+        const account = listed().selected.account;
+        onUnopened(undefined);
+        void runtime.runPromise(openGmailDraft(account, draftId)).then((opened) => {
+          if (!opened) onUnopened(account);
+        });
+      },
+      choose: (chosen) => {
+        const event = chosen ? { type: "choose", message: number } as const : { type: "unchoose", message: number } as const;
+        if (can(event)) void send(event);
+      },
+      swipe: () => void send({ type: "swipe", message: number }).then((applied) => {
+        if (applied._tag !== "Success") return;
+        const archive = changeOf(applied.value.state, "Archive", [number], revisionOf(card));
+        if (changeable(archive, "Owner")) void change(archive, From.owner);
+      }),
     };
   }, [runtime, remote, openingRowRef, onUnopened, can, send, openable, show, changeable, change]);
 }
