@@ -14,6 +14,8 @@
 //   root @vitest/browser                    loaded by Vitest's browser mode, beside @vitest/browser-playwright
 //   root @repo/design-system                read as files by vibestack/design/test/design.test.ts
 //   apps adb, openssl                       the system's own, run by apps/app/scripts/release.ts and its tests for pilot updates, readback and key custody
+//   apps/app findmnt                        the system's own, run by apps/app/scripts/release.ts for a directory's mount options
+//   apps/app project scripts/release.ts, scripts/pixel-archive.ts  the release script and the archive check it imports, the one user of yauzl
 //   apps/app entry test/eliza/qa.run.tsx    run by packages/cli/src/commands/qa/run.ts via vitest --config test/eliza/qa.config.ts
 //   apps @capacitor/android                 native Android Gradle/Capacitor sync dependency
 //   apps tesseract.js, tesseract.js-core, @tesseract.js-data/eng  native/OCR runtime dependencies
@@ -185,6 +187,8 @@ export default {
     "apps/app": {
       ...app,
       entry: [...app.entry, "src/slack-browser.tsx", "test/eliza/qa.run.tsx"],
+      project: [...app.project, "scripts/release.ts", "scripts/pixel-archive.ts"],
+      ignoreBinaries: [...app.ignoreBinaries, "findmnt"],
       ignoreDependencies: [...app.ignoreDependencies, "@capacitor/android", "@tesseract.js-data/eng", "tesseract.js", "tesseract.js-core"]
     }
   }
