@@ -190,16 +190,19 @@ pure def lawTelegramNeedsBoth(id: str, hash: str): bool = telegramIdentityGiven(
 The old agent had no allowlist: every action its plugins registered could
 run. The pack's plugins register those same actions under the pinned
 eliza's names, and Alpha's `alpha-apps` product plugin registers
-`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_WORLD`, `REMINDERS_MANAGE`,
-`DEVICE_CONTROL`, `MEMORY_GRAPH` and `SAFARI_COPILOT`.
+`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`,
+`REMINDERS_MANAGE`, `DEVICE_CONTROL`, `MEMORY_GRAPH` and `SAFARI_COPILOT`.
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
 model's to decide. Its list names when each alarm next rings, so a question
 about today's alarms is answered from those times, and `delete_all` deletes
 every alarm, as `CLOCK_TIMER`'s `cancel_all` cancels every timer, each
-answering with what it removed. The stopwatch is the phone's own, kept by
-its Clock, so no action starts or stops it; the agent opens its tab. `DEVICE_CONTROL` lets the agent observe and act inside
+answering with what it removed. `CLOCK_STOPWATCH` starts, stops, laps
+and resets the stopwatch Clock shows, with no review since the next
+command undoes each, tells the model to show the Stopwatch view beside
+it, and answers with the stopwatch it left: running, paused or reset, and
+its elapsed time. `DEVICE_CONTROL` lets the agent observe and act inside
 an owner-approved third-party app within the lease and screen-safety rules
 of `spec/app/control/index.md`. `MEMORY_GRAPH` searches unified Safari
 and Photo Graph memory and `SAFARI_COPILOT` inspects an active Safari tab;
@@ -230,7 +233,7 @@ Safari.
 ```quint
 pure val productPluginName: str = "alpha-apps"
 pure val coreActions: List[str] = List("REPLY", "IGNORE", "NONE")
-pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT")
+pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT")
 pure def concatNames(a: List[str], b: List[str]): List[str] = a.concat(b)
 pure val allowedActions: List[str] = concatNames(coreActions, List(
   "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
@@ -242,7 +245,7 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "BROWSER", "BROWSER_BACK", "BROWSER_FORWARD", "BROWSER_RELOAD", "BROWSER_OPEN",
   "NOTES_LIST", "NOTES_GET", "NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_RESTORE", "NOTES_MOVE",
   "PROPOSE_DEVICE_ACTION", "VIEWS",
-  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL",
+  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL",
   "WALLET",
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
   "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE"
@@ -328,6 +331,35 @@ import merge as Merge from "../kit/merge"
 pure def clockRecordReplaced(incoming: Merge::Stamp, kept: Merge::Stamp): bool = Merge::supersedes(incoming, kept)
 pure def clockDeletions(kept: List[str], incoming: List[str]): List[str] = Merge::remembered(kept, incoming)
 pure def clockRecordDeleted(id: str, kept: List[str], incoming: List[str]): bool = kept.includes(id) or incoming.includes(id)
+```
+
+### The agent runs the stopwatch by Clock's own stopwatch rules
+
+Clock's stopwatch is also kept in the agent's Clock, stamped like an alarm
+or a timer, and the phone and the agent exchange it whole with the rest of
+Clock, the newer stamp winning (`spec/app/clock/stopwatch.md`, "Syncing
+from the resident agent admits only a stopwatch that keeps every stopwatch
+rule"). When the owner asks Ask Alpha, the agent moves its copy by the
+phone's own transitions: start starts a reset stopwatch and resumes a
+paused one, stop pauses a running one, lap records a lap while it runs,
+and reset clears a paused stopwatch, pausing a running one first. A
+command the stopwatch's state does not allow leaves it as it was, and the
+agent says so.
+
+```quint
+import stopwatch as Stopwatch from "../app/clock/stopwatch"
+
+type StopwatchCommand = StartStopwatch | StopStopwatch | LapStopwatch | ResetStopwatch
+
+pure def stopwatchCommanded(s: Stopwatch::Stopwatch, command: StopwatchCommand, now: int): Stopwatch::Stopwatch =
+  match command {
+    | StartStopwatch => if (Stopwatch::canStart(s, now)) Stopwatch::start(s, now) else if (Stopwatch::canResume(s, now)) Stopwatch::resume(s, now) else s
+    | StopStopwatch => if (Stopwatch::canPause(s, now)) Stopwatch::pause(s, now) else s
+    | LapStopwatch => if (Stopwatch::canLap(s, now)) Stopwatch::lap(s, now) else s
+    | ResetStopwatch => if (Stopwatch::canReset(s)) Stopwatch::reset(s) else if (Stopwatch::canPause(s, now)) Stopwatch::reset(Stopwatch::pause(s, now)) else s
+  }
+
+pure def stopwatchElapsed(s: Stopwatch::Stopwatch, now: int): int = Stopwatch::elapsedAt(s, now)
 ```
 
 ### A proposed device step goes through eliza's device-action module, and the phone says which steps it takes

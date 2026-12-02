@@ -2,7 +2,7 @@
 import * as Stopwatch from "../../gen/app__clock__stopwatch.effect.vibe"
 import { reacting, untimed } from "../runtime/index.vibe"
 
-/** Persistent stopwatch machine, mounted with the Clock area. */
+/** Persistent stopwatch machine, resident with Clock's other machines so the agent's stopwatch reaches it while Clock is closed. */
 export const stopwatch = reacting(Stopwatch, {
   keep: 1,
   open: [{ type: "reopen", now: untimed }],

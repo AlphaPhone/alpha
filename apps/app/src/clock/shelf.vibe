@@ -14,11 +14,20 @@ export service ClockRecords {
   readonly notificationRoute: Ref.Ref<number>
 }
 
+/** The stamp the stopwatch was last sent or taken with, and the stopwatch it was given to, as its fingerprint. */
+export interface StopwatchStamp {
+  readonly revision: number
+  readonly updatedAtMs: number
+  readonly shown: string | undefined
+}
+
 export interface SyncCoordinator {
   readonly lock: Semaphore.Semaphore
   readonly alarmStateLock: Semaphore.Semaphore
   lastSynced(): string | undefined
   setLastSynced(key: string | undefined): void
+  stopwatchStamp(): StopwatchStamp
+  setStopwatchStamp(stamp: StopwatchStamp): void
 }
 
 /** Scoped sync coordinator serializing Clock pull/push and tracking last synced state fingerprint. */
@@ -31,12 +40,17 @@ function makeSyncCoordinator(): SyncCoordinator!! {
     const lock = try Semaphore.make(1)
     const alarmStateLock = try Semaphore.make(1)
     let synced: string | undefined
+    let stamp: StopwatchStamp = { revision: 0, updatedAtMs: 0, shown: undefined }
     return {
       lock,
       alarmStateLock,
       lastSynced: () => synced,
       setLastSynced: (key: string | undefined) => {
         synced = key
+      },
+      stopwatchStamp: () => stamp,
+      setStopwatchStamp: (next: StopwatchStamp) => {
+        stamp = next
       },
     }
   }

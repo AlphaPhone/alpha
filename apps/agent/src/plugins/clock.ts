@@ -1,8 +1,9 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-import type { ClockAlarmRecord, ClockTimerRecord } from "@repo/launcher-records";
+import type { ClockAlarmRecord, ClockStopwatchRecord, ClockTimerRecord } from "@repo/launcher-records";
 import { showsApp } from "@elizaos/agent-host";
+import { type StopwatchCommand, stopwatchElapsed } from "../../gen/agent.ts";
 import {
-  type AlphaAppsStore, AlphaStoreCapacityError, DEFAULT_SNOOZE_MINUTES, isValidTimeZone, normalizeSound, parseClockSyncPayload, parseSound,
+  type AlphaAppsStore, AlphaStoreCapacityError, DEFAULT_SNOOZE_MINUTES, isValidTimeZone, normalizeSound, parseClockSyncPayload, parseSound, stopwatchOf,
 } from "./store.ts";
 import {
   type AgentAction, type AgentProvider, type AgentRoute, asRecord, readBoolean, readNumber, readRawString, readString,
@@ -367,6 +368,46 @@ function handleClockWorld(store: AlphaAppsStore, params: Record<string, unknown>
   return { success: true, text: `It is ${formatClockTime(nowMs, resolved.timeZone)} in ${resolved.city}.`, data: { op: "time_in", city: resolved, formatted: formatClockTime(nowMs, resolved.timeZone), readOnlyOperation: true } };
 }
 
+const stopwatchCommands: ReadonlyMap<string, StopwatchCommand> = new Map([
+  ["start", "StartStopwatch"], ["resume", "StartStopwatch"],
+  ["stop", "StopStopwatch"], ["pause", "StopStopwatch"],
+  ["lap", "LapStopwatch"],
+  ["reset", "ResetStopwatch"],
+]);
+
+const stopwatchLeaves: Readonly<Record<StopwatchCommand, ReadonlyArray<ClockStopwatchRecord["status"]>>> = {
+  StartStopwatch: ["running"],
+  StopStopwatch: ["paused", "reset"],
+  LapStopwatch: [],
+  ResetStopwatch: ["reset"],
+};
+
+function stopwatchState(stopwatch: ClockStopwatchRecord, nowMs: number): string {
+  if (stopwatch.status === "reset") return "reset to zero";
+  const elapsed = formatDuration(Math.floor(stopwatchElapsed(stopwatchOf(stopwatch), nowMs) / 1000) * 1000);
+  return `${stopwatch.status} at ${elapsed}`;
+}
+
+function handleClockStopwatch(store: AlphaAppsStore, params: Record<string, unknown>) {
+  const op = (readString(params, "action") ?? "status").toLowerCase();
+  if (op === "status") {
+    const shown: ClockStopwatchRecord = store.getClock().stopwatch ?? { status: "reset", startedAtMs: null, accumulatedMs: 0, laps: [], revision: 0, updatedAtMs: 0 };
+    return { success: true, text: `The stopwatch is ${stopwatchState(shown, store.now())}.`, data: { op, stopwatch: shown, readOnlyOperation: true } };
+  }
+  const command = stopwatchCommands.get(op);
+  if (command === undefined) return { success: false, text: `Unknown stopwatch action "${op}".` };
+  const { stopwatch, changed } = store.commandStopwatch(command);
+  const nowMs = store.now();
+  const state = stopwatchState(stopwatch, nowMs);
+  const lap = stopwatch.laps.at(-1);
+  if (changed && command === "LapStopwatch" && lap !== undefined) {
+    return { success: true, text: `Lap ${lap.number}: ${formatDuration(lap.splitMs)}, at ${formatDuration(lap.totalMs)}; the stopwatch is ${state}.`, data: { op, stopwatch } };
+  }
+  if (changed) return { success: true, text: `The stopwatch is now ${state}.`, data: { op, stopwatch } };
+  const already = stopwatchLeaves[command].includes(stopwatch.status);
+  return { success: already, text: `The stopwatch is ${state}; ${op} changed nothing.`, data: { op, stopwatch } };
+}
+
 type ClockActionResult = NonNullable<Awaited<ReturnType<AgentAction["handler"]>>>;
 
 type ClockParameters = NonNullable<AgentAction["parameters"]>;
@@ -395,7 +436,7 @@ function makeClockAction(
   return action;
 }
 
-/** Alpha Clock actions (`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_WORLD`) bound to the shared store. */
+/** Alpha Clock actions (`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`) bound to the shared store. */
 export function clockActions(store: AlphaAppsStore, timeZone: string): AgentAction[] {
   return [
     makeClockAction(
@@ -417,7 +458,7 @@ export function clockActions(store: AlphaAppsStore, timeZone: string): AgentActi
     makeClockAction(
       "CLOCK_TIMER",
       ["START_TIMER", "SET_TIMER", "PAUSE_TIMER", "CANCEL_TIMER"],
-      "Alpha Clock countdown timers. cancel_all cancels every timer, only when the owner asks for all of them. The stopwatch is no timer and no action starts, stops or laps it: show the Stopwatch view with VIEWS and say it is open, never that it started.",
+      "Alpha Clock countdown timers. cancel_all cancels every timer, only when the owner asks for all of them. The stopwatch is no timer: CLOCK_STOPWATCH runs it.",
       [
         { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "pause", "resume", "add_time", "reset", "cancel", "cancel_all", "dismiss", "list"] } },
         { name: "durationSeconds", description: "Sec (start/add_time).", required: false, schema: { type: "integer", minimum: 1 } },
@@ -425,6 +466,15 @@ export function clockActions(store: AlphaAppsStore, timeZone: string): AgentActi
         idParameter(),
       ],
       (params) => handleClockTimer(store, params),
+    ),
+    makeClockAction(
+      "CLOCK_STOPWATCH",
+      ["START_STOPWATCH", "STOP_STOPWATCH", "LAP_STOPWATCH", "RESET_STOPWATCH"],
+      "Alpha Clock's stopwatch, run at once with no review: start (resumes a paused one), stop (pauses), lap, reset, status. Also show the Stopwatch view with VIEWS. Tell the owner only the state this action reports.",
+      [
+        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "stop", "lap", "reset", "status"] } },
+      ],
+      (params) => handleClockStopwatch(store, params),
     ),
     makeClockAction(
       "CLOCK_WORLD",
@@ -445,7 +495,7 @@ export function clockActions(store: AlphaAppsStore, timeZone: string): AgentActi
 export function clockProvider(store: AlphaAppsStore, timeZone: string): AgentProvider {
   return {
     name: "CLOCK_CONTEXT",
-    description: "Current local time, ringing or upcoming alarms, active timers, and pinned world clock cities.",
+    description: "Current local time, ringing or upcoming alarms, active timers, the stopwatch, and pinned world clock cities.",
     dynamic: true,
     get: () => {
       const nowMs = store.now();
@@ -471,6 +521,9 @@ export function clockProvider(store: AlphaAppsStore, timeZone: string): AgentPro
       if (activeTimers.length > 0) {
         lines.push("Active timers:");
         for (const t of activeTimers) lines.push(`- [${t.id}] ${t.label || "Timer"}: ${formatDuration(t.remainingMs)} (${t.status})`);
+      }
+      if (snapshot.stopwatch !== undefined && snapshot.stopwatch.status !== "reset") {
+        lines.push(`Stopwatch: ${stopwatchState(snapshot.stopwatch, nowMs)}${snapshot.stopwatch.laps.length > 0 ? `, ${snapshot.stopwatch.laps.length} laps` : ""}`);
       }
       if (snapshot.world.length > 0) {
         lines.push("Pinned world cities:");

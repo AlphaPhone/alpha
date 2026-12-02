@@ -16,6 +16,7 @@ import * as Search from "../../gen/app__assistant__search.effect.vibe"
 import * as Alarms from "../../gen/app__clock__alarms.effect.vibe"
 import * as Timers from "../../gen/app__clock__timers.effect.vibe"
 import * as World from "../../gen/app__clock__world.effect.vibe"
+import * as Stopwatch from "../../gen/app__clock__stopwatch.effect.vibe"
 import * as Contacts from "../../gen/app__contacts.effect.vibe"
 import * as Messages from "../../gen/app__messages.effect.vibe"
 import * as Notes from "../../gen/app__notes.effect.vibe"
@@ -670,11 +671,13 @@ effect function syncAlphaApps(actionResults: ReadonlyArray<Ran>, reply: { readon
     const alarms = Context.getOption(ctx, Alarms.Machine)
     const timers = Context.getOption(ctx, Timers.Machine)
     const world = Context.getOption(ctx, World.Machine)
-    if (Option.isSome(alarms) && Option.isSome(timers) && Option.isSome(world)) {
+    const stopwatch = Context.getOption(ctx, Stopwatch.Machine)
+    if (Option.isSome(alarms) && Option.isSome(timers) && Option.isSome(world) && Option.isSome(stopwatch)) {
       try ignore(Effect.provide(syncClockNow(), Layer.mergeAll(
         Layer.succeed(Alarms.Machine, alarms.value),
         Layer.succeed(Timers.Machine, timers.value),
         Layer.succeed(World.Machine, world.value),
+        Layer.succeed(Stopwatch.Machine, stopwatch.value),
       )))
     }
   }

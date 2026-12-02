@@ -49,6 +49,26 @@ export interface WorldCityRecord {
   readonly order: number;
 }
 
+/** Runtime status of the stopwatch. */
+export type ClockStopwatchStatus = "reset" | "running" | "paused";
+
+/** One recorded stopwatch lap: its number, the elapsed total at the lap, and its split from the lap before. */
+export interface ClockStopwatchLap {
+  readonly number: number;
+  readonly totalMs: number;
+  readonly splitMs: number;
+}
+
+/** The stopwatch exchanged between the Clock app and the resident agent. */
+export interface ClockStopwatchRecord {
+  readonly status: ClockStopwatchStatus;
+  readonly startedAtMs: number | null;
+  readonly accumulatedMs: number;
+  readonly laps: readonly ClockStopwatchLap[];
+  readonly revision: number;
+  readonly updatedAtMs: number;
+}
+
 /** Full synchronized Clock state snapshot. */
 export interface ClockSnapshot {
   readonly version: number;
@@ -58,4 +78,5 @@ export interface ClockSnapshot {
   readonly world: readonly WorldCityRecord[];
   readonly deletedAlarmIds: readonly string[];
   readonly deletedTimerIds: readonly string[];
+  readonly stopwatch?: ClockStopwatchRecord;
 }
