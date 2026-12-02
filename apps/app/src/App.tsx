@@ -657,11 +657,7 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
                 <div
                   ref={holdLayer}
                   onAnimationEnd={(event) => { if (event.target === event.currentTarget) risenOver(); }}
-                  className={cn(
-                    "relative flex min-h-0 flex-1 flex-col motion-safe:animate-rise in-data-[alpha-camera-native]:bg-transparent in-data-[alpha-browser-under]:bg-transparent",
-                    showing === "Camera" ? "bg-camera-panel" : "bg-background",
-                    "has-[~[data-alpha-browser-frame=covered]]:z-10 has-[~[data-alpha-browser-frame=covered]]:bg-transparent",
-                  )}
+                  className={cn("relative flex min-h-0 flex-1 flex-col motion-safe:animate-rise in-data-[alpha-camera-native]:bg-transparent in-data-[alpha-browser-under]:bg-transparent", showing === "Camera" ? "bg-camera-panel" : "bg-background")}
                 >
                   {!viewHasHeader(showing) && <AppHeader
                     title={views[showing].label}

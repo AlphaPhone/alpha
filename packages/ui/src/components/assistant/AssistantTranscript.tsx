@@ -140,8 +140,8 @@ export function AssistantTranscript({ messages, messagesAfterLater, send, holdMe
     observer.observe(viewport);
     observer.observe(content);
     return () => observer.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- measure each change in row counts before Chromium can coalesce the removal of a live reply and the arrival of its stored row into one unchanged size
-  }, [around, page, status, visible, send, messages.length, messagesAfterLater?.length, liveMessages?.length]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- each change to what the conversation shows is followed as it is drawn, as v119 did (45f6bed30 model.js:5561-5576), so a size the observer never sees still keeps the end
+  }, [around, page, status, visible, send, messages, messagesAfterLater, briefing, liveMessages, standing, interim, turn]);
   const pageFrom = (id: string | undefined, load: () => void) => {
     const content = contentRef.current;
     const viewport = content?.parentElement;
