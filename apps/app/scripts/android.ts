@@ -9,7 +9,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { generateAndroidHost, stageRuntimePayload } from "@elizaos/os";
-import { packPrepared, prepared } from "@repo/eliza-harness";
+import { packagedWorkflowWorker, prepared } from "@repo/eliza-harness";
 import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { androidPaths, identity, production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
@@ -264,15 +264,10 @@ export function buildPack() {
 const packBundle = () => join(agentPack, "dist/bundle");
 const packHost = () => join(agentPack, "dist/host");
 
-/** The exact workflow worker emitted by the pack's pinned Eliza checkout. */
+/** The exact workflow worker carried in the built agent pack. */
 function workflowWorker() {
-  const name = "@elizaos/plugin-workflow";
-  const plugin = packPrepared([name]).packages.get(name);
-  if (plugin === undefined) throw new Error(`The reviewed agent pack has no ${name}`);
-  const dir = join(plugin, "dist");
-  const { executable } = record(readJson(join(dir, "workflow-worker.json")));
-  if (typeof executable !== "string" || executable === "") throw new Error("The reviewed workflow worker manifest has no executable");
-  return { dir, executable };
+  const { runtimeDir, executable } = packagedWorkflowWorker();
+  return { dir: runtimeDir, executable };
 }
 
 /** The staged runtime payload: libeliza_node.so per ABI, agent.mjs, its manifest and inventory, for the bundle the pack built. */

@@ -1,4 +1,4 @@
-// spec/app/platform/index.md, "Story: Reach the phone's native capabilities"; spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
+// spec/app/platform/index.md, "Story: Reach the phone's native capabilities"; spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
 package ai.alphacompute.alphaphone;
 
 import android.app.Activity;
@@ -191,6 +191,7 @@ public class MainActivity extends BridgeActivity {
    handoffTo(live, frontStart);
    return;
   }
+  AlphaAgentNoticesPlugin.opened(this, incoming);
   if (receiveTextAsk(incoming) || receiveSmsDraft(incoming)) setIntent(new Intent(this, MainActivity.class));
   homeTask = state == null ? isHomeTaskStart(getIntent()) : state.getBoolean(HOME_TASK, isHomeTaskStart(getIntent()));
   if (isHome(getIntent())) SmsNoticeOpenRequest.clear();
@@ -206,6 +207,7 @@ public class MainActivity extends BridgeActivity {
   registerPlugin(AlphaSelectedDocumentsPlugin.class);
   registerPlugin(AlphaInboxAttachmentsPlugin.class);
   registerPlugin(AlphaInboxNoticesPlugin.class);
+  registerPlugin(AlphaAgentNoticesPlugin.class);
   registerPlugin(AlphaNotesPlugin.class);
   registerPlugin(AlphaAssistantDraftPlugin.class);
   registerPlugin(AlphaNoteDocumentsPlugin.class);
@@ -398,6 +400,7 @@ public class MainActivity extends BridgeActivity {
  }
 
  @Override protected void onNewIntent(Intent intent) {
+  AlphaAgentNoticesPlugin.opened(this, intent);
   if (receiveTextAsk(intent) || receiveSmsDraft(intent)) return;
   if (BillingReturn.capture(intent) && getBridge() != null) {
    WebView billingView = getBridge().getWebView();

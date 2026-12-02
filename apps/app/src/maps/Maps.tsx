@@ -38,8 +38,14 @@ const kindsOfPlace: ReadonlyArray<{ label: string; query: string; icon: LucideIc
 /** How tall the sheet stands at each of its heights: raised, it stops under the search field. */
 const sheetHeights: Record<Sheet, number | string> = { Peek: 250, Half: 520, Full: "calc(100% - var(--alpha-safe-top) - 5.5rem)" };
 const sheetOrder: readonly Sheet[] = ["Peek", "Half", "Full"];
-/** The highest the floating Recenter and map credits rise: clear of the search bar and the chips beneath it. */
-const floatCeiling = "calc(100% - 176px)";
+/** The highest the floating Recenter and map credits rise: clear of the status bar, search bar and chips beneath it. */
+const floatCeiling = "calc(100% - var(--alpha-safe-top, 0px) - 176px)";
+/** Vertical room needed above a raised sheet so floating controls stay clear of `floatCeiling` under Android insets and IME resize. */
+const minFloatingClearance = 239;
+/** Whether an open sheet reaches into `floatCeiling` at `visibleHeight`, requiring floating controls to yield. */
+const sheetCrowdsFloating = (now: ReturnType<typeof mode>, sheet: Sheet, numericFloat: number, visibleHeight: number) =>
+  (now === "Search" || now === "Place" || now === "Directions")
+  && (sheet === "Full" || visibleHeight - numericFloat < minFloatingClearance);
 
 /** The open map drawn where no provider is working, and outside the provider's coverage. */
 const worldStyle = "https://tiles.openfreemap.org/styles/bright";
@@ -246,7 +252,8 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const [typed, setTyped] = useState("");
   const [syncedQuery, setSyncedQuery] = useState("");
   const [recentered, setRecentered] = useState(0);
-  const launcher = useCanvas(alpha.runtime).state?.launcher ?? false;
+  const canvas = useCanvas(alpha.runtime).state;
+  const launcher = canvas?.launcher ?? false;
   const { state, can, send } = screen;
   if (state && state.query !== syncedQuery) {
     setSyncedQuery(state.query);
@@ -324,7 +331,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   // spec/app/maps/index.md, "Maps opens without the disclosure, and the owner's tap for their location shows it": Recenter stays whenever Maps is neither guiding nor showing directions, as on v119 (prototype/maps-adapter.ts:455, `showSearch` in ui/maps/maps-screen.ts), and does nothing while Maps is locating or Android's prompt is open
   const locate = () => myLocation?.();
   const disclosing = can({ type: "continueDisclosure" }) && now !== "Navigating";
-  const hideFloatingForFullSheet = (now === "Search" || now === "Place" || now === "Directions") && state.sheet === "Full";
+  const hideFloatingForSheet = sheetCrowdsFloating(now, state.sheet, numericFloat, canvas?.visible ?? Number.POSITIVE_INFINITY);
   const backToEvent = (now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" });
   const showSaved = now === "Browse" && saved.length > 0;
   const creditsNotice = "Add Alpha Cloud credits";
@@ -447,13 +454,13 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
           actions={statusActions.length > 0 ? statusActions : undefined} />
       )}
 
-      {now !== "Navigating" && now !== "Directions" && !hideFloatingForFullSheet && (
+      {now !== "Navigating" && now !== "Directions" && !hideFloatingForSheet && (
         <MapsRoundButton tone="float" size="md" aria-label="Recenter" className="absolute right-4 z-10 transition-[bottom] duration-slow ease-standard motion-reduce:transition-none" style={{ bottom: `min(${floatBottom}px, ${floatCeiling})` }} onClick={locate}><LocateFixed /></MapsRoundButton>
       )}
       {now === "Navigating" && can({ type: "recenter" }) && (
         <MapsRoundButton tone="night" size="xl" aria-label="Recenter" className="absolute right-4 bottom-34 z-10" onClick={() => { setRecentered((n) => n + 1); void send({ type: "recenter" }); }}><LocateFixed /></MapsRoundButton>
       )}
-      {now !== "Navigating" && !hideFloatingForFullSheet && (
+      {now !== "Navigating" && !hideFloatingForSheet && (
         <div
           className="absolute right-19 left-4 z-10 flex items-center gap-2 text-xs leading-normal text-foreground transition-[bottom] duration-slow ease-standard motion-reduce:transition-none"
           style={{ bottom: `min(${floatBottom}px, ${floatCeiling})` }}

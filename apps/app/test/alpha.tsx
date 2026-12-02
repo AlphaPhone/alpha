@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { Machine as Inbox } from "../gen/app__inbox.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
+import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { App } from "../src/App.tsx";
 import { type Mount, type Place, mounts as every } from "../src/areas.ts";
 import { boot } from "../src/boot.tsx";
@@ -136,6 +137,12 @@ export async function until<I, S>(alpha: Alpha, runtime: ManagedRuntime.ManagedR
   } finally {
     fixture?.waiting.delete(waiting);
   }
+}
+
+/** Send `alpha` to Home and wait until its trail is empty. */
+export async function goHome(alpha: Alpha) {
+  await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goHome" }))));
+  await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
 }
 
 /** Let `ms` pass, in the world and on the clock of `alpha`. */

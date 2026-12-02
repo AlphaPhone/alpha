@@ -126,14 +126,6 @@ export async function packCheckout(plugins: readonly string[]): Promise<Pack> {
   return { commit, root, packages: workspace(root) };
 }
 
-/** The pack's clone, if `packCheckout` made it for `plugins`; it builds nothing. @throws {Error} */
-export function packPrepared(plugins: readonly string[]): Pack {
-  const { commit } = checkout();
-  const root = packRoot(commit);
-  if (!packReady(plugins, commit)) throw new Error(`the agent pack's eliza ${commit.slice(0, 12)} is not prepared at ${root}`);
-  return { commit, root, packages: workspace(root) };
-}
-
 /** A compiled Alpha product plugin staged inside the pack entry's `node_modules`. */
 export interface ProductPackage {
   readonly name: string;
@@ -153,6 +145,19 @@ function copyProductJs(fromDir: string, toDir: string): void {
   }
 }
 
+const entryManifest = () => `${JSON.stringify({ name: packEntryName, version: "0.0.0", private: true, type: "module" }, null, 2)}\n`;
+const productManifest = (name: string) => `${JSON.stringify({ name, version: "0.1.0", private: true, type: "module", main: "./index.js" }, null, 2)}\n`;
+
+/** True when `name` and `digest` match the exact `package.json` `stagePackEntry` writes for Alpha's own entry or product plugin. */
+export function isAlphaPackManifest(name: string, digest: string, productPlugin?: string): boolean {
+  const expected = name === packEntryName
+    ? entryManifest()
+    : productPlugin !== undefined && name === productPlugin
+      ? productManifest(productPlugin)
+      : undefined;
+  return expected !== undefined && createHash("sha256").update(expected).digest("hex") === digest;
+}
+
 /**
  * Write the pack's entry package inside the clone: its `package.json`, `entry.js` with `source`, and each `@elizaos`
  * package of the clone linked in its `node_modules`, so the entry's imports resolve to the clone's own packages.
@@ -167,7 +172,7 @@ export function stagePackEntry(pack: Pack, source: string, product?: ProductPack
   const backup = `${target}.prev-${randomBytes(4).toString("hex")}`;
   let movedBackup = false;
   try {
-    fs.writeFileSync(path.join(staging, "package.json"), `${JSON.stringify({ name: packEntryName, version: "0.0.0", private: true, type: "module" }, null, 2)}\n`);
+    fs.writeFileSync(path.join(staging, "package.json"), entryManifest());
     fs.writeFileSync(path.join(staging, "entry.js"), source);
     const scope = path.join(staging, "node_modules/@elizaos");
     fs.mkdirSync(scope, { recursive: true });
@@ -179,7 +184,7 @@ export function stagePackEntry(pack: Pack, source: string, product?: ProductPack
       copyProductJs(product.dir, productTarget);
       fs.writeFileSync(
         path.join(productTarget, "package.json"),
-        `${JSON.stringify({ name: product.name, version: "0.1.0", private: true, type: "module", main: "./index.js" }, null, 2)}\n`,
+        productManifest(product.name),
       );
       const generated = path.join(product.dir, "..", "..", "gen");
       if (fs.existsSync(generated)) {

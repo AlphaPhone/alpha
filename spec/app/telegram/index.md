@@ -49,6 +49,29 @@ pure def telegramChatBehind(listed: int, shown: int): bool = listed > shown
 pure def lawTelegramReadsAgainOnlyForNewer(listed: int, shown: int): bool = telegramChatBehind(listed, shown) implies listed > shown
 ```
 
+## Story: Open Telegram from its notice
+
+> As the owner, when I tap a Telegram notice I want Telegram to open on
+> the chat it is about, or on the message my agent proposes to send.
+
+### A Telegram notice opens its chat while the account is signed in and the list holds the chat; any other opens the chats, above which the agent's proposal waits
+
+The agent's notice names a chat, or a proposal of the agent's waiting for
+the owner's approval. Tapping one opens Telegram and reads the sign-in and
+the list again. A chat's notice opens that chat, as the owner would from
+the list, which reads it, while the account is signed in and the list
+holds the chat. A proposal's notice, or a chat's notice otherwise, closes
+the open chat and shows the chats, above which the proposal waiting for
+the owner is shown.
+
+```quint
+type TelegramNoticeOpens = TelegramOpensChats | TelegramOpensChat
+pure def telegramNoticeOpens(signedIn: bool, chat: bool, listed: bool): TelegramNoticeOpens =
+  if (signedIn and chat and listed) TelegramOpensChat else TelegramOpensChats
+pure def lawTelegramNoticeOpensOnlyAListedChat(signedIn: bool, chat: bool, listed: bool): bool =
+  telegramNoticeOpens(signedIn, chat, listed) == TelegramOpensChat implies (signedIn and chat and listed)
+```
+
 ## Story: Sign in to Telegram again now that my agent holds it
 
 > As the owner, I want my phone to keep no Telegram session of its own now

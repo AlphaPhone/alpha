@@ -6,7 +6,8 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
-import { choose, closeAll, drawn, fill, only, open, press, pressOnTop, shownText, underAct } from "./alpha.tsx";
+import { choose, closeAll, drawn, fill, goHome, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
 
 underAct();
@@ -19,8 +20,8 @@ const message = (id: number, key: string, text: string, patch: Partial<TelegramM
   id, chat: key, date: 1_700_000_000 + id, text, out: false, mentioned: false, reactions: [], fromName: "Alex", ...patch,
 });
 
-describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram again now that my agent holds it")', () => {
-  it("erases the phone's own session, signs in through the agent with a code and a password, reads, writes, decides the agent's proposal and signs out", async () => {
+describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram again now that my agent holds it"; spec/app/telegram/index.md, "Story: Open Telegram from its notice")', () => {
+  it("erases the phone's own session, signs in through the agent with a code and a password, reads, writes, decides the agent's proposal, opens what a notice is about and signs out", async () => {
     const world = { ...scene(), phone: true, now: 1_700_000_100_000 };
     world.secrets.set("messaging-sessions:telegram:v2", JSON.stringify("an old session"));
     world.telegram.password = "hunter2";
@@ -75,6 +76,18 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(shownText()).toContain("Running late"));
     await press("Send");
     await vi.waitFor(() => expect(world.telegram.sent.at(-1)).toEqual({ chat: "user:2", text: "Running late", key: "proposal:1:1" }));
+
+    // spec/app/telegram/index.md, "A Telegram notice opens its chat while the account is signed in and the list holds the chat; any other opens the chats, above which the agent's proposal waits"
+    await goHome(alpha);
+    tapNotice(world.noticeTaps, "alphaphone://telegram/chats/user:2");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Telegram");
+    await vi.waitFor(() => expect({ chat: shownText().includes("Hi!"), waiting: world.noticeTaps.pending }).toEqual({ chat: true, waiting: undefined }));
+    world.telegram.proposal = { id: 2, chat: "user:2", title: "Alex", text: "Leaving now", revision: 1 };
+    await goHome(alpha);
+    tapNotice(world.noticeTaps, "alphaphone://telegram/proposals/2");
+    await vi.waitFor(() => expect({ proposal: shownText().includes("Leaving now"), chat: shownText().includes("Hi!"), waiting: world.noticeTaps.pending }).toEqual({ proposal: true, chat: false, waiting: undefined }));
+    await press("Decline");
+    await vi.waitFor(() => expect(world.telegram.proposal).toBeUndefined());
 
     await choose("Telegram options", "Sign out");
     await pressOnTop("Sign out");

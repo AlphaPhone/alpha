@@ -2703,4 +2703,52 @@ describe("the agent on a phone", () => {
     await until(restarted.alpha, after, Changes, (a) => a.stage === "Idle" && a.result === "NoResult");
     expect(button("Dismiss calendar notice")).toBeUndefined();
   });
+
+  it('Refreshes Calendar immediately after direct Ask Alpha calendar writes, a form open or not (spec/app/calendar/index.md, "A committed Calendar change in a reply reads the day again once, in front or not"; spec/app/calendar/editor.md, "Story: Write an event")', async () => {
+    const world = morning(false);
+    const { alpha, runtime } = await mountCalendar(world, only("assistant", "view:Calendar", "notice"), (state) => state.front && state.googleRows === 2);
+    const ask = assistant.runtime(alpha);
+    await until(alpha, ask, Composer, (state) => state.slot === "Open");
+    await until(alpha, ask, Conversation, (state) => state.ready);
+
+    const readView = () => runtime.runPromise(Effect.flatMap(View, (machine) => machine.get()));
+    const askCalendar = async (prompt: string, reply: string, actions: readonly { readonly action: string; readonly data: Record<string, unknown> }[]) => {
+      world.ask.nextReplyChunks = [reply];
+      world.ask.nextActions = () => actions;
+      const prior = (await ask.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).turn.send.id;
+      const input = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+      await vi.waitFor(() => expect(input()).not.toBeNull());
+      if (input()?.hidden) {
+        await press("Type");
+        await vi.waitFor(() => expect(input()?.hidden).toBe(false));
+      }
+      await fill("Message Alpha", prompt);
+      await press("Send");
+      await until(alpha, ask, Conversation, (machine) => machine.turn.send.id === prior + 1 && machine.turn.reply === "Complete");
+      await drawn(() => undefined);
+    };
+
+    const initialTicket = (await readView()).google.ticket;
+    await askCalendar("What is on my calendar today?", "Standup and Team lunch.", [{ action: "CALENDAR", data: { subaction: "search_events", events: [] } }]);
+    expect((await readView()).google.ticket).toBe(initialTicket);
+    await askCalendar("Book overlapping meeting", "That time conflicts.", [{ action: "CALENDAR", data: { subaction: "create_event", code: "CALENDAR_WRITE_CONFLICT" } }]);
+    expect((await readView()).google.ticket).toBe(initialTicket);
+
+    const coffee = agentEvent("Coffee", world.at(0, 14), world.at(0, 14.5));
+    world.calendar.events.push(coffee);
+    await askCalendar("Schedule Coffee at 2pm", "Created Coffee.", [{ action: "CALENDAR", data: { subaction: "create_event", event: coffee, requestId: "req-coffee" } }]);
+    await until(alpha, runtime, View, (state) => state.google.ticket > initialTicket && state.google.status === "Loaded" && state.googleRows === 3);
+    await vi.waitFor(() => expect(titles()).toContain("Coffee"));
+
+    await drawn(() => ask.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goBack" }))));
+    await until(alpha, ask, Shell, (state) => state.assistant === "Bar");
+    await press("New event");
+    await until(alpha, runtime, Editor, (state) => state.shown);
+    await until(alpha, runtime, View, (state) => state.form === "NewFormShown");
+    const ticketWithForm = (await readView()).google.ticket;
+    world.calendar.events.splice(world.calendar.events.indexOf(coffee), 1);
+    await askCalendar("Delete Coffee", "Deleted Coffee.", [{ action: "CALENDAR", data: { subaction: "delete_event", deleted: true, requestId: "req-del" } }]);
+    await until(alpha, runtime, View, (state) => state.google.ticket > ticketWithForm && state.google.status === "Loaded");
+    expect((await runtime.runPromise(Effect.flatMap(Editor, (machine) => machine.get()))).shown).toBe(true);
+  });
 });
