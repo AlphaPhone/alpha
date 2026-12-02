@@ -151,12 +151,14 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
       ...Voice.initial,
       recorder: { stage: "Ready", field: "ComposerField", ticket: 4, clip: false, failure: "NoFailure", words: false, filled: 0 },
       permission: { grant: "Granted", asked: true },
-      route: { ...Voice.initial.route, consent: true },
+      route: { ...Voice.initial.route, account: "OwnKey", key: 7, limited: true, consent: true, holdKey: 7, holdUntil: 600000 },
     });
     const runtime = bootVoice(world, previous);
     await until(runtime, Voice.Machine, (state) => state.warmed);
     const state = await getVoice(runtime);
-    expect([state.recorder.stage, state.permission.asked, state.route.consent]).toEqual(["Closed", true, true]);
+    expect(state.recorder.stage).toBe("Closed");
+    expect(state.permission.asked).toBe(true);
+    expect(state.route).toEqual({ ...Voice.initial.route, account: "OwnKey", key: 7, consent: true });
     expect(localStorage.getItem("alpha/app/voice/index@2")).toBe(previous);
   });
 
