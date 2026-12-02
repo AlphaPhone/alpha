@@ -3053,7 +3053,19 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
         return [{ action: "VIEWS", data: { values: { navigationBinding: { requestId: "req-cal", clientId, viewId: view, viewType: "gui", installationId: "inst-1" } } } }];
       };
     }
-    speakUtterance(world, directions ? "Give me directions to the nearest starbucks" : "Open Calendar");
+    const request = directions ? "Give me directions to the nearest starbucks" : "Open Calendar";
+    if (directions) {
+      const sessionId = world.voice.activeMicSession;
+      expect([world.voice.startCloudSpeechCalls, sessionId !== undefined]).toEqual([1, true]);
+      await drawn(() => {
+        world.voice.emitCloud?.({ type: "speech-start", sessionId });
+        world.voice.emitCloud?.({ type: "speech-end", sessionId, text: request });
+      });
+      await later(alpha, CLOUD_TURN_GAP_MS);
+    } else {
+      speakUtterance(world, request);
+    }
+    await drawn(() => vi.waitFor(() => expect(world.ask.said).toEqual([request])));
     await drawnUntil(alpha, alpha.runtime, Shell.Machine, (s) => s.trail.at(-1) === view);
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.followed === placeOf(view));
     if (directions) {
