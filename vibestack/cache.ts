@@ -880,7 +880,7 @@ type Stage = (typeof STAGES)[number];
  * The versions and the verifier are read for each key, so a process that outlives a reinstall, as `watch` does, keys by
  * what is installed now.
  */
-const toolchains = new Map<string, Promise<Key | undefined>>();
+const toolchains = new Map<string, Key>();
 async function toolchainId(root: string, stage: Stage): Promise<Key | undefined> {
   const everything = stage === "tests" || stage === "traces" || stage === "explore";
   const proofVerifier = stage === "prove" ? await verifierIdentity() : "";
@@ -897,9 +897,9 @@ async function toolchainId(root: string, stage: Stage): Promise<Key | undefined>
   const compiler = stage === "action" || stage === "prove" || stage === "simulate" ? null : await findVibelangBinary();
   const compilerDigest = compiler ? executableDigest(compiler) : "";
   const known = [stage, ...versions, compilerDigest, verifier].join(" ");
-  let id = toolchains.get(known);
-  if (id) return id;
-  toolchains.set(known, (id = (async (): Promise<Key> => {
+  const remembered = toolchains.get(known);
+  if (remembered) return remembered;
+  const id = ((): Key => {
     if (stage === "action") return {};
     const node = `node@${process.versions.node}:${process.platform}:${process.arch}`;
     if (stage === "prove") return { node, code: code(closure("prove")), lsc: versions[0], verifier };
@@ -908,9 +908,8 @@ async function toolchainId(root: string, stage: Stage): Promise<Key | undefined>
     if (stage === "types") return { node, code: code(closure("run", "util")), typescript: versions[0], vibelang };
     const [quint, typescript, , lemmascript, quintProgram, lscProgram] = versions;
     return { quint, node, code: code(stage === "explore" ? closure("explore") : [...tools.keys()]), typescript, vibelang, lemmascript, "quint program": quintProgram, "lsc program": lscProgram, verifier };
-  })()));
-  // A failed probe is not remembered: the next check probes again.
-  id.catch(() => toolchains.delete(known));
+  })();
+  toolchains.set(known, id);
   return id;
 }
 
