@@ -110,7 +110,7 @@ it('Open Calendar, save two drafts, read what landed on each date and move one e
   await onScreen(async () => {
     expect((await shell()).trail.at(-1)).toBe("Calendar");
     const view = await app.runPromise(Effect.flatMap(Calendar, (machine) => machine.get()));
-    expect(view).toMatchObject({ front: true, connected: true, google: { status: "Loaded" } });
+    expect(view).toMatchObject({ front: true, access: { grant: "Granted" } });
   });
   const target = await draft('Create a new event for 5pm "test event" today', "test event", todayAt(17));
   const later = await draft('Create a new event for 5pm on December 15 "new test event"', "new test event", december);
