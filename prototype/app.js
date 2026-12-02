@@ -754,12 +754,12 @@ function bootPrototype(config = {}) {
         return;
       case "cam-mode":
         if (S.cameraRecording || S.cameraPermission === "denied") return;
-        S.cameraMode = target.dataset.mode;
+        setCameraSetting("cameraMode", target.dataset.mode);
         render();
         return;
       case "cam-flash":
         if (S.cameraRecording || S.cameraPermission === "denied" || S.cameraLens === "Front") return;
-        S.cameraFlash = target.dataset.setting;
+        setCameraSetting("cameraFlash", target.dataset.setting);
         render();
         return;
       case "cam-timer": {
@@ -770,7 +770,7 @@ function bootPrototype(config = {}) {
       }
       case "cam-lens":
         if (S.cameraRecording || S.cameraPermission === "denied") return;
-        S.cameraLens = S.cameraLens === "Back" ? "Front" : "Back";
+        setCameraSetting("cameraLens", S.cameraLens === "Back" ? "Front" : "Back");
         render();
         return;
       case "photos-tab":
@@ -1111,6 +1111,13 @@ function bootPrototype(config = {}) {
     }
   });
 
+  function setCameraSetting(key, value) {
+    if (S[key] === value) return;
+    S[key] = value;
+    if (key !== "cameraFlash") S.cameraFlash = "Off";
+    if (key === "cameraLens") S.cameraZoom = "1×";
+  }
+
   function addBrowserTab(page) {
     const id = `t${Date.now()}`;
     S.browserTabs.push({ id, secure: page.url.startsWith("https:"), sensitive: false, ...page });
@@ -1144,7 +1151,7 @@ function bootPrototype(config = {}) {
         if (S.cameraPermission === "denied") return "Camera access is needed first.";
         if (S.cameraRecording) return "Finish recording before changing this setting.";
         if (key === "cameraFlash" && S.cameraLens === "Front") return "The front lens has no flash.";
-        S[key] = values[option];
+        setCameraSetting(key, values[option]);
         const name = key === "cameraFlash" ? "Flash" : key === "cameraLens" ? "Lens" : "Mode";
         return `${name} set to ${S[key].toLowerCase()}.`;
       }

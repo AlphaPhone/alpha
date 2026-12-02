@@ -456,13 +456,14 @@ function renderCalendar(S) {
 
 function renderCamera(S) {
   const denied = S.cameraPermission === "denied";
+  const light = S.cameraMode === "Video" ? "Light" : "Flash";
   return `<div class="camera-screen" data-proto-id="view-camera">
     <div class="camera-top">
       <button type="button" class="icon-btn" style="color:oklch(1 0 0)" data-act="back" aria-label="Back">${icon("chevronLeft")}</button>
       <div style="display:flex;gap:8px;align-items:center">
         ${S.cameraRecording ? `<span style="padding:4px 10px;border-radius:999px;background:var(--record);font-size:12px;font-weight:700" class="tabular" data-proto-id="camera-rec-timer">REC ${fmtTime(S.cameraRecordSec)}</span>` : ""}
-        ${!denied && !S.cameraRecording && S.cameraLens === "Back" ? `<div role="radiogroup" aria-label="${S.cameraMode === "Video" ? "Torch" : "Flash"}" data-proto-id="camera-flash-btn">
-          ${(S.cameraMode === "Video" ? ["Off", "On"] : ["Off", "Auto", "On"]).map((setting) => `<button type="button" class="proto-pill" role="radio" aria-checked="${setting === S.cameraFlash}" aria-label="${S.cameraMode === "Video" ? "Torch" : "Flash"} ${setting.toLowerCase()}" data-act="cam-flash" data-setting="${setting}">${setting}</button>`).join("")}
+        ${!denied && !S.cameraRecording && S.cameraLens === "Back" ? `<div role="radiogroup" aria-label="${light}" data-proto-id="camera-flash-btn">
+          ${(S.cameraMode === "Video" ? ["Off", "On"] : ["Off", "Auto", "On"]).map((setting) => `<button type="button" class="proto-pill" role="radio" aria-checked="${setting === S.cameraFlash}" aria-label="${light} ${setting.toLowerCase()}" data-act="cam-flash" data-setting="${setting}">${setting}</button>`).join("")}
         </div>` : ""}
         <button type="button" class="proto-pill" style="background:oklch(1 0 0 / 0.14);color:oklch(1 0 0)" data-act="cam-timer" data-proto-id="camera-timer-btn">${S.cameraTimer}</button>
       </div>
