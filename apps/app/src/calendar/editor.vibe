@@ -1,4 +1,5 @@
 // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/editor.md, "Story: Never create an event twice"; spec/app/calendar/editor.md, "Story: Delete an event, or answer an invitation"
+import { NOT_DISPATCHED, readResult, type DeviceOperation } from "@elizaos/agent"
 import type { ReminderItemRecord } from "@repo/launcher-records"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { ScanEntry } from "../files/scanEntry.vibe"
@@ -220,6 +221,38 @@ export effect function fromNote(fields: Fields, day: number) {
     try ignore(editor.send({ type: "editTitle", blank: true }))
   }
   return opened
+}
+
+type NewEvent = Extract<DeviceOperation, { type: "calendar_create_local" }>
+
+/** The form a new event the agent proposed opens with: what the owner gave over a blank event, at its own time when the owner gave one. */
+function draftFields({ fields }: NewEvent, now: number): Fields {
+  const begin = fields.start === undefined ? Number.NaN : Date.parse(fields.start)
+  const end = fields.end === undefined ? Number.NaN : Date.parse(fields.end)
+  const timed = Number.isFinite(begin) && end > begin
+  return {
+    ...blank(timed ? civilDay(begin) : civilDay(now), now), title: fields.title ?? "", place: fields.location ?? "", notes: fields.description ?? "",
+    ...(timed ? { begin, end } : {}),
+  }
+}
+
+/** Bring Calendar to the front, beside Ask Alpha, with the new-event form holding `fields`; whether it opened. */
+effect function openDraft(fields: Fields, current: () => Promise<boolean>): boolean!!(Device | Shell.Machine | Editor.Machine | KeyValueStore.KeyValueStore) {
+  const approved = tryPromise(current) catch () => false
+  if (!approved || !(try (try Device).showing())) return false
+  const shell = try Shell.Machine
+  if (!Shell.showing(try shell.get(), "Calendar") && !(try contained(shell.send({ type: "agentOpenView", view: "Calendar" }), "opening Calendar for the new event"))) return false
+  if ((try shell.get()).assistant === "Full" && !(try contained(shell.send({ type: "goBack" }), "showing the new event beside Ask Alpha"))) return false
+  return Shell.showing(try shell.get(), "Calendar") && (try fromNote(fields, civilDay(fields.begin)))
+}
+
+// spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"
+/** The agent's new event: Calendar's new-event form opens holding what the owner gave, and the owner saves it there. */
+export effect function draftEvent(operation: NewEvent, current: () => Promise<boolean>) {
+  const opened = try openDraft(draftFields(operation, try (try Time).latest()), current)
+  const result = readResult(operation, { kind: "calendar-draft", status: opened ? "opened" : "unavailable" })
+  if (result === undefined) return undefined
+  return opened ? { kind: "applied", result } : { kind: "refused", code: NOT_DISPATCHED, result }
 }
 
 function fieldsOf(fields: Fields): AndroidCalendarEditorFields {

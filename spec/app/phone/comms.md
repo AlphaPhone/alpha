@@ -168,6 +168,8 @@ pure def stepPhoneTabReturnDoesNotAddHistory(before: Comms, via: str, after: Com
 
 Full shows the live strip: avatar, name and app, Mute and End during a call,
 Send when a draft is waiting; tapping it or dragging down returns to open.
+As over Home, pulling the closed bar up opens the conversation, and a tap on
+its field stays a tap.
 
 ```quint
 pure def canHeightChanged(c: Comms, height: Height, by: Actor): bool = by != Agent and height != SheetClosed and c.height != SheetClosed

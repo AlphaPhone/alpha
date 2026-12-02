@@ -2450,23 +2450,27 @@ describe("the agent on a phone", () => {
   });
 
   it("Let the agent change my phone's calendar only through my reviews (spec/app/calendar/actions.md, \"Story: Let the agent change my phone's calendar only through my reviews\"; spec/app/calendar/sharing.md, \"Story: Let a reviewed step read my phone's calendars for the range I approved\"; spec/app/calendar/sharing.md, \"Story: Be told plainly what the agent was shown of an event I named\")", async () => {
-    const { world, alpha } = await onGrantedPhone();
+    const { world, alpha, runtime } = await onGrantedPhone();
     const call = (id: string) => ({ proposalId: id, operationId: id, attemptId: 1 });
     const approved = { current: () => Promise.resolve(true) };
-    const fields = { title: "Haircut", description: "", location: "", start: new Date(world.at(1, 9)).toISOString(), end: new Date(world.at(1, 10)).toISOString(), timeZone: "UTC" };
+    const fields = { title: "Haircut", start: new Date(world.at(1, 9)).toISOString(), end: new Date(world.at(1, 10)).toISOString(), timeZone: "UTC" };
+
+    // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept": the agent's new event opens the form holding what the owner gave, and nothing reaches the phone's review.
+    expect(await executeMedia(alpha, { type: "calendar_create_local", fields }, call("create-1"), approved)).toEqual({
+      kind: "applied", result: { kind: "calendar-draft", status: "opened" },
+    });
+    await until(alpha, runtime, Editor, (state) => state.shown && state.form === "NewEvent" && state.kept);
+    expect(world.calendar.reviewed).toEqual([]);
 
     // spec/app/calendar/actions.md, "Creating on the phone and reading next ask Android for access first; a refusal fails before the phone's review"; spec/app/calendar/actions.md, "The phone reads the open event again; a changed one is refused there, and a cancelled review changes nothing"
-    expect(await executeMedia(alpha, { type: "calendar_create_local", fields }, call("create-1"), approved)).toEqual({
-      kind: "applied", result: { version: 1, kind: "calendar_create_local", sourceId: "local", eventId: "p2", revision: "0".repeat(64) },
-    });
     world.calendar.review = "cancelled";
     expect(await executeMedia(alpha, { type: "calendar_read_next" }, call("next-1"), approved)).toEqual({ kind: "refused", code: "cancelled" });
-    expect(world.calendar.reviewed).toEqual(["calendar_create_local create-1", "calendar_read_next next-1"]);
+    expect(world.calendar.reviewed).toEqual(["calendar_read_next next-1"]);
 
     // spec/app/calendar/actions.md, "There is no direct path: the only way in is the owner's card on the bound screen": no event is open, so nothing reaches the phone's review.
     const target = { sourceId: "local", sourceRevision: "1".repeat(64), eventId: "p1", revision: "2".repeat(64) };
     expect(await executeMedia(alpha, { type: "calendar_delete", target }, call("delete-1"), approved)).toEqual({ kind: "refused", code: NOT_DISPATCHED });
-    expect(world.calendar.reviewed).toHaveLength(2);
+    expect(world.calendar.reviewed).toHaveLength(1);
 
     // spec/app/calendar/sharing.md, "The phone's Share review is offered only for the event open on a Calendar screen that is not sensitive"; spec/app/calendar/sharing.md, "What Calendar tells the agent says shared exactly when the event was shared, and otherwise why not"
     expect(await executeMedia(alpha, { type: "calendar_named", action: "read", name: "Gym" }, call("named-1"), approved)).toEqual({
