@@ -70,7 +70,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await press(/Hi!/);
     await vi.waitFor(() => expect(document.querySelector('[data-message-id="1"]')?.getAttribute("data-highlighted")).toBe("true"));
     expect(document.activeElement).toBe(document.querySelector('[data-message-id="1"]'));
-    expect(document.querySelector('[role="status"]')?.textContent).toBe("Jumped to message from Alex");
+    expect(document.querySelector('[data-alpha-telegram-conversation] [role="status"]')?.textContent).toBe("Jumped to message from Alex");
     await later(alpha, 1900);
     expect(document.querySelector('[data-message-id="1"]')?.getAttribute("data-highlighted")).toBeNull();
 

@@ -7,7 +7,6 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import home from "../src/home/index.tsx";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
-import { SlackDesk } from "../src/slack/desk.vibe";
 import { button, choose, closeAll, drawn, fill, goHome, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { slackChanged, slackScene, tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
@@ -144,7 +143,6 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     const headsUp = "Heads up <!here>, see <https://alpha.phone/specs|Specs>";
     world.slack.drafts = [...world.slack.drafts, { id: "d2", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: headsUp, revision: 1, phase: "open" }];
     slackChanged(world.slack, { kind: "draft", accountId: "T1" });
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(SlackDesk, (desk) => desk.look())));
     await vi.waitFor(() => expect(shownText()).toContain("Heads up @here"));
     await press("Send");
     await vi.waitFor(() => expect(world.slack.drafts.find((one) => one.id === "d2")?.phase).toBe("sent"));
