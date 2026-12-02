@@ -162,18 +162,21 @@ credential-free inputs for their downloadable APKs.
    at a runner-readable HTTPS URL. Complete qualification and upload within
    24 hours of signed delivery.
 3. Dispatch `operation=publish` on `main` with `delivery-run` and `qualification`.
-   Approve the protected `release` environment. Verify the anonymous APK and manifest readback and the release ledger. If readback
-   is unsettled after the bounded retry, keep the original protected publish run ID,
-   attempt, and `release-ledger` artifact. Once the public channel serves the
-   candidate, the release CLI can reconcile a copy of that artifact using the
-   original signed delivery. From `apps/app`, run
-   `pnpm -s release publish --run "$run" --apk "$apk" --manifest "$manifest" --reconcile`
-   with the archived `run.json` and `alpha-update-stable.json`. This checks the
-   run history, retained versions, public APK and manifest and the GitHub asset
-   digest without writing to the channel. Run `pnpm -s release status`, then
-   `pnpm -s release record --run "$run" --manifest "$manifest"`. Commit the
-   resulting release floor in `apps/app/aosp/signing/release-signer.json` in a reviewed
-   pull request.
+   Approve the protected `release` environment and compare the anonymously downloaded
+   APK and manifest with the delivery and release ledger. If publication updated the
+   channel but readback failed, keep the failed publish run ID and its exact attempt.
+   Once the channel serves the delivered APK, dispatch `operation=reconcile` on
+   `main` with `publish-run` and `attempt`, then approve the protected recovery.
+   Read the recovered `release-ledger-<attempt>` artifact, commit the recorded signer
+   floor through a reviewed pull request, and follow the queued Pixel admission using
+   the successful recovery run ID. [Recovery command and receipts](docs/development.md#cut-a-pixel-release-from-github)
+
+A phone on v1174 needs one ordinary Settings update. Open Alpha Settings → General,
+allow installs from Alpha when Android asks, then choose **Install update** and confirm
+Android's **Update** prompt. For the next, strictly newer release, leave the phone on
+Wi-Fi and check that Alpha installs it without another confirmation. Record both
+versions, installer identity, retained HOME, AI mode, saved sharing choices and Keystore
+access on the physical spare. [Handset acceptance and evidence](https://github.com/AlphaPhone/alpha/issues/889)
 
 Set `CANDIDATE_RUN`, `CANDIDATE_ATTEMPT`, and `REVIEWED_PLAN_SHA256` from the
 protected prepare run you reviewed, then dispatch private delivery.
