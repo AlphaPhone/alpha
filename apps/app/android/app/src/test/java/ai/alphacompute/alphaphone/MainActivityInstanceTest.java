@@ -11,6 +11,8 @@ import android.net.Uri;
 import android.view.View;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.After;
@@ -39,7 +41,7 @@ public final class MainActivityInstanceTest {
 
   TestMainActivity(int taskId, boolean homeTask) {
    this.taskId = taskId;
-   setHomeTaskForTest(homeTask);
+   setField(this, "homeTask", homeTask);
   }
 
   @Override public int getTaskId() { return taskId; }
@@ -76,8 +78,51 @@ public final class MainActivityInstanceTest {
   }
  }
 
+ private static void setField(Object target, String name, Object value) {
+  try {
+   Field field = MainActivity.class.getDeclaredField(name);
+   field.setAccessible(true);
+   field.set(target, value);
+  } catch (ReflectiveOperationException e) {
+   throw new AssertionError(e);
+  }
+ }
+
+ private static void setLivePage(MainActivity activity) {
+  setField(null, "livePage", new WeakReference<>(activity));
+ }
+
+ private static Intent frontStart(Intent base) {
+  try {
+   Field name = MainActivity.class.getDeclaredField("FRONT_START");
+   Field token = MainActivity.class.getDeclaredField("FRONT_TOKEN");
+   name.setAccessible(true);
+   token.setAccessible(true);
+   return new Intent(base).putExtra((String) name.get(null), (String) token.get(null));
+  } catch (ReflectiveOperationException e) {
+   throw new AssertionError(e);
+  }
+ }
+
+ private static void assertRetired(TestMainActivity page) {
+  assertEquals(1, page.endedWebViewCalls);
+  assertEquals(1, page.finishedCount + page.finishedAndRemovedCount);
+  assertFalse(MainActivity.isLive());
+ }
+
+ private static void assertTakesOverWithoutAsking(TestMainActivity owner, int taskId) {
+  setLivePage(owner);
+  TestMainActivity next = new TestMainActivity(taskId, false);
+  assertFalse(next.handoffOrRetireLive(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)));
+  assertEquals(0, next.bringToFrontCalls);
+  assertTrue(owner.receivedIntents.isEmpty());
+  assertRetired(owner);
+ }
+
  @Before @After public void resetInstanceState() {
-  MainActivity.resetInstanceStateForTest();
+  setLivePage(null);
+  setField(null, "handoffUnavailable", false);
+  setField(null, "unansweredFrontStarts", 0);
  }
 
  @Test public void homeTaskStartMatchesHomeWithOptionalDefaultCategory() {
@@ -99,7 +144,7 @@ public final class MainActivityInstanceTest {
 
  @Test public void refusedCrossTaskBringToFrontRetiresLiveAndTakesOver() {
   TestMainActivity live = new TestMainActivity(10, true);
-  MainActivity.setLivePageForTest(live);
+  setLivePage(live);
 
   TestMainActivity incoming = new TestMainActivity(20, false);
   incoming.bringToFrontResult = false;
@@ -107,82 +152,61 @@ public final class MainActivityInstanceTest {
 
   assertFalse(incoming.handoffOrRetireLive(start));
   assertEquals(1, incoming.bringToFrontCalls);
-  assertTrue(MainActivity.isHandoffUnavailableForTest());
-  assertEquals(0, MainActivity.unansweredFrontStartsForTest());
-  assertEquals(1, live.endedWebViewCalls);
   assertEquals(1, live.finishedCount);
-  assertEquals(0, live.finishedAndRemovedCount);
   assertTrue(live.receivedIntents.isEmpty());
-  assertFalse(MainActivity.isLive());
+  assertRetired(live);
+  assertTakesOverWithoutAsking(incoming, 30);
  }
 
  @Test public void thirdUnansweredCrossTaskStartRetiresLiveAndTakesOver() {
   TestMainActivity live = new TestMainActivity(10, false);
-  live.setResumedForTest(false);
-  MainActivity.setLivePageForTest(live);
+  setField(live, "resumed", false);
+  setLivePage(live);
 
   Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addCategory(Intent.CATEGORY_DEFAULT);
   TestMainActivity first = new TestMainActivity(20, true);
   assertTrue(first.handoffOrRetireLive(home));
   assertEquals(1, first.bringToFrontCalls);
-  assertEquals(1, MainActivity.unansweredFrontStartsForTest());
-  assertFalse(MainActivity.isHandoffUnavailableForTest());
   assertEquals(0, live.endedWebViewCalls);
   assertEquals(1, live.receivedIntents.size());
 
   TestMainActivity second = new TestMainActivity(21, true);
   assertTrue(second.handoffOrRetireLive(home));
   assertEquals(1, second.bringToFrontCalls);
-  assertEquals(2, MainActivity.unansweredFrontStartsForTest());
-  assertFalse(MainActivity.isHandoffUnavailableForTest());
   assertEquals(0, live.endedWebViewCalls);
   assertEquals(2, live.receivedIntents.size());
 
   TestMainActivity third = new TestMainActivity(22, true);
   assertFalse(third.handoffOrRetireLive(home));
   assertEquals(0, third.bringToFrontCalls);
-  assertTrue(MainActivity.isHandoffUnavailableForTest());
-  assertEquals(0, MainActivity.unansweredFrontStartsForTest());
-  assertEquals(1, live.endedWebViewCalls);
-  assertEquals(0, live.finishedCount);
   assertEquals(1, live.finishedAndRemovedCount);
   assertEquals(2, live.receivedIntents.size());
-  assertFalse(MainActivity.isLive());
+  assertRetired(live);
+  assertTakesOverWithoutAsking(third, 30);
  }
 
  @Test public void frontStartAndSubsequentUntrustedTakeoversRetireLiveImmediately() {
   TestMainActivity first = new TestMainActivity(10, true);
-  MainActivity.setLivePageForTest(first);
+  setLivePage(first);
 
-  Intent frontIntent = MainActivity.createFrontStartIntentForTest(
-    new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME));
+  Intent frontIntent = frontStart(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME));
   TestMainActivity second = new TestMainActivity(20, true);
   assertFalse(second.handoffOrRetireLive(frontIntent));
-  assertTrue(MainActivity.isHandoffUnavailableForTest());
   assertNull(frontIntent.getStringExtra("alpha.frontStart"));
   assertTrue(MainActivity.isHomeTaskStart(frontIntent));
-  assertEquals(1, first.endedWebViewCalls);
   assertEquals(1, first.finishedCount);
-
-  MainActivity.setLivePageForTest(second);
-  TestMainActivity third = new TestMainActivity(30, false);
-  Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-  assertFalse(third.handoffOrRetireLive(launcher));
-  assertTrue(MainActivity.isHandoffUnavailableForTest());
-  assertEquals(1, second.endedWebViewCalls);
-  assertEquals(1, second.finishedCount);
-  assertFalse(MainActivity.isLive());
+  assertRetired(first);
+  assertTakesOverWithoutAsking(second, 30);
  }
 
  @Test public void finishingLiveActivityStillHasItsWebViewEndedBeforeSuccessorBuilds() {
   TestMainActivity live = new TestMainActivity(10, true);
   live.finishing = true;
-  MainActivity.setLivePageForTest(live);
+  setLivePage(live);
 
   TestMainActivity successor = new TestMainActivity(10, true);
   Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
   assertFalse(successor.handoffOrRetireLive(home));
-  assertFalse(MainActivity.isHandoffUnavailableForTest());
   assertEquals(1, live.endedWebViewCalls);
   assertEquals(0, live.finishedCount);
   assertFalse(MainActivity.isLive());
@@ -190,18 +214,18 @@ public final class MainActivityInstanceTest {
 
  @Test public void resumedLiveActivityDoesNotExhaustUnansweredFrontStarts() {
   TestMainActivity live = new TestMainActivity(10, false);
-  live.setResumedForTest(true);
-  MainActivity.setLivePageForTest(live);
+  setField(live, "resumed", true);
+  setLivePage(live);
 
   Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
   for (int i = 0; i < 4; i++) {
    TestMainActivity incoming = new TestMainActivity(20 + i, true);
    assertTrue(incoming.handoffOrRetireLive(home));
   }
-  assertFalse(MainActivity.isHandoffUnavailableForTest());
-  assertEquals(0, MainActivity.unansweredFrontStartsForTest());
   assertEquals(0, live.endedWebViewCalls);
+  assertEquals(0, live.finishedCount + live.finishedAndRemovedCount);
   assertEquals(4, live.receivedIntents.size());
+  assertTrue(MainActivity.isLive());
  }
 
  @Test public void endWebViewDetachesAndDestroysWebViewIdempotently() {

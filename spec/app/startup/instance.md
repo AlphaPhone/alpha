@@ -82,16 +82,18 @@ pure def start(s: Instance, home: bool): Started =
 ### When Android refuses to bring the owner forward, a page is built in the task of the start that asked, and the starts handed to the owner go with it
 
 Android answers the newest hand-off only. A refusal ends trust in handing
-off. The page built retires the owner, and every start handed to it, the
-one that asked included, is lost with it.
+off. The start that asked is delivered to the page built for it, unless
+the owner already came to the front with it, and the page built retires
+the owner, so every other start handed to it is lost with it.
 
 ```quint
 pure def canForwarded(s: Instance, ticket: int): bool = R::canAnswer(s.forward, ticket)
 
 pure def forwarded(s: Instance, ticket: int, brought: bool): Started =
+  val asked = if (s.unanswered > 0) 1 else 0
   if (brought) { state: { ...s, forward: R::answer(s.forward, true) }, out: List() }
   else {
-    state: { ...built(s.waitingHome, s), trusted: false, lost: s.lost + s.unanswered, unanswered: 0 },
+    state: { ...built(s.waitingHome, s), trusted: false, delivered: s.delivered + asked, lost: s.lost + s.unanswered - asked, unanswered: 0 },
     out: List(BuildAndDeliver({ home: s.waitingHome })),
   }
 ```
