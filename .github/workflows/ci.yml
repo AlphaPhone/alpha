@@ -582,3 +582,17 @@ jobs:
         timeout-minutes: 15
         working-directory: apps/app/android
         run: ./gradlew --no-daemon testLauncherDebugUnitTest -PelizaParadeeApiOnly=true -PelizaSpeechBridgeCapacitor=true
+
+  queue-launcher-release:
+    needs: [verify, vibestack-precompute-simulations, vibestack-fixture-selftests, android-jvm-tests]
+    if: success() && github.event_name == 'push' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Queue the versioned release for this successful main CI attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f operation=cut -f ci-run="$GITHUB_RUN_ID" -f ci-attempt="$GITHUB_RUN_ATTEMPT"

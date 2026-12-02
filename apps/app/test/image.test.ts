@@ -577,6 +577,129 @@ const candidateRow = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe("Build a candidate and sign it (spec/release/index.md, \"Story: Build a candidate\"; spec/release/index.md, \"Story: Sign a release\")", () => {
+  it('opens one versioned draft and resumes its protected stages (spec/release/index.md, "A successful main push CI run opens or resumes the draft for its exact source and launcher version")', () => {
+    const directory = scratch();
+    const sha = "a".repeat(40);
+    const repository = { id: 1396333361 };
+    const run = (id: number, path: string, event: string) => ({
+      id, path: `.github/workflows/${path}.yml`, event, head_sha: sha, head_branch: "main", run_attempt: 1,
+      status: "completed", conclusion: "success", repository, head_repository: repository, created_at: "2026-12-01T00:00:00Z",
+    });
+    const path = write(directory, "github.json", {
+      ci: run(20, "ci", "push"), reservation: { ...run(30, "release", "push"), run_number: 410 },
+      releases: [], assets: [], dispatched: [], runs: [], tags: [], reservationJob: "reserve-version",
+    });
+    const read = () => JSON.parse(readFileSync(path, "utf8"));
+    const save = (state: ReturnType<typeof read>) => write(directory, "github.json", state);
+    writeFileSync(join(directory, "gh"), `#!/usr/bin/env python3
+import hashlib,json,os,sys
+from pathlib import Path
+from urllib.parse import urlsplit
+file=Path(os.environ["GH_FIXTURE"])
+state=json.loads(file.read_text())
+a=sys.argv[1:]
+def emit(x):
+    print(json.dumps(x))
+if a[:2]==["release","upload"]:
+    assert a[2]=="alpha-v1410"
+    data=Path(a[3]).read_bytes()
+    state["marker"]=data.decode()
+    state["assets"].append(dict(id=99,name="alpha-release-source.json",state="uploaded",size=len(data),digest="sha256:"+hashlib.sha256(data).hexdigest()))
+elif a[:3]==["api","--method","POST"]:
+    endpoint=a[3].split("AlphaPhone/alpha/")[1]
+    body=json.load(sys.stdin)
+    if endpoint=="releases":
+        assert body["draft"] and body["target_commitish"]==state["reservation"]["head_sha"]
+        item=dict(id=77,**body);state["releases"].append(item);emit(item)
+    else:
+        assert endpoint=="actions/workflows/release.yml/dispatches" and body["ref"]=="main"
+        state["dispatched"].append(body["inputs"])
+elif a[:3]==["api","-H","Accept: application/octet-stream"]:
+    assert a[3].endswith("/releases/assets/99")
+    sys.stdout.write(state["marker"])
+else:
+    endpoint=urlsplit(a[1].split("AlphaPhone/alpha/")[1]).path
+    if endpoint.startswith("actions/runs/20/attempts/"): emit(dict(state["ci"],run_attempt=int(endpoint.split("/")[-1])))
+    elif endpoint=="actions/runs/30/attempts/1": emit(state["reservation"])
+    elif endpoint=="actions/runs/30/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name=state["reservationJob"],conclusion="success")]))
+    elif endpoint=="actions/workflows/release.yml/runs":
+        items=[state["reservation"]] if "event=push" in a[1] else state["runs"]
+        emit(dict(total_count=len(items),workflow_runs=items))
+    elif endpoint.startswith("git/matching-refs/"): emit(state["tags"])
+    elif endpoint.startswith("commits/"): emit(dict(sha=state["tagSha"]))
+    elif endpoint=="releases": emit(state["releases"])
+    elif endpoint=="releases/77/assets": emit(state["assets"])
+    elif endpoint=="actions/runs/40/attempts/1": emit(state["runs"][0])
+    elif endpoint=="actions/runs/40/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="candidate",conclusion="success")]))
+    elif endpoint=="actions/runs/40/artifacts": emit(dict(total_count=1,artifacts=[state["artifact"]]))
+    elif endpoint=="actions/artifacts/88": emit(state["artifact"])
+    elif endpoint=="actions/artifacts/88/zip":
+        sys.stdout.buffer.write(Path(os.environ["GH_ARCHIVE"]).read_bytes())
+    elif endpoint=="actions/runs/50/attempts/1": emit(state["runs"][0])
+    elif endpoint=="actions/runs/50/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="deliver",conclusion="success")]))
+    else: raise AssertionError(endpoint)
+file.write_text(json.dumps(state))
+`, { mode: 0o700 });
+    const archive = join(directory, "candidate.zip");
+    let buildAttempt = "1";
+    const invoke = (...args: string[]) => execFileSync("python3", [place("../../scripts/ci/app_update_producer.py"), ...args], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: sha, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: buildAttempt, GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
+    });
+    const cut = () => invoke("launcher-cut", "20", "1");
+    const manual = () => JSON.parse(invoke("launcher-admit-build", "30", "1", "", "1"));
+    const initial = read();
+    save({ ...initial, ci: { ...initial.ci, conclusion: "failure" } });
+    expect(manual).toThrow(/draft has not been registered/);
+    save({ ...initial, reservationJob: "queue-candidate" });
+    expect(manual()).toMatchObject({ pushRun: "30", version: 1410, sourceSha: sha });
+    save(initial);
+    cut();
+    expect(manual()).toMatchObject({ pushRun: "30", version: 1410, sourceSha: sha });
+    const state = read();
+    const proof = { schema: "alpha-release-source/v1", ciRun: "20", ciAttempt: 1, pushRun: "30", pushAttempt: 1, sourceSha: sha, version: 1410 };
+    expect(JSON.parse(state.marker)).toEqual(proof);
+    expect(JSON.parse(invoke("launcher-verify-release-source", write(directory, "source.json", proof)))).toEqual(proof);
+    expect(state.dispatched).toEqual([{ operation: "prepare", "ci-run": "20", "ci-attempt": "1", candidate: "30", attempt: "1" }]);
+    state.runs = [{ ...run(40, "release", "workflow_dispatch"), status: "in_progress", conclusion: null, display_title: "Launcher prepare for CI 20" }];
+    save(state); cut();
+    expect(read().dispatched).toHaveLength(1);
+    invoke("launcher-auto-deliver", "30", "1", "20", "1", "40", "1", "d".repeat(64));
+    expect(read().dispatched[1]).toEqual({ operation: "deliver", "ci-run": "20", "ci-attempt": "1", candidate: "40", attempt: "1", "plan-sha256": "d".repeat(64) });
+    const planFile = write(directory, "plan.json", { number: 1410, attempt: 1 });
+    const planDigest = digestOf(readFileSync(planFile));
+    write(directory, "unsigned-receipt.json", {
+      pushRun: "30", pushAttempt: "1", sourceSha: sha, version: 1410, prepareRun: "40", prepareAttempt: "1",
+      bucket: "alpha-aosp-lab-20261024-private-apks", object: "unsigned/launcher/30-1/40-1/alpha-phone-1410-unsigned.apk",
+      generation: "100", bytes: 250, sha256: "e".repeat(64), planSha256: planDigest,
+    });
+    execFileSync("zip", ["-q", archive, "plan.json", "unsigned-receipt.json"], { cwd: directory });
+    const prepared = { ...state, runs: [{ ...run(40, "release", "workflow_dispatch"), display_title: "Launcher prepare for CI 20" }], artifact: {
+      id: 88, name: "release-candidate-40-1", expired: false, size_in_bytes: statSync(archive).size, digest: `sha256:${digestOf(readFileSync(archive))}`,
+      workflow_run: { id: 40, repository_id: repository.id, head_repository_id: repository.id, head_branch: "main", head_sha: sha },
+    } };
+    save(prepared); cut();
+    expect(read().dispatched[1]).toMatchObject({ operation: "deliver", candidate: "40", "plan-sha256": planDigest });
+    const delivered = read();
+    buildAttempt = "2";
+    save(state); invoke("launcher-auto-deliver", "30", "1", "20", "1", "40", "1", planDigest);
+    expect(read().dispatched[1]).toMatchObject({ operation: "prepare", candidate: "30" });
+    buildAttempt = "1";
+    delivered.runs = [{ ...run(50, "release", "workflow_dispatch"), display_title: "Launcher deliver for CI 20" }];
+    save(delivered); cut();
+    invoke("launcher-cut", "20", "2");
+    expect([read().dispatched.length, JSON.parse(read().marker).ciAttempt]).toEqual([2, 1]);
+    delivered.tags = [{ ref: "refs/tags/alpha-v1410" }];
+    save({ ...delivered, tagSha: "b".repeat(40) });
+    expect(cut).toThrow(/another commit/);
+    save({ ...delivered, tags: [], ci: { ...delivered.ci, conclusion: "failure" } });
+    expect(cut).toThrow(/did not succeed/);
+    save({ ...delivered, tags: [], ci: { ...delivered.ci, event: "pull_request" } });
+    expect(cut).toThrow(/main push CI/);
+    save({ ...delivered, tags: [], releases: [{ ...delivered.releases[0], draft: false }] });
+    cut();
+    expect([read().releases.length, read().dispatched.length]).toEqual([1, 2]);
+  });
+
   it("numbers each candidate above the floor, mirrors it once, and signs only from the reviewed plan of its own attempt", async () => {
     const directory = scratch();
     const run = join(directory, "run.json");
