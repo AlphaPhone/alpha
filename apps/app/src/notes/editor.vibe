@@ -15,7 +15,7 @@ export type Fields = Pick<DraftWords, "title" | "body" | "items" | "kind" | "pin
 
 const phone: Actor = "Phone"
 
-/** The title a new note starts with: New note, or the next number past every note and deleted note already titled New note or New note and a number, as v119's nextDefaultNoteTitle. */
+/** The title a new note pinned or shared with nothing typed is saved under: New note, or the next number past every note and deleted note already titled New note or New note and a number, as v119's nextDefaultNoteTitle. */
 export function startingTitle(collection: Collection): string {
   const base = "new note"
   let highest = 0
@@ -34,9 +34,14 @@ export function startingTitle(collection: Collection): string {
   return highest > 0 ? `New note ${highest + 1}` : "New note"
 }
 
-/** A new note holding only the title it started with, no words or items, and no pin, that the owner has not asked to share: nothing of it is the owner's, so it is never saved or kept. */
-function startedOnly(draft: DraftWords, collection: Collection, current: Editor.Editor): boolean {
-  return draft.id === "" && draft.pinned !== true && !current.asked && draft.title === startingTitle(collection) && !hasContent({ ...draft, title: "" })
+/** A new note with no title, words or items, and no pin, that the owner has not asked to share: nothing of it is the owner's, so it is never saved or kept. */
+function startedOnly(draft: DraftWords, current: Editor.Editor): boolean {
+  return draft.id === "" && draft.pinned !== true && !current.asked && !hasContent(draft)
+}
+
+/** What a save sends: the draft, or a new note pinned or shared with nothing typed under its starting title. */
+function savedWords(draft: DraftWords, collection: Collection): DraftWords {
+  return draft.id === "" && !hasContent(draft) ? { ...draft, title: startingTitle(collection) } : draft
 }
 
 effect function freshEditor(kind: Fields["kind"], available: boolean, folder: number, covered: boolean) {
@@ -48,7 +53,7 @@ effect function freshEditor(kind: Fields["kind"], available: boolean, folder: nu
   const active = ownerAt() catch () => ""
   if (active !== owner) return
   const opened = (editor.send({ type: "newNote", kind, available, folder, covered }, "Owner") catch () => undefined)?.state
-  if (opened !== undefined) try content.showDraft({ ...newWords(owner, opened.made, folder, kind), title: startingTitle(collection) })
+  if (opened !== undefined) try content.showDraft(newWords(owner, opened.made, folder, kind))
 }
 
 effect function oldEditor() {
@@ -71,9 +76,12 @@ effect function oldEditor() {
 effect function saveDraft(by: "Owner" | "Phone") {
   const editor = try Editor.Machine
   const content = try NoteContent
-  const draft = try content.draft()
+  const shown = try content.draft()
   const current = try editor.get()
-  if (draft === undefined || !Editor.canSave(current, by) || !hasContent(draft) || startedOnly(draft, try content.collection(), current)) return
+  if (shown === undefined || !Editor.canSave(current, by) || startedOnly(shown, current)) return
+  const draft = savedWords(shown, try content.collection())
+  if (!hasContent(draft)) return
+  if (draft !== shown) try content.showDraft(draft)
   const ticket = current.ticket + 1
   try content.capture(ticket, draft)
   const sent = editor.send({ type: "save" }, by) catch () => undefined
@@ -134,7 +142,7 @@ const typing = Layer.effect(NoteEditor, effect {
     const current = try editor.get()
     if (!Editor.canClose(current)) return
     const draft = try read.draft()
-    const untouched = draft !== undefined && startedOnly(draft, try read.collection(), current)
+    const untouched = draft !== undefined && startedOnly(draft, current)
     if (!untouched) {
       try keep()
       try saveDraft("Owner")
