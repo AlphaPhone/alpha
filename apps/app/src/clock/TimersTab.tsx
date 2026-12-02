@@ -82,7 +82,7 @@ function TimerRing({
           strokeLinecap="round"
           strokeDasharray={RING_CIRCUMFERENCE}
           strokeDashoffset={offset}
-          className={cn("transition-[stroke-dashoffset] duration-fast ease-standard", strokeClass)}
+          className={cn("transition-[stroke-dashoffset] duration-fast ease-standard motion-reduce:transition-none", strokeClass)}
         />
       </svg>
       <TimerIcon aria-hidden className={cn("absolute size-4.5", iconClass)} />

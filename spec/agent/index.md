@@ -990,13 +990,15 @@ that file is on the device. While local mode is chosen and the file is not
 there, the phone starts fetching it, resuming any part already fetched,
 whenever the agent starts, the owner chooses local mode or another model, or
 a local reply cannot open the model, and the network is not metered. On a metered network,
-or without room for the file, it waits for the owner to start the download in
-Account. Cloud and the owner's own key never fetch it.
+or without room for the file beside what other fetches still have to write, it waits for
+the owner to start the download in Account. Once the owner cancels the model's download or
+deletes it, the phone leaves that model to the owner until they download it again or choose
+another. Cloud and the owner's own key never fetch it.
 
 ```quint
 type Network = Unmetered | Metered
-pure def fetchesLocalModel(localMode: bool, onDevice: bool, network: Network, room: bool): bool =
-  localMode and not(onDevice) and network == Unmetered and room
+pure def fetchesLocalModel(localMode: bool, onDevice: bool, network: Network, room: bool, ownerStopped: bool): bool =
+  localMode and not(onDevice) and network == Unmetered and room and not(ownerStopped)
 ```
 
 ## Story: Build the pack only from the pinned eliza

@@ -290,6 +290,8 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, peopl
   return (
     <>
       <ChatTimeline
+        role="log"
+        aria-label={isThread ? "Thread replies" : "Slack messages"}
         className="divide-y divide-border/40"
         layout="compact"
         messages={rows}

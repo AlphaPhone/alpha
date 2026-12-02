@@ -180,6 +180,5 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
     };
     const cards = Cards.row(state, now, told).map((kind) => drawn[kind]());
     return { cards, settled: answered || cards.some(Boolean) };
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- titles is the version of the store titleOf reads, so the row is built again when a title changes
   }, [runtime, state, shell, beside, titles, given, messaging, now, can, send]);
 }

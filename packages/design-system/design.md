@@ -72,7 +72,7 @@ do next.
   dialog, `z-alert` urgent system banners (ringing alarms, live calls, due reminders), `z-toast` a notice, `z-voice` the voice overlay. `z-10`, `z-20` and `z-50` order things inside one view.
 - **Motion.** `fast` for press, `base` for most changes, `slow` for entering and leaving, on
   `ease-standard`; `animate-rise` brings in a sheet, `animate-drop` a menu, `animate-fade` a screen, `animate-fadein` a photo or preview fading in on `ease-standard`, `animate-startup` the Alpha mark at launch (a 0.3 s pause, then a 0.7 s fade),
-  `animate-shimmer` text of work in progress, `animate-sweep` the band that crosses a skeleton or an unknown progress bar (a transform, on the compositor), `animate-progress` a bar filling on its own while its work runs, such as a running timer's (a transform from `--progress-from`, over the time left), `animate-blink` the dots of a reply being written, `animate-wiggle` an app tile on Home while Home is being edited.
+  `animate-shimmer` text of work in progress, `animate-sweep` the band that crosses a skeleton or an unknown progress bar (a transform, on the compositor), `animate-blink` the dots of a reply being written, `animate-wiggle` an app tile on Home while Home is being edited.
   The dimmed page behind a dialog or a sheet takes no animation: it is dim at once, while the panel rises, or appears at once for a review card.
   Reduced motion stops them all.
 - **Width.** Layout follows the measured width, not the orientation: from `md` a centered reading
@@ -343,7 +343,6 @@ this prose into tokens. To change the design, describe it, and have the change w
 | `keyframes.shimmer` | from{background-position:200% 0}to{background-position:-200% 0} |
 | `keyframes.page-loading` | from{transform:translateX(-100%)}to{transform:translateX(300%)} |
 | `keyframes.sweep` | from{transform:translateX(-50%)}to{transform:none} |
-| `keyframes.progress` | from{transform:scaleX(var(--progress-from))}to{transform:scaleX(1)} |
 | `keyframes.wiggle` | from{transform:rotate(-1.5deg)}to{transform:rotate(1.5deg)} |
 | `keyframes.blink` | 0%,100%{opacity:0.2}50%{opacity:1} |
 | `animate.rise` | rise 460ms cubic-bezier(0.19, 1, 0.22, 1) both |
@@ -354,7 +353,6 @@ this prose into tokens. To change the design, describe it, and have the change w
 | `animate.shimmer` | shimmer 2s linear infinite |
 | `animate.page-loading` | page-loading 1.2s linear infinite |
 | `animate.sweep` | sweep 1s linear infinite |
-| `animate.progress` | progress 1s linear both |
 | `animate.wiggle` | wiggle 300ms ease-in-out infinite alternate |
 | `animate.blink` | blink 1.2s ease-in-out infinite |
 | `breakpoint.sm` | 40rem |

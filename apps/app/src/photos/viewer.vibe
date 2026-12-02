@@ -332,11 +332,15 @@ effect function located(ticket: number, attempt: number): Viewer.Event!!(PhotosP
 
 effect function closeEditor() {
   const open = try OpenedPhoto
+  try open.rendering.withPermits(1)(closing(open))
+}
+
+effect function closing(open: OpenedPhoto.Shape) {
+  try sync(() => forgetEditedPhoto())
   const session = try open.session()
   if (session === undefined) return
   try open.holdSession(undefined)
   try open.holdPreview(undefined)
-  try sync(() => forgetEditedPhoto())
   const { phone } = try PhotosPort
   if (session.kind !== "browser" && Option.isSome(phone)) {
     const { sessionId } = session.value
