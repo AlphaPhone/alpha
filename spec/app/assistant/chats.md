@@ -18,7 +18,9 @@ A conversation is named by the agent's number for it; none showing is 0.
 Creating a conversation or a fork is an [attempt](../../kit/attempt.md)
 under its own number, and a fork starts at one of the messages of the
 conversation showing. A conversation made new here, not a fork, is known
-to hold nothing until its first page answers.
+to hold nothing until its first page answers. Chats also know the
+messages whose map card opened Maps, and the questions of Alpha's that
+were answered.
 
 ```quint
 import read as R from "../../kit/read"
@@ -28,12 +30,14 @@ type Chats = {
   list: R::Read, ids: List[int], chosen: int, origin: int,
   page: R::Read, around: int, messages: int,
   make: A::Attempt, forkAt: int, fresh: bool,
+  mapped: Set[int], answered: Set[str],
 }
 
 pure val initial: Chats = {
   list: R::unread, ids: List(), chosen: 0, origin: 0,
   page: R::unread, around: 0, messages: 0,
   make: A::plan(0), forkAt: 0, fresh: false,
+  mapped: Set(), answered: Set(),
 }
 
 pure def listedHas(conversation: int, c: Chats): bool = c.ids.includes(conversation)
@@ -224,12 +228,15 @@ pure def kept(c: Chats, messages: int): Chats = { ...c, messages: c.messages + m
 
 What was asked before the restart is never taken after it. A conversation
 that was being made may or may not exist: the list is read again before
-another is asked for.
+another is asked for. Messages are numbered again after a restart, so
+which map cards opened Maps and which questions were answered are
+forgotten.
 
 ```quint
 pure def restart(c: Chats): Moved =
   val rest = { ...c, list: R::drop(c.list), page: R::drop(c.page), forkAt: 0,
-    make: if (making(c)) A::conclude(c.make, false, false) else c.make }
+    make: if (making(c)) A::conclude(c.make, false, false) else c.make,
+    mapped: Set(), answered: Set() }
   val listing = if (making(c)) browse(rest) else { state: rest, out: List() }
   val paging = shown(c.chosen, 0, c.origin, listing.state)
   if (c.chosen > 0) { state: paging.state, out: listing.out.concat(paging.out) } else listing
@@ -544,4 +551,43 @@ pure def textForEmail(recorded: bool, blank: bool, mine: bool): bool = copyableT
 
 pure def lawOnlyRecordedTextCanBeReused(blank: bool, mine: bool): bool =
   not(copyableText(false, blank)) and not(textForEmail(false, blank, mine)) and not(textForEmail(true, blank, true))
+```
+
+## Story: Act on Alpha's newest answer
+
+> As the owner, I want a map card in Alpha's newest answer to open Maps,
+> and a question it asks me with a choice of answers to be answered by a
+> tap, each once, even when Ask Alpha closes and opens again.
+
+### A map card opens Maps once for the message it is in
+
+The shell offers it only on Alpha's newest message while no turn is in
+flight, and opens Maps once this is taken.
+
+```quint
+pure def canOpenedMaps(c: Chats, message: int): bool = message > 0 and not(c.mapped.contains(message))
+
+pure def openedMaps(c: Chats, message: int): Chats = { ...c, mapped: c.mapped.union(Set(message)) }
+
+pure def sometimesAMapCardOpenedMaps(c: Chats): bool = c.mapped.size() > 0
+```
+
+### A question of Alpha's is answered once, and again only when its answer could not be sent
+
+A question is named by the name Alpha gave it. The shell sends the
+answer as the owner's words once this is taken, and gives the question
+back when the composer could not send them.
+
+```quint
+pure val questionValues = Set("", "share", "lunch")
+
+pure def canAnswerQuestion(c: Chats, question: str): bool = question != "" and not(c.answered.contains(question))
+
+pure def answerQuestion(c: Chats, question: str): Chats = { ...c, answered: c.answered.union(Set(question)) }
+
+pure def canUnanswered(c: Chats, question: str): bool = c.answered.contains(question)
+
+pure def unanswered(c: Chats, question: str): Chats = { ...c, answered: c.answered.exclude(Set(question)) }
+
+pure def sometimesAQuestionWasAnswered(c: Chats): bool = c.answered.size() > 0
 ```

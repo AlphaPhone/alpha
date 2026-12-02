@@ -2,16 +2,18 @@
 import { AssistantSearchSheet, Button, type AssistantAttachment, type AssistantMessageProps, type AssistantTranscriptProps } from "@repo/ui";
 import type { MapsCard } from "@elizaos/plugin-maps-client";
 import { Effect, type ManagedRuntime } from "effect";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
+import { type Readable, shallow, useStore } from "../runtime/ui.tsx";
 import * as Chats from "../../gen/app__assistant__chats.effect.vibe";
 import type { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
 import * as Composer from "../../gen/app__assistant__composer.effect.vibe";
 import type { useMachine as useSearch } from "../../gen/app__assistant__search.react.ts";
 import type { MessageSelection } from "./message-actions.vibe";
+import { pictureOf } from "./attachments.vibe";
 import { MapsCardView, mapsCardsOf } from "./maps-cards.tsx";
 import { replyBlocks, wordsOf } from "./words.ts";
 import { ReplyFailure, UntoldSteps } from "./ReplyFailure.tsx";
-import type { Attached, Board, Line, StoredNotice } from "./talk.vibe";
+import type { Attached, Board, Line, Seen, StoredNotice } from "./talk.vibe";
 
 /** A stored system notice as v119 showed it, in one line of Alpha's words: a runtime error asks to send again only when it answered the owner's message. */
 function noticeText(kind: StoredNotice, answeredOwner: boolean): string {
@@ -43,7 +45,27 @@ function mapCardSignature(card: MapsCard): string {
 
 export function chip(file: Attached): AssistantAttachment {
   const { id, name, mimeType } = file;
-  return mimeType.startsWith("image/") ? { id, name, kind: "image", src: `data:${mimeType};base64,${file.data}` } : { id, name, kind: "file" };
+  return mimeType.startsWith("image/") ? { id, name, kind: "image", src: pictureOf(file) } : { id, name, kind: "file" };
+}
+
+/** The part of the board `pick` takes, as a store that says it changed only when a picked field did. @throws {never} */
+function picked<T>(board: Board, pick: (seen: Seen) => T): Readable<T> {
+  let last: { readonly from: Seen; readonly shown: T } | undefined;
+  return {
+    subscribe: board.subscribe,
+    snapshot: () => {
+      const from = board.snapshot();
+      if (last?.from === from) return last.shown;
+      const next = pick(from);
+      last = { from, shown: last !== undefined && shallow(last.shown, next) ? last.shown : next };
+      return last.shown;
+    },
+  };
+}
+
+/** What a screen shows of the board's words: it is drawn again only when `pick`'s fields change. `pick` is a module-level function. */
+export function useSeen<T>(board: Board, pick: (seen: Seen) => T): T {
+  return useStore(useMemo(() => picked(board, pick), [board, pick]));
 }
 
 type HistoryRow = AssistantMessageProps & { id: string };
@@ -64,16 +86,14 @@ interface HistoryProps {
   actions?: MessageActions;
   onSettings?: () => void;
   onPreview?: (file: Attached) => void;
-  /** Opens Maps on what the newest agent message's Maps card shows, once for that message. */
+  /** Opens Maps on what the newest agent message's Maps card shows, offered while that message's cards have not opened it. */
   onOpenMaps?: (card: MapsCard, message: number) => void;
-  /** The messages whose card already opened Maps. */
-  opened?: ReadonlySet<number>;
   /** Sends an answer to the newest agent message's share question as the owner's words, once for that question. */
-  onChoose?: (choice: string, value: string) => void;
+  onChoose?: (question: string, value: string) => void;
 }
 
 /** Recorded rows and their controls are rebuilt only when their data or available actions change. */
-export function useMessageRows({ runtime, board, lines, later, chats, writing, replying, holding, settled, canReadAloud, actions, onSettings, onPreview, onOpenMaps, opened, onChoose }: HistoryProps): MessageRows {
+export function useMessageRows({ runtime, board, lines, later, chats, writing, replying, holding, settled, canReadAloud, actions, onSettings, onPreview, onOpenMaps, onChoose }: HistoryProps): MessageRows {
   const prepared = useMemo(() => lines.map((line) => {
     const seenCards = new Map<string, number>();
     const cards = (line.mine ? [] : mapsCardsOf(line.text).cards).map((card) => {
@@ -104,7 +124,7 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
       if (text.trim() === "" && cards.length === 0 && choices.length === 0 && line.failure === undefined && line.notice === undefined && untold.length === 0 && !line.attachments?.length && line.quote === undefined) continue;
       const message = board.numbered(line.id);
       const live = !line.mine && message > 0 && message === chats.messages && !replying;
-      const open = live && onOpenMaps !== undefined && opened?.has(message) !== true ? onOpenMaps : undefined;
+      const open = live && onOpenMaps !== undefined && Chats.enabled(chats, { type: "openedMaps", message }) ? onOpenMaps : undefined;
       const recorded = message > 0 && settled;
       const selection = { conversation: chats.chosen, page: chats.page.ticket, message };
       const blank = text.trim() === "";
@@ -148,23 +168,20 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
       });
     }
     return { messages, messagesAfterLater: messagesAfterLater.length === 0 ? undefined : messagesAfterLater };
-  }, [actions, board, canReadAloud, chats, holding, later, onChoose, onOpenMaps, onPreview, onSettings, opened, prepared, replying, runtime, settled, writing]);
+  }, [actions, board, canReadAloud, chats, holding, later, onChoose, onOpenMaps, onPreview, onSettings, prepared, replying, runtime, settled, writing]);
 }
 
 // spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"
 export function useHistorySheets(
   chats: ReturnType<typeof useChats>,
   search: ReturnType<typeof useSearch>,
-  seen: ReturnType<Board["snapshot"]>,
+  seen: Pick<Seen, "hits" | "titles">,
   free: { replying: boolean; holding: boolean },
   beginSearch: (() => void) | undefined,
   returnSearchFocus: () => void,
 ) {
   const shown = chats.state;
   const finding = search.state;
-  const openSearch = finding?.open === true;
-  const [typed, setTyped] = useState({ open: openSearch, words: "" });
-  if (typed.open !== openSearch) setTyped({ open: openSearch, words: "" });
   const searchHistory = beginSearch !== undefined && search.can({ type: "openSearch" }) ? beginSearch : undefined;
   const sheets = shown && finding ? (
     <>
@@ -173,12 +190,10 @@ export function useHistorySheets(
         onReturnFocus={returnSearchFocus}
         onOpenChange={(open) => { if (!open && search.can({ type: "closeSearch" })) void search.send({ type: "closeSearch" }); }}
         search={{
-          words: typed.open === openSearch ? typed.words : "",
           hits: seen.hits.slice(0, finding.shown).map((hit, at) => ({ id: String(at + 1), chat: seen.titles.get(hit.conversation) ?? "Ask Alpha", snippet: hit.text })),
           status: finding.hits.status === "Idle" ? "idle" : finding.hits.status === "Loading" ? "loading" : finding.hits.status === "Failed" ? "failed" : "loaded",
           blocked: free.replying || free.holding,
           onWordsChange: (words) => {
-            setTyped({ open: openSearch, words });
             const find = { type: "find", words: words.trim() } as const;
             if (search.can(find)) void search.send(find);
           },

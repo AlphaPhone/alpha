@@ -1,5 +1,5 @@
 // spec/app/notes/recording.md, "Story: Record a voice note"; spec/app/notes/recording.md, "Story: Discard a recording"; spec/app/notes/microphone.md, "The owner's screen reader hears Mic unavailable after asking to record while the browser denies the microphone"
-import { Button } from "@repo/ui";
+import { Button, cn } from "@repo/ui";
 import { Check, Mic, Pause, Square } from "lucide-react";
 import { type ReactNode, type Ref, useCallback, useRef, useSyncExternalStore } from "react";
 import { useMachine as useMic } from "../../gen/app__notes__microphone.react.ts";
@@ -21,10 +21,44 @@ function elapsed(seconds: number): string {
 
 const actionClass = "h-auto min-h-14 min-w-0 flex-1 whitespace-normal rounded-lg px-4 py-3 text-md in-data-[alpha-title-row]:flex-none";
 
+const silence: readonly number[] = [];
+
+const piece = "absolute inset-x-0 bg-alpha motion-safe:transition-transform motion-safe:duration-fast";
+
+/**
+ * The microphone's levels, newest on the right. Each bar is drawn at full height and scaled, its rounded ends caps
+ * that move with it, so a new sample moves the bars on the compositor and never lays the row out again.
+ */
+function Levels({ levels, measuring }: { readonly levels: readonly number[]; readonly measuring: boolean }) {
+  return (
+    <div role="img" aria-label="Microphone levels" className="mt-6.5 flex h-24 shrink-0 items-center gap-0.75 [contain:layout_paint]">
+      {Array.from({ length: levelCount }, (_, index) => {
+        const raw = levels[levels.length - levelCount + index] ?? 0;
+        const peak = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0;
+        const reach = (Math.max(4, Math.round(Math.sqrt(peak) * 92)) - 4) / 2;
+        return <span key={index} aria-hidden className="relative h-23 flex-1" style={{ opacity: measuring ? 1 : 0.35 }}>
+          <span className={cn(piece, "inset-y-px")} style={{ scale: `1 ${(reach + 1) / 45}` }} />
+          <span className={cn(piece, "top-11 h-0.5 rounded-t-clip")} style={{ translate: `0 ${-reach}px` }} />
+          <span className={cn(piece, "top-11.5 h-0.5 rounded-b-clip")} style={{ translate: `0 ${reach}px` }} />
+        </span>;
+      })}
+    </div>
+  );
+}
+
+/** The levels of the take under way: the only part of the recorder drawn on every sample. */
+function TakeLevels({ runtime, owner, take, measuring }: { readonly runtime: Alpha["runtime"]; readonly owner: number; readonly take: number; readonly measuring: boolean }) {
+  const display = runtime.runSync(RecordingDisplay);
+  const levelsNow = () => {
+    const meter = display.snapshot();
+    return meter.owner === owner && meter.take === take ? meter.levels : silence;
+  };
+  return <Levels levels={useSyncExternalStore(display.subscribe, levelsNow, levelsNow)} measuring={measuring} />;
+}
+
 type RecorderFrameProps = {
   readonly seconds: number;
-  readonly levels: readonly number[];
-  readonly measuring: boolean;
+  readonly levels: ReactNode;
   /** The status word drawn under the levels: only the words the v119 demo build showed. */
   readonly status: string;
   /** What a screen reader hears for the status, where it says more than the drawn word. */
@@ -36,7 +70,7 @@ type RecorderFrameProps = {
   readonly actions: ReactNode;
 };
 
-function RecorderFrame({ seconds, levels, measuring, status, spoken = status, onDiscard, discardRef, details, review, actions }: RecorderFrameProps) {
+function RecorderFrame({ seconds, levels, status, spoken = status, onDiscard, discardRef, details, review, actions }: RecorderFrameProps) {
   return (
     <section aria-label="Voice recording" className="@container flex min-h-0 flex-1 flex-col px-6" data-alpha-subview="notes-recording">
       <header className="flex min-h-14 shrink-0 items-center gap-4">
@@ -46,14 +80,7 @@ function RecorderFrame({ seconds, levels, measuring, status, spoken = status, on
       </header>
       <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-6">
         <span role="timer" className="whitespace-nowrap font-display text-recorder-timer font-light tabular-nums" aria-label="Recording duration" style={{ fontSize: "min(var(--text-recorder-timer), 20cqw)" }}>{elapsed(seconds)}</span>
-        <div role="img" aria-label="Microphone levels" className="mt-6.5 flex h-24 shrink-0 items-center gap-0.75">
-          {Array.from({ length: levelCount }, (_, index) => {
-            const raw = levels[levels.length - levelCount + index] ?? 0;
-            const peak = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0;
-            return <span key={index} aria-hidden className="flex-1 rounded-clip bg-alpha motion-safe:transition-[height] motion-safe:duration-fast"
-              style={{ height: Math.max(4, Math.round(Math.sqrt(peak) * 92)), opacity: measuring ? 1 : 0.35 }} />;
-          })}
-        </div>
+        {levels}
         <p role="status" className="mt-3 min-h-5.5 text-sm text-muted-foreground">
           {spoken === status ? status : <><span aria-hidden>{status}</span><span className="sr-only">{spoken}</span></>}
         </p>
@@ -68,7 +95,7 @@ function RecorderFrame({ seconds, levels, measuring, status, spoken = status, on
 }
 
 export function MicrophoneUnavailable({ onRecord, onDiscard }: { readonly onRecord: () => void; readonly onDiscard: () => void }) {
-  return <RecorderFrame seconds={0} levels={[]} measuring={false} status="" onDiscard={onDiscard}
+  return <RecorderFrame seconds={0} levels={<Levels levels={silence} measuring={false} />} status="" onDiscard={onDiscard}
     details={<p role="alert" className="sr-only">Mic unavailable</p>} actions={<>
     <Button variant="secondary" className={actionClass} onClick={onRecord}><Mic className="size-5" /> Record</Button>
     <Button className={actionClass} disabled><Square className="size-5" /> Stop recording</Button>
@@ -81,8 +108,14 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   const voice = useVoice(runtime);
   const device = runtime.runSync(NoteDevice);
   const display = runtime.runSync(RecordingDisplay);
-  const meters = useSyncExternalStore(display.subscribe, display.snapshot, display.snapshot);
   const state = recording.state;
+  const matchingNow = () => {
+    const meter = display.snapshot();
+    return state !== undefined && meter.owner === state.owner && meter.take === state.take;
+  };
+  const matchingTake = useSyncExternalStore(display.subscribe, matchingNow, matchingNow);
+  const secondsNow = () => (matchingNow() ? display.snapshot().seconds : 0);
+  const seconds = useSyncExternalStore(display.subscribe, secondsNow, secondsNow);
   const confirming = state?.ask === "AskDiscard";
   const restoreDiscardRef = useRef(false);
   const keepRef = useCallback((button: HTMLButtonElement | null) => {
@@ -109,10 +142,7 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   const active = state.phase === "Recording";
   const paused = state.phase === "Paused";
   const turning = state.phase === "Stopping" || (state.phase === "Keeping" && state.keeping.outcome !== "Unknown");
-  const matchingTake = meters.owner === state.owner && meters.take === state.take;
   const measuring = active && matchingTake;
-  const seconds = matchingTake ? meters.seconds : 0;
-  const levels = matchingTake ? meters.levels : [];
   const canStop = can({ type: "stop", take: state.take });
   const canSave = can({ type: "keepPartial" });
   const askDiscard = { type: "askDiscard", take: state.take, captureReady: measuring } as const;
@@ -121,7 +151,7 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   const canCancel = can(cancelDiscard);
   const status = active ? (measuring ? "Recording" : "Starting…") : paused ? "Paused" : turning ? "Saving…" : "";
 
-  return <RecorderFrame seconds={seconds} levels={levels} measuring={measuring} status={status}
+  return <RecorderFrame seconds={seconds} levels={<TakeLevels runtime={runtime} owner={state.owner} take={state.take} measuring={measuring} />} status={status}
     spoken={paused && state.recovered ? "Recovered recording" : status}
     onDiscard={can(askDiscard) ? () => send(askDiscard) : undefined}
     discardRef={discardRef}

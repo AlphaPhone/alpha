@@ -13,7 +13,8 @@ export interface AttachmentSourceRow {
   readonly thumbnailFile?: File;
   readonly bytes?: number;
   readonly selected: boolean;
-  readonly onPress?: () => void;
+  /** Whether a press chooses or leaves the row. */
+  readonly available: boolean;
 }
 
 export interface AttachmentSourcesProps {
@@ -33,6 +34,8 @@ export interface AttachmentSourcesProps {
     readonly onUp?: () => void;
     readonly volumes?: readonly { readonly id: string; readonly name: string; readonly selected?: boolean; readonly onPress?: () => void }[];
   };
+  /** Chooses or leaves an available row, by its id. */
+  readonly onChoose?: (id: string) => void;
   readonly onSearch?: (query: string) => void;
   readonly onRetry?: () => void;
   readonly onMore?: () => void;
@@ -62,21 +65,21 @@ const PhotoThumb = memo(function PhotoThumb({ file }: { file: File }) {
     node.src = url;
     return () => URL.revokeObjectURL(url);
   }, [file]);
-  return <img alt="" className="size-full object-cover" loading="lazy" ref={bind} />;
+  return <img alt="" className="size-full object-cover" loading="lazy" decoding="async" ref={bind} />;
 });
 
-function SourceRow({ row, photos, reading }: { row: AttachmentSourceRow; photos: boolean; reading: boolean }) {
+const SourceRow = memo(function SourceRow({ photos, reading, onChoose, ...row }: AttachmentSourceRow & { photos: boolean; reading: boolean; onChoose?: (id: string) => void }) {
   const folder = row.kind === "folder";
   const icon = folder ? <Folder aria-hidden /> : <FileIcon aria-hidden />;
   return (
     <button type="button" aria-label={row.selected && !folder ? `Remove ${row.name} from the selection` : row.name}
-      aria-pressed={folder ? undefined : row.selected} disabled={reading || row.onPress === undefined}
+      aria-pressed={folder ? undefined : row.selected} disabled={reading || !row.available || onChoose === undefined}
       className={cn("relative min-w-0 overflow-hidden text-left text-base disabled:opacity-60",
         photos ? "aspect-square rounded-frame bg-secondary" : "flex min-h-19 w-full items-center gap-3.5 border-b border-border py-3 [&>svg]:size-6.5 [&>svg]:shrink-0",
         photos && row.selected && "outline-2 -outline-offset-2 outline-alpha")}
-      onClick={row.onPress}>
+      onClick={() => onChoose?.(row.id)}>
       {photos && row.thumbnailFile ? <PhotoThumb file={row.thumbnailFile} />
-        : photos && row.thumbnail ? <img src={row.thumbnail} alt="" className="size-full object-cover" loading="lazy" />
+        : photos && row.thumbnail ? <img src={row.thumbnail} alt="" className="size-full object-cover" loading="lazy" decoding="async" />
         : photos ? <span aria-hidden className="flex h-full min-w-0 flex-col items-center justify-center gap-2 p-3 text-muted-foreground">
         <Image className="size-6.5 shrink-0" />
         <span className="max-w-full truncate text-2xs">{row.name}</span>
@@ -92,12 +95,12 @@ function SourceRow({ row, photos, reading }: { row: AttachmentSourceRow; photos:
         : row.selected && <Check aria-hidden className="size-6 shrink-0 rounded-full bg-alpha p-1 text-alpha-foreground" />}
     </button>
   );
-}
+});
 
 /** Shows the picker's current source, page, permission and reviewed selection. */
 export function AttachmentSources({
   tab, room, accept, query, rows, selected, reading, status, problem, access, location, truncated,
-  onSearch, onRetry, onMore, onClear, onAttach, onClose, onReturnFocus, onTab, onBrowse, onImport, importLabel = "From computer",
+  onChoose, onSearch, onRetry, onMore, onClear, onAttach, onClose, onReturnFocus, onTab, onBrowse, onImport, importLabel = "From computer",
 }: AttachmentSourcesProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const openerRef = useRef<HTMLButtonElement>(null);
@@ -156,7 +159,7 @@ export function AttachmentSources({
             {query.trim() ? "No matches" : photos ? "No photos" : "Empty folder"}
           </p>}
           {rows.length > 0 && <div className={photos ? "-mx-2 grid grid-cols-3 gap-0.75" : undefined}>
-            {rows.map((row) => <SourceRow key={row.id} row={row} photos={photos} reading={reading || loading} />)}
+            {rows.map((row) => <SourceRow key={row.id} {...row} photos={photos} reading={reading || loading} onChoose={onChoose} />)}
           </div>}
           {truncated && <p role="status" className="my-3 text-sm text-muted-foreground">Showing partial list</p>}
           {onMore && <Button variant="ghost" className="mx-auto my-3 flex" disabled={reading || loading} onClick={onMore}>{photos ? "More photos" : "More files"}</Button>}

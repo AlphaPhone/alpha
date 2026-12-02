@@ -1,10 +1,12 @@
 // spec/app/messages/index.md, "Story: See my conversations"; spec/app/messages/index.md, "Story: Read a conversation"; spec/app/messages/index.md, "Story: Act on a message"; spec/app/messages/index.md, "Story: Start a new message"; spec/app/messages/composer.md, "Story: Keep my draft"; spec/app/messages/composer.md, "Story: Send a message"
 import { MMS_ATTACHMENT_TYPES, MMS_MAX_BODY, MMS_MAX_RECIPIENTS } from "@elizaos/os-bridges";
 import type { MessageRow, ThreadRow } from "@elizaos/os-bridges";
-import { Alert, AppHeader, Avatar, Banner, Button, Chip, EmptyState, Input, Mark, MessageAttachmentsMenu, MessagePictureChip, RecipientField, SearchField, Sheet, SheetContent, Spinner, Textarea, cn, focusRing, watchMessageMenu } from "@repo/ui";
+import { Alert, AppHeader, Avatar, Banner, Button, Chip, EmptyState, Input, Mark, MessageAttachmentsMenu, MessagePictureChip, RecipientField, SearchField, Sheet, SheetContent, Spinner, Textarea, cn, dateFormat, focusRing, watchMessageMenu } from "@repo/ui";
 import { Effect, type Layer, type ManagedRuntime } from "effect";
 import { ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleAlert, Image as PictureIcon, MessageSquare, Mic, Pencil, Phone as Call, RefreshCw, Search, Square, UserPlus, X } from "lucide-react";
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
+import type { Canvas } from "../../gen/app__shell__keyboard.ts";
+import type { Shell } from "../../gen/app__shell.ts";
 import { clear, liveCall } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import { addsRecipient, content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, smsNeeded, stampsMessage, tagChangeAfter, threadsFailed, toIsFull } from "../../gen/app__messages.ts";
@@ -14,13 +16,13 @@ import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts
 import { delivered, sentAll, uncertain } from "../../gen/app__messages__sending.ts";
 import { useMachine as useComposer } from "../../gen/app__messages__composer.react.ts";
 import { Time } from "../runtime/index.vibe";
-import { addressees, callerInitials, displayNumber, sameNumber, shortCode, shortWhen, writingTo } from "../comms/index.vibe";
+import { addressees, callerInitials, displayNumber, sameDay, sameNumber, shortCode, shortWhen, writingTo } from "../comms/index.vibe";
 import { Drafts, type NewMessageHandoff, attachAll, discardMessageDraft, editNewMessage, messageRecipients, newDraftHeld, openMessageDraft, prepare, removeMessagePicture, retryMessageHandoff, sameSubscription, startNewMessage, supported, takeSavedMessageDraft, writeMessageDraft } from "./composer.vibe";
-import { Conversations, type CopyReport, Inbox, titleOf } from "./messages.vibe";
+import { Conversations, type CopyReport, Inbox, type Texts, titleOf } from "./messages.vibe";
 import { CommsBar, useCommsDock } from "../comms/ui.tsx";
 import { commsHeld } from "../comms/index.vibe";
-import type { Resident } from "../runtime/ui.tsx";
-import { untimed } from "../runtime/index.vibe";
+import { type Resident, useStore, useTyped } from "../runtime/ui.tsx";
+import { externalStore, untimed } from "../runtime/index.vibe";
 import { useMachine as useVoice } from "../../gen/app__voice.react.ts";
 import { dictateMessage, type voiceArea } from "./dictation.vibe";
 import { DeleteMessageDialog } from "./DeleteMessageDialog.tsx";
@@ -46,7 +48,7 @@ const header = "flex min-h-12 shrink-0 items-center gap-1 px-2";
  * (`prototype/template.html:566-571`, `phone.css:304,311-317`). The title row is at least 56px (`.alpha-stage-header`, `phone.css:304`), so
  * above 150% text it grows with its wrapped title; only Search keeps the same top at a fixed 56px (`template.html:581`).
  */
-const messagesTop = "mt-[max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))] in-[main:has([data-alpha-call-strip=over])]:mt-0";
+const messagesTop = "mt-[max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))] in-data-[alpha-call-strip-over]:mt-0";
 const messagesHeader = cn(messagesTop, "shrink-0 in-data-[alpha-launcher]:min-h-14 in-data-[alpha-launcher]:gap-1 in-data-[alpha-launcher]:[&>button[aria-label]:not([aria-label^=Back])]:size-11 in-data-[alpha-launcher]:[&>button[aria-label]:not([aria-label^=Back])]:min-w-11");
 const accessPill = "min-h-13 rounded-group bg-foreground px-7 text-lg font-semibold text-background focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50";
 const draftAction = "min-h-11 rounded-tile text-base focus-visible:outline-2 focus-visible:outline-ring";
@@ -78,13 +80,32 @@ function Faces({ labels, large }: { labels: ReadonlyArray<string>; large: boolea
   );
 }
 
-/** A message's time as develop's bubbles say it: the time today, and the date before it on another day. */
-function stamp(at: number, now: number): string {
+/** A message's time as develop's bubbles say it: the time today, and the date before it on another day. `today` is the start of the local day. */
+function stamp(at: number, today: number): string {
   const date = new Date(at);
-  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  if (date.toDateString() === new Date(now).toDateString()) return time;
-  const day = date.toLocaleDateString([], { month: "short", day: "numeric", year: date.getFullYear() === new Date(now).getFullYear() ? undefined : "numeric" });
-  return `${day} · ${time}`;
+  const day = new Date(today);
+  const time = dateFormat({ hour: "numeric", minute: "2-digit" }).format(date);
+  if (sameDay(date, day)) return time;
+  return `${dateFormat({ month: "short", day: "numeric", year: date.getFullYear() === day.getFullYear() ? undefined : "numeric" }).format(date)} · ${time}`;
+}
+
+const routeOf = (shell: Shell | undefined) => shell?.route;
+const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
+const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
+
+const threadsOf = (texts: Texts) => texts.threads;
+const soughtOf = (texts: Texts) => texts.sought;
+const namesOf = (texts: Texts) => texts.names;
+const namingOf = (texts: Texts) => texts.naming;
+const messagesOf = (texts: Texts) => texts.messages;
+const messagesThreadOf = (texts: Texts) => texts.messagesThread;
+const deleteTargetOf = (texts: Texts) => texts.deleteTarget;
+const choicesOf = (texts: Texts) => texts.choices;
+const typedOf = (texts: Texts) => texts.typed;
+
+/** What Messages last read, as the screens read it: told of each change. */
+function useTexts(runtime: MessagesProps["runtime"]) {
+  return useMemo(() => runtime.runSync(Effect.map(Inbox, (inbox) => inbox.texts)), [runtime]);
 }
 
 function clearChoice(runtime: MessagesProps["runtime"]) {
@@ -96,15 +117,15 @@ function clearChoice(runtime: MessagesProps["runtime"]) {
  * Only the owner's Send sends. Alpha's draft is marked as Alpha's and never sends itself.
  * @model spec/app/messages/index.md
  */
-export function Messages({ runtime, onBack, onOpenLink }: MessagesProps) {
+export const Messages = memo(function Messages({ runtime, onBack, onOpenLink }: MessagesProps) {
   const messages = useMessages(runtime);
-  const route = useShell(runtime).state?.route;
+  const route = useShell(runtime, routeOf).state;
   const dock = useCommsDock(runtime);
   const [view, setView] = useState<HTMLElement | null>(null);
   const { handoffs, touch } = runtime.runSync(Effect.map(Drafts, (drafts) => ({ handoffs: drafts.messageHandoff, touch: drafts.messageTouches.touch })));
   const pending = useSyncExternalStore(handoffs.subscribe, handoffs.get, handoffs.get);
   const handoff = pending !== undefined && pending.route === route ? pending : undefined;
-  const discardHandoff = () => { if (handoff !== undefined) handoffs.replace(handoff, undefined); };
+  const discardHandoff = useCallback(() => { if (handoff !== undefined) handoffs.replace(handoff, undefined); }, [handoffs, handoff]);
   if (messages.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Messages</Alert>;
   const { state } = messages;
   if (!state) return null;
@@ -119,31 +140,33 @@ export function Messages({ runtime, onBack, onOpenLink }: MessagesProps) {
       {state.pane === "New" && <NewMessage key={state.newDraft.visit} runtime={runtime} messages={messages} handoff={handoff} discardHandoff={discardHandoff} />}
     </section>
   );
-}
+});
 
 function Threads({ runtime, messages: { state, can, send }, onBack, handoff, discardHandoff }: MessagesProps & HandoffProps & { messages: MessagesUI }) {
-  const launcher = useCanvas(runtime).state?.launcher ?? false;
+  const launcher = useCanvas(runtime, launcherOf).state;
   const [draftOpening, setDraftOpening] = useState<"Opening" | "Failed">();
-  const openingRef = useRef(false);
-  if (!state) return null;
-  const { searching } = state;
-  const { threads, sought, names } = runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
-  const query = state.sought ? sought : "";
-  const now = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
+  const texts = useTexts(runtime);
+  const threads = useStore(texts, threadsOf);
+  const sought = useStore(texts, soughtOf);
+  const names = useStore(texts, namesOf);
   const search = (typed: string) => {
     const event = { type: "search", typed: typed.trim() !== "" } as const;
     if (!can(event)) return;
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: typed })));
-    void send(event);
+    return send(event);
   };
-  const open = (row: ThreadRow) => {
+  const [query, typeQuery] = useTyped(state?.sought ? sought : "", search);
+  const open = useCallback((row: ThreadRow) => {
     clearChoice(runtime);
     const thread = runtime.runSync(Effect.flatMap(Conversations, (numbering) => numbering.of({ id: row.id, addresses: "incomplete" in row ? [] : row.addresses })));
     if (can({ type: "openThread", thread })) {
       discardHandoff();
       void send({ type: "openThread", thread });
     }
-  };
+  }, [runtime, can, send, discardHandoff]);
+  if (!state) return null;
+  const { searching } = state;
+  const now = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
   const openSearch = { type: "openSearch" } as const;
   const closeSearch = () => {
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" })));
@@ -151,20 +174,19 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   };
   const allow = { type: "allow", need: "SmsAccess" } as const;
   const settings = { type: "goToSettings", need: "SmsAccess" } as const;
+  const openable = can({ type: "openThread", thread: 1 });
   const all = { type: "pickChip", chip: "AllThreads" } as const;
   const newMessage = { type: "newMessage" } as const;
   const handoffOpening = handoff?.phase === "Opening";
   const handoffFailed = handoff?.phase === "OpenFailed";
   const openNew = async () => {
-    if (openingRef.current || handoffOpening || !can(newMessage)) return;
+    if (draftOpening === "Opening" || handoffOpening || !can(newMessage)) return;
     if (handoff?.phase === "OpenFailed") {
       await runtime.runPromise(retryMessageHandoff(handoff)).catch(() => false);
       return;
     }
-    openingRef.current = true;
     setDraftOpening("Opening");
     const opened = await runtime.runPromise(startNewMessage()).catch(() => false);
-    openingRef.current = false;
     setDraftOpening(opened ? undefined : "Failed");
   };
   return (
@@ -173,7 +195,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
         <header className={cn("flex h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:h-14", messagesTop)} data-alpha-messages-search-header>
           {!launcher && <Button variant="ghost" size="icon" className="size-13 rounded-lg" aria-label="Back to messages" onClick={closeSearch}><ChevronLeft /></Button>}
           <div role="search" aria-label="Search messages" className="min-w-0 flex-1">
-            <SearchField autoFocus keepClear aria-label="Search conversations" placeholder="Search conversations" value={query} onValueChange={search} clearLabel="Clear search" className="[&_button]:size-13 [&_button]:min-w-13 [&_button]:rounded-tile [&_input:focus-visible]:outline-none" />
+            <SearchField autoFocus keepClear aria-label="Search conversations" placeholder="Search conversations" value={query} onValueChange={typeQuery} clearLabel="Clear search" className="[&_button]:size-13 [&_button]:min-w-13 [&_button]:rounded-tile [&_input:focus-visible]:outline-none" />
           </div>
         </header>
       ) : (
@@ -194,7 +216,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
         <>
           <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-2 empty:hidden" role="group" aria-label="Filter conversations">
             {state.chip === "UnreadThreads" && <Chip onClear={can(all) ? () => void send(all) : undefined} clearLabel="Show all conversations" className="min-h-11 [&>button_svg]:size-3.5">Unread</Chip>}
-            {!searching && state.sought && <Chip onClear={() => search("")} clearLabel="Clear the search" className="min-h-11 [&>button_svg]:size-3.5">{query}</Chip>}
+            {!searching && state.sought && <Chip onClear={() => void search("")} clearLabel="Clear the search" className="min-h-11 [&>button_svg]:size-3.5">{query}</Chip>}
           </div>
           <div data-alpha-messages-threads className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain py-1">
             {state.list.status === "Loading" && state.threads === 0 && <div className="flex justify-center py-8"><Spinner label="Reading conversations" /></div>}
@@ -202,26 +224,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
             {(noThreads(state) || noMatches(state)) && <EmptyState icon={<MessageSquare />} title={noMatches(state) ? "No matches" : "No conversations"} />}
             {state.threads > 0 && (
               <ul aria-label="Conversations">
-                {threads.map((row) => {
-                  const complete = "incomplete" in row ? undefined : row;
-                  const title = complete ? titleOf(complete.addresses, names) || "Conversation" : "Unavailable";
-                  return (
-                    <li key={row.id}>
-                      <button type="button" disabled={!can({ type: "openThread", thread: 1 })} aria-label={title} aria-description={complete?.unread ? "Unread" : undefined} onClick={() => open(row)} className={`${contactRow} min-h-17 items-start py-2.5`}>
-                        {complete && complete.addresses.length > 1 ? <Faces large labels={complete.addresses.map((address) => nameFor(address, names) || displayNumber(address))} />
-                          : <Avatar name={avatarName(title)} aria-hidden className="size-12 text-md font-bold" />}
-                        <span className="flex min-w-0 flex-1 flex-col gap-0.75">
-                          <span className="flex items-center gap-1.5">
-                            {complete?.unread && <span aria-hidden className="size-2 shrink-0 rounded-full bg-primary" />}
-                            <span className={`min-w-0 flex-1 truncate text-md ${complete?.unread ? "font-bold" : "font-semibold"}`}>{title}</span>
-                            <span className="shrink-0 text-sm text-muted-foreground tabular-nums">{shortWhen(row.date, now)}</span>
-                          </span>
-                          <span className={`block truncate text-base ${complete?.unread ? "text-foreground" : "text-muted-foreground"}`}>{complete?.snippet ?? "Open in messaging app"}</span>
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
+                {threads.map((row) => <ThreadItem key={row.id} row={row} names={names} when={shortWhen(row.date, now)} openable={openable} open={open} />)}
               </ul>
             )}
             {can({ type: "olderThreads" }) && <div className="grid place-items-center py-2"><Button size="icon" variant="secondary" aria-label="Older conversations" onClick={() => void send({ type: "olderThreads" })}><ChevronDown className="size-5" /></Button></div>}
@@ -230,7 +233,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
       )}
       <CommsBar runtime={runtime} closed={smsNeeded(state) ? undefined : (ask, talk) => (
         <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => { event.preventDefault(); ask(query.trim()); }}>
-          <Input data-alpha-composer aria-label="Search or ask" placeholder="Search or ask" value={query} onChange={(event) => search(event.target.value)} className="h-11 min-w-0 flex-1 rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 shadow-none focus-visible:outline-none" />
+          <Input data-alpha-composer aria-label="Search or ask" placeholder="Search or ask" value={query} onChange={(event) => typeQuery(event.target.value)} className="h-11 min-w-0 flex-1 rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 shadow-none focus-visible:outline-none" />
           {query.trim() !== "" ? <Button size="icon" variant="ghost" type="submit" aria-label="Ask Alpha"><ArrowUp /></Button>
             : talk && <Button size="icon" variant="ghost" type="button" aria-label="Talk" onClick={talk}><Mic /></Button>}
         </form>
@@ -239,8 +242,30 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   );
 }
 
+/** One conversation in the list, drawn again only when what it shows changes. */
+const ThreadItem = memo(function ThreadItem({ row, names, when, openable, open }: { row: ThreadRow; names: ReadonlyMap<string, string>; when: string; openable: boolean; open: (row: ThreadRow) => void }) {
+  const complete = "incomplete" in row ? undefined : row;
+  const title = complete ? titleOf(complete.addresses, names) || "Conversation" : "Unavailable";
+  return (
+    <li className="[contain-intrinsic-size:auto_4.25rem] [content-visibility:auto] focus-within:[content-visibility:visible]">
+      <button type="button" disabled={!openable} aria-label={title} aria-description={complete?.unread ? "Unread" : undefined} onClick={() => open(row)} className={`${contactRow} min-h-17 items-start py-2.5`}>
+        {complete && complete.addresses.length > 1 ? <Faces large labels={complete.addresses.map((address) => nameFor(address, names) || displayNumber(address))} />
+          : <Avatar name={avatarName(title)} aria-hidden className="size-12 text-md font-bold" />}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.75">
+          <span className="flex items-center gap-1.5">
+            {complete?.unread && <span aria-hidden className="size-2 shrink-0 rounded-full bg-primary" />}
+            <span className={`min-w-0 flex-1 truncate text-md ${complete?.unread ? "font-bold" : "font-semibold"}`}>{title}</span>
+            <span className="shrink-0 text-sm text-muted-foreground tabular-nums">{when}</span>
+          </span>
+          <span className={`block truncate text-base ${complete?.unread ? "text-foreground" : "text-muted-foreground"}`}>{complete?.snippet ?? "Open in messaging app"}</span>
+        </span>
+      </button>
+    </li>
+  );
+});
+
 /** Inline URL text, escaped by React. Whitespace and punctuation outside each URL are preserved. */
-function MessageText({ text, onOpenLink }: { text: string; onOpenLink?: MessagesProps["onOpenLink"] }) {
+const MessageText = memo(function MessageText({ text, onOpenLink }: { text: string; onOpenLink?: MessagesProps["onOpenLink"] }) {
   const parts = [];
   let consumed = 0;
   for (const matched of text.matchAll(messageURL)) {
@@ -263,7 +288,7 @@ function MessageText({ text, onOpenLink }: { text: string; onOpenLink?: Messages
     consumed = offset + raw.length;
   }
   return <>{parts}{text.slice(consumed)}</>;
-}
+});
 
 /** Develop's picture mark beside a picture message's label: a frame with a hill line, stroked. */
 function PictureGlyph() {
@@ -276,7 +301,7 @@ function PictureGlyph() {
 
 // spec/app/messages/index.md, "Story: Act on a message"
 // spec/app/messages/index.md, "In a conversation with several people, each run of received messages names its sender"
-const Bubble = memo(function Bubble({ row, now, choose, actions, hold, onOpenLink, sender, mark, beside, stamped }: { row: MessageRow; now: number; choose: (id: string, toggle?: boolean) => void; actions?: MessageActions | undefined; hold: (held: () => void) => () => void; onOpenLink?: MessagesProps["onOpenLink"]; sender?: string | undefined; mark?: string | undefined; beside: boolean; stamped: boolean }) {
+const Bubble = memo(function Bubble({ row, today, choose, actions, hold, onOpenLink, sender, mark, beside, stamped }: { row: MessageRow; today: number; choose: (id: string, toggle?: boolean) => void; actions?: MessageActions | undefined; hold: (held: () => void) => () => void; onOpenLink?: MessagesProps["onOpenLink"]; sender?: string | undefined; mark?: string | undefined; beside: boolean; stamped: boolean }) {
   const triggerRef = useRef<HTMLDivElement>(null);
   const pointerRef = useRef<{ id: number; x: number; y: number; cancel: () => void } | undefined>(undefined);
   const skipTapRef = useRef(false);
@@ -363,7 +388,7 @@ const Bubble = memo(function Bubble({ row, now, choose, actions, hold, onOpenLin
               {complete.body && <p data-alpha-message-body className={`rounded-tile px-4 py-2.75 text-body leading-detail whitespace-pre-wrap wrap-anywhere ${outgoing ? "bg-foreground text-background" : "bg-secondary text-secondary-foreground"}`}><MessageText text={complete.body} onOpenLink={onOpenLink} /></p>}
             </>
           )}
-          {stamped && <span data-alpha-message-meta title={new Date(row.date).toLocaleString()} className="px-1.5 text-2xs text-muted-foreground">{[stamp(row.date, now), status].filter(Boolean).join(" · ")}</span>}
+          {stamped && <span data-alpha-message-meta title={new Date(row.date).toLocaleString()} className="px-1.5 text-2xs text-muted-foreground">{[stamp(row.date, today), status].filter(Boolean).join(" · ")}</span>}
           {failed && <CircleAlert className="size-4 text-hangup" role="img" aria-label="Message failed" />}
         </div>
       </div>
@@ -381,9 +406,14 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   const scrollRef = useRef<HTMLDivElement>(null);
   const nearEndRef = useRef(true);
   const earlierAnchorRef = useRef<{ height: number; top: number; oldestId: string | undefined } | null>(null);
-  const held = runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
-  const now = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
-  const rows = state?.shown.rows && held.messagesThread === state.thread ? held.messages : noMessages;
+  const texts = useTexts(runtime);
+  const messagesThread = useStore(texts, messagesThreadOf);
+  const read = useStore(texts, messagesOf);
+  const names = useStore(texts, namesOf);
+  const naming = useStore(texts, namingOf);
+  const deleteTarget = useStore(texts, deleteTargetOf);
+  const today = startOfDay(runtime.runSync(Effect.flatMap(Time, (time) => time.latest())));
+  const rows = state?.shown.rows && messagesThread === state.thread ? read : noMessages;
   const chronological = rows.toReversed();
   const oldest = chronological[0]?.id;
   const latest = rows[0]?.id;
@@ -430,13 +460,13 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   const conversation = runtime.runSync(Effect.flatMap(Conversations, (numbering) => numbering.get(state.thread)));
   const conversationId = conversation._tag === "Some" ? conversation.value.id : "";
   const addresses = conversation._tag === "Some" ? conversation.value.addresses : [];
-  const title = titleOf(addresses, held.names) || "Conversation";
-  const labels = addresses.map((address) => nameFor(address, held.names) || displayNumber(address));
+  const title = titleOf(addresses, names) || "Conversation";
+  const labels = addresses.map((address) => nameFor(address, names) || displayNumber(address));
   const several = addresses.length > 1;
   const contactsOffered = shell.can({ type: "openView", view: "Contacts" }) || shell.can({ type: "openCommsView", view: "Contacts" });
   const person = (at: number) => ({ type: "openPerson", at, count: addresses.length }) as const;
   const people = { type: "openPeople", count: addresses.length } as const;
-  const unnamed = addresses.length === 1 && held.naming && nameFor(addresses[0] ?? "", held.names) === undefined;
+  const unnamed = addresses.length === 1 && naming && nameFor(addresses[0] ?? "", names) === undefined;
   const openTitle = contactsOffered && (several ? can(people) && (() => void send(people)) : can(person(0)) && (() => void send(person(0))));
   const senderOf = (row: MessageRow) => "incomplete" in row ? "" : row.direction === "incoming" ? row.addresses[0] ?? "" : "owner";
   const selectedRow = rows.find((row) => row.id === selected);
@@ -498,7 +528,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
         <SheetContent title={`${addresses.length} people`} container={view ?? undefined} closeLabel="Close">
           <ul aria-label="People" className="-mx-5">
             {addresses.map((number, at) => {
-              const name = nameFor(number, held.names);
+              const name = nameFor(number, names);
               return (
                 <li key={number}>
                   <button type="button" className={contactRow} disabled={!can(person(at))} onClick={() => void send(person(at))}
@@ -536,8 +566,8 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
               const continues = before !== undefined && continuesRun(who !== "" && senderOf(before) === who, row.date - before.date);
               const continued = after !== undefined && continuesRun(who !== "" && senderOf(after) === who, after.date - row.date);
               const settled = "incomplete" in row || (row.status !== "pending" && row.status !== "failed");
-              const label = incoming ? nameFor(who, held.names) || displayNumber(who) : undefined;
-              return <Bubble key={row.id} row={row} now={now} choose={choose} hold={hold} actions={row.id === selected && (actions?.copy || actions?.remove) ? actions : undefined} onOpenLink={onOpenLink}
+              const label = incoming ? nameFor(who, names) || displayNumber(who) : undefined;
+              return <Bubble key={row.id} row={row} today={today} choose={choose} hold={hold} actions={row.id === selected && (actions?.copy || actions?.remove) ? actions : undefined} onOpenLink={onOpenLink}
                 sender={namesSender(several, incoming, continues) ? label : undefined} mark={marksSender(several, incoming, continued) ? label : undefined}
                 beside={several && incoming} stamped={stampsMessage(continued, settled)} />;
             })}
@@ -547,7 +577,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
         </div>
       </div>
       {state.removal.outcome === "Unknown" && <p role="status" className={`${notice} px-3`}>Delete status unconfirmed</p>}
-      {state.removal.outcome === "Refused" && held.deleteTarget && conversationId !== "" && held.deleteTarget.threadId === conversationId && <p role="status" className={`${notice} px-3`}>Not deleted</p>}
+      {state.removal.outcome === "Refused" && deleteTarget && conversationId !== "" && deleteTarget.threadId === conversationId && <p role="status" className={`${notice} px-3`}>Not deleted</p>}
       <DeleteMessageDialog open={state.confirming} container={view}
         onCancel={cancelDelete}
         onDelete={() => {
@@ -578,6 +608,12 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
   }, [subscriptionChoice, thread]);
   const selectedSim = simChoice?.thread === thread ? simChoice.subscription : undefined;
   const { state, can, send } = composer;
+  const write = (next: string) => {
+    const event = { type: "typeText", empty: next.length === 0 } as const;
+    if (!can(event)) return;
+    return runtime.runPromise(writeMessageDraft(thread, next));
+  };
+  const [text, type] = useTyped(state?.thread !== thread || state.slot.author === "Nobody" ? "" : runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.text(thread))), write);
   if (!state || !phone || addresses.length === 0) return <CommsBar runtime={runtime} />;
   if (state.thread !== thread) return <>
     {state.thread === 0 && <button type="button" className={`${textLink} mx-4`} onClick={() => void runtime.runPromise(openMessageDraft(thread))}>Open saved draft</button>}
@@ -589,14 +625,8 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
     <CommsBar runtime={runtime} />
   </>;
   const person = { label: title, initials: callerInitials(title) };
-  const text = state.slot.author === "Nobody" ? "" : runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.text(thread)));
   const pictures = runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.pictures(thread)));
   const subscriptions = runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.subscriptions()));
-  const write = (next: string) => {
-    const event = { type: "typeText", empty: next.length === 0 } as const;
-    if (!can(event)) return;
-    void runtime.runPromise(writeMessageDraft(thread, next));
-  };
   const outgoing = state.outgoing;
   const here = outgoing.thread === thread;
   const checking = here && uncertain(outgoing);
@@ -611,7 +641,7 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
   };
   const edit = () => {
     if (!can({ type: "typeText", empty: false })) return;
-    write(text);
+    void write(text);
     if (!dock.open) { fieldRef.current?.focus(); return; }
     focusRef.current = true;
     dock.close();
@@ -649,7 +679,7 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
           fieldRef.current = element;
           if (element && focusRef.current) { focusRef.current = false; element.focus(); }
         }}
-        onChange={(event) => write(event.target.value)} />
+        onChange={(event) => type(event.target.value)} />
       {([["Attach a picture", picturesInputRef, false], ["Take a picture", cameraInputRef, true]] as const).map(([label, input, camera]) => (
         <Input key={label} ref={input} hidden className="hidden" type="file" aria-label={label} multiple={!camera} capture={camera ? "environment" : undefined} accept={MMS_ATTACHMENT_TYPES.join(",")} disabled={!canPicture} onChange={(event) => {
           const files = [...(event.target.files ?? [])];
@@ -742,8 +772,10 @@ const recipientList = (numbers: ReadonlyArray<string>) => numbers.join(", ");
 /** A recipient choice from Files or Photos: the picture's conversation, chosen from the contacts or by a typed number. */
 function PicturePicker({ runtime, messages: { state, can, send } }: MessagesProps & { messages: MessagesUI }) {
   const [typed, setTyped] = useState("");
+  const texts = useTexts(runtime);
+  const choices = useStore(texts, choicesOf);
+  const looked = useStore(texts, typedOf);
   if (!state) return null;
-  const held = runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
   const find = (text: string) => {
     setTyped(text);
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ typed: text.split(",").at(-1)?.trim() ?? "" })));
@@ -783,10 +815,10 @@ function PicturePicker({ runtime, messages: { state, can, send } }: MessagesProp
         {state.picker.status === "Failed" && can({ type: "findChoices" }) && <Banner variant="destructive" className="mx-4 my-2" action={<Button size="sm" variant="outline" onClick={() => void send({ type: "findChoices" })}>Retry</Button>}>Couldn’t load contacts</Banner>}
         {can(allow) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(allow)}>Allow Contacts access</button>}
         {can(settings) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(settings)}>Open Settings for Contacts access</button>}
-        {noChoices(state) && <EmptyState title={held.typed === "" ? "No contacts with a number" : "No matching contacts"} />}
+        {noChoices(state) && <EmptyState title={looked === "" ? "No contacts with a number" : "No matching contacts"} />}
         {state.choices > 0 && (
           <ul aria-label="Contacts" data-alpha-messages-contact-picker>
-            {held.choices.flatMap((contact) => contact.phones.map((phone) => (
+            {choices.flatMap((contact) => contact.phones.map((phone) => (
               <li key={`${contact.id}:${phone}`}>
                 <button type="button" className={contactRow} aria-label={contact.name} aria-description={phone} disabled={to.length === 1 && !can(choice(false))} onClick={() => {
                   if (to.length === 1) open([phone], false);
@@ -815,27 +847,27 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   const composer = useComposer(runtime);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string>();
-  const [textSave, setTextSave] = useState<NewTextSave>();
-  const latestTextSaveRef = useRef<NewTextSave | undefined>(undefined);
+  const [saves] = useState(() => externalStore<NewTextSave | undefined>(undefined));
+  const textSave = useStore(saves);
   const inputRef = useRef<HTMLInputElement>(null);
   const messageRef = useRef<HTMLTextAreaElement>(null);
+  const texts = useTexts(runtime);
+  const choices = useStore(texts, choicesOf);
+  const looked = useStore(texts, typedOf);
   const fresh = state?.pane === "New" ? state.newDraft : undefined;
   const contactsAllowed = state?.book.grant === "Granted";
   const { names } = useNewRecipientTitle(runtime, fresh, contactsAllowed);
   const prefill = fresh !== undefined && handoff !== undefined && "visit" in handoff && handoff.visit === fresh.visit ? handoff : undefined;
-  const textIsSaved = useCallback(() => latestTextSaveRef.current === undefined && prefill === undefined, [prefill]);
-  const showSave = (next: NewTextSave | undefined) => {
-    latestTextSaveRef.current = next;
-    setTextSave(next);
-  };
+  const textIsSaved = useCallback(() => saves.snapshot() === undefined && prefill === undefined, [saves, prefill]);
+  const showSave = saves.set;
   // spec/app/messages/index.md, "The owner can write before choosing To, then adjust To without moving or losing the message"
   const flushText = async (visit: number) => {
-    let saving = latestTextSaveRef.current;
+    let saving = saves.snapshot();
     while (saving?.status === "Saving") {
       const { body, to } = saving.edit;
       const edit = { ...(body === undefined ? {} : { body }), ...(to === undefined ? {} : { recipients: to }) };
       const saved = await runtime.runPromise(editNewMessage(visit, edit)).catch(() => false);
-      const latest = latestTextSaveRef.current;
+      const latest = saves.snapshot();
       if (latest === undefined) return;
       if (!saved) {
         showSave({ ...latest, status: "Failed" });
@@ -847,17 +879,16 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     }
   };
   const saveText = (visit: number, edit: NewTextEdit) => {
-    const previous = latestTextSaveRef.current;
+    const previous = saves.snapshot();
     showSave({ status: "Saving", edit: { ...previous?.edit, ...edit } });
     if (previous?.status !== "Saving") void flushText(visit);
   };
   if (!state || !fresh) return null;
   const editable = !composer.state || !newDraftHeld(composer.state, fresh.revision);
   const kept = runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.newDraft()));
-  const held = runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.get()));
   const chosen = messageRecipients(textSave?.edit.to ?? prefill?.address ?? kept.recipients);
   const picked = (number: string) => chosen.some((one) => sameNumber(one, number));
-  const holder = (number: string) => held.choices.find((contact) => contact.phones.some((phone) => sameNumber(phone, number)));
+  const holder = (number: string) => choices.find((contact) => contact.phones.some((phone) => sameNumber(phone, number)));
   const named = (number: string) => names.get(number) || holder(number)?.name;
   const tags = chosen.map((number) => {
     const name = named(number);
@@ -898,11 +929,11 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   };
   const remove = (number: string) => address(chosen.filter((one) => one !== number));
   const typedNumber = messageRecipients(query).length === 1 && !/,/.test(query) ? messageRecipients(query)[0] : undefined;
-  const rows = held.choices.flatMap((contact) => contact.phones.map((phone) => ({ contact, phone, on: picked(phone) })));
+  const rows = choices.flatMap((contact) => contact.phones.map((phone) => ({ contact, phone, on: picked(phone) })));
   const commit = (text: string) => {
     const parts = text.split(/[,;]/u).map((part) => part.trim()).filter((part) => part !== "");
     const numbers = parts.flatMap((part) => messageRecipients(part).slice(0, 1));
-    const first = state.picker.status === "Loaded" && held.typed === parts[0] ? rows.find((row) => !row.on) : undefined;
+    const first = state.picker.status === "Loaded" && looked === parts[0] ? rows.find((row) => !row.on) : undefined;
     if (parts.length > 0 && numbers.length === parts.length) add(...numbers);
     else if (parts.length === 1 && first !== undefined) add(first.phone);
     else search(text.replace(/[,;]\s*$/u, ""));
@@ -947,7 +978,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
           {state.picker.status === "Failed" && can({ type: "findChoices" }) && <Banner variant="destructive" className="mx-4 my-2" action={<Button size="sm" variant="outline" onClick={() => void send({ type: "findChoices" })}>Retry</Button>}>Couldn’t load contacts</Banner>}
           {can(allow) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(allow)}>Allow Contacts access</button>}
           {can(settings) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(settings)}>Open Settings for Contacts access</button>}
-          {noChoices(state) && !offerTyped && <EmptyState title={held.typed === "" ? "No contacts with a number" : "No matching contacts"} />}
+          {noChoices(state) && !offerTyped && <EmptyState title={looked === "" ? "No contacts with a number" : "No matching contacts"} />}
           {state.choices > 0 && (
             <ul aria-label="Contacts" data-alpha-messages-contact-picker>
               {rows.map(({ contact, phone, on }) => (

@@ -130,7 +130,6 @@ export interface AccountDetailsSnapshot {
   readonly verifyOwnerRequested: boolean
   readonly lastExternalUrl: string | undefined
   readonly online: boolean
-  readonly signInClock: number
   readonly aiMode: AiMode
   readonly voiceMode: VoiceMode
   readonly localModel: string
@@ -156,7 +155,6 @@ export const emptyAccountDetailsSnapshot: AccountDetailsSnapshot = {
   verifyOwnerRequested: false,
   lastExternalUrl: undefined,
   online: true,
-  signInClock: 0,
   aiMode: "cloud",
   voiceMode: "cloud",
   localModel: DEFAULT_LOCAL_MODEL_ID,

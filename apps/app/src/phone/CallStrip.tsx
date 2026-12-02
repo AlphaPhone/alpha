@@ -1,17 +1,19 @@
 // spec/app/phone/call.md, "Story: See my live call over every view"
-import { Button, cn } from "@repo/ui";
+import { Button, cn, pageMark } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { Phone } from "lucide-react";
 import type { BarWords, Machine as BarMachine } from "../../gen/app__phone__call.effect.vibe";
 import { barDrawn, barWords, shownCall } from "../../gen/app__phone__call.ts";
 import { useMachine } from "../../gen/app__phone__call.react.ts";
 import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
+import type { Shell } from "../../gen/app__shell.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Machine as CommsMachine } from "../../gen/app__phone__comms.effect.vibe";
 import { endPlace } from "../../gen/app__phone__comms.ts";
 import { useMachine as useComms } from "../../gen/app__phone__comms.react.ts";
 import { isCommsView } from "../shell/views.tsx";
 import { hangupButton } from "./icons.ts";
+import { shallow } from "../runtime/ui.tsx";
 
 export interface CallStripProps {
   /** Provides the resident call strip. */
@@ -19,6 +21,8 @@ export interface CallStripProps {
   /** At the top of the communications stage instead of over another view. */
   stage?: boolean;
 }
+
+const placeOf = (shell: Shell | undefined) => shell && { assistant: shell.assistant, view: shell.trail.at(-1) };
 
 function clock(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
@@ -48,10 +52,10 @@ function said(words: BarWords): string {
  */
 export function CallStrip({ runtime, stage = false }: CallStripProps) {
   const { state, can, send } = useMachine(runtime);
-  const shell = useShell(runtime).state;
+  const shell = useShell(runtime, placeOf, shallow).state;
   const comms = useComms(runtime).state;
   if (!state || !shell) return null;
-  const communications = isCommsView(shell.trail.at(-1));
+  const communications = isCommsView(shell.view);
   if (communications && shell.assistant === "Full") return null;
   const open = shell.assistant === "Sheet";
   const atStage = communications && (open || comms?.emergency === true);
@@ -65,7 +69,7 @@ export function CallStrip({ runtime, stage = false }: CallStripProps) {
   const end = { type: "endAsked", callId: call.id } as const;
   const ending = !stage || (comms !== undefined && endPlace(comms) === "EndInCard");
   return (
-    <div role="region" aria-label="Ongoing call" data-alpha-call-strip={stage ? "stage" : "over"} className={cn(
+    <div role="region" aria-label="Ongoing call" data-alpha-call-strip={stage ? "stage" : "over"} ref={stage ? undefined : pageMark("alpha-call-strip-over")} className={cn(
       "mx-auto flex h-13 shrink-0 items-center gap-1 rounded-full px-0.5 text-alpha-foreground shadow-bar dark:shadow-bar-dark",
       stage ? "w-[calc(100%_-_1.5rem)]" : "absolute inset-x-3 top-[calc(var(--alpha-call-inset-top)_+_0.375rem)] z-alert",
       stage && open && "max-w-[26.5rem]",

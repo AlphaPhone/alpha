@@ -1,7 +1,7 @@
 # Note editor
 
 Writing a text note or a checklist. The editor holds one draft, kept on the
-phone as it is typed, and saves it over the revision it was opened at, one
+phone within a second of being typed, and saves it over the revision it was opened at, one
 save at a time. When someone else saved the note meanwhile, or deleted it,
 the owner chooses what to keep. Deleting the open note goes through
 [Recently deleted](./trash.md) and is answered here. The rules of the draft
@@ -141,24 +141,38 @@ pure def canReopenDraft(e: Editor, covered: bool, by: Actor): bool =
 pure def reopenDraft(e: Editor, covered: bool, by: Actor): Editor = { ...e, showing: true }
 ```
 
-### The owner types, adds or ticks an item, and each change is kept on the phone at once
+### The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background
 
-The phone says whether it could store the draft. While it cannot, because
-its storage is full, the owner is told, and the draft is stored again with
-the next change it can store or the next save that lands. Nothing is typed
-into a note on its way to Recently deleted. Switching between text and a
-checklist counts as an edit and is kept and saved the same way.
+Each change is counted at once. The phone stores the draft once the first
+change it does not hold yet is a second old (`keepWithin`, in
+milliseconds), so while the owner types it stores the draft at most once a
+second, and a pause stores what was typed. It stores it at once when the
+note closes, when Notes is left, when Alpha goes to the background, and
+before another owner takes the phone, so only a phone that goes down
+without warning loses what was typed in its last second. The phone says
+whether it could store the draft. While it cannot, because its storage is
+full, the owner is told, and the draft is stored again the next time the
+phone keeps it or when the next save lands. Nothing is typed into a note
+on its way to Recently deleted. Switching between text and a checklist
+counts as an edit and is kept and saved the same way.
 
 ```quint
+pure val keepWithin: int = 1000
+
 pure def canEdit(e: Editor, by: Actor): bool = by == Owner and e.showing and not(e.deleting)
 
-pure def edit(e: Editor, kept: bool, by: Actor): Editor = { ...e, draft: D::edit(e.draft), full: not(kept) }
+pure def edit(e: Editor, by: Actor): Editor = { ...e, draft: D::edit(e.draft) }
 
 pure def canFormatNote(e: Editor, kind: Kind, by: Actor): bool =
   canEdit(e, by) and writable(kind) and kind != e.kind
 
-pure def formatNote(e: Editor, kind: Kind, kept: bool, by: Actor): Editor =
-  { ...edit(e, kept, by), kind: kind }
+pure def formatNote(e: Editor, kind: Kind, by: Actor): Editor =
+  { ...edit(e, by), kind: kind }
+
+pure def canDraftKept(e: Editor, by: Actor): bool =
+  by == Phone and held(e) and D::unsaved(e.draft) and not(e.unreadable)
+
+pure def draftKept(e: Editor, ok: bool, by: Actor): Editor = { ...e, full: not(ok) }
 
 pure def alwaysAFullStoreLeavesTheDraftUnsaved(e: Editor): bool = e.full implies D::unsaved(e.draft)
 ```
@@ -344,8 +358,7 @@ pure def stepOnlyTheOwnerSettlesAConflict(before: Editor, via: str, after: Edito
 They stop being unsaved only when a save carrying all of them lands, when
 the owner takes the saved version, discards them or drops a draft that
 could not be read, or when another owner takes the phone. The phone stores
-each owner's draft apart as it is typed ("The owner types, adds or ticks an
-item, and each change is kept on the phone at once") and offers it back to
+each owner's draft apart as it is typed ("The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background") and offers it back to
 its owner ("The phone offers an owner the draft it kept for them"). While
 unsaved, the edits counted are never fewer but by those choices.
 
@@ -408,8 +421,7 @@ the new note ("Only the owner discards an unsaved draft, or a new note open
 in the editor, and never one being saved"). Pin or Unpin is part of the new
 note's draft, allowed only while the new note is open and editable and no
 save is on its way; it is kept on the phone and saved with its words as any
-edit is ("The owner types, adds or ticks an item, and each change is kept on
-the phone at once"), and saved at once, so its first save makes the note
+edit is ("The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background"), and saved at once, so its first save makes the note
 pinned. Share saves the draft first: asking counts as an
 edit, the owner's save is sent at once, and once that save lands with
 nothing left unsaved, the phone opens the actions menu over the saved note
@@ -423,8 +435,8 @@ restart or another owner taking the phone forgets the share asked for.
 pure def canPinNew(e: Editor, by: Actor): bool =
   canEdit(e, by) and e.fresh and e.draft.sync != D::Saving and not(e.unreadable)
 
-pure def pinNew(e: Editor, kept: bool, by: Actor): Editor =
-  edit(e, kept, by)
+pure def pinNew(e: Editor, by: Actor): Editor =
+  edit(e, by)
 
 pure def stepPinningANewNoteLeavesItReadyToSave(before: Editor, via: str, after: Editor): bool =
   via == "pinNew" implies (before.fresh and before.draft.sync != D::Saving and after.fresh and canSave(after, Owner))
@@ -432,8 +444,8 @@ pure def stepPinningANewNoteLeavesItReadyToSave(before: Editor, via: str, after:
 pure def canShareNew(e: Editor, by: Actor): bool =
   by == Owner and e.showing and e.fresh and not(e.asked) and not(e.unreadable)
 
-pure def shareNew(e: Editor, kept: bool, by: Actor): Editor =
-  if (D::unsaved(e.draft)) { ...e, asked: true } else { ...edit(e, kept, by), asked: true }
+pure def shareNew(e: Editor, by: Actor): Editor =
+  if (D::unsaved(e.draft)) { ...e, asked: true } else { ...edit(e, by), asked: true }
 
 pure def canShareShown(e: Editor, by: Actor): bool =
   by == Phone and e.asked and e.showing and not(e.fresh) and e.note > 0 and e.draft.sync == D::Kept and not(e.deleting)
@@ -640,7 +652,9 @@ it again over the same revision finds the lost save if it landed, and the
 owner chooses; a new note's is the same creation, which the store makes
 once. The phone says whether it could read the draft back; a draft it could
 not read, or whose last changes it could not store, is not opened for
-editing, since what it holds may be older or garbled.
+editing, since what it holds may be older or garbled. What was typed in the
+last second before the phone went down without warning was never stored
+("The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background"), and the draft comes back as the phone last stored it.
 
 ```quint
 pure def canRestart(e: Editor, by: Actor): bool = by == Phone

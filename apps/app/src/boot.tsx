@@ -268,7 +268,8 @@ function crossAreaLayers(getAlpha: () => Alpha) {
  * when it is first drawn, and contained: one that throws or cannot be loaded stops alone. Each screen's code is a chunk
  * of its own; once Home's first frame is drawn the chunks are fetched one per idle moment (and a tile's on a press), so
  * an app's first open waits only for its machines to start, not for its code, closer to v119, whose one bundle held
- * every view (45f6bed30 apps/app/src/main.tsx).
+ * every view (45f6bed30 apps/app/src/main.tsx). A heavy chunk is left to the press on its tile or its first draw, so
+ * reading it never stalls what the owner is doing.
  */
 export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] = every, requireNativeSignIn = false): Alpha {
   /** Late-bound StartupSignIn forwarded to the resident layer while the root is being built. */
@@ -348,12 +349,13 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
     return loading;
   };
   const later = mounts.filter((mount) => mount.first === undefined);
+  const light = later.filter((mount) => mount.heavy === undefined);
   let idle: (() => void) | undefined;
   let prefetching = false;
   let disposed = false;
   /** The chunks the idle sweep has asked for: each once, so one that cannot be loaded is left to its first draw. */
   const swept = new Set<Mount>();
-  /** Fetch the chunk at `place`, or with no place every chunk not fetched yet, one per idle moment, in the order of areas.ts. */
+  /** Fetch the chunk at `place`, or with no place every light chunk not fetched yet, one per idle moment, in the order of areas.ts. */
   const prefetch = (place?: Place) => {
     if (disposed) return;
     if (place !== undefined) {
@@ -363,7 +365,7 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
     if (prefetching) return;
     prefetching = true;
     const fiber = root.runtime.runFork(Effect.gen(function* () {
-      for (const mount of later) {
+      for (const mount of light) {
         if (!prefetching || disposed) return;
         if (swept.has(mount) || fetched.has(mount)) continue;
         swept.add(mount);

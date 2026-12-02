@@ -1,11 +1,12 @@
 // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
 import { Button, Card, EmptyState, Input, Label, Sheet, SheetContent, StatusDot, cn } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
-import { Pause, Play, Plus, Timer, Trash2, Undo2 } from "lucide-react";
+import { Pause, Play, Plus, Timer as TimerIcon, Trash2, Undo2 } from "lucide-react";
 import { useState } from "react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { useMachine as useTimers } from "../../gen/app__clock__timers.react.ts";
+import type { Timer } from "../../gen/app__clock__timers.ts";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { TIMER_PRESETS, timerMetaOf } from "./records.ts";
@@ -22,7 +23,7 @@ import {
   resumeTimer,
   startTimer,
 } from "./timers.vibe";
-import { useClockMeta, useClockNow } from "./useClockStore.ts";
+import { useClockMeta, useClockReading } from "./useClockStore.ts";
 
 export interface TimersTabProps {
   /** Clock resident machines. */
@@ -38,6 +39,21 @@ function clampField(raw: string, max: number): number {
   return Math.min(max, num);
 }
 
+const ringStroke: Record<Timer["status"], string> = {
+  Ringing: "stroke-destructive",
+  Running: "stroke-primary",
+  Paused: "stroke-warn",
+  Ready: "stroke-muted-foreground",
+};
+const ringIcon: Record<Timer["status"], string> = {
+  Ringing: "text-destructive",
+  Running: "text-primary",
+  Paused: "text-muted-foreground",
+  Ready: "text-muted-foreground",
+};
+const statusDot = { Ringing: "error", Running: "ok", Paused: "warn", Ready: "off" } as const satisfies Record<Timer["status"], string>;
+const timeTone = { ringing: "text-destructive", other: "text-foreground" } as const;
+
 function TimerRing({
   remaining,
   total,
@@ -46,18 +62,13 @@ function TimerRing({
 }: {
   readonly remaining: number;
   readonly total: number;
-  readonly status: "Ready" | "Running" | "Paused" | "Ringing";
+  readonly status: Timer["status"];
   readonly label: string;
 }) {
   const ratio = total > 0 ? Math.max(0, Math.min(1, remaining / total)) : 0;
   const offset = RING_CIRCUMFERENCE * (1 - ratio);
-  const strokeClass = status === "Ringing"
-    ? "stroke-destructive"
-    : status === "Running"
-      ? "stroke-primary"
-      : status === "Paused"
-        ? "stroke-warn"
-        : "stroke-muted-foreground";
+  const strokeClass = ringStroke[status];
+  const iconClass = ringIcon[status];
   return (
     <div
       role="progressbar"
@@ -81,8 +92,35 @@ function TimerRing({
           className={cn("transition-[stroke-dashoffset] duration-fast ease-standard", strokeClass)}
         />
       </svg>
-      <Timer aria-hidden className={cn("absolute size-4.5", status === "Ringing" ? "text-destructive" : status === "Running" ? "text-primary" : "text-muted-foreground")} />
+      <TimerIcon aria-hidden className={cn("absolute size-4.5", iconClass)} />
     </div>
+  );
+}
+
+/** A timer's ring and time left, the only part of a card drawn on each tick, and only while the seconds it shows change. */
+function TimerReadout({ runtime, item, title }: TimersTabProps & { item: Timer; title: string }) {
+  const remainingSeconds = useClockReading(runtime, (now) => Math.ceil(liveRemainingMs(item, now > 0 ? now : item.startedAt) / 1000));
+  const remaining = remainingSeconds * 1000;
+  const effectiveMax = Math.max(item.durationMs, remaining);
+  const tone = item.status === "Ringing" ? "ringing" : "other";
+  return (
+    <>
+      <TimerRing remaining={remaining} total={effectiveMax} status={item.status} label={title} />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex items-center gap-1.5">
+          <StatusDot status={statusDot[item.status]} label={item.status} />
+          <span className="truncate text-xs font-medium text-muted-foreground">{title}</span>
+        </div>
+        <div className="flex items-baseline gap-2">
+          <span className={cn("font-mono text-4xl font-light tracking-tight tabular-nums", timeTone[tone])}>
+            {formatTimerDuration(remaining)}
+          </span>
+          {item.status === "Ringing" ? (
+            <span className="text-xs font-semibold text-destructive">Time&apos;s up</span>
+          ) : null}
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -92,7 +130,6 @@ export function TimersTab({ runtime }: TimersTabProps) {
   const timersState = timers.state;
   const view = useClockView(runtime);
   const meta = useClockMeta(runtime);
-  const now = useClockNow(runtime);
 
   const [hours, setHours] = useState("0");
   const [minutes, setMinutes] = useState("5");
@@ -162,7 +199,7 @@ export function TimersTab({ runtime }: TimersTabProps) {
       </div>
 
       {items.length === 0 ? (
-        <EmptyState icon={<Timer aria-hidden />} title="No timers">
+        <EmptyState icon={<TimerIcon aria-hidden />} title="No timers">
           <Button className="rounded-full px-5" disabled={!canOpenCustom} onClick={openCustomSheet}>
             <Plus aria-hidden className="size-4.5" />
             New timer
@@ -173,9 +210,6 @@ export function TimersTab({ runtime }: TimersTabProps) {
           {items.map((item) => {
             const record = timerMetaOf(meta, item.id);
             const title = record.label || `Timer ${item.id}`;
-            const remaining = liveRemainingMs(item, now > 0 ? now : item.startedAt);
-            const effectiveMax = Math.max(item.durationMs, remaining);
-            const statusKind = item.status === "Ringing" ? "error" : item.status === "Running" ? "ok" : item.status === "Paused" ? "warn" : "off";
             const canRemove = timers.can({ type: "remove", id: item.id });
             const canStart = timers.can({ type: "start", id: item.id, at: untimed });
             const canPause = timers.can({ type: "pause", id: item.id, now: untimed });
@@ -186,21 +220,7 @@ export function TimersTab({ runtime }: TimersTabProps) {
             return (
               <Card key={item.id} className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
                 <div className="flex items-center gap-3.5">
-                  <TimerRing remaining={remaining} total={effectiveMax} status={item.status} label={title} />
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <div className="flex items-center gap-1.5">
-                      <StatusDot status={statusKind} label={item.status} />
-                      <span className="truncate text-xs font-medium text-muted-foreground">{title}</span>
-                    </div>
-                    <div className="flex items-baseline gap-2">
-                      <span className={cn("font-mono text-4xl font-light tracking-tight tabular-nums", item.status === "Ringing" ? "text-destructive" : "text-foreground")}>
-                        {formatTimerDuration(remaining)}
-                      </span>
-                      {item.status === "Ringing" ? (
-                        <span className="text-xs font-semibold text-destructive">Time&apos;s up</span>
-                      ) : null}
-                    </div>
-                  </div>
+                  <TimerReadout runtime={runtime} item={item} title={title} />
                   <Button
                     variant="ghost"
                     size="icon"

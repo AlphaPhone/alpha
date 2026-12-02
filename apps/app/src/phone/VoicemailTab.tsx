@@ -3,14 +3,16 @@ import type { ListedVoicemail } from "@elizaos/os-bridges";
 import { Banner, Button, EmptyState, Slider, Spinner, cn, focusRing } from "@repo/ui";
 import { Effect, Exit } from "effect";
 import { Phone as Handset, Play, Trash2, Voicemail } from "lucide-react";
-import { useSyncExternalStore } from "react";
+import { memo, useCallback, useMemo, useSyncExternalStore } from "react";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import { clear } from "../../gen/app__phone.ts";
 import { useMachine as useVoicemail } from "../../gen/app__phone__voicemail.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
+import type { Shell } from "../../gen/app__shell.ts";
 import type { PhoneProps } from "./Phone.tsx";
 import { CallAvatar } from "./CallAvatar.tsx";
-import { Player, Voicemails, askVoicemailDeletion } from "./voicemail.vibe";
+import { type Heard, Player, Voicemails, askVoicemailDeletion } from "./voicemail.vibe";
+import { useStore } from "../runtime/ui.tsx";
 import { callerTitle, clockLength, shortWhen } from "./words.ts";
 import { Bubble, Close, PauseGlyph, RetryGlyph } from "./icons.ts";
 
@@ -18,6 +20,13 @@ type Props = Pick<PhoneProps, "runtime"> & { now: number };
 
 const playbackPlaceholder = "size-11 shrink-0 rounded-full bg-accent motion-safe:animate-pulse";
 const action = "flex-1 bg-background hover:bg-accent";
+const routeOf = (shell: Shell | undefined) => shell?.route;
+const transcriptOf = (heard: Heard) => heard.transcript;
+
+/** The voicemails behind Voicemail's counts, as the screens read them: told of each change. */
+function useHeard(runtime: Props["runtime"]) {
+  return useMemo(() => runtime.runSync(Effect.map(Voicemails, (store) => store.heard)), [runtime]);
+}
 
 function Position({ runtime, length, enabled }: Pick<Props, "runtime"> & { length: number; enabled: boolean }) {
   const player = runtime.runSync(Effect.flatMap(Player, (service) => service.controls()));
@@ -39,9 +48,9 @@ function OpenVoicemail({ runtime, row, label, title, date }: Pick<Props, "runtim
 }) {
   const { state, can, send } = useVoicemail(runtime);
   const phone = usePhone(runtime);
-  const route = useShell(runtime).state?.route;
+  const route = useShell(runtime, routeOf).state;
+  const transcript = useStore(useHeard(runtime), transcriptOf);
   if (!state || !phone.state) return null;
-  const held = runtime.runSync(Effect.flatMap(Voicemails, (store) => store.get()));
   const busy = state.removal.outcome === "Sent";
   const live = phone.state.telecom === "OrdinaryCall" || phone.state.telecom === "MaybeEmergencyCall";
   const play = { type: "play", live } as const;
@@ -59,7 +68,7 @@ function OpenVoicemail({ runtime, row, label, title, date }: Pick<Props, "runtim
         <span className="shrink-0 text-sm text-muted-foreground">{date}</span>
       </button>
       {state.carrierText && row.carrierTranscript !== null && <p className="text-lg leading-transcript wrap-anywhere" data-alpha-phone-transcript="">{row.carrierTranscript}</p>}
-      {state.transcript.status === "Loaded" && held.transcript !== "" && <p className="text-lg leading-transcript wrap-anywhere" data-alpha-phone-transcript="">{held.transcript}</p>}
+      {state.transcript.status === "Loaded" && transcript !== "" && <p className="text-lg leading-transcript wrap-anywhere" data-alpha-phone-transcript="">{transcript}</p>}
       {state.transcript.status === "Loading" && <div role="status" aria-label="Transcribing" className="h-4 w-3/5 rounded-full bg-accent motion-safe:animate-pulse" />}
       {state.transcript.status === "Failed" && <p className="text-sm text-muted-foreground">No words detected</p>}
       {state.noRecognizer && <p className="text-sm text-muted-foreground">Transcript unavailable</p>}
@@ -102,17 +111,17 @@ function OpenVoicemail({ runtime, row, label, title, date }: Pick<Props, "runtim
 /** The carrier's list and its one expanded voicemail, with a player and inline delete confirmation. @model spec/app/phone/voicemail.md */
 export function VoicemailTab({ runtime, now }: Props) {
   const { state, can, send } = useVoicemail(runtime);
-  if (!state) return null;
-  const held = runtime.runSync(Effect.flatMap(Voicemails, (store) => store.get()));
-  const rows = state.items > 0 ? held.rows : [];
-  const open = async (row: ListedVoicemail) => {
+  const open = useCallback(async (row: ListedVoicemail) => {
     const opening = { type: "open", carrierText: row.carrierTranscript !== null } as const;
     if (!can(opening)) return;
-    const previous = { open: held.open, audio: held.audio, transcript: held.transcript };
+    const { open: was, audio, transcript } = runtime.runSync(Effect.flatMap(Voicemails, (store) => store.get()));
     runtime.runSync(Effect.flatMap(Voicemails, (store) => store.set({ open: row.id, audio: "", transcript: "" })));
     const result = await send(opening);
-    if (Exit.isFailure(result)) runtime.runSync(Effect.flatMap(Voicemails, (store) => store.set(previous)));
-  };
+    if (Exit.isFailure(result)) runtime.runSync(Effect.flatMap(Voicemails, (store) => store.set({ open: was, audio, transcript })));
+  }, [runtime, can, send]);
+  const held = useStore(useHeard(runtime));
+  if (!state) return null;
+  const rows = state.items > 0 ? held.rows : [];
   return (
     <div>
       {state.list.status === "Loading" && rows.length === 0 && <div className="flex justify-center p-5"><Spinner label="Reading voicemail" /></div>}
@@ -133,23 +142,27 @@ export function VoicemailTab({ runtime, now }: Props) {
         const unread = !row.heard && !(current && state.heard);
         const label = `Voicemail from ${title}, ${date}${unread ? ", new" : ""}`;
         if (current) return <OpenVoicemail key={row.id} runtime={runtime} row={row} label={label} title={title} date={date} />;
-        return (
-          <button type="button" key={row.id} aria-label={label} aria-expanded="false" onClick={() => void open(row)}
-            disabled={!can({ type: "open", carrierText: row.carrierTranscript !== null })}
-            className={cn(focusRing, "flex min-h-16 w-full items-start gap-3 px-5 py-2.5 text-left focus-visible:-outline-offset-focus")}>
-            <CallAvatar name={title} />
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="flex items-center gap-1.5">
-                {unread && <span aria-hidden className="size-2 shrink-0 rounded-full bg-primary" />}
-                <span className={cn("min-w-0 flex-1 truncate text-md", unread ? "font-bold" : "font-semibold")}>{title}</span>
-                <span className="shrink-0 text-sm text-muted-foreground">{date}</span>
-              </span>
-              {row.carrierTranscript !== null && <span className="line-clamp-2 text-base text-muted-foreground">{row.carrierTranscript}</span>}
-            </span>
-            <span className="shrink-0 text-caption text-muted-foreground tabular-nums">{clockLength(row.durationSeconds)}</span>
-          </button>
-        );
+        return <VoicemailRow key={row.id} row={row} label={label} title={title} date={date} unread={unread} enabled={can({ type: "open", carrierText: row.carrierTranscript !== null })} open={open} />;
       })}
     </div>
   );
 }
+
+/** One closed voicemail in the list, drawn again only when what it shows changes. */
+const VoicemailRow = memo(function VoicemailRow({ row, label, title, date, unread, enabled, open }: { row: ListedVoicemail; label: string; title: string; date: string; unread: boolean; enabled: boolean; open: (row: ListedVoicemail) => Promise<void> }) {
+  return (
+    <button type="button" aria-label={label} aria-expanded="false" onClick={() => void open(row)} disabled={!enabled}
+      className={cn(focusRing, "flex min-h-16 w-full items-start gap-3 px-5 py-2.5 text-left [contain-intrinsic-size:auto_4rem] [content-visibility:auto] focus-visible:-outline-offset-focus")}>
+      <CallAvatar name={title} />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="flex items-center gap-1.5">
+          {unread && <span aria-hidden className="size-2 shrink-0 rounded-full bg-primary" />}
+          <span className={cn("min-w-0 flex-1 truncate text-md", unread ? "font-bold" : "font-semibold")}>{title}</span>
+          <span className="shrink-0 text-sm text-muted-foreground">{date}</span>
+        </span>
+        {row.carrierTranscript !== null && <span className="line-clamp-2 text-base text-muted-foreground">{row.carrierTranscript}</span>}
+      </span>
+      <span className="shrink-0 text-caption text-muted-foreground tabular-nums">{clockLength(row.durationSeconds)}</span>
+    </button>
+  );
+});

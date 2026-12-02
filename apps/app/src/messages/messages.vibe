@@ -10,7 +10,7 @@ import { SystemSettings } from "../platform/index.vibe"
 import { Telephony, deletionRefused, readAddressBook, readNames, telephony } from "../platform/index.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, offer, withdraw } from "../notices/index.vibe"
-import { type Job, answer, applying, contained, hearing, reacting, run, started, together } from "../runtime/index.vibe"
+import { type Job, answer, applying, contained, externalStore, hearing, reacting, run, started, together } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { type Dialer, dialing, grantOf } from "../comms/index.vibe"
 import { type Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe"
@@ -155,6 +155,8 @@ export service Inbox {
   get(): Texts!!
   set(change: Partial<Texts>): void!!
   readonly newRecipient: NewRecipientSnapshot
+  /** The same rows and search as a screen reads them, told of each change. */
+  readonly texts: { readonly snapshot: () => Texts; readonly subscribe: (listener: () => void) => () => void }
 }
 
 function sameNewRecipient(one: NewRecipientScope | undefined, other: NewRecipientScope | undefined): boolean {
@@ -162,7 +164,7 @@ function sameNewRecipient(one: NewRecipientScope | undefined, other: NewRecipien
 }
 
 const inbox = Layer.sync(Inbox, () => {
-  let held = empty
+  const texts = externalStore(empty)
   let title: NewRecipientTitle | undefined
   const listeners = new Set<() => void>()
   const newRecipient: NewRecipientSnapshot = {
@@ -177,7 +179,7 @@ const inbox = Layer.sync(Inbox, () => {
       for (const listener of listeners) listener()
     },
   }
-  return { get: () => sync(() => held), set: (change: Partial<Texts>) => sync(() => { held = { ...held, ...change } }), newRecipient }
+  return { get: () => sync(() => texts.snapshot()), set: (change: Partial<Texts>) => sync(() => { texts.set({ ...texts.snapshot(), ...change }) }), newRecipient, texts }
 })
 
 function replaceNames(previous: ReadonlyMap<string, string>, addresses: ReadonlyArray<string>, names: ReadonlyMap<string, string> | undefined): ReadonlyMap<string, string> {

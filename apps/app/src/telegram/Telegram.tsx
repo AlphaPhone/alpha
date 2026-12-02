@@ -33,13 +33,15 @@ import {
   TabsList,
   TabsTrigger,
   WalletQr,
+  dateFormat,
 } from "@repo/ui";
 import { ConversationMachine, type ChatKind, type Status, type TelegramChat, type TelegramMessage } from "@elizaos/plugin-telegram-client";
 import type { ManagedRuntime } from "effect";
 import { Archive, Bell, BellOff, Check, ChevronDown, Ellipsis, Folder, LogOut, MessageSquare, SquarePen } from "lucide-react";
-import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
+import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
 import { backButton, messagingComposerClearance } from "../messaging/back.tsx";
+import { useStore } from "../runtime/ui.tsx";
 import { TelegramDesk, type TelegramShown } from "./desk.vibe";
 import {
   DEFAULT_TELEGRAM_COUNTRY,
@@ -60,6 +62,7 @@ export interface TelegramScreenProps {
 
 type Desk = TelegramDesk.Shape;
 type Filter = TelegramShown["list"]["state"]["selected"]["tab"];
+type ChatState = TelegramShown["conversation"]["state"];
 
 const PRIMARY_FILTERS: ReadonlyArray<{ readonly value: Exclude<Filter, "ArchivedChats" | "FolderChats">; readonly label: string }> = [
   { value: "AllChats", label: "All" },
@@ -85,8 +88,10 @@ const kinds: Readonly<Record<ChatKind, ConversationKind>> = {
 
 const QUICK_REACTION = "👍";
 
+const clock = dateFormat({ hour: "2-digit", minute: "2-digit" });
+
 function timeOf(seconds: number): string {
-  return seconds > 0 ? new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  return seconds > 0 ? clock.format(seconds * 1000) : "";
 }
 
 function chatTitle(chat: Pick<TelegramChat, "title"> | undefined, chatId: string, selfUserId: number | undefined, fallback?: string): string {
@@ -103,8 +108,7 @@ function sameSender(previous: TelegramMessage | undefined, current: TelegramMess
 
 function useDesk(runtime: TelegramRuntime): { desk: Desk; shown: TelegramShown } {
   const desk = useMemo(() => runtime.runSync(TelegramDesk), [runtime]);
-  const shown = useSyncExternalStore(desk.shown.subscribe, desk.shown.snapshot, desk.shown.snapshot);
-  return { desk, shown };
+  return { desk, shown: useStore(desk.shown) };
 }
 
 function run(runtime: TelegramRuntime, work: (desk: Desk) => ReturnType<Desk["look"]>): void {
@@ -279,22 +283,28 @@ function Proposal({ runtime, shown }: { runtime: TelegramRuntime; shown: Telegra
   return null;
 }
 
-function ChatRow({ desk, runtime, chat, now, selfUserId }: { desk: Desk; runtime: TelegramRuntime; chat: TelegramChat; now: number; selfUserId: number | undefined }) {
-  const opens = { type: "openChat", chat: chat.chat, kind: chat.kind, canPost: chat.canPost, front: true } as const;
+function opening(chat: TelegramChat) {
+  return { type: "openChat", chat: chat.chat, kind: chat.kind, canPost: chat.canPost, front: true } as const;
+}
+
+/** One chat of the list, drawn again only when it, its muting or whether it may be opened changes, not on each keystroke in the search. */
+const ChatRow = memo(function ChatRow({ runtime, chat, muted, selfUserId, selectable }: {
+  runtime: TelegramRuntime; chat: TelegramChat; muted: boolean; selfUserId: number | undefined; selectable: boolean;
+}) {
   return (
     <ConversationRow
       title={chatTitle(chat, chat.chat, selfUserId)}
       kind={kinds[chat.kind]}
       time={chat.lastMessage ? timeOf(chat.lastMessage.date) : undefined}
       preview={chat.lastMessage?.text}
-      muted={chat.muteUntil * 1000 > now}
+      muted={muted}
       pinned={chat.pinned}
       unreadCount={chat.unread}
       mentionCount={chat.mentions}
-      onSelect={desk.chatCan(opens) ? () => run(runtime, (d) => d.chat(opens)) : undefined}
+      onSelect={selectable ? () => run(runtime, (d) => d.chat(opening(chat))) : undefined}
     />
   );
-}
+});
 
 function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; onClearQuery: () => void }) {
   const { list } = shown;
@@ -437,7 +447,11 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
         <EmptyState title="No chats" icon={<MessageSquare />} />
       ) : (
         <ul aria-label="Telegram chats" className="flex flex-col gap-1">
-          {list.chats.map((chat) => <li key={chat.chat}><ChatRow desk={desk} runtime={runtime} chat={chat} now={now} selfUserId={selfUserId} /></li>)}
+          {list.chats.map((chat) => (
+            <li key={chat.chat}>
+              <ChatRow runtime={runtime} chat={chat} muted={chat.muteUntil * 1000 > now} selfUserId={selfUserId} selectable={desk.chatCan(opening(chat))} />
+            </li>
+          ))}
         </ul>
       )}
       {searching && (shown.found?.messages.length ?? 0) > 0 ? (
@@ -490,8 +504,8 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
   );
 }
 
-function Bubble({ runtime, desk, message, messages, title, grouped, onEdit }: {
-  runtime: TelegramRuntime; desk: Desk; message: TelegramMessage; messages: readonly TelegramMessage[]; title: string; grouped: boolean; onEdit: (message: TelegramMessage) => void;
+function Bubble({ runtime, desk, state, message, messages, title, grouped, onEdit }: {
+  runtime: TelegramRuntime; desk: Desk; state: ChatState; message: TelegramMessage; messages: readonly TelegramMessage[]; title: string; grouped: boolean; onEdit: (message: TelegramMessage) => void;
 }) {
   const quoted = message.replyTo === undefined ? undefined : messages.find((one) => one.id === message.replyTo);
   const replying = { type: "setReply", msg: message.id } as const;
@@ -512,10 +526,10 @@ function Bubble({ runtime, desk, message, messages, title, grouped, onEdit }: {
       body={message.text}
       edited={message.editDate !== undefined}
       replyTo={quoted === undefined ? undefined : { sender: sender(quoted), excerpt: quoted.text }}
-      onReply={desk.chatCan(replying) ? () => run(runtime, (d) => d.chat(replying)) : undefined}
-      onEdit={message.out && desk.chatCan({ type: "edit", msg: message.id, text: message.text }) ? () => onEdit(message) : undefined}
-      onDelete={desk.chatCan(removing) ? () => run(runtime, (d) => d.chat(removing)) : undefined}
-      onReact={desk.chatCan(reacting) ? reactWith : undefined}
+      onReply={ConversationMachine.enabled(state, replying) ? () => run(runtime, (d) => d.chat(replying)) : undefined}
+      onEdit={message.out && ConversationMachine.enabled(state, { type: "edit", msg: message.id, text: message.text }) ? () => onEdit(message) : undefined}
+      onDelete={ConversationMachine.enabled(state, removing) ? () => run(runtime, (d) => d.chat(removing)) : undefined}
+      onReact={ConversationMachine.enabled(state, reacting) ? reactWith : undefined}
       reactions={message.reactions.length > 0 ? (
         <ReactionBar
           reactions={message.reactions.map((reaction) => ({ emoji: reaction.emoji, count: reaction.count, reacted: reaction.chosen }))}
@@ -526,6 +540,29 @@ function Bubble({ runtime, desk, message, messages, title, grouped, onEdit }: {
   );
 }
 
+/** A chat's messages, as the conversation's `state` allows acting on them; typing in the composer draws none of it again. */
+const Timeline = memo(function Timeline({ runtime, desk, state, messages, title, onEdit }: {
+  runtime: TelegramRuntime; desk: Desk; state: ChatState; messages: readonly TelegramMessage[]; title: string; onEdit: (message: TelegramMessage) => void;
+}) {
+  return (
+    <div role="log" aria-label="Telegram messages" className="flex flex-col gap-1.5">
+      {messages.map((message, index) => (
+        <Bubble
+          key={message.id}
+          runtime={runtime}
+          desk={desk}
+          state={state}
+          message={message}
+          messages={messages}
+          title={title}
+          grouped={sameSender(index > 0 ? messages[index - 1] : undefined, message)}
+          onEdit={onEdit}
+        />
+      ))}
+    </div>
+  );
+});
+
 function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown }) {
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<TelegramMessage | undefined>(undefined);
@@ -535,7 +572,8 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
   const title = chatTitle(row, state.chat, shown.status?.user?.id);
   const muted = (row?.muteUntil ?? 0) * 1000 > (shown.status?.now ?? 0) || list.state.mutedChats.includes(state.chat);
   const muting = { type: "toggleMute", chat: state.chat, muted: !muted } as const;
-  const messages = [...conversation.messages].reverse();
+  const messages = useMemo(() => [...conversation.messages].reverse(), [conversation.messages]);
+  const startEdit = useCallback((one: TelegramMessage) => { setEditing(one); setDraft(one.text); }, []);
   const replying = state.replyTo > 0 ? messages.find((one) => one.id === state.replyTo) : undefined;
   const text = draft.trim();
   const sending = editing !== undefined ? { type: "edit", msg: editing.id, text } as const : { type: "send", text } as const;
@@ -576,20 +614,7 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
           {!ConversationMachine.composable(state) ? <Banner variant="warn">Read-only channel</Banner> : null}
           {told?.outcome === "not-delivered" ? <Banner variant="destructive">Not sent</Banner> : null}
           {told?.outcome === "unknown" ? <Banner variant="warn">Telegram didn’t confirm. Check the chat before trying again.</Banner> : null}
-          <div role="log" aria-label="Telegram messages" className="flex flex-col gap-1.5">
-            {messages.map((message, index) => (
-              <Bubble
-                key={message.id}
-                runtime={runtime}
-                desk={desk}
-                message={message}
-                messages={messages}
-                title={title}
-                grouped={sameSender(index > 0 ? messages[index - 1] : undefined, message)}
-                onEdit={(one) => { setEditing(one); setDraft(one.text); }}
-              />
-            ))}
-          </div>
+          <Timeline runtime={runtime} desk={desk} state={state} messages={messages} title={title} onEdit={startEdit} />
         </div>
       </div>
       {ConversationMachine.composable(state) ? (

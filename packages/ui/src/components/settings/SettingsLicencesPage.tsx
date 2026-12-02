@@ -1,4 +1,5 @@
 import { ChevronRight, FileText } from "lucide-react";
+import { memo } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { ListGroup } from "../ListGroup.tsx";
 import { ListRow } from "../ListRow.tsx";
@@ -27,6 +28,19 @@ export type SettingsLicencesPageProps = SettingsPlaceProps & {
   onBack?: () => void;
 };
 
+const searchField = cn(focusRing, "min-h-11 w-full bg-transparent py-2.5 text-base text-foreground placeholder:text-muted-foreground disabled:opacity-50");
+
+/** The licences found, each opening by its place in the list; drawn again only when the list or the place changes, not as the search is typed. */
+const LicenceRows = memo(function LicenceRows({ licences, onOpen, place, onPlace }: Pick<SettingsLicencesPageProps, "licences" | "onOpen" | "place" | "onPlace">) {
+  return (
+    <ListGroup>
+      {licences.map((licence, index) => (
+        <ListRow key={JSON.stringify([licence.name, licence.version, licence.source])} leading={<FileText />} title={licence.name} detail={licence.version ? `${licence.version} · ${licence.licence}` : licence.licence} trailing={<ChevronRight aria-hidden className="size-4" />} onClick={onOpen && (() => onOpen(index))} {...placed({ place, onPlace }, index)} />
+      ))}
+    </ListGroup>
+  );
+});
+
 /**
  * Licences: what Alpha is built from, loaded from a file shipped with Alpha, narrowed by a search on its own card, each
  * opening its text. The row left is given back when the list shows again.
@@ -45,7 +59,7 @@ export function SettingsLicencesPage({ load, found, query, licences, onQuery, on
               value={query}
               onChange={(event) => onQuery?.(event.target.value)}
               disabled={!onQuery}
-              className={cn(focusRing, "min-h-11 w-full bg-transparent py-2.5 text-base text-foreground placeholder:text-muted-foreground disabled:opacity-50")}
+              className={searchField}
             />
           </div>
         </ListGroup>
@@ -57,13 +71,7 @@ export function SettingsLicencesPage({ load, found, query, licences, onQuery, on
       ) : null}
       {load === "failed" ? <ListGroup><SettingsFactRow title="Unavailable" /></ListGroup> : null}
       {load === "loaded" && licences.length === 0 ? <ListGroup><SettingsFactRow title={found === 0 ? "No licenses found" : "No matches"} /></ListGroup> : null}
-      {load === "loaded" && licences.length ? (
-        <ListGroup>
-          {licences.map((licence, index) => (
-            <ListRow key={JSON.stringify([licence.name, licence.version, licence.source])} leading={<FileText />} title={licence.name} detail={licence.version ? `${licence.version} · ${licence.licence}` : licence.licence} trailing={<ChevronRight aria-hidden className="size-4" />} onClick={onOpen && (() => onOpen(index))} {...placed({ place, onPlace }, index)} />
-          ))}
-        </ListGroup>
-      ) : null}
+      {load === "loaded" && licences.length ? <LicenceRows licences={licences} onOpen={onOpen} place={place} onPlace={onPlace} /> : null}
     </SettingsPage>
   );
 }

@@ -1,10 +1,10 @@
 // spec/app/files/preview.md, "Story: Look at a file"; spec/app/files/preview.md, "Story: Act on the file I am looking at"; spec/app/files/preview.md, "Story: Get a file back when access was lost"; spec/app/files/recent.md, "Story: Find what I opened lately"; spec/app/files/preview.md, "The caption and Details show facts for the exact document held"
 import { Alert, Button, cn, dockClearance, FilesCard, filesCardCancel, FilesRow, Input, LogoMark, Menu, MenuContent, MenuItem, MenuTrigger, Spinner } from "@repo/ui";
 import { Effect, Option, type ManagedRuntime } from "effect";
-import { useCallback, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Ellipsis, ExternalLink, FileText, FolderInput, Info, Mail, MessageCircle, Pause, Pencil, Play, Share2, Trash2, X } from "lucide-react";
 import type { Machine as Browser } from "../../gen/app__files.effect.vibe";
-import { previewActionReady } from "../../gen/app__files.ts";
+import { previewActionReady, type Files } from "../../gen/app__files.ts";
 import { useMachine as useFiles } from "../../gen/app__files.react.ts";
 import type { Machine } from "../../gen/app__files__preview.effect.vibe";
 import { loaded, showing, showsFileFacts, usable } from "../../gen/app__files__preview.ts";
@@ -20,6 +20,7 @@ import { Handles } from "./handles.vibe";
 import { Opened, emailAccount, pictureFits } from "./preview.vibe";
 import { native } from "../platform/index.vibe";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
+import { shallow, useStore } from "../runtime/ui.tsx";
 
 /** Develop's File actions: a 220px panel under the header, ringed, with 44px rows and 20px icons. */
 const actionsPanel = "w-55 min-w-0 rounded-tile p-1.5 ring-1 ring-border shadow-popup dark:shadow-popup-dark";
@@ -30,8 +31,13 @@ const linesPerCard = 8;
 export interface PreviewProps {
   /** Provides the preview and Recent machines, and what the viewer read, of preview.vibe. */
   runtime: ManagedRuntime.ManagedRuntime<Machine | Browser | RecentMachine | Opened | Handles | Inbox | Drafts, unknown>;
-  /** Files' current date, used to show the same short date as its list. */
-  today: Date;
+  /** The start of Files' today, used to show the same short date as its list. */
+  day: number;
+}
+
+/** What the viewer reads of Files: whether a Files sheet or dialog covers it, and whether Files can act on the file now. */
+function filesOver(files: Files | undefined) {
+  return files === undefined ? undefined : { covered: files.sheet.open || files.deleting.showing || files.change.clash.showing, ready: previewActionReady(files) };
 }
 
 /** What the owner calls the document a grant names. */
@@ -44,14 +50,14 @@ function nameOf(runtime: PreviewProps["runtime"], grant: number): string | undef
  * shown, and what the owner can do with it, each offered exactly when the rules take it.
  * @model spec/app/files/preview.md
  */
-export function Preview({ runtime, today }: PreviewProps) {
+export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   const { state, can, send } = useMachine(runtime);
   const recent = useRecent(runtime);
   const inbox = useInbox(runtime);
   const drafts = useDrafts(runtime);
-  const files = useFiles(runtime);
-  const contentShelf = runtime.runSync(Effect.flatMap(Opened, (opened) => opened.contentShelf()));
-  const content = useSyncExternalStore(contentShelf.subscribe, contentShelf.snapshot, contentShelf.snapshot);
+  const files = useFiles(runtime, filesOver, shallow).state;
+  const contentShelf = useMemo(() => runtime.runSync(Effect.flatMap(Opened, (opened) => opened.contentShelf())), [runtime]);
+  const content = useStore(contentShelf);
   const renameInputRef = useRef<HTMLInputElement>(null);
   const nameButtonRef = useRef<HTMLButtonElement>(null);
   const [details, setDetails] = useState<{ readonly viewer: number; readonly revision: number }>();
@@ -68,8 +74,7 @@ export function Preview({ runtime, today }: PreviewProps) {
     }
   }, [playing, can, send]);
   const focusOnOpen = useCallback((node: HTMLElement | null) => node?.focus({ preventScroll: true }), []);
-  if (!state || !recent.state || !showing(state)
-    || files.state?.sheet.open || files.state?.deleting.showing || files.state?.change.clash.showing) return null;
+  if (!state || !recent.state || !showing(state) || files?.covered) return null;
   const owner = <E extends Parameters<typeof can>[0]>(event: E) => can(event, "Owner");
   const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, "Owner");
   const mine = content.viewer === state.viewer && loaded(state);
@@ -93,7 +98,7 @@ export function Preview({ runtime, today }: PreviewProps) {
   const facts = file !== undefined && showsFileFacts(state, file.key, file.revision) ? file : undefined;
   const showDetails = facts !== undefined;
   const detailsOpen = showDetails && details?.viewer === state.viewer && details.revision === state.revision;
-  const ownFile = file !== undefined && recent.state.shown.origin === "InFolder" && files.state !== undefined && previewActionReady(files.state);
+  const ownFile = file !== undefined && recent.state.shown.origin === "InFolder" && files?.ready === true;
   const move = { type: "actOnStoredFile", operation: "MoveFile", name: "", stored: ownFile } as const;
   const trash = { type: "actOnStoredFile", operation: "TrashFile", name: "", stored: ownFile } as const;
   const pickedRename = !ownFile && recent.state.shown.origin === "Picked" && file?.canRename === true;
@@ -108,7 +113,7 @@ export function Preview({ runtime, today }: PreviewProps) {
   const place = facts?.storage;
   const location = place === undefined ? undefined : folderLocation(place.label, parentPath(place.path));
   const revision = facts?.revision ?? 0;
-  const changed = changedOn(revision, today);
+  const changed = changedOn(revision, new Date(day));
   const modified = changed === "" ? undefined : new Date(revision);
   const bytes = facts?.bytes;
   const kind = { Media: "Media", Photo: "Image", Text: "Text", Archive: "Archive", Pdf: "PDF", Receipt: "Receipt" }[state.kind];
@@ -218,19 +223,19 @@ export function Preview({ runtime, today }: PreviewProps) {
         </FilesCard>
     </section>
   );
-}
+});
 
 /**
  * A text file as v119's live preview drew it (selection-adapter.ts:272-283, template.html:3259-3270 at 45f6bed30): white
  * paper cards of eight numbered lines, each headed with the file's name and, after the first, "(continued)".
  */
-function TextCards({ name, text }: { readonly name: string; readonly text: string }) {
+const TextCards = memo(function TextCards({ name, text }: { readonly name: string; readonly text: string }) {
   const lines = text.split("\n").map((words, index) => ({ number: index + 1, words }));
   const cards = Array.from({ length: Math.ceil(lines.length / linesPerCard) }, (_, card) => lines.slice(card * linesPerCard, (card + 1) * linesPerCard));
   return cards.map((rows) => (
     <div key={rows[0]?.number}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": v119's paper stays white with dark text in either app theme
-      className="light mt-5 aspect-[0.77] rounded-frame bg-background px-6.5 py-7.5 text-foreground shadow-md ring-1 ring-border">
+      className="light mt-5 aspect-[0.77] rounded-frame bg-background px-6.5 py-7.5 text-foreground shadow-md ring-1 ring-border [contain-intrinsic-size:auto_32rem] [content-visibility:auto]">
       <p className="mb-4.5 font-display text-quote font-normal">{rows[0]?.number === 1 ? name : `${name} (continued)`}</p>
       <ol className="mb-4">
         {rows.map(({ number, words }) => (
@@ -242,7 +247,7 @@ function TextCards({ name, text }: { readonly name: string; readonly text: strin
       </ol>
     </div>
   ));
-}
+});
 
 /**
  * Recent: the files opened lately, newest first, each opened again when the phone still lets Alpha read it, and

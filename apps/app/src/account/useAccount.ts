@@ -1,6 +1,5 @@
 // spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/provider.md, "Story: See where my requests go"
 import { Effect, Exit, type Layer, type ManagedRuntime } from "effect";
-import { useSyncExternalStore } from "react";
 import {
   AI_MODE_KEY,
   type AiMode,
@@ -21,56 +20,29 @@ import {
   subscribeSharedPreferences,
   unloadLocalModel,
 } from "../platform/index.vibe";
-import { stamped, Time } from "../runtime/index.vibe";
-import type { Resident } from "../runtime/ui.tsx";
+import { type Readable, type Resident, useStore } from "../runtime/ui.tsx";
 import type { accountMachines } from "./account.vibe";
 import {
   type AccountDetailsSnapshot,
   AccountShelf,
   emptyAccountDetailsSnapshot,
 } from "./bridge.vibe";
+import { AccountClock } from "./clock.vibe";
 
 /** Runtime type available to every Account UI component. */
 export type AccountRuntime = ManagedRuntime.ManagedRuntime<Layer.Success<typeof accountMachines> | Resident, unknown>;
 
-/** Reads the current time in whole Unix milliseconds from Alpha's Time service without throwing on cold runtimes. */
-export function currentMillis(runtime: AccountRuntime): number {
-  const result = runtime.runSyncExit(Time.use((time) => time.latest()));
-  return Exit.isSuccess(result) ? result.value : 0;
-}
-
 /**
- * Wraps a generated `useMachine` hook so `can` checks evaluate at the account machines'
- * millisecond clock.
+ * A store over the one `held` gives in `runtime`, reading `empty` until the runtime can give it: taken at once when the
+ * runtime is built, otherwise as its first screen subscribes, so a cold runtime never throws while drawing.
  */
-export function useAccountTimed<M extends { readonly state: unknown; readonly can: (event: never, ...by: never[]) => boolean }>(
+function attachedStore<T>(
   runtime: AccountRuntime,
-  use: (runtime: AccountRuntime) => M,
-): M {
-  const hook = use(runtime);
-  if (hook.state === undefined) return hook;
-  const nowMs = currentMillis(runtime);
-  const check = hook.can as (event: unknown, ...args: unknown[]) => boolean;
-  return {
-    ...hook,
-    can(event: unknown, ...args: unknown[]) {
-      return check(stamped(event, nowMs), ...args);
-    },
-  };
-}
-
-interface ShelfStore {
-  readonly subscribe: (listener: () => void) => () => void;
-  readonly snapshot: () => AccountDetailsSnapshot;
-}
-
-const shelfStores = new WeakMap<AccountRuntime, ShelfStore>();
-
-function shelfStoreFor(runtime: AccountRuntime): ShelfStore {
-  let held = shelfStores.get(runtime);
-  if (held !== undefined) return held;
+  held: Effect.Effect<Readable<T>, unknown, Layer.Success<typeof accountMachines> | Resident>,
+  empty: T,
+): Readable<T> {
   const listeners = new Set<() => void>();
-  let current: AccountDetailsSnapshot = emptyAccountDetailsSnapshot;
+  let current = empty;
   let unsubscribeService: (() => void) | undefined;
   let connecting = false;
 
@@ -78,7 +50,7 @@ function shelfStoreFor(runtime: AccountRuntime): ShelfStore {
     for (const listener of listeners) listener();
   };
 
-  const attach = (service: Effect.Success<typeof AccountShelf>) => {
+  const attach = (service: Readable<T>) => {
     current = service.snapshot();
     unsubscribeService?.();
     unsubscribeService = service.subscribe(() => {
@@ -88,7 +60,7 @@ function shelfStoreFor(runtime: AccountRuntime): ShelfStore {
     notify();
   };
 
-  const syncService = runtime.runSyncExit(AccountShelf.use((service) => Effect.succeed(service)));
+  const syncService = runtime.runSyncExit(held);
   if (Exit.isSuccess(syncService)) {
     attach(syncService.value);
   }
@@ -96,7 +68,7 @@ function shelfStoreFor(runtime: AccountRuntime): ShelfStore {
   const ensureConnected = () => {
     if (unsubscribeService !== undefined || connecting) return;
     connecting = true;
-    void runtime.runPromise(AccountShelf.use((service) => Effect.succeed(service))).then(
+    void runtime.runPromise(held).then(
       (service) => {
         connecting = false;
         attach(service);
@@ -107,7 +79,7 @@ function shelfStoreFor(runtime: AccountRuntime): ShelfStore {
     );
   };
 
-  held = {
+  return {
     subscribe: (listener) => {
       listeners.add(listener);
       ensureConnected();
@@ -117,14 +89,29 @@ function shelfStoreFor(runtime: AccountRuntime): ShelfStore {
     },
     snapshot: () => current,
   };
-  shelfStores.set(runtime, held);
-  return held;
 }
+
+/** The store `make` builds for `runtime`, built once per runtime. */
+function heldFor<T>(stores: WeakMap<AccountRuntime, Readable<T>>, runtime: AccountRuntime, make: () => Readable<T>): Readable<T> {
+  const known = stores.get(runtime);
+  if (known !== undefined) return known;
+  const made = make();
+  stores.set(runtime, made);
+  return made;
+}
+
+const clockStores = new WeakMap<AccountRuntime, Readable<number>>();
+
+/** What `read` makes of Alpha's time as Account last told its screens, drawn again only when that changes. */
+export function useAccountTime<T>(runtime: AccountRuntime, read: (now: number) => T): T {
+  return useStore(heldFor(clockStores, runtime, () => attachedStore(runtime, AccountClock, 0)), read);
+}
+
+const shelfStores = new WeakMap<AccountRuntime, Readable<AccountDetailsSnapshot>>();
 
 /** Subscribes safely to non-machine display metadata held in AccountShelf without synchronous boot crashes. */
 export function useAccountShelf(runtime: AccountRuntime): AccountDetailsSnapshot {
-  const store = shelfStoreFor(runtime);
-  return useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
+  return useStore(heldFor(shelfStores, runtime, () => attachedStore(runtime, AccountShelf.use((service) => Effect.succeed(service)), emptyAccountDetailsSnapshot)));
 }
 
 /** Switches the persisted LLM execution mode (`local`, `cloud`, or `own-key`) via AccountShelf. */
@@ -361,7 +348,7 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
 /** Subscribes to the on-device GGUF model catalog and exposes download/activation actions without `useEffect`. */
 export function useLocalLlmCatalog(runtime: AccountRuntime): LocalLlmController {
   const store = localLlmStoreFor(runtime);
-  const state = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
+  const state = useStore(store);
   return {
     catalog: state.catalog,
     loading: state.loading,

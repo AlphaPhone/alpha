@@ -9,6 +9,17 @@ import { started, together } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { activeClockTicks } from "./shelf.vibe"
 
+/** The next whole second or minute after `now`, so a tick lands as the clock's second or minute turns over. */
+function nextBoundary(now: number, cadence: number): number {
+  return (Math.floor(now / cadence) + 1) * cadence
+}
+
+/** The first moment after `now` at which a running timer's time left turns over a whole second, so its countdown changes as its own second ends. */
+function nextTimerSecond(now: number, items: ReadonlyArray<Timers.Timer>): number {
+  const turns = items.filter((item) => item.status === "Running").map((item) => now + ((((item.endAt - now) % 1000) + 1000) % 1000 || 1000))
+  return turns.length === 0 ? nextBoundary(now, 1000) : Math.min(...turns)
+}
+
 effect function optionalShellChanges(): Stream.Stream<Shell.Shell | undefined>!! {
   const ctx = try Effect.context<never>()
   const found = Context.getOption(ctx, Shell.Machine)
@@ -48,8 +59,9 @@ const runningTimerTick = started(effect {
     if (!running) return Stream.fromEffect(effect { ticks.clockNow.set(try time.now()) })
     return Stream.fromEffectDrain(effect {
       for (;;) {
-        ticks.clockNow.set(try time.now())
-        try sleep(1000)
+        const now = try time.now()
+        ticks.clockNow.set(now)
+        try time.until(nextTimerSecond(now, (try timers.get()).items))
       }
     })
   }))
@@ -87,8 +99,9 @@ const screenSecondTick = started(effect {
     const cadence = current === "world" ? 1000 : 60_000
     return Stream.fromEffectDrain(effect {
       for (;;) {
-        ticks.clockNow.set(try time.now())
-        try sleep(cadence)
+        const now = try time.now()
+        ticks.clockNow.set(now)
+        try time.until(nextBoundary(now, cadence))
       }
     })
   }))

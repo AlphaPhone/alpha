@@ -38,11 +38,11 @@ import {
   Trash2,
 } from "lucide-react";
 import { Effect } from "effect";
-import { useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useDeferredValue, useMemo, useState } from "react";
 import { type DeleteMode, offersDeleteItem, offersToggleComplete, type Priority, type SmartView, type SortKey } from "../../gen/app__reminders.ts";
 import { useMachine as useRemindersMachine } from "../../gen/app__reminders.react.ts";
 import type { Alpha, Resident, Shown } from "../runtime/ui.tsx";
-import { useTimed } from "../runtime/ui.tsx";
+import { useStore, useTimed } from "../runtime/ui.tsx";
 import { AppBack, launcherFirstHeader, launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { beginEditReminder, beginNewReminder } from "./editor.vibe";
 import { DeleteListDialog, ListEditorDialog } from "./ListEditorDialog.tsx";
@@ -124,7 +124,8 @@ function smartTitle(view: SmartView): string {
   return SMART_META.find((entry) => entry.view === view)?.label ?? "Reminders";
 }
 
-function ReminderRow({
+/** One reminder: drawn again only when it, its list's name, the time or what may be done with it change. */
+const ReminderRow = memo(function ReminderRow({
   item,
   listName,
   showListBadge,
@@ -235,7 +236,7 @@ function ReminderRow({
       </Button>
     </div>
   );
-}
+});
 
 function QuickAddBar({
   nowMs,
@@ -791,25 +792,36 @@ function RemindersModals({
 /** Main Reminders screen: Smart Lists overview, Custom Lists, live search, quick add, sort/filter, editor sheet and due-time alert banner. */
 export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines>) {
   const { state, can, send } = useTimed(runtime, useRemindersMachine);
-  const store = runtime.runSync(Effect.map(RemindersShelf, (service) => service.store));
-  const nowShelf = runtime.runSync(Effect.map(RemindersNowShelf, (service) => service.shelf));
-  const storeView = useSyncExternalStore(store.subscribe, store.snapshot);
-  const nowMs = useSyncExternalStore(nowShelf.subscribe, nowShelf.snapshot);
+  const store = useMemo(() => runtime.runSync(Effect.map(RemindersShelf, (service) => service.store)), [runtime]);
+  const nowShelf = useMemo(() => runtime.runSync(Effect.map(RemindersNowShelf, (service) => service.shelf)), [runtime]);
+  const storeView = useStore(store);
+  const nowMs = useStore(nowShelf);
   const [searchQuery, setSearchQuery] = useState("");
+  const shownQuery = useDeferredValue(searchQuery);
   const [listDialog, setListDialog] = useState<{ readonly open: boolean; readonly editing: ReminderListRecord | null }>({ open: false, editing: null });
   const [deletingList, setDeletingList] = useState<ReminderListRecord | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const { snapshot, hiddenIds, syncError } = storeView;
+  const listNames = useMemo(() => new Map(snapshot.lists.map((list) => [list.id, list.name])), [snapshot.lists]);
+  const counts = useMemo(() => computeSmartCounts(snapshot.items, hiddenIds, nowMs), [snapshot.items, hiddenIds, nowMs]);
+  const searchingShown = shownQuery.trim() !== "";
+  const sort = state?.sort;
+  const searchMatches = useMemo(() => (searchingShown && sort !== undefined ? sortReminders(searchReminders(snapshot.items, shownQuery, hiddenIds), sort) : []), [searchingShown, sort, snapshot.items, shownQuery, hiddenIds]);
+  const handleToggleComplete = useCallback((id: string) => { void runtime.runPromise(toggleReminderComplete(id, store.findItem(id)?.revision)); }, [runtime, store]);
+  const handleToggleFlag = useCallback((id: string) => { void runtime.runPromise(toggleReminderFlag(id)); }, [runtime]);
+  const openEditEditor = useCallback((item: ReminderItemRecord) => {
+    const specId = store.specIdForItem(item.id);
+    if (specId > 0 && can({ type: "openItem", itemId: specId })) void send({ type: "openItem", itemId: specId });
+    void runtime.runPromise(beginEditReminder(item));
+  }, [store, can, send, runtime]);
 
   if (!state) return (
     <section aria-label="Reminders" aria-busy className={cn("flex min-h-0 flex-1 flex-col", launcherTop)}>
       <AppHeader title="Reminders" className={cn("shrink-0", launcherFirstHeader)} leading={<AppBack alpha={alpha} firstPage />} />
     </section>
   );
-  const { snapshot, hiddenIds, syncError } = storeView;
   const activeView = state.view;
   const drilledIn = activeView.tag !== "Overview";
-  const listNames = new Map(snapshot.lists.map((list) => [list.id, list.name]));
-  const counts = computeSmartCounts(snapshot.items, hiddenIds, nowMs);
   const todayStr = quickDatePresets(nowMs).today;
   const searching = searchQuery.trim() !== "";
   const activeList = activeView.tag === "CustomList"
@@ -863,14 +875,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     const presetFlag = activeView.tag === "Smart" && activeView.view === "FlaggedView";
     runVoid(beginNewReminder(activeListId, { dueDate: presetDue, flagged: presetFlag }));
   };
-  const openEditEditor = (item: ReminderItemRecord) => {
-    const specId = store.specIdForItem(item.id);
-    if (specId > 0 && can({ type: "openItem", itemId: specId })) void send({ type: "openItem", itemId: specId });
-    runVoid(beginEditReminder(item));
-  };
   const handleSaveDraft = () => { runVoid(saveReminderDraft()); };
-  const handleToggleComplete = (id: string) => { runVoid(toggleReminderComplete(id, store.findItem(id)?.revision)); };
-  const handleToggleFlag = (id: string) => { runVoid(toggleReminderFlag(id)); };
   const handleDeleteItem = (id: string): Promise<void> =>
     runtime.runPromise(deleteReminderItem(id, store.findItem(id)?.revision)).then(() => undefined, () => undefined);
   const handleQuickAdd = (title: string, dueDate: string | null): Promise<boolean> => {
@@ -889,7 +894,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     priority: specToPriority(state.filter.priority),
   };
 
-  const detailItems = activeView.tag !== "Overview"
+  const detailItems = activeView.tag !== "Overview" && !searchingShown
     ? selectViewItems(
         snapshot.items,
         activeView.tag === "Smart" ? { kind: "smart", view: activeView.view } : { kind: "list", listId: activeListId },
@@ -900,7 +905,6 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
       )
     : [];
 
-  const searchMatches = searching ? sortReminders(searchReminders(snapshot.items, searchQuery, hiddenIds), state.sort) : [];
   const defaultQuickDue = activeView.tag === "Smart" && (activeView.view === "TodayView" || activeView.view === "ScheduledView")
     ? todayStr
     : null;
@@ -959,7 +963,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
             </div>
           ) : null}
 
-          {searching ? (
+          {searchingShown ? (
             searchMatches.length > 0 ? (
               <ReminderItemsCard
                 heading={`${searchMatches.length} ${searchMatches.length === 1 ? "match" : "matches"}`}

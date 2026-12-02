@@ -140,7 +140,7 @@ function ThumbnailLine({ members, observe, style, children }: {
   children?: ReactNode;
 }) {
   const mark = useCallback((line: HTMLDivElement | null) => observe(line, members), [observe, members]);
-  return <div ref={mark} data-alpha-grid-line={members} className={cn("mb-0.5 grid gap-0.5", style)}>
+  return <div ref={mark} data-alpha-grid-line={members} className={cn("mb-0.5 grid gap-0.5 [content-visibility:auto]", style)}>
     {children ?? <span aria-hidden className="aspect-square" />}
   </div>;
 }
@@ -162,6 +162,11 @@ const timeOfDay = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
 function timing(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
+
+/** The start of the day `at` falls on, which day headings count back from: it moves once a day, so the grid regroups only then. */
+export function startOfDay(at: number): number {
+  return new Date(at).setHours(0, 0, 0, 0);
 }
 
 export function trashDaysLeft(expiresAt: number | undefined, now: number): number | undefined {
@@ -200,9 +205,9 @@ const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLef
 });
 
 const sizes = {
-  Spacious: { columns: 3, style: "grid-cols-3", larger: "Spacious", smaller: "Regular" },
-  Regular: { columns: 4, style: "grid-cols-4", larger: "Spacious", smaller: "Compact" },
-  Compact: { columns: 5, style: "grid-cols-5", larger: "Regular", smaller: "Compact" },
+  Spacious: { columns: 3, style: "grid-cols-3 [contain-intrinsic-size:auto_33cqw]", larger: "Spacious", smaller: "Regular" },
+  Regular: { columns: 4, style: "grid-cols-4 [contain-intrinsic-size:auto_25cqw]", larger: "Spacious", smaller: "Compact" },
+  Compact: { columns: 5, style: "grid-cols-5 [contain-intrinsic-size:auto_20cqw]", larger: "Regular", smaller: "Compact" },
 } as const satisfies Record<Density, { columns: number; style: string; larger: Density; smaller: Density }>;
 
 function touchDistance(event: TouchEvent<HTMLDivElement>): number {
@@ -220,8 +225,10 @@ interface MediaGridProps {
   readonly revision: number;
   readonly trash: boolean;
   readonly resize: (density: Density) => void;
-  /** Alpha's latest time, which the day headings count back from. */
-  readonly now: number;
+  /** The start of Alpha's today, which the day headings count back from. */
+  readonly day: number;
+  /** Alpha's latest time, which Recently deleted counts the days left from. */
+  readonly now?: number;
   readonly open?: (number: number) => void;
   readonly start?: (number: number) => void;
   readonly more?: () => void;
@@ -235,7 +242,7 @@ function mediaNumber(target: EventTarget | null): number | undefined {
 }
 
 /** The most recent photos come first in a grid, with day headings in the Library. */
-export function MediaGrid({ rows, selection, grouped, density, runtime, revision, trash, resize, now, open, start, more }: MediaGridProps) {
+export const MediaGrid = memo(function MediaGrid({ rows, selection, grouped, density, runtime, revision, trash, resize, day, now, open, start, more }: MediaGridProps) {
   const { connect, observeLine, visibleLines, images } = useThumbnails(runtime, revision, trash);
   const [focused, setFocused] = useState<number>();
   const [requested, setRequested] = useState<number>();
@@ -246,7 +253,7 @@ export function MediaGrid({ rows, selection, grouped, density, runtime, revision
     button.focus();
     setRequested(undefined);
   }, []);
-  const pinchRef = useRef<{ distance: number; start: Density; reported: Density } | undefined>(undefined);
+  const pinchRef = useRef<{ distance: number; start: Density; ratio: number; shown: readonly HTMLElement[] } | undefined>(undefined);
   const anchorRef = useRef<{ density: Density; member: string; offset: number; focused: number | undefined } | undefined>(undefined);
   const placeAnchor = useCallback((section: HTMLElement | null) => {
     const saved = anchorRef.current;
@@ -263,13 +270,14 @@ export function MediaGrid({ rows, selection, grouped, density, runtime, revision
   }, [density]);
   const size = sizes[density];
   const groups = useMemo(() => {
-    const byDay = new Map<string, Array<(typeof rows)[number]>>();
+    const byDay = new Map<string, Array<(typeof rows)[number] & { readonly captureTime?: string }>>();
     for (const item of rows) {
       const date = taken(item.row);
-      const label = grouped && Number.isFinite(date) && date > 0 ? headingOf(date, now) : "";
+      const label = grouped && Number.isFinite(date) && date > 0 ? headingOf(date, day) : "";
       const group = byDay.get(label) ?? [];
       if (!byDay.has(label)) byDay.set(label, group);
-      group.push(item);
+      const timestamp = item.row.item.name?.trim() ? 0 : date;
+      group.push(timestamp > 0 ? { ...item, captureTime: `${headingOf(timestamp, day, true)} ${timeOfDay.format(timestamp)}` } : item);
     }
     let offset = 0;
     return [...byDay].map(([label, items]) => ({
@@ -284,7 +292,7 @@ export function MediaGrid({ rows, selection, grouped, density, runtime, revision
         return { line, members, index };
       }),
     }));
-  }, [rows, grouped, now, size.columns]);
+  }, [rows, grouped, day, size.columns]);
   const order = useMemo(() => groups.flatMap(({ items }) => items.map(({ number }) => number)), [groups]);
   function choose(event: MouseEvent<HTMLDivElement>, action: ((number: number) => void) | undefined) {
     if (action === undefined) return;
@@ -314,18 +322,43 @@ export function MediaGrid({ rows, selection, grouped, density, runtime, revision
   }
   function startPinch(event: TouchEvent<HTMLDivElement>) {
     anchorRef.current = undefined;
+    letGoPinch();
     const distance = touchDistance(event);
-    pinchRef.current = distance > 0 ? { distance, start: density, reported: density } : undefined;
+    const [first, second] = [event.touches[0], event.touches[1]];
+    if (distance <= 0 || !first || !second) return;
+    const pane = event.currentTarget;
+    const frame = pane.getBoundingClientRect();
+    const middle = { x: (first.clientX + second.clientX) / 2, y: (first.clientY + second.clientY) / 2 };
+    const shown = Array.from(pane.children).flatMap((section) => {
+      const box = section.getBoundingClientRect();
+      return section instanceof HTMLElement && section.tagName === "SECTION" && box.bottom > frame.top && box.top < frame.bottom ? [{ section, box }] : [];
+    });
+    for (const { section, box } of shown) section.style.transformOrigin = `${middle.x - box.left}px ${middle.y - box.top}px`;
+    pinchRef.current = { distance, start: density, ratio: 1, shown: shown.map(({ section }) => section) };
   }
   function movePinch(event: TouchEvent<HTMLDivElement>) {
     const pinch = pinchRef.current;
     const distance = touchDistance(event);
     if (!pinch || distance <= 0) return;
-    const ratio = distance / pinch.distance;
+    pinch.ratio = distance / pinch.distance;
+    const scale = String(Math.min(1.25, Math.max(0.8, pinch.ratio)));
+    for (const section of pinch.shown) section.style.scale = scale;
+  }
+  function letGoPinch() {
+    const pinch = pinchRef.current;
+    pinchRef.current = undefined;
+    for (const section of pinch?.shown ?? []) {
+      section.style.scale = "";
+      section.style.transformOrigin = "";
+    }
+    return pinch;
+  }
+  function endPinch(event: TouchEvent<HTMLDivElement>) {
+    const pinch = letGoPinch();
+    if (!pinch) return;
     const start = sizes[pinch.start];
-    const changed = ratio > 1.25 ? start.larger : ratio < 0.8 ? start.smaller : pinch.start;
-    if (changed === pinch.reported) return;
-    pinch.reported = changed;
+    const changed = pinch.ratio > 1.25 ? start.larger : pinch.ratio < 0.8 ? start.smaller : pinch.start;
+    if (changed === pinch.start) return;
     const pane = event.currentTarget;
     const top = pane.getBoundingClientRect().top;
     const line = Array.from(pane.querySelectorAll<HTMLElement>("[data-alpha-grid-line]")).find((one) =>
@@ -337,9 +370,6 @@ export function MediaGrid({ rows, selection, grouped, density, runtime, revision
     }
     resize(changed);
   }
-  function clearPinch() {
-    pinchRef.current = undefined;
-  }
   function scrolled(event: UIEvent<HTMLDivElement>) {
     const pane = event.currentTarget;
     if (pane.scrollHeight - pane.scrollTop - pane.clientHeight < pane.clientHeight / 2) more?.();
@@ -348,7 +378,7 @@ export function MediaGrid({ rows, selection, grouped, density, runtime, revision
     <div ref={connect} data-alpha-app-scroll="photos" className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-3 [container-type:inline-size]", dockClearance)} onScroll={scrolled}
       onClick={(event) => choose(event, open)} onContextMenu={(event) => choose(event, start)}
       onFocus={(event) => setFocused(mediaNumber(event.target))} onBlur={focusLeft} onKeyDown={tab}
-      onTouchStart={startPinch} onTouchMove={movePinch} onTouchEnd={clearPinch} onTouchCancel={clearPinch}>
+      onTouchStart={startPinch} onTouchMove={movePinch} onTouchEnd={endPinch} onTouchCancel={letGoPinch}>
       {groups.map(({ label, items, lines }, index) => (
         <section key={label} ref={index === 0 ? placeAnchor : undefined} aria-label={label || "Photos"}>
           {label && <header className="sticky top-0 z-10 -mx-3 flex items-baseline justify-between gap-2 bg-background px-4 pt-2.5 pb-2"><h2 className="text-base font-semibold">{label}</h2><span className="text-xs text-muted-foreground tabular-nums">{items.length}</span></header>}
@@ -356,16 +386,13 @@ export function MediaGrid({ rows, selection, grouped, density, runtime, revision
             const first = line[0]?.number ?? 0;
             const present = (visibleLines === undefined ? index < thumbnailBatch : visibleLines === null || visibleLines.has(first))
               || line.some(({ number }) => number === focused || number === requested);
-            return <ThumbnailLine key={first} members={members} observe={observeLine} style={size.style}>{present ? line.map(({ number, row }) => {
-              const timestamp = row.item.name?.trim() ? 0 : taken(row);
-              const captureTime = timestamp > 0 ? `${headingOf(timestamp, now, true)} ${timeOfDay.format(timestamp)}` : undefined;
-              return <Tile key={number} number={number} row={row} image={images?.get(number)} selected={selection?.has(number)} trashed={trash} captureTime={captureTime}
-                daysLeft={trash && row.kind === "phone" ? trashDaysLeft(row.item.expiresAt, now) : undefined} interactive={open !== undefined} focus={focus} />;
-            }) : undefined}</ThumbnailLine>;
+            return <ThumbnailLine key={first} members={members} observe={observeLine} style={size.style}>{present ? line.map(({ number, row, captureTime }) =>
+              <Tile key={number} number={number} row={row} image={images?.get(number)} selected={selection?.has(number)} trashed={trash} captureTime={captureTime}
+                daysLeft={now !== undefined && row.kind === "phone" ? trashDaysLeft(row.item.expiresAt, now) : undefined} interactive={open !== undefined} focus={focus} />) : undefined}</ThumbnailLine>;
           })}
         </section>
       ))}
       {more && <Button variant="secondary" data-alpha-grid-more="" className="mx-auto mt-4 block rounded-full" onClick={more}>Show more</Button>}
     </div>
   );
-}
+});

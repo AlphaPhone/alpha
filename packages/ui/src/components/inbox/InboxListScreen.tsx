@@ -47,7 +47,7 @@ export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "on
     launcher?: boolean;
     /** Whether the list header holds its search field. */
     searching?: boolean;
-    /** What is typed in the search field. */
+    /** The search of the list shown; the field shows what is typed over it until it changes. */
     search: string;
     /** Called with the search text as it is typed. */
     onSearchChange: (value: string) => void;
@@ -160,7 +160,7 @@ export function InboxListScreen({
     <Screen
       title={chosen > 0 || onFinishSelection ? `${chosen} selected` : inboxFolders[folder]}
       leading={(searching && !launcher) || (!searching && onBack) ? <Button variant="ghost" size="icon" aria-label={searching ? "Back to inbox" : "Back to apps"} onClick={searching ? closeSearch : onBack}><ChevronLeft aria-hidden className="size-5.5" /></Button> : undefined}
-      titleControl={searching ? <InboxSearchBar value={search} onValueChange={onSearchChange} onSearch={onSearch} onClose={closeSearch} focusOnOpen /> : undefined}
+      titleControl={searching ? <InboxSearchBar key={`${account ?? ""}/${folder}`} value={search} onValueChange={onSearchChange} onSearch={onSearch} onClose={closeSearch} focusOnOpen /> : undefined}
       actions={searching ? undefined : actions}
       className={cn("@container [&_main>div]:gap-0 [&_main>div]:pt-1 in-data-[alpha-wide]:[&>header]:max-w-none", searching ? searchHeader : launcherHeader)}
     >

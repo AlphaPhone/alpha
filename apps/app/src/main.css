@@ -9,8 +9,8 @@ html {
   -webkit-tap-highlight-color: transparent;
 }
 
-html:has([data-alpha-surface="overlay"]),
-body:has([data-alpha-surface="overlay"]) {
+:root[data-alpha-surface-overlay],
+:root[data-alpha-surface-overlay] body {
   background: transparent !important;
 }
 
@@ -50,7 +50,7 @@ html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
   padding-bottom: revert-layer;
 }
 
-body:has([data-alpha-desktop-preview]) {
+:root[data-alpha-previewed] body {
   min-height: 100dvh;
   overflow: hidden;
   overscroll-behavior: none;

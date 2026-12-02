@@ -2,17 +2,17 @@
 import {
   Alert, Button, InboxAccountList, type InboxAttachmentPreview, InboxAttachmentReview, InboxChangeReview, InboxChangeToast, InboxDiscardDialog, type InboxFolder,
   InboxLinkReview, type InboxListRow, InboxListScreen, type InboxListStateKind, InboxMessageScreen, type InboxMessageFaultKind, InboxNotice,
-  type InboxNoticeKind, InboxSendOutcome, ToastRegion,
+  type InboxNoticeKind, InboxSendOutcome, ToastRegion, dateFormat,
 } from "@repo/ui";
 import type { MailCard } from "@elizaos/cloud";
 import { Effect, type ManagedRuntime } from "effect";
-import { type ReactNode, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, type RefObject, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type Folder, type Mailbox, accessOf, readable, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
-import type { Machine as List } from "../../gen/app__inbox.effect.vibe";
+import { Machine as List } from "../../gen/app__inbox.effect.vibe";
 import { useMachine as useList } from "../../gen/app__inbox.react.ts";
 import type { Machine as Marks } from "../../gen/app__inbox__marking.effect.vibe";
 import { useMachine as useMarks } from "../../gen/app__inbox__marking.react.ts";
-import type { Fault } from "../../gen/app__inbox__message.ts";
+import type { Event as Showing, Fault } from "../../gen/app__inbox__message.ts";
 import type { Machine as Shown } from "../../gen/app__inbox__message.effect.vibe";
 import { imagesLoad } from "../../gen/app__inbox__message.ts";
 import { useMachine as useMessage } from "../../gen/app__inbox__message.react.ts";
@@ -21,20 +21,21 @@ import { type Kind, type Operations, aside, checksSelection } from "../../gen/ap
 import { useMachine as useChanges } from "../../gen/app__inbox__sending.react.ts";
 import type { Machine as Writing } from "../../gen/app__inbox__drafts.effect.vibe";
 import { useMachine as useDrafts } from "../../gen/app__inbox__drafts.react.ts";
-import { deletableShelfDraft, type ShelfPick } from "../../gen/app__inbox__drafts.ts";
+import { type Composer, deletableShelfDraft, type ShelfPick } from "../../gen/app__inbox__drafts.ts";
 import { held } from "../../gen/app__inbox__shelf.ts";
 import type { Machine as Shell } from "../../gen/app__shell.effect.vibe";
-import { drawsAppBack } from "../../gen/app__shell.ts";
+import { type Shell as ShellState, drawsAppBack } from "../../gen/app__shell.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
+import type { Canvas as CanvasState } from "../../gen/app__shell__keyboard.ts";
 import type { Machine as Preferences } from "../../gen/app__settings__preferences.effect.vibe";
 import { useMachine as usePreferences } from "../../gen/app__settings__preferences.react.ts";
 import { loadsImages } from "../../gen/app__settings__preferences.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import { OwnerReauthDialog } from "../account/OwnerReauthDialog.tsx";
 import { openInboxAccount } from "../account/profile.vibe";
-import { useTimed } from "../runtime/ui.tsx";
+import { shallow, useTimed } from "../runtime/ui.tsx";
 import type { Cloud } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { Time } from "../runtime/index.vibe";
@@ -90,8 +91,16 @@ function arrived(receivedAt: string, today: string): string {
 function arrivedFully(receivedAt: string): string {
   const at = new Date(receivedAt);
   if (Number.isNaN(at.getTime())) return "Date unavailable";
-  return at.toLocaleString([], { weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short" }).replace(/[\u202f\u00a0]/gu, " ");
+  return dateFormat({ weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit", timeZoneName: "short" }).format(at).replace(/[\u202f\u00a0]/gu, " ");
 }
+
+const shellOf = (shell: ShellState | undefined) => shell && { route: shell.route, back: drawsAppBack(shell, false, "FirstPage"), launcherBack: drawsAppBack(shell, true, "FirstPage") };
+const canvasOf = (canvas: CanvasState | undefined) => ({ launcher: canvas?.launcher ?? false, split: canvas?.split ?? false });
+const whole = (composer: Composer | undefined) => composer;
+/** Whether two states of the draft open differ only in its letter and the edit under way, which only Compose shows: typing there draws the list again in nothing. @throws {never} */
+const besideTheLetter = (previous: Composer | undefined, next: Composer | undefined) =>
+  previous === next || previous !== undefined && next !== undefined
+    && shallow({ ...previous, letter: next.letter, pending: next.pending, burst: next.burst, clock: next.clock, due: next.due }, next);
 
 /** The name a sender wrote, else the address. */
 const senderName = (from: string) => from.replace(/<[^>]*>/u, "").replace(/"/gu, "").trim() || from;
@@ -118,6 +127,71 @@ function noticeOf(s: Mailbox): InboxNoticeKind | undefined {
   if (s.doubtful) return "listOutOfDate";
   if (s.moved) return "newerMailMissing";
   return undefined;
+}
+
+/** How the list opens `message`: the copy saved on the phone where the rules take it, else the message read from Gmail; none where neither is taken. */
+function openingOf(list: Mailbox, message: number, remote: boolean, can: (event: Showing) => boolean): Showing | undefined {
+  const account = list.selected.account;
+  const saved = { type: "openSaved", account, message, checkingOrOffline: list.accounts.status === "Loading" || list.accounts.status === "Failed", kept: list.saved } as const;
+  if (can(saved)) return saved;
+  const open = { type: "open", access: accessOf(list, account), account, message, remote } as const;
+  return can(open) ? open : undefined;
+}
+
+/** What a row of the list does when pressed, swiped or chosen. */
+interface RowActions {
+  readonly open: () => void;
+  readonly edit: () => void;
+  readonly choose: (chosen: boolean) => void;
+  readonly swipe: () => void;
+}
+
+/**
+ * Each letter's row actions, the same functions for as long as the letter is, so a row is drawn again only when what
+ * it shows changes. Each builds its event from the machines as they are when it is pressed.
+ */
+function useRowActions({ runtime, remote, openingRowRef, onUnopened, list: { can, send }, shown, changes }: {
+  runtime: Runtime; remote: boolean; openingRowRef: RefObject<number | undefined>; onUnopened: (account: number | undefined) => void;
+  list: Pick<ReturnType<typeof useList>, "can" | "send">; shown: Pick<ReturnType<typeof useMessage>, "can" | "send">; changes: Pick<ReturnType<typeof useChanges>, "can" | "send">;
+}) {
+  const { can: openable, send: show } = shown;
+  const { can: changeable, send: change } = changes;
+  return useMemo(() => {
+    const listed = () => runtime.runSync(List.use((list) => list.get()));
+    const bound = new WeakMap<Letter, RowActions>();
+    return (letter: Letter): RowActions => {
+      const known = bound.get(letter);
+      if (known) return known;
+      const { message: number, card, draftId } = letter;
+      const actions: RowActions = {
+        open: () => {
+          const opening = openingOf(listed(), number, remote, openable);
+          if (!opening) return;
+          openingRowRef.current = number;
+          void show(opening);
+        },
+        edit: () => {
+          if (draftId === undefined) return;
+          const account = listed().selected.account;
+          onUnopened(undefined);
+          void runtime.runPromise(openGmailDraft(account, draftId)).then((opened) => {
+            if (!opened) onUnopened(account);
+          });
+        },
+        choose: (chosen) => {
+          const event = chosen ? { type: "choose", message: number } as const : { type: "unchoose", message: number } as const;
+          if (can(event)) void send(event);
+        },
+        swipe: () => void send({ type: "swipe", message: number }).then((applied) => {
+          if (applied._tag !== "Success") return;
+          const archive = changeOf(applied.value.state, "Archive", [number], revisionOf(card));
+          if (changeable(archive, "Owner")) void change(archive, "Owner");
+        }),
+      };
+      bound.set(letter, actions);
+      return actions;
+    };
+  }, [runtime, remote, openingRowRef, onUnopened, can, send, openable, show, changeable, change]);
 }
 
 /** Archive, Trash or a restore of `messages` on the list's account, as the list's revision has them. */
@@ -459,21 +533,21 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const { state, cause, can, send } = useList(runtime);
   const message = useMessage(runtime);
   const changes = useTimed(runtime, useChanges);
-  const drafts = useDrafts(runtime);
-  const shell = useShell(runtime);
-  const canvas = useCanvas(runtime).state;
+  const drafts = useDrafts(runtime, whole, besideTheLetter);
+  const shell = useShell(runtime, shellOf, shallow).state;
+  const canvas = useCanvas(runtime, canvasOf, shallow).state;
   // spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it": as v119 45f6bed30 prototype/model.js:6415 drew Inbox's Back only off the launcher.
-  const firstPageBack = shell.state && drawsAppBack(shell.state, canvas?.launcher ?? false, "FirstPage") ? () => void alpha.back() : undefined;
+  const firstPageBack = shell && (canvas.launcher ? shell.launcherBack : shell.back) ? () => void alpha.back() : undefined;
   const remote = useRemote(runtime);
-  const [typed, setTyped] = useState<{ text: string; over: string; folder: string } | undefined>();
   const [selection, setSelection] = useState<string>();
   const [unopenedDraft, setUnopenedDraft] = useState<number>();
   const composingNow = drafts.state?.open === true;
   const openMessage = message.state?.account === state?.selected.account ? message.state?.message ?? 0 : 0;
   const readerOpen = !composingNow && openMessage !== 0;
-  const split = readerOpen && canvas?.split === true;
+  const split = readerOpen && canvas.split;
   const covered = composingNow || (readerOpen && !split);
   const { lastPaneRef, openingRowRef, listPaneRef, readerPaneRef } = useInboxPaneFocus({ readerOpen, split, covered });
+  const actionsOf = useRowActions({ runtime, remote, openingRowRef, onUnopened: setUnopenedDraft, list: { can, send }, shown: message, changes });
   if (cause) return <Alert variant="destructive" className="m-4">Couldn't open Inbox</Alert>;
   if (!state || !message.state || !drafts.state) return null;
   const mail = runtime.runSync(Mail);
@@ -496,7 +570,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const cards = (number: number) => mail.card(number);
   const refresh = can({ type: "refresh" }) ? () => void send({ type: "refresh" }) : undefined;
   const retryList = refresh ?? retryAccess;
-  const route = shell.state?.route;
+  const route = shell?.route;
   const signIn = route === undefined ? undefined : () => {
     void runtime.runPromise(Effect.flatMap(MailSignIn, (access) => access.signIn(() => alpha.runtime.runFork(openInboxAccount(route)))));
   };
@@ -516,27 +590,18 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const reviewDrafts = { type: "reviewShelfDiscard" } as const;
   const deleteDrafts = { type: "discardShelfSelection" } as const;
   const folderKey = `${account}/${folder}`;
-  const typedHere = typed && typed.over === query && typed.folder === folderKey ? typed.text : undefined;
   const searching = searchOpen(state); // spec/app/inbox/index.md, "Back from a search shows its folder without the search, before Back leaves Inbox"
   const selecting = !draftsFolder && selection === folderKey && !searching && readable(state) && !state.saved && state.pages > 0;
   const chosenMessages = new Set(state.chosen);
-  const access = accessOf(state, account);
   const today = new Date(runtime.runSync(Effect.flatMap(Time, (time) => time.latest()))).toDateString();
-  const checkingOrOffline = state.accounts.status === "Loading" || state.accounts.status === "Failed";
-  const row = ({ message: number, card, draftId }: Letter): InboxListRow => {
-    const open = { type: "open", access, account, message: number, remote } as const;
-    const saved = { type: "openSaved", account, message: number, checkingOrOffline, kept: state.saved } as const;
-    const opening = draftsFolder ? undefined : message.can(saved) ? saved : message.can(open) ? open : undefined;
-    const editing = draftsFolder && !selectingDrafts && draftId !== undefined && !state.saved && readable(state) ? () => {
-      setUnopenedDraft(undefined);
-      void runtime.runPromise(openGmailDraft(account, draftId)).then((opened) => {
-        if (!opened) setUnopenedDraft(account);
-      });
-    } : undefined;
+  const editable = draftsFolder && !selectingDrafts && !state.saved && readable(state);
+  const swipeable = !selecting && !draftsFolder && folder !== "Archived" && folder !== "Trashed";
+  const row = (letter: Letter): InboxListRow => {
+    const { message: number, card, draftId } = letter;
+    const actions = actionsOf(letter);
     const chosen = chosenMessages.has(number);
     const toggle = chosen ? ({ type: "unchoose", message: number } as const) : ({ type: "choose", message: number } as const);
-    const swipe = { type: "swipe", message: number } as const;
-    const canArchive = !selecting && !draftsFolder && folder !== "Archived" && folder !== "Trashed" && can(swipe) && changes.can(changeOf(state, "Archive", [number], revisionOf(card)), "Owner");
+    const archivable = swipeable && can({ type: "swipe", message: number }) && changes.can(changeOf(state, "Archive", [number], revisionOf(card)), "Owner");
     return {
       id: String(number),
       sender: draftsFolder ? (card.to.length ? `Draft to ${card.to.join(", ")}` : "Draft (no recipients)")
@@ -544,16 +609,9 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
       initial: draftsFolder ? "D" : folder === "Sent" ? (card.to[0] ?? "?").slice(0, 1).toUpperCase() : undefined,
       subject: card.subject || "(no subject)", snippet: card.snippet,
       time: arrived(card.receivedAt, today), unread: card.isUnread, attachment: showsAttachment(card.hasAttachments === true), chosen, selecting, current: openMessage === number,
-      onOpen: editing ?? (opening ? () => {
-        openingRowRef.current = number;
-        void message.send(opening);
-      } : undefined),
-      onChosenChange: selecting && can(toggle) ? () => void send(toggle) : undefined,
-      onSwipe: canArchive ? () => void send(swipe).then((applied) => {
-        if (applied._tag !== "Success") return;
-        const archive = changeOf(applied.value.state, "Archive", [number], revisionOf(card));
-        if (changes.can(archive, "Owner")) void changes.send(archive, "Owner");
-      }) : undefined,
+      onOpen: editable && draftId !== undefined ? actions.edit : !draftsFolder && openingOf(state, number, remote, message.can) ? actions.open : undefined,
+      onChosenChange: selecting && can(toggle) ? actions.choose : undefined,
+      onSwipe: archivable ? actions.swipe : undefined,
     };
   };
   const chosenChange = (kind: Change) => {
@@ -579,7 +637,6 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
     const event = { type: "chooseAccount", account: Number(id) } as const;
     if (can(event)) {
       setSelection(undefined);
-      setTyped(undefined);
       void send(event);
     }
   };
@@ -612,7 +669,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           onFocusCapture={() => { lastPaneRef.current = "list"; }}
           className={covered ? "hidden" : split ? "h-full w-[clamp(300px,36%,400px)] shrink-0 border-r border-border" : "min-h-0 min-w-0 flex-1"}>
         <InboxListScreen
-          onBack={firstPageBack} launcher={canvas?.launcher ?? false}
+          onBack={firstPageBack} launcher={canvas.launcher}
           account={account === 0 ? undefined : mail.email(account)}
           folder={folderNames[folder]}
           unavailable={!state.searchable}
@@ -620,29 +677,19 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
             const event = { type: "chooseFolder", folder: folderOf[name] } as const;
             if (can(event)) {
               setSelection(undefined);
-              setTyped(undefined);
               void send(event);
             }
           } : undefined}
-          searching={searching} search={typedHere ?? query}
+          searching={searching} search={query}
           onOpenSearch={canOpenSearch && can({ type: "openSearch" }) ? () => {
             finishSelection();
-            setTyped({ text: query, over: query, folder: folderKey });
             void send({ type: "openSearch" });
           } : undefined}
-          onCloseSearch={() => { setTyped(undefined); if (can({ type: "closeSearch" })) void send({ type: "closeSearch" }); }}
-          onSearchChange={(text) => {
-            if (text === "" && can(clearSearch)) {
-              setTyped({ text, over: "", folder: folderKey });
-              void send(clearSearch);
-            } else setTyped({ text, over: query, folder: folderKey });
-          }}
+          onCloseSearch={() => { if (can({ type: "closeSearch" })) void send({ type: "closeSearch" }); }}
+          onSearchChange={(text) => { if (text === "" && can(clearSearch)) void send(clearSearch); }}
           onSearch={canSearch ? (text) => {
             const event = { type: "search", query: text } as const;
-            if (can(event)) {
-              setTyped(undefined);
-              void send(event);
-            }
+            if (can(event)) void send(event);
           } : kind === "signedOut" && signIn ? (text) => {
             if (text !== "") signIn();
           } : undefined}

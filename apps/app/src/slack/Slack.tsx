@@ -27,12 +27,17 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
+  dateFormat,
 } from "@repo/ui";
-import type { SlackConversationView, SlackDraftView, SlackMessageView, SlackScreenEvent, SlackSection } from "@elizaos/plugin-slack-client";
+import {
+  slackScreenEnabled,
+  type SlackConversationView, type SlackDraftView, type SlackMessageView, type SlackScreen, type SlackScreenEvent, type SlackSection,
+} from "@elizaos/plugin-slack-client";
 import type { ManagedRuntime } from "effect";
 import { Bell, BellOff, Ellipsis, Hash, LogOut, MessageSquare, Plus, SquarePen } from "lucide-react";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { backButton, messagingComposerClearance } from "../messaging/back.tsx";
+import { useStore } from "../runtime/ui.tsx";
 import { SlackDesk, type SlackShown, sectionCounts } from "./desk.vibe";
 
 /** The runtime the Slack screen reads: the Slack desk Alpha keeps from launch. */
@@ -74,9 +79,11 @@ const kinds: Readonly<Record<SlackConversationView["kind"], ConversationKind>> =
   channel: "channel-public", private: "channel-private", direct: "direct", group: "group",
 };
 
+const clock = dateFormat({ hour: "2-digit", minute: "2-digit" });
+
 function timeOf(ts: string): string {
   const seconds = Number(ts);
-  return Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  return Number.isFinite(seconds) && seconds > 0 ? clock.format(seconds * 1000) : "";
 }
 
 function titleOf(conversation: SlackConversationView | undefined): string {
@@ -90,8 +97,7 @@ function oldestFirst(messages: readonly SlackMessageView[]): readonly SlackMessa
 
 function useDesk(runtime: SlackRuntime): { desk: Desk; shown: SlackShown } {
   const desk = useMemo(() => runtime.runSync(SlackDesk), [runtime]);
-  const shown = useSyncExternalStore(desk.shown.subscribe, desk.shown.snapshot, desk.shown.snapshot);
-  return { desk, shown };
+  return { desk, shown: useStore(desk.shown) };
 }
 
 function run(runtime: SlackRuntime, work: (desk: Desk) => ReturnType<Desk["look"]>): void {
@@ -180,7 +186,10 @@ function NewMessage({ runtime, shown, open, onClose }: { runtime: SlackRuntime; 
   );
 }
 
-function Timeline({ runtime, desk, messages, isThread, onEdit }: { runtime: SlackRuntime; desk: Desk; messages: readonly SlackMessageView[]; isThread: boolean; onEdit: (message: SlackMessageView) => void }) {
+/** A conversation's or thread's messages, as the screen machine's `screen` allows acting on them; typing in the composer draws none of it again. */
+const Timeline = memo(function Timeline({ runtime, desk, screen, messages, isThread, onEdit }: {
+  runtime: SlackRuntime; desk: Desk; screen: SlackScreen; messages: readonly SlackMessageView[]; isThread: boolean; onEdit: (message: SlackMessageView) => void;
+}) {
   const [removing, setRemoving] = useState<string | undefined>(undefined);
   const ordered = oldestFirst(messages);
   return (
@@ -204,11 +213,11 @@ function Timeline({ runtime, desk, messages, isThread, onEdit }: { runtime: Slac
             time={timeOf(message.ts)}
             body={message.text}
             edited={message.edited}
-            onReply={!isThread && desk.can(opens) ? () => run(runtime, (d) => d.act(opens)) : undefined}
+            onReply={!isThread && slackScreenEnabled(screen, opens) ? () => run(runtime, (d) => d.act(opens)) : undefined}
             onReact={reactWith}
             onEdit={message.own ? () => onEdit(message) : undefined}
             onDelete={message.own ? () => setRemoving(message.ts) : undefined}
-            thread={!isThread && message.replyCount > 0 && desk.can(opens)
+            thread={!isThread && message.replyCount > 0 && slackScreenEnabled(screen, opens)
               ? { replyCount: message.replyCount, lastReplyTime: message.latestReply ? timeOf(message.latestReply) : undefined, onOpen: () => run(runtime, (d) => d.act(opens)) }
               : undefined}
             reactions={message.reactions.length > 0 ? (
@@ -236,7 +245,7 @@ function Timeline({ runtime, desk, messages, isThread, onEdit }: { runtime: Slac
       </ConfirmDialog>
     </div>
   );
-}
+});
 
 function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: Desk; shown: SlackShown }) {
   const [draft, setDraft] = useState("");
@@ -249,6 +258,7 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
   const loading = isThread ? screen.repliesLoading : screen.historyLoading;
   const closing: SlackScreenEvent = isThread ? { type: "closeThread" } : { type: "closeConversation" };
   const sendable = draft.trim() !== "" && (editing !== undefined || desk.can({ type: "send" }));
+  const startEdit = useCallback((message: SlackMessageView) => { setEditing({ ts: message.ts, original: message.text }); setDraft(message.text); }, []);
   return (
     <div className="flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground">
       <AppHeader
@@ -285,7 +295,7 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
         ) : messages.length === 0 ? (
           <EmptyState title={isThread ? "No replies yet" : "No messages yet"} icon={<MessageSquare />} />
         ) : (
-          <Timeline runtime={runtime} desk={desk} messages={messages} isThread={isThread} onEdit={(message) => { setEditing({ ts: message.ts, original: message.text }); setDraft(message.text); }} />
+          <Timeline runtime={runtime} desk={desk} screen={screen} messages={messages} isThread={isThread} onEdit={startEdit} />
         )}
       </main>
       <ChatComposer
@@ -314,6 +324,22 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
     </div>
   );
 }
+
+/** One conversation of the list, drawn again only when it or whether it may be opened changes, not on each keystroke in the search. */
+const ConversationEntry = memo(function ConversationEntry({ runtime, conversation, channel, selectable }: {
+  runtime: SlackRuntime; conversation: SlackConversationView; channel: number; selectable: boolean;
+}) {
+  return (
+    <ConversationRow
+      title={titleOf(conversation)}
+      kind={kinds[conversation.kind]}
+      muted={conversation.muted}
+      unreadCount={conversation.unread}
+      mentionCount={conversation.mentions}
+      onSelect={selectable ? () => run(runtime, (d) => d.act({ type: "openConversation", channel })) : undefined}
+    />
+  );
+});
 
 function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; desk: Desk; shown: SlackShown; onBack?: (() => void) | undefined }) {
   const [switching, setSwitching] = useState(false);
@@ -396,16 +422,14 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
       ) : (
         <div className="flex flex-col gap-1">
           {shown.conversations.map((conversation) => {
-            const opens: SlackScreenEvent = { type: "openConversation", channel: desk.numberOf("channel", conversation.id) };
+            const channel = desk.numberOf("channel", conversation.id);
             return (
-              <ConversationRow
+              <ConversationEntry
                 key={conversation.id}
-                title={titleOf(conversation)}
-                kind={kinds[conversation.kind]}
-                muted={conversation.muted}
-                unreadCount={conversation.unread}
-                mentionCount={conversation.mentions}
-                onSelect={desk.can(opens) ? () => run(runtime, (d) => d.act(opens)) : undefined}
+                runtime={runtime}
+                conversation={conversation}
+                channel={channel}
+                selectable={desk.can({ type: "openConversation", channel })}
               />
             );
           })}

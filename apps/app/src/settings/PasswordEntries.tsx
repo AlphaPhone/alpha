@@ -3,7 +3,7 @@ import { Banner, Button, ConfirmDialog, ListGroup, ListRow, Menu, MenuContent, M
 import { ChevronRight, Clipboard, Ellipsis, Eye, Globe, LockKeyhole, Trash2, UnlockKeyhole } from "lucide-react";
 import { useMemo } from "react";
 import { useMachine as useFacts } from "../../gen/app__settings__facts.react.ts";
-import { useTimed } from "../runtime/ui.tsx";
+import { useTimed, useTyped } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import type { SettingsRuntime } from "./Settings.tsx";
 
@@ -21,6 +21,10 @@ export function PasswordEntries({ runtime }: { runtime: SettingsRuntime }) {
     return !asked ? sorted : sorted.filter(({ label, username, terms }) =>
       [label, username, ...terms].some((one) => one.toLowerCase().includes(asked)));
   }, [rows, query]);
+  const [typed, search] = useTyped(query, (value) => {
+    const asked = { type: "vaultSearch", query: value } as const;
+    return can(asked) ? send(asked) : undefined;
+  });
 
   if (!vault) return null;
   const unlock = { type: "vaultUnlock" } as const;
@@ -50,12 +54,7 @@ export function PasswordEntries({ runtime }: { runtime: SettingsRuntime }) {
       {ready ? (
         <>
           <div className="flex items-center gap-2">
-            <SearchField aria-label="Search passwords" placeholder="Search passwords" className="min-w-0 flex-1" value={query}
-              onValueChange={(value) => {
-                const search = { type: "vaultSearch", query: value } as const;
-                if (can(search)) void send(search);
-              }}
-            />
+            <SearchField aria-label="Search passwords" placeholder="Search passwords" className="min-w-0 flex-1" value={typed} onValueChange={search} />
             <Button onClick={() => void send(create)}>Add password</Button>
           </div>
           <ListGroup>
