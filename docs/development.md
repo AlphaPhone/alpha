@@ -274,12 +274,13 @@ after the VM is gone. Repeating it on an already-cleaned bake succeeds.
 )
 ```
 
-For the transition tracked in [#2148](https://github.com/AlphaPhone/alpha/issues/2148),
-apply the independently saved and reviewed 29-addition bootstrap plan first.
-Then plan the merged release infrastructure again and review the four additions
-for the read-only OS publisher. The current identity provider rejects OS
-publication until that identity and its bindings exist. Its grant permits
-object reads only for the required production release files.
+The Pixel project has the build, signing and read-only download publisher
+identities from [the GCP bootstrap](https://github.com/AlphaPhone/alpha/issues/672).
+On a handoff workstation, run `terraform plan` with the enrolled image name
+against the existing backend to see any outstanding changes. The publisher's
+GitHub identity is restricted to the main OS publication workflow in the
+protected `release` environment. Its storage grant permits reads of the
+delivered APK, signed OTA, fastboot image and public AVB key.
 
 **For each release**, promote the reviewed source to `main` and use the
 [launcher release procedure](../CONTRIBUTING.md#releasing).
