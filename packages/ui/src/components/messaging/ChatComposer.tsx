@@ -93,7 +93,7 @@ export type ChatComposerProps = Omit<ComponentProps<"div">, "children" | "onChan
 };
 
 /**
- * Unified single-bar messaging composer with AP-16 target swap (Alpha mark / chat avatar), optional reply or edit
+ * Unified single-bar messaging composer with target swap (Alpha mark / chat avatar), optional reply or edit
  * context strip, optional Slack channel broadcast toggle, auto-growing `Textarea`, Send or Mic control, and a dashed
  * staged Ask Alpha draft review bubble.
  */
