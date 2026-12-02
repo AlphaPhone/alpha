@@ -72,15 +72,13 @@ export interface Seen {
   readonly credited: View | undefined
   /** How many times "Use my location" asked the map to show the phone. */
   readonly showings: number
-  /** Whether Cloud Maps refused tiles or requests because the account has insufficient credits. */
-  readonly insufficientCredits: boolean
 }
 
 const maxCached = 12
 const maxCachedTiles = 4
 
 const empty = (): Seen => ({
-  spots: new Map(), results: [], origins: [], ways: new Map(), here: undefined, coverages: new Map(), view: undefined, credited: undefined, showings: 0, insufficientCredits: false,
+  spots: new Map(), results: [], origins: [], ways: new Map(), here: undefined, coverages: new Map(), view: undefined, credited: undefined, showings: 0,
 })
 
 // spec/app/maps/places.md, "A saved place keeps its name, its coordinates and the provider's identity of it, and nothing else"
@@ -133,7 +131,6 @@ export service Atlas {
   readonly showMe: () => void
   readonly covered: (ticket: number, coverage: Coverage) => void
   readonly coverage: (ticket: number) => Coverage | undefined
-  readonly setInsufficientCredits: (needed: boolean) => void
   readonly putTile: (key: string, bytes: Uint8Array) => void
   readonly takeTile: (key: string) => Uint8Array | undefined
   readonly viewed: (view: View) => void
@@ -211,9 +208,6 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
       shelf.update((current) => ({ ...current, coverages: boundedMap(current.coverages, ticket, coverage, maxCached) }))
     },
     coverage: (ticket: number): Coverage | undefined => shelf.get().coverages.get(ticket),
-    setInsufficientCredits(needed: boolean): void {
-      if (shelf.get().insufficientCredits !== needed) change({ insufficientCredits: needed })
-    },
     putTile(key: string, bytes: Uint8Array): void {
       tiles.delete(key)
       while (tiles.size >= maxCachedTiles) {

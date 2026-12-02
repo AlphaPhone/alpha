@@ -409,18 +409,15 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const hideFloatingForSheet = sheetCrowdsFloating(now, state.sheet, numericFloat, visible);
   const backToEvent = (now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" });
   const showSaved = now === "Browse" && saved.length > 0;
-  const creditsNotice = "Add Alpha Cloud credits";
-  const needsCredits = seen.insufficientCredits && (state.link.unoffered || holding(state.link));
-  const retryConnect = (state.link.coverage.status === "Failed" || (state.link.unoffered && seen.insufficientCredits)) && !holding(state.link) && can({ type: "connect" });
+  const retryConnect = state.link.coverage.status === "Failed" && !holding(state.link) && can({ type: "connect" });
   // spec/app/maps/index.md, "Story: Use my location": every state Maps reports stands in one card under the search field, as on develop.
   const said: string[] = [
     ...(disclosing ? ["Maps uses your location for positioning and routing. Your agent isn't told your location."] : []),
-    ...(needsCredits ? [creditsNotice] : []),
-    ...(state.link.unoffered && !seen.insufficientCredits ? ["Maps unavailable"] : []),
+    ...(state.link.unoffered ? ["Maps unavailable"] : []),
     ...(retryMap ? ["Map render failed"] : []),
     ...(refused ? ["Location permission needed"] : []),
     ...(state.link.coverage.status === "Failed" && !holding(state.link) ? ["Maps unreachable"] : []),
-    ...(holding(state.link) && !seen.insufficientCredits ? [waitNotice(state.link.wait, state.link.held)] : []),
+    ...(holding(state.link) ? [waitNotice(state.link.wait, state.link.held)] : []),
     ...(state.link.known && state.link.account === 0 ? ["Sign in required"] : []),
     ...(state.missedFix ? ["No location fix"] : []),
     ...(!state.keepable ? ["Couldn't load saved places"] : []),
