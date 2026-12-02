@@ -12,7 +12,7 @@ public final class SiteSearch {
   public static final int MAX_QUERY = 512;
 
   private static final String FIELDS =
-      "input[type=search],input[role=searchbox],textarea[role=searchbox],[role=search] input:not([type=hidden]),"
+      "input[type=search],input[role=searchbox],textarea[role=searchbox],[role=search] input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]):not([type=checkbox]):not([type=radio]):not([type=file]),"
           + "[role=search] textarea,input[name=q],textarea[name=q],input[name=search],input[name=query],"
           + "input[name=s],input[name=k],input[name=search_query],input[name=field-keywords],"
           + "input[aria-label*=earch i],textarea[aria-label*=earch i],input[placeholder*=earch i]";
@@ -39,8 +39,21 @@ public final class SiteSearch {
   public static String script(String query) {
     return "(function(q){"
         + "var all=document.querySelectorAll(" + literal(FIELDS) + "),field=null;"
+        + "var textTypes=/^(?:|text|search|email|url|tel|number)$/i;"
+        + "function shown(e){"
+        + "if(e.closest&&e.closest('[aria-hidden=\"true\"],[hidden],[inert]'))return false;"
+        + "if(typeof window!=='undefined'&&window.getComputedStyle){"
+        + "var cs=window.getComputedStyle(e);if(cs&&(cs.display==='none'||cs.visibility==='hidden'))return false;}"
+        + "if(e.getBoundingClientRect){var r=e.getBoundingClientRect();if(r.width<=0||r.height<=0)return false;}"
+        + "return true;}"
         + "for(var i=0;i<all.length;i++){var e=all[i];"
-        + "if(e.disabled||e.readOnly||e.type==='hidden'||e.type==='password')continue;field=e;break;}"
+        + "if(e.disabled||e.readOnly)continue;"
+        + "if(e.tagName!=='TEXTAREA'&&!textTypes.test(e.type||''))continue;"
+        + "if(/password|one-time-code|cc-number|cc-csc|cc-exp/i.test(e.getAttribute('autocomplete')||''))continue;"
+        + "if(e.closest&&e.closest('[data-secret]'))continue;"
+        + "if(e.form&&e.form.querySelector('input[type=password]'))continue;"
+        + "if(!shown(e))continue;"
+        + "field=e;break;}"
         + "if(!field)return document.readyState==='complete'?" + literal(MISSING) + ":" + literal(LOADING) + ";"
         + "var proto=field instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
         + "Object.getOwnPropertyDescriptor(proto,'value').set.call(field,q);"

@@ -207,7 +207,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
   return plugin<BrowserTabHostPlugin & {
     openFailedPage(options: BrowserPageGuard): Promise<void>;
     pageContext(options: BrowserPageGuard): Promise<Record<string, unknown>>;
-    searchSite(options: { readonly session: string; readonly id: string; readonly query: string }): Promise<{ readonly submitted: boolean; readonly ready: boolean }>;
+    searchSite(options: { readonly session: string; readonly id: string; readonly query: string; readonly url?: string; readonly navigation?: string }): Promise<{ readonly submitted: boolean; readonly ready: boolean }>;
     setDesktopSite(options: { readonly session: string; readonly id: string; readonly enabled: boolean }): Promise<BrowserTabState>;
   }, TabEvents>((emit, onUnplug) => {
     let session = "";
@@ -454,6 +454,9 @@ export function alphaBrowser(world: BrowserScene): Faked {
         world.calls.push("searchSite");
         const url = tab.history[tab.at];
         if (tab.private || !tab.committed || url === undefined || !url.startsWith("https://")) return Promise.reject(rejection("Browser page is not ready"));
+        if ((options.url !== undefined && options.url !== url) || (options.navigation !== undefined && options.navigation !== String(tab.navigation))) {
+          return Promise.reject(rejection("Browser page changed"));
+        }
         const answer = world.siteSearch === undefined ? `${new URL(url).origin}/search?q=${encodeURIComponent(options.query)}` : world.siteSearch(url, options.query);
         if (answer === undefined) return Promise.resolve({ submitted: false, ready: !tab.loading });
         go(tab, answer);

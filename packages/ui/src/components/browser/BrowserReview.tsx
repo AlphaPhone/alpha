@@ -37,7 +37,7 @@ export function BrowserReview({ open, title, children, confirmLabel, cancelLabel
           </section>
           <footer className="flex shrink-0 flex-wrap gap-2 border-t border-border px-4 py-3">
             <AlertDialogPrimitive.Cancel className={action}>{cancelLabel}</AlertDialogPrimitive.Cancel>
-            <button type="button" className={cn(action, destructive && "border-current font-bold")} onClick={onConfirm}>{confirmLabel}</button>
+            <button type="button" data-consequence={destructive ? "destructive" : "outward"} className={cn(action, destructive && "border-current font-bold")} onClick={onConfirm}>{confirmLabel}</button>
           </footer>
         </AlertDialogPrimitive.Content>
       </AlertDialogPrimitive.Portal>

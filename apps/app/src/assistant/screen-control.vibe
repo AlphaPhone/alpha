@@ -2,7 +2,7 @@
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenDescription } from "@elizaos/agent"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
 import { describesScreen, screenStepAllowed, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
-import { describeScreen, fillElement, frontDocument, pressElement, screenWithheld, seeScreen, type SeenControl } from "./screen-dom.ts"
+import { describeScreen, fillElement, frontDocument, frontShellPage, isScreenTargetProtected, pressElement, screenWithheld, seeScreen, type SeenControl } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -11,6 +11,7 @@ export type ScreenRun = ReturnType<typeof screenControlRun>
 
 const refused = { kind: "refused", code: NOT_DISPATCHED } as const
 const settleMillis = 150
+const describedByPage = new WeakMap<Element, { readonly view: string; readonly revision: number; readonly described: boolean }>()
 
 export function isScreenOperation(operation: DeviceOperation): operation is ScreenOperation {
   return operation.type === "screen_press" || operation.type === "screen_fill"
@@ -28,9 +29,19 @@ function shownAs(view: string): ScreenView {
 /** What a told turn sent now tells the agent the view in front draws, bound to the observation's `view` and `revision`; nothing from a sensitive or withheld view. */
 export function screenShown(view: string, revision: number, sensitive: boolean, told: boolean): ScreenDescription | undefined {
   const page = frontDocument()
-  if (page === undefined || !describesScreen(told, sensitive, shownAs(view), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
-  const seen = seeScreen(page)
-  return seen === undefined ? undefined : describeScreen(seen, view, revision)
+  const shellPage = page === undefined ? undefined : frontShellPage(page)
+  const allowed = page !== undefined && describesScreen(told, sensitive, shownAs(view), { takes: told, declaresLocation: false, declaresPage: false })
+  const seen = allowed ? seeScreen(page) : undefined
+  const result = seen === undefined ? undefined : describeScreen(seen, view, revision)
+  if (shellPage !== undefined) describedByPage.set(shellPage, { view: view.toLowerCase(), revision, described: result !== undefined })
+  return result
+}
+
+function describedAllows(liveView: string): boolean {
+  const page = frontDocument()
+  const shellPage = page === undefined ? undefined : frontShellPage(page)
+  const bound = shellPage === undefined ? undefined : describedByPage.get(shellPage)
+  return bound === undefined || (bound.described && bound.view === liveView)
 }
 
 function named(operation: ScreenOperation): SeenControl | undefined {
@@ -54,13 +65,16 @@ export function screenWords(operation: ScreenOperation): { readonly title: strin
     : { title: `Press “${operation.label}”`, detail: "Alpha presses this control on the screen in front for you." }
 }
 
-/** Presses or fills the one control `operation` names in the view in front, while the owner's request is still `current`: never on a sensitive or withheld view, and a consequential control only when `reviewed`. */
-export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: boolean) {
+/** Presses or fills the one control `operation` names in the view in front, while the owner's request is still `current`: never on a sensitive or withheld view, never after a view change from the described view, and a consequential control only when `reviewed`. */
+export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: boolean, expectedView?: string) {
   const { context } = try (try Conversation).get()
   const still = tryPromise(current) catch () => false
-  if (!screenStepAllowed(context.sensitive, shownAs(viewNamed(context.showing)), still)) return refused
+  const liveView = viewNamed(context.showing)
+  if (!screenStepAllowed(context.sensitive, shownAs(liveView), still)) return refused
+  if (expectedView !== undefined && liveView !== expectedView.toLowerCase()) return refused
+  if (!describedAllows(liveView)) return refused
   const target = named(operation)
-  if (target === undefined || screenControlRun(target.control, reviewed) !== "ControlRunsNow") return refused
+  if (target === undefined || isScreenTargetProtected(target.element) || screenControlRun(target.control, reviewed) !== "ControlRunsNow") return refused
   if (operation.type === "screen_fill") {
     if (!fillElement(target.element, operation.value)) return refused
   } else {

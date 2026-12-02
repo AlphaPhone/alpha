@@ -1,5 +1,6 @@
 // spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time"; spec/app/browser/index.md, "The agent searches, opens, switches, lists and closes tabs and moves through a tab's pages only as the owner's own taps would"; spec/app/browser/index.md, "The agent gives its tab up when it is done"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/shell/index.md, "A page the agent opens in Browser lowers Ask Alpha to its bar"
 import type { DeviceOperation } from "@elizaos/agent"
+import { sensitiveReadingUrl } from "@elizaos/os-bridges"
 import * as Tabs from "../../gen/app__browser.effect.vibe"
 import * as Address from "../../gen/app__browser__address.effect.vibe"
 import { Machine as Shell, canAgentShowPage, showing } from "../../gen/app__shell.effect.vibe"
@@ -208,16 +209,22 @@ const siteTries = 20
 const siteRetry = 600
 const siteSearched = Schema.decodeUnknownOption(Schema.Struct({ submitted: Schema.Boolean, ready: Schema.Boolean }))
 
-/** Whether the page of `tab` took `query` in its own search field and submitted it, asked again while the page is still loading its document, `siteTries` times at most. */
+/** Whether the page of `tab` took `query` in its own search field and submitted it, asked again while the page is still loading its document, `siteTries` times at most. Refuses sensitive pages and guards each call with the committed URL and navigation. */
 effect function submittedInPage(tab: number, query: string): boolean!!(TabHost | Pages) {
+  const host = try TabHost
   for (let attempt = 0; attempt < siteTries; attempt += 1) {
     const page = try pageOf(tab)
     if (page.phase === "Failed" || page.phase === "Stopped") return false
     if (page.phase === "Shown") {
-      const answer = try Effect.orElseSucceed(hosted("searchSite", (plugin, session) => plugin.searchSite({ session, id: idOf(tab), query })), (): unknown => undefined)
-      const read = Option.getOrUndefined(siteSearched(answer))
-      if (read?.submitted === true) return true
-      if (read?.ready === true) return false
+      const binding = host.session.pageBinding(idOf(tab), { https: true })
+      if (binding !== undefined) {
+        if (sensitiveReadingUrl(binding.url)) return false
+        const guard = host.session.guard(binding)
+        const answer = try Effect.orElseSucceed(hosted("searchSite", (plugin) => plugin.searchSite({ ...guard, query })), (): unknown => undefined)
+        const read = Option.getOrUndefined(siteSearched(answer))
+        if (read?.submitted === true) return true
+        if (read?.ready === true) return false
+      }
     }
     try sleep(siteRetry)
   }
