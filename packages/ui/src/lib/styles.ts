@@ -26,16 +26,34 @@ export const floatingRow = cn(
 );
 
 /** The dimmed page behind a dialog or a sheet: it dims at once, without a fade, as v119's scrims do (phone.css:1165, automations.css:70, template.html:114). */
-export const overlay = cn("fixed inset-0 bg-foreground/18 dark:bg-background/55");
+export const overlay = cn("fixed inset-0 overflow-hidden overscroll-contain bg-foreground/18 in-data-[alpha-portal-root]:absolute dark:bg-background/55");
 
 /** The panel of a dialog: a card held over the foot of the dimmed page, clear of Ask Alpha, as develop's are. */
-export const dialogPanel = cn("fixed inset-x-4 bottom-30 z-dialog mx-auto flex max-h-[min(75dvh,calc(var(--alpha-viewport-height,100dvh)-2rem))] max-w-sm flex-col gap-3 overflow-y-auto rounded-sheet border border-border/60 bg-popover px-5 pt-5.5 pb-6 text-popover-foreground shadow-md outline-none motion-safe:animate-rise dark:border-border");
+export const dialogPanel = cn(
+  "fixed inset-x-4 bottom-30 z-dialog mx-auto flex max-h-[min(75dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(34)))] max-w-sm flex-col gap-3 overflow-y-auto overscroll-contain scroll-pb-4 rounded-sheet border border-border/60 bg-popover px-5 pt-5.5 pb-6 text-popover-foreground shadow-md outline-none motion-safe:animate-rise dark:border-border",
+  "in-data-[alpha-portal-root]:absolute",
+);
+
+/** Dialog placement and height adjustments while the software keyboard covers the page. */
+export const dialogKeyboard = cn(
+  "in-data-[alpha-covered]:bottom-4 in-data-[alpha-covered]:max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(8))]",
+  "in-data-[alpha-native-keyboard=true]:bottom-4 in-data-[alpha-native-keyboard=true]:max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(8))]",
+);
 
 /** While Ask Alpha is drawn, a sheet and its dimming stop 108px above the foot, as develop's do, so Ask Alpha shows below them. */
-export const aboveDock = "in-[body:has([data-alpha-assistant-host]:not([hidden])>[data-alpha-detent])]:bottom-27";
+export const aboveDock = "in-[html:not([data-alpha-covered]):not([data-alpha-native-keyboard=true]):not([data-alpha-field-keyboard]):not([data-alpha-covers-assistant])_body:has([data-alpha-assistant-host]:not([hidden])>[data-alpha-detent])]:bottom-27";
 
 /** The panel of a sheet: it rises from the foot of the dimmed page with rounded top corners; add `aboveDock` to stop it above Ask Alpha. */
-export const sheetPanel = cn("fixed inset-x-0 bottom-0 z-sheet mx-auto flex max-h-[min(85dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(35)))] max-w-xl flex-col rounded-t-sheet outline-none motion-safe:animate-rise");
+export const sheetPanel = cn(
+  "fixed inset-x-0 bottom-0 z-sheet mx-auto flex max-h-[min(85dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(35)))] max-w-xl flex-col overscroll-contain rounded-t-sheet outline-none motion-safe:animate-rise",
+  "in-data-[alpha-portal-root]:absolute",
+);
+
+/** Sheet height adjustments while the software keyboard covers the page and the sheet rests flush above it. */
+export const sheetKeyboard = cn(
+  "in-data-[alpha-covered]:max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(4))]",
+  "in-data-[alpha-native-keyboard=true]:max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(4))]",
+);
 
 /** The grab handle at the top of a sheet, drawn before its content so it adds nothing to the content's layout; decorative. */
 export const sheetHandle = cn("before:absolute before:top-3 before:left-1/2 before:h-1 before:w-10 before:-translate-x-1/2 before:rounded-full before:bg-muted-foreground/40");
