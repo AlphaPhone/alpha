@@ -7,7 +7,7 @@ import { scanBack } from "../files/scan.vibe"
 import * as Assistant from "../../gen/app__photos__agent.effect.vibe"
 
 // spec/app/photos/viewer.md, "Back from a Camera capture returns to Camera"
-export function returnsToCamera(view: Viewer.Viewer, shell: Shell.Shell): boolean {
+function returnsToCamera(view: Viewer.Viewer, shell: Shell.Shell): boolean {
   return Viewer.cameraBack(view) && cameraBehind(shell)
 }
 
