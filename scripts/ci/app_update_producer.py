@@ -404,6 +404,30 @@ def release_job(run, name, conclusion):
     return found[0]
 
 
+def published_artifact_record(job, action):
+    pattern = {
+        "download": r"- release-delivery-([1-9]\d*)-([1-9]\d*) "
+                    r"\(ID: ([1-9]\d*), Size: [0-9]+, Expected Digest: (sha256:[0-9a-f]{64})\)",
+        "upload": r"Artifact release-ledger\.zip successfully finalized\. Artifact ID ([1-9]\d*)",
+    }[action]
+    records = []
+    for step in job["steps"]:
+        if (step["status"] != "completed" or step["conclusion"] != "success" or
+                not re.fullmatch(rf"Run actions/{action}-artifact@[\w.-]+", step["name"])):
+            continue
+        number = step["number"]
+        require(type(number) is int and number > 0, "Invalid artifact step number")
+        endpoint = f"repos/{REPOSITORY}/actions/jobs/{job['id']}/steps/{number}/logs"
+        log = subprocess.run(["gh", "api", "-H", "X-GitHub-Api-Version: 2026-03-10", endpoint],
+                             check=True, capture_output=True, timeout=90).stdout
+        for line in log.decode("utf-8-sig").splitlines():
+            match = re.fullmatch(r"[0-9T:.Z-]+ " + pattern, line)
+            if match:
+                records.append(match.groups())
+    require(len(records) == 1, f"Expected one original {action}-artifact record in the completed step logs")
+    return records[0]
+
+
 def release_artifact(run, artifact_id, name, members, expected_digest=None):
     endpoint = f"repos/{REPOSITORY}/actions/artifacts/{artifact_id}"
     meta = gh_json(endpoint)
@@ -448,18 +472,12 @@ def publication_inputs(run_id, attempt, directory):
     approvals = gh_json(f"repos/{REPOSITORY}/actions/runs/{run_id}/approvals")
     require(any(a["state"] == "approved" and any(e["name"] == "release" for e in a["environments"])
                 for a in approvals), "Original protected release approval is missing")
-    log = subprocess.run(["gh", "run", "view", "--repo", REPOSITORY, "--job", str(job["id"]), "--log"],
-                         check=True, capture_output=True, text=True, timeout=180).stdout
-    step = r"^publish\tRun actions/{}-artifact@[\w.-]+\t[0-9T:.Z-]+ "
-    delivery_ids = re.findall(step.format("download") + r"- release-delivery-([1-9]\d*)-([1-9]\d*) "
-                              r"\(ID: ([1-9]\d*), Size: [0-9]+, Expected Digest: (sha256:[0-9a-f]{64})\)$", log, re.M)
-    ledger_ids = re.findall(step.format("upload") + r"Artifact release-ledger\.zip successfully finalized\. Artifact ID ([1-9]\d*)$", log, re.M)
-    require(len(delivery_ids) == len(ledger_ids) == 1, "Expected one original consumed delivery and one archived ledger")
-    delivery_id, delivery_attempt, artifact_id, digest = delivery_ids[0]
+    delivery_id, delivery_attempt, artifact_id, digest = published_artifact_record(job, "download")
+    ledger_id, = published_artifact_record(job, "upload")
     delivery = launcher_run(delivery_id, delivery_attempt, "workflow_dispatch")
     release_job(delivery, "deliver", "success")
     release_ancestor(delivery["head_sha"], original["head_sha"])
-    ledger, publication_pin = release_artifact(original, ledger_ids[0], "release-ledger",
+    ledger, publication_pin = release_artifact(original, ledger_id, "release-ledger",
                                                ["run.json", "upstream.json", "alpha-update-stable.json"])
     signed, delivery_pin = release_artifact(delivery, artifact_id, f"release-delivery-{delivery_id}-{delivery_attempt}",
                                             ["run.json", "upstream.json", "receipt.json", "private-storage-receipt.json"], digest)
