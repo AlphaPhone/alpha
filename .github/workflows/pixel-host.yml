@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       snapshot:
-        description: A new reviewed AOSP input snapshot's name, when the Pixel source lock moved (otherwise the newest host image's inputs are kept)
+        description: Explicit alternate snapshot name (otherwise use the reviewed inputs.json)
         required: false
         type: string
       snapshot_id:

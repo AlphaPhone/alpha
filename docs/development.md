@@ -171,8 +171,9 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
    A reviewer with the receipt can use `gcloud storage cp 'gs://BUCKET/OBJECT#GENERATION' FILE`
    and compare the downloaded file against the receipt SHA-256.
 2. Prepare a private, reviewed **input snapshot** in the Alpha project whenever the Pixel
-   source lock (`sourceLock` in `apps/app/aosp/pixel10a-release.json`) moves, and dispatch
-   the host workflow on `main` with its name and ID, the OTA tools' SHA-256 and an Ubuntu
+   source lock (`sourceLock` in `apps/app/aosp/pixel10a-release.json`) moves. Record the
+   new lock, snapshot name and ID, OTA tools' SHA-256 and Ubuntu coordinates in the reviewed
+   [host inputs](../infra/pixel-release/image/inputs.json). Use an Ubuntu
    24.04 amd64 image name and ID from `ubuntu-os-cloud`. This is the one step a person
    takes. The bake mounts the whole disk device directly. Use an ext4 filesystem starting
    at byte zero on a dedicated data disk, with `aosp/` and `otatools.zip` at its root. The
@@ -205,10 +206,9 @@ the key's first 40 hex digits, and its description ends with the whole key. A `R
 image with that key is reused; otherwise a bake VM on the bake network clones the input
 snapshot read-only, installs the toolchain, builds `/srv/eliza` at the pin, fills the pnpm
 store for both lockfiles, verifies the snapshot against the SDK's physical-source lock, and
-proves an offline `guest.sh prepare` for each commit. Without new inputs from a dispatch,
-a bake keeps the Ubuntu image, snapshot and OTA tools of the newest image in the
-`alpha-pixel-release` family, and refuses with a request for a new snapshot when that
-image's source lock differs from `main`'s. The release jobs boot the resolved image by name,
+proves an offline `guest.sh prepare` for each commit. The default run reads the reviewed [host inputs](../infra/pixel-release/image/inputs.json)
+from its controller commit and checks the source lock against the product. A dispatch with
+all five explicit coordinates can exercise a new input set before its reviewed promotion. The release jobs boot the resolved image by name,
 check its numeric ID before and after allocation, and the signing job refuses a build made
 on any other image ID. Only one bake runs at a time; a bake keeps the three newest family
 images and any made in the last two days, and deletes older ones. Regular builds use a

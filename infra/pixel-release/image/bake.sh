@@ -41,21 +41,6 @@ publish() {
   emit image_id "$(jq -er .id <<< "$1")"
 }
 
-inherit() {
-  local previous alpha
-  previous=$(gcloud compute images describe-from-family "$family" --project="$project" --format=json)
-  [[ $(jq -er .description <<< "$previous") =~ ^Pixel\ release\ host:\ Alpha\ ([0-9a-f]{40}),\ source\ snapshot\ ([1-9][0-9]*),\ OTA\ tools\ ([0-9a-f]{64}) ]]
-  alpha=${BASH_REMATCH[1]} SNAPSHOT_ID=${BASH_REMATCH[2]} OTATOOLS_SHA256=${BASH_REMATCH[3]}
-  have "$alpha"
-  [[ "$(source_lock "$alpha")" == "$1" ]] || {
-    echo "The Pixel source lock moved since $(jq -er .name <<< "$previous"): prepare a new input snapshot and OTA tools, then dispatch pixel-host with them" >&2
-    exit 1
-  }
-  UBUNTU_IMAGE_ID=$(jq -er .sourceImageId <<< "$previous")
-  UBUNTU_IMAGE=$(jq -er '.sourceImage | split("/") | last' <<< "$previous")
-  SNAPSHOT=$(gcloud compute snapshots list --project="$project" --filter="id=$SNAPSHOT_ID" --format='value(name)')
-}
-
 resolve() {
   local commits lock sdk node pm recipe guest locks key image found
   test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -72,7 +57,19 @@ resolve() {
   recipe=$(git rev-parse "$GITHUB_SHA:infra/pixel-release/image")
   guest=$(git rev-parse "$GITHUB_SHA:.github/actions/pixel-vm/guest.sh")
   locks=$(for commit in "${commits[@]}"; do git rev-parse "$commit:pnpm-lock.yaml"; done | LC_ALL=C sort -u)
-  if [[ -z "${SNAPSHOT_ID:-}${SNAPSHOT:-}${OTATOOLS_SHA256:-}${UBUNTU_IMAGE:-}${UBUNTU_IMAGE_ID:-}" ]]; then inherit "$lock"; fi
+  if [[ -z "${SNAPSHOT_ID:-}${SNAPSHOT:-}${OTATOOLS_SHA256:-}${UBUNTU_IMAGE:-}${UBUNTU_IMAGE_ID:-}" ]]; then
+    local inputs
+    inputs=$(git show "$GITHUB_SHA:infra/pixel-release/image/inputs.json")
+    [[ "$(jq -er .sourceLockSha256 <<< "$inputs")" == "$lock" ]] || {
+      echo "Review the new Pixel physical source snapshot in infra/pixel-release/image/inputs.json" >&2
+      exit 1
+    }
+    UBUNTU_IMAGE=$(jq -er .ubuntu <<< "$inputs")
+    UBUNTU_IMAGE_ID=$(jq -er .ubuntuId <<< "$inputs")
+    SNAPSHOT=$(jq -er .snapshot <<< "$inputs")
+    SNAPSHOT_ID=$(jq -er .snapshotId <<< "$inputs")
+    OTATOOLS_SHA256=$(jq -er .tools <<< "$inputs")
+  fi
   [[ "$UBUNTU_IMAGE" =~ ^ubuntu-2404-[a-z0-9-]+$ && "$UBUNTU_IMAGE_ID" =~ ^[1-9][0-9]*$ ]]
   [[ "$SNAPSHOT" =~ ^[a-z][a-z0-9-]+$ && "$SNAPSHOT_ID" =~ ^[1-9][0-9]*$ && "$OTATOOLS_SHA256" =~ ^[0-9a-f]{64}$ ]]
   key=$(printf '%s\n' alpha-pixel-host/v1 "ubuntu $UBUNTU_IMAGE_ID" "snapshot $SNAPSHOT_ID" "otatools $OTATOOLS_SHA256" \
