@@ -1092,15 +1092,15 @@ describe("Maps in a browser", () => {
     const { alpha, runtime } = await openMaps(world, (s) => s.link.coverage.status === "Loaded" || s.link.coverage.status === "Failed");
 
     const failed = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
-    expect([failed.link.coverage.status, failed.link.provider, failed.link.google, failed.link.basemap, failed.link.held, world.maps.tiles]).toEqual(["Failed", 0, false, "World", 0, ["0/0/0"]]);
+    expect([failed.link.coverage.status, failed.link.provider, failed.link.google, failed.link.basemap, failed.link.held, world.maps.tiles]).toEqual(["Failed", 0, false, "World", 0, ["3/1/2"]]);
     expect(document.querySelector("[role=application]")).not.toBeNull();
 
     world.maps.tilesInsufficientCredits = false;
     await press("Retry");
     await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.link.google && s.link.basemap === "Cloud");
-    expect(world.maps.tiles).toEqual(["0/0/0", "0/0/0"]);
-    const cached = await runtime.runPromise(tile(0, 0, 0, new AbortController().signal));
-    expect([cached.byteLength > 0, world.maps.tiles]).toEqual([true, ["0/0/0", "0/0/0"]]);
+    expect(world.maps.tiles).toEqual(["3/1/2", "3/1/2"]);
+    const cached = await runtime.runPromise(tile(3, 1, 2, new AbortController().signal));
+    expect([cached.byteLength > 0, world.maps.tiles]).toEqual([true, ["3/1/2", "3/1/2"]]);
 
     world.maps.tilesInsufficientCredits = true;
     await expect(runtime.runPromise(tile(1, 1, 0, new AbortController().signal))).rejects.toThrow();

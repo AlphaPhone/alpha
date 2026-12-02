@@ -16,7 +16,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { type CloudClient, Cloud, Device, type LocationGrant as Grant, Location, Navigation, NetworkLocation, type Sighting } from "../platform/index.vibe"
 import { type Job, Time, answer, due, following, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
 import { Atlas, type AtlasStore, type Coverage, type Spot, type View, type Way, atlasLayer, withoutDetails } from "./atlas.vibe"
-import { type Point, coordinateOf, measured, meters, normalizeLng, pointOf } from "./geometry.ts"
+import { type Point, coordinateOf, measured, meters, normalizeLng, openingOf, pointOf, tileUnder } from "./geometry.ts"
 import { dropHandedQuery, handedQuery, offerHandedQuery, watchHandoff } from "./handoff.ts"
 
 type CloudPlace = Awaited<ReturnType<CloudClient["mapsPlacesSearch"]>>["places"][number]
@@ -124,10 +124,10 @@ effect function covered(ticket: number): Ev!!(Cloud | Time | Screen.Machine | At
     store.covered(ticket, found)
     if (!found.available) return { type: "answerCoverage", ticket, ok: true, covered: false, google: false, offer: noOffer }
     if (found.capabilities.map && found.tiles !== undefined) {
-      const z = Math.max(0, found.tiles.minZoom)
-      const probe: Awaited<ReturnType<CloudClient["mapsTile"]>>!Unanswered = tryPromise({ try: (signal) => client.mapsTile({ z, x: 0, y: 0 }, { signal }), catch: (cause) => new Unanswered({ cause }) })
+      const first = tileUnder(openingOf(store.snapshot().view, "raster"), found.tiles)
+      const probe: Awaited<ReturnType<CloudClient["mapsTile"]>>!Unanswered = tryPromise({ try: (signal) => client.mapsTile(first, { signal }), catch: (cause) => new Unanswered({ cause }) })
       const tile = try Effect.tapError(probe, (failure) => held(failure.cause, link.account))
-      store.putTile(`${z}/0/0`, tile.bytes)
+      store.putTile(`${first.z}/${first.x}/${first.y}`, tile.bytes)
     }
     return { type: "answerCoverage", ticket, ok: true, covered: found.capabilities.map, google: isGoogle(found), offer: offerOf(found) }
   } catch () => ({ type: "answerCoverage", ticket, ok: false, covered: false, google: false, offer: noOffer })

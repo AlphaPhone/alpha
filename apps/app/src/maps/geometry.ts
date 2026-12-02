@@ -102,3 +102,43 @@ export function pointOf(c: { readonly latitude: number; readonly longitude: numb
 export function degreesOf(p: Point): { lat: number; lng: number } {
   return { lat: p.lat / 1e6, lng: p.lng / 1e6 };
 }
+
+/** Where a map first stands: a point in degrees and a zoom. */
+export interface Opening {
+  readonly at: { readonly lat: number; readonly lng: number };
+  readonly zoom: number;
+}
+
+/** A view of the map in degrees, as the camera settled on it. */
+interface Bounds {
+  readonly north: number;
+  readonly south: number;
+  readonly east: number;
+  readonly west: number;
+  readonly zoom: number;
+}
+
+/** North America, as develop opens it, a little closer on the provider's raster tiles. */
+const firstOpenings = { raster: { at: { lat: 45, lng: -98 }, zoom: 2 }, vector: { at: { lat: 45, lng: -98 }, zoom: 2.4 } } as const;
+
+const mercatorLimit = 85.051129;
+const toRadians = (degrees: number) => (Math.max(-mercatorLimit, Math.min(mercatorLimit, degrees)) * Math.PI) / 180;
+const mercatorY = (lat: number) => Math.log(Math.tan(Math.PI / 4 + toRadians(lat) / 2));
+const latitudeOf = (y: number) => ((2 * Math.atan(Math.exp(y)) - Math.PI / 2) * 180) / Math.PI;
+
+/** Where a new map surface first stands: the middle of the view the last one settled on, at its zoom, or North America when none has. @throws {never} */
+export function openingOf(settled: Bounds | undefined, kind: keyof typeof firstOpenings): Opening {
+  if (settled === undefined) return firstOpenings[kind];
+  const span = settled.east > settled.west ? settled.east - settled.west : settled.east - settled.west + 360;
+  return { at: { lat: latitudeOf((mercatorY(settled.north) + mercatorY(settled.south)) / 2), lng: normalizeLng(settled.west + span / 2) }, zoom: settled.zoom };
+}
+
+/** The raster tile MapLibre draws first at `opening`: the one under its middle, at the zoom a raster of `tileSize` covers it with. @throws {never} */
+export function tileUnder(opening: Opening, raster: { readonly tileSize: number; readonly minZoom: number; readonly maxZoom: number }): { z: number; x: number; y: number } {
+  const zoom = Math.max(raster.minZoom, Math.min(raster.maxZoom, opening.zoom));
+  const z = Math.max(0, raster.minZoom, Math.min(raster.maxZoom, Math.round(zoom + Math.log2(512 / raster.tileSize))));
+  const n = 2 ** z;
+  const x = Math.min(n - 1, Math.floor(((normalizeLng(opening.at.lng) + 180) / 360) * n));
+  const y = Math.min(n - 1, Math.max(0, Math.floor(((1 - mercatorY(opening.at.lat) / Math.PI) / 2) * n)));
+  return { z, x, y };
+}
