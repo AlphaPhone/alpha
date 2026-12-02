@@ -343,6 +343,15 @@ describe("Account", () => {
     await press("Resend code");
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.attempt === codeState.attempt + 1 && s.work === "Resting");
 
+    // spec/app/account/signIn.md, "A code whose ten minutes are over is spent": Account resend falls back to a fresh code after native expiry.
+    await advance(600_000);
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.spent && s.trouble === "CodeSpent");
+    scene.signInResendRefusal = "expired";
+    await press("Resend code");
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.attempt === codeState.attempt + 2 && !s.spent && s.trouble === "Fine" && s.work === "Resting");
+    expect(scene.sentPhones).toEqual(["+14155550100", "+14155550100"]);
+    scene.signInResendRefusal = undefined;
+
     // spec/app/account/signIn.md, "The phone's answer hands the sign-in over, asks for a second check, counts a wrong code, or ends the attempt"
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: "000000", now: untimed, online: true })));
     await waitFor(runtime, SignIn.Machine, (s) => s.trouble === "WrongCode" && s.wrong === 1);
@@ -969,14 +978,19 @@ describe("Account", () => {
       expect(btn?.disabled).toBe(false);
     });
 
+    // spec/app/account/signIn.md, "Another code is asked for on the code step once a minute has passed since the last went out": resend recovers with a fresh code when native rejects with expired before local expiry.
+    scene.signInResendRefusal = "expired";
+    const emailsBeforeEarlyExpiredResend = scene.sentEmails.length;
     let resent = false;
     await drawn(async () => {
       resent = await startupRoot.runtime.runPromise(StartupSignIn.use((s) => s.resend()));
     });
     expect(resent).toBe(true);
+    scene.signInResendRefusal = undefined;
     const afterResend = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
     expect(afterResend.attempt).toBe(2);
     expect(afterResend.resendAt).toBe(startNow + 120_000);
+    expect(scene.sentEmails.length).toBe(emailsBeforeEarlyExpiredResend + 1);
     await vi.waitFor(() => {
       expect(findResendButton()?.textContent).toBe("Resend · 60s");
     });
