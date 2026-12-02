@@ -1788,6 +1788,27 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
   });
 
   // spec/app/assistant/composer.md, "A send holds the message: the composer clears, and the slot is marked as sending before anything is asked"; spec/app/assistant/composer.md, "Story: Send what I wrote"
+  it("Send pressed twice in a conversation while what I typed is still being saved sends it whole, and only once", async () => {
+    const world = { ...scene(), phone: true };
+    const opened = await openAssistant(world);
+    const { alpha, runtime } = opened;
+    await sendTurn(opened, "First");
+    const saving = Promise.withResolvers<void>();
+    world.ask.beforeDraftExchange = () => saving.promise;
+    write("Book a table");
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Saving" && s.editor.text);
+    act(() => {
+      button("Send")?.click();
+      button("Send")?.click();
+    });
+    delete world.ask.beforeDraftExchange;
+    await drawn(() => saving.resolve());
+    await drawn(() => vi.waitFor(() => expect(lines()).toContain("You said: Book a table")));
+    await until(alpha, runtime, Composer, (s) => s.away === "Free" && s.draft.sync === "Kept");
+    expect([world.ask.said, composerText()]).toEqual([["First", "Book a table"], ""]);
+  });
+
+  // spec/app/assistant/composer.md, "A send holds the message: the composer clears, and the slot is marked as sending before anything is asked"; spec/app/assistant/composer.md, "Story: Send what I wrote"
   it("A new chat's message cannot be sent while another Alpha's mark in its slot is under review, and once put back goes only on the owner's Send", async () => {
     const world = { ...scene(), phone: true };
     const { alpha, runtime } = await savedMeanwhile(world, { text: "Book the table", sending: true });

@@ -2319,20 +2319,32 @@ export effect function startAndSend(start: Chats.Event): void!!(Chats.Machine | 
   }
 }
 
+/** The boards whose Send is waiting on the save in flight or being held: a press meanwhile adds nothing. */
+const sendsWaiting = new WeakSet<object>()
+
 // spec/app/assistant/composer.md, "A send holds the message: the composer clears, and the slot is marked as sending before anything is asked"
-/** Send what the owner wrote: once the save on its way is answered, so a save in flight never turns Send away and the mark never races it. */
+/**
+ * Send what the owner wrote: once the save on its way is answered, so a save in flight never turns Send away and the
+ * mark never races it. A second press while the first waits, which Send still offered, sends nothing more: it would
+ * otherwise take the field the first had just cleared as its message, and write that empty text over the first's.
+ */
 export effect function holdAndSend(hold: Composer.Event): void!!(Composer.Machine | Talk) {
   const composer = try Composer.Machine
   const { board } = try Talk
-  try Stream.runHead(Stream.filter(composer.changes, (writing) => writing.draft.sync !== "Saving"))
-  const text = board.snapshot().typed
-  board.hold(text)
-  board.type("")
-  if (!(try contained(composer.send(hold), "holding a message to send")) && board.outgoing === text) {
-    const current = board.snapshot().typed
-    board.type(current === "" ? text : `${text}\n${current}`)
-    board.outgoing = ""
-  }
+  if (sendsWaiting.has(board)) return
+  sendsWaiting.add(board)
+  try Effect.ensuring(effect {
+    try Stream.runHead(Stream.filter(composer.changes, (writing) => writing.draft.sync !== "Saving"))
+    if (!Composer.enabled(try composer.get(), hold)) return
+    const text = board.snapshot().typed
+    board.hold(text)
+    board.type("")
+    if (!(try contained(composer.send(hold), "holding a message to send")) && board.outgoing === text) {
+      const current = board.snapshot().typed
+      board.type(current === "" ? text : `${text}\n${current}`)
+      board.outgoing = ""
+    }
+  }, sync(() => { sendsWaiting.delete(board) }))
 }
 
 // spec/app/files/index.md, "A change the agent proposes while Files is not on screen shows a notice to open Files, and its card is built in Files, for Files as it then shows"
