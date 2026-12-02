@@ -213,7 +213,7 @@ jobs:
     needs: [admit, host]
     runs-on: ubuntu-24.04
     timeout-minutes: 355
-    environment: release
+    environment: pixel-build
     permissions:
       contents: read
       id-token: write
@@ -258,7 +258,7 @@ jobs:
     if: needs.build.outputs.ready == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 340
-    environment: release
+    environment: pixel-build
     permissions:
       contents: read
       id-token: write
@@ -288,82 +288,23 @@ jobs:
         run: bash "$VM" delete
 
   sign:
-    outputs:
-      attempt: ${{ steps.signed.outputs.attempt }}
-      ota_object: ${{ steps.signed.outputs.object }}
-      ota_generation: ${{ steps.signed.outputs.generation }}
-      ota_sha256: ${{ steps.signed.outputs.sha256 }}
     needs: [admit, host, build, finish-build]
     if: >-
       ${{ !cancelled() && needs.build.result == 'success' &&
       (needs.build.outputs.ready == 'true' || needs.finish-build.result == 'success') }}
-    runs-on: ubuntu-24.04
-    environment: release
-    timeout-minutes: 345
     permissions:
+      actions: read
       contents: read
       id-token: write
-    env:
-      PIXEL_ROLE: sign
-      PIXEL_SOURCE: ${{ needs.admit.outputs.source }}
-      PIXEL_ATTEMPT: ${{ needs.admit.outputs.attempt }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
-        with:
-          name: ${{ inputs.purpose == 'qualification' && 'pixel-qualification-build' || 'pixel-build' }}-${{ needs.admit.outputs.attempt }}
-          path: ${{ runner.temp }}/build
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
-        with:
-          name: pixel-delivery-${{ needs.admit.outputs.attempt }}
-          path: ${{ runner.temp }}/delivery
-      - name: Verify the build used the admitted image and launcher
-        env:
-          BUILT_IMAGE: ${{ needs.build.outputs.image_id }}
-          HOST_IMAGE_ID: ${{ needs.host.outputs.image_id }}
-        run: |
-          set -euo pipefail
-          test "$BUILT_IMAGE" = "$HOST_IMAGE_ID"
-          jq -en --slurpfile build "$RUNNER_TEMP/build/build-receipt.json" --slurpfile delivery "$RUNNER_TEMP/delivery/private-storage-receipt.json" \
-            '$build[0].commit == env.PIXEL_SOURCE and ($build[0].purpose // "release") == env.PIXEL_PURPOSE and $build[0].launcherSha256 == $delivery[0].sha256 and ($delivery[0].sha256 | test("^[a-f0-9]{64}$"))'
-          echo "BUILD_SHA=$(sha256sum "$RUNNER_TEMP/build/build-receipt.json" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
-          echo "LAUNCHER_SHA=$(jq -er .sha256 "$RUNNER_TEMP/delivery/private-storage-receipt.json")" >> "$GITHUB_ENV"
-      - uses: ./.github/actions/pixel-vm
-        with:
-          image: ${{ needs.host.outputs.image }}
-          image-id: ${{ needs.host.outputs.image_id }}
-      - run: bash "$VM" create
-      - run: bash "$VM" connect
-      - run: bash "$VM" prepare "$RUNNER_TEMP/build/build-receipt.json"
-      - name: Send the enrolled keys through the authenticated signer session
-        env:
-          ALPHA_APP_RELEASE_KEYSTORE_B64: ${{ secrets.ALPHA_APP_RELEASE_KEYSTORE_B64 }}
-          ALPHA_APP_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ALPHA_APP_RELEASE_KEYSTORE_PASSWORD }}
-          ALPHA_OS_RELEASE_KEYS_PART1_B64: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PART1_B64 }}
-          ALPHA_OS_RELEASE_KEYS_PART2_B64: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PART2_B64 }}
-          ALPHA_OS_RELEASE_KEYS_PASSPHRASE: ${{ secrets.ALPHA_OS_RELEASE_KEYS_PASSPHRASE }}
-        run: |
-          set -euo pipefail
-          set +x
-          ulimit -c 0
-          names=(ALPHA_APP_RELEASE_KEYSTORE_B64 ALPHA_APP_RELEASE_KEYSTORE_PASSWORD ALPHA_OS_RELEASE_KEYS_PART1_B64 ALPHA_OS_RELEASE_KEYS_PART2_B64 ALPHA_OS_RELEASE_KEYS_PASSPHRASE)
-          node -e 'const keys=process.argv.slice(1);if(keys.some(k=>!process.env[k]))process.exit(1);process.stdout.write(JSON.stringify(Object.fromEntries(keys.map(k=>[k,process.env[k]]))))' "${names[@]}" | (unset "${names[@]}"; bash "$VM" sign)
-      - id: signed
-        run: |
-          bash "$VM" receipt
-          jq -e '.commit == env.PIXEL_SOURCE and .controllerCommit == env.GITHUB_SHA' "$RUNNER_TEMP/sign-receipt.json"
-          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          jq -r '.ota | "object=\(.object)\ngeneration=\(.generation)\nsha256=\(.sha256)"' "$RUNNER_TEMP/sign-receipt.json" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
-        with:
-          name: ${{ inputs.purpose == 'qualification' && 'pixel-qualification-sign' || 'pixel-sign' }}-${{ needs.admit.outputs.attempt }}
-          path: ${{ runner.temp }}/sign-receipt.json
-          if-no-files-found: error
-          retention-days: 90
-      - if: always()
-        run: if test -f "$RUNNER_TEMP/pixel-sign/created"; then bash "$VM" delete; fi
+    uses: AlphaPhone/alpha/.github/workflows/pixel-sign.yml@cdaa1da9ea1391bb4548835ca09e7340765a09c9
+    with:
+      source: ${{ needs.admit.outputs.source }}
+      purpose: ${{ inputs.purpose }}
+      attempt: ${{ needs.admit.outputs.attempt }}
+      build_image_id: ${{ needs.build.outputs.image_id }}
+      host_image_id: ${{ needs.host.outputs.image_id }}
+      os_ci_run: ${{ inputs.os_ci_run }}
+      os_ci_attempt: ${{ inputs.os_ci_attempt }}
 
   release-downloads:
     needs: [admit, sign]
