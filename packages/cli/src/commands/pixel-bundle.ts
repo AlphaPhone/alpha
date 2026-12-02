@@ -59,9 +59,9 @@ function rows(route: string, query: string): Json[] {
   const out = github(["api", "--paginate", "repos/" + repo + "/" + route, "--jq", query]).toString().trim();
   return out ? out.split("\n").map(line => record(JSON.parse(line))) : [];
 }
-function releaseFor(tag: string, target: string): Release | undefined {
-  const matches = rows("releases?per_page=100", '.[] | select(.tag_name == "' + tag + '") | {id,draft,target_commitish}');
-  if (matches.length > 1) throw new Error("Duplicate versioned release");
+function releaseFor(root: string, tag: string, target: string): Release | undefined {
+  const discovered: unknown = JSON.parse(execFileSync("python3", [path.join(root, "scripts/ci/app_update_producer.py"),
+    "launcher-versioned-release", tag], { encoding: "utf8" }));
   const refs = rows("git/matching-refs/tags/" + tag, '.[] | select(.ref == "refs/tags/' + tag + '") | {ref}');
   if (refs.length) {
     if (refs.length !== 1) throw new Error("Ambiguous release tag");
@@ -71,8 +71,8 @@ function releaseFor(tag: string, target: string): Release | undefined {
     }
     if (object.type !== "commit" || object.sha !== target) throw new Error("Release Git tag points at another commit");
   }
-  const release = matches[0];
-  if (!release) return undefined;
+  if (discovered === null) return undefined;
+  const release = record(discovered);
   if (release.target_commitish !== target || typeof release.draft !== "boolean") throw new Error("Release target differs");
   if (!release.draft && refs.length !== 1) throw new Error("Published release lacks its exact tag");
   return { tag, target, id: number(release.id, "release ID"), draft: release.draft };
@@ -228,7 +228,7 @@ async function finalize(dir: string, receipts: string, root: string, manifest: J
   const { apk, avb, image, ota, source, version } = input;
   const launcher = string(pins.launcher, commit, "qualified launcher source");
   const tag = "alpha-v" + version;
-  const green = releaseFor(tag, launcher);
+  const green = releaseFor(root, tag, launcher);
   if (!green) throw new Error("No existing CI-created versioned launcher release");
   const marker = smallAsset(assets(green), sourceName);
   const markerFile = path.join(dir, sourceName);
@@ -247,13 +247,13 @@ async function finalize(dir: string, receipts: string, root: string, manifest: J
         record(previous.apk).sha256 !== apk.sha256 || record(previous.apk).bytes !== apk.bytes) throw new Error("Existing release names another launcher");
     if (first.run !== attempt.run || first.attempt !== attempt.attempt) {
       const osTag = "alpha-os-" + input.buildNumber;
-      const found = releaseFor(osTag, source);
+      const found = releaseFor(root, osTag, source);
       if (found) release = found;
       else if (checkOnly) {
         return { version, source, osCI: pixelSourceCI(source, verified), tag: osTag, signedOta: ota.sha256 };
       } else {
         api("releases", { tag_name: osTag, target_commitish: source, name: "Alpha Pixel 10a " + input.buildNumber, draft: true });
-        const created = releaseFor(osTag, source);
+        const created = releaseFor(root, osTag, source);
         if (!created?.draft) throw new Error("Could not create exact OS release draft");
         release = created;
       }
@@ -295,7 +295,7 @@ async function finalize(dir: string, receipts: string, root: string, manifest: J
   const starters = items.filter(item => item.state === "starter");
   const seen = compareAssets(items.filter(item => item.state === "uploaded"), expected, !release.draft);
   if (starters.length) {
-    const ref = releaseFor(release.tag, release.target);
+    const ref = releaseFor(root, release.tag, release.target);
     if (!release.draft || !ref?.draft || ref.id !== release.id || starters.some(item => seen.has(item.name) || !expected.some(f => f.name === item.name))) {
       throw new Error("Unexpected unfinished asset outside the verified draft");
     }
@@ -304,7 +304,7 @@ async function finalize(dir: string, receipts: string, root: string, manifest: J
   if (release.draft) {
     for (const file of expected) if (!seen.has(file.name)) github(["release", "upload", release.tag, path.join(dir, file.name), "--repo", repo]);
     compareAssets(assets(release), expected, true);
-    const ref = releaseFor(release.tag, release.target);
+    const ref = releaseFor(root, release.tag, release.target);
     if (!ref || ref.id !== release.id) throw new Error("Release identity changed before publication");
     const how = parts.length === 1 ? "" : "\nJoin the fastboot parts in order with \x60cat " + image.name + ".part* > " + image.name + "\x60. Verify the complete ZIP against the index before flashing.\n";
     const body = "Qualified Alpha launcher v" + version + " and signed Pixel 10a fastboot image " + input.buildNumber + ".\n\n" +
@@ -312,7 +312,7 @@ async function finalize(dir: string, receipts: string, root: string, manifest: J
       "File sizes, SHA-256 digests and source verification are in \x60" + bundleName + "\x60.\n" + how;
     api("releases/" + release.id, { draft: false, body, make_latest: release.tag === tag ? "legacy" : "false" }, "PATCH");
   }
-  const published = releaseFor(release.tag, release.target);
+  const published = releaseFor(root, release.tag, release.target);
   if (!published || published.id !== release.id || published.draft) throw new Error("Expected a published release at the exact target");
   compareAssets(assets(published), expected, true);
   for (const file of expected) await anonymous(published.tag, file);
