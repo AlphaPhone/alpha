@@ -1060,10 +1060,10 @@ describe("Maps in a browser", () => {
       tiles: { urlTemplate: "/api/v1/maps/tiles/{z}/{x}/{y}", mapType: "roadmap", minZoom: 0, maxZoom: 22, tileSize: 256, attribution: "Google" },
     };
     world.maps.tilesInsufficientCredits = true;
-    const { alpha, runtime } = await openMaps(world, (s) => s.link.coverage.status === "Failed");
+    const { alpha, runtime } = await openMaps(world, (s) => s.link.coverage.status === "Loaded" || s.link.coverage.status === "Failed");
 
     const failed = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
-    expect([failed.link.provider, failed.link.google, failed.link.basemap, failed.link.held, world.maps.tiles]).toEqual([0, false, "World", 0, ["0/0/0"]]);
+    expect([failed.link.coverage.status, failed.link.provider, failed.link.google, failed.link.basemap, failed.link.held, world.maps.tiles]).toEqual(["Failed", 0, false, "World", 0, ["0/0/0"]]);
     expect(document.querySelector("[role=application]")).not.toBeNull();
 
     world.maps.tilesInsufficientCredits = false;
