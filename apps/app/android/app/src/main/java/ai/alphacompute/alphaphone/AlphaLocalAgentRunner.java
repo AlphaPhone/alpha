@@ -218,7 +218,7 @@ public final class AlphaLocalAgentRunner {
     }
   }
 
-  /** Stops the local Node 26 agent and retires its channel epoch. */
+  /** Stops the local Node 26 agent, retiring its channel epoch before returning so a Cloud launch started next can open the channel. */
   public void stop() {
     synchronized (lifecycleLock) {
       desiredRunning = false;
@@ -232,6 +232,8 @@ public final class AlphaLocalAgentRunner {
         notifyObservers();
       });
     }
+    long serving = activeEpoch;
+    if (serving > 0L) AgentService.channel().retire(serving);
   }
 
   /** Blocks until the local runner reaches {@code RUNNING} or {@code timeoutMs} elapses. */
