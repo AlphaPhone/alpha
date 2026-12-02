@@ -27,6 +27,7 @@ import { Mail } from "../src/inbox/gmail.vibe";
 import { Cloud } from "../src/platform/cloud.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import { type InboxNoticeScene, letter } from "./fakes/inbox.ts";
+import { rejection } from "./fakes/phone.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
 import * as From from "../src/runtime/senders.auth.vibe";
 
@@ -1333,6 +1334,7 @@ it(`Reauthenticates via email confirmation when Connect Gmail requires a fresh p
   const emailed: string[] = [];
   const cancelled: number[] = [];
   let attemptSeq = 0;
+  let verifyMode: "normal" | "refuseExpired" | "hang" = "normal";
   world.voice.startupSignIn = {
     reauthenticate: (options) => {
       attemptSeq += 1;
@@ -1340,6 +1342,14 @@ it(`Reauthenticates via email confirmation when Connect Gmail requires a fresh p
       return Promise.resolve({ request: attemptSeq, attempt: attemptSeq, verdict: "code-on-its-way", expiresAt: world.now + 60_000, resendAt: world.now + 10_000 });
     },
     verify: ({ attempt, code }) => {
+      if (verifyMode === "refuseExpired") {
+        verifyMode = "normal";
+        return Promise.reject(rejection("expired"));
+      }
+      if (verifyMode === "hang") {
+        verifyMode = "normal";
+        return new Promise(() => undefined);
+      }
       if (code !== "123456") return Promise.resolve({ request: attempt, attempt, verdict: "try-again", retry: "wrong-code" });
       consent.reauthRequired = false;
       return Promise.resolve({ request: attempt, attempt, verdict: "account-confirmed" });
@@ -1370,8 +1380,8 @@ it(`Reauthenticates via email confirmation when Connect Gmail requires a fresh p
   await confirm("Verify code");
   await afterDraw(() => expect(document.querySelector("[role=dialog]")?.textContent).toContain("Check the code and try again."));
 
-  // spec/app/inbox/index.md, "The owner authorizes Gmail in Google and Inbox checks access on return": an expired code stays in the dialog so the owner can request a fresh email instead of seeing a generic failure.
-  await later(alpha, 65_000);
+  // spec/app/inbox/index.md, "The owner authorizes Gmail in Google and Inbox checks access on return": a native expired refusal before the local clock expires, or a hung verify call past the timeout, stays recoverable in the dialog.
+  verifyMode = "refuseExpired";
   await fill("Confirmation code", "123456");
   await confirm("Verify code");
   await afterDraw(() => expect(document.querySelector("[role=dialog]")?.textContent).toContain("That code expired. Send another email."));
@@ -1379,6 +1389,20 @@ it(`Reauthenticates via email confirmation when Connect Gmail requires a fresh p
 
   await confirm("Send another email");
   await afterDraw(() => expect(emailed.length).toBe(3));
+  verifyMode = "hang";
+  await fill("Confirmation code", "123456");
+  await confirm("Verify code");
+  await later(alpha, 16_000);
+  await afterDraw(() => expect(document.querySelector("[role=dialog]")?.textContent).toContain("Could not verify the code. Check your connection and try again."));
+
+  await later(alpha, 65_000);
+  await fill("Confirmation code", "123456");
+  await confirm("Verify code");
+  await afterDraw(() => expect(document.querySelector("[role=dialog]")?.textContent).toContain("That code expired. Send another email."));
+  expect(consent.opened).toEqual([]);
+
+  await confirm("Send another email");
+  await afterDraw(() => expect(emailed.length).toBe(4));
   consent.status = 503;
   await fill("Confirmation code", "123456");
   await confirm("Verify code");

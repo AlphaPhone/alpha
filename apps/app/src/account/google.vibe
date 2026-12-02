@@ -8,6 +8,7 @@ import { afterMailSignIn, leaseRefusalReason } from "../../gen/app__platform.eff
 import {
   Cloud,
   Device,
+  type OwnerReauthFailure,
   type OwnerReauthState,
   Refused,
   ask,
@@ -122,6 +123,7 @@ effect function finishGoogleDisconnect(ticket: number): void!!Google.Machine {
 export service GoogleConnectReauth {
   snapshot(): OwnerReauthState
   subscribe(listener: () => void): () => void
+  reauthFailure(): OwnerReauthFailure | undefined
   leaseNeeded(): boolean
   setLeaseNeeded(needed: boolean): void!!
   isConsentOpened(tab: number): boolean!!
@@ -141,11 +143,13 @@ const googleConnectReauthLive = Layer.effect(GoogleConnectReauth, effect {
   const gate = try Semaphore.make(1)
   let openedConsentTab = 0
   let leaseRequired = false
+  let lastReauthFailure: OwnerReauthFailure | undefined
 
   effect function openConsentUrl(tab: number, authUrl: string): boolean!!(AccountShelf | Google.Machine) {
     const google = try Google.Machine
     const shelf = try AccountShelf
     if (!Google.canReturned(try google.get(), tab)) return false
+    lastReauthFailure = undefined
     if (try shelf.openExternal(authUrl)) {
       openedConsentTab = tab
       return true
@@ -155,12 +159,14 @@ const googleConnectReauthLive = Layer.effect(GoogleConnectReauth, effect {
   }
 
   effect function retryConnect(tab: number, capabilities: ReadonlyArray<GoogleCapability>): void!!(Cloud | AccountShelf | Google.Machine) {
+    lastReauthFailure = undefined
     const retried = try initiateGoogleConnect(capabilities)
     if (retried.kind === "Opened") try openConsentUrl(tab, retried.authUrl)
     else try finishGoogleTab(tab, "Broken")
   }
 
   effect function retryDisconnect(ticket: number, grantId: string): void!!(Cloud | Google.Machine) {
+    lastReauthFailure = undefined
     if (!Google.canDisconnectAnswered(try (try Google.Machine).get(), ticket)) return
     try requestGoogleDisconnect(grantId)
     try finishGoogleDisconnect(ticket)
@@ -174,12 +180,15 @@ const googleConnectReauthLive = Layer.effect(GoogleConnectReauth, effect {
     onConfirmed: (meta) => meta.kind === "Connect"
       ? retryConnect(meta.tab, meta.capabilities)
       : retryDisconnect(meta.ticket, meta.grantId),
-    onFailed: (meta) => meta.kind === "Connect"
-      ? finishGoogleTab(meta.tab, "Broken")
-      : finishGoogleDisconnect(meta.ticket),
+    onFailed: (meta, reason) => effect {
+      lastReauthFailure = reason
+      if (meta.kind === "Connect") try finishGoogleTab(meta.tab, "Broken")
+      else try finishGoogleDisconnect(meta.ticket)
+    },
   })
 
   effect function cancelReauth(): void!!Google.Machine {
+    lastReauthFailure = undefined
     const active = controller.activeMeta()
     try controller.clear()
     if (active?.kind === "Connect") try finishGoogleTab(active.tab, "Declined")
@@ -191,6 +200,7 @@ const googleConnectReauthLive = Layer.effect(GoogleConnectReauth, effect {
   return {
     snapshot: controller.snapshot,
     subscribe: controller.subscribe,
+    reauthFailure: () => lastReauthFailure,
     leaseNeeded: () => leaseRequired,
     setLeaseNeeded: (needed: boolean) => sync(() => { leaseRequired = needed }),
     isConsentOpened: (tab: number) => sync(() => tab > 0 && openedConsentTab === tab),
@@ -200,11 +210,22 @@ const googleConnectReauthLive = Layer.effect(GoogleConnectReauth, effect {
     syncState: (openTab: number, disconnectTicket: number) => effect {
       if (openedConsentTab !== 0 && openTab !== openedConsentTab) openedConsentTab = 0
       const active = controller.activeMeta()
+      if ((openTab > 0 || disconnectTicket > 0) && active === undefined) lastReauthFailure = undefined
       if (active?.kind === "Connect" && openTab !== active.tab) try controller.clear()
       else if (active?.kind === "Disconnect" && disconnectTicket !== active.ticket) try controller.clear()
     },
-    beginEmail: (tab, capabilities, email) => controller.beginEmail({ kind: "Connect", tab, capabilities, email }),
-    beginDisconnectEmail: (ticket, grantId, email) => controller.beginEmail({ kind: "Disconnect", ticket, grantId, email }),
+    beginEmail: (tab, capabilities, email) => effect {
+      lastReauthFailure = undefined
+      const begun = try controller.beginEmail({ kind: "Connect", tab, capabilities, email })
+      if (begun === "Unavailable") lastReauthFailure = "Unavailable"
+      return begun
+    },
+    beginDisconnectEmail: (ticket, grantId, email) => effect {
+      lastReauthFailure = undefined
+      const begun = try controller.beginEmail({ kind: "Disconnect", ticket, grantId, email })
+      if (begun === "Unavailable") lastReauthFailure = "Unavailable"
+      return begun
+    },
     verify: (typed, factor) => gate.withPermits(1)(controller.verify(typed, factor)),
     sendSms: () => gate.withPermits(1)(controller.sendSms()),
     resend: () => gate.withPermits(1)(controller.resend()),

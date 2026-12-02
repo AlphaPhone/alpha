@@ -1,8 +1,18 @@
 // spec/app/account/google.md, "Story: Connect a Google account"; spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"
-import { type SecondFactor, type SignInAttempt, type SignInReceipt, signInCode } from "@elizaos/os-bridges"
+import { type FailureCode, type SecondFactor, type SignInAttempt, type SignInReceipt, SignInRefused, signInCode } from "@elizaos/os-bridges"
 import { createShelf } from "../runtime/index.vibe"
 import { registered } from "./device.vibe"
 import { CLOUD_ENVIRONMENT, signInAccounts } from "./voice.vibe"
+
+const REAUTH_TIMEOUT = "15 seconds"
+const CANCEL_TIMEOUT = "5 seconds"
+
+error ReauthBridgeFailed { cause: unknown }
+
+function refusalCodeOf(cause: unknown): FailureCode | undefined {
+  const inner = cause instanceof ReauthBridgeFailed ? cause.cause : cause
+  return inner instanceof SignInRefused ? inner.code : undefined
+}
 
 module googleAuth {
   /** Validates a Google OAuth consent URL against Google's HTTPS endpoint with no embedded credentials. @throws {never} */
@@ -34,7 +44,7 @@ export const idleOwnerReauthState: OwnerReauthState = { kind: "Idle" }
 export effect function tryGoogleReauth(): ("Confirmed" | "Cancelled" | "UseEmail" | "Unavailable")!! {
   if (!registered("ElizaSignIn")) return "Unavailable"
   const bridge = signInAccounts()
-  const readiness = (tryPromise(() => bridge.status({ environment: CLOUD_ENVIRONMENT })) catch () => undefined)?.readiness
+  const readiness = (timeout(tryPromise(() => bridge.status({ environment: CLOUD_ENVIRONMENT })), CANCEL_TIMEOUT) catch () => undefined)?.readiness
   if (readiness?.google) {
     const receipt = tryPromise(() => bridge.reauthenticate({ environment: CLOUD_ENVIRONMENT, method: "google" })) catch () => undefined
     if (receipt?.verdict.kind === "AccountConfirmed") return "Confirmed"
@@ -78,7 +88,7 @@ export function createOwnerReauth<Meta extends { readonly email: string }, R>(
     const previous = pending
     pending = undefined
     if (previous !== undefined && registered("ElizaSignIn")) {
-      try ignore(tryPromise(() => signInAccounts().cancel({ attempt: previous.attempt })))
+      try ignore(timeout(tryPromise(() => signInAccounts().cancel({ attempt: previous.attempt })), CANCEL_TIMEOUT))
     }
   }
 
@@ -96,7 +106,7 @@ export function createOwnerReauth<Meta extends { readonly email: string }, R>(
     try retireAttempt()
     starting = meta
     shelf.set({ kind: "Starting", email: meta.email })
-    const receipt = tryPromise(() => bridge.reauthenticate({ environment: CLOUD_ENVIRONMENT, method: "email", email: meta.email })) catch () => undefined
+    const receipt = timeout(tryPromise(() => bridge.reauthenticate({ environment: CLOUD_ENVIRONMENT, method: "email", email: meta.email })), REAUTH_TIMEOUT) catch () => undefined
     if (receipt === undefined) {
       if (epoch === started) {
         starting = undefined
@@ -105,7 +115,7 @@ export function createOwnerReauth<Meta extends { readonly email: string }, R>(
       return "Unavailable"
     }
     if (epoch !== started || !(try hooks.isActive(meta))) {
-      try ignore(tryPromise(() => bridge.cancel({ attempt: receipt.attempt })))
+      try ignore(timeout(tryPromise(() => bridge.cancel({ attempt: receipt.attempt })), CANCEL_TIMEOUT))
       if (epoch === started) {
         starting = undefined
         shelf.set(idleOwnerReauthState)
@@ -149,11 +159,42 @@ export function createOwnerReauth<Meta extends { readonly email: string }, R>(
       return
     }
     setForm(undefined, true)
-    const receipt: SignInReceipt | undefined = tryPromise(() => signInAccounts().verify({
-      attempt: current.attempt, code: code.value, ...(factor === undefined ? {} : { factor }),
-    })) catch () => undefined
+    const verified = effect {
+      const receipt: SignInReceipt = try timeout(tryPromise({
+        try: () => signInAccounts().verify({
+          attempt: current.attempt, code: code.value, ...(factor === undefined ? {} : { factor }),
+        }),
+        catch: (cause) => new ReauthBridgeFailed({ cause }),
+      }), REAUTH_TIMEOUT)
+      return { ok: true as const, receipt }
+    } catch (cause) => ({ ok: false as const, code: refusalCodeOf(cause) })
     if (epoch !== started || pending !== current || !(try hooks.isActive(current.meta))) return
-    if (receipt?.attempt !== current.attempt) {
+    if (!verified.ok) {
+      if (verified.code === "Expired" || verified.code === "InvalidInput") {
+        pending = { ...current, expiresAt: 0 }
+        setForm("That code expired. Send another email.", false)
+        return
+      }
+      if (verified.code === "WrongCode") {
+        setForm("Check the code and try again.", false)
+        return
+      }
+      if (verified.code === "Cancelled") {
+        pending = undefined
+        shelf.set(idleOwnerReauthState)
+        return
+      }
+      if (verified.code === "TooManyAttempts" || verified.code === "WrongAccount") {
+        pending = undefined
+        shelf.set(idleOwnerReauthState)
+        try hooks.onFailed(current.meta, verified.code)
+        return
+      }
+      setForm("Could not verify the code. Check your connection and try again.", false)
+      return
+    }
+    const receipt = verified.receipt
+    if (receipt.attempt !== current.attempt) {
       setForm("Could not verify the code. Check your connection and try again.", false)
       return
     }
@@ -199,7 +240,7 @@ export function createOwnerReauth<Meta extends { readonly email: string }, R>(
       return
     }
     shelf.update((state) => (state.kind === "UseFactor" ? { ...state, busy: true, error: undefined } : state))
-    const sent = tryPromise(() => signInAccounts().sendFactorCode({ attempt: current.attempt })) catch () => undefined
+    const sent = timeout(tryPromise(() => signInAccounts().sendFactorCode({ attempt: current.attempt })), REAUTH_TIMEOUT) catch () => undefined
     if (epoch !== started || pending !== current || !(try hooks.isActive(current.meta))) return
     shelf.update((state) => (state.kind === "UseFactor"
       ? { ...state, busy: false, smsSent: sent === current.attempt || state.smsSent, ...(sent === current.attempt ? {} : { error: "Couldn’t send a text message." }) }

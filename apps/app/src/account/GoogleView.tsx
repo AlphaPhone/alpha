@@ -8,7 +8,7 @@ import type { Note } from "../../gen/app__account__google.ts";
 import { useMachine as useGoogle } from "../../gen/app__account__google.react.ts";
 import { currentSignIn } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
-import { type OwnerReauthState, idleOwnerReauthState } from "../platform/index.vibe";
+import { type OwnerReauthFailure, type OwnerReauthState, idleOwnerReauthState } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { type Readable, useStore, useTimed } from "../runtime/ui.tsx";
 import { GoogleConnectReauth, refreshGoogleAccounts } from "./google.vibe";
@@ -25,11 +25,21 @@ const googleNotes: Partial<Record<Note, string>> = {
   CutByRestart: "Rechecking Google…",
 };
 
+const reauthFailureNotes: Record<OwnerReauthFailure, string> = {
+  TooManyAttempts: "Too many confirmation attempts. Wait a moment and try again.",
+  WrongAccount: "Confirm with the same Alpha account signed in on this phone.",
+  Unavailable: "Could not send your Alpha confirmation code. Check your connection and try again.",
+  Expired: "That code expired. Try again.",
+  VerificationFailed: "Could not confirm your Alpha account. Try again.",
+};
+
 const idleReauth: Readable<OwnerReauthState> = { snapshot: () => idleOwnerReauthState, subscribe: () => () => undefined };
 
-function useGoogleReauth(runtime: AccountRuntime): OwnerReauthState {
+function useGoogleReauth(runtime: AccountRuntime): { readonly state: OwnerReauthState; readonly failure: OwnerReauthFailure | undefined } {
   const exit = runtime.runSyncExit(GoogleConnectReauth);
-  return useStore(Exit.isSuccess(exit) ? exit.value : idleReauth);
+  const service = Exit.isSuccess(exit) ? exit.value : undefined;
+  const state = useStore(service ?? idleReauth);
+  return { state, failure: service?.reauthFailure() };
 }
 
 /** Connected Google accounts, OAuth connect/disconnect, and per-sign-in agent write toggles. */
@@ -38,7 +48,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
   const google = useTimed(runtime, useGoogle);
   const access = useTimed(runtime, useAccess);
   const shelf = useAccountShelf(runtime);
-  const reauth = useGoogleReauth(runtime);
+  const { state: reauth, failure: reauthFailure } = useGoogleReauth(runtime);
 
   const sesState = session.state;
   const gooState = google.state;
@@ -47,7 +57,9 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
 
   const signIn = currentSignIn(sesState);
   const switches = shown(accState);
-  const noteText = googleNotes[gooState.note];
+  const noteText = (gooState.note === "Failed" || gooState.note === "StillConnected") && reauth.kind === "Idle" && reauthFailure !== undefined
+    ? reauthFailureNotes[reauthFailure]
+    : googleNotes[gooState.note];
   const connectEvent = { type: "connect", read: true, modify: true, send: true, signIn, origin: "ByOwner", now: untimed } as const;
   const refreshEvent = { type: "refresh", signIn } as const;
   const leavingDisplay = shelf.googleAccounts.find((item) => item.id === gooState.leaving);

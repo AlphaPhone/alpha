@@ -65,6 +65,7 @@ export interface AccountScene {
   /** Whether the phone's own sign-in plugin is there: a plain browser page has none. */
   phoneSignIn: boolean;
   googleReauthOutcome: "confirmed" | "cancelled" | "failed";
+  reauthVerifyEnded?: "too-many-attempts" | "wrong-account";
   googleReauthCalls: Array<{ readonly method: string; readonly email?: string }>;
   openExternalFails: boolean;
   disconnectedGrantIds: string[];
@@ -454,6 +455,12 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         requestCounter += 1;
         const entry = activeAttempts.get(Number(attempt));
         if (!entry) return Promise.resolve({ request: requestCounter, attempt, verdict: "try-again", retry: "expired" });
+        if (entry.reauth && scene.reauthVerifyEnded !== undefined) {
+          const problem = scene.reauthVerifyEnded;
+          scene.reauthVerifyEnded = undefined;
+          activeAttempts.delete(Number(attempt));
+          return Promise.resolve({ request: requestCounter, attempt, verdict: "ended", problem });
+        }
         const settleConfirmed = () => {
           if (entry.reauth) {
             scene.googleConnectReauthRequired = false;

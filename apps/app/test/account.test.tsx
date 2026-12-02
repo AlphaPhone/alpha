@@ -805,6 +805,15 @@ describe("Account", () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain("Check the code and try again."));
     expect(scene.openedExternalUrls).toEqual([]);
 
+    scene.reauthVerifyEnded = "too-many-attempts";
+    await fill("Confirmation code", "123456");
+    await press("Verify code");
+    await waitFor(runtime, Google.Machine, (g) => !g.tab.open && g.note === "Failed" && g.list.status === "Loaded");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Too many confirmation attempts. Wait a moment and try again."));
+    expect(scene.openedExternalUrls).toEqual([]);
+
+    await press("Connect Google");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Confirm it’s you"));
     await fill("Confirmation code", "123456");
     await press("Verify code");
     await vi.waitFor(() => expect(scene.openedExternalUrls).toEqual(["https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test"]));
