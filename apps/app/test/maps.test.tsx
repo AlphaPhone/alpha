@@ -652,18 +652,16 @@ describe("Maps in a browser", () => {
     await later(alpha, 60_000);
     await until(alpha, runtime, Screen, (s) => s.link.held === 0);
 
-    // spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute": a tile's wait holds the search, and a search's wait refuses tiles without asking
+    // spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute": a tile's rate limit fails that tile alone and holds nothing, and a search's wait refuses tiles without asking
     world.maps.tilesLimited = 90;
     const tried = (z: number) => act(() => runtime.runPromise(Effect.match(tile(z, 0, 0, new AbortController().signal), { onFailure: () => false, onSuccess: () => true })));
     expect(await tried(1)).toBe(false);
-    await until(alpha, runtime, Screen, (s) => s.link.held >= 89 && s.link.held <= 91);
     const searches = world.maps.asked.length;
     await fill("Search Maps", "cafe");
     await enter("Search Maps");
-    await later(alpha, 500);
-    expect(world.maps.asked.length).toBe(searches);
-    await later(alpha, 92_000);
-    await until(alpha, runtime, Screen, (s) => s.link.held === 0);
+    await until(alpha, runtime, Screen, (s) => s.search.status !== "Loading");
+    const free = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    expect([free.link.held, world.maps.asked.length > searches]).toEqual([0, true]);
     world.maps.limited = 120;
     await fill("Search Maps", "harbour gallery");
     await enter("Search Maps");
@@ -1106,6 +1104,24 @@ describe("Maps in a browser", () => {
     await expect(runtime.runPromise(tile(1, 1, 0, new AbortController().signal))).rejects.toThrow();
     await searchFor(alpha, runtime, "harbour");
     expect(results()).toEqual(["Harbour Cafe", "Harbour Gallery"]);
+
+    // spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute": a rate-limited first tile still installs the cloud map and holds nothing
+    const reopen = async () => {
+      await hardware("home");
+      await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
+      await showMaps(alpha);
+    };
+    world.maps.tilesInsufficientCredits = false;
+    world.signedIn = false;
+    await reopen();
+    await until(alpha, runtime, Screen, (s) => s.link.account === 0);
+    world.signedIn = true;
+    world.maps.tilesLimited = 30;
+    const probes = world.maps.tiles.length;
+    await reopen();
+    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.link.basemap === "Cloud");
+    const limited = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    expect([limited.link.held, limited.link.google, world.maps.tiles.length - probes]).toEqual([0, true, 1]);
   });
 
   it(`Falls back to AlphaNetworkLocation after 4 seconds indoors and offsets the search bar by the safe top inset (spec/app/maps/connection.md, "Story: Use my location")`, async () => {

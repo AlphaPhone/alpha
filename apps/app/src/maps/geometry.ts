@@ -109,12 +109,9 @@ export interface Opening {
   readonly zoom: number;
 }
 
-/** A view of the map in degrees, as the camera settled on it. */
-interface Bounds {
-  readonly north: number;
-  readonly south: number;
-  readonly east: number;
-  readonly west: number;
+/** Where the camera settled: its centre in degrees and its whole zoom. */
+interface Settled {
+  readonly centre: { readonly lat: number; readonly lng: number };
   readonly zoom: number;
 }
 
@@ -124,13 +121,10 @@ const firstOpenings = { raster: { at: { lat: 45, lng: -98 }, zoom: 2 }, vector: 
 const mercatorLimit = 85.051129;
 const toRadians = (degrees: number) => (Math.max(-mercatorLimit, Math.min(mercatorLimit, degrees)) * Math.PI) / 180;
 const mercatorY = (lat: number) => Math.log(Math.tan(Math.PI / 4 + toRadians(lat) / 2));
-const latitudeOf = (y: number) => ((2 * Math.atan(Math.exp(y)) - Math.PI / 2) * 180) / Math.PI;
 
-/** Where a new map surface first stands: the middle of the view the last one settled on, at its zoom, or North America when none has. @throws {never} */
-export function openingOf(settled: Bounds | undefined, kind: keyof typeof firstOpenings): Opening {
-  if (settled === undefined) return firstOpenings[kind];
-  const span = settled.east > settled.west ? settled.east - settled.west : settled.east - settled.west + 360;
-  return { at: { lat: latitudeOf((mercatorY(settled.north) + mercatorY(settled.south)) / 2), lng: normalizeLng(settled.west + span / 2) }, zoom: settled.zoom };
+/** Where a new map surface first stands: where the last one's camera settled, or North America when none has. @throws {never} */
+export function openingOf(settled: Settled | undefined, kind: keyof typeof firstOpenings): Opening {
+  return settled === undefined ? firstOpenings[kind] : { at: settled.centre, zoom: settled.zoom };
 }
 
 /** The raster tile MapLibre draws first at `opening`: the one under its middle, at the zoom a raster of `tileSize` covers it with. @throws {never} */

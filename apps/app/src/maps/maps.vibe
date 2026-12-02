@@ -88,16 +88,27 @@ effect function held(failure: unknown, account: number): void!!(Time | Screen.Ma
   try ignore((try Screen.Machine).send({ type: "cloudWaits", wait: named.wait, seconds: named.seconds, now: untimed, account }))
 }
 
-/** A call of eliza's cloud client for Maps under `signal`, refused while a wait Cloud named still holds. */
-effect function askedUnder<A>(call: (client: CloudClient, signal: AbortSignal) => Promise<A>, signal?: AbortSignal): A!Unanswered!(Cloud | Time | Screen.Machine) {
+// spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute"
+/** A tile's refusal holds Maps only when it says the allowance is spent: any other wait fails that tile alone. */
+effect function tileHeld(failure: unknown, account: number): void!!(Time | Screen.Machine) {
+  if (failure instanceof CloudError && failure.failure.tag === "CloudAllowanceExhausted") try held(failure, account)
+}
+
+/** Whether a tile's refusal says the account cannot pay for tiles, so the cloud map is not drawn. */
+function unpaid(failure: unknown): boolean {
+  return failure instanceof CloudError && (failure.failure.tag === "CloudInsufficientCredits" || failure.failure.tag === "CloudAllowanceExhausted")
+}
+
+/** A call of eliza's cloud client for Maps under `signal`, refused while a wait Cloud named still holds, its own refusal held by `hold`. */
+effect function askedUnder<A>(call: (client: CloudClient, signal: AbortSignal) => Promise<A>, hold: typeof held, signal?: AbortSignal): A!Unanswered!(Cloud | Time | Screen.Machine) {
   const { link } = try (try Screen.Machine).get()
   if (holding(link)) throw new Unanswered({ cause: "Cloud asked Alpha to wait" })
   const { client } = try Cloud
   const sent: A!Unanswered = tryPromise({ try: (own) => call(client, signal ?? own), catch: (cause) => new Unanswered({ cause }) })
-  return try Effect.tapError(sent, (failure) => held(failure.cause, link.account))
+  return try Effect.tapError(sent, (failure) => hold(failure.cause, link.account))
 }
 
-const asked = <A>(call: (client: CloudClient, signal: AbortSignal) => Promise<A>) => askedUnder(call)
+const asked = <A>(call: (client: CloudClient, signal: AbortSignal) => Promise<A>) => askedUnder(call, held)
 
 function offerOf(coverage: Coverage): Offer {
   if (!coverage.available) return noOffer
@@ -125,9 +136,15 @@ effect function covered(ticket: number): Ev!!(Cloud | Time | Screen.Machine | At
     if (!found.available) return { type: "answerCoverage", ticket, ok: true, covered: false, google: false, offer: noOffer }
     if (found.capabilities.map && found.tiles !== undefined) {
       const first = tileUnder(openingOf(store.snapshot().view, "raster"), found.tiles)
-      const probe: Awaited<ReturnType<CloudClient["mapsTile"]>>!Unanswered = tryPromise({ try: (signal) => client.mapsTile(first, { signal }), catch: (cause) => new Unanswered({ cause }) })
-      const tile = try Effect.tapError(probe, (failure) => held(failure.cause, link.account))
-      store.putTile(`${first.z}/${first.x}/${first.y}`, tile.bytes)
+      const probe = effect {
+        const answer = try tryPromise({ try: (signal) => client.mapsTile(first, { signal }), catch: (cause) => new Unanswered({ cause }) })
+        return { ok: true as const, bytes: answer.bytes }
+      } catch (failed) => ({ ok: false as const, cause: failed.cause })
+      if (probe.ok) store.putTile(`${first.z}/${first.x}/${first.y}`, probe.bytes)
+      else {
+        try tileHeld(probe.cause, link.account)
+        if (unpaid(probe.cause)) throw new Unanswered({ cause: probe.cause })
+      }
     }
     return { type: "answerCoverage", ticket, ok: true, covered: found.capabilities.map, google: isGoogle(found), offer: offerOf(found) }
   } catch () => ({ type: "answerCoverage", ticket, ok: false, covered: false, google: false, offer: noOffer })
@@ -521,6 +538,7 @@ function normalizedView(view: View): View {
     south: Math.max(-90, Math.min(90, view.south)),
     east: normalizeLng(view.east),
     west: normalizeLng(view.west),
+    centre: { lat: Math.max(-90, Math.min(90, view.centre.lat)), lng: normalizeLng(view.centre.lng) },
     zoom: view.zoom,
   }
 }
@@ -533,7 +551,7 @@ function grown(raw: View): View {
   const wraps = view.east < view.west || wide * 3 >= 360
   return {
     north: Math.min(90, view.north + tall), south: Math.max(-90, view.south - tall),
-    east: wraps ? 180 : Math.min(180, view.east + wide), west: wraps ? -180 : Math.max(-180, view.west - wide), zoom: view.zoom,
+    east: wraps ? 180 : Math.min(180, view.east + wide), west: wraps ? -180 : Math.max(-180, view.west - wide), centre: view.centre, zoom: view.zoom,
   }
 }
 
@@ -579,7 +597,7 @@ const credits = reacting(Credits, { carry: carryCredits })
 export effect function tile(z: number, x: number, y: number, signal: AbortSignal): Uint8Array!Unanswered!(Cloud | Time | Screen.Machine | Atlas) {
   const cached = (try Atlas).takeTile(`${z}/${x}/${y}`)
   if (cached !== undefined) return cached
-  const found = try askedUnder((client, own) => client.mapsTile({ z, x, y }, { signal: own }), signal)
+  const found = try askedUnder((client, own) => client.mapsTile({ z, x, y }, { signal: own }), tileHeld, signal)
   return found.bytes
 }
 
