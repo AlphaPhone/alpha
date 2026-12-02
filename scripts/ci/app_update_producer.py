@@ -411,7 +411,6 @@ def published_artifact_record(job, action):
         "upload": r"Artifact release-ledger\.zip successfully finalized\. Artifact ID ([1-9]\d*)",
     }[action]
     records = []
-    downloaded = []
     for step in job["steps"]:
         if (step["status"] != "completed" or step["conclusion"] != "success" or
                 not re.fullmatch(rf"Run actions/{action}-artifact@[\w.-]+", step["name"])):
@@ -421,16 +420,20 @@ def published_artifact_record(job, action):
         endpoint = f"repos/{REPOSITORY}/actions/jobs/{job['id']}/steps/{number}/logs"
         log = subprocess.run(["gh", "api", "-H", "X-GitHub-Api-Version: 2026-03-10", endpoint],
                              check=True, capture_output=True, timeout=90).stdout
+        step_records = []
+        downloaded = []
         for line in log.decode("utf-8-sig").splitlines():
             match = re.fullmatch(r"[0-9T:.Z-]+ " + pattern, line)
             if match:
-                records.append(match.groups())
+                step_records.append(match.groups())
             digest = re.fullmatch(r"[0-9T:.Z-]+ SHA256 digest of downloaded artifact is ([0-9a-f]{64})", line)
             if digest:
                 downloaded.append("sha256:" + digest[1])
+        if action == "download" and step_records:
+            require(len(step_records) == 1 and downloaded == [step_records[0][3]],
+                    "Consumed delivery digest differs from its selection in the same step")
+        records.extend(step_records)
     require(len(records) == 1, f"Expected one original {action}-artifact record in the completed step logs")
-    if action == "download":
-        require(downloaded == [records[0][3]], "Consumed delivery digest differs from its archived selection")
     return records[0]
 
 
