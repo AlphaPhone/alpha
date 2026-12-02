@@ -125,4 +125,3 @@ jobs:
           retention-days: 90
       - if: always()
         run: if test -f "$RUNNER_TEMP/pixel-sign/created"; then bash "$VM" delete; fi
-
