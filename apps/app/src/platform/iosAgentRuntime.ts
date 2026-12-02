@@ -1383,7 +1383,7 @@ class ToolSafeStreamGate {
   }
 }
 
-function extractModelParams(params: unknown): {
+interface ModelStreamInput {
   readonly prompt: string;
   readonly system: string;
   readonly messages: readonly PlannerMessage[];
@@ -1391,8 +1391,21 @@ function extractModelParams(params: unknown): {
   readonly maxTokens?: number;
   readonly temperature?: number;
   readonly signal?: AbortSignal;
+  readonly onStreamChunk?: (chunk: string) => Promise<void> | void;
+}
+
+interface ModelStreamResult {
+  readonly text: string;
+  readonly toolCalls: readonly ElizaLocalLlmToolCall[];
+  readonly failed: boolean;
+  readonly finishReason: string;
+}
+
+type ExtractedModelParams = Omit<ModelStreamInput, "onStreamChunk"> & {
   readonly onStreamChunk?: (chunk: string, messageId?: string) => Promise<void> | void;
-} {
+};
+
+function extractModelParams(params: unknown): ExtractedModelParams {
   const rec = asRecord(params);
   const directPrompt = typeof rec.prompt === "string" ? rec.prompt : "";
   const rawMessages = Array.isArray(rec.messages) ? rec.messages : [];
@@ -1445,259 +1458,199 @@ function extractModelParams(params: unknown): {
   };
 }
 
-async function runLocalLlmStream(
-  bridge: ElizaLocalLlmPlugin,
-  input: {
-    readonly prompt: string;
-    readonly system: string;
-    readonly messages: readonly PlannerMessage[];
-    readonly tools: readonly PlannerToolSpec[];
-    readonly maxTokens?: number;
-    readonly temperature?: number;
-    readonly signal?: AbortSignal;
-    readonly onStreamChunk?: (chunk: string) => Promise<void> | void;
-  },
-): Promise<{ readonly text: string; readonly toolCalls: readonly ElizaLocalLlmToolCall[]; readonly failed: boolean; readonly finishReason: string }> {
+function toolPayloadsOf(tools: readonly PlannerToolSpec[]): ReadonlyArray<Record<string, unknown>> {
+  return tools.map((t) => ({
+    name: t.name,
+    description: t.description,
+    parameters: t.parameters,
+  }));
+}
+
+type StreamHandle = { remove(): Promise<void> };
+type StreamListener = (payload: Record<string, unknown>) => void;
+
+interface BridgeStream {
+  readonly listen: (eventName: "streamDelta" | "streamDone", listener: StreamListener) => Promise<StreamHandle>;
+  readonly listenErrors?: (listener: StreamListener) => Promise<StreamHandle>;
+  readonly abort: () => Promise<unknown>;
+  readonly matches: (payload: Record<string, unknown>) => boolean;
+  readonly start: () => Promise<{ readonly started: boolean }>;
+  readonly fallback?: () => Promise<{ readonly text: string; readonly finishReason: string }>;
+}
+
+function runBridgeStream(
+  stream: BridgeStream,
+  input: Pick<ModelStreamInput, "signal" | "onStreamChunk">,
+): Promise<ModelStreamResult> {
   if (input.signal?.aborted) {
-    return { text: "", toolCalls: [], failed: false, finishReason: "aborted" };
+    return Promise.resolve({ text: "", toolCalls: [], failed: false, finishReason: "aborted" });
   }
+  return new Promise((resolve) => {
+    let settled = false;
+    let abortSent = false;
+    let accumulated = "";
+    const handles: StreamHandle[] = [];
+    const sendAbort = () => {
+      if (abortSent) return;
+      abortSent = true;
+      void stream.abort().catch(() => undefined);
+    };
+    const finish = (text: string, toolCalls: readonly ElizaLocalLlmToolCall[], failed: boolean, finishReason: string) => {
+      if (settled) return;
+      settled = true;
+      input.signal?.removeEventListener("abort", onAbort);
+      for (const handle of handles) void handle.remove().catch(() => undefined);
+      resolve({ text, toolCalls, failed, finishReason });
+    };
+    const onAbort = () => {
+      sendAbort();
+      finish(accumulated, [], false, "aborted");
+    };
+    const attached = async (pending: Promise<StreamHandle>): Promise<boolean> => {
+      const handle = await pending;
+      if (settled) {
+        void handle.remove().catch(() => undefined);
+        return false;
+      }
+      handles.push(handle);
+      return true;
+    };
+    input.signal?.addEventListener("abort", onAbort, { once: true });
+    if (input.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    void (async () => {
+      try {
+        const deltaAttached = await attached(stream.listen("streamDelta", (payload) => {
+          if (!stream.matches(payload) || settled || input.signal?.aborted) return;
+          const delta = typeof payload.delta === "string" ? payload.delta : "";
+          if (delta) {
+            accumulated += delta;
+            void input.onStreamChunk?.(delta);
+          }
+        }));
+        if (!deltaAttached) return;
+        const doneAttached = await attached(stream.listen("streamDone", (payload) => {
+          if (!stream.matches(payload) || settled) return;
+          const finalText = typeof payload.text === "string" && payload.text !== "" ? payload.text : accumulated;
+          const toolCalls = parseStructuredToolCalls(payload.toolCalls);
+          const finishReason = asString(payload.finishReason) ?? (toolCalls.length > 0 ? "tool_calls" : "stop");
+          finish(finalText, toolCalls, false, finishReason);
+        }));
+        if (!doneAttached) return;
+        if (stream.listenErrors) {
+          const errorAttached = await attached(stream.listenErrors((payload) => {
+            if (!stream.matches(payload) || settled) return;
+            finish(accumulated, [], accumulated === "", "error");
+          }));
+          if (!errorAttached) return;
+        }
+        if (input.signal?.aborted) {
+          onAbort();
+          return;
+        }
+        const started = await stream.start();
+        if (settled || input.signal?.aborted) {
+          sendAbort();
+          finish(accumulated, [], false, "aborted");
+          return;
+        }
+        if (started.started) return;
+        if (!stream.fallback) {
+          finish("", [], true, "error");
+          return;
+        }
+        const fallback = await stream.fallback();
+        if (settled || input.signal?.aborted) {
+          finish(accumulated, [], false, "aborted");
+          return;
+        }
+        if (fallback.text) await input.onStreamChunk?.(fallback.text);
+        finish(fallback.text, [], false, fallback.finishReason);
+      } catch {
+        finish(accumulated, [], accumulated === "", "error");
+      }
+    })();
+  });
+}
+
+function nativeToolStream(
+  bridge: ElizaLocalLlmPlugin | ElizaDirectLlmPlugin,
+  streamId: string,
+  start: () => Promise<{ readonly started: boolean }>,
+): BridgeStream {
+  return {
+    listen: (eventName, listener) => bridge.addListener(eventName, listener),
+    listenErrors: (listener) => bridge.addListener("streamError", listener),
+    abort: () => bridge.abort({ streamId }),
+    matches: (payload) => payload.streamId === streamId || payload.id === streamId,
+    start,
+  };
+}
+
+function messageNames(m: PlannerMessage): { readonly name?: string; readonly toolCallId?: string } {
+  return {
+    ...(m.name ? { name: m.name } : {}),
+    ...(m.toolCallId ? { toolCallId: m.toolCallId } : {}),
+  };
+}
+
+function chatMessagesOf<T extends { readonly role: string; readonly content: string }>(
+  input: ModelStreamInput,
+  shape: (m: PlannerMessage) => T,
+): ReadonlyArray<T | { readonly role: string; readonly content: string }> {
+  return input.messages.length > 0 ? input.messages.map(shape) : [{ role: "user", content: input.prompt }];
+}
+
+function toolsField(tools: readonly PlannerToolSpec[]): { readonly tools?: ReadonlyArray<Record<string, unknown>> } {
+  return tools.length > 0 ? { tools: toolPayloadsOf(tools) } : {};
+}
+
+async function runLocalLlmStream(bridge: ElizaLocalLlmPlugin, input: ModelStreamInput): Promise<ModelStreamResult> {
   const streamId = `gguf-${makeUuid().slice(0, 12)}`;
-  const chatMessages = input.messages.length > 0
-    ? input.messages.map((m) => ({
+  return runBridgeStream(nativeToolStream(bridge, streamId, () =>
+    bridge.generateStream({
+      streamId,
+      messages: chatMessagesOf(input, (m) => ({
         role: m.role,
         content: m.content === "" && m.role === "assistant" && m.toolCalls && m.toolCalls.length > 0
           ? formatAssistantToolCallsContent("", m.toolCalls)
           : m.content,
-        ...(m.name ? { name: m.name } : {}),
-        ...(m.toolCallId ? { toolCallId: m.toolCallId } : {}),
-      }))
-    : [{ role: "user", content: input.prompt }];
-  const toolPayloads: ReadonlyArray<Record<string, unknown>> = input.tools.map((t) => ({
-    name: t.name,
-    description: t.description,
-    parameters: t.parameters,
-  }));
-  return new Promise((resolve) => {
-    let settled = false;
-    let abortSent = false;
-    let accumulated = "";
-    let deltaHandle: { remove(): Promise<void> } | undefined;
-    let doneHandle: { remove(): Promise<void> } | undefined;
-    let errorHandle: { remove(): Promise<void> } | undefined;
-    const matchesStream = (payload: Record<string, unknown>) =>
-      payload.streamId === streamId || payload.id === streamId;
-    const sendAbort = () => {
-      if (abortSent) return;
-      abortSent = true;
-      void bridge.abort({ streamId }).catch(() => undefined);
-    };
-    const finish = (text: string, toolCalls: readonly ElizaLocalLlmToolCall[], failed: boolean, finishReason: string) => {
-      if (settled) return;
-      settled = true;
-      input.signal?.removeEventListener("abort", onAbort);
-      void deltaHandle?.remove().catch(() => undefined);
-      void doneHandle?.remove().catch(() => undefined);
-      void errorHandle?.remove().catch(() => undefined);
-      resolve({ text, toolCalls, failed, finishReason });
-    };
-    const onAbort = () => {
-      sendAbort();
-      finish(accumulated, [], false, "aborted");
-    };
-    input.signal?.addEventListener("abort", onAbort, { once: true });
-    if (input.signal?.aborted) {
-      onAbort();
-      return;
-    }
-    void (async () => {
-      try {
-        deltaHandle = await bridge.addListener("streamDelta", (payload) => {
-          if (!matchesStream(payload) || settled || input.signal?.aborted) return;
-          const delta = typeof payload.delta === "string" ? payload.delta : "";
-          if (delta) {
-            accumulated += delta;
-            void input.onStreamChunk?.(delta);
-          }
-        });
-        if (settled) {
-          void deltaHandle.remove().catch(() => undefined);
-          return;
-        }
-        doneHandle = await bridge.addListener("streamDone", (payload) => {
-          if (!matchesStream(payload) || settled) return;
-          const finalText = typeof payload.text === "string" && payload.text !== "" ? payload.text : accumulated;
-          const toolCalls = parseStructuredToolCalls(payload.toolCalls);
-          const finishReason = asString(payload.finishReason) ?? (toolCalls.length > 0 ? "tool_calls" : "stop");
-          finish(finalText, toolCalls, false, finishReason);
-        });
-        if (settled) {
-          void doneHandle.remove().catch(() => undefined);
-          return;
-        }
-        errorHandle = await bridge.addListener("streamError", (payload) => {
-          if (!matchesStream(payload) || settled) return;
-          finish(accumulated, [], accumulated === "", "error");
-        });
-        if (settled || input.signal?.aborted) {
-          onAbort();
-          return;
-        }
-        const started = await bridge.generateStream({
-          streamId,
-          messages: chatMessages,
-          systemPrompt: input.system,
-          prompt: input.prompt,
-          maxTokens: input.maxTokens,
-          temperature: input.temperature,
-          ...(toolPayloads.length > 0 ? { tools: toolPayloads } : {}),
-        });
-        if (settled || input.signal?.aborted) {
-          sendAbort();
-          finish(accumulated, [], false, "aborted");
-          return;
-        }
-        if (!started.started) {
-          finish("", [], true, "error");
-        }
-      } catch {
-        finish(accumulated, [], accumulated === "", "error");
-      }
-    })();
-  });
+        ...messageNames(m),
+      })),
+      systemPrompt: input.system,
+      prompt: input.prompt,
+      maxTokens: input.maxTokens,
+      temperature: input.temperature,
+      ...toolsField(input.tools),
+    })), input);
 }
 
-async function runDirectLlmStream(
-  bridge: ElizaDirectLlmPlugin,
-  input: {
-    readonly prompt: string;
-    readonly system: string;
-    readonly messages: readonly PlannerMessage[];
-    readonly tools: readonly PlannerToolSpec[];
-    readonly maxTokens?: number;
-    readonly temperature?: number;
-    readonly signal?: AbortSignal;
-    readonly onStreamChunk?: (chunk: string) => Promise<void> | void;
-  },
-): Promise<{ readonly text: string; readonly toolCalls: readonly ElizaLocalLlmToolCall[]; readonly failed: boolean; readonly finishReason: string }> {
-  if (input.signal?.aborted) {
-    return { text: "", toolCalls: [], failed: false, finishReason: "aborted" };
-  }
+async function runDirectLlmStream(bridge: ElizaDirectLlmPlugin, input: ModelStreamInput): Promise<ModelStreamResult> {
   const streamId = `direct-${makeUuid().slice(0, 12)}`;
-  const chatMessages = input.messages.length > 0
-    ? input.messages.map((m) => ({
+  return runBridgeStream(nativeToolStream(bridge, streamId, () =>
+    bridge.generateStream({
+      streamId,
+      messages: chatMessagesOf(input, (m) => ({
         role: m.role,
         content: m.content,
-        ...(m.name ? { name: m.name } : {}),
-        ...(m.toolCallId ? { toolCallId: m.toolCallId } : {}),
+        ...messageNames(m),
         ...(m.toolCalls && m.toolCalls.length > 0 ? { toolCalls: m.toolCalls } : {}),
-      }))
-    : [{ role: "user", content: input.prompt }];
-  const toolPayloads: ReadonlyArray<Record<string, unknown>> = input.tools.map((t) => ({
-    name: t.name,
-    description: t.description,
-    parameters: t.parameters,
-  }));
-  return new Promise((resolve) => {
-    let settled = false;
-    let abortSent = false;
-    let accumulated = "";
-    let deltaHandle: { remove(): Promise<void> } | undefined;
-    let doneHandle: { remove(): Promise<void> } | undefined;
-    let errorHandle: { remove(): Promise<void> } | undefined;
-    const matchesStream = (payload: Record<string, unknown>) =>
-      payload.streamId === streamId || payload.id === streamId;
-    const sendAbort = () => {
-      if (abortSent) return;
-      abortSent = true;
-      void bridge.abort({ streamId }).catch(() => undefined);
-    };
-    const finish = (text: string, toolCalls: readonly ElizaLocalLlmToolCall[], failed: boolean, finishReason: string) => {
-      if (settled) return;
-      settled = true;
-      input.signal?.removeEventListener("abort", onAbort);
-      void deltaHandle?.remove().catch(() => undefined);
-      void doneHandle?.remove().catch(() => undefined);
-      void errorHandle?.remove().catch(() => undefined);
-      resolve({ text, toolCalls, failed, finishReason });
-    };
-    const onAbort = () => {
-      sendAbort();
-      finish(accumulated, [], false, "aborted");
-    };
-    input.signal?.addEventListener("abort", onAbort, { once: true });
-    if (input.signal?.aborted) {
-      onAbort();
-      return;
-    }
-    void (async () => {
-      try {
-        deltaHandle = await bridge.addListener("streamDelta", (payload) => {
-          if (!matchesStream(payload) || settled || input.signal?.aborted) return;
-          const delta = typeof payload.delta === "string" ? payload.delta : "";
-          if (delta) {
-            accumulated += delta;
-            void input.onStreamChunk?.(delta);
-          }
-        });
-        if (settled) {
-          void deltaHandle.remove().catch(() => undefined);
-          return;
-        }
-        doneHandle = await bridge.addListener("streamDone", (payload) => {
-          if (!matchesStream(payload) || settled) return;
-          const finalText = typeof payload.text === "string" && payload.text !== "" ? payload.text : accumulated;
-          const toolCalls = parseStructuredToolCalls(payload.toolCalls);
-          const finishReason = asString(payload.finishReason) ?? (toolCalls.length > 0 ? "tool_calls" : "stop");
-          finish(finalText, toolCalls, false, finishReason);
-        });
-        if (settled) {
-          void doneHandle.remove().catch(() => undefined);
-          return;
-        }
-        errorHandle = await bridge.addListener("streamError", (payload) => {
-          if (!matchesStream(payload) || settled) return;
-          finish(accumulated, [], accumulated === "", "error");
-        });
-        if (settled || input.signal?.aborted) {
-          onAbort();
-          return;
-        }
-        const started = await bridge.generateStream({
-          streamId,
-          messages: chatMessages,
-          systemPrompt: input.system,
-          ...(toolPayloads.length > 0 ? { tools: toolPayloads } : {}),
-          ...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
-          ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
-        });
-        if (settled || input.signal?.aborted) {
-          sendAbort();
-          finish(accumulated, [], false, "aborted");
-          return;
-        }
-        if (!started.started) {
-          finish("", [], true, "error");
-        }
-      } catch {
-        finish(accumulated, [], accumulated === "", "error");
-      }
-    })();
-  });
+      })),
+      systemPrompt: input.system,
+      ...toolsField(input.tools),
+      ...(input.maxTokens !== undefined ? { maxTokens: input.maxTokens } : {}),
+      ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
+    })), input);
 }
 
 async function runFoundationStream(
   bridge: AppleFoundationModelPlugin,
-  input: {
-    readonly prompt: string;
-    readonly system: string;
-    readonly maxTokens?: number;
-    readonly temperature?: number;
-    readonly signal?: AbortSignal;
-    readonly onStreamChunk?: (chunk: string) => Promise<void> | void;
-  },
+  input: Omit<ModelStreamInput, "messages" | "tools">,
 ): Promise<{ readonly text: string; readonly finishReason: string }> {
   if (input.signal?.aborted) return { text: "", finishReason: "aborted" };
-  if (!input.onStreamChunk) {
+  const generate = async () => {
     const res = await bridge.generate({
       systemPrompt: input.system,
       prompt: input.prompt,
@@ -1705,95 +1658,23 @@ async function runFoundationStream(
       temperature: input.temperature,
     });
     return { text: res.available ? res.text : "", finishReason: res.finishReason };
-  }
+  };
+  if (!input.onStreamChunk) return generate();
   const streamId = `afm-${makeUuid().slice(0, 12)}`;
-  return new Promise((resolve) => {
-    let settled = false;
-    let abortSent = false;
-    let accumulated = "";
-    let deltaHandle: { remove(): Promise<void> } | undefined;
-    let doneHandle: { remove(): Promise<void> } | undefined;
-    const sendAbort = () => {
-      if (abortSent) return;
-      abortSent = true;
-      void bridge.abort({ id: streamId }).catch(() => undefined);
-    };
-    const finish = (text: string, finishReason: string) => {
-      if (settled) return;
-      settled = true;
-      input.signal?.removeEventListener("abort", onAbort);
-      void deltaHandle?.remove().catch(() => undefined);
-      void doneHandle?.remove().catch(() => undefined);
-      resolve({ text, finishReason });
-    };
-    const onAbort = () => {
-      sendAbort();
-      finish(accumulated, "aborted");
-    };
-    input.signal?.addEventListener("abort", onAbort, { once: true });
-    if (input.signal?.aborted) {
-      onAbort();
-      return;
-    }
-    void (async () => {
-      try {
-        deltaHandle = await bridge.addListener("streamDelta", (payload) => {
-          if (payload.id !== streamId || settled || input.signal?.aborted) return;
-          const delta = typeof payload.delta === "string" ? payload.delta : "";
-          if (delta) {
-            accumulated += delta;
-            void input.onStreamChunk?.(delta);
-          }
-        });
-        if (settled) {
-          void deltaHandle.remove().catch(() => undefined);
-          return;
-        }
-        doneHandle = await bridge.addListener("streamDone", (payload) => {
-          if (payload.id !== streamId || settled) return;
-          const finalText = typeof payload.text === "string" && payload.text !== "" ? payload.text : accumulated;
-          finish(finalText, asString(payload.finishReason) ?? "stop");
-        });
-        if (settled || input.signal?.aborted) {
-          void doneHandle.remove().catch(() => undefined);
-          onAbort();
-          return;
-        }
-        const started = await bridge.generateStream({
-          id: streamId,
-          systemPrompt: input.system,
-          prompt: input.prompt,
-          maxTokens: input.maxTokens,
-          temperature: input.temperature,
-        });
-        if (settled || input.signal?.aborted) {
-          sendAbort();
-          finish(accumulated, "aborted");
-          return;
-        }
-        if (!started.started) {
-          const fallback = await bridge.generate({
-            systemPrompt: input.system,
-            prompt: input.prompt,
-            maxTokens: input.maxTokens,
-            temperature: input.temperature,
-          });
-          if (settled || input.signal?.aborted) {
-            finish(accumulated, "aborted");
-            return;
-          }
-          if (fallback.available && fallback.text) {
-            await input.onStreamChunk?.(fallback.text);
-            finish(fallback.text, fallback.finishReason);
-          } else {
-            finish("", fallback.finishReason);
-          }
-        }
-      } catch {
-        finish(accumulated, "error");
-      }
-    })();
-  });
+  const { text, finishReason } = await runBridgeStream({
+    listen: (eventName, listener) => bridge.addListener(eventName, listener),
+    abort: () => bridge.abort({ id: streamId }),
+    matches: (payload) => payload.id === streamId,
+    start: () => bridge.generateStream({
+      id: streamId,
+      systemPrompt: input.system,
+      prompt: input.prompt,
+      maxTokens: input.maxTokens,
+      temperature: input.temperature,
+    }),
+    fallback: generate,
+  }, input);
+  return { text, finishReason };
 }
 
 function stripConversationalPrefix(text: string): string {
@@ -1969,6 +1850,25 @@ function readActionParams(options: unknown): Record<string, unknown> {
   return asRecord(rec.parameters);
 }
 
+function paramsAction(
+  spec: Omit<Action, "validate" | "handler">,
+  run: (params: Record<string, unknown>) => ActionResult | Promise<ActionResult>,
+): Action {
+  return {
+    ...spec,
+    validate: () => Promise.resolve(true),
+    handler: (_rt, _msg, _state, options) => Promise.resolve(run(readActionParams(options))),
+  };
+}
+
+function missingParam(name: string): ActionResult {
+  return { success: false, text: `Missing required parameter: ${name}.` };
+}
+
+function limitParam(value: unknown, fallback: number, max: number): number {
+  return Math.max(1, Math.min(max, Math.trunc(asCoercedNumber(value) ?? fallback)));
+}
+
 function formatAlarmDisplayTime(hour: number, minute: number): string {
   const hh = hour % 12 === 0 ? 12 : hour % 12;
   const mm = String(minute).padStart(2, "0");
@@ -2092,58 +1992,76 @@ function buildAlphaViewsPlugin(): Plugin {
   return { name: "alpha-views", description: "AlphaPhone GUI view navigation actions.", actions: [navigateAction] };
 }
 
+interface PlannedTurnInput {
+  readonly rt: AgentRuntime;
+  readonly userText: string;
+  readonly incomingMemory: Memory;
+  readonly state: State;
+  readonly availableViews: readonly string[];
+  readonly onToken?: (delta: string) => void;
+  readonly signal?: AbortSignal;
+}
+
+interface PlannedTurn {
+  readonly text: string;
+  readonly engine?: string;
+  readonly actionResults: ReadonlyArray<Record<string, unknown>>;
+  readonly toolTrace?: ReadonlyArray<IosStoredToolTraceEntry>;
+}
+
 type DomainMutationCallback = (domain: IosAgentLiveEvent["domain"], action: string) => void;
 
 function buildAlphaNotesPlugin(notes: IosNotesStore, onDomainMutated?: DomainMutationCallback): Plugin {
-  const listAction: Action = {
+  const onExistingNote = (params: Record<string, unknown>, act: (id: string) => ActionResult): ActionResult => {
+    const id = asString(params.id);
+    if (!id) return missingParam("id");
+    if (!notes.snapshot().notes.some((n) => n.id === id)) return { success: false, text: `Note "${id}" not found.` };
+    return act(id);
+  };
+
+  const listAction = paramsAction({
     name: "NOTES_LIST",
     description: "List saved notes in Alpha Notes, optionally filtered by a search query.",
     parameters: [
       { name: "query", description: "Optional search substring matching note title or body.", required: false, schema: { type: "string" } },
       { name: "limit", description: "Maximum number of notes to return (default 20).", required: false, schema: { type: "number" } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
-      const params = readActionParams(options);
-      const query = asString(params.query)?.toLowerCase();
-      const limit = Math.max(1, Math.min(50, Math.trunc(asCoercedNumber(params.limit) ?? 20)));
-      const all = notes.snapshot().notes;
-      const filtered = query
-        ? all.filter((n) => n.title.toLowerCase().includes(query) || n.body.toLowerCase().includes(query))
-        : all;
-      const sliced = filtered.slice(0, limit).map((n) => ({
-        id: n.id,
-        title: n.title,
-        body: n.body.slice(0, 300),
-        color: n.color,
-        updatedAt: n.updatedAt,
-      }));
-      return Promise.resolve({
-        success: true,
-        text: `Found ${filtered.length} ${filtered.length === 1 ? "note" : "notes"}.`,
-        data: { count: filtered.length, notes: sliced },
-      });
-    },
-  };
+  }, (params) => {
+    const query = asString(params.query)?.toLowerCase();
+    const limit = limitParam(params.limit, 20, 50);
+    const all = notes.snapshot().notes;
+    const filtered = query
+      ? all.filter((n) => n.title.toLowerCase().includes(query) || n.body.toLowerCase().includes(query))
+      : all;
+    const sliced = filtered.slice(0, limit).map((n) => ({
+      id: n.id,
+      title: n.title,
+      body: n.body.slice(0, 300),
+      color: n.color,
+      updatedAt: n.updatedAt,
+    }));
+    return {
+      success: true,
+      text: `Found ${filtered.length} ${filtered.length === 1 ? "note" : "notes"}.`,
+      data: { count: filtered.length, notes: sliced },
+    };
+  });
 
-  const getAction: Action = {
+  const getAction = paramsAction({
     name: "NOTES_GET",
     description: "Read the full contents of a single note by its ID.",
     parameters: [
       { name: "id", description: "The note ID returned by NOTES_LIST or NOTES_CREATE.", required: true, schema: { type: "string" } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
-      const params = readActionParams(options);
-      const id = asString(params.id);
-      if (!id) return Promise.resolve({ success: false, text: "Missing required parameter: id." });
-      const found = notes.snapshot().notes.find((n) => n.id === id || n.title.toLowerCase() === id.toLowerCase());
-      if (!found) return Promise.resolve({ success: false, text: `Note "${id}" not found.` });
-      return Promise.resolve({ success: true, text: `${found.title}: ${found.body}`, data: { note: found } });
-    },
-  };
+  }, (params) => {
+    const id = asString(params.id);
+    if (!id) return missingParam("id");
+    const found = notes.snapshot().notes.find((n) => n.id === id || n.title.toLowerCase() === id.toLowerCase());
+    if (!found) return { success: false, text: `Note "${id}" not found.` };
+    return { success: true, text: `${found.title}: ${found.body}`, data: { note: found } };
+  });
 
-  const createAction: Action = {
+  const createAction = paramsAction({
     name: "NOTES_CREATE",
     similes: ["CREATE_NOTE", "ADD_NOTE", "SAVE_NOTE"],
     description: "Create a persistent note in Alpha Notes.",
@@ -2152,25 +2070,22 @@ function buildAlphaNotesPlugin(notes: IosNotesStore, onDomainMutated?: DomainMut
       { name: "body", description: "Note body contents.", required: true, schema: { type: "string" } },
       { name: "color", description: "Optional sticky note color.", required: false, schema: { type: "string", enum: ["yellow", "green", "rose", "slate"] } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
-      const params = readActionParams(options);
-      const title = asString(params.title);
-      const body = typeof params.body === "string" ? params.body : "";
-      if (!title && body.trim() === "") {
-        return Promise.resolve({ success: false, text: "Missing required parameter: title." });
-      }
-      const created = notes.interact("create-note", {
-        title: title ?? body.trim().slice(0, 60),
-        body,
-        ...(asString(params.color) ? { color: asString(params.color) } : { color: "yellow" }),
-      });
-      onDomainMutated?.("notes", "NOTES_CREATE");
-      return Promise.resolve({ success: true, text: created.text, data: { note: created.note } });
-    },
-  };
+  }, (params) => {
+    const title = asString(params.title);
+    const body = typeof params.body === "string" ? params.body : "";
+    if (!title && body.trim() === "") {
+      return missingParam("title");
+    }
+    const created = notes.interact("create-note", {
+      title: title ?? body.trim().slice(0, 60),
+      body,
+      ...(asString(params.color) ? { color: asString(params.color) } : { color: "yellow" }),
+    });
+    onDomainMutated?.("notes", "NOTES_CREATE");
+    return { success: true, text: created.text, data: { note: created.note } };
+  });
 
-  const updateAction: Action = {
+  const updateAction = paramsAction({
     name: "NOTES_UPDATE",
     description: "Update the title or body of an existing note by ID.",
     parameters: [
@@ -2179,42 +2094,28 @@ function buildAlphaNotesPlugin(notes: IosNotesStore, onDomainMutated?: DomainMut
       { name: "body", description: "Optional updated body text.", required: false, schema: { type: "string" } },
       { name: "color", description: "Optional updated sticky note color.", required: false, schema: { type: "string", enum: ["yellow", "green", "rose", "slate"] } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
-      const params = readActionParams(options);
-      const id = asString(params.id);
-      if (!id) return Promise.resolve({ success: false, text: "Missing required parameter: id." });
-      const existing = notes.snapshot().notes.find((n) => n.id === id);
-      if (!existing) return Promise.resolve({ success: false, text: `Note "${id}" not found.` });
-      const updated = notes.interact("update-note", {
-        id,
-        ...(typeof params.title === "string" ? { title: params.title } : {}),
-        ...(typeof params.body === "string" ? { body: params.body } : {}),
-        ...(asString(params.color) ? { color: asString(params.color) } : {}),
-      });
-      onDomainMutated?.("notes", "NOTES_UPDATE");
-      return Promise.resolve({ success: true, text: updated.text, data: { note: updated.note } });
-    },
-  };
+  }, (params) => onExistingNote(params, (id) => {
+    const updated = notes.interact("update-note", {
+      id,
+      ...(typeof params.title === "string" ? { title: params.title } : {}),
+      ...(typeof params.body === "string" ? { body: params.body } : {}),
+      ...(asString(params.color) ? { color: asString(params.color) } : {}),
+    });
+    onDomainMutated?.("notes", "NOTES_UPDATE");
+    return { success: true, text: updated.text, data: { note: updated.note } };
+  }));
 
-  const deleteAction: Action = {
+  const deleteAction = paramsAction({
     name: "NOTES_DELETE",
     description: "Move an existing note to Trash by ID.",
     parameters: [
       { name: "id", description: "The note ID to delete.", required: true, schema: { type: "string" } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
-      const params = readActionParams(options);
-      const id = asString(params.id);
-      if (!id) return Promise.resolve({ success: false, text: "Missing required parameter: id." });
-      const existing = notes.snapshot().notes.find((n) => n.id === id);
-      if (!existing) return Promise.resolve({ success: false, text: `Note "${id}" not found.` });
-      const removed = notes.interact("delete-note", { id });
-      onDomainMutated?.("notes", "NOTES_DELETE");
-      return Promise.resolve({ success: true, text: removed.text, data: { note: removed.note } });
-    },
-  };
+  }, (params) => onExistingNote(params, (id) => {
+    const removed = notes.interact("delete-note", { id });
+    onDomainMutated?.("notes", "NOTES_DELETE");
+    return { success: true, text: removed.text, data: { note: removed.note } };
+  }));
 
   const provider: Provider = {
     name: "alpha-notes-provider",
@@ -2235,29 +2136,41 @@ function buildAlphaClockPlugin(
   notifier: NativeNotificationCoordinator,
   onDomainMutated?: DomainMutationCallback,
 ): Plugin {
-  const stateAction: Action = {
+  const deleteClockEntry = async (
+    kind: "timer" | "alarm",
+    params: Record<string, unknown>,
+    remove: (id: string) => { readonly label: string } | undefined,
+  ): Promise<ActionResult> => {
+    const id = asString(params.id);
+    if (!id) return missingParam("id");
+    const removed = remove(id);
+    if (!removed) return { success: false, text: `${kind === "timer" ? "Timer" : "Alarm"} "${id}" not found.` };
+    const cancelled = await notifier.cancel(`${kind}-${id}`);
+    onDomainMutated?.("clock", kind === "timer" ? "CLOCK_TIMER" : "CLOCK_ALARM");
+    return { success: true, text: `Deleted ${kind}${removed.label ? ` (${removed.label})` : ""}.`, data: { [kind]: removed, notificationCancelled: cancelled } };
+  };
+
+  const stateAction = paramsAction({
     name: "CLOCK_STATE",
     description: "Inspect the current local time, active countdown timers, and configured alarms.",
     parameters: [],
-    validate: () => Promise.resolve(true),
-    handler: (): Promise<ActionResult> => {
-      const snap = clock.snapshot();
-      const now = new Date();
-      return Promise.resolve({
-        success: true,
-        text: `Local time is ${now.toLocaleTimeString()}. ${snap.alarms.length} alarms, ${snap.timers.length} timers.`,
-        data: {
-          nowIso: now.toISOString(),
-          localTime: now.toLocaleTimeString(),
-          alarms: snap.alarms,
-          timers: snap.timers,
-          world: snap.world,
-        },
-      });
-    },
-  };
+  }, () => {
+    const snap = clock.snapshot();
+    const now = new Date();
+    return {
+      success: true,
+      text: `Local time is ${now.toLocaleTimeString()}. ${snap.alarms.length} alarms, ${snap.timers.length} timers.`,
+      data: {
+        nowIso: now.toISOString(),
+        localTime: now.toLocaleTimeString(),
+        alarms: snap.alarms,
+        timers: snap.timers,
+        world: snap.world,
+      },
+    };
+  });
 
-  const timerAction: Action = {
+  const timerAction = paramsAction({
     name: "CLOCK_TIMER",
     similes: ["SET_TIMER", "START_TIMER", "DELETE_TIMER"],
     description: "Create and start or delete a countdown timer in Alpha Clock (and sync native iOS notifications).",
@@ -2267,44 +2180,33 @@ function buildAlphaClockPlugin(
       { name: "label", description: "Optional timer label.", required: false, schema: { type: "string" } },
       { name: "id", description: "Timer ID to delete (required when action is delete).", required: false, schema: { type: "string" } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: async (_rt, _msg, _state, options): Promise<ActionResult> => {
-      const params = readActionParams(options);
-      const op = (asString(params.action) ?? "create").toLowerCase();
-      if (op === "delete") {
-        const id = asString(params.id);
-        if (!id) return { success: false, text: "Missing required parameter: id." };
-        const removed = clock.deleteTimer(id);
-        if (!removed) return { success: false, text: `Timer "${id}" not found.` };
-        const cancelled = await notifier.cancel(`timer-${id}`);
-        onDomainMutated?.("clock", "CLOCK_TIMER");
-        return { success: true, text: `Deleted timer${removed.label ? ` (${removed.label})` : ""}.`, data: { timer: removed, notificationCancelled: cancelled } };
-      }
-      const durationSeconds = asCoercedNumber(params.durationSeconds);
-      if (durationSeconds === undefined || durationSeconds <= 0) {
-        return { success: false, text: "Missing or invalid durationSeconds (must be > 0)." };
-      }
-      const label = typeof params.label === "string" ? params.label.trim() : "";
-      const durationMs = Math.max(1_000, Math.round(durationSeconds * 1_000));
-      const timer = clock.createTimer({ durationMs, label, startImmediately: true });
-      const durationText = formatDurationLabel(timer.durationMs);
-      const fireAtMs = timer.endAtMs ?? Date.now() + timer.durationMs;
-      const notificationScheduled = await notifier.schedule({
-        id: `timer-${timer.id}`,
-        title: label ? `Timer: ${label}` : "Timer Done",
-        body: `Your ${durationText} timer has finished.`,
-        fireAtMs,
-      });
-      onDomainMutated?.("clock", "CLOCK_TIMER");
-      return {
-        success: true,
-        text: `Started a ${durationText} timer${label ? ` (${label})` : ""}.`,
-        data: { timer, notificationScheduled },
-      };
-    },
-  };
+  }, async (params) => {
+    const op = (asString(params.action) ?? "create").toLowerCase();
+    if (op === "delete") return deleteClockEntry("timer", params, (id) => clock.deleteTimer(id));
+    const durationSeconds = asCoercedNumber(params.durationSeconds);
+    if (durationSeconds === undefined || durationSeconds <= 0) {
+      return { success: false, text: "Missing or invalid durationSeconds (must be > 0)." };
+    }
+    const label = typeof params.label === "string" ? params.label.trim() : "";
+    const durationMs = Math.max(1_000, Math.round(durationSeconds * 1_000));
+    const timer = clock.createTimer({ durationMs, label, startImmediately: true });
+    const durationText = formatDurationLabel(timer.durationMs);
+    const fireAtMs = timer.endAtMs ?? Date.now() + timer.durationMs;
+    const notificationScheduled = await notifier.schedule({
+      id: `timer-${timer.id}`,
+      title: label ? `Timer: ${label}` : "Timer Done",
+      body: `Your ${durationText} timer has finished.`,
+      fireAtMs,
+    });
+    onDomainMutated?.("clock", "CLOCK_TIMER");
+    return {
+      success: true,
+      text: `Started a ${durationText} timer${label ? ` (${label})` : ""}.`,
+      data: { timer, notificationScheduled },
+    };
+  });
 
-  const alarmAction: Action = {
+  const alarmAction = paramsAction({
     name: "CLOCK_ALARM",
     similes: ["SET_ALARM", "CREATE_ALARM", "DELETE_ALARM"],
     description: "Create or delete an alarm in Alpha Clock (and sync native iOS notifications).",
@@ -2315,42 +2217,31 @@ function buildAlphaClockPlugin(
       { name: "label", description: "Optional alarm label.", required: false, schema: { type: "string" } },
       { name: "id", description: "Alarm ID to delete (required when action is delete).", required: false, schema: { type: "string" } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: async (_rt, _msg, _state, options): Promise<ActionResult> => {
-      const params = readActionParams(options);
-      const op = (asString(params.action) ?? "create").toLowerCase();
-      if (op === "delete") {
-        const id = asString(params.id);
-        if (!id) return { success: false, text: "Missing required parameter: id." };
-        const removed = clock.deleteAlarm(id);
-        if (!removed) return { success: false, text: `Alarm "${id}" not found.` };
-        const cancelled = await notifier.cancel(`alarm-${id}`);
-        onDomainMutated?.("clock", "CLOCK_ALARM");
-        return { success: true, text: `Deleted alarm${removed.label ? ` (${removed.label})` : ""}.`, data: { alarm: removed, notificationCancelled: cancelled } };
-      }
-      const hour = asCoercedNumber(params.hour);
-      const minute = asCoercedNumber(params.minute) ?? 0;
-      if (hour === undefined || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
-        return { success: false, text: "Invalid alarm time: hour must be 0-23 and minute 0-59." };
-      }
-      const label = typeof params.label === "string" ? params.label.trim() : "";
-      const alarm = clock.createAlarm({ hour: Math.trunc(hour), minute: Math.trunc(minute), label });
-      const displayTime = formatAlarmDisplayTime(alarm.hour, alarm.minute);
-      const fireAtMs = computeNextAlarmFireAtMs(alarm.hour, alarm.minute);
-      const notificationScheduled = await notifier.schedule({
-        id: `alarm-${alarm.id}`,
-        title: label || "Alarm",
-        body: `Alarm for ${displayTime}`,
-        fireAtMs,
-      });
-      onDomainMutated?.("clock", "CLOCK_ALARM");
-      return {
-        success: true,
-        text: `Set an alarm for ${displayTime}${label ? ` (${label})` : ""}.`,
-        data: { alarm, notificationScheduled },
-      };
-    },
-  };
+  }, async (params) => {
+    const op = (asString(params.action) ?? "create").toLowerCase();
+    if (op === "delete") return deleteClockEntry("alarm", params, (id) => clock.deleteAlarm(id));
+    const hour = asCoercedNumber(params.hour);
+    const minute = asCoercedNumber(params.minute) ?? 0;
+    if (hour === undefined || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+      return { success: false, text: "Invalid alarm time: hour must be 0-23 and minute 0-59." };
+    }
+    const label = typeof params.label === "string" ? params.label.trim() : "";
+    const alarm = clock.createAlarm({ hour: Math.trunc(hour), minute: Math.trunc(minute), label });
+    const displayTime = formatAlarmDisplayTime(alarm.hour, alarm.minute);
+    const fireAtMs = computeNextAlarmFireAtMs(alarm.hour, alarm.minute);
+    const notificationScheduled = await notifier.schedule({
+      id: `alarm-${alarm.id}`,
+      title: label || "Alarm",
+      body: `Alarm for ${displayTime}`,
+      fireAtMs,
+    });
+    onDomainMutated?.("clock", "CLOCK_ALARM");
+    return {
+      success: true,
+      text: `Set an alarm for ${displayTime}${label ? ` (${label})` : ""}.`,
+      data: { alarm, notificationScheduled },
+    };
+  });
 
   const provider: Provider = {
     name: "alpha-clock-provider",
@@ -2370,7 +2261,7 @@ function buildAlphaClockPlugin(
 }
 
 function buildAlphaRemindersPlugin(reminders: IosRemindersStore, onDomainMutated?: DomainMutationCallback): Plugin {
-  const listAction: Action = {
+  const listAction = paramsAction({
     name: "REMINDERS_LIST",
     description: "List reminders from Alpha Reminders, optionally filtering by completion status, list, or query.",
     parameters: [
@@ -2378,28 +2269,25 @@ function buildAlphaRemindersPlugin(reminders: IosRemindersStore, onDomainMutated
       { name: "listId", description: "Optional list ID to filter by.", required: false, schema: { type: "string" } },
       { name: "query", description: "Optional search substring matching reminder title or notes.", required: false, schema: { type: "string" } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
-      const params = readActionParams(options);
-      const includeCompleted = params.includeCompleted === true;
-      const listId = asString(params.listId);
-      const query = asString(params.query)?.toLowerCase();
-      const snap = reminders.snapshot();
-      const items = snap.items.filter((item) => {
-        if (!includeCompleted && item.completed) return false;
-        if (listId && item.listId !== listId) return false;
-        if (query && !item.title.toLowerCase().includes(query) && !item.notes.toLowerCase().includes(query)) return false;
-        return true;
-      });
-      return Promise.resolve({
-        success: true,
-        text: `Found ${items.length} ${items.length === 1 ? "reminder" : "reminders"}.`,
-        data: { count: items.length, lists: snap.lists, items },
-      });
-    },
-  };
+  }, (params) => {
+    const includeCompleted = params.includeCompleted === true;
+    const listId = asString(params.listId);
+    const query = asString(params.query)?.toLowerCase();
+    const snap = reminders.snapshot();
+    const items = snap.items.filter((item) => {
+      if (!includeCompleted && item.completed) return false;
+      if (listId && item.listId !== listId) return false;
+      if (query && !item.title.toLowerCase().includes(query) && !item.notes.toLowerCase().includes(query)) return false;
+      return true;
+    });
+    return {
+      success: true,
+      text: `Found ${items.length} ${items.length === 1 ? "reminder" : "reminders"}.`,
+      data: { count: items.length, lists: snap.lists, items },
+    };
+  });
 
-  const createAction: Action = {
+  const createAction = paramsAction({
     name: "REMINDERS_CREATE",
     similes: ["CREATE_REMINDER", "ADD_REMINDER", "REMIND_ME"],
     description: "Create a persistent reminder in Alpha Reminders.",
@@ -2409,60 +2297,51 @@ function buildAlphaRemindersPlugin(reminders: IosRemindersStore, onDomainMutated
       { name: "dueDate", description: "Optional due date (e.g. YYYY-MM-DD).", required: false, schema: { type: "string" } },
       { name: "priority", description: "Optional priority level.", required: false, schema: { type: "string", enum: ["none", "low", "medium", "high"] } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
-      const params = readActionParams(options);
-      const title = asString(params.title);
-      if (!title) return Promise.resolve({ success: false, text: "Missing required parameter: title." });
-      const rawPriority = asString(params.priority);
-      const validPriority: ReminderPriority =
-        rawPriority === "low" || rawPriority === "medium" || rawPriority === "high" ? rawPriority : "none";
-      const item = reminders.createItem({
-        title,
-        notes: typeof params.notes === "string" ? params.notes : "",
-        dueDate: asString(params.dueDate) ?? null,
-        priority: validPriority,
-      });
-      onDomainMutated?.("reminders", "REMINDERS_CREATE");
-      return Promise.resolve({ success: true, text: `Added reminder: "${item.title}".`, data: { item } });
-    },
-  };
+  }, (params) => {
+    const title = asString(params.title);
+    if (!title) return missingParam("title");
+    const rawPriority = asString(params.priority);
+    const validPriority: ReminderPriority =
+      rawPriority === "low" || rawPriority === "medium" || rawPriority === "high" ? rawPriority : "none";
+    const item = reminders.createItem({
+      title,
+      notes: typeof params.notes === "string" ? params.notes : "",
+      dueDate: asString(params.dueDate) ?? null,
+      priority: validPriority,
+    });
+    onDomainMutated?.("reminders", "REMINDERS_CREATE");
+    return { success: true, text: `Added reminder: "${item.title}".`, data: { item } };
+  });
 
-  const completeAction: Action = {
+  const completeAction = paramsAction({
     name: "REMINDERS_COMPLETE",
     description: "Mark an existing reminder as completed by ID.",
     parameters: [
       { name: "id", description: "The reminder ID to complete.", required: true, schema: { type: "string" } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
-      const params = readActionParams(options);
-      const id = asString(params.id);
-      if (!id) return Promise.resolve({ success: false, text: "Missing required parameter: id." });
-      const updated = reminders.completeItem(id);
-      if (!updated) return Promise.resolve({ success: false, text: `Reminder "${id}" not found.` });
-      onDomainMutated?.("reminders", "REMINDERS_COMPLETE");
-      return Promise.resolve({ success: true, text: `Completed reminder: "${updated.title}".`, data: { item: updated } });
-    },
-  };
+  }, (params) => {
+    const id = asString(params.id);
+    if (!id) return missingParam("id");
+    const updated = reminders.completeItem(id);
+    if (!updated) return { success: false, text: `Reminder "${id}" not found.` };
+    onDomainMutated?.("reminders", "REMINDERS_COMPLETE");
+    return { success: true, text: `Completed reminder: "${updated.title}".`, data: { item: updated } };
+  });
 
-  const deleteAction: Action = {
+  const deleteAction = paramsAction({
     name: "REMINDERS_DELETE",
     description: "Delete an existing reminder by ID.",
     parameters: [
       { name: "id", description: "The reminder ID to delete.", required: true, schema: { type: "string" } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: (_rt, _msg, _state, options): Promise<ActionResult> => {
-      const params = readActionParams(options);
-      const id = asString(params.id);
-      if (!id) return Promise.resolve({ success: false, text: "Missing required parameter: id." });
-      const removed = reminders.deleteItem(id);
-      if (!removed) return Promise.resolve({ success: false, text: `Reminder "${id}" not found.` });
-      onDomainMutated?.("reminders", "REMINDERS_DELETE");
-      return Promise.resolve({ success: true, text: `Deleted reminder: "${removed.title}".`, data: { item: removed } });
-    },
-  };
+  }, (params) => {
+    const id = asString(params.id);
+    if (!id) return missingParam("id");
+    const removed = reminders.deleteItem(id);
+    if (!removed) return { success: false, text: `Reminder "${id}" not found.` };
+    onDomainMutated?.("reminders", "REMINDERS_DELETE");
+    return { success: true, text: `Deleted reminder: "${removed.title}".`, data: { item: removed } };
+  });
 
   const provider: Provider = {
     name: "alpha-reminders-provider",
@@ -2482,84 +2361,76 @@ function buildAlphaRemindersPlugin(reminders: IosRemindersStore, onDomainMutated
 }
 
 function buildPhotoMemoryPlugin(photoGraph: NativePhotoGraphBridge | undefined): Plugin {
-  const searchAction: Action = {
+  const searchAction = paramsAction({
     name: "MEMORY_GRAPH_SEARCH",
     description: "Search the on-device Photo Memory Graph for receipts, screenshots, places, tickets, deadlines, or saved photos.",
     parameters: [
       { name: "query", description: "Search query describing the photo, merchant, place, or topic.", required: true, schema: { type: "string" } },
       { name: "limit", description: "Maximum matching records to return (default 6).", required: false, schema: { type: "number" } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: async (_rt, _msg, _state, options): Promise<ActionResult> => {
-      if (!photoGraph) {
-        return { success: false, text: "Photo Memory Graph is unavailable on this device.", data: { available: false, records: [] } };
-      }
-      const params = readActionParams(options);
-      const query = asString(params.query);
-      if (!query) return { success: false, text: "Missing required parameter: query." };
-      const limit = Math.max(1, Math.min(20, Math.trunc(asCoercedNumber(params.limit) ?? 6)));
-      const res = await photoGraph.searchMemory({ query, limit }).catch(() => ({ records: [] as ReadonlyArray<Record<string, unknown>> }));
-      const records = Array.isArray(res.records) ? res.records : [];
-      return {
-        success: true,
-        text: `Found ${records.length} photo memory ${records.length === 1 ? "record" : "records"} for "${query}".`,
-        data: { available: true, query, count: records.length, records },
-      };
-    },
-  };
+  }, async (params) => {
+    if (!photoGraph) {
+      return { success: false, text: "Photo Memory Graph is unavailable on this device.", data: { available: false, records: [] } };
+    }
+    const query = asString(params.query);
+    if (!query) return missingParam("query");
+    const limit = limitParam(params.limit, 6, 20);
+    const res = await photoGraph.searchMemory({ query, limit }).catch(() => ({ records: [] as ReadonlyArray<Record<string, unknown>> }));
+    const records = Array.isArray(res.records) ? res.records : [];
+    return {
+      success: true,
+      text: `Found ${records.length} photo memory ${records.length === 1 ? "record" : "records"} for "${query}".`,
+      data: { available: true, query, count: records.length, records },
+    };
+  });
 
-  const insightsAction: Action = {
+  const insightsAction = paramsAction({
     name: "MEMORY_GRAPH_INSIGHTS",
     description: "Read aggregate Photo Memory Graph statistics such as total indexed items and receipt spending totals.",
     parameters: [],
-    validate: () => Promise.resolve(true),
-    handler: async (): Promise<ActionResult> => {
-      if (!photoGraph) {
-        return { success: false, text: "Photo Memory Graph is unavailable on this device.", data: { available: false } };
-      }
-      const raw = await photoGraph.getInsights().catch((): { readonly insights?: Record<string, unknown> } => ({}));
-      const ins = asRecord(raw.insights ?? raw);
-      const totalCount = asNumber(ins.totalCount) ?? 0;
-      const totalSpendFormatted = asString(ins.totalSpendFormatted);
-      return {
-        success: true,
-        text: `Photo Memory Graph: ${totalCount} indexed items${totalSpendFormatted ? `, receipts total ${totalSpendFormatted}` : ""}.`,
-        data: { available: true, totalCount, ...(totalSpendFormatted ? { totalSpendFormatted } : {}), insights: ins },
-      };
-    },
-  };
+  }, async () => {
+    if (!photoGraph) {
+      return { success: false, text: "Photo Memory Graph is unavailable on this device.", data: { available: false } };
+    }
+    const raw = await photoGraph.getInsights().catch((): { readonly insights?: Record<string, unknown> } => ({}));
+    const ins = asRecord(raw.insights ?? raw);
+    const totalCount = asNumber(ins.totalCount) ?? 0;
+    const totalSpendFormatted = asString(ins.totalSpendFormatted);
+    return {
+      success: true,
+      text: `Photo Memory Graph: ${totalCount} indexed items${totalSpendFormatted ? `, receipts total ${totalSpendFormatted}` : ""}.`,
+      data: { available: true, totalCount, ...(totalSpendFormatted ? { totalSpendFormatted } : {}), insights: ins },
+    };
+  });
 
-  const askAction: Action = {
+  const askAction = paramsAction({
     name: "MEMORY_GRAPH_ASK",
     description: "Ask the on-device Photo Memory Graph a question and receive a grounded answer with cited photo records.",
     parameters: [
       { name: "question", description: "Natural-language question about the user's indexed photos and screenshots.", required: true, schema: { type: "string" } },
       { name: "limit", description: "Maximum supporting records to consult (default 6).", required: false, schema: { type: "number" } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: async (_rt, _msg, _state, options): Promise<ActionResult> => {
-      if (!photoGraph) {
-        return { success: false, text: "Photo Memory Graph is unavailable on this device.", data: { available: false } };
-      }
-      const params = readActionParams(options);
-      const question = asString(params.question);
-      if (!question) return { success: false, text: "Missing required parameter: question." };
-      const limit = Math.max(1, Math.min(20, Math.trunc(asCoercedNumber(params.limit) ?? 6)));
-      const res = await photoGraph.askMemory({ question, limit }).catch(() => undefined);
-      const answer = asString(res?.answer);
-      const engine = asString(res?.engineUsed ?? res?.engine);
-      return {
-        success: Boolean(answer),
-        text: answer ?? "No matching photo memories found.",
-        data: {
-          available: true,
-          answer: answer ?? "",
-          ...(engine ? { engine } : {}),
-          citedRecords: Array.isArray(res?.citedRecords) ? res.citedRecords : [],
-        },
-      };
-    },
-  };
+  }, async (params) => {
+    if (!photoGraph) {
+      return { success: false, text: "Photo Memory Graph is unavailable on this device.", data: { available: false } };
+    }
+    const question = asString(params.question);
+    if (!question) return missingParam("question");
+    const limit = limitParam(params.limit, 6, 20);
+    const res = await photoGraph.askMemory({ question, limit }).catch(() => undefined);
+    const answer = asString(res?.answer);
+    const engine = asString(res?.engineUsed ?? res?.engine);
+    return {
+      success: Boolean(answer),
+      text: answer ?? "No matching photo memories found.",
+      data: {
+        available: true,
+        answer: answer ?? "",
+        ...(engine ? { engine } : {}),
+        citedRecords: Array.isArray(res?.citedRecords) ? res.citedRecords : [],
+      },
+    };
+  });
 
   const provider: Provider = {
     name: "alpha-photo-memory-provider",
@@ -2576,50 +2447,45 @@ function buildPhotoMemoryPlugin(photoGraph: NativePhotoGraphBridge | undefined):
 }
 
 function buildSafariCopilotPlugin(safari: NativeSafariBridge | undefined): Plugin {
-  const statusAction: Action = {
+  const statusAction = paramsAction({
     name: "SAFARI_COPILOT_STATUS",
     description: "Read the active Safari tab title, URL, and extension status from Safari Co-Pilot.",
     parameters: [],
-    validate: () => Promise.resolve(true),
-    handler: async (): Promise<ActionResult> => {
-      if (!safari) {
-        return { success: false, text: "Safari Co-Pilot is unavailable on this device.", data: { available: false } };
-      }
-      const status = asRecord(await safari.getStatus().catch(() => ({})));
-      const activeTabTitle = asString(status.activeTabTitle);
-      const activeTabUrl = asString(status.activeTabUrl);
-      return {
-        success: true,
-        text: activeTabTitle ? `Active Safari tab: ${activeTabTitle} (${activeTabUrl ?? ""})` : "No active Safari tab captured.",
-        data: { available: true, status },
-      };
-    },
-  };
+  }, async () => {
+    if (!safari) {
+      return { success: false, text: "Safari Co-Pilot is unavailable on this device.", data: { available: false } };
+    }
+    const status = asRecord(await safari.getStatus().catch(() => ({})));
+    const activeTabTitle = asString(status.activeTabTitle);
+    const activeTabUrl = asString(status.activeTabUrl);
+    return {
+      success: true,
+      text: activeTabTitle ? `Active Safari tab: ${activeTabTitle} (${activeTabUrl ?? ""})` : "No active Safari tab captured.",
+      data: { available: true, status },
+    };
+  });
 
-  const pagesAction: Action = {
+  const pagesAction = paramsAction({
     name: "SAFARI_COPILOT_PAGES",
     description: "List or search recently captured webpages from the Eliza Safari Co-Pilot extension.",
     parameters: [
       { name: "query", description: "Optional search substring matching captured page title, URL, or content.", required: false, schema: { type: "string" } },
       { name: "limit", description: "Maximum number of captured pages to return (default 6).", required: false, schema: { type: "number" } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: async (_rt, _msg, _state, options): Promise<ActionResult> => {
-      if (!safari) {
-        return { success: false, text: "Safari Co-Pilot is unavailable on this device.", data: { available: false, pages: [] } };
-      }
-      const params = readActionParams(options);
-      const query = asString(params.query);
-      const limit = Math.max(1, Math.min(20, Math.trunc(asCoercedNumber(params.limit) ?? 6)));
-      const res = await safari.getCapturedPages({ ...(query ? { query } : {}), limit }).catch(() => ({ pages: [] as ReadonlyArray<Record<string, unknown>> }));
-      const pages = Array.isArray(res.pages) ? res.pages : [];
-      return {
-        success: true,
-        text: `Found ${pages.length} captured Safari ${pages.length === 1 ? "page" : "pages"}.`,
-        data: { available: true, count: pages.length, pages },
-      };
-    },
-  };
+  }, async (params) => {
+    if (!safari) {
+      return { success: false, text: "Safari Co-Pilot is unavailable on this device.", data: { available: false, pages: [] } };
+    }
+    const query = asString(params.query);
+    const limit = limitParam(params.limit, 6, 20);
+    const res = await safari.getCapturedPages({ ...(query ? { query } : {}), limit }).catch(() => ({ pages: [] as ReadonlyArray<Record<string, unknown>> }));
+    const pages = Array.isArray(res.pages) ? res.pages : [];
+    return {
+      success: true,
+      text: `Found ${pages.length} captured Safari ${pages.length === 1 ? "page" : "pages"}.`,
+      data: { available: true, count: pages.length, pages },
+    };
+  });
 
   const provider: Provider = {
     name: "alpha-safari-copilot-provider",
@@ -2636,7 +2502,7 @@ function buildSafariCopilotPlugin(safari: NativeSafariBridge | undefined): Plugi
 }
 
 function buildAlphaCalendarPlugin(calendar: ElizaNativeCalendarPlugin | undefined): Plugin {
-  const listAction: Action = {
+  const listAction = paramsAction({
     name: "CALENDAR_LIST",
     description: "List events from the user's native iOS Calendar within an optional ISO date range.",
     parameters: [
@@ -2644,30 +2510,27 @@ function buildAlphaCalendarPlugin(calendar: ElizaNativeCalendarPlugin | undefine
       { name: "endIso", description: "Range end in ISO-8601 format (defaults to 7 days after start).", required: false, schema: { type: "string" } },
       { name: "limit", description: "Maximum events to return (default 20).", required: false, schema: { type: "number" } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: async (_rt, _msg, _state, options): Promise<ActionResult> => {
-      if (!calendar) {
-        return { success: false, text: "Native Calendar access is unavailable on this device.", data: { available: false, events: [] } };
-      }
-      const params = readActionParams(options);
-      const startOfToday = new Date();
-      startOfToday.setHours(0, 0, 0, 0);
-      const startMs = parseTimestampMs(params.startIso) ?? startOfToday.getTime();
-      const endMs = parseTimestampMs(params.endIso) ?? startMs + 7 * 86_400_000;
-      const limit = Math.max(1, Math.min(100, Math.trunc(asCoercedNumber(params.limit) ?? 20)));
-      const res = await calendar.listEvents({ startMs, endMs, limit }).catch(() => ({ available: false, events: [] as readonly ElizaNativeCalendarEvent[] }));
-      if (!res.available) {
-        return { success: false, text: "Calendar access is unavailable or permission was not granted.", data: { available: false, events: [] } };
-      }
-      return {
-        success: true,
-        text: `Found ${res.events.length} calendar ${res.events.length === 1 ? "event" : "events"}.`,
-        data: { available: true, count: res.events.length, events: res.events },
-      };
-    },
-  };
+  }, async (params) => {
+    if (!calendar) {
+      return { success: false, text: "Native Calendar access is unavailable on this device.", data: { available: false, events: [] } };
+    }
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const startMs = parseTimestampMs(params.startIso) ?? startOfToday.getTime();
+    const endMs = parseTimestampMs(params.endIso) ?? startMs + 7 * 86_400_000;
+    const limit = limitParam(params.limit, 20, 100);
+    const res = await calendar.listEvents({ startMs, endMs, limit }).catch(() => ({ available: false, events: [] as readonly ElizaNativeCalendarEvent[] }));
+    if (!res.available) {
+      return { success: false, text: "Calendar access is unavailable or permission was not granted.", data: { available: false, events: [] } };
+    }
+    return {
+      success: true,
+      text: `Found ${res.events.length} calendar ${res.events.length === 1 ? "event" : "events"}.`,
+      data: { available: true, count: res.events.length, events: res.events },
+    };
+  });
 
-  const createAction: Action = {
+  const createAction = paramsAction({
     name: "CALENDAR_CREATE",
     description: "Create a new event in the user's native iOS Calendar.",
     parameters: [
@@ -2677,38 +2540,35 @@ function buildAlphaCalendarPlugin(calendar: ElizaNativeCalendarPlugin | undefine
       { name: "location", description: "Optional event location.", required: false, schema: { type: "string" } },
       { name: "notes", description: "Optional event notes.", required: false, schema: { type: "string" } },
     ],
-    validate: () => Promise.resolve(true),
-    handler: async (_rt, _msg, _state, options): Promise<ActionResult> => {
-      if (!calendar) {
-        return { success: false, text: "Native Calendar access is unavailable on this device.", data: { ok: false, available: false } };
-      }
-      const params = readActionParams(options);
-      const title = asString(params.title);
-      const startMs = parseTimestampMs(params.startIso);
-      const endMs = parseTimestampMs(params.endIso);
-      if (!title || startMs === undefined || endMs === undefined || endMs <= startMs) {
-        return { success: false, text: "Provide title, valid startIso, and endIso after startIso." };
-      }
-      const res = await calendar.createEvent({
-        title,
-        startMs,
-        endMs,
-        ...(asString(params.location) ? { location: asString(params.location) } : {}),
-        ...(typeof params.notes === "string" ? { notes: params.notes } : {}),
-      }).catch((cause): { readonly ok: boolean; readonly id?: string; readonly error?: string } => ({
-        ok: false,
-        error: cause instanceof Error ? cause.message : String(cause),
-      }));
-      if (!res.ok) {
-        return { success: false, text: res.error ?? "Failed to create calendar event.", data: { ok: false, ...(res.error ? { error: res.error } : {}) } };
-      }
-      return {
-        success: true,
-        text: `Created calendar event "${title}".`,
-        data: { ok: true, ...(res.id ? { id: res.id } : {}), title, startMs, endMs },
-      };
-    },
-  };
+  }, async (params) => {
+    if (!calendar) {
+      return { success: false, text: "Native Calendar access is unavailable on this device.", data: { ok: false, available: false } };
+    }
+    const title = asString(params.title);
+    const startMs = parseTimestampMs(params.startIso);
+    const endMs = parseTimestampMs(params.endIso);
+    if (!title || startMs === undefined || endMs === undefined || endMs <= startMs) {
+      return { success: false, text: "Provide title, valid startIso, and endIso after startIso." };
+    }
+    const res = await calendar.createEvent({
+      title,
+      startMs,
+      endMs,
+      ...(asString(params.location) ? { location: asString(params.location) } : {}),
+      ...(typeof params.notes === "string" ? { notes: params.notes } : {}),
+    }).catch((cause): { readonly ok: boolean; readonly id?: string; readonly error?: string } => ({
+      ok: false,
+      error: cause instanceof Error ? cause.message : String(cause),
+    }));
+    if (!res.ok) {
+      return { success: false, text: res.error ?? "Failed to create calendar event.", data: { ok: false, ...(res.error ? { error: res.error } : {}) } };
+    }
+    return {
+      success: true,
+      text: `Created calendar event "${title}".`,
+      data: { ok: true, ...(res.id ? { id: res.id } : {}), title, startMs, endMs },
+    };
+  });
 
   return {
     name: "alpha-calendar",
@@ -3213,113 +3073,58 @@ export class IosElizaAgentHost {
     const effectiveSignal = extracted.signal ?? this.activeModelSignal;
     const allowedToolNames = extracted.tools.length > 0 ? new Set(extracted.tools.map((t) => t.name)) : undefined;
     this.lastModelStep = { text: "", toolCalls: [], engine: "", finishReason: "" };
-
-    if (this.directLlm) {
-      const directConfig = await this.directLlm.getConfig().catch(() => undefined);
-      if (directConfig && directConfig.enabled && directConfig.configured) {
-        this.activeDirectLlmConfig = directConfig;
-        const directLabel = formatDirectLlmEngineLabel(directConfig);
-        const includeDirectModelIdentity = isModelIdentityQuestion(latestUserPromptText(extracted.messages, extracted.prompt));
-        const effectiveSystem = extracted.system || buildDynamicSystemPrompt({
-          activeModelLabel: directLabel,
-          includeModelIdentity: includeDirectModelIdentity,
-          nowDate: new Date(),
-          availableViews: DEFAULT_AVAILABLE_VIEWS,
-        });
-        const directResult = await runDirectLlmStream(this.directLlm, {
-          prompt: extracted.prompt,
-          system: effectiveSystem,
-          messages: extracted.messages,
-          tools: extracted.tools,
-          maxTokens: extracted.maxTokens,
-          temperature: extracted.temperature,
-          signal: effectiveSignal,
-          onStreamChunk: extracted.onStreamChunk
-            ? (delta) => extracted.onStreamChunk?.(delta)
-            : undefined,
-        });
-        if (!directResult.failed || directResult.text !== "" || directResult.toolCalls.length > 0 || effectiveSignal?.aborted) {
-          const parsed = parsePlannerToolCallsFromText(directResult.text, allowedToolNames);
-          const mergedCalls = mergeStepToolCalls(directResult.toolCalls, parsed.toolCalls);
-          this.lastModelStep = {
-            text: parsed.visibleText,
-            toolCalls: mergedCalls,
-            engine: directLabel,
-            finishReason: mergedCalls.length > 0 ? "tool_calls" : directResult.finishReason,
-          };
-          return parsed.visibleText;
-        }
-        this.lastModelStep = {
-          text: "",
-          toolCalls: [],
-          engine: directLabel,
-          finishReason: directResult.finishReason || "error",
-        };
-      } else {
-        this.activeDirectLlmConfig = undefined;
+    const systemFor = (activeModelLabel: string): string => {
+      const includeModelIdentity = isModelIdentityQuestion(latestUserPromptText(extracted.messages, extracted.prompt));
+      return extracted.system || buildDynamicSystemPrompt({
+        activeModelLabel,
+        includeModelIdentity,
+        nowDate: new Date(),
+        availableViews: DEFAULT_AVAILABLE_VIEWS,
+      });
+    };
+    const streamInput = (system: string): ModelStreamInput => ({
+      prompt: extracted.prompt,
+      system,
+      messages: extracted.messages,
+      tools: extracted.tools,
+      maxTokens: extracted.maxTokens,
+      temperature: extracted.temperature,
+      signal: effectiveSignal,
+      onStreamChunk: extracted.onStreamChunk
+        ? (delta) => extracted.onStreamChunk?.(delta)
+        : undefined,
+    });
+    const recordStep = (text: string, toolCalls: readonly ElizaLocalLlmToolCall[], engine: string, finishReason: string): string => {
+      this.lastModelStep = { text, toolCalls, engine, finishReason: toolCalls.length > 0 ? "tool_calls" : finishReason };
+      return text;
+    };
+    const settleStream = (result: ModelStreamResult, engine: string): string | undefined => {
+      if (!result.failed || result.text !== "" || result.toolCalls.length > 0 || effectiveSignal?.aborted) {
+        const parsed = parsePlannerToolCallsFromText(result.text, allowedToolNames);
+        return recordStep(parsed.visibleText, mergeStepToolCalls(result.toolCalls, parsed.toolCalls), engine, result.finishReason);
       }
-    } else {
-      this.activeDirectLlmConfig = undefined;
+      this.lastModelStep = { text: "", toolCalls: [], engine, finishReason: result.finishReason || "error" };
+      return undefined;
+    };
+
+    const directConfig = await this.refreshDirectLlmConfig();
+    if (this.directLlm && directConfig) {
+      const directLabel = formatDirectLlmEngineLabel(directConfig);
+      const directText = settleStream(await runDirectLlmStream(this.directLlm, streamInput(systemFor(directLabel))), directLabel);
+      if (directText !== undefined) return directText;
     }
 
-    if (this.localLlm) {
-      const localStatus = await this.localLlm.getStatus().catch(() => undefined);
-      const activeId = typeof localStatus?.activeModelId === "string" ? localStatus.activeModelId.trim() : "";
-      if (localStatus?.engineAvailable && activeId !== "") {
-        this.activeLocalModelId = activeId;
-        const includeLocalModelIdentity = isModelIdentityQuestion(latestUserPromptText(extracted.messages, extracted.prompt));
-        const effectiveSystem = extracted.system || buildDynamicSystemPrompt({
-          activeModelLabel: formatActiveEngineDisplayName(activeId),
-          includeModelIdentity: includeLocalModelIdentity,
-          nowDate: new Date(),
-          availableViews: DEFAULT_AVAILABLE_VIEWS,
-        });
-        const localResult = await runLocalLlmStream(this.localLlm, {
-          prompt: extracted.prompt,
-          system: effectiveSystem,
-          messages: extracted.messages,
-          tools: extracted.tools,
-          maxTokens: extracted.maxTokens,
-          temperature: extracted.temperature,
-          signal: effectiveSignal,
-          onStreamChunk: extracted.onStreamChunk
-            ? (delta) => extracted.onStreamChunk?.(delta)
-            : undefined,
-        });
-        if (!localResult.failed || localResult.text !== "" || localResult.toolCalls.length > 0 || effectiveSignal?.aborted) {
-          const parsed = parsePlannerToolCallsFromText(localResult.text, allowedToolNames);
-          const mergedCalls = mergeStepToolCalls(localResult.toolCalls, parsed.toolCalls);
-          this.lastModelStep = {
-            text: parsed.visibleText,
-            toolCalls: mergedCalls,
-            engine: formatActiveEngineDisplayName(activeId),
-            finishReason: mergedCalls.length > 0 ? "tool_calls" : localResult.finishReason,
-          };
-          return parsed.visibleText;
-        }
-        this.lastModelStep = {
-          text: "",
-          toolCalls: [],
-          engine: formatActiveEngineDisplayName(activeId),
-          finishReason: localResult.finishReason || "error",
-        };
-      } else {
-        this.activeLocalModelId = undefined;
-      }
-    } else {
-      this.activeLocalModelId = undefined;
+    const activeId = await this.refreshActiveLocalModelId();
+    if (this.localLlm && activeId) {
+      const localLabel = formatActiveEngineDisplayName(activeId);
+      const localText = settleStream(await runLocalLlmStream(this.localLlm, streamInput(systemFor(localLabel))), localLabel);
+      if (localText !== undefined) return localText;
     }
 
     if (!this.foundationModel) return "";
 
     const foundationLabel = formatActiveEngineDisplayName(undefined, this.modelStatusCache.engine);
-    const includeFoundationModelIdentity = isModelIdentityQuestion(latestUserPromptText(extracted.messages, extracted.prompt));
-    const baseSystem = extracted.system || buildDynamicSystemPrompt({
-      activeModelLabel: foundationLabel,
-      includeModelIdentity: includeFoundationModelIdentity,
-      nowDate: new Date(),
-      availableViews: DEFAULT_AVAILABLE_VIEWS,
-    });
+    const baseSystem = systemFor(foundationLabel);
 
     if (extracted.tools.length > 0 && typeof this.foundationModel.generateWithTools === "function") {
       const res = await this.foundationModel.generateWithTools({
@@ -3341,12 +3146,7 @@ export class IosElizaAgentHost {
       const nativeCalls = parseStructuredToolCalls(res.toolCalls);
       const parsed = parsePlannerToolCallsFromText(res.available ? res.text : "", allowedToolNames);
       const mergedCalls = mergeStepToolCalls(nativeCalls, parsed.toolCalls);
-      this.lastModelStep = {
-        text: parsed.visibleText,
-        toolCalls: mergedCalls,
-        engine: res.engine || foundationLabel,
-        finishReason: mergedCalls.length > 0 ? "tool_calls" : res.finishReason,
-      };
+      recordStep(parsed.visibleText, mergedCalls, res.engine || foundationLabel, res.finishReason);
       if (mergedCalls.length === 0 && parsed.visibleText !== "" && extracted.onStreamChunk) {
         await extracted.onStreamChunk(parsed.visibleText);
       }
@@ -3355,42 +3155,29 @@ export class IosElizaAgentHost {
 
     const toolSupplement = formatAppleToolPromptSupplement(extracted.tools);
     const promptSystem = toolSupplement ? `${baseSystem}\n\n${toolSupplement}` : baseSystem;
-    const afmRes = await runFoundationStream(this.foundationModel, {
-      prompt: extracted.prompt,
-      system: promptSystem,
-      maxTokens: extracted.maxTokens,
-      temperature: extracted.temperature,
-      signal: effectiveSignal,
-      onStreamChunk: extracted.onStreamChunk
-        ? (delta) => extracted.onStreamChunk?.(delta)
-        : undefined,
-    });
+    const afmRes = await runFoundationStream(this.foundationModel, streamInput(promptSystem));
     const parsed = parsePlannerToolCallsFromText(afmRes.text, allowedToolNames);
-    this.lastModelStep = {
-      text: parsed.visibleText,
-      toolCalls: parsed.toolCalls,
-      engine: foundationLabel,
-      finishReason: parsed.toolCalls.length > 0 ? "tool_calls" : afmRes.finishReason,
-    };
-    return parsed.visibleText;
+    return recordStep(parsed.visibleText, parsed.toolCalls, foundationLabel, afmRes.finishReason);
+  }
+
+  private async refreshDirectLlmConfig(): Promise<ElizaDirectLlmConfig | undefined> {
+    const directConfig = this.directLlm ? await this.directLlm.getConfig().catch(() => undefined) : undefined;
+    this.activeDirectLlmConfig = directConfig && directConfig.enabled && directConfig.configured
+      ? directConfig
+      : undefined;
+    return this.activeDirectLlmConfig;
+  }
+
+  private async refreshActiveLocalModelId(): Promise<string | undefined> {
+    const localStatus = this.localLlm ? await this.localLlm.getStatus().catch(() => undefined) : undefined;
+    const activeId = typeof localStatus?.activeModelId === "string" ? localStatus.activeModelId.trim() : "";
+    this.activeLocalModelId = localStatus?.engineAvailable && activeId !== "" ? activeId : undefined;
+    return this.activeLocalModelId;
   }
 
   private async refreshModelAvailability(): Promise<void> {
-    if (this.directLlm) {
-      const directConfig = await this.directLlm.getConfig().catch(() => undefined);
-      this.activeDirectLlmConfig = directConfig && directConfig.enabled && directConfig.configured
-        ? directConfig
-        : undefined;
-    } else {
-      this.activeDirectLlmConfig = undefined;
-    }
-    if (this.localLlm) {
-      const localStatus = await this.localLlm.getStatus().catch(() => undefined);
-      const activeId = typeof localStatus?.activeModelId === "string" ? localStatus.activeModelId.trim() : "";
-      this.activeLocalModelId = localStatus?.engineAvailable && activeId !== "" ? activeId : undefined;
-    } else {
-      this.activeLocalModelId = undefined;
-    }
+    await this.refreshDirectLlmConfig();
+    await this.refreshActiveLocalModelId();
     if (!this.foundationModel) {
       this.modelStatusCache = { available: false, engine: "On-Device Deterministic Fallback", modelId: "apple-foundation-unavailable" };
       return;
@@ -3605,21 +3392,7 @@ export class IosElizaAgentHost {
     }
   }
 
-  private async planTurn(input: {
-    readonly rt: AgentRuntime;
-    readonly history: readonly IosStoredMessage[];
-    readonly userText: string;
-    readonly incomingMemory: Memory;
-    readonly state: State;
-    readonly availableViews: readonly string[];
-    readonly onToken?: (delta: string) => void;
-    readonly signal?: AbortSignal;
-  }): Promise<{
-    readonly text: string;
-    readonly engine?: string;
-    readonly actionResults: ReadonlyArray<Record<string, unknown>>;
-    readonly toolTrace?: ReadonlyArray<IosStoredToolTraceEntry>;
-  }> {
+  private async planTurn(input: PlannedTurnInput & { readonly history: readonly IosStoredMessage[] }): Promise<PlannedTurn> {
     const toolSpecs = buildPlannerToolSpecs(input.rt.actions, input.availableViews);
     const actionMap = new Map<string, Action>(input.rt.actions.map((a) => [a.name, a]));
     const usingDirectKey = Boolean(this.activeDirectLlmConfig);
@@ -3681,61 +3454,58 @@ export class IosElizaAgentHost {
         }
 
         if (stepOutcome.toolCalls.length === 0 && stepOutcome.text === "" && step === 0) {
-          if (stepOutcome.finishReason === "guardrail") {
-            const recovered = await this.runGuardrailCleanRetry(input.rt, systemPrompt, input.userText, input.onToken, input.signal);
-            if (recovered.text !== "") {
-              finalReply = recovered.text;
-              usedEngine = recovered.engine || usedEngine;
-              reachedNaturalStop = true;
-            }
-            break;
-          }
-          const compactGate = new ToolSafeStreamGate(input.onToken, input.signal, !askModelIdentity);
-          const compactOutcome = await this.invokePlannerModelStep({
-            rt: input.rt,
-            systemPrompt,
-            messages: [currentUserMessage],
-            tools: toolSpecs,
-            temperature: toolSpecs.length > 0 ? 0 : 0.25,
-            stream: input.onToken !== undefined,
-            onDelta: (delta) => compactGate.push(delta),
-            signal: input.signal,
-          });
-          if (compactOutcome.engine) usedEngine = compactOutcome.engine;
-          if (input.signal?.aborted) {
-            return { text: compactGate.streamed.trim() || compactOutcome.text, engine: usedEngine, actionResults };
-          }
-          messages.splice(0, messages.length, currentUserMessage);
-          turnStartIdx = 0;
-          if (compactOutcome.toolCalls.length > 0) {
-            stepOutcome = compactOutcome;
-          } else if (compactOutcome.text !== "") {
-            const guarded = await this.finalizeTextWithLeakGuard({
+          let guardrailed = stepOutcome.finishReason === "guardrail";
+          if (!guardrailed) {
+            const compactGate = new ToolSafeStreamGate(input.onToken, input.signal, !askModelIdentity);
+            const compactOutcome = await this.invokePlannerModelStep({
               rt: input.rt,
               systemPrompt,
-              candidateText: compactOutcome.text,
-              gate: compactGate,
-              askModelIdentity,
-              leakRetryUsed,
-              retryMessages: [currentUserMessage],
-              retryDirectPrompt: input.userText,
-              onToken: input.onToken,
+              messages: [currentUserMessage],
+              tools: toolSpecs,
+              temperature: toolSpecs.length > 0 ? 0 : 0.25,
+              stream: input.onToken !== undefined,
+              onDelta: (delta) => compactGate.push(delta),
               signal: input.signal,
             });
-            leakRetryUsed = guarded.leakRetryUsed;
-            if (guarded.engine) usedEngine = guarded.engine;
-            finalReply = guarded.text;
-            reachedNaturalStop = true;
-            break;
-          } else if (compactOutcome.finishReason === "guardrail") {
+            if (compactOutcome.engine) usedEngine = compactOutcome.engine;
+            if (input.signal?.aborted) {
+              return { text: compactGate.streamed.trim() || compactOutcome.text, engine: usedEngine, actionResults };
+            }
+            messages.splice(0, messages.length, currentUserMessage);
+            turnStartIdx = 0;
+            if (compactOutcome.toolCalls.length > 0) {
+              stepOutcome = compactOutcome;
+            } else if (compactOutcome.text !== "") {
+              const guarded = await this.finalizeTextWithLeakGuard({
+                rt: input.rt,
+                systemPrompt,
+                candidateText: compactOutcome.text,
+                gate: compactGate,
+                askModelIdentity,
+                leakRetryUsed,
+                retryMessages: [currentUserMessage],
+                retryDirectPrompt: input.userText,
+                onToken: input.onToken,
+                signal: input.signal,
+              });
+              leakRetryUsed = guarded.leakRetryUsed;
+              if (guarded.engine) usedEngine = guarded.engine;
+              finalReply = guarded.text;
+              reachedNaturalStop = true;
+              break;
+            } else if (compactOutcome.finishReason === "guardrail") {
+              guardrailed = true;
+            } else {
+              break;
+            }
+          }
+          if (guardrailed) {
             const recovered = await this.runGuardrailCleanRetry(input.rt, systemPrompt, input.userText, input.onToken, input.signal);
             if (recovered.text !== "") {
               finalReply = recovered.text;
               usedEngine = recovered.engine || usedEngine;
               reachedNaturalStop = true;
             }
-            break;
-          } else {
             break;
           }
         }
@@ -3970,8 +3740,7 @@ export class IosElizaAgentHost {
         messages: input.messages.map((m) => ({
           role: m.role,
           content: m.content,
-          ...(m.name ? { name: m.name } : {}),
-          ...(m.toolCallId ? { toolCallId: m.toolCallId } : {}),
+          ...messageNames(m),
           ...(m.toolCalls && m.toolCalls.length > 0
             ? {
                 toolCalls: m.toolCalls.map((tc) => ({
@@ -4012,22 +3781,7 @@ export class IosElizaAgentHost {
     onToken?: (delta: string) => void,
     signal?: AbortSignal,
   ): Promise<{ readonly text: string; readonly engine: string }> {
-    const gate = new ToolSafeStreamGate(onToken, signal);
-    const retryStep = await this.invokePlannerModelStep({
-      rt,
-      systemPrompt,
-      messages: [{ role: "user", content: userText }],
-      directPrompt: userText,
-      tools: [],
-      temperature: 0.25,
-      stream: onToken !== undefined,
-      onDelta: (delta) => gate.push(delta),
-      signal,
-    });
-    if (retryStep.text !== "") {
-      gate.flushFinal(retryStep.text);
-    }
-    return { text: retryStep.text, engine: retryStep.engine };
+    return this.runModelIdentityLeakCleanRetry(rt, systemPrompt, [{ role: "user", content: userText }], userText, onToken, signal);
   }
 
   private async runModelIdentityLeakCleanRetry(
@@ -4183,20 +3937,7 @@ export class IosElizaAgentHost {
     };
   }
 
-  private async runOfflineDeterministicFallback(input: {
-    readonly rt: AgentRuntime;
-    readonly userText: string;
-    readonly incomingMemory: Memory;
-    readonly state: State;
-    readonly availableViews: readonly string[];
-    readonly onToken?: (delta: string) => void;
-    readonly signal?: AbortSignal;
-  }): Promise<{
-    readonly text: string;
-    readonly engine?: string;
-    readonly actionResults: ReadonlyArray<Record<string, unknown>>;
-    readonly toolTrace?: ReadonlyArray<IosStoredToolTraceEntry>;
-  }> {
+  private async runOfflineDeterministicFallback(input: PlannedTurnInput): Promise<PlannedTurn> {
     const actionMap = new Map<string, Action>(input.rt.actions.map((a) => [a.name, a]));
     const offlineCall = this.matchOfflineCommand(input.userText, input.availableViews);
     if (offlineCall) {
