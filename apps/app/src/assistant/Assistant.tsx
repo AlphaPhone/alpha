@@ -407,6 +407,11 @@ function revealComposerField(field: HTMLTextAreaElement | null, visible: boolean
   else field.blur();
 }
 
+function commsDraftText(runtime: AssistantProps["runtime"], subject: string): string {
+  const state = runtime.runSyncExit(Effect.flatMap(CommsMachine, (machine) => machine.get()));
+  return state._tag === "Success" ? (state.value.requests.find((draft) => draft.about === subject)?.request ?? "") : "";
+}
+
 /** @model spec/app/assistant/index.md */
 export function Assistant({ runtime, messageActions, speech, canReadAloud = false, onBack, calendarReview }: AssistantProps) {
   const conversation = useConversation(runtime);
@@ -476,12 +481,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   }, [board, sendComms, sendComposer, subject]);
   const retryLastSent = useCallback(() => {
     if (board.lastSent === "") return;
-    const current = subject === undefined
-      ? board.snapshot().typed
-      : (() => {
-        const state = runtime.runSyncExit(Effect.flatMap(CommsMachine, (machine) => machine.get()));
-        return state._tag === "Success" ? (state.value.requests.find((draft) => draft.about === subject)?.request ?? "") : "";
-      })();
+    const current = subject === undefined ? board.snapshot().typed : commsDraftText(runtime, subject);
     type(current.trim() === "" ? board.lastSent : `${current}\n${board.lastSent}`);
   }, [board, runtime, subject, type]);
   const briefed = subject !== undefined && comms.state?.briefed === subject && currentView === "Phone";
