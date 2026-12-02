@@ -147,7 +147,8 @@ function shouldJoinSplitDomain(
 
   const hasMultiLabel = labels.length >= 2
     && labels.every((label) => label.length >= 2 && !PURE_DIGITS.test(label))
-    && !VERSION_LABEL.test(firstLabel);
+    && !VERSION_LABEL.test(firstLabel)
+    && (tld === lowerTld || firstLabel === "www" || SECOND_LEVEL_CC.has(lastLabel));
   if (labels.length >= 2 && ALL_KNOWN_TLDS.has(lastLabel)) {
     const validCcPair = SECOND_LEVEL_CC.has(lastLabel)
       && (MULTI_LEVEL_CC_TLDS.has(lowerTld) || (lowerTld === "in" && tld === "in"));

@@ -229,6 +229,7 @@ public final class SpokenDomainNormalizer {
                 }
             }
         }
+        hasMultiLabel = hasMultiLabel && (tld.equals(lowerTld) || "www".equals(firstLabel) || SECOND_LEVEL_CC.contains(lastLabel));
         if (labels.length >= 2 && ALL_KNOWN_TLDS.contains(lastLabel)) {
             boolean validCcPair = SECOND_LEVEL_CC.contains(lastLabel)
                 && (MULTI_LEVEL_CC_TLDS.contains(lowerTld) || ("in".equals(lowerTld) && "in".equals(tld)));

@@ -76,6 +76,9 @@ public final class SpokenDomainNormalizerTest {
             "See alphacompute.ai. AI is amazing.",
             "Open example.com. So fast!",
             "Open example.com. Me too.",
+            "I used Node.js. It works.",
+            "Open README.md. It explains setup.",
+            "I like Node.js. AI rocks.",
             "alphacompute.\nAI",
             "alphacompute.ai",
         };
