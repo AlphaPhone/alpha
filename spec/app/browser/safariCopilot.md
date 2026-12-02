@@ -102,6 +102,11 @@ pure def setPolicy(s: SafariCopilot, passiveCapture: bool, overlayPill: bool, by
 
 ### Changing or losing the active page clears its analysis and pending or approved actions
 
+The extension reports the active page's URL and availability. A different URL,
+a change in sensitivity, or losing contact with the extension invalidates the
+previous page. Two tabs reporting the same URL have no distinct tab identifier
+in this native interface.
+
 ```quint
 pure def canSyncTab(s: SafariCopilot, hasTab: bool, sensitive: bool, changed: bool, by: Actor): bool =
   by == Phone and s.available and (changed or s.hasActiveTab != hasTab or s.sensitiveTab != (hasTab and sensitive))
