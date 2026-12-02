@@ -1455,18 +1455,41 @@ describe("Ask Alpha edge flows", () => {
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent know where I am when I allow it"
-it("Let my agent know where I am indoors: a turn with no position looks it up on the network (spec/app/assistant/context.md, \"Story: Let my agent know where I am when I allow it\")", async () => {
+it("Maps knows where I am on the first request after the warm-up (spec/app/assistant/context.md, \"Story: Let my agent know where I am when I allow it\")", async () => {
+  const world = { ...scene(), phone: true };
+  world.ask.metadata = [];
+  const { alpha, runtime } = await openAssistantWithPreferences(world);
+  await until(alpha, runtime, Locator, (s) => s.gpsAt >= 0);
+  write("What city am I in?");
+  await press("Send");
+  await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
+  expect(world.ask.said).toEqual(["What city am I in?"]);
+  expect(world.ask.metadata).toEqual([expect.objectContaining({
+    observation: expect.objectContaining({ location: expect.objectContaining({ latitude: 43.73, longitude: 7.42, accuracyMeters: 8 }) }),
+  })]);
+});
+
+it("A Maps request keeps going when the phone's position has not arrived yet (spec/app/assistant/context.md, \"Story: Let my agent know where I am when I allow it\")", async () => {
   const world = { ...scene(), phone: true };
   world.maps.here = undefined;
   world.maps.network = { latitude: 43.7311, longitude: 7.4222, accuracy: 900 };
-  const { alpha, runtime } = await openAssistant(world);
+  const network = Promise.withResolvers<void>();
+  world.maps.networkAnswer = network.promise;
   world.ask.metadata = [];
-  // spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again": the first turn has no position, so it goes without one and starts one lookup behind it, which the network answers.
-  write("Where am I?");
+  const { alpha, runtime } = await openAssistant(world);
+  write("Find coffee shops near me");
   await press("Send");
   await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
-  await until(alpha, runtime, Locator, (s) => s.networkAt >= 0 && s.gpsAt < 0 && s.network.status === "Loaded");
   expect(world.ask.metadata.map((one) => (one as { observation?: { location?: unknown } }).observation?.location)).toEqual([undefined]);
+
+  network.resolve();
+  await until(alpha, runtime, Locator, (s) => s.networkAt >= 0 && s.gpsAt < 0 && s.network.status === "Loaded");
+  write("Find the nearest starbucks");
+  await press("Send");
+  await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
+  expect(world.ask.metadata.at(-1)).toMatchObject({
+    observation: { location: { latitude: 43.7311, longitude: 7.4222, accuracyMeters: 900 } },
+  });
 });
 
 // spec/app/assistant/composer.md, "Story: Keep what I am writing"

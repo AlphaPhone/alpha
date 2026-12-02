@@ -1,4 +1,4 @@
-// spec/app/assistant/index.md, "Alpha asks the agent to warm up at launch, on return to the foreground, after a sign-in and when Ask Alpha is raised from its bar, only while the agent can answer, and shows nothing of it"
+// spec/app/assistant/index.md, "Alpha asks the agent to warm up at launch, on return to the foreground, after a sign-in and when Ask Alpha is raised from its bar, only while the agent can answer, and shows nothing of it"; spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again"
 import { Machine as Conversation, asksWarmUp, raisedFromTheBar, type WarmTrigger } from "../../gen/app__assistant.effect.vibe"
 import { type Detent, Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { Agent } from "../platform/index.vibe"
@@ -10,7 +10,7 @@ import { MediaReview } from "./media-review.vibe"
 
 schema Answering { readonly canRespond: boolean }
 
-/** How long one warm-up may take, the device's enrollment included, before Alpha stops it; the agent answers at once and warms on its own time. */
+/** How long an independent warm-up may take, including device enrollment. The agent answers at once and warms on its own time. */
 const bound = "15 seconds"
 
 /** Ask the agent to warm its model, if its status says it can answer and no sensitive screen shows, with the enrolled device's headers. */
@@ -24,16 +24,20 @@ effect function warmUp(trigger: WarmTrigger): void!!(Agent | MediaReview | Conve
 }
 
 /** One warm-up, detached and bounded as a whole: no trigger and no screen waits for it, and it never outlives its bound. */
-effect function asked(trigger: WarmTrigger): void!!(Agent | MediaReview | Conversation) {
-  fork.detached ignore(timeout(warmUp(trigger), bound))
+effect function asked<R>(trigger: WarmTrigger, warmLocation: void!!R): void!!(Agent | MediaReview | Conversation | R) {
+  const conversation = try Conversation
+  const position = effect {
+    if (!(try conversation.get()).context.sensitive) try warmLocation
+  }
+  fork.detached ignore(timeout(Effect.all([warmUp(trigger), position], { concurrency: "unbounded" }), bound))
 }
 
-/** Each moment the owner may be about to talk: Ask Alpha loaded at launch, Alpha back in the foreground, the phone's sign-in settled, Ask Alpha raised from its bar. The only warm-up of the agent; Talk's warms speech alone. */
-export const agentWarmUp = started(effect {
+/** Warm the model and the permitted phone position before the owner starts talking. */
+export const agentWarmUp = <R>(warmLocation: void!!R) => started(effect {
   const device = try Device
   const shell = try Shell
   const signIns = Stream.map((try VoiceBridge).signIns, (): WarmTrigger => "SignedIn")
-  try asked("Launched")
+  try asked("Launched", warmLocation)
   let detent: Detent = (try shell.get()).assistant
   const foreground = Stream.map(Stream.filter(device.visible, (shown) => shown), (): WarmTrigger => "Foreground")
   const raisedStates = Stream.filter(shell.changes, (state) => {
@@ -42,5 +46,5 @@ export const agentWarmUp = started(effect {
     return raisedFromTheBar(before, state.assistant)
   })
   const raised = Stream.map(raisedStates, (): WarmTrigger => "Raised")
-  try Stream.runForEach(Stream.mergeAll([foreground, signIns, raised], { concurrency: "unbounded" }), asked)
-}, "warming the agent on launch, foreground, sign-in and Ask Alpha raised")
+  try Stream.runForEach(Stream.mergeAll([foreground, signIns, raised], { concurrency: "unbounded" }), (trigger) => asked(trigger, warmLocation))
+}, "warming the agent and location")

@@ -23,9 +23,10 @@ import type { Place } from "../src/areas.ts";
 import browser from "../src/browser/index.tsx";
 import files from "../src/files/index.tsx";
 import { called, Files } from "../src/platform/files.vibe";
-import { button, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { textReview, type TextReviewScene } from "./fakes/text-review.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -103,6 +104,24 @@ async function sendChat(text: string) {
 }
 
 describe("Files on a phone", () => {
+  it('Shows the claimed Files destination in the standalone app (spec/app/files/index.md, "An agent navigation opens the named Files destination without changing any file")', async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha } = await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } });
+    const runtime = files.runtime(alpha);
+    await until(alpha, runtime, Browser, (s) => s.storage.status === "Loaded");
+    const tell = (claimId: string, filesSection: string) => drawn(() => {
+      window.dispatchEvent(new CustomEvent("alpha-intent", {
+        detail: { uri: "alpha://files/", claimId, payloadJson: JSON.stringify({ view: "Files", filesSection }) },
+      }));
+    });
+    await tell("", "Downloads");
+    await tell("other-section", "UnknownSection");
+    expect(listed()).toEqual([]);
+    await tell("show-documents", "Documents");
+    await until(alpha, runtime, Browser, (s) => s.inCategory && s.category === "Document" && s.listing.status === "Loaded");
+    expect(listed().sort()).toEqual(["lease.pdf", "notes.txt"]);
+  });
+
   it("Browse my storage (spec/app/files/index.md, \"Story: Browse my storage\")", async () => {
     const { alpha, runtime, world } = await onFiles();
     // spec/app/files/index.md, "The top shows each volume with a storage bar that is never fuller than the volume, or says the storage is unavailable"

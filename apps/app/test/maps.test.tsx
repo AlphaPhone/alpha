@@ -1,11 +1,16 @@
 // @vitest-environment happy-dom
+import { serializeMapsCard } from "@elizaos/plugin-maps-client";
 import { Effect } from "effect";
 import { act } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
+import { Machine as Reply } from "../gen/app__assistant__reply.effect.vibe";
 import { Machine as Screen, type Maps as ScreenState } from "../gen/app__maps.effect.vibe";
 import { Machine as Credits } from "../gen/app__maps__credits.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
+import assistant from "../src/assistant/index.tsx";
 import { Atlas } from "../src/maps/atlas.vibe";
 import { mapsSelected, readSelected } from "../src/maps/agent.vibe";
 import { measured, meters, pointIn, toLine } from "../src/maps/geometry.ts";
@@ -15,7 +20,7 @@ import { handedOver, tile } from "../src/maps/maps.vibe";
 import { navigated } from "../src/maps/relay.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
-import { cloudRoute, gallery, harbour, move, speech } from "./fakes/maps.ts";
+import { cloudPlace, cloudRoute, gallery, harbour, move, speech } from "./fakes/maps.ts";
 import { scene } from "./fakes/scene.ts";
 
 underAct();
@@ -94,6 +99,48 @@ async function startHarbourGuidance(world: ReturnType<typeof scene>, ready: (s: 
 }
 
 describe("Maps on a phone", () => {
+  it("Open directions to the nearest Starbucks from Ask Alpha and start guidance in Maps (spec/app/maps/index.md, \"Story: Let the agent help with Maps\"; spec/app/maps/index.md, \"Story: Navigate\")", async () => {
+    const world = { ...scene(), phone: true };
+    const start = { latitude: 43.73, longitude: 7.42 };
+    const farther = cloudPlace("test:far-star", "Starbucks", 43.738, 7.425);
+    const nearest = cloudPlace("test:near-star", "Starbucks", 43.731, 7.421, undefined, { address: "Nearby branch, Monaco" });
+    world.maps.places = [farther, nearest];
+    world.maps.routes = [cloudRoute("starbucks", start, nearest.coordinate, 140, 3)];
+    world.ask.nextReplyChunks = [serializeMapsCard({
+      kind: "handoff",
+      handoffKind: "navigate",
+      place: {
+        ...nearest.coordinate, name: nearest.name, provider: "eliza-cloud", providerPlaceId: nearest.id,
+        formattedAddress: "Nearby branch, Monaco", categories: ["coffee_shop"],
+      },
+      geoUri: "geo:43.731,7.421",
+      appleMapsUri: "https://maps.apple.com/?daddr=43.731,7.421",
+      webUri: "https://www.openstreetmap.org/directions?to=43.731%2C7.421",
+    })];
+    const { alpha } = await open(world, only("home", "assistant", "view:Maps"));
+    const chat = assistant.runtime(alpha);
+    const runtime = maps.runtime(alpha);
+    await until(alpha, chat, Composer, (s) => s.slot === "Open");
+    await until(alpha, chat, Conversation, (s) => s.ready);
+    const composer = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+    await drawn(() => vi.waitFor(() => expect(composer()).not.toBeNull()));
+    if (composer()?.hidden) await press("Type");
+    await fill("Message Alpha", "Give me directions to the nearest starbucks");
+    await press("Send");
+    await until(alpha, chat, Reply, (s) => s.status === "Settled");
+    expect(world.maps.asked).toEqual([]);
+    expect(document.querySelector("section[aria-label=Maps]")).toBeNull();
+
+    await press("Directions to Starbucks");
+    await until(alpha, runtime, Screen, (s) => s.directions && s.trip.route !== 0);
+    expect(world.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search" || path === "/api/v1/maps/routes").map(({ body }) => body))
+      .toEqual([{ from: start, to: nearest.coordinate, mode: "drive" }]);
+    expect(world.maps.guidance.session).toBeUndefined();
+    await press("Start");
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && s.trip.service === "Running");
+    expect(world.maps.guidance.session).toBe("alpha-maps-1");
+  });
+
   it("Search for a place, get directions and navigate (spec/app/maps/index.md, \"Story: Search for a place\"; spec/app/maps/index.md, \"Story: Get directions\"; spec/app/maps/index.md, \"Story: Navigate\")", async () => {
     const world = { ...scene(), phone: true };
     const start = { latitude: 43.7300, longitude: 7.4200 };
@@ -263,7 +310,7 @@ describe("Maps on a phone", () => {
     const { alpha, runtime } = await onMaps(world);
     await until(alpha, runtime, Screen, (s) => s.link.known && s.link.provider !== 0);
     // spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation": a places card's Map button, with the disclosure unread, searches at once, as v119 did
-    await drawn(() => { handToMaps("harbour"); });
+    await drawn(() => { handToMaps({ kind: "search", query: "harbour" }); });
     await until(alpha, runtime, Screen, (s) => s.search.status === "Loaded" && s.results === 2);
     return { world, alpha, runtime, why, now };
   }
@@ -296,7 +343,7 @@ describe("Maps on a phone", () => {
     const runtime = maps.runtime(alpha);
     const searched = () => [results(), document.querySelector<HTMLInputElement>('input[aria-label="Search Maps"]')?.value];
     const handThenOpen = async () => {
-      act(() => { handToMaps("harbour"); });
+      act(() => { handToMaps({ kind: "search", query: "harbour" }); });
       await showMaps(alpha);
     };
     const leave = async () => {

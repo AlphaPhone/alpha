@@ -380,18 +380,36 @@ function observed(
   return sendMessaging && bounded !== undefined ? { ...encoded, messagingContext: bounded } : encoded
 }
 
-// spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands"; spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it"
-/** What the locator holds for a turn, never waiting for a position: the owner's setting and Android's permission are told first, and a new read or network lookup starts behind the turn. */
-effect function whereabouts(sensitive: boolean, told: boolean): (LocationObservation | undefined)!!(Locator.Machine | Prefs.Machine | Location | Time | Talk) {
+// spec/app/assistant/context.md, "Turning Location for Alpha off, or Android taking the permission away, forgets every fix and answer, and leaves what was being read behind"
+effect function locationAllowed(): boolean!!(Locator.Machine | Prefs.Machine | Location) {
   const locator = try Locator.Machine
-  const { board } = try Talk
   const prefs = try (try Prefs.Machine).get()
   if (prefs.document.read.status !== "Loading") {
     try contained(locator.send({ type: "toggle", on: Prefs.allows(prefs, "AgentLocation") }), "telling Location for Alpha")
   }
-  if (!(try locator.get()).enabled) return undefined
+  if (!(try locator.get()).enabled) return false
   const grant = try (try Location).permission()
   try contained(locator.send({ type: "permit", granted: grant === "precise" || grant === "approximate" }), "telling Android's permission")
+  return Locator.allowed(try locator.get())
+}
+
+// spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again"
+effect function warmLocation(): void!!(Locator.Machine | Prefs.Machine | Location) {
+  const prefs = try Prefs.Machine
+  const ready = try Stream.runHead(Stream.filter(prefs.changes, (state) => state.document.read.status === "Loaded" || state.document.read.status === "Failed"))
+  if (Option.isNone(ready) || !Prefs.allows(ready.value, "AgentLocation") || !(try locationAllowed())) return
+  const locator = try Locator.Machine
+  try contained(locator.send({ type: "read", now: untimed }), "warming the position")
+  try Stream.runHead(Stream.filter(locator.changes, (state) => state.gps.status !== "Loading"))
+  try contained(locator.send({ type: "lookUp", now: untimed, warm: true }), "warming the network position")
+}
+
+// spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands"; spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it"
+/** What the locator holds for a turn, never waiting for a position: the owner's setting and Android's permission are told first, and a new read or network lookup starts behind the turn. */
+effect function whereabouts(sensitive: boolean, told: boolean): (LocationObservation | undefined)!!(Locator.Machine | Prefs.Machine | Location | Time | Talk) {
+  if (!(try locationAllowed())) return undefined
+  const locator = try Locator.Machine
+  const { board } = try Talk
   const state = try locator.get()
   const now = try (try Time).now()
   const position = Locator.gpsCurrent(state, now) ? board.positionFor(state.gps.ticket) : Locator.networkCurrent(state, now) ? board.networkFor(state.network.ticket) : undefined
@@ -2688,7 +2706,7 @@ export const assisting = Layer.provideMerge(
     reacting(Dock, { carry: carryDock }),
     picker,
     reacting(Locator, { carry: carryLocator }),
-    reached, looked, opening, saving, merging, mending, bound, reviewedInFiles, submitted, allowing, forgetting, rested, keyboardRest, steppingBack, retireContactSearch, retireContactAttachments, carried, carriedAloud, agentWarmUp,
+    reached, looked, opening, saving, merging, mending, bound, reviewedInFiles, submitted, allowing, forgetting, rested, keyboardRest, steppingBack, retireContactSearch, retireContactAttachments, carried, carriedAloud, agentWarmUp(warmLocation()),
   ),
   Layer.mergeAll(Layer.fresh(turns), talk, handoffs, overlayScreenLayer),
 )

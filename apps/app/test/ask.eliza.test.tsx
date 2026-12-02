@@ -2,6 +2,7 @@
 import { request as nodeRequest } from "node:http";
 import { Readable } from "node:stream";
 import { ConversationRecord, type DeviceOperation } from "@elizaos/agent";
+import { noteFolderId } from "@elizaos/plugin-notes-client";
 import { Effect, Schema } from "effect";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
@@ -26,6 +27,7 @@ import home from "../src/home/index.tsx";
 import inbox from "../src/inbox/index.tsx";
 import photos from "../src/photos/index.tsx";
 import { Agent } from "../src/platform/agent.vibe";
+import { NoteStore } from "../src/platform/notes.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { Cloud } from "../src/platform/cloud.vibe";
 import { askExample, askExampleLines, button, chatAction, closeAll, drawn, fill, hardware, only, openOver, press, pressOnTop, underAct, until } from "./alpha.tsx";
@@ -195,6 +197,32 @@ it('Ask and stop a reply from Home through the real resident and cloud (spec/app
   const sent = (await mine.asked()).map((request) => request.findLast((message) => message.role === "user")?.content);
   const matching = sent.filter((text): text is string => typeof text === "string" && [prompt, next].some((one) => text === one || text.startsWith(`${one}\n\nNote from the agent host, not the person:\n`)));
   expect(matching.map((text) => text.split("\n", 1)[0])).toEqual([prompt, next]);
+}, 300_000);
+
+it('Open Maps, Notes and Files with the resident agent (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about")', async () => {
+  const requests = [
+    { prompt: "Open maps", app: "Maps", view: "maps" },
+    { prompt: "Open notes", app: "Notes", view: "notes" },
+    { prompt: "Open files", app: "Files", view: "files" },
+  ] as const;
+
+  for (const { prompt, app, view } of requests) {
+    const { alpha } = await openOver(elizaWorld(mine), only("home", "assistant", `view:${app}`));
+    try {
+      const chat = assistant.runtime(alpha);
+      await raiseConversation(alpha, chat);
+      await until(alpha, chat, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+      await mine.script({ kind: "tool", name: "VIEWS", input: { view } }, prompt);
+      await mine.script({ kind: "text", parts: [`[answer] Opening ${app}.`] }, prompt);
+      await fill("Message Alpha", prompt);
+      await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+      await press("Send");
+      await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === app);
+      await until(alpha, chat, Conversation, (state) => state.opening.outcome === "Confirmed");
+    } finally {
+      await closeAll();
+    }
+  }
 }, 300_000);
 
 function forward(origin: string, token: string): Answering {
@@ -579,14 +607,97 @@ it('Approve the resident agent’s exact text once and read its recorded outcome
   expect(world.telephony.sent).toEqual([{ operationId: id, recipients: operation.recipients, body: operation.body }]);
 }, 300_000);
 
-it('Filter Files from Home and open the named file with the resident agent (spec/app/files/index.md, "An exact Files request from another screen may open Files once after the typed reply finishes"); (spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view")', async () => {
+it('Open Notes, write two notes, and organize a named note with the resident agent (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/notes/editor.md, "Story: Write a note"; spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "Story: Let the agent suggest changes to my notes")', async () => {
+  const world = { ...scene(), phone: true, image: true, now: Date.now() };
+  const enrollment: NonNullable<typeof world.telephony.enrollment> = { journal: new Map() };
+  world.telephony.enrollment = enrollment;
+  const { alpha } = await openOver(fakeWorld(world, {
+    agent: forward(mine.agent.origin, mine.agent.token),
+    cloud: forward(mine.cloud.local, mine.key.token),
+  }), only("home", "assistant", "view:Notes", "notice"));
+  const runtime = assistant.runtime(alpha);
+  const records = () => runtime.runPromise(Effect.flatMap(NoteStore, (store) => store.read()));
+  const send = async (prompt: string, name: string, input: Record<string, unknown>, reply: string) => {
+    await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+    const { turn } = await runtime.runPromise(Effect.flatMap(Conversation, (conversation) => conversation.get()));
+    await mine.script({ kind: "tool", name, input }, prompt);
+    await mine.script({ kind: "text", parts: [`[answer] ${reply}`] }, prompt);
+    await fill("Message Alpha", prompt);
+    await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await until(alpha, runtime, Conversation, (state) => state.turn.send.id > turn.send.id && state.turn.reply === "Complete");
+  };
+
+  await until(alpha, alpha.runtime, Preferences, (state) => state.document.read.status === "Loaded" && !state.askFirst);
+  await raiseConversation(alpha, runtime);
+  await send("Open notes", "VIEWS", { action: "show", view: "notes" }, "Opening Notes.");
+  await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Notes" && state.assistant === "Bar");
+  await onScreen(() => expect(button("New note")?.disabled).toBe(false));
+  await raiseConversation(alpha, runtime);
+
+  const title = "test note";
+  const findNote = async () => (await records()).notes.find((note) => note.title === title);
+  await send("Create a new note titled “test note”", "NOTES_CREATE", { content: title }, "I created test note.");
+  const saved = await findNote();
+  expect(saved).toMatchObject({ title, body: "" });
+  await onScreen(() => expect(button(`Open ${title}`)).toBeDefined());
+
+  const tacoTitle = "Ingredients for tacos";
+  const ingredients = ["Tortillas", "Ground beef or beans", "Taco seasoning", "Lettuce", "Tomatoes", "Cheese", "Salsa"];
+  await send("Create a new note to get ingredients for tacos, and add the basic ingredients for tacos", "NOTES_CREATE", {
+    content: tacoTitle, body: ingredients.join("\n"),
+  }, "I saved your taco ingredients.");
+  expect((await records()).notes.find((note) => note.title === tacoTitle)?.body.trimStart()).toBe(ingredients.join("\n"));
+
+  const folder = "main notes folder";
+  const operation = { type: "notes_folder_create", name: folder } satisfies DeviceOperation;
+  await send("Create a new notes folder named main notes folder", "PROPOSE_DEVICE_ACTION", { operation }, "Review the new Notes folder.");
+  await onScreen(() => expect(button("Approve")?.disabled).toBe(false));
+  expect(button(folder)).toBeUndefined();
+  expect(enrollment.journal.size).toBe(0);
+  await press("Approve");
+  await onScreen(() => {
+    expect(button(folder)?.disabled).toBe(false);
+    expect([...enrollment.journal.values()]).toMatchObject([{ acknowledged: true, evidence: { outcome: "applied" } }]);
+  });
+
+  await send("Put the test note note into the main notes folder", "NOTES_MOVE", { content: title, folder }, "I moved test note into the folder.");
+  const moved = await findNote();
+  expect(moved?.id).toBe(saved?.id);
+  expect(noteFolderId(moved?.format)).toBeDefined();
+  await hardware("back");
+  await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+  await press(folder);
+  await onScreen(() => expect(button(`Open ${title}`)).toBeDefined());
+
+  await raiseConversation(alpha, runtime);
+  await send("Take the test note note out of the main notes folder", "NOTES_MOVE", { content: title, folder: null }, "I took test note out of the folder.");
+  const removed = await findNote();
+  expect(removed?.id).toBe(saved?.id);
+  expect(noteFolderId(removed?.format)).toBeUndefined();
+  await onScreen(() => expect(button(`Open ${title}`)).toBeUndefined());
+}, 300_000);
+
+it('Show Files destinations, filter from Home and open the named file with the resident agent (spec/app/files/index.md, "An agent navigation opens the named Files destination without changing any file"); (spec/app/files/index.md, "An exact Files request from another screen may open Files once after the typed reply finishes"); (spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view")', async () => {
   const world = { ...scene(), phone: true, image: true, now: Date.now() };
   world.telephony.enrollment = { journal: new Map() };
   const path = "Documents/notes.txt";
   const contents = "This exact file is open on the phone.";
   world.files.texts[path] = contents;
+  world.files.trash.push({ id: "9", deletedAt: world.now - 1000, was: {
+    volume: "primary", path: "Documents/discarded.txt", directory: false, mimeType: "text/plain", size: 100, modified: 1,
+  } });
+  const before = structuredClone({ stored: world.files.stored, trash: world.files.trash });
+  const navigated: { readonly viewId: string; readonly success: boolean }[] = [];
+  const resident = forward(mine.agent.origin, mine.agent.token);
   const { alpha } = await openOver(fakeWorld(world, {
-    agent: forward(mine.agent.origin, mine.agent.token),
+    agent: async (request) => {
+      const payload: unknown = new URL(request.url).pathname === "/api/views/interact-result" ? await request.clone().json() : undefined;
+      const response = await resident(request);
+      if (response?.ok && typeof payload === "object" && payload !== null && "viewId" in payload && typeof payload.viewId === "string"
+        && "success" in payload && typeof payload.success === "boolean") navigated.push({ viewId: payload.viewId, success: payload.success });
+      return response;
+    },
     cloud: forward(mine.cloud.local, mine.key.token),
   }), only("home", "assistant", "view:Files", "notice"));
   const runtime = assistant.runtime(alpha);
@@ -602,6 +713,31 @@ it('Filter Files from Home and open the named file with the resident agent (spec
   };
 
   await until(alpha, alpha.runtime, Preferences, (state) => state.document.read.status === "Loaded" && !state.askFirst);
+  await raiseConversation(alpha, runtime, (state) => state.trail.length === 0 && state.assistant === "Sheet");
+
+  const destinations = [
+    { prompt: "Show me downloads", view: "files-downloads", rows: ["beach.jpg", "lease.pdf"], absent: "notes.txt" },
+    { prompt: "Show me all files", view: "files-all", rows: ["Download", "Documents"], absent: "beach.jpg" },
+    { prompt: "Show me documents", view: "files-documents", rows: ["notes.txt", "lease.pdf"], absent: "beach.jpg" },
+    { prompt: "Show me trash", view: "files-trash", rows: ["discarded.txt"], absent: "notes.txt" },
+  ];
+  for (const { prompt, view, rows, absent } of destinations) {
+    await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+    await mine.script({ kind: "tool", name: "VIEWS", input: { view } }, prompt);
+    await mine.script({ kind: "text", parts: ["[answer] I’ll show that in Files."] }, prompt);
+    await fill("Message Alpha", prompt);
+    await waitForScreen(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await waitForScreen(() => {
+      expect(navigated.at(-1)).toEqual({ viewId: view, success: true });
+      expect(rows.map((name) => Boolean(button(name)))).toEqual(rows.map(() => true));
+      expect(button(absent)).toBeUndefined();
+    });
+  }
+  expect({ stored: world.files.stored, trash: world.files.trash }).toEqual(before);
+
+  await hardware("home");
+  await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Bar");
   await raiseConversation(alpha, runtime, (state) => state.trail.length === 0 && state.assistant === "Sheet");
 
   const filter = { type: "files_filter", kind: "pdf", folder: "Download" } as const;

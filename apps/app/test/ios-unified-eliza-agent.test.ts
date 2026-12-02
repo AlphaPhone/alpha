@@ -203,6 +203,12 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
         if (lastUser.includes("espresso")) {
           return JSON.stringify({ tool_calls: [{ name: "NOTES_CREATE", arguments: { title: "espresso", body: "Buy Ethiopian beans" } }] });
         }
+        if (lastUser.includes("test note")) {
+          return JSON.stringify({ tool_calls: [{ name: "NOTES_CREATE", arguments: { title: "test note" } }] });
+        }
+        if (lastUser.includes("ingredients for tacos")) {
+          return JSON.stringify({ tool_calls: [{ name: "NOTES_CREATE", arguments: { title: "Ingredients for tacos", body: "Tortillas, ground beef or beans, salsa, lettuce, and cheese." } }] });
+        }
         if (lastUser.includes("call mom")) {
           return JSON.stringify({ tool_calls: [{ name: "REMINDERS_CREATE", arguments: { title: "call mom" } }] });
         }
@@ -248,12 +254,17 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     expect(homeData.actionResults[0]?.data.values.navigationBinding.viewId).toBe("home");
     expect(homeData.actionResults[0]?.data.values.navigationBinding.clientId).toBe("renderer-2");
 
+    const priorNotes = new Set(host.notes.snapshot().notes.map(({ id }) => id));
     const noteReply = await host.request({
       method: "POST",
       path: "/api/conversations/conv-actions/messages",
       body: { text: "take a note about espresso: Buy Ethiopian beans" },
     });
     expect((noteReply.data as { text: string }).text).toContain("espresso");
+
+    for (const text of ["Create a new note titled “test note”", "Create a new note to get ingredients for tacos, and add the basic ingredients for tacos"]) {
+      await host.request({ method: "POST", path: "/api/conversations/conv-actions/messages", body: { text } });
+    }
 
     const notesClient = createNotesClient({
       async fetch<T>(path: string, init: { method: "GET" | "POST"; body?: string }): Promise<T> {
@@ -266,7 +277,11 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
       },
     });
     const notesSnapshot = await notesClient.readState();
-    expect(notesSnapshot.notes.some((n) => n.title === "espresso" && n.body === "Buy Ethiopian beans")).toBe(true);
+    expect(notesSnapshot.notes.filter(({ id }) => !priorNotes.has(id)).map(({ title, body }) => ({ title, body }))).toEqual([
+      { title: "Ingredients for tacos", body: "Tortillas, ground beef or beans, salsa, lettuce, and cheese." },
+      { title: "test note", body: "" },
+      { title: "espresso", body: "Buy Ethiopian beans" },
+    ]);
     const createdViaClient = await notesClient.interact("create-note", { content: "Packing list\nPassport", color: "green" });
     expect(createdViaClient.note?.title).toBe("Packing list");
 
@@ -505,6 +520,14 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
       expect(data.actionResults[0]?.action).toBe("VIEWS");
       expect(data.actionResults[0]?.data.values.navigationBinding.viewId).toBe(item.viewId);
     }
+
+    const priorNotes = new Set(offlineHost.notes.snapshot().notes.map(({ id }) => id));
+    await offlineHost.request({
+      method: "POST",
+      path: "/api/conversations/conv-nav-direct/messages",
+      body: { text: "Create a new note titled “test note”" },
+    });
+    expect(offlineHost.notes.snapshot().notes.filter(({ id }) => !priorNotes.has(id))).toMatchObject([{ title: "test note", body: "" }]);
   });
 
   it("wakes localStreamFrames immediately and calls native bridge.abort on AbortSignal", async () => {
