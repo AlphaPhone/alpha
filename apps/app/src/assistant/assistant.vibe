@@ -221,6 +221,7 @@ function ended(ticket: number, heard: boolean, result: TurnResult | undefined): 
   if (result === undefined) return { type: "lose", ticket }
   return match (result) {
     when { kind: "Replied" }: { type: "finish", ticket };
+    when { kind: "AgentFailed", let reply }: !heard && reply !== undefined ? { type: "finish", ticket } : { type: "lose", ticket };
     when { kind: "NotAccepted" }: heard ? { type: "lose", ticket } : { type: "refuse", ticket };
     when { kind: "RefusedBusy" }: heard ? { type: "lose", ticket } : { type: "refuse", ticket };
     when { kind: "RefusedStopUnconfirmed" }: heard ? { type: "lose", ticket } : { type: "refuse", ticket };
@@ -1069,7 +1070,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"
     const stoppedAt = try reply.get()
     if (result?.kind === "StoppedByOwner" && stoppedAt.turn === ticket && stoppedAt.stopped) board.ownerStops.set(result.clientMessageId, !Reply.stoppedBeforeSettled(stoppedAt))
-    if (request !== undefined && (heard || event.type === "finish")) {
+    if (request !== undefined && (heard || event.type !== "refuse")) {
       const comms = try Comms.Machine
       const current = (try comms.get()).requests.find((one) => one.about === request.about)
       const sameDraft = contactDraft === undefined || board.snapshot().contactDraft === contactDraft
@@ -1082,6 +1083,9 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         ticket, told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, asked,
         directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, transcript, result, untold,
       })
+    } else if (result?.kind === "AgentFailed" && finishing && result.reply?.userMessageId !== undefined && result.reply.userMessageId !== "") {
+      board.messageNumber(result.reply.userMessageId)
+      board.rename(pageTicket, mine, result.reply.userMessageId)
     }
     if (event.type === "refuse") board.drop(pageTicket, mine)
     Queue.offerUnsafe(queue, event)
