@@ -76,8 +76,14 @@ it("Keeps a browser frame while leaving and reopening Browser", async () => {
     await page.getByRole("button", { name: "Browser", exact: true }).click();
     const link = page.getByRole("link", { name: "Open in browser" });
     await expect.element(link).toHaveAttribute("href", second.url);
+    const website = link.element().parentElement?.querySelector("iframe");
+    if (!website) throw new Error("The restored Browser page is missing");
     const library = async () => {
       await page.getByRole("button", { name: "Menu", exact: true }).click();
+      await expect.element(page.getByRole("dialog", { name: "Browser menu" })).toBeVisible();
+      expect(website.checkVisibility()).toBe(true);
+      website.focus();
+      expect(document.activeElement).not.toBe(website);
       await page.getByRole("button", { name: "Library, bookmarks and history" }).click();
     };
     await library();
@@ -85,6 +91,9 @@ it("Keeps a browser frame while leaving and reopening Browser", async () => {
     await page.getByRole("button", { name: "Remove bookmark Saved reference" }).click();
     await expect.element(page.getByRole("status", { name: "No bookmarks" })).toBeVisible();
     await page.getByRole("button", { name: "Back to page" }).click();
+    await expect.element(link).toBeVisible();
+    website.focus();
+    expect(document.activeElement).toBe(website);
     await library();
     await expect.element(page.getByRole("status", { name: "No bookmarks" })).toBeVisible();
     await page.getByRole("button", { name: "Back to page" }).click();
