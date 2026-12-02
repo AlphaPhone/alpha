@@ -274,11 +274,14 @@ def launcher_run(run_id, attempt, event, conclusion="success"):
     return release_producer(run, run_id, event, conclusion)
 
 
-def launcher_source(run_id, attempt):
-    run = launcher_run(run_id, attempt, "push")
+def source_of_push(run):
     version = 1000 + run["run_number"]
     require(1000 < version <= 2100000000, "Launcher version exceeds Android's limit")
-    return {"pushRun": run_id, "pushAttempt": attempt, "sourceSha": run["head_sha"], "version": version}
+    return {"pushRun": str(run["id"]), "pushAttempt": str(run["run_attempt"]), "sourceSha": run["head_sha"], "version": version}
+
+
+def launcher_source(run_id, attempt):
+    return source_of_push(launcher_run(run_id, attempt, "push"))
 
 
 def green_ci(run_id, attempt, wait=False):
@@ -450,18 +453,25 @@ def auto_source(push_run, push_attempt, ci_run, ci_attempt):
     return source
 
 
+def reservation_job(source):
+    jobs = github_rows(f"actions/runs/{source['pushRun']}/attempts/{source['pushAttempt']}/jobs", "jobs")
+    completed = [j["name"] for j in jobs if j["conclusion"] == "success"
+                 and j["name"] in ("candidate", "queue-candidate", "reserve-version")]
+    require(len(completed) == 1, "Expected one successful launcher version producer")
+    return completed[0]
+
+
 def admit_build_source(push_run, push_attempt, ci_run, ci_attempt):
     source = launcher_source(push_run, push_attempt)
     if ci_run:
         auto_source(push_run, push_attempt, ci_run, ci_attempt)
     else:
-        jobs = github_rows(f"actions/runs/{push_run}/attempts/{push_attempt}/jobs", "jobs")
-        if any(job["name"] == "reserve-version" for job in jobs):
+        producer = reservation_job(source)
+        if producer == "reserve-version":
             _, draft = draft_record(source)
             require(draft, "This versioned release is already published")
         else:
-            require(any(job["name"] == "queue-candidate" and job["conclusion"] == "success" for job in jobs),
-                    "Source has neither a verified draft nor a historical launcher queue")
+            require(producer == "queue-candidate", "Source has neither a verified draft nor a historical launcher queue")
     release_ancestor(source["sourceSha"], os.environ["GITHUB_SHA"])
     return source
 
@@ -556,16 +566,28 @@ def private_launcher_source(receipt, build_run, build_attempt):
     return source
 
 
-def delivery_source(delivery):
+def delivery_push(delivery):
     run_id = str(delivery["candidateRunId"])
     require(positive_id(run_id), "Invalid delivered launcher producer")
     if "unsignedCandidate" not in delivery:
         run = gh_json(f"repos/{REPOSITORY}/actions/runs/{run_id}")
-        return release_producer(run, run_id, "push")["head_sha"]
+        return source_of_push(release_producer(run, run_id, "push"))
     receipt = delivery["unsignedCandidate"]
     source = private_launcher_source(receipt, run_id, receipt["prepareAttempt"])
     require(source["version"] == delivery["number"], "Signed and unsigned launcher versions differ")
-    return source["sourceSha"]
+    return source
+
+
+def delivery_source(delivery):
+    return delivery_push(delivery)["sourceSha"]
+
+
+def delivery_era(delivery):
+    source = delivery_push(delivery)
+    require(source["version"] == delivery["number"], "Delivery and reserved launcher versions differ")
+    kind = reservation_job(source)
+    require((kind == "candidate") == ("unsignedCandidate" not in delivery), "Unexpected launcher receipt for its producer")
+    return "versioned" if kind == "reserve-version" else "legacy"
 
 
 def fetch_launcher(directory, build_run, build_attempt, reviewed):
@@ -724,8 +746,9 @@ def launcher_command(argv):
     if argv[0] == "launcher-publication-inputs" and len(argv) == 4:
         publication_inputs(argv[1], argv[2], Path(argv[3]))
         return
-    if argv[0] == "launcher-delivery-source" and len(argv) == 2:
-        print(delivery_source(decode(Path(argv[1]).read_bytes())))
+    if argv[0] in ("launcher-delivery-source", "launcher-delivery-era") and len(argv) == 2:
+        delivery = decode(Path(argv[1]).read_bytes())
+        print(delivery_source(delivery) if argv[0] == "launcher-delivery-source" else delivery_era(delivery))
         return
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=("launcher-source", "launcher-store", "launcher-fetch"))

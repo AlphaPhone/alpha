@@ -703,8 +703,13 @@ export function osManifestFacts(
 
 const qualificationBuild = /(?:^|[|,/])alpha\.qual\./;
 
+function requireGithubOtaSize(file: string) {
+  if (statSync(file).size >= 2 ** 31) throw new ReleaseRefused({ message: "GitHub requires the complete preserving OTA to be smaller than 2 GiB" });
+}
+
 /** Reads the authenticated OTA identity for the public channel and excludes private qualification images. */
 export function inspectOsOtaArchive(file: string, expectedCert: string = Os.pinned.certificate) {
+  requireGithubOtaSize(file);
   const scratch = mkdtempSync(join(tmpdir(), "alpha-os-verify-"));
   try {
     const metadata = fieldsOf(unzipText(file, "META-INF/com/android/metadata"));
@@ -752,6 +757,7 @@ export const publishOsRelease = ({ run, port, ota, manifestFile, assetName, mani
   readonly manifest: OsManifestWire;
   readonly modelManifest: OsManifest;
 }) => Effect.gen(function* () {
+  yield* attempt(() => requireGithubOtaSize(ota));
   const expectedSha256 = yield* attempt(() => sha256File(manifestFile));
   const before = yield* readOsPointer(port);
   const observe = { type: "observeOsPointer" as const, observedTimestamp: before.kind === "Named" ? before.timestamp : 0 };

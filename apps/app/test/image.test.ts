@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { verifyDeviceSource } from "@elizaos/os";
-import { Cause, Effect, Exit } from "effect";
+import { Cause, Effect, Exit, Schema } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
@@ -587,10 +587,14 @@ describe("Build a candidate and sign it (spec/release/index.md, \"Story: Build a
     });
     const path = write(directory, "github.json", {
       ci: run(20, "ci", "push"), reservation: { ...run(30, "release", "push"), run_number: 410 },
-      releases: [], assets: [], dispatched: [], runs: [], tags: [], reservationJob: "reserve-version",
+      releases: [], assets: [], dispatched: [], runs: [], tags: [], marker: "", reservationJob: "reserve-version",
     });
-    const read = () => JSON.parse(readFileSync(path, "utf8"));
-    const save = (state: ReturnType<typeof read>) => write(directory, "github.json", state);
+    const row = Schema.Record(Schema.String, Schema.Unknown);
+    const stateOf = Schema.decodeUnknownSync(Schema.StructWithRest(Schema.Struct({
+      ci: row, releases: Schema.Array(row), dispatched: Schema.Array(row), marker: Schema.String,
+    }), [row]));
+    const read = () => stateOf(JSON.parse(readFileSync(path, "utf8")));
+    const save = (state: Record<string, unknown>) => write(directory, "github.json", state);
     writeFileSync(join(directory, "gh"), `#!/usr/bin/env python3
 import hashlib,json,os,sys
 from pathlib import Path
@@ -620,7 +624,7 @@ elif a[:3]==["api","-H","Accept: application/octet-stream"]:
 else:
     endpoint=urlsplit(a[1].split("AlphaPhone/alpha/")[1]).path
     if endpoint.startswith("actions/runs/20/attempts/"): emit(dict(state["ci"],run_attempt=int(endpoint.split("/")[-1])))
-    elif endpoint=="actions/runs/30/attempts/1": emit(state["reservation"])
+    elif endpoint in ("actions/runs/30","actions/runs/30/attempts/1"): emit(state["reservation"])
     elif endpoint=="actions/runs/30/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name=state["reservationJob"],conclusion="success")]))
     elif endpoint=="actions/workflows/release.yml/runs":
         items=[state["reservation"]] if "event=push" in a[1] else state["runs"]
@@ -646,7 +650,7 @@ file.write_text(json.dumps(state))
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: sha, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: buildAttempt, GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
     });
     const cut = () => invoke("launcher-cut", "20", "1");
-    const manual = () => JSON.parse(invoke("launcher-admit-build", "30", "1", "", "1"));
+    const manual = (): unknown => JSON.parse(invoke("launcher-admit-build", "30", "1", "", "1"));
     const initial = read();
     save({ ...initial, ci: { ...initial.ci, conclusion: "failure" } });
     expect(manual).toThrow(/draft has not been registered/);
@@ -660,42 +664,51 @@ file.write_text(json.dumps(state))
     expect(JSON.parse(state.marker)).toEqual(proof);
     expect(JSON.parse(invoke("launcher-verify-release-source", write(directory, "source.json", proof)))).toEqual(proof);
     expect(state.dispatched).toEqual([{ operation: "prepare", "ci-run": "20", "ci-attempt": "1", candidate: "30", attempt: "1" }]);
-    state.runs = [{ ...run(40, "release", "workflow_dispatch"), status: "in_progress", conclusion: null, display_title: "Launcher prepare for CI 20" }];
-    save(state); cut();
+    const waiting = { ...state, runs: [{ ...run(40, "release", "workflow_dispatch"), status: "in_progress", conclusion: null, display_title: "Launcher prepare for CI 20" }] };
+    save(waiting); cut();
     expect(read().dispatched).toHaveLength(1);
     invoke("launcher-auto-deliver", "30", "1", "20", "1", "40", "1", "d".repeat(64));
     expect(read().dispatched[1]).toEqual({ operation: "deliver", "ci-run": "20", "ci-attempt": "1", candidate: "40", attempt: "1", "plan-sha256": "d".repeat(64) });
     const planFile = write(directory, "plan.json", { number: 1410, attempt: 1 });
     const planDigest = digestOf(readFileSync(planFile));
-    write(directory, "unsigned-receipt.json", {
+    const unsignedReceipt = {
       pushRun: "30", pushAttempt: "1", sourceSha: sha, version: 1410, prepareRun: "40", prepareAttempt: "1",
       bucket: "alpha-aosp-lab-20261024-private-apks", object: "unsigned/launcher/30-1/40-1/alpha-phone-1410-unsigned.apk",
       generation: "100", bytes: 250, sha256: "e".repeat(64), planSha256: planDigest,
-    });
+    };
+    write(directory, "unsigned-receipt.json", unsignedReceipt);
     execFileSync("zip", ["-q", archive, "plan.json", "unsigned-receipt.json"], { cwd: directory });
     const prepared = { ...state, runs: [{ ...run(40, "release", "workflow_dispatch"), display_title: "Launcher prepare for CI 20" }], artifact: {
       id: 88, name: "release-candidate-40-1", expired: false, size_in_bytes: statSync(archive).size, digest: `sha256:${digestOf(readFileSync(archive))}`,
       workflow_run: { id: 40, repository_id: repository.id, head_repository_id: repository.id, head_branch: "main", head_sha: sha },
     } };
-    save(prepared); cut();
+    const handoff = (candidateRunId: number, unsignedCandidate?: typeof unsignedReceipt) => invoke("launcher-delivery-era",
+      write(directory, "delivery.json", { number: 1410, candidateRunId, unsignedCandidate })).trim();
+    save({ ...prepared, reservationJob: "candidate" });
+    expect(handoff(30)).toBe("legacy");
+    save({ ...prepared, reservationJob: "queue-candidate" });
+    expect(handoff(40, unsignedReceipt)).toBe("legacy");
+    save(prepared);
+    expect(handoff(40, unsignedReceipt)).toBe("versioned");
+    expect(() => handoff(30)).toThrow(/Unexpected launcher receipt/);
+    cut();
     expect(read().dispatched[1]).toMatchObject({ operation: "deliver", candidate: "40", "plan-sha256": planDigest });
     const delivered = read();
     buildAttempt = "2";
-    save(state); invoke("launcher-auto-deliver", "30", "1", "20", "1", "40", "1", planDigest);
+    save(waiting); invoke("launcher-auto-deliver", "30", "1", "20", "1", "40", "1", planDigest);
     expect(read().dispatched[1]).toMatchObject({ operation: "prepare", candidate: "30" });
     buildAttempt = "1";
-    delivered.runs = [{ ...run(50, "release", "workflow_dispatch"), display_title: "Launcher deliver for CI 20" }];
-    save(delivered); cut();
+    const signed = { ...delivered, runs: [{ ...run(50, "release", "workflow_dispatch"), display_title: "Launcher deliver for CI 20" }] };
+    save(signed); cut();
     invoke("launcher-cut", "20", "2");
-    expect([read().dispatched.length, JSON.parse(read().marker).ciAttempt]).toEqual([2, 1]);
-    delivered.tags = [{ ref: "refs/tags/alpha-v1410" }];
-    save({ ...delivered, tagSha: "b".repeat(40) });
+    expect([read().dispatched.length, JSON.parse(read().marker)]).toEqual([2, proof]);
+    save({ ...signed, tags: [{ ref: "refs/tags/alpha-v1410" }], tagSha: "b".repeat(40) });
     expect(cut).toThrow(/another commit/);
-    save({ ...delivered, tags: [], ci: { ...delivered.ci, conclusion: "failure" } });
+    save({ ...signed, tags: [], ci: { ...signed.ci, conclusion: "failure" } });
     expect(cut).toThrow(/did not succeed/);
-    save({ ...delivered, tags: [], ci: { ...delivered.ci, event: "pull_request" } });
+    save({ ...signed, tags: [], ci: { ...signed.ci, event: "pull_request" } });
     expect(cut).toThrow(/main push CI/);
-    save({ ...delivered, tags: [], releases: [{ ...delivered.releases[0], draft: false }] });
+    save({ ...signed, tags: [], releases: [{ ...signed.releases[0], draft: false }] });
     cut();
     expect([read().releases.length, read().dispatched.length]).toEqual([1, 2]);
   });
@@ -1283,6 +1296,20 @@ describe("Publish a signed OS update", () => {
     const channel = osChannelAt({ "alpha-os-update.json": json({ ...manifest1, buildTimestamp: 1796000000 }) });
     const runFile = join(directory, "os-run.json");
     const run = ledger<Os.Os, Os.Event>(Os, runFile);
+    const oversized = join(directory, "oversized-ota.zip");
+    writeFileSync(oversized, "");
+    for (const bytes of [2 ** 31, 2 ** 31 + 1]) {
+      truncateSync(oversized, bytes);
+      const refused = await released("os-manifest", "--ota", oversized, "--asset", firstAsset, "--out", join(directory, "oversized.json"));
+      expect(refused).toMatchObject({ ok: false, said: "GitHub requires the complete preserving OTA to be smaller than 2 GiB" });
+      const attempt = await Effect.runPromiseExit(publishOsRelease({
+        run, port: channel.port, ota: oversized, manifestFile: manifest1File, assetName: firstAsset, manifest: manifest1,
+        modelManifest: osManifestFacts(manifest1, 1, true),
+      }));
+      expect(Exit.isFailure(attempt)).toBe(true);
+      expect(channel.uploads).toEqual([]);
+    }
+    rmSync(oversized);
     const published = await Effect.runPromiseExit(publishOsRelease({
       run, port: channel.port, ota: ota1, manifestFile: manifest1File, assetName: firstAsset, manifest: manifest1,
       modelManifest: osManifestFacts(manifest1, 1, true),
