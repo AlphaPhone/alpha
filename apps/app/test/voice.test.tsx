@@ -3062,10 +3062,10 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
         world.voice.emitCloud?.({ type: "speech-end", sessionId, text: request });
       });
       await later(alpha, CLOUD_TURN_GAP_MS);
+      await drawn(() => vi.waitFor(() => expect(world.ask.said).toEqual([request])));
     } else {
       speakUtterance(world, request);
     }
-    await drawn(() => vi.waitFor(() => expect(world.ask.said).toEqual([request])));
     await drawnUntil(alpha, alpha.runtime, Shell.Machine, (s) => s.trail.at(-1) === view);
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.followed === placeOf(view));
     if (directions) {
