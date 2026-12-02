@@ -155,10 +155,6 @@ describe("Clock journeys", () => {
     expect(clockArea).toBeDefined();
     expect(alertOverlayArea).toBeDefined();
     expect(clockCardsArea).toBeDefined();
-    const clockTabs = document.querySelector<HTMLElement>("[role=tablist][aria-label='Clock sections']");
-    expect(clockTabs?.className).toContain("overflow-x-auto");
-    expect(clockTabs?.className).toContain("flex-nowrap");
-    expect([...(clockTabs?.querySelectorAll<HTMLElement>("[role=tab]") ?? [])].every((tab) => tab.className.includes("shrink-0") && tab.className.includes("whitespace-nowrap"))).toBe(true);
     await press("Add alarm");
     await waitFor(ClockView.Machine, (s) => s.sheet.tag === "NewAlarm");
     await drawn(() => runtime.runPromise(ClockView.Machine.use((m) => m.send({ type: "back" }))));

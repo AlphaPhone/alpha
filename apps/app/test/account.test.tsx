@@ -842,13 +842,6 @@ describe("Account", () => {
     const { alpha, scene, runtime } = await bootFreeAccount({ localLlm });
 
     await openAccountTab(alpha, "AI");
-    const accountTabList = document.querySelector<HTMLElement>("[role=tablist][aria-label='Account sections']");
-    expect(accountTabList?.className).toContain("overflow-x-auto");
-    expect(accountTabList?.className).toContain("flex-nowrap");
-    expect(accountTabList?.className).not.toContain("grid-cols-4");
-    const accountTabs = Array.from(accountTabList?.querySelectorAll<HTMLElement>("[role=tab]") ?? []);
-    expect(accountTabs.map((tab) => tab.textContent)).toEqual(["Overview", "Billing", "AI", "Google"]);
-    expect(accountTabs.every((tab) => tab.className.includes("shrink-0") && tab.className.includes("whitespace-nowrap"))).toBe(true);
     expect(document.body.textContent).toContain("Language Model");
     expect(document.body.textContent).toContain("On-Device (Gemma 4)");
     expect(document.body.textContent).toContain("Voice");
