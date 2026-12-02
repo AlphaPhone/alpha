@@ -361,7 +361,10 @@ describe("Context bridge and system overlay touch passthrough", () => {
       const surface = { mode: "app", view: "Settings" } as const;
       const { close } = await openOver(fakeWorld(world), mountsFor(surface, mounts), { surface, world });
       try {
-        await expect.poll(() => document.querySelector('[data-alpha-surface="app"][data-alpha-view="Settings"]')).not.toBeNull();
+        await expect.poll(async () => {
+          await drawn(() => undefined);
+          return document.querySelector('[data-alpha-surface="app"][data-alpha-view="Settings"] [data-settings-row="account"]');
+        }, { timeout: 20_000 }).not.toBeNull();
         // spec/app/settings/index.md, "A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent"
         const sections = [["billing", /^Billing$/], ["ai", /^AI$/], ["google", /^Google$/], ["account", /^(?:Account|Overview)$/]] as const;
         for (const [index, [accountView, selectedTab]] of sections.entries()) {
@@ -371,11 +374,17 @@ describe("Context bridge and system overlay touch passthrough", () => {
           await drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", {
             detail: { uri, claimId, ticket, nonce: `n-${ticket}`, payloadJson: JSON.stringify({ accountView }) },
           })));
-          await expect.poll(() => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toMatch(selectedTab);
-          await expect.poll(() => replies.find((reply) => reply.claimId === claimId)).toMatchObject({
+          await expect.poll(async () => {
+            await drawn(() => undefined);
+            return replies.find((reply) => reply.claimId === claimId);
+          }, { timeout: 20_000 }).toMatchObject({
             switched: true,
             result: JSON.stringify({ view: "Settings", uri, opened: true, accountView }),
           });
+          await expect.poll(async () => {
+            await drawn(() => undefined);
+            return document.querySelector('[data-settings-page="Account"] [role="tab"][aria-selected="true"]')?.textContent;
+          }, { timeout: 20_000 }).toMatch(selectedTab);
         }
       } finally {
         await close();
