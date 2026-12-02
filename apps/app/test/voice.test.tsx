@@ -533,6 +533,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
     world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "what time is it", final: false });
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.heard && s.mic === "On");
+    await untilCondition(runtime, () => world.voice.hushCalls > hushed, () => ({ hushed, calls: world.voice.hushCalls }));
     expect(world.voice.hushCalls).toBeGreaterThan(hushed);
     playing.resolve();
     world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "What time is it" });
