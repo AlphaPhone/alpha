@@ -929,7 +929,7 @@ function replyFor(answers: readonly [RegExp, () => string][], line: string) {
 /** A pilot phone at the other end of adb: Home's holder, Alpha's installed version and data, and every command it was sent. */
 function pilotPhone({ install = (): void => undefined, agentLog = "1790000003.000 ElizaAgent: Detached agent health check passed" } = {}) {
   const apk = digest("alpha 122");
-  const phone = { holders: [PACKAGE], activity: `${PACKAGE}/.MainActivity`, version: 121, started: false, sent: [] as string[] };
+  const phone = { holders: [PACKAGE], activity: `${PACKAGE}/.MainActivity`, version: 121, firstInstall: "2026-11-01 10:00:00", started: false, sent: [] as string[] };
   const adb: Adb = (args) => {
     const line = args.join(" ");
     phone.sent.push(line);
@@ -943,12 +943,12 @@ function pilotPhone({ install = (): void => undefined, agentLog = "1790000003.00
       [/^shell cmd role get-role-holders /, () => phone.holders.join(";")],
       [/^shell cmd package resolve-activity /, () => `priority=0 preferredOrder=0\n${phone.activity}`],
       [/^shell cmd package query-activities /, () => `${STOCK}\n${PACKAGE}/.MainActivity`],
-      [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  userId=10234\n  firstInstallTime=2026-11-01 10:00:00`],
+      [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  userId=10234\n  firstInstallTime=${phone.firstInstall}`],
       [/^shell am force-stop /, () => ""],
       [/^shell ps -A -o PID,NAME$/, () => `PID NAME\n1 init${phone.started ? `\n2 ${PACKAGE}` : ""}`],
       [/^shell run-as /, () => `${digest("notes")}  ./files/notes.db\nREADBACK_EXIT=0`],
       [/^shell content query /, () => "No content provider found"],
-      [/^shell pm path /, () => "package:/data/app/alpha/base.apk"],
+      [/^shell pm path --user 0 /, () => "package:/data/app/alpha/base.apk"],
       [/^shell sha256sum /, () => `${apk}  /data/app/alpha/base.apk`],
       [/^shell date \+%s$/, () => "1790000000"],
       [/^shell am start /, () => { phone.started = true; return ""; }],
@@ -987,6 +987,19 @@ describe("Update a pilot phone by cable (spec/release/pilot.md, \"Story: Update 
     expect([update.state.leg, update.state.agent, update.state.passed]).toEqual(["Done", "NotVerified", false]);
   });
 
+  it("requires readable install identity before dispatch and after the installer returns", () => {
+    const before = pilotPhone();
+    before.phone.firstInstall = "";
+    const locks = scratch();
+    expect(() => pilotUpdate({ adb: before.adb, serial: "pilot-4", apk: before.apk, locks })).toThrow("install identity before");
+    expect(before.phone.sent.some((line) => /^(install|shell am force-stop|shell cmd role add-role-holder)/.test(line))).toBe(false);
+
+    const after = pilotPhone({ install: () => { after.phone.firstInstall = ""; } });
+    const update = pilotUpdate({ adb: after.adb, serial: "pilot-4", apk: after.apk, locks });
+    expect(update.state).toMatchObject({ leg: "Done", returned: true, verified: false, restoration: "Restored", agent: "Unstarted", passed: false });
+    expect(update.failures).toEqual([expect.stringContaining("install identity after")]);
+  });
+
   it("never takes an installer that did not return as installed, and then gives Home back without starting the agent", () => {
     const { phone, adb, apk } = pilotPhone({ install: () => { throw new Error("adb: device offline"); } });
     const update = pilotUpdate({ adb, serial: "pilot-2", apk, locks: scratch() });
@@ -999,13 +1012,13 @@ describe("Update a pilot phone by cable (spec/release/pilot.md, \"Story: Update 
 describe("Read back a phone that updated itself (spec/release/index.md, \"Story: Read back a phone that updated itself\")", () => {
   it("passes a phone that took the offer in place with Alpha as the installer, and not one another program installed", () => {
     const offer: Offer = { versionCode: 122, sha256: digest("alpha 122"), sizeBytes: 4096, apkUrl: "https://github.com/eliza-research/alpha/releases/download/app-stable-alphacompute/alpha-phone-122.apk", signerSha256: digest("signer") };
-    const phone = { version: 121, apk: digest("alpha 121"), initiator: "com.android.shell", sent: [] as string[] };
+    const phone = { version: 121, user: "0", appId: "10234", firstInstall: "2026-11-01 10:00:00", apk: digest("alpha 121"), initiator: "com.android.shell", sent: [] as string[] };
     const adb: Adb = (args) => {
       const line = args.join(" ");
       phone.sent.push(line);
       return replyFor([
-        [/^shell am get-current-user$/, () => "0"],
-        [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  userId=10234\n  firstInstallTime=2026-11-01 10:00:00\n  initiatingPackageName=${phone.initiator}`],
+        [/^shell am get-current-user$/, () => phone.user],
+        [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  appId=${phone.appId}\n  User 10: installed=true\n    firstInstallTime=2026-11-01 09:00:00\n  User 0: installed=true\n    firstInstallTime=${phone.firstInstall}\n  initiatingPackageName=${phone.initiator}`],
         [/^shell pm path /, () => "package:/data/app/alpha/base.apk"],
         [/^shell sha256sum /, () => `${phone.apk}  /data/app/alpha/base.apk`],
         [/^shell cmd role get-role-holders /, () => PACKAGE],
@@ -1013,9 +1026,23 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
       ], line);
     };
     const before = readBack({ adb, offer });
+    expect(before.observed.identity).toEqual({ uid: "10234", firstInstall: phone.firstInstall });
     Object.assign(phone, { version: 122, apk: offer.sha256, initiator: PACKAGE });
     // spec/release/index.md, "A phone updated itself only when it kept its install, runs the offered version with the offered APK's exact bytes, Alpha started the install, and Home and the offer did not change"
     expect(readBack({ adb, offer, before: before.observed })).toMatchObject({ passed: true, readback: { sameInstall: true, advanced: true, exact: true, selfInitiated: true, homeKept: true, offerKept: true } });
+    phone.user = "10";
+    expect(readBack({ adb, offer, before: before.observed })).toMatchObject({
+      passed: false, observed: { identity: { uid: "1010234", firstInstall: "2026-11-01 09:00:00" } }, readback: { sameInstall: false },
+    });
+    phone.user = "0";
+    phone.firstInstall = "2026-11-01 11:00:00";
+    expect(readBack({ adb, offer, before: before.observed })).toMatchObject({ passed: false, readback: { sameInstall: false } });
+    for (const missing of [{ firstInstall: "" }, { firstInstall: "unknown" }, { appId: "null" }]) {
+      Object.assign(phone, { appId: "10234", firstInstall: before.observed.identity.firstInstall }, missing);
+      const incomplete = readBack({ adb, offer });
+      expect(readBack({ adb, offer, before: incomplete.observed }).readback?.sameInstall).toBe(false);
+    }
+    Object.assign(phone, { appId: "10234", firstInstall: before.observed.identity.firstInstall });
     phone.initiator = "com.android.shell";
     expect(readBack({ adb, offer, before: before.observed })).toMatchObject({ passed: false, readback: { selfInitiated: false } });
     expect(phone.sent.every((line) => !/install|role add|set-home|am start|force-stop/.test(line))).toBe(true);
