@@ -233,7 +233,7 @@ export effect function messageAction(operation: DeviceOperation, target: Message
   if (recipient.kind === "contact" && (chosen === undefined || chosen.query !== recipient.query.trim() || !(try currentPhoneContact(chosen)))) return refused
   const number = normalizePhoneNumber(recipient.kind === "number" ? recipient.number : chosen?.number)
   if (number === null) return refused
-  let destination: DraftDestination = { number }
+  let destination: DraftDestination = chosen?.source === "thread" ? { number, provider: chosen.contact } : { number }
   if ("target" in operation && operation.replyThreadId !== undefined) {
     const provider = threadIdOf(operation.replyThreadId)
     if (provider === null) return refused

@@ -87,7 +87,7 @@ effect function threadPhoneChoices(query: string): { readonly options: readonly 
   for (let pages = 0; pages < maxChoicePages; pages += 1) {
     const position = cursor
     const page = telephony("threadPage", (c) => c.messages.threadPage(position)) catch () => undefined
-    if (page === undefined) return { options: choices, more: false }
+    if (page === undefined) return { options: choices, more: choices.length > 0 }
     const direct = page.rows.flatMap((row) => !("incomplete" in row) && row.addresses.length === 1 ? [{ id: row.id, address: row.addresses[0] }] : [])
     const names = direct.length > 0 ? try namesOf("messages", direct.map((one) => one.address)) : new Map<string, string>()
     for (const row of direct) {

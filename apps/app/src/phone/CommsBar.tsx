@@ -62,10 +62,6 @@ export function useCommsDock(runtime: ManagedRuntime.ManagedRuntime<ShellMachine
   };
 }
 
-/**
- * The owner side of the dock. While the sheet is open, Ask Alpha supplies the only composer.
- * @model spec/app/phone/comms.md
- */
 const phoneFilters = new WeakMap<object, { pending: Promise<unknown>; gen: number }>();
 
 function phoneFilterState(runtime: object) {
@@ -92,6 +88,10 @@ function clearPhoneFilter(runtime: DockRuntime) {
   }));
 }
 
+/**
+ * The owner side of the dock. While the sheet is open, Ask Alpha supplies the only composer.
+ * @model spec/app/phone/comms.md
+ */
 export function CommsBar({ runtime, closed, person, actions, onBeforeOpen }: CommsBarProps) {
   const comms = useComms(runtime);
   const shell = useShell(runtime, barOf, shallow);
@@ -128,14 +128,16 @@ export function CommsBar({ runtime, closed, person, actions, onBeforeOpen }: Com
   if (!shell.state || shell.state.assistant === "Sheet" || shell.state.assistant === "Full") return null;
   const { view } = shell.state;
   const talk = () => {
-    onBeforeOpen?.();
-    if (view === "Phone") void clearPhoneFilter(runtime);
     if (standaloneApp) {
+      onBeforeOpen?.();
+      if (view === "Phone") void clearPhoneFilter(runtime);
       void runtime.runPromise(openAlphaOverlay("comms-bar", undefined, true));
       return;
     }
     const about = comms.state?.key;
     if (!opening || !about || (view !== "Phone" && view !== "Messages" && view !== "Contacts")) return;
+    onBeforeOpen?.();
+    if (view === "Phone") void clearPhoneFilter(runtime);
     void runtime.runPromise(Effect.flatMap(CommsPrompts, (prompts) => prompts.talk({ about, view })));
   };
   const phone = view === "Phone";
