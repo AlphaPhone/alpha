@@ -118,14 +118,27 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await press("Back to channel");
     await press("Back to conversations");
 
-    world.slack.drafts = [{ id: "d1", accountId: "T1", teamName: "Acme", channel: "D1", destination: "Ana Lima", text: "On my way", revision: 1, phase: "open" }];
+    const headsUp = "Heads up <!here>, see <https://alpha.phone/specs|Specs>";
+    const onMyWay = "On my way <!here>, see <https://alpha.phone/specs|Specs>";
+    world.slack.drafts = [
+      { id: "d1", accountId: "T1", teamName: "Acme", channel: "D1", destination: "Ana Lima", text: onMyWay, revision: 1, phase: "open" },
+      { id: "d2", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: headsUp, revision: 1, phase: "open" },
+    ];
     slackChanged(world.slack, { kind: "draft", accountId: "T1" });
     await drawn(() => firstActivity.resolve());
-    await vi.waitFor(() => expect(shownText()).toContain("On my way"));
-    await fill("Message to Acme · Ana Lima", "On my way, 5 min");
+    const draftEditor = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to Acme · Ana Lima"]');
+    await vi.waitFor(() => expect(draftEditor()?.value).toBe(onMyWay));
+    const editedDraft = "On my way soon <!here>, see <https://alpha.phone/specs|Specs>";
+    await fill("Message to Acme · Ana Lima", editedDraft);
     await press("Send");
     await vi.waitFor(() => expect(world.slack.drafts[0]?.phase).toBe("sent"));
-    expect(world.slack.posted.at(-1)).toEqual({ channel: "D1", text: "On my way, 5 min" });
+    expect(world.slack.posted.at(-1)).toEqual({ channel: "D1", text: editedDraft });
+    await vi.waitFor(() => expect(document.querySelector('textarea[aria-label="Message to Acme · Ana Lima"]')).toBeNull());
+    const uneditedDraft = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to Acme · #design"]');
+    expect(uneditedDraft?.value).toBe(headsUp);
+    await press("Send");
+    await vi.waitFor(() => expect(world.slack.drafts.find((one) => one.id === "d2")?.phase).toBe("sent"));
+    expect(world.slack.posted.at(-1)).toEqual({ channel: "C1", text: headsUp });
     const headsUp = "Heads up <!here>, see <https://alpha.phone/specs|Specs>";
     world.slack.drafts = [...world.slack.drafts, { id: "d2", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: headsUp, revision: 1, phase: "open" }];
     slackChanged(world.slack, { kind: "draft", accountId: "T1" });
