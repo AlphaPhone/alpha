@@ -159,7 +159,9 @@ function CommsQuery({ runtime, phone, placeholder, onAsk, onTalk }: { runtime: D
     <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => {
       event.preventDefault();
       const value = new FormData(event.currentTarget).get("query");
-      if (typeof value === "string") onAsk(value.trim());
+      if (typeof value !== "string") return;
+      type("");
+      onAsk(value.trim());
     }}>
       <Input key={owned ? "search" : "ask"} name="query" data-alpha-composer="" aria-label={placeholder} placeholder={placeholder}
         value={query} maxLength={owned?.maxLength} onChange={(event) => type(event.currentTarget.value)}
