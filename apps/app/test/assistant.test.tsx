@@ -1464,9 +1464,9 @@ it("Maps knows where I am on the first request after the warm-up (spec/app/assis
   await press("Send");
   await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
   expect(world.ask.said).toEqual(["What city am I in?"]);
-  expect(world.ask.metadata).toEqual([expect.objectContaining({
-    observation: expect.objectContaining({ location: expect.objectContaining({ latitude: 43.73, longitude: 7.42, accuracyMeters: 8 }) }),
-  })]);
+  expect(world.ask.metadata).toMatchObject([{
+    observation: { location: { latitude: 43.73, longitude: 7.42, accuracyMeters: 8 } },
+  }]);
 });
 
 it("A Maps request keeps going when the phone's position has not arrived yet (spec/app/assistant/context.md, \"Story: Let my agent know where I am when I allow it\")", async () => {

@@ -1,3 +1,4 @@
+import type { DeviceNavigationOperation } from "@elizaos/plugin-maps-client";
 import { AppHeader, Skeleton } from "@repo/ui";
 import { Context, Effect, Layer, Stream } from "effect";
 import { type ComponentType, type ReactElement, Suspense, useSyncExternalStore } from "react";
@@ -275,7 +276,7 @@ function crossAreaLayers(getAlpha: () => Alpha) {
       const [{ default: maps }, { mapsSelected }] = await Promise.all([import("./maps/index.tsx"), import("./maps/agent.vibe")]);
       return maps.runtime(getAlpha()).runPromise(mapsSelected(), { signal });
     }).pipe(Effect.orElseSucceed(() => undefined)),
-    navigate: (operation, onlyWhileShown) => Effect.tryPromise(async (signal) => {
+    navigate: (operation: DeviceNavigationOperation, onlyWhileShown?: true) => Effect.tryPromise(async (signal) => {
       const [{ default: maps }, { navigated }] = await Promise.all([import("./maps/index.tsx"), import("./maps/relay.vibe")]);
       return maps.runtime(getAlpha()).runPromise(navigated(operation, onlyWhileShown), { signal });
     }).pipe(Effect.orElseSucceed(() => ({ failed: { code: "MAPS_DEVICE_UNAVAILABLE" as const, message: "Maps could not be opened on the phone." } }))),
