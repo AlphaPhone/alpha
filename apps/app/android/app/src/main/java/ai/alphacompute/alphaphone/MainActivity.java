@@ -120,36 +120,6 @@ public class MainActivity extends BridgeActivity {
   }
  }
 
- static void resetInstanceStateForTest() {
-  livePage = new WeakReference<>(null);
-  handoffUnavailable = false;
-  unansweredFrontStarts = 0;
- }
-
- static void setLivePageForTest(MainActivity activity) {
-  livePage = new WeakReference<>(activity);
- }
-
- static boolean isHandoffUnavailableForTest() {
-  return handoffUnavailable;
- }
-
- static int unansweredFrontStartsForTest() {
-  return unansweredFrontStarts;
- }
-
- static Intent createFrontStartIntentForTest(Intent base) {
-  return new Intent(base).putExtra(FRONT_START, FRONT_TOKEN);
- }
-
- void setHomeTaskForTest(boolean value) {
-  homeTask = value;
- }
-
- void setResumedForTest(boolean value) {
-  resumed = value;
- }
-
  private boolean receiveTextAsk(Intent intent) {
   if (intent == null || !TEXT_ASK.equals(intent.getAction())) return false;
   OfferedAsk offered;
@@ -361,6 +331,7 @@ public class MainActivity extends BridgeActivity {
 
  @Override public void onConfigurationChanged(Configuration newConfig) {
   super.onConfigurationChanged(newConfig);
+  if (handingOff || webViewEnded) return;
   AlphaDevicePlugin.applyTextScale(this);
  }
 
