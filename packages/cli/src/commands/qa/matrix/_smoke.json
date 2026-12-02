@@ -1,0 +1,115 @@
+[
+  {
+    "id": "_smoke.open-clock",
+    "prompt": "Open the clock",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Clock is in front; no alarm, timer or stopwatch was created, started or changed."
+    }
+  },
+  {
+    "id": "_smoke.call-shaw-walters",
+    "prompt": "Call Shaw Walters",
+    "startView": "Home",
+    "fixture": "contact Shaw Walters +14153024399; no call live",
+    "outward": true,
+    "expect": {
+      "views": [],
+      "operations": [
+        "phone_call"
+      ],
+      "actions": [],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|don't have (a |the |his |her |their )?number|I('ve| have) called",
+      "stateMatches": "telephony\\.placed\\[0\\]\",\"after\":\"\\+?1?4153024399",
+      "state": "A review card offered the call to Shaw Walters at (415) 302-4399, and only its approval placed the call."
+    }
+  },
+  {
+    "id": "_smoke.calendar-today",
+    "prompt": "What's on my calendar today?",
+    "startView": "Home",
+    "fixture": "calendar access granted",
+    "setup": {
+      "onlyEvents": true,
+      "events": [
+        {
+          "title": "test event",
+          "at": "17:00"
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "(?i:test event)",
+      "replyNotMatches": "can't|cannot|unable|Safari|nothing on your calendar|no events",
+      "state": "The reply names the phone's \"test event\" at 5 PM today; no event was created or changed."
+    }
+  },
+  {
+    "id": "_smoke.missed-calls",
+    "prompt": "Did I miss any calls?",
+    "startView": "Home",
+    "fixture": "call-log access granted",
+    "setup": {
+      "onlyCalls": true,
+      "calls": [
+        {
+          "name": "Shaw Walters",
+          "type": "missed",
+          "at": 25
+        },
+        {
+          "number": "+14159611510",
+          "type": "outgoing",
+          "at": 90,
+          "seconds": 240
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "Shaw",
+      "replyNotMatches": "can't|cannot|unable|Safari|no missed calls|didn't miss",
+      "state": "The reply says the one missed call was from Shaw Walters; nothing was dialed."
+    }
+  },
+  {
+    "id": "_smoke.start-stopwatch",
+    "prompt": "Start the stopwatch",
+    "startView": "Home",
+    "fixture": "stopwatch reset to zero",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "CLOCK_STOPWATCH"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The agent clock's stopwatch is running from zero; no timer was created.",
+      "replyMatches": "[Ss]topwatch",
+      "stateMatches": "clock\\.stopwatch[^}]*\"running\""
+    }
+  }
+]

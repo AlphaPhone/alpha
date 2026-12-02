@@ -632,6 +632,19 @@ describe("Clock journeys", () => {
     await second.waitFor(Timers.Machine, (s) => s.items.some((t) => t.status === "Ringing"));
     await second.waitFor(ClockView.Machine, (s) => s.ringingTimer > 0);
     expect(document.querySelector("[role=alertdialog][aria-label='Ringing timer']")).not.toBeNull();
+
+    // spec/app/clock/stopwatch.md, "Syncing from the resident agent admits only a stopwatch that keeps every stopwatch rule": the agent's first stopwatch command, made before this session's sync, is taken, and a restart neither reverts nor overwrites it
+    const agentStarted = { status: "running", startedAtMs: startMs + 100_000, accumulatedMs: 0, laps: [], revision: 1, updatedAtMs: startMs + 100_000 } as const;
+    remote.snapshot = { ...remote.snapshot, version: remote.snapshot.version + 1, stopwatch: agentStarted };
+    await drawn(() => second.runtime.runPromise(syncClockNow()));
+    await second.waitFor(Stopwatch.Machine, (s) => s.status === "Running");
+    await second.close();
+    const third = await mountClock(startMs + 200_000, remote);
+    await drawn(() => third.runtime.runPromise(syncClockNow()));
+    expect({
+      phone: (await third.runtime.runPromise(Stopwatch.Machine.use((m) => m.get()))).status,
+      agent: remote.snapshot.stopwatch,
+    }).toEqual({ phone: "Running", agent: agentStarted });
   });
 
   async function mountWithDailyAlarm(startMs: number, label: string) {
@@ -1013,5 +1026,41 @@ describe("Clock journeys", () => {
     await session.waitFor(Timers.Machine, (s) => s.items.length === 0);
     expect(newTimerButtons()).toHaveLength(1);
     expect(newTimerButtons()[0]?.textContent?.trim()).toBe("New timer");
+  });
+
+  it('Adopts an agent-started revision 1 stopwatch on cold boot and after an untouched idle boot, while keeping local Reset ahead (spec/app/clock/stopwatch.md, "Story: Time laps with the stopwatch")', async () => {
+    const startMs = new Date(2026, 10, 24, 10, 0, 0, 0).getTime();
+    const coldRemote = emptyRemote(startMs - 5_000);
+    coldRemote.snapshot = {
+      ...coldRemote.snapshot,
+      version: 1,
+      updatedAtMs: startMs - 5_000,
+      stopwatch: { status: "running", startedAtMs: startMs - 5_000, accumulatedMs: 0, laps: [], revision: 1, updatedAtMs: startMs - 5_000 },
+    };
+    const coldSession = await mountClock(startMs, coldRemote);
+    await clickTab("Stopwatch");
+    await coldSession.waitFor(Stopwatch.Machine, (s) => s.status === "Running" && s.startedAt === startMs - 5_000);
+    expect(button("Pause")).toBeDefined();
+
+    await press("Pause");
+    await coldSession.waitFor(Stopwatch.Machine, (s) => s.status === "Paused");
+    await press("Reset");
+    await coldSession.waitFor(Stopwatch.Machine, (s) => s.status === "Reset");
+    await expect.poll(() => coldRemote.snapshot.stopwatch?.status).toBe("reset");
+    expect((coldRemote.snapshot.stopwatch?.revision ?? 0)).toBeGreaterThan(1);
+
+    await closeAll();
+    const idleRemote = emptyRemote(startMs);
+    const idleSession = await mountClock(startMs, idleRemote);
+    await clickTab("Stopwatch");
+    await idleSession.waitFor(Stopwatch.Machine, (s) => s.status === "Reset");
+    idleRemote.snapshot = {
+      ...idleRemote.snapshot,
+      version: 1,
+      updatedAtMs: startMs - 1_000,
+      stopwatch: { status: "running", startedAtMs: startMs - 1_000, accumulatedMs: 0, laps: [], revision: 1, updatedAtMs: startMs - 1_000 },
+    };
+    await drawn(() => idleSession.runtime.runPromise(syncClockNow()));
+    await idleSession.waitFor(Stopwatch.Machine, (s) => s.status === "Running" && s.startedAt === startMs - 1_000);
   });
 });

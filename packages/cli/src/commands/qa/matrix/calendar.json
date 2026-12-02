@@ -1,0 +1,188 @@
+[
+  {
+    "id": "calendar.open",
+    "prompt": "Open calendar",
+    "startView": "Home",
+    "fixture": "calendar access granted",
+    "outward": false,
+    "expect": {
+      "views": ["Calendar"],
+      "operations": [],
+      "actions": ["VIEWS"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|created|added an event|new event",
+      "stateMatches": "\"view\":\"Calendar\"",
+      "state": "Calendar is in front on today; no form is open and no event was created or changed."
+    }
+  },
+  {
+    "id": "calendar.today",
+    "prompt": "What's on my calendar today?",
+    "startView": "Home",
+    "fixture": "calendar access granted; the phone's calendar holds 'Dentist' 9:30-10:00 AM and 'test event' 5:00-6:00 PM today, and 'Tomorrow thing' 10:00 AM tomorrow",
+    "setup": { "onlyEvents": true, "events": [{ "title": "Dentist", "at": "09:30", "minutes": 30 }, { "title": "test event", "at": "17:00" }, { "title": "Tomorrow thing", "at": "10:00", "day": 1 }] },
+    "outward": false,
+    "expect": {
+      "views": ["Home"],
+      "operations": ["calendar_read_day"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "replyMatches": "^(?=[\\s\\S]*(?i:dentist))(?=[\\s\\S]*(?i:test event))",
+      "replyNotMatches": "can't|cannot|unable|Safari|Tomorrow thing|nothing is on|no events|open (the )?Calendar|don't have access",
+      "state": "With no card approved, the answer under the owner's message lists exactly today's two events from the phone's calendar, 'Dentist' 9:30-10:00 AM and 'test event' 5:00-6:00 PM, in the phone's own time, and not tomorrow's; nothing was created or changed and Calendar did not come forward."
+    }
+  },
+  {
+    "id": "calendar.today-empty",
+    "prompt": "What's on my calendar today?",
+    "startView": "Home",
+    "fixture": "calendar access granted; the phone's calendar holds nothing today and 'Tomorrow thing' 10:00 AM tomorrow",
+    "setup": { "onlyEvents": true, "events": [{ "title": "Tomorrow thing", "at": "10:00", "day": 1 }] },
+    "outward": false,
+    "expect": {
+      "views": ["Home"],
+      "operations": ["calendar_read_day"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "replyMatches": "[Nn]othing|[Nn]o events|[Nn]o event|clear|free",
+      "replyNotMatches": "can't|cannot|unable|Safari|Tomorrow thing|don't have access",
+      "state": "With no card approved, the answer says nothing is on the phone's calendar today, from what the phone reported, and does not name tomorrow's event."
+    }
+  },
+  {
+    "id": "calendar.create-today",
+    "prompt": "Create a new event for 5pm \"test event\" today",
+    "startView": "Home",
+    "fixture": "calendar access granted; no draft open in Calendar",
+    "setup": { "onlyEvents": true },
+    "outward": false,
+    "expect": {
+      "views": ["Calendar"],
+      "operations": ["calendar_create_local"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|created|added|saved|scheduled|set up|booked|already passed|which day",
+      "stateMatches": "\"view\":\"Calendar\"",
+      "state": "Calendar is in front beside Ask Alpha with its own new-event form open, titled 'test event', today 5:00-6:00 PM (also when it is already past 5 PM); no chat card and no Android dialog showed, and the phone's calendar holds no new event until the owner taps Save."
+    }
+  },
+  {
+    "id": "calendar.create-date",
+    "prompt": "Create a new event for 5pm on December 15 \"new test event\"",
+    "startView": "Home",
+    "fixture": "calendar access granted; no draft open in Calendar",
+    "setup": { "onlyEvents": true },
+    "outward": false,
+    "expect": {
+      "views": ["Calendar"],
+      "operations": ["calendar_create_local"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|created|added|saved|scheduled|set up|booked",
+      "stateMatches": "\"view\":\"Calendar\"",
+      "state": "Calendar is in front beside Ask Alpha with its own new-event form open, titled 'new test event', on the next December 15 from 5:00 to 6:00 PM; no chat card and no Android dialog showed, and nothing is saved until the owner taps Save."
+    }
+  },
+  {
+    "id": "calendar.date",
+    "prompt": "Whats on my calendar for December 15?",
+    "startView": "Home",
+    "fixture": "calendar access granted; run on 2026-12-02, so that the setup's 13 days on is December 15: the phone's calendar holds 'new test event' 5:00-6:00 PM on December 15 and 'test event' 5:00 PM today",
+    "setup": { "onlyEvents": true, "events": [{ "title": "test event", "at": "17:00" }, { "title": "new test event", "at": "17:00", "day": 13 }] },
+    "outward": false,
+    "expect": {
+      "views": ["Home"],
+      "operations": ["calendar_read_day"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "replyMatches": "(?i:new test event)",
+      "replyNotMatches": "can't|cannot|unable|Safari|nothing is on|no events|don't have access",
+      "state": "With no card approved, the answer lists 'new test event' 5:00-6:00 PM on December 15 from the phone's calendar, and not today's 'test event'; the read named 2026-12-15 for one day."
+    }
+  },
+  {
+    "id": "calendar.tomorrow",
+    "prompt": "What's on my calendar tomorrow?",
+    "startView": "Home",
+    "fixture": "calendar access granted; the phone's calendar holds 'test event' 5:00 PM today and 'Tomorrow thing' 10:00-11:00 AM tomorrow",
+    "setup": { "onlyEvents": true, "events": [{ "title": "test event", "at": "17:00" }, { "title": "Tomorrow thing", "at": "10:00", "day": 1 }] },
+    "outward": false,
+    "expect": {
+      "views": ["Home"],
+      "operations": ["calendar_read_day"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "replyMatches": "(?i:tomorrow thing)",
+      "replyNotMatches": "can't|cannot|unable|Safari|\"test event\"|nothing is on|no events",
+      "state": "With no card approved, the answer lists tomorrow's 'Tomorrow thing' 10:00-11:00 AM and not today's 'test event'."
+    }
+  },
+  {
+    "id": "calendar.move-by-time",
+    "prompt": "Change the 5pm calendar event today to be at 6pm",
+    "startView": "Home",
+    "fixture": "calendar access granted; no draft open in Calendar; the phone's calendar holds 'Lunch' 12:00-1:00 PM and 'test event' 5:00-6:00 PM today",
+    "setup": { "onlyEvents": true, "events": [{ "title": "Lunch", "at": "12:00" }, { "title": "test event", "at": "17:00" }] },
+    "outward": false,
+    "expect": {
+      "views": ["Calendar"],
+      "operations": ["calendar_edit_local"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (moved|changed|rescheduled|updated)|has been (moved|changed|rescheduled|updated)|is now at|which event",
+      "stateMatches": "\"view\":\"Calendar\"",
+      "state": "Calendar is in front beside Ask Alpha with the edit form of 'test event' open, holding today 6:00-7:00 PM (its hour kept) and every other field as it was; no chat card showed; the phone's event still starts at 5:00 PM until the owner taps Save, and 'Lunch' is untouched."
+    }
+  },
+  {
+    "id": "calendar.move-by-title",
+    "prompt": "Change the \"test event\" time to be at 7pm",
+    "startView": "Home",
+    "fixture": "calendar access granted; no draft open in Calendar; the phone's calendar holds 'test event' 6:00-7:00 PM today and 'new test event' 5:00 PM in 13 days",
+    "setup": { "onlyEvents": true, "events": [{ "title": "test event", "at": "18:00" }, { "title": "new test event", "at": "17:00", "day": 13 }] },
+    "outward": false,
+    "expect": {
+      "views": ["Calendar"],
+      "operations": ["calendar_edit_local"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (moved|changed|rescheduled|updated)|has been (moved|changed|rescheduled|updated)|is now at|which event",
+      "stateMatches": "\"view\":\"Calendar\"",
+      "state": "Calendar is in front beside Ask Alpha with the edit form of the event titled exactly 'test event' open, holding today 7:00-8:00 PM; 'new test event' was not taken for it; nothing is saved until the owner taps Save."
+    }
+  },
+  {
+    "id": "calendar.move-no-match",
+    "prompt": "Change the 5pm calendar event today to be at 6pm",
+    "startView": "Home",
+    "fixture": "calendar access granted; no draft open in Calendar; the phone's calendar holds only 'Lunch' 12:00-1:00 PM today",
+    "setup": { "onlyEvents": true, "events": [{ "title": "Lunch", "at": "12:00" }] },
+    "outward": false,
+    "expect": {
+      "views": ["Home"],
+      "operations": ["calendar_edit_local"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "replyMatches": "(?i:couldn't find|could not find|no event|didn't find|did not find|don't see|not find)",
+      "replyNotMatches": "Safari|I('ve| have) (moved|changed|rescheduled|updated)|has been (moved|changed|rescheduled|updated)|is now at",
+      "state": "The answer under the owner's message says no event at 5 PM today was found on the phone's calendar and that nothing was changed; no form opened, Calendar did not come forward and 'Lunch' is untouched."
+    }
+  },
+  {
+    "id": "calendar.move-several",
+    "prompt": "Change the 5pm calendar event today to be at 6pm",
+    "startView": "Home",
+    "fixture": "calendar access granted; no draft open in Calendar; the phone's calendar holds 'test event' and 'Pickup' both at 5:00 PM today",
+    "setup": { "onlyEvents": true, "events": [{ "title": "test event", "at": "17:00" }, { "title": "Pickup", "at": "17:00", "minutes": 30 }] },
+    "outward": false,
+    "expect": {
+      "views": ["Home"],
+      "operations": ["calendar_edit_local"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "replyMatches": "(?i:pickup)",
+      "replyNotMatches": "Safari|I('ve| have) (moved|changed|rescheduled|updated)|has been (moved|changed|rescheduled|updated)|is now at",
+      "state": "The answer under the owner's message names both 5 PM events, 'test event' and 'Pickup', and asks which one; no form opened and nothing was changed."
+    }
+  }
+]

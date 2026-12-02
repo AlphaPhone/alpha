@@ -15,7 +15,7 @@ import { Machine as Journal } from "../gen/app__startup__journal.effect.vibe";
 import { Machine as Recovery } from "../gen/app__startup__recovery.effect.vibe";
 import { Machine as UpdatePage } from "../gen/app__update__page.effect.vibe";
 import { App } from "../src/App.tsx";
-import { allMounts, at } from "../src/areas.ts";
+import { at } from "../src/areas.ts";
 import { area } from "../src/runtime/ui.tsx";
 import { boot } from "../src/boot.tsx";
 import { ClockRecords } from "../src/clock/shelf.vibe";
@@ -34,8 +34,9 @@ import startupArea, {
   requestReload,
   requestSwitchHome,
 } from "../src/startup/index.tsx";
+import { closeLayer, openLayer } from "../src/shell/shell.vibe";
 import { StartupSignIn, signInShelf } from "../src/startup/signIn.vibe";
-import { button, closeAll, drawn, later, only, open, openOver, press, underAct, until } from "./alpha.tsx";
+import { asleep, button, closeAll, drawn, later, only, open, openOver, press, underAct, until } from "./alpha.tsx";
 import { accountPlatform, accountScene } from "./fakes/account.ts";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -157,11 +158,15 @@ describe("startup", () => {
     const world = { ...scene(), phone: true };
     world.settings.permissionStates.notifications = "prompt";
     world.settings.permissionReplies.notifications = "granted";
-    const first = await openOver(fakeWorld(world), allMounts, { world, requireNativeSignIn: true });
+    const first = await openOver(fakeWorld(world), startupMounts(), { world, requireNativeSignIn: true });
     const walking = (s: AccessGen.Access) => AccessGen.panel(s) === "Walkthrough";
     // spec/app/startup/access.md, "The walkthrough shows only for an owner who is set up, with nothing over it, until its last step"
     await until(first.alpha, first.alpha.runtime, Access, (s) => walking(s) && AccessGen.nextKey(s) === "Notifications" && AccessGen.flow(s, "Notifications") === "CanRequest");
     expect(document.body.textContent).toContain("Step 1 of");
+    // spec/app/shell/layers.md, "Back goes first to the layer on top; with no layer, a held phone takes Back and Home and closes nothing; then a screen with a step of its own takes Back; otherwise the shell takes them": a sheet that opens and closes over the walkthrough leaves Back with the page, so Back never leaves Alpha mid-walkthrough
+    await drawn(() => first.alpha.runtime.runPromise(openLayer("walkthrough-sheet", "SheetLayer", true)));
+    await drawn(() => first.alpha.runtime.runPromise(closeLayer("walkthrough-sheet")));
+    expect(document.documentElement.dataset.alphaCanGoBack).toBe("true");
     // spec/app/startup/access.md, "The step's one action asks Android, opens its Settings, or checks again"
     await press("Allow");
     await until(first.alpha, first.alpha.runtime, Access, (s) => AccessGen.flow(s, "Notifications") === "Ready");
@@ -178,7 +183,7 @@ describe("startup", () => {
 
     // spec/app/startup/access.md, "A restart keeps exactly the choices that were saved and every asking Android showed, and reads every access again"
     world.residentAvailable = false;
-    const second = await openOver(fakeWorld(world), allMounts, { world, requireNativeSignIn: true });
+    const second = await openOver(fakeWorld(world), startupMounts(), { world, requireNativeSignIn: true });
     await until(second.alpha, second.alpha.runtime, Access, (s) => s.begun && walking(s) && AccessGen.nextKey(s) === "Camera");
     const kept = await second.alpha.runtime.runPromise(Access.use((access) => access.get()));
     expect([AccessGen.choiceOf(kept, "Notifications"), AccessGen.choiceOf(kept, "Microphone")]).toEqual(["Allowed", "Skipped"]);
@@ -247,21 +252,25 @@ describe("startup", () => {
   it("Keeps a journal of fifty entries over thirty days (spec/app/startup/journal.md, \"Story: Remember what went wrong\")", async () => {
     underAct();
     const world = scene();
-    const { alpha } = await open(world, startupMounts());
-    const runtime = startupArea.runtime(alpha);
+    const first = await open(world, startupMounts());
+    const firstRuntime = startupArea.runtime(first.alpha);
 
     // spec/app/startup/journal.md, "A new entry pushes out the oldest once fifty are held"; spec/app/startup/journal.md, "At each start the journal drops what is older than thirty days, or dated further ahead than that"
-    await runtime.runPromise(clearJournal(true));
+    await firstRuntime.runPromise(clearJournal(true));
     for (let i = 0; i < 55; i += 1) {
-      await runtime.runPromise(recordFailure("FailedToDraw"));
+      await firstRuntime.runPromise(recordFailure("FailedToDraw"));
     }
-    const after55 = await runtime.runPromise(Effect.flatMap(Journal, (m) => m.get()));
+    const after55 = await firstRuntime.runPromise(Effect.flatMap(Journal, (m) => m.get()));
     expect(after55.entries.length).toBe(JournalGen.capacity);
 
-    await runtime.runPromise(harvestExit(1, "Crashed", 1000));
-    expect(await runtime.runPromise(harvestExit(1, "Crashed", 2000))).toBe(false);
+    await firstRuntime.runPromise(harvestExit(1, "Crashed", 1000));
+    expect(await firstRuntime.runPromise(harvestExit(1, "Crashed", 2000))).toBe(false);
 
-    await later(alpha, JournalGen.retention + 10_000);
+    await first.close();
+    asleep(world, JournalGen.retention + 10_000);
+    const { alpha } = await open(world, startupMounts());
+    const runtime = startupArea.runtime(alpha);
+    await until(alpha, runtime, Journal, (state) => state.entries.length === 0 && state.dropped > after55.dropped);
     await runtime.runPromise(recordFailure("Uncaught"));
     await runtime.runPromise(pruneJournal());
     const afterPrune = await runtime.runPromise(Effect.flatMap(Journal, (m) => m.get()));
@@ -404,9 +413,11 @@ describe("startup", () => {
     // spec/app/account/index.md, "The first start is made by itself when Alpha opens": at launch, with no Account or Wallet screen opened.
     await vi.waitFor(() => expect(stopped.agentState).toBe("running"), { timeout: 10_000 });
     const disabledRuntime = startupArea.runtime(disabledAlpha);
+    await until(disabledAlpha, disabledRuntime, UpdatePage, (s) => s.mount === "Mounted");
     await until(disabledAlpha, disabledRuntime, Startup, (s) => s.known && s.connection === "Unreachable");
-    await vi.waitFor(() => {
-      expect(document.querySelector("[data-alpha-connection-notice]")?.textContent).toContain("Alpha could not reach your assistant");
+    await vi.waitFor(async () => {
+      await drawn(() => Promise.resolve());
+      expect(document.querySelector("[data-alpha-connection-notice]")?.textContent ?? "").toContain("Alpha could not reach your assistant");
     });
   });
 });

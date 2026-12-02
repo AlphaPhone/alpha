@@ -3034,6 +3034,7 @@ function VoiceModeCard({
         <Button
           variant={voiceMode === "local" ? "primary" : "secondary"}
           size="sm"
+          aria-label="Local voice: On-Device (Paradee)"
           aria-pressed={voiceMode === "local"}
           onClick={() => { void setAccountVoiceMode(runtime, "local"); }}
         >
@@ -3042,6 +3043,7 @@ function VoiceModeCard({
         <Button
           variant={voiceMode === "cloud" ? "primary" : "secondary"}
           size="sm"
+          aria-label="Cloud voice: Alpha Cloud"
           aria-pressed={voiceMode === "cloud"}
           onClick={() => { void setAccountVoiceMode(runtime, "cloud"); }}
         >

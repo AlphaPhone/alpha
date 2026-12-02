@@ -1,0 +1,42 @@
+// spec/app/inbox/drafts.md, "A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told"
+import type { EmailDraftOffer } from "@elizaos/plugin-inbox-client"
+import * as Inbox from "../../gen/app__inbox.effect.vibe"
+import * as Drafts from "../../gen/app__inbox__drafts.effect.vibe"
+import type * as Shell from "../../gen/app__shell.effect.vibe"
+import { type Board, Talk } from "../assistant/talk.vibe"
+import type { Telephony } from "../platform/index.vibe"
+import { started } from "../runtime/index.vibe"
+import type { Letters } from "./composer.vibe"
+import { Mail } from "./gmail.vibe"
+import { emailDraftAvailability, openEmailDraft, showInbox } from "./handoff.vibe"
+
+type Opening = Inbox.Machine | Drafts.Machine | Letters | Mail | Shell.Machine | Telephony
+
+const accountsWait = "10 seconds"
+
+/** Open the draft Alpha was just asked to start, reading Gmail's accounts first where Inbox has not yet, and mark its card with what the phone did. */
+effect function openHanded(board: Board, offer: EmailDraftOffer): void!!Opening {
+  const inbox = try Inbox.Machine
+  const composer = try Drafts.Machine
+  const mail = try Mail
+  const availability = effect { return emailDraftAvailability(try inbox.get(), try composer.get(), mail.ownerConfirmed()) }
+  if ((try availability) === "checking") {
+    if (!(try showInbox())) return
+    try Effect.timeoutOption(Stream.runHead(Stream.filter(inbox.changes, (state) => state.accounts.status !== "Idle" && state.accounts.status !== "Loading")), accountsWait)
+  }
+  if ((try availability) !== "ready") return
+  const opened = try openEmailDraft(offer.draft, (try inbox.get()).selected.account)
+  if (opened === undefined) return
+  board.change({
+    emailDrafts: board.snapshot().emailDrafts.map((item) => item.id === offer.id && item.status === "pending"
+      ? { ...item, status: "opened" as const, ...(opened.from === "" ? {} : { from: opened.from }), ...(opened.unaddressed.length === 0 ? {} : { unaddressed: opened.unaddressed }) }
+      : item),
+  })
+}
+
+/** Inbox opens each email draft the agent hands the conversation, as it arrives. */
+export const openingHandedDrafts = started(effect {
+  const { board } = try Talk
+  const context = try Effect.context<Opening>()
+  board.emailDraftHanded = (offer) => Effect.provideContext(openHanded(board, offer), context)
+}, "opening handed email drafts")

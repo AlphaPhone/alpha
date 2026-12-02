@@ -4,6 +4,7 @@ package ai.alphacompute.alphaphone;
 import ai.alphacompute.alphaphone.browser.AlphaBrowserCopy;
 import ai.alphacompute.alphaphone.browser.BrowserDesktopSite;
 import ai.alphacompute.alphaphone.browser.LinkHandoff;
+import ai.alphacompute.alphaphone.browser.SiteSearch;
 import ai.alphacompute.alphaphone.browser.AlphaPageContext;
 import ai.eliza.plugins.browsersurface.BrowserPageReading;
 import ai.alphacompute.alphaphone.browser.AlphaBrowserDownloads;
@@ -204,19 +205,19 @@ public class AlphaBrowserPlugin extends Plugin {
   androidx.appcompat.app.AppCompatActivity activity=getActivity();
   if(activity==null)return;
   reading=new AlphaReviewedReading(activity,this::cancelReadingSpeech,identity.allowLoopback);
-  pageShare=activity.getActivityResultRegistry().register(identity.registryKey("share"),new ActivityResultContracts.StartActivityForResult(),result->{shareOutstanding=false;});
+  pageShare=getBridge().registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{shareOutstanding=false;});
   downloads=new AlphaBrowserDownloads(activity,new AlphaBrowserDownloads.Config(identity.downloadPreferences,identity.allowLoopback));
   downloads.purgeStaleCaptures();
   purgePrivateCameraFiles();
-  runtimePermissions=activity.getActivityResultRegistry().register(identity.registryKey("site-permission"),new ActivityResultContracts.RequestMultiplePermissions(),result->{
+  runtimePermissions=getBridge().registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(),result->{
    java.util.function.Consumer<Map<String,Boolean>> callback=runtimeResult;runtimeResult=null;if(callback!=null)callback.accept(result);
   });
-  takePicture=activity.getActivityResultRegistry().register(identity.registryKey("take-picture"),new ActivityResultContracts.TakePicture(),this::pictureTaken);
+  takePicture=getBridge().registerForActivityResult(new ActivityResultContracts.TakePicture(),this::pictureTaken);
   bookmarks=AlphaBrowserStores.bookmarks(activity);
   sessionStore=AlphaBrowserStores.session(activity);
   profileRetirement=getContext().getSharedPreferences(identity.retiredProfilePreferences,0);
   navigationHandler.post(()->{Bridge bridge=getBridge();if(!destroyed&&bridge!=null)bridge.addWebViewListener(hostNavigation);});
-  filePicker=activity.getActivityResultRegistry().register(identity.registryKey("file"),new ActivityResultContracts.StartActivityForResult(),result->{
+  filePicker=getBridge().registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
    pickerOutstanding=false;ValueCallback<Uri[]> callback=fileCallback;Tab tab=fileTab;fileCallback=null;fileTab=null;
    if(callback==null)return;
    if(result.getResultCode()!=android.app.Activity.RESULT_OK||tab==null||tab.dead||tabs.get(tab.id)!=tab||tab.navigation!=fileNavigation){callback.onReceiveValue(null);return;}
@@ -942,6 +943,17 @@ public class AlphaBrowserPlugin extends Plugin {
   }
   t.find=new ActiveFind(navigation,ticket);t.web.findAllAsync(query);
  }); }
+ /** Searches the site a normal tab shows with the page's own search field, for the owner's words the agent's approved search carries. */
+ @PluginMethod public void searchSite(PluginCall call) { onUi(call, () -> {
+  String query=call.getString("query","");
+  Tab t=Objects.equals(session,call.getString("session"))?tabs.get(call.getString("id")):null;
+  if(t==null||t.dead||t.priv||!SiteSearch.valid(query)){call.reject("Browser tab is unavailable");return;}
+  if(!t.committed||!t.error.isEmpty()||t.url==null||!t.url.startsWith("https://")){call.reject("Browser page is not ready");return;}
+  t.web.evaluateJavascript(SiteSearch.script(query), raw -> {
+   String answer=SiteSearch.answer(raw);
+   JSObject out=new JSObject();out.put("submitted",SiteSearch.SUBMITTED.equals(answer));out.put("ready",!SiteSearch.LOADING.equals(answer));call.resolve(out);
+  });
+ }); }
  @PluginMethod public void findNext(PluginCall call) { run(call,t->{ if(t.find!=null)t.web.findNext(!Boolean.FALSE.equals(call.getBoolean("forward",true))); }); }
  @PluginMethod public void clearFind(PluginCall call) { run(call,this::clearFind); }
  /** Once per install, when the first tab opens: say plainly that passkeys are unsupported and
@@ -1097,6 +1109,9 @@ public class AlphaBrowserPlugin extends Plugin {
    if(before.getParent() instanceof ViewGroup)((ViewGroup)before.getParent()).removeView(before);
    tab.frame=next;
    host.addView(next,layer==TabLayer.BELOW_HOST?host.indexOfChild(branch):host.getChildCount());
+  }else if(tab.frame.getParent()!=host){
+   if(tab.frame.getParent() instanceof ViewGroup)((ViewGroup)tab.frame.getParent()).removeView(tab.frame);
+   host.addView(tab.frame,layer==TabLayer.BELOW_HOST?host.indexOfChild(branch):host.getChildCount());
   }
   if(layer==TabLayer.BELOW_HOST){
    getBridge().getWebView().setBackgroundColor(android.graphics.Color.TRANSPARENT);
@@ -1233,7 +1248,7 @@ public class AlphaBrowserPlugin extends Plugin {
   }catch(Exception unavailable){call.reject("Site data could not be cleared.");}
  }); }
  /** A fact about this WebView provider, not about a page, tab or session: whether page reading can work at all. */
- @PluginMethod public void readingSupport(PluginCall call) { JSObject out=new JSObject();out.put("available",BrowserReadingWorld.supported());call.resolve(out); }
+ @PluginMethod public void readingSupport(PluginCall call) { JSObject out=new JSObject();out.put("available",BrowserReadingWorld.supported()||getContext()!=null);call.resolve(out); }
  @PluginMethod public void reviewQuestion(PluginCall call) { reviewPage(call,true); }
  @PluginMethod public void reviewReading(PluginCall call) { reviewPage(call,false); }
  private void reviewPage(PluginCall call,boolean question) { onUi(call,()->{
@@ -1246,24 +1261,34 @@ public class AlphaBrowserPlugin extends Plugin {
   * The read surface used by {@link #pageContext}: the tab's isolated {@link BrowserReadingWorld} where
   * the WebView offers one, else the committed page's own world, since a WebView without
   * {@code JS_INJECTION_IN_FRAME_AND_WORLD} (the phone's system WebView) has no other. The page can
-  * observe or shape a read in its own world, which is no more than it can do with what it renders:
-  * the agent takes the result as untrusted web content, and the address checks stay native.
+  * observe or shape a read in its own world, and add text it never renders, so such a read is
+  * marked {@code pageWorld}: the agent takes it as what the page says, never as what the owner saw,
+  * and acts on nothing in it. The address checks stay native.
   */
  interface PageWorld {
   boolean available();
+  /** Whether the read runs apart from the page's own scripts. */
+  boolean isolated();
   boolean ready();
   void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure);
   static PageWorld of(BrowserReadingWorld world, WebView web) {
    if (world != null && world.available()) return new PageWorld() {
     @Override public boolean available() { return world.available(); }
+    @Override public boolean isolated() { return true; }
     @Override public boolean ready() { return world.ready(); }
     @Override public void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure) { world.evaluate(script, result, failure); }
    };
    if (web == null) return null;
    return new PageWorld() {
     @Override public boolean available() { return true; }
+    @Override public boolean isolated() { return false; }
     @Override public boolean ready() { return true; }
-    @Override public void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure) { web.evaluateJavascript(script, result::accept); }
+    @Override public void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure) {
+     web.evaluateJavascript(script, value -> {
+      if (value == null || "null".equals(value)) failure.run();
+      else result.accept(value);
+     });
+    }
    };
   }
  }
@@ -1359,6 +1384,7 @@ public class AlphaBrowserPlugin extends Plugin {
      JSObject out = JSObject.fromJSONObject(result);
      out.put("url", address);
      out.put("title", currentTitle.get());
+     if (!world.isolated()) out.put("pageWorld", true);
      answered[0] = true;
      cleanup.run();
      call.resolve(out);

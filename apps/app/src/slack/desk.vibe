@@ -7,9 +7,9 @@ import {
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { retiredSlackSignIn, slackAskedAfter, slackAsksDirectory, slackHandsBack, slackNoticeOpens, slackSearchGoesOut, slackSearchWait, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
-import { MessagingBridge, type MessagingContextSnapshot, type MessagingHomeCardSnapshot } from "../messaging/bridge.vibe"
+import { MessagingBridge, type MessagingContextSnapshot, type MessagingHomeCardSnapshot, contextTeller } from "../messaging/bridge.vibe"
 import { Agent, Device, type MessagingSlot, type NoticeLinkFor, Vault, agentHttp, agentOrigin, authorizeSlack, cancelSlackAuthorization } from "../platform/index.vibe"
-import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
+import { type Shelf, Time, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { followAgentNotices } from "../shell/index.vibe"
 import { builtSurface } from "../surface.ts"
 import { formatSlackTitle, slackMentionedMembers } from "./format.ts"
@@ -84,8 +84,10 @@ export service SlackDesk {
   readonly shown: Shelf<SlackShown>
   can(event: SlackScreenEvent): boolean
   act(event: SlackScreenEvent): void!!
-  /** The screen's number for the workspace, conversation or thread the agent names `id`. */
+  /** The screen's number for the workspace, conversation or thread the agent names `id`, given it now if it has none. */
   numberOf(kind: "workspace" | "channel" | "thread", id: string): number
+  /** The screen's number for a workspace, conversation or thread already shown, which every one is numbered as it is: what a screen draws with. */
+  numberShown(kind: "workspace" | "channel" | "thread", id: string): number | undefined
   /** The id the agent names for the screen's number `number` of a workspace, conversation or thread, once one was given. */
   idOf(kind: "workspace" | "channel" | "thread", number: number): string | undefined
   accountShown(): SlackAccountView | undefined
@@ -147,7 +149,18 @@ function numbering() {
       return next
     },
     id: (number: number): string | undefined => ids.get(number),
+    known: (id: string): number | undefined => numbers.get(id),
   }
+}
+
+type Numberings = Record<"workspace" | "channel" | "thread", ReturnType<typeof numbering>>
+
+/** Numbers every workspace, conversation and thread a patch shows, so a screen draws each with the number it keeps. */
+function numberEach(numbers: Numberings, patch: Partial<SlackShown>): void {
+  for (const account of patch.accounts ?? []) numbers.workspace.of(account.accountId)
+  for (const conversation of patch.conversations ?? []) numbers.channel.of(conversation.id)
+  for (const match of patch.matches ?? []) numbers.channel.of(match.channel)
+  for (const message of [...(patch.messages ?? []), ...(patch.replies ?? [])]) numbers.thread.of(message.ts)
 }
 
 /** The newest timestamp of `messages`, as Slack orders them. */
@@ -272,6 +285,7 @@ function transitionPatch(
 }
 
 interface CarryContext {
+  readonly time: Time.Shape
   readonly client: SlackAgent
   readonly shown: Shelf<SlackShown>
   readonly channels: ReturnType<typeof numbering>
@@ -290,16 +304,13 @@ effect function carryOne(ctx: CarryContext, fx: SlackScreenEffect, text: string,
     // spec/app/slack/index.md, "A search goes to the agent once typing pauses, and clearing it shows the conversations at once"
     case "ListSlackConversations": {
       const wait = slackSearchWait(fx.query)
-      if (wait > 0) try Effect.sleep(wait)
-      if (!slackSearchGoesOut(fx.ticket, ctx.shown.get().screen.listTicket, fx.query, wait)) return
+      if (wait > 0) try ctx.time.until((try ctx.time.now()) + wait)
+      if (!slackSearchGoesOut(fx.ticket, ctx.shown.get().screen.listTicket)) return
       const page = ctx.client.conversations(account, sectionNames[fx.section], fx.query) catch () => undefined
       const found = fx.query === "" ? undefined : ctx.client.search(account, fx.query) catch () => undefined
       if (ctx.shown.get().screen.listTicket !== fx.ticket) return
       try ctx.carry(try ctx.sent({ type: "listAnswered", ticket: fx.ticket }))
-      if (page !== undefined) {
-        for (const conversation of page.conversations) ctx.channels.of(conversation.id)
-        try ctx.show({ conversations: page.conversations, more: page.nextCursor })
-      }
+      if (page !== undefined) try ctx.show({ conversations: page.conversations, more: page.nextCursor })
       try ctx.show({ matches: found?.matches ?? [] })
       return
     }
@@ -343,13 +354,13 @@ effect function carryOne(ctx: CarryContext, fx: SlackScreenEffect, text: string,
 }
 
 const made = effect {
+  const time = try Time
   const screen = try SlackScreenMachine
   const http = Layer.provide(agentHttp, Layer.succeed(Agent, try Agent))
   const client: SlackAgent = slackAgent({ base: agentOrigin }, http)
   const shown = createShelf<SlackShown>(nothingShown, { reset: () => nothingShown })
-  const workspaces = numbering()
-  const channels = numbering()
-  const threads = numbering()
+  const numbers: Numberings = { workspace: numbering(), channel: numbering(), thread: numbering() }
+  const { workspace: workspaces, channel: channels, thread: threads } = numbers
   let seen = 0
   let looked = false
   let peopleTicket = 0
@@ -361,7 +372,10 @@ const made = effect {
     const id = accountOf(shown.get().screen.workspace)
     return shown.get().accounts.find((account) => account.accountId === id)
   }
-  const show = (patch: Partial<SlackShown>) => sync(() => { shown.update((now) => ({ ...now, ...patch })) })
+  const show = (patch: Partial<SlackShown>) => sync(() => {
+    numberEach(numbers, patch)
+    shown.update((now) => ({ ...now, ...patch }))
+  })
   const openChannel = () => channels.id(shown.get().screen.channel)
 
   effect function sent(event: SlackScreenEvent): readonly SlackScreenEffect[]!! {
@@ -418,7 +432,7 @@ const made = effect {
   }
 
   effect function carry(out: readonly SlackScreenEffect[], text = "", broadcast = false): void!! {
-    const ctx: CarryContext = { client, shown, channels, threads, accountOf, show, sent, carry, reread }
+    const ctx: CarryContext = { time, client, shown, channels, threads, accountOf, show, sent, carry, reread }
     for (const each of out) try carryOne(ctx, each, text, broadcast)
   }
 
@@ -470,8 +484,9 @@ const made = effect {
       if (event.type === "closeConversation") client.front() catch () => undefined
       try carry(try sent(event))
     },
-    numberOf: (kind, id) => (kind === "workspace" ? workspaces : kind === "channel" ? channels : threads).of(id),
-    idOf: (kind, number) => (kind === "workspace" ? workspaces : kind === "channel" ? channels : threads).id(number),
+    numberOf: (kind, id) => numbers[kind].of(id),
+    numberShown: (kind, id) => numbers[kind].known(id),
+    idOf: (kind, number) => numbers[kind].id(number),
     accountShown: shownAccount,
     connect,
     effect stopJoining() {
@@ -491,7 +506,6 @@ const made = effect {
       if (account === undefined || more === undefined) return
       const page = client.conversations(account.accountId, sectionNames[before.section], before.query, more) catch () => undefined
       if (page === undefined || shown.get().screen.listTicket !== before.listTicket) return
-      for (const conversation of page.conversations) channels.of(conversation.id)
       try show({ conversations: [...shown.get().conversations, ...page.conversations], more: page.nextCursor })
     },
     effect loadOlder() {
@@ -653,8 +667,9 @@ const naming = started(effect {
 const telling = started(effect {
   const desk = try SlackDesk
   const bridge = try MessagingBridge
+  const tell = contextTeller(bridge, "Slack")
   try Stream.runForEach(shelfChanges(desk.shown), (now) => sync(() => {
-    bridge.publishContext("Slack", contextOf(now, desk.accountShown()))
+    tell(contextOf(now, desk.accountShown()))
     bridge.publishHomeCard("Slack", now.card)
     waiting.tell("Slack", now.card.connected && now.card.unread > 0 ? `${now.card.unread} unread` : undefined)
   }))

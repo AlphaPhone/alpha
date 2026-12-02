@@ -1,0 +1,57 @@
+// spec/app/settings/facts.md, "Story: See what the phone says"; spec/app/settings/facts.md, "A volume step is taken on the stream's own levels, stays within them, and an unmute brings back the level it had"; spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size and the account signed in"
+import type { PhoneStatus } from "@elizaos/agent"
+import * as Session from "../../gen/app__account__session.effect.vibe"
+import { percentOfLevel } from "../../gen/app__settings__facts.effect.vibe"
+import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
+import { AccountShelf } from "../account/bridge.vibe"
+import { registered, systemOf } from "../platform/index.vibe"
+
+const streams = [["music", "media"], ["ring", "ring"], ["alarm", "alarm"]] as const
+type Account = NonNullable<PhoneStatus["account"]>
+const themeNames = { Light: "light", Dark: "dark", System: "system" } as const satisfies Record<Prefs.Theme, NonNullable<PhoneStatus["appearance"]>>
+
+/** How long a turn waits for Android's own answer about the battery or the volumes before it goes without it. */
+const androidWait = "600 millis"
+
+/** The account the owner is signed in with, as the phone's session holds it: its email address, else its phone number. */
+effect function accountNow(): (Account | undefined)!! {
+  const context = try Effect.context<never>()
+  const session = Context.getOption(context, Session.Machine)
+  const shelf = Context.getOption(context, AccountShelf)
+  if (Option.isNone(session) || Option.isNone(shelf)) return undefined
+  const state = try session.value.get()
+  if (!state.known) return undefined
+  if (state.account <= 0) return { signedIn: false }
+  const identity = shelf.value.snapshot().identity
+  const contact = (identity?.email || identity?.phone || "").trim()
+  return contact === "" || contact.length > 320 ? { signedIn: true } : { signedIn: true, contact }
+}
+
+/** Android's answer to `call`, or nothing where it did not answer within a moment. */
+const answered = <A>(call: () => Promise<A>) => Effect.map(Effect.option(timeout(tryPromise(call), androidWait)), Option.getOrUndefined)
+
+/** What the phone reads of itself for a turn sent now, each part only where it could be read: the battery and the volumes from Android, the appearance and text size Alpha holds, and the account signed in. */
+export effect function phoneStatus(): (PhoneStatus | undefined)!!Prefs.Machine {
+  const prefs = try (try Prefs.Machine).get()
+  const system = registered("ElizaSystem") ? try answered(() => systemOf()) : undefined
+  const [facts, settings] = try Effect.all([
+    system === undefined ? succeed(undefined) : answered(() => system.getSystemFacts()),
+    system === undefined ? succeed(undefined) : answered(() => system.getDeviceSettings()),
+  ], { concurrency: "unbounded" })
+  const percent = facts?.batteryPercent
+  const battery = percent === undefined || !Number.isInteger(percent) || percent < 0 || percent > 100 ? undefined
+    : { percent, ...(facts?.charging === undefined ? {} : { charging: facts.charging }), ...(facts?.powerSave === undefined ? {} : { powerSave: facts.powerSave }) }
+  const volumes = streams.flatMap(([android, stream]) => {
+    const volume = settings?.volumes.find((one) => one.stream === android)
+    return volume === undefined || volume.max <= 0 || volume.current < 0 || volume.current > volume.max ? [] : [{ stream, percent: percentOfLevel(volume.current, volume.max) }]
+  })
+  const account = try accountNow()
+  const status: PhoneStatus = {
+    ...(battery === undefined ? {} : { battery }),
+    ...(volumes.length === 0 ? {} : { volumes }),
+    ...(prefs.keeping.read.status === "Loading" ? {} : { appearance: themeNames[prefs.kept] }),
+    ...(prefs.size === 0 ? {} : { textSize: prefs.size }),
+    ...(account === undefined ? {} : { account }),
+  }
+  return Object.keys(status).length === 0 ? undefined : status
+}

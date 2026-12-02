@@ -1,0 +1,110 @@
+// spec/app/maps/index.md, "A map card in the conversation opens its place on the phone's map once Maps is on screen, never over navigation"; spec/app/maps/index.md, "The agent may propose a route to a place from coordinates, another place or the phone, which is put to the owner when it arrives"; spec/app/maps/index.md, "The agent may reroute the guidance the owner started, from a fix that can guide when the reroute is sent, or stop it"
+import { DeviceNavigationFailure, type AgentPlaceRef, type DeviceNavigationOperation, type MapsDeviceNavigationStatus, type TravelMode } from "@elizaos/plugin-maps-client"
+import * as Screen from "../../gen/app__maps.effect.vibe"
+import type { Event as Ev, Maps as State } from "../../gen/app__maps.effect.vibe"
+import { holding, working } from "../../gen/app__maps__connection.effect.vibe"
+import { maxFixAgeMs, offers, type Travel } from "../../gen/app__maps__navigation.effect.vibe"
+import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
+import type { Navigated } from "../assistant/maps-context.vibe"
+import { Time } from "../runtime/index.vibe"
+import { Atlas, type Spot } from "./atlas.vibe"
+import { pointOf } from "./geometry.ts"
+import { coverageOf, isGoogle } from "./maps.vibe"
+
+type Needs = Shell | Screen.Machine | Atlas | Time
+
+const travels: Record<TravelMode, Travel> = { drive: "Drive", walk: "Walk", bicycle: "Bicycle", transit: "Transit" }
+const modes: Record<Travel, TravelMode> = { Drive: "drive", Walk: "walk", Bicycle: "bicycle", Transit: "transit" }
+
+/** How long a request waits for Maps to come in front with its provider working. */
+const patienceMs = 15_000
+
+const unavailable = (message: string) => new DeviceNavigationFailure({ code: "MAPS_DEVICE_UNAVAILABLE", message })
+
+/** Why Maps, as it stands, cannot take a request that needs a provider. */
+function whyNot(state: State): string {
+  if (state.trip.away) return "Maps could not be shown on the phone."
+  if (state.link.known && state.link.account === 0) return "Maps on the phone is signed out of Cloud. Sign in to use Maps."
+  if (holding(state.link)) return "Cloud asked Maps on the phone to wait. Try again in a moment."
+  return "Cloud Maps is not connected on the phone."
+}
+
+/** Maps in front with a provider working: the shell brings it forward, and the wait ends with why it could not be. */
+effect function inFront(): State!DeviceNavigationFailure!Needs {
+  const screen = try Screen.Machine
+  const time = try Time
+  try ignore((try Shell).send({ type: "openView", view: "Maps" }))
+  const ready = (state: State) => !state.trip.away && working(state.link) && !holding(state.link)
+  const arrived = Stream.runHead(Stream.filter(Stream.concat(Stream.fromEffect(screen.get()), screen.changes), ready))
+  const gaveUp = Effect.as(time.until((try time.now()) + patienceMs), Option.none<State>())
+  const seen = try Effect.raceFirst(arrived, gaveUp)
+  if (Option.isSome(seen)) return seen.value
+  throw unavailable(whyNot(try screen.get()))
+}
+
+/** The provider the agent's Maps plugin names for a place of the owner's Cloud Maps, whichever provider serves it. */
+const agentCloud = "eliza-cloud"
+
+/** The place the agent names, as the atlas keeps a place of the provider working, or a pin for bare coordinates. */
+effect function spotOf(ref: AgentPlaceRef, state: State): Spot!DeviceNavigationFailure!Atlas {
+  const coverage = coverageOf(state, try Atlas)
+  if (coverage?.available !== true) throw unavailable("Cloud Maps is not connected on the phone.")
+  const served = ref.provider === agentCloud || ref.provider === coverage.providerId
+  if (!served && ref.provider !== "coordinates") throw new DeviceNavigationFailure({ code: "MAPS_INVALID_INPUT", message: "The phone can show only Cloud Maps places or coordinates." })
+  return {
+    name: ref.name.trim(), category: ref.categories?.[0] ?? "", at: pointOf(ref.coordinates),
+    providerId: served ? coverage.providerId : "", id: served ? ref.providerPlaceId : "", google: served && isGoogle(coverage),
+    ...(ref.formattedAddress === undefined ? {} : { address: ref.formattedAddress }),
+  }
+}
+
+/** `event` sent to the screen, or `message` where its rules refuse it now. */
+effect function told(event: Ev, message: string): State!DeviceNavigationFailure!Screen.Machine {
+  const moved = (try Screen.Machine).send(event) catch effect () => { throw unavailable(message) }
+  return moved.state
+}
+
+effect function carriedOut(operation: DeviceNavigationOperation): MapsDeviceNavigationStatus!DeviceNavigationFailure!Needs {
+  const screen = try Screen.Machine
+  const store = try Atlas
+  if (operation.kind === "select") {
+    const place = store.numberOf(try spotOf(operation.place, try inFront()))
+    try told({ type: "openFromChat", place }, "Maps cannot show the place while it guides.")
+    return { state: "selected", placeName: operation.place.name }
+  }
+  if (operation.kind === "start") {
+    const { destination, travelMode } = operation.request
+    const travel = travels[travelMode]
+    const front = try inFront()
+    if (!offers(front.link.offer, travel)) throw new DeviceNavigationFailure({ code: "MAPS_UNSUPPORTED_REGION", message: `Cloud Maps does not plan ${travelMode} routes.` })
+    const place = store.numberOf(try spotOf(destination, front))
+    const proposed = Effect.option(screen.send({ type: "proposeRoute", place, origin: "MyLocation", lat: 0, lng: 0 }))
+    const asked = try proposed
+    if (Option.isNone(asked)) {
+      try told({ type: "openFromChat", place }, "Maps cannot propose a route from the phone now.")
+      return { state: "awaiting-location", placeName: destination.name }
+    }
+    if (asked.value.state.trip.travel !== travel) try ignore(screen.send({ type: "chooseTravel", travel }))
+    return { state: "awaiting-confirmation", placeName: destination.name, travelMode: modes[(try screen.get()).trip.travel] }
+  }
+  if (operation.kind === "reroute") {
+    const here = store.snapshot().here
+    const taken = store.seenAt()
+    const ageMs = taken === undefined ? maxFixAgeMs + 1 : Math.max(0, Math.round((try (try Time).now()) - taken))
+    try told({ type: "agentReroute", precise: here !== undefined && !here.approximate, ageMs, accuracy: Math.round(here?.accuracy ?? 0) }, "No guidance is running to reroute.")
+    return { state: "navigating" }
+  }
+  try told({ type: "agentStop" }, "No guidance is running to stop.")
+  return { state: "stopped" }
+}
+
+/**
+ * One Maps request of the agent's, carried out on the Maps screen: a place shown, a route proposed from the phone's
+ * position for the owner to start, or the guidance the owner started rerouted or stopped. The answer says where the
+ * screen stands, or why it could not; guidance is never started here.
+ */
+export effect function navigated(operation: DeviceNavigationOperation): Navigated!!Needs {
+  return effect {
+    return { status: try carriedOut(operation) }
+  } catch (failure) => ({ failed: { code: failure.code, message: failure.message } })
+}

@@ -9,7 +9,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Device } from "../platform/index.vibe"
 import { type Telephony, telephony } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
-import { currentPhoneContact, phoneContactChoices, pickPhoneContact, type ReviewedPhoneContact } from "../comms/index.vibe"
+import { currentPhoneContact, phoneContactChoices, pickPhoneContact, sameNumber, type ReviewedPhoneContact } from "../comms/index.vibe"
 import { Drafts, offerMessageDraft } from "./composer.vibe"
 import { Conversations, Inbox } from "./messages.vibe"
 
@@ -134,7 +134,10 @@ effect function addressed(destination: DraftDestination): (number | undefined)!!
   if (!state.front || state.sms.grant !== "Granted" || state.confirming || removing(state)) return undefined
   const thread = try (try Conversations).of({ id: destination.provider ?? "", addresses: [destination.number] })
   if (state.pane === "Conversation" && state.thread === thread) return thread
-  if (state.pane !== "Threads" && !(try contained(messages.send({ type: "back" }), "leaving the prior message pane"))) return undefined
+  for (let step = 0; step < 2 && (try messages.get()).pane !== "Threads"; step += 1) {
+    if (!(try contained(messages.send({ type: "back" }), "leaving the prior message pane"))) return undefined
+  }
+  if ((try messages.get()).pane !== "Threads") return undefined
   if (!(try contained(messages.send({ type: "newMessage" }), "opening the addressed message picker"))) return undefined
   return (try contained(messages.send({ type: "choose", thread, typed: true }), "selecting the exact draft recipient")) ? thread : undefined
 }
@@ -180,16 +183,30 @@ function conversationAnswer(operation: SmsCompose, status: ConversationStatus): 
   return status === "opened" ? { kind: "applied", result } : { ...refused, result }
 }
 
-/** The one number the contacts named `query` hold on this phone, or why there is not exactly one. */
-effect function namedNumber(query: string): ({ readonly number: PhoneNumber } | { readonly status: ConversationStatus })!!Telephony {
+/** Of `numbers`, the ones this phone's recent conversations hold a one-person conversation with. */
+effect function talkedWith(numbers: ReadonlyArray<string>): ReadonlyArray<string>!!Telephony {
+  const page = telephony("recent conversations", (client) => client.messages.threadPage()) catch () => undefined
+  if (page === undefined) return []
+  const sole = page.rows.flatMap((row) => ("incomplete" in row || row.addresses.length !== 1 ? [] : row.addresses))
+  return numbers.filter((number) => sole.some((address) => sameNumber(address, number)))
+}
+
+/** The one number the contacts or existing SMS threads named `query` hold on this phone, or, when they hold several, the one of them this phone already has a conversation with; otherwise why there is not exactly one. */
+export effect function namedNumber(query: string): (DraftDestination | { readonly status: ConversationStatus })!!Telephony {
   const access = telephony("open", (client) => client.contacts.open()) catch () => undefined
   if (access?.available !== true || !access.readable) return { status: "unavailable" }
-  const found = try phoneContactChoices(query)
-  if (found.tag !== "Choices") return { status: "not-found" }
-  const [first] = found.options
-  if (first === undefined || found.more || found.options.some((option) => option.number !== first.number)) return { status: "ambiguous" }
-  const picked = try pickPhoneContact(query, first)
-  return picked.tag === "Exact" ? { number: picked.selected.number } : { status: "unavailable" }
+  const found = try phoneContactChoices(query, true)
+  if (found.tag !== "Choices") return { status: found.tag === "Unavailable" ? (found.status ?? "not-found") : "unavailable" }
+  const numbers = [...new Set(found.options.map((option) => option.number))]
+  const talked = numbers.length > 1 && !found.more ? try talkedWith(numbers) : []
+  const only = numbers.length === 1 && !found.more ? numbers[0] : talked.length === 1 ? talked[0] : undefined
+  const chosen = found.options.find((option) => option.number === only)
+  if (chosen === undefined) return { status: "ambiguous" }
+  const picked = try pickPhoneContact(query, chosen)
+  if (picked.tag !== "Exact") return { status: "unavailable" }
+  return picked.selected.source === "thread"
+    ? { number: picked.selected.number, provider: picked.selected.contact }
+    : { number: picked.selected.number }
 }
 
 /** Open the conversation with the one number a written number or named contact has on this phone; nothing is written or sent. */
@@ -203,7 +220,7 @@ effect function openConversation(operation: SmsCompose, current: () => Promise<b
     : written === null ? { status: "unavailable" } as const : { number: written }
   if ("status" in found) return conversationAnswer(operation, found.status)
   if (!(try live)) return refused
-  return (try addressed({ number: found.number })) === undefined ? refused : conversationAnswer(operation, "opened")
+  return (try addressed(found)) === undefined ? refused : conversationAnswer(operation, "opened")
 }
 
 /** After the proposal is approved, an addressed draft may open only its exact Messages destination. */
@@ -227,7 +244,7 @@ export effect function messageAction(operation: DeviceOperation, target: Message
   if (recipient.kind === "contact" && (chosen === undefined || chosen.query !== recipient.query.trim() || !(try currentPhoneContact(chosen)))) return refused
   const number = normalizePhoneNumber(recipient.kind === "number" ? recipient.number : chosen?.number)
   if (number === null) return refused
-  let destination: DraftDestination = { number }
+  let destination: DraftDestination = chosen?.source === "thread" ? { number, provider: chosen.contact } : { number }
   if ("target" in operation && operation.replyThreadId !== undefined) {
     const provider = threadIdOf(operation.replyThreadId)
     if (provider === null) return refused

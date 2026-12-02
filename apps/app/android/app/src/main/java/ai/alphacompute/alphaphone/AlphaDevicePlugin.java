@@ -514,8 +514,8 @@ public final class AlphaDevicePlugin extends Plugin {
   android.app.Activity activity=getActivity();if(activity==null){call.reject("Alpha view is unavailable");return;}
   activity.runOnUiThread(()->{
    if(activity.isFinishing()||activity.isDestroyed()){call.reject("Alpha view is unavailable");return;}
-   androidx.core.view.WindowInsetsControllerCompat bars=androidx.core.view.WindowCompat.getInsetsController(activity.getWindow(),activity.getWindow().getDecorView());
-   bars.setAppearanceLightStatusBars(!dark);bars.setAppearanceLightNavigationBars(!dark);call.resolve();
+   AlphaPage.barsDark(dark);
+   AlphaPage.applyBars(activity);call.resolve();
   });
  }
  /** The Google consent the agent launches with from now on (AlphaAgentService), as the owner's Settings last read or saved it. */
@@ -553,23 +553,34 @@ public final class AlphaDevicePlugin extends Plugin {
   call.resolve(new JSObject().put("launched",launched));
  }
 
- @PluginMethod public void openViewTask(PluginCall call){
-  android.app.Activity activity=getActivity();
-  String view=call.getString("view","");
-  if(activity==null||activity.isFinishing()||activity.isDestroyed()){call.resolve(new JSObject().put("opened",false));return;}
-  activity.runOnUiThread(()->call.resolve(new JSObject().put("opened",AlphaViewTaskActivity.open(activity,view))));
+ /** The page's plugin of `bridge`, which tells the page what its window holds. */
+ static AlphaDevicePlugin of(com.getcapacitor.Bridge bridge){
+  var handle=bridge==null?null:bridge.getPlugin("AlphaDevice");
+  return handle!=null&&handle.getInstance() instanceof AlphaDevicePlugin device?device:null;
  }
 
- @PluginMethod public void revealViewTask(PluginCall call){
-  android.app.Activity activity=getActivity();
-  if(activity instanceof AlphaViewTaskActivity task)task.runOnUiThread(task::reveal);
-  call.resolve();
+ void frontChanged(String front,int ticket){
+  JSObject change=new JSObject().put("ticket",ticket);
+  if(front!=null)change.put("view",front);
+  notifyListeners("frontChanged",change);
  }
 
- @PluginMethod public void settleViewTask(PluginCall call){
-  android.app.Activity activity=getActivity();
-  if(activity instanceof AlphaViewTaskActivity task)task.runOnUiThread(task::settle);
-  call.resolve();
+ @PluginMethod public void showFront(PluginCall call){
+  String view=call.getString("view");
+  new android.os.Handler(android.os.Looper.getMainLooper()).post(()->{AlphaPage.showFront(view);call.resolve();});
+ }
+
+ @PluginMethod public void frontDrawn(PluginCall call){
+  int ticket=call.getInt("ticket",0);
+  new android.os.Handler(android.os.Looper.getMainLooper()).post(()->{AlphaPage.frontDrawn(ticket);call.resolve();});
+ }
+
+ @PluginMethod public void currentFront(PluginCall call){
+  new android.os.Handler(android.os.Looper.getMainLooper()).post(()->AlphaPage.currentFront((view,ticket)->{
+   JSObject out=new JSObject().put("ticket",ticket);
+   if(view!=null)out.put("view",view);
+   call.resolve(out);
+  }));
  }
 
  @PluginMethod public void finishTask(PluginCall call){

@@ -16,7 +16,10 @@ import * as Journal from "../gen/app__startup__journal.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import * as Layers from "../gen/app__shell__layers.effect.vibe";
+import { NOT_DISPATCHED, type DeviceOperation } from "@elizaos/agent";
+import { showSection } from "../src/account/agent.vibe";
 import { accountRuntime } from "../src/account/index.tsx";
+import { executeMedia } from "../src/assistant/media-executors.ts";
 import home from "../src/home/index.tsx";
 import { reportOf } from "../src/settings/about.vibe";
 import type { Place } from "../src/areas.ts";
@@ -753,6 +756,56 @@ describe("Settings", () => {
     await first.close();
     const second = await open(world);
     await until(second.alpha, second.alpha.runtime, Prefs.Machine, (s) => s.kept === "Light" && s.keptLegible && s.size === 150);
+  });
+
+  it('Ask Alpha to change a volume, the appearance and the text size (spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"; spec/app/settings/preferences.md, "The owner changes a preference, the agent only the appearance and the text size, and the phone none")', async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha } = await open(world);
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.size === 100 && s.keeping.read.status !== "Loading");
+    const asked = (operation: DeviceOperation, current = true) => executeMedia(alpha, operation, { proposalId: "asked", operationId: "asked", attemptId: 1 }, { current: () => Promise.resolve(current) });
+    const level = (stream: string) => world.settings.volumes.find((one) => one.stream === stream)?.current;
+    // spec/app/settings/facts.md, "A volume step is taken on the stream's own levels, stays within them, and an unmute brings back the level it had"
+    expect(await asked({ type: "system_volume", stream: "media", change: "max" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "media", percent: 100, muted: false } });
+    expect(await asked({ type: "system_volume", stream: "media", change: "down" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "media", percent: 88, muted: false } });
+    expect(await asked({ type: "system_volume", stream: "media", change: "mute" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "media", percent: 0, muted: true } });
+    expect(await asked({ type: "system_volume", stream: "media", change: "unmute" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "media", percent: 88, muted: false } });
+    expect(await asked({ type: "system_volume", stream: "ring", percent: 100 })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "ring", percent: 100, muted: false } });
+    expect(await asked({ type: "system_volume", stream: "ring", change: "mute" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "ring", percent: 0, muted: true } });
+    // spec/app/settings/facts.md, "A volume step is taken on the stream's own levels, stays within them, and an unmute brings back the level it had": Android keeps an alarm audible, so the result is the level it read back, never the zero asked.
+    expect(await asked({ type: "system_volume", stream: "alarm", change: "mute" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "alarm", percent: 14, muted: false } });
+    expect(await asked({ type: "system_volume", stream: "alarm", change: "up" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "alarm", percent: 29, muted: false } });
+    expect([level("music"), level("ring"), level("alarm")]).toEqual([22, 0, 2]);
+    expect(world.settings.volumeAsks).toEqual([
+      { stream: "music", volume: 25 }, { stream: "music", volume: 22 }, { stream: "music", volume: 0 }, { stream: "music", volume: 22 },
+      { stream: "ring", volume: 7 }, { stream: "ring", volume: 0 }, { stream: "alarm", volume: 0 }, { stream: "alarm", volume: 2 },
+    ]);
+    expect(await asked({ type: "system_volume", stream: "media", change: "max" }, false)).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+    expect(level("music")).toBe(22);
+    // spec/app/settings/preferences.md, "Asked to change the appearance, the agent chooses it as the owner would, and never the legible text"
+    expect(await asked({ type: "system_appearance", theme: "dark" })).toEqual({ kind: "applied", result: { kind: "system_appearance", theme: "dark" } });
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.kept === "Dark" && s.keeping.read.status === "Loaded");
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(await asked({ type: "system_appearance", theme: "light" })).toEqual({ kind: "applied", result: { kind: "system_appearance", theme: "light" } });
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    // spec/app/settings/preferences.md, "Text is 75, 100, 115, 130 or 150 percent, applied by the phone, one change or read at a time"
+    expect(await asked({ type: "system_text_size", change: "larger" })).toEqual({ kind: "applied", result: { kind: "system_text_size", percent: 115 } });
+    expect(await asked({ type: "system_text_size", change: "smaller" })).toEqual({ kind: "applied", result: { kind: "system_text_size", percent: 100 } });
+    expect(await asked({ type: "system_text_size", percent: 140 })).toEqual({ kind: "applied", result: { kind: "system_text_size", percent: 130 } });
+    expect(document.documentElement.style.fontSize).toBe("130%");
+  });
+
+  it('Ask Alpha for a section of the account (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by")', async () => {
+    const { alpha } = await settingsOpen({ ...scene(), phone: true }, "settings/account");
+    const selected = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
+    expect(await accountRuntime(alpha).runPromise(showSection("billing"))).toBe(true);
+    await until(alpha, alpha.runtime, Layers.Machine, (state) => Layers.listed(state, "account"));
+    await vi.waitFor(() => expect(selected()).toBe("Billing"));
+    expect(await accountRuntime(alpha).runPromise(showSection("provider"))).toBe(true);
+    await vi.waitFor(() => expect(selected()).toBe("AI"));
+    expect(await accountRuntime(alpha).runPromise(showSection("google"))).toBe(true);
+    await vi.waitFor(() => expect(selected()).toBe("Google"));
+    expect(await accountRuntime(alpha).runPromise(showSection("overview"))).toBe(true);
+    await vi.waitFor(() => expect(selected()).toBe("Overview"));
   });
 
   it("Decide whether Alpha asks before it acts (spec/app/settings/preferences.md, \"Story: Decide whether Alpha asks before it acts\")", async () => {

@@ -1,0 +1,33 @@
+// spec/app/calendar/sharing.md, "The days the owner asked about are read from the phone's own calendar, with titles and times alone"
+import { NOT_DISPATCHED, readResult } from "@elizaos/agent"
+import { dayRead } from "../../gen/app__calendar__sharing.effect.vibe"
+import { Device, PhoneCalendar } from "../platform/index.vibe"
+import { type DayRead, civilOf, eventsOn } from "./pointed.ts"
+import { dayStart, zone } from "./time.ts"
+
+const refused = { kind: "refused", code: NOT_DISPATCHED } as const
+
+/** The agent's read of the days the owner asked about: the phone's own calendar, read while Alpha is in sight, told as titles and times alone. */
+export effect function readDays(operation: DayRead, current: () => Promise<boolean>) {
+  const phone = try PhoneCalendar
+  const approved = tryPromise(current) catch () => false
+  const seen = approved && phone.present && (try (try Device).showing())
+  const first = civilOf(operation.date)
+  const days = operation.days ?? 1
+  const granted = seen && (try phone.grant()) === "Granted"
+  const listed = granted ? (phone.list({ begin: dayStart(first), end: dayStart(first + days) }) catch () => undefined) : undefined
+  const read = listed?.status === "ready" ? eventsOn(listed.events, first, days) : undefined
+  const whole = listed?.status === "ready" && !listed.truncated && read?.all === true
+  const answer = { version: 1, kind: "calendar_read_day", date: operation.date, days, timeZone: zone() } as const
+  switch (dayRead(seen, granted && listed?.status !== "permission-required", read !== undefined)) {
+    case "DayUnavailable": return refused
+    case "DayNeedsAccess": return admitted(operation, { ...answer, status: "permission-required", complete: false, events: [] })
+    case "DayShared": return admitted(operation, { ...answer, status: "read", complete: whole, events: read?.events ?? [] })
+  }
+}
+
+/** The answer as the agent's wire admits it, or a refusal where it does not. */
+function admitted(operation: DayRead, answer: unknown) {
+  const result = readResult(operation, answer)
+  return result === undefined ? refused : { kind: "applied", result } as const
+}

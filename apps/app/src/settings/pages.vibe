@@ -8,6 +8,7 @@ import { type Said } from "../notices/index.vibe"
 import { type Cloud } from "../platform/index.vibe"
 import type { Machine as Layers } from "../../gen/app__shell__layers.effect.vibe"
 import { openAccount } from "../account/profile.vibe"
+import { shownSection } from "../account/sections.vibe"
 import { Device, isAndroidNative } from "../platform/index.vibe"
 import { SystemSettings } from "../platform/index.vibe"
 import { type Job, answer, due, following, hearing, reacting, run, together, untimed } from "../runtime/index.vibe"
@@ -30,7 +31,10 @@ function handed(fx: Pages.Effect): Job<Pages.Event, AccessSurface | AccessStart 
   return match (fx) {
     when { tag: "Handed", let neighbour }: run(`hand ${neighbour}`, effect {
       const shell = try Shell
-      if (neighbour === "AccountAndPlan") try openAccount()
+      if (neighbour === "AccountAndPlan") {
+        shownSection.set(undefined)
+        try openAccount()
+      }
       if (neighbour === "GoogleAndEmail") try ignore(shell.send({ type: "openView", view: "Inbox" }))
       if (neighbour === "CalendarAccount" || neighbour === "CalendarBackups") try ignore(shell.send({ type: "openView", view: "Calendar" }))
       if (neighbour === "Conversations") try ignore(shell.send({ type: "raise", detent: "Full" }))

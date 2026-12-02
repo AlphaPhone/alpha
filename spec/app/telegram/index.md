@@ -15,14 +15,31 @@ This spec holds only what the phone decides beyond them.
 ## Story: Use my Telegram account on my phone
 
 > As the owner, I want to sign in once on my phone, then see my chats and
-> each chat's newest messages as they come, while my agent holds the
-> account.
+> each chat's newest messages as they come, with the account and chat
+> photos Telegram makes available while my agent holds the account.
 
 ### The chats show only while the agent says the account is signed in, and sign-in shows otherwise
 
 ```quint
 pure def telegramShowsChats(stage: str): bool = stage == "Authenticated"
 pure def lawTelegramChatsNeedTheSignIn(stage: str): bool = telegramShowsChats(stage) implies stage == "Authenticated"
+```
+
+### A Telegram photo belongs to the current sign-in and photo version
+
+Telegram asks its agent for the owner's and displayed chats' current
+photos. It keeps those images in memory while signed in, and clears them
+when the sign-in changes. It shows a photo only when the answer belongs to
+that sign-in and the peer's currently advertised version. When Telegram
+offers no photo, or the image cannot be loaded, the usual avatar remains.
+
+```quint
+pure def telegramPhotoIsCurrent(signedIn: bool, session: int, currentSession: int, version: str, currentVersion: str): bool =
+  signedIn and session == currentSession and version != "" and version == currentVersion
+
+pure def lawTelegramPhotoNeedsCurrentSignInAndVersion(signedIn: bool, session: int, currentSession: int, version: str, currentVersion: str): bool =
+  telegramPhotoIsCurrent(signedIn, session, currentSession, version, currentVersion) implies
+    (signedIn and session == currentSession and currentVersion != "" and version == currentVersion)
 ```
 
 ### Telegram says it is not on the phone while the agent answers that it has no Telegram, instead of waiting for a sign-in
@@ -55,18 +72,19 @@ The phone hands eliza's chat list a search typed into Telegram, and asks
 the agent for the messages that match, only once no key has been typed
 for the [typing pause](../../kit/read.md), and only for the newest thing
 typed, so the agent is not asked again for every key. A cleared search,
-or a filter or folder chosen, shows the chats at once.
+or a filter or folder chosen, shows the chats at once: a search waits the
+whole typing pause when something is typed, and not at all when it is
+cleared.
 
 ```quint
 import read as R from "../../kit/read"
 
 pure def telegramSearchWait(query: str): int = if (query == "") 0 else R::typingPause
 
-pure def telegramSearchGoesOut(typed: int, newest: int, query: str, waited: int): bool =
-  typed == newest and waited >= telegramSearchWait(query)
+pure def telegramSearchGoesOut(typed: int, newest: int): bool = typed == newest
 
-pure def lawTelegramSearchesOnlyWhatTypingStoppedAt(typed: int, newest: int, query: str, waited: int): bool =
-  telegramSearchGoesOut(typed, newest, query, waited) implies (typed == newest and (query == "" or waited >= R::typingPause))
+pure def lawTelegramSearchWaitsForTypingOnlyWhenTyped(query: str): bool =
+  (query == "" implies telegramSearchWait(query) == 0) and (query != "" implies telegramSearchWait(query) == R::typingPause)
 ```
 
 ## Story: Open Telegram from its notice

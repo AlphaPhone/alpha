@@ -15,7 +15,10 @@ pnpm eliza
 ```
 
 `eliza.lock.json` pins the reviewed upstream `elizaOS/eliza` `develop` commit. Never edit `.eliza`
-directly; land shared changes upstream and update `eliza.lock.json` to the reviewed commit.
+directly; land shared changes upstream and advance the pin with `pnpm cli eliza-pin` (the newest
+`develop` commit, or `--commit SHA`). It writes `eliza.lock.json`, runs `pnpm eliza` and regenerates
+the third-party notices, which name the pinned commit; commit the lock and `apps/app/public/licenses/`
+together. Nothing fails on stale notices: every APK build regenerates the ones it ships.
 
 ### Core verification commands
 
@@ -25,7 +28,6 @@ pnpm test                            # Unit and conformance tests
 pnpm test:browser                    # Playwright/Vitest browser tests
 pnpm lint                            # ESLint (--max-warnings 0) and Stylelint
 pnpm no-bun                          # Enforce zero Bun usage across tracked files
-pnpm --filter @repo/app licences --check   # Verify third-party notices freshness
 pnpm verify                          # Full CI gate (no-bun, build, typecheck, test, browser, check, lint, analyze, selftest)
 ```
 
@@ -130,6 +132,37 @@ Host JVM checks for AOSP Fresh Presets (including the `OverlayManager` `RuntimeE
 ```sh
 python3 apps/app/aosp/branding/provision/test_fresh_presets.py
 ```
+
+### Check the update channels and a phone
+
+```sh
+pnpm cli ota doctor                      # the repository's channel addresses, signer records and release workflows agree
+pnpm cli ota verify-channel [--download] # what the public launcher and OS channels serve now, read as a phone reads them
+pnpm cli ota device [--serial SERIAL]    # whether a connected phone can take what the channels serve; reads only
+pnpm cli ota emulator-e2e --avd NAME --v1-apk OLD --v2-apk NEW [--mode silent|background|prompt|negative]
+```
+
+A phone takes a launcher update only when the channel's release is signed by the key that signed
+the Alpha it runs: Android refuses any other, and Alpha keeps no offer signed for another root.
+The release key lives only in the protected release workflow, so a build signed on a workstation
+(`adb install` of a locally signed APK, or an image staged with one) is off the channel for good:
+`ota device` reports `other-signer`, and **Settings → General → Check for updates** says the
+channel's version is signed with a different key. A phone is either a development phone, updated
+over the cable, or a channel phone, updated over the air. To put a development phone back on the
+channel, flash an image whose preinstalled Alpha is the channel's signed APK (the
+[Pixel release](#cut-a-pixel-release-from-github) image, or one staged from the published APK),
+then stop installing locally signed builds on it. An image built with its system updater switched
+off (`os_update_enabled = false`, every image until the
+[OS enrollment](#os-updater-enrollment-on-gcp) is recorded) reads no OS channel, and `ota device`
+reports `updater-disabled`.
+
+`emulator-e2e` needs two debuggable builds signed with one key, the newer with the higher version
+code; it serves them from a local HTTPS channel and checks four paths on an emulator: a silent
+update in front, a screen-off worker that resumes a broken download and updates, a worker that
+only caches where Alpha does not own its install record and what Android then does in front, and
+the refusal of a wrong digest and of a withdrawn manifest. A scenario that fails keeps the
+emulator's log and prints where. It shows the updater's behaviour on that emulator and those
+builds, not a release-signed update on a phone.
 
 ### Cut a Pixel release from GitHub
 
@@ -276,7 +309,7 @@ operator's Google account and the reviewed bake subnet, run:
 bash infra/pixel-release/image/bake.sh bake-signer "$SIGNER_COMMIT"
 ```
 
-The command creates a fresh worker from the pinned Ubuntu image and R3 snapshot,
+The command creates a fresh `alpha-owner-signer-bake-*` worker and disks outside the compiler identity’s permissions. It uses the pinned Ubuntu image and R3 snapshot,
 installs the signer checkout offline, and checks the resulting GCE image's
 `sourceDiskId` against the owner worker. Keep the reported image ID and link with
 the operator's bake log and reviewed Terraform plan. In the main-only GitHub
@@ -285,8 +318,8 @@ the operator's bake log and reviewed Terraform plan. In the main-only GitHub
 compiler image changes keep using this signer. A change to the signer's trusted workflow,
 software or hardware policy requires a new owner bake and a reviewed identity binding.
 
-**Recover an interrupted image bake.** A bake's VM and input clone carry the run's
-`alpha-pixel-bake-RUN-ATTEMPT` name, and the workflow deletes both when the bake ends.
+**Recover an interrupted image bake.** Compiler workers use `alpha-pixel-bake-RUN-ATTEMPT`. Owner signer workers use
+`alpha-owner-signer-bake-RUN-ATTEMPT`. Both remove the VM and input disk when the bake ends.
 If its runner is lost, the VM expires after 12 hours. Compute Engine retains a
 disk attached read-only when its VM disappears. After confirming the originating
 run has ended, set `BAKE_INSTANCE` from its log and `SOURCE_SNAPSHOT_ID` from its plan,
@@ -296,8 +329,8 @@ gone. Repeating it on an already-cleaned bake succeeds.
 ```bash
 (
   set -euo pipefail
-  [[ "$BAKE_INSTANCE" =~ ^alpha-pixel-bake-([1-9][0-9]*-[1-9][0-9]*)$ ]]
-  token=${BASH_REMATCH[1]}
+  [[ "$BAKE_INSTANCE" =~ ^alpha-(pixel-bake|owner-signer-bake)-([1-9][0-9]*-[1-9][0-9]*)$ ]]
+  token=${BASH_REMATCH[2]}
   [[ "$SOURCE_SNAPSHOT_ID" =~ ^[1-9][0-9]*$ ]]
   clone="$BAKE_INSTANCE-input"
   scope=(--project=alpha-aosp-lab-20261024 --zones=us-east1-b)
@@ -814,7 +847,7 @@ See [pixel-cutover-baseline.md](pixel-cutover-baseline.md) for Pixel hardware ba
 
 ```sh
 pnpm --filter @repo/app licences                   # Regenerate apps/app/public/licenses/{THIRD_PARTY_NOTICES.txt,third-party-notices.json}
-pnpm --filter @repo/app licences --check           # Fail if committed notices are stale
+pnpm cli eliza-pin [--commit SHA] [--json]         # Advance eliza.lock.json, build it and regenerate the notices
 pnpm --filter @repo/app licences --sbom apps/app/artifacts/sbom/alpha.cdx.json
 ```
 

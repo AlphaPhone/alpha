@@ -6,16 +6,16 @@ import { Effect, type Layer, type ManagedRuntime } from "effect";
 import { ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleAlert, Image as PictureIcon, MessageSquare, Mic, Pencil, Phone as Call, RefreshCw, Search, Square, UserPlus, X } from "lucide-react";
 import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from "react";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
-import type { Shell } from "../../gen/app__shell.ts";
-import { clear, liveCall } from "../../gen/app__phone.ts";
+import { type Shell, enabled } from "../../gen/app__shell.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import { addsRecipient, content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, smsNeeded, stampsMessage, tagChangeAfter, threadsFailed, toIsFull } from "../../gen/app__messages.ts";
+import { Machine as MessagesMachine, canSearch, canSearchAsked } from "../../gen/app__messages.effect.vibe";
 import { useMachine as useMessages } from "../../gen/app__messages.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { delivered, sentAll, uncertain } from "../../gen/app__messages__sending.ts";
 import { useMachine as useComposer } from "../../gen/app__messages__composer.react.ts";
-import type { Composer as ComposerState } from "../../gen/app__messages__composer.ts";
+import { type Composer as ComposerState, offersSend } from "../../gen/app__messages__composer.ts";
 import { Time } from "../runtime/index.vibe";
 import { addressees, callerInitials, displayNumber, sameDay, sameNumber, shortCode, shortWhen, writingTo } from "../comms/index.vibe";
 import { Drafts, type NewMessageHandoff, attachAll, discardMessageDraft, editNewMessage, messageRecipients, newDraftHeld, openMessageDraft, prepare, removeMessagePicture, retryMessageHandoff, sameSubscription, startNewMessage, supported, takeSavedMessageDraft, writeMessageDraft } from "./composer.vibe";
@@ -25,6 +25,7 @@ import { commsHeld } from "../comms/index.vibe";
 import { type Resident, shallow, useStore, useTyped } from "../runtime/ui.tsx";
 import { externalStore, untimed } from "../runtime/index.vibe";
 import { useMachine as useVoice } from "../../gen/app__voice.react.ts";
+import { phoneLook, recorderEvents, recorderLook } from "./bar.ts";
 import { dictateMessage, type voiceArea } from "./dictation.vibe";
 import { DeleteMessageDialog } from "./DeleteMessageDialog.tsx";
 import { MessageActionMenu, type MessageActions } from "./MessageActionMenu.tsx";
@@ -91,6 +92,9 @@ function stamp(at: number, today: number): string {
 }
 
 const routeOf = (shell: Shell | undefined) => shell?.route;
+/** Whether the shell offers Contacts, which a conversation's title and Add contact open. */
+const contactsOf = (shell: Shell | undefined) => shell !== undefined
+  && (enabled(shell, { type: "openView", view: "Contacts" }) || enabled(shell, { type: "openCommsView", view: "Contacts" }));
 const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
 const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 
@@ -164,17 +168,43 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const threads = useStore(texts, threadsOf);
   const sought = useStore(texts, soughtOf);
   const names = useStore(texts, namesOf);
-  const search = (typed: string) => {
-    const event = { type: "search", typed: typed.trim() !== "", now: untimed } as const;
-    if (!can(event)) return;
-    runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: typed })));
-    return send(event);
+  const pendingSearchRef = useRef<Promise<unknown>>(Promise.resolve());
+  const searchGenRef = useRef(0);
+  const trackSearch = (sent: Promise<unknown>) => {
+    const prev = pendingSearchRef.current;
+    pendingSearchRef.current = Promise.all([prev, sent.catch(() => undefined)]).then(() => undefined);
+    return sent;
   };
-  const [query, typeQuery] = useTyped(state?.sought ? sought : "", search);
-  const dropSearch = () => {
-    if (!can({ type: "searchAsked" })) return;
+  const clearAfterPending = (wait: Promise<unknown>, token: number, asked: boolean) => runtime.runPromiseExit(Effect.gen(function* () {
+    yield* Effect.promise(() => wait);
+    if (searchGenRef.current !== token) return;
+    const machine = yield* MessagesMachine;
+    const current = yield* machine.get();
+    if (asked ? !canSearchAsked(current) : !canSearch(current, false)) return;
+    yield* (yield* Inbox).set({ sought: "" });
+    yield* Effect.exit(machine.send(asked ? { type: "searchAsked" } : { type: "search", typed: false, now: untimed }));
+  }));
+  const search = (typed: string) => {
+    const nonEmpty = typed.trim() !== "";
+    const event = { type: "search", typed: nonEmpty, now: untimed } as const;
+    if (can(event)) {
+      searchGenRef.current += 1;
+      runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: typed })));
+      return trackSearch(send(event));
+    }
+    if (nonEmpty || !can({ type: "search", typed: true, now: untimed })) return;
+    const token = ++searchGenRef.current;
+    const wait = pendingSearchRef.current;
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" })));
-    void send({ type: "searchAsked" });
+    return trackSearch(clearAfterPending(wait, token, false));
+  };
+  const [query, typeQuery, clearQuery] = useTyped(state?.sought ? sought : "", search);
+  const dropSearch = () => {
+    const token = ++searchGenRef.current;
+    const wait = pendingSearchRef.current;
+    clearQuery();
+    runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" })));
+    void clearAfterPending(wait, token, true);
   };
   const open = useCallback((row: ThreadRow) => {
     clearChoice(runtime);
@@ -251,7 +281,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
           </div>
         </>
       )}
-      <CommsBar runtime={runtime} closed={smsNeeded(state) ? undefined : (ask, talk) => (
+      <CommsBar runtime={runtime} onBeforeOpen={searching ? undefined : dropSearch} closed={smsNeeded(state) ? undefined : (ask, talk) => (
         <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => { event.preventDefault(); const asked = query.trim(); dropSearch(); ask(asked); }}>
           <Input data-alpha-composer aria-label="Search or ask" placeholder="Search or ask" value={query} onChange={(event) => typeQuery(event.target.value)} className="h-11 min-w-0 flex-1 rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 shadow-none focus-visible:outline-none" />
           {query.trim() !== "" ? <Button size="icon" variant="ghost" type="submit" aria-label="Ask Alpha"><ArrowUp /></Button>
@@ -419,8 +449,8 @@ const Bubble = memo(function Bubble({ row, today, choose, actions, hold, onOpenL
 
 /** One conversation: provider rows, their actions, and the draft belonging to this exact thread. */
 function Conversation({ runtime, messages: { state, can, send }, onOpenLink, view }: MessagesProps & { messages: MessagesUI; view: HTMLElement | null }) {
-  const phone = usePhone(runtime).state;
-  const shell = useShell(runtime);
+  const phone = usePhone(runtime, phoneLook, shallow).state;
+  const contactsOffered = useShell(runtime, contactsOf).state;
   const [selected, setSelected] = useState("");
   const cancelFocusRef = useRef<{ id: string; element: HTMLElement } | undefined>(undefined);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -483,14 +513,13 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
   const title = titleOf(addresses, names) || "Conversation";
   const labels = addresses.map((address) => nameFor(address, names) || displayNumber(address));
   const several = addresses.length > 1;
-  const contactsOffered = shell.can({ type: "openView", view: "Contacts" }) || shell.can({ type: "openCommsView", view: "Contacts" });
   const person = (at: number) => ({ type: "openPerson", at, count: addresses.length }) as const;
   const people = { type: "openPeople", count: addresses.length } as const;
   const unnamed = addresses.length === 1 && naming && nameFor(addresses[0] ?? "", names) === undefined;
   const openTitle = contactsOffered && (several ? can(people) && (() => void send(people)) : can(person(0)) && (() => void send(person(0))));
   const senderOf = (row: MessageRow) => "incomplete" in row ? "" : row.direction === "incoming" ? row.addresses[0] ?? "" : "owner";
   const selectedRow = rows.find((row) => row.id === selected);
-  const confirm = { type: "confirmDelete", clear: clear(phone) } as const;
+  const confirm = { type: "confirmDelete", clear: phone.clear } as const;
   const keep = { type: "keep" } as const;
   const cancelDelete = () => {
     if (!can(keep)) return;
@@ -614,9 +643,9 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
 /** The thread's one person-target input, or its complete draft while the Alpha sheet is up. */
 function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & { title: string; labels: ReadonlyArray<string>; addresses: ReadonlyArray<string>; thread: number }) {
   const composer = useComposer(runtime, wholeComposer, besideTheEdits);
-  const phone = usePhone(runtime).state;
+  const phone = usePhone(runtime, phoneLook, shallow).state;
   const dock = useCommsDock(runtime);
-  const voice = useVoice(runtime);
+  const voice = useVoice(runtime, recorderLook, shallow);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const picturesInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -634,6 +663,8 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
     return runtime.runPromise(writeMessageDraft(thread, next));
   };
   const [text, type] = useTyped(state?.thread !== thread || state.slot.author === "Nobody" ? "" : runtime.runSync(Effect.flatMap(Drafts, (drafts) => drafts.text(thread))), write);
+  const media = useMemo(() => ({ camera: () => cameraInputRef.current?.click(), files: () => picturesInputRef.current?.click() }), []);
+  const suggest = useCallback(() => void send({ type: "suggest" }), [send]);
   if (!state || !phone || addresses.length === 0) return <CommsBar runtime={runtime} />;
   if (state.thread !== thread) return <>
     {state.thread === 0 && <button type="button" className={`${textLink} mx-4`} onClick={() => void runtime.runPromise(openMessageDraft(thread))}>Open saved draft</button>}
@@ -650,9 +681,10 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
   const outgoing = state.outgoing;
   const here = outgoing.thread === thread;
   const checking = here && uncertain(outgoing);
-  const sendNow = { type: "send", supported: runtime.runSync(supported(state.recipients, pictures.length)), clear: clear(phone) } as const;
+  const sendNow = { type: "send", supported: runtime.runSync(supported(state.recipients, pictures.length)), clear: phone.clear } as const;
   const simReady = selectedSim === undefined ? state.sims <= 1 : subscriptions.some((sim) => sameSubscription(sim, selectedSim));
-  const sendable = (checking || simReady && (Boolean(text.trim()) || pictures.length > 0) && text.length <= MMS_MAX_BODY) && can(sendNow);
+  const offered = (checking || simReady && (Boolean(text.trim()) || pictures.length > 0) && text.length <= MMS_MAX_BODY) && offersSend(state, sendNow.supported, sendNow.clear);
+  const sendable = offered && can(sendNow);
   const submit = (event: MouseEvent<HTMLButtonElement>) => {
     if (!sendable) return;
     const trustedTap = event.nativeEvent.isTrusted && event.currentTarget.matches("[data-alpha-bar-send],[data-alpha-draft-send]");
@@ -678,22 +710,17 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
   const handoff = { type: "handOff", supported: sendNow.supported } as const;
   const recorder = voice.state?.recorder;
   const recording = recorder?.field === "MessagesBar" && recorder.stage !== "Closed";
-  const stop = { type: "stopRecording", now: untimed } as const;
-  const discard = { type: "closeRecorder" } as const;
-  const retry = { type: "transcribeAgain", now: untimed } as const;
+  const { retry, discard, stop } = recorderEvents;
   const messageForm = recording ? (
     <div data-alpha-composer data-alpha-bar-recorder="" aria-label="Message dictation" role="group" className="flex min-w-0 flex-1 items-center gap-2">
       <span className="min-w-0 flex-1"><span role="status" className="sr-only">{recorder.stage === "Recording" ? "Recording" : recorder.stage === "Recorded" ? "Couldn’t transcribe" : recorder.stage === "Transcribing" ? "Transcribing" : "Starting microphone"}</span></span>
-      {voice.can(retry) && <Button variant="ghost" size="icon" aria-label="Try transcription again" onClick={() => void voice.send(retry)}><RefreshCw /></Button>}
-      {voice.can(discard) && <Button variant="ghost" size="icon" aria-label="Discard transcription" onClick={() => void voice.send(discard)}><X /></Button>}
-      {voice.can(stop) && <Button size="icon" aria-label="Stop recording" onClick={() => void voice.send(stop)}><Square fill="currentColor" /></Button>}
+      {voice.state?.retry && <Button variant="ghost" size="icon" aria-label="Try transcription again" onClick={() => void voice.send(retry)}><RefreshCw /></Button>}
+      {voice.state?.discard && <Button variant="ghost" size="icon" aria-label="Discard transcription" onClick={() => void voice.send(discard)}><X /></Button>}
+      {voice.state?.stop && <Button size="icon" aria-label="Stop recording" onClick={() => void voice.send(stop)}><Square fill="currentColor" /></Button>}
     </div>
   ) : (
     <div data-alpha-composer data-alpha-messages-composer className="flex min-w-0 flex-1 items-center gap-1">
-      <MessageAttachmentsMenu media={canPicture ? {
-        camera: () => cameraInputRef.current?.click(),
-        files: () => picturesInputRef.current?.click(),
-      } : undefined} onSuggest={canSuggest ? () => void send({ type: "suggest" }) : undefined} />
+      <MessageAttachmentsMenu media={canPicture ? media : undefined} onSuggest={canSuggest ? suggest : undefined} />
       <Textarea className="max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 leading-field shadow-none focus-visible:outline-none" aria-label={writingTo(labels)} placeholder={writingTo(labels)} rows={1} value={text} maxLength={MMS_MAX_BODY} readOnly={!editable}
         ref={(element) => {
           fieldRef.current = element;
@@ -707,8 +734,8 @@ function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & 
           if (files.length > 0) void runtime.runPromise(attachAll(files));
         }} />
       ))}
-      {sendable && <Button size="icon" aria-label={sendLabel} data-alpha-bar-send onClick={submit}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
-      {editable && !liveCall(phone) && voice.can({ type: "openRecorder", target: "MessagesBar" }) && <Button variant="ghost" size="icon" aria-label={`Dictate a text to ${addressees(labels) || "them"}`} onClick={() => void runtime.runPromise(dictateMessage(thread))}><Mic /></Button>}
+      {offered && <Button size="icon" className="disabled:opacity-100" aria-label={sendLabel} data-alpha-bar-send disabled={!sendable} onClick={submit}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
+      {editable && !phone.live && voice.state?.dictate && <Button variant="ghost" size="icon" aria-label={`Dictate a text to ${addressees(labels) || "them"}`} onClick={() => void runtime.runPromise(dictateMessage(thread))}><Mic /></Button>}
     </div>
   );
   return (
@@ -832,7 +859,7 @@ function PicturePicker({ runtime, messages: { state, can, send } }: MessagesProp
       )}
       <div data-alpha-messages-picks className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain pb-2">
         {numbers.length > 0 && <div className="px-5 py-1"><Button variant="outline" disabled={!can(choice(true))} onClick={() => open(numbers, true)}>{numbers.length === 1 ? `Text ${numbers[0]}` : `Text ${numbers.length} recipients`}</Button></div>}
-        {state.picker.status === "Loading" && <div className="flex justify-center py-4"><Spinner size="sm" label="Loading contacts" /></div>}
+        {state.picker.status === "Loading" && state.choices === 0 && <div className="flex justify-center py-4"><Spinner size="sm" label="Loading contacts" /></div>}
         {state.picker.status === "Failed" && can({ type: "findChoices" }) && <Banner variant="destructive" className="mx-4 my-2" action={<Button size="sm" variant="outline" onClick={() => void send({ type: "findChoices" })}>Retry</Button>}>Couldn’t load contacts</Banner>}
         {can(allow) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(allow)}>Allow Contacts access</button>}
         {can(settings) && <button type="button" className={`${textLink} mx-4`} onClick={() => void send(settings)}>Open Settings for Contacts access</button>}

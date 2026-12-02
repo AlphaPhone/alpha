@@ -3,6 +3,7 @@ import { ListGroup, ListRow, SettingsNavRow } from "@repo/ui";
 import { Effect } from "effect";
 import { Clock, Plus, RotateCw, Undo2 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { inFlight } from "../../gen/app__assistant.ts";
 import { useMachine as useConversation } from "../../gen/app__assistant.react.ts";
 import { making } from "../../gen/app__assistant__chats.ts";
 import { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
@@ -10,27 +11,30 @@ import { useMachine as useComposer } from "../../gen/app__assistant__composer.re
 import { Machine as ShellMachine, canRaise } from "../../gen/app__shell.effect.vibe";
 import type { Area } from "../runtime/ui.tsx";
 import { type AssistantProps } from "./Assistant.tsx";
-import { freedom } from "./assistant.vibe";
+import { freedom, holds } from "./assistant.vibe";
 import { useSeen } from "./history.tsx";
 import assistant from "./index.tsx";
 import { type Seen, Talk } from "./talk.vibe";
 
 const titlesOf = (seen: Seen) => seen.titles;
+const replyingOf = (talking: ReturnType<typeof useConversation>["state"]) => talking === undefined ? undefined : inFlight(talking.turn);
+/** Whether the composer holds the conversation showing: typing in Ask Alpha over this page draws the list again only when that changes. */
+const heldBy = (writing: ReturnType<typeof useComposer>["state"]) => writing === undefined ? undefined : holds(writing);
 
 /**
  * Where Alpha's earlier build kept the conversations: on Agent activity, New starts one and History lists the saved
  * ones, each restored into Ask Alpha with one press. As there, they are not offered while Alpha is answering.
  */
 function ConversationActions({ runtime }: AssistantProps) {
-  const conversation = useConversation(runtime).state;
+  const replying = useConversation(runtime, replyingOf).state;
   const chats = useChats(runtime);
-  const composer = useComposer(runtime).state;
+  const held = useComposer(runtime, heldBy).state;
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
   const titles = useSeen(board, titlesOf);
   const [listing, setListing] = useState(false);
-  if (!conversation || !chats.state || !composer) return null;
+  if (replying === undefined || !chats.state || held === undefined) return null;
   const shown = chats.state;
-  const free = freedom(conversation, composer, shown.chosen);
+  const free = freedom(replying, held, shown.chosen);
   const start = { type: "start", ...free } as const;
   const busy = making(shown);
   const raise = () => {

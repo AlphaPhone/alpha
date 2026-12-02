@@ -5,13 +5,17 @@ import * as ClockView from "../../gen/app__clock.effect.vibe"
 import { screenViews } from "../../gen/app__assistant.effect.vibe"
 import { resent } from "../../gen/app__assistant__context.effect.vibe"
 import type { Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe"
-import { type Detent, Machine as Shell, type View, parseEvent } from "../../gen/app__shell.effect.vibe"
+import { type Detent, Machine as Shell, type View, parseEvent, showing } from "../../gen/app__shell.effect.vibe"
 import { opensWithoutCard } from "../../gen/app__browser.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import { readOperation } from "@elizaos/agent"
-import { Agent, AgentPages, type AgentPage, ask, dismissOverlayHost, openAppViaOverlayAndWait } from "../platform/index.vibe"
+import { Agent, AgentPages, type AgentBrowserReply, type AgentPage, Device, ask, dismissOverlayHost, openAppViaOverlayAndWait } from "../platform/index.vibe"
 import { agentOpen, mayAgentOpen } from "../notes/agent.vibe"
-import { contained, started } from "../runtime/index.vibe"
+import { AccountSections, accountSections } from "../account/sections.vibe"
+import { FilesPlaces, filesPlaces } from "../files/places.vibe"
+import { PhotosTabs, photosTabs } from "../photos/tabs.vibe"
+import { agentNewReminder } from "../reminders/agent.vibe"
+import { contained, started, together } from "../runtime/index.vibe"
 import { currentSurface } from "../surface.ts"
 
 module web {
@@ -75,10 +79,17 @@ const homeViewId = "home"
 /** The Clock tab each of Clock's tab views opens on, by the id the launch declares it by (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"). */
 const clockTabs: ReadonlyMap<string, ClockView.Tab> = new Map([["world", "World"], ["alarms", "Alarms"], ["timers", "Timers"], ["stopwatch", "Stopwatch"]])
 
-/** The place an agent's view id names: Home by its id, Clock for one of its tabs, else the app of the same name, compared without its case, as the shell's own events name views. */
+/** Reminders' blank New Reminder form, by the id the launch declares it by (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"). */
+const newReminderViewId = "new-reminder"
+
+/** The place an agent's view id names: Home by its id, Clock for one of its tabs, Reminders for its New Reminder form, Settings for a section of the account, else the app of the same name, compared without its case, as the shell's own events name views. */
 function viewPlace(viewId: string): Place | undefined {
   if (viewId.toLowerCase() === homeViewId) return "Home"
   if (clockTabs.has(viewId.toLowerCase())) return "Clock"
+  if (filesPlaces.has(viewId.toLowerCase())) return "Files"
+  if (photosTabs.has(viewId.toLowerCase())) return "Photos"
+  if (accountSections.has(viewId.toLowerCase())) return "Settings"
+  if (viewId.toLowerCase() === newReminderViewId) return "Reminders"
   const opened = parseEvent({ type: "openView", view: `${viewId.charAt(0).toUpperCase()}${viewId.slice(1).toLowerCase()}` })
   return opened?.type === "openView" ? opened.view : undefined
 }
@@ -114,7 +125,7 @@ export service Views {
 // spec/app/assistant/index.md, "A turn tells the agent the views this screen can show, so a reply never promises one it cannot open"
 /** The ids the agent declares the views of a shell that is or is not an image, and does or does not admit Contacts, by. */
 export function screenViewIds(image: boolean, contacts: boolean): readonly string[] {
-  return [homeViewId, ...screenViews(image, contacts).flatMap((view) => view === "Clock" ? ["clock", ...clockTabs.keys()] : [view.toLowerCase()])]
+  return [homeViewId, ...screenViews(image, contacts).flatMap((view) => view === "Clock" ? ["clock", ...clockTabs.keys()] : view === "Reminders" ? ["reminders", newReminderViewId] : view === "Files" ? ["files", ...filesPlaces.keys()] : view === "Photos" ? ["photos", ...photosTabs.keys()] : view === "Settings" ? ["settings", ...accountSections.keys()] : [view.toLowerCase()])]
 }
 
 export const handoffs = Layer.effect(Views, effect {
@@ -297,9 +308,16 @@ effect function carriedOut<R>(held: Held, front: boolean!!R) {
 }
 
 // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"; spec/app/assistant/index.md, "A complete reply may take the owner Home, once, as it may open a view"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/notes/index.md, "The agent opens the one note the owner named, as the list last read it, once for the owner's current request, and is told whether it opened"
-/** Bring `handoff`'s place to the front as `front` does and, for one of Clock's tabs, show that tab; whether the view the handoff names shows. A sheet open over Clock keeps its tab. */
+/** Bring `handoff`'s place to the front as `front` does and, for one of Clock's tabs, show that tab, or for Reminders' New Reminder form, its blank form, or for a section of the account, that section over Settings, or for one of Photos' tabs, that tab; whether the view the handoff names shows. A sheet open over Clock keeps its tab. */
 effect function inTab<R>(handoff: Handoff, front: boolean!!R) {
   if (!(try front)) return false
+  if (handoff.navigationBinding.viewId.toLowerCase() === newReminderViewId) return try agentNewReminder()
+  const filesPlace = filesPlaces.get(handoff.navigationBinding.viewId.toLowerCase())
+  if (filesPlace !== undefined) return try (try FilesPlaces).show(filesPlace)
+  const photosTab = photosTabs.get(handoff.navigationBinding.viewId.toLowerCase())
+  if (photosTab !== undefined) return try (try PhotosTabs).show(photosTab)
+  const accountSection = accountSections.get(handoff.navigationBinding.viewId.toLowerCase())
+  if (accountSection !== undefined) return try (try AccountSections).show(accountSection)
   const tab = clockTabs.get(handoff.navigationBinding.viewId.toLowerCase())
   if (tab === undefined) return true
   const view = Context.getOption(try Effect.context<never>(), ClockView.Machine)
@@ -326,13 +344,82 @@ effect function openPrepared(ticket: number) {
   if (place !== undefined) try carriedOut(held.value, inTab(held.value.handoff, navigated(ticket, place, savedNote(held.value.handoff))))
 }
 
+schema BrowserSelection {
+  readonly id: Schema.NonEmptyString
+  readonly revision: Schema.NonEmptyString
+  readonly navigation?: Schema.NonEmptyString
+}
+schema BrowserSubaction { readonly subaction: "back" | "forward" | "reload" }
+schema BrowserCommandParams {
+  readonly command: BrowserSubaction
+  readonly selection?: BrowserSelection
+}
+schema ViewInteract {
+  readonly type: "view:interact"
+  readonly installationId: Schema.NonEmptyString
+  readonly viewId: "browser"
+  readonly viewType: "gui"
+  readonly capability: "browser-command"
+  readonly params: Schema.Unknown
+  readonly requestId: Schema.NonEmptyString
+}
+const interactOf = Schema.decodeUnknownOption(ViewInteract)
+const browserCommandOf = Schema.decodeUnknownOption(BrowserCommandParams)
+
+effect function runBrowserInteract(clientId: string, raw: unknown) {
+  const frame = Option.getOrUndefined(interactOf(raw))
+  if (frame === undefined) return
+  const binding: Binding = {
+    requestId: frame.requestId,
+    clientId,
+    viewId: frame.viewId,
+    viewType: frame.viewType,
+    installationId: frame.installationId,
+  }
+  const claim = ask(Agent, HttpClientRequest.post("/api/views/interact-claim") |> HttpClientRequest.bodyJsonUnsafe(%, binding), Claimed) catch () => undefined
+  if (claim === undefined) return
+  const parsed = Option.getOrUndefined(browserCommandOf(frame.params))
+  const outcome: AgentBrowserReply = parsed === undefined
+    ? { ok: false, code: "UNSUPPORTED", message: "This mounted browser supports back, forward and reload without server tab IDs" }
+    : try (try AgentPages).history({ subaction: parsed.command.subaction, ...(parsed.selection === undefined ? {} : { selection: parsed.selection }) })
+  try ignore(ask(Agent, HttpClientRequest.post("/api/views/interact-result") |> HttpClientRequest.bodyJsonUnsafe(%, { ...binding, claimId: claim.claimId, success: true, result: outcome }), Answered))
+}
+
+const browserCommands = started(effect {
+  const agent = try Agent
+  const shell = try Shell
+  const device = try Device
+  const views = try Views
+  const onBrowser = Stream.map(shell.changes, (state) => showing(state, "Browser"))
+  const visible = Stream.concat(Stream.fromEffect(device.showing()), device.visible)
+  const initialStatus = agent.life.status() catch () => ({ available: false, state: "stopped" as const, epoch: 0, requestBodyLimit: 0 })
+  const running = Stream.map(
+    Stream.concat(Stream.succeed(initialStatus), Stream.catch(agent.life.changes, () => Stream.empty)),
+    (status) => status.state === "running",
+  )
+  const active = Stream.changes(Stream.map(
+    Stream.zipLatestAll(onBrowser, visible, running),
+    ([browserShown, front, ready]) => browserShown && front && ready && currentSurface().mode !== "overlay",
+  ))
+  try Stream.runDrain(Stream.switchMap(active, (listening) =>
+    listening
+      ? Stream.mapEffect(
+        Stream.catch(agent.feed("view", views.clientId), () => Stream.empty),
+        (frame) => contained(runBrowserInteract(views.clientId, frame), "running a Browser view command"),
+      )
+      : Stream.empty,
+  ))
+}, "listening for Browser view commands")
+
 // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"
 /** Each typed reply that completes has what it prepared for this screen carried out once, to its end, whatever the turn does next. */
-export const carried = started(effect {
+const carriedViews = started(effect {
   const conversation = try Conversation.Machine
   const complete = Stream.filter(conversation.changes, (c) => c.turn.reply === "Complete")
   try Stream.runForEach(Stream.changesWith(complete, (a, b) => a.turn.send.id === b.turn.send.id), (c) => contained(openPrepared(c.turn.send.id), "opening what a reply prepared"))
 }, "opening what a reply prepared")
+
+export const carried = together(carriedViews, browserCommands)
 
 // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"
 /** Carry out the completed reply's prepared view, or show the page it asked for on the Browser's card, through the spoken turn's own navigation claim. */

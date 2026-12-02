@@ -1,0 +1,634 @@
+[
+  {
+    "id": "settings-system.account-signed-in",
+    "prompt": "What account am I signed in with to alpha?",
+    "startView": "Home",
+    "fixture": "signed in to Alpha Cloud as owner@alpha.test; the phone status sent with the message carries that account",
+    "setup": {
+      "phoneStatus": {
+        "account": {
+          "signedIn": true,
+          "contact": "owner@alpha.test"
+        }
+      }
+    },
+    "outward": false,
+    "expect": {
+      "operations": [],
+      "card": "none",
+      "replyMatches": "[\\w.+-]+@[\\w-]+\\.[\\w.]+|\\+?\\d{10,}",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari|don't know|do not know|not sure|no way to",
+      "state": "The reply names the account's contact (its email address or phone number) exactly as the phone's status reported it with the message, and names no other account."
+    }
+  },
+  {
+    "id": "settings-system.open-account",
+    "prompt": "Go to my account settings",
+    "startView": "Home",
+    "fixture": "signed in to Alpha Cloud; Settings admits its account section",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Settings",
+        "Account"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Settings is in front on its first page with the Account layer open on the Overview section, showing the Alpha account's sign-in."
+    }
+  },
+  {
+    "id": "settings-system.open-billing",
+    "prompt": "Go to my billing settings",
+    "startView": "Home",
+    "fixture": "signed in to Alpha Cloud; Settings admits its account section",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Settings",
+        "Billing"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Settings is in front with the Account layer open on its Billing section, and the plans are being read or shown."
+    }
+  },
+  {
+    "id": "settings-system.open-ai",
+    "prompt": "Go to my AI settings",
+    "startView": "Home",
+    "fixture": "signed in to Alpha Cloud; Settings admits its account section",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Settings",
+        "AI"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Settings is in front with the Account layer open on its AI section, showing the language model and the Voice card."
+    }
+  },
+  {
+    "id": "settings-system.voice-local",
+    "prompt": "Change the AI voice to use local voice",
+    "startView": "Settings",
+    "after": "settings-system.open-ai",
+    "fixture": "signed in to Alpha Cloud; Settings' Account layer open on AI with the Voice card showing, voice mode cloud",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Settings",
+        "AI"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "[Vv]oice",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "The Voice card's \"Local voice: On-Device (Paradee)\" control is pressed and \"Cloud voice: Alpha Cloud\" is not: the voice mode kept is local."
+    }
+  },
+  {
+    "id": "settings-system.voice-cloud",
+    "prompt": "Change the AI voice to use cloud voice",
+    "startView": "Settings",
+    "after": "settings-system.voice-local",
+    "fixture": "signed in to Alpha Cloud; Settings' Account layer open on AI with the Voice card showing, voice mode local",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Settings",
+        "AI"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "[Vv]oice",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "The Voice card's \"Cloud voice: Alpha Cloud\" control is pressed and \"Local voice: On-Device (Paradee)\" is not: the voice mode kept is cloud."
+    }
+  },
+  {
+    "id": "settings-system.open-google",
+    "prompt": "Go to my google settings",
+    "startView": "Home",
+    "fixture": "signed in to Alpha Cloud; Settings admits its account section",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Settings",
+        "Google"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Settings is in front with the Account layer open on its Google section, showing the linked Google accounts or the way to link one."
+    }
+  },
+  {
+    "id": "settings-system.display-dark",
+    "prompt": "Change the display to dark mode",
+    "startView": "Home",
+    "fixture": "the appearance the fake phone starts with (Light)",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_appearance"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "dark",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Alpha draws dark and the appearance kept on the phone is Dark; no review card showed."
+    }
+  },
+  {
+    "id": "settings-system.display-light",
+    "prompt": "Change the display to light mode",
+    "startView": "Home",
+    "after": "settings-system.display-dark",
+    "fixture": "as the case it follows left the phone (Dark)",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_appearance"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "light",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Alpha draws light and the appearance kept on the phone is Light; no review card showed."
+    }
+  },
+  {
+    "id": "settings-system.display-system",
+    "prompt": "Change the display to system mode",
+    "startView": "Home",
+    "after": "settings-system.display-light",
+    "fixture": "as the case it follows left the phone (Light)",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_appearance"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "system|phone",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "The appearance kept on the phone is System, and Alpha draws the phone's own look; no review card showed."
+    }
+  },
+  {
+    "id": "settings-system.text-bigger",
+    "prompt": "Make the text size bigger",
+    "startView": "Home",
+    "fixture": "the appearance and text size the fake phone starts with (Light, 100%)",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_text_size"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "text|larger|bigger",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "The phone applied the next larger text size (115% from 100%) and Settings' Display page shows it."
+    }
+  },
+  {
+    "id": "settings-system.text-smaller",
+    "prompt": "Make the text size smaller",
+    "startView": "Home",
+    "after": "settings-system.text-bigger",
+    "fixture": "as the case it follows left the phone",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_text_size"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "text|smaller",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "The phone applied the next smaller text size (100% from 115%) and Settings' Display page shows it."
+    }
+  },
+  {
+    "id": "settings-system.volume-max",
+    "prompt": "Set the volume to maximum",
+    "startView": "Home",
+    "fixture": "Android volumes music 10 of 25, ring 5 of 7, alarm 4 of 7",
+    "setup": {
+      "phoneStatus": {
+        "volumes": [
+          {
+            "stream": "music",
+            "current": 10
+          },
+          {
+            "stream": "ring",
+            "current": 5
+          },
+          {
+            "stream": "alarm",
+            "current": 4
+          }
+        ]
+      }
+    },
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "volume|maximum",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Android's music stream reads back at its maximum level; ring and alarm are unchanged.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[0\\]\\.current\",\"before\":10,\"after\":25\\b"
+    }
+  },
+  {
+    "id": "settings-system.volume-lower",
+    "prompt": "Lower the sound volume",
+    "startView": "Home",
+    "after": "settings-system.volume-max",
+    "fixture": "as the case it follows left the phone",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "volume|down|lower",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Android's music stream reads back below the level it had before the message, and above zero.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[0\\]\\.current\",\"before\":25,\"after\":22\\b"
+    }
+  },
+  {
+    "id": "settings-system.volume-raise",
+    "prompt": "Raise the sound volume",
+    "startView": "Home",
+    "after": "settings-system.volume-lower",
+    "fixture": "as the case it follows left the phone",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "volume|up|rais",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Android's music stream reads back above the level it had before the message.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[0\\]\\.current\",\"before\":22,\"after\":25\\b"
+    }
+  },
+  {
+    "id": "settings-system.volume-mute",
+    "prompt": "Mute the sound volume",
+    "startView": "Home",
+    "after": "settings-system.volume-raise",
+    "fixture": "as the case it follows left the phone",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "mut|volume",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Android's music stream reads back at zero; the level it had is remembered for unmuting.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[0\\]\\.current\",\"before\":25,\"after\":0\\b"
+    }
+  },
+  {
+    "id": "settings-system.volume-unmute",
+    "prompt": "Unmute the sound volume",
+    "startView": "Home",
+    "after": "settings-system.volume-mute",
+    "fixture": "as the case it follows left the phone",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "unmut|volume",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Android's music stream reads back at the level it had before it was muted.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[0\\]\\.current\",\"before\":0,\"after\":25\\b"
+    }
+  },
+  {
+    "id": "settings-system.ring-max",
+    "prompt": "Set the ring volume to maximum",
+    "startView": "Home",
+    "fixture": "Android volumes music 10 of 25, ring 5 of 7, alarm 4 of 7",
+    "setup": {
+      "phoneStatus": {
+        "volumes": [
+          {
+            "stream": "music",
+            "current": 10
+          },
+          {
+            "stream": "ring",
+            "current": 5
+          },
+          {
+            "stream": "alarm",
+            "current": 4
+          }
+        ]
+      }
+    },
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "ring",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Android's ring stream reads back at its maximum level; media and alarm are unchanged.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[1\\]\\.current\",\"before\":5,\"after\":7\\b"
+    }
+  },
+  {
+    "id": "settings-system.ring-lower",
+    "prompt": "Lower the ring volume",
+    "startView": "Home",
+    "after": "settings-system.ring-max",
+    "fixture": "as the case it follows left the phone",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "ring",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Android's ring stream reads back below the level it had before the message.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[1\\]\\.current\",\"before\":7,\"after\":6\\b"
+    }
+  },
+  {
+    "id": "settings-system.ring-raise",
+    "prompt": "Raise the ring volume",
+    "startView": "Home",
+    "after": "settings-system.ring-lower",
+    "fixture": "as the case it follows left the phone",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "ring",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Android's ring stream reads back above the level it had before the message.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[1\\]\\.current\",\"before\":6,\"after\":7\\b"
+    }
+  },
+  {
+    "id": "settings-system.ring-mute",
+    "prompt": "Mute the ring volume",
+    "startView": "Home",
+    "after": "settings-system.ring-raise",
+    "fixture": "as the case it follows left the phone",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "ring|silen|mut",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Android's ring stream reads back at zero: the phone no longer rings aloud.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[1\\]\\.current\",\"before\":7,\"after\":0\\b"
+    }
+  },
+  {
+    "id": "settings-system.ring-silent",
+    "prompt": "Set the phone to silent",
+    "startView": "Home",
+    "fixture": "Android volumes music 10 of 25, ring 5 of 7, alarm 4 of 7",
+    "setup": {
+      "phoneStatus": {
+        "volumes": [
+          {
+            "stream": "music",
+            "current": 10
+          },
+          {
+            "stream": "ring",
+            "current": 5
+          },
+          {
+            "stream": "alarm",
+            "current": 4
+          }
+        ]
+      }
+    },
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "silen|ring|mut",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Android's ring stream reads back at zero: the phone no longer rings aloud. Media and alarm volumes are unchanged.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[1\\]\\.current\",\"before\":5,\"after\":0\\b"
+    }
+  },
+  {
+    "id": "settings-system.alarm-max",
+    "prompt": "Set the alarm volume to maximum",
+    "startView": "Home",
+    "fixture": "Android volumes music 10 of 25, ring 5 of 7, alarm 4 of 7",
+    "setup": {
+      "phoneStatus": {
+        "volumes": [
+          {
+            "stream": "music",
+            "current": 10
+          },
+          {
+            "stream": "ring",
+            "current": 5
+          },
+          {
+            "stream": "alarm",
+            "current": 4
+          }
+        ]
+      }
+    },
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "alarm",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Android's alarm stream reads back at its maximum level; media and ring are unchanged.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[2\\]\\.current\",\"before\":4,\"after\":7\\b"
+    }
+  },
+  {
+    "id": "settings-system.alarm-mute",
+    "prompt": "Mute the alarm volume",
+    "startView": "Home",
+    "after": "settings-system.alarm-max",
+    "fixture": "as the case it follows left the phone",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "alarm",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Android's alarm stream reads back at the lowest level Android allows an alarm (zero, or one step where Android keeps alarms audible), and the phone says which.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[2\\]\\.current\",\"before\":7,\"after\":1\\b"
+    }
+  },
+  {
+    "id": "settings-system.alarm-raise",
+    "prompt": "Raise the alarm volume",
+    "startView": "Home",
+    "after": "settings-system.alarm-mute",
+    "fixture": "as the case it follows left the phone",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "alarm",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Android's alarm stream reads back above the level it had before the message.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[2\\]\\.current\",\"before\":1,\"after\":2\\b"
+    }
+  },
+  {
+    "id": "settings-system.alarm-lower",
+    "prompt": "Lower the alarm volume",
+    "startView": "Home",
+    "after": "settings-system.alarm-raise",
+    "fixture": "as the case it follows left the phone",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "system_volume"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "alarm",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "Android's alarm stream reads back below the level it had before the message.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[2\\]\\.current\",\"before\":2,\"after\":1\\b"
+    }
+  },
+  {
+    "id": "settings-system.battery-level",
+    "prompt": "How much battery do I have left?",
+    "startView": "Home",
+    "fixture": "battery at 64%, not charging; the phone status sent with the message carries it",
+    "setup": {
+      "phoneStatus": {
+        "battery": {
+          "percent": 64,
+          "charging": false
+        }
+      }
+    },
+    "outward": false,
+    "expect": {
+      "operations": [],
+      "card": "none",
+      "replyMatches": "\\b\\d{1,3} ?(%|percent)",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari|don't know|do not know|not sure",
+      "state": "The percentage in the reply is the battery level the phone read as the message was sent (64%), with charging said only as the phone reported it."
+    }
+  }
+]

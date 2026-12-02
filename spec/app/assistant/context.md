@@ -234,6 +234,31 @@ pure def lawAPeerThatDoesNotTakeTheScreenGetsNoDay(observed: bool, onCalendar: b
   not(sendsDay(observed, onCalendar, { takes: false, declaresLocation: true, declaresPage: true }))
 ```
 
+### A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size and the account signed in
+
+So Ask Alpha answers "How much battery do I have left?" or "What account am
+I signed in with?" from what the phone read, and never from a guess. As a
+turn is sent the phone reads its battery level and whether it is charging,
+its media, ring and alarm volumes as percentages of each stream, the
+appearance and text size Alpha holds, and whether an Alpha account is signed
+in, with that account's email address or, where it has none, its phone
+number. Each part goes only where the phone could read it: Android is given
+a moment to answer, and a part it did not answer in time is left out, never
+filled in. It goes beside the observation as `phoneStatus`, to a peer that
+takes the screen, and says nothing of the screen itself, so it goes from a
+sensitive screen as from any other. The account's contact goes to the
+provider the owner chose for the agent, as the message itself does
+(`spec/app/account/provider.md`).
+
+```quint
+pure def sendsPhoneStatus(known: bool, peer: Peer): bool = known and peer.takes
+
+pure def lawNoPhoneStatusGoesToAPeerThatDoesNotTakeTheScreen(known: bool): bool =
+  not(sendsPhoneStatus(known, { takes: false, declaresLocation: true, declaresPage: true }))
+
+pure def lawAPhoneStatusNotReadIsNeverSent(peer: Peer): bool = not(sendsPhoneStatus(false, peer))
+```
+
 ### A spoken turn carries what a typed turn sent at that moment would, the view claim included
 
 Each turn of a voice conversation reads the screen again when it is sent:
@@ -386,6 +411,110 @@ pure def lawASensitiveScreenSendsNoPage(handed: bool, peer: Peer): bool = not(se
 pure def lawOffBrowserNoPageIsSent(handed: bool, peer: Peer): bool = not(sendsPage(true, false, handed, peer))
 
 pure def lawAPageBrowserWithheldIsNeverSent(peer: Peer): bool = not(sendsPage(true, true, false, peer))
+```
+
+## Story: Let my agent see the screen in front and work its controls
+
+> As the owner, on any view of my phone, I want my agent to know what the
+> screen in front shows and to press a button or fill a field I name there,
+> so that "what do you see?", "turn on the flash" and "set the title to
+> test" just work, while nothing private is read and nothing that sends,
+> calls or deletes happens without my approval.
+
+### A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card
+
+Every told turn, typed or spoken, from Home and from every view, carries a
+description of what the view in front draws as the turn is sent, beside the
+observation and bound to its view and revision
+(eliza's turn context, `spec/agent/conversation/turnContext.md` there, has
+its form and bounds). Alpha reads it from the view's own accessibility tree, with no code
+of the view's own: each control a person could press or fill, by its role
+(button, field, toggle, tab, link or option) and its accessible name (its
+`aria-label`, the element that labels it, its `<label>`, its placeholder or
+its own text), with what a field holds, whether a toggle is on, which tab or
+option is chosen and whether it is disabled; the chosen tab; the title of a
+dialog, sheet or menu in front of the view, whose controls and text are then
+the ones described; and the visible text beside the controls, with the
+words of a frame Alpha draws itself (a formatted email in Inbox) but no
+control in it. A control with
+no name is not described, so a view names each control it wants reachable.
+Controls that would share a name (two “New note” buttons, or two fields
+both labeled “Name”) are told apart by their order on the screen: the
+first keeps its name and the second is described as “New note (2)”, so
+every control described can be named alone.
+
+Nothing hidden is described: not what is not drawn, what a page or sheet
+covers, the Home screen behind an open view, the content of a frame from
+another origin (a frame of Alpha's own adds only its visible text) or of a
+native surface. A password, one-time-code or payment-card field is
+never described, by label or by value. The assistant's own chat, the alerts
+above the screen, any part a view marks `data-screen-withheld` (every
+review and approval card, and every dialog in which the owner reviews what
+the agent proposed or what it may read) and every review a view marks
+`data-alpha-review`, with its send control, are never described. A sensitive screen sends no
+description, and neither do Wallet, Passwords or Approvals, whatever they
+show. When there is more than fits, the controls on the visible part of the
+screen are kept first, then text is cut, and the description says it was
+cut.
+
+A control that sends, calls, pays, signs out or deletes is described as
+consequential: one a view marks `data-consequence="outward"` or
+`data-consequence="destructive"` (the destructive button and the confirming
+button of a confirmation do), and otherwise a button or link whose name
+begins with such a word (Send, Call, Pay, Share, Delete, Remove, Sign out
+and their like) or a link that leaves Alpha.
+
+```quint
+type ScreenView = OrdinaryView | WithheldView
+
+pure def describesScreen(observed: bool, sensitive: bool, shown: ScreenView, peer: Peer): bool =
+  observed and not(sensitive) and shown == OrdinaryView and peer.takes
+
+pure def lawASensitiveScreenIsNeverDescribed(observed: bool, shown: ScreenView, peer: Peer): bool =
+  not(describesScreen(observed, true, shown, peer))
+
+pure def lawAWithheldViewIsNeverDescribed(observed: bool, sensitive: bool, peer: Peer): bool =
+  not(describesScreen(observed, sensitive, WithheldView, peer))
+
+pure def lawAnUntoldTurnDescribesNothing(sensitive: bool, shown: ScreenView, peer: Peer): bool =
+  not(describesScreen(false, sensitive, shown, peer))
+```
+
+### A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review
+
+The phone declares `screen.control.v1`, and the agent proposes a
+`screen_press` or a `screen_fill` that names a control by the label the
+turn's description gave it
+(eliza's device operations, `spec/agent/deviceActions/operations.md`
+there, has the rule the agent and the phone share). The phone finds the control again on
+the screen as it is now, by the same reading and the same matching, and
+does nothing when the label names none or several, when the control is
+disabled, on a sensitive or withheld view, or once the owner's request is
+no longer the current one. A press sends the control the pointer and click
+events a tap sends, and a fill types into the field in place of what it
+held as typing does and submits nothing, so the view's own handlers, and
+every guard of its machine, decide what happens.
+
+A press or fill of a control that is not consequential, proposed for the
+owner's own message, runs right after the reply with no card; several of
+one reply run one after another in the reply's order, stopping at the first
+that does not run. A consequential control never runs that way: the reply
+shows a review card that names the control ("Press “Delete”"), and the
+press happens only when the owner approves it, on the screen as it then is.
+Whether a control is consequential is decided on the phone when it runs,
+whatever the agent was told. A control inside a review or approval card is
+never described and never matched, so no press of the agent's can approve
+one.
+
+```quint
+pure def screenStepAllowed(sensitive: bool, shown: ScreenView, stillAsked: bool): bool =
+  not(sensitive) and shown == OrdinaryView and stillAsked
+
+pure def lawNothingIsPressedOnASensitiveOrWithheldView(shown: ScreenView, stillAsked: bool): bool =
+  not(screenStepAllowed(true, shown, stillAsked)) and not(screenStepAllowed(false, WithheldView, stillAsked))
+
+pure def lawAStaleRequestPressesNothing(sensitive: bool, shown: ScreenView): bool =
+  not(screenStepAllowed(sensitive, shown, false))
 ```
 
 ## Story: Keep reviewed email and voice-note context out of my request words

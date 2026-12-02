@@ -15,12 +15,14 @@ export interface CameraScene {
   volumeShutter: boolean;
   readonly photos: PhotoCaptureOptions[];
   readonly modes: string[];
+  /** Each flash setting Camera wrote, in order. */
+  readonly flashes: string[];
   readonly focus: Array<{ x: number; y: number }>;
   readonly savedVideos: string[];
 }
 
 export const cameraScene = (): CameraScene => ({
-  permission: "granted", microphone: "granted", preview: undefined, startGate: Promise.resolve(), volumeShutter: false, photos: [], modes: [], focus: [], savedVideos: [],
+  permission: "granted", microphone: "granted", preview: undefined, startGate: Promise.resolve(), volumeShutter: false, photos: [], modes: [], flashes: [], focus: [], savedVideos: [],
 });
 
 /** The native key interceptor records the latest setting sent by Camera. */
@@ -126,6 +128,7 @@ export function elizaCamera(world: CameraScene): Faked {
     getSettings: () => Promise.resolve({ settings }),
     setSettings: ({ settings: update }) => {
       Object.assign(settings, update);
+      if (update.flash !== undefined) world.flashes.push(update.flash);
       return Promise.resolve();
     },
     setZoom: ({ zoom }) => {

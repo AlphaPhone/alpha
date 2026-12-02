@@ -1,0 +1,102 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { scheduler } from "node:timers/promises";
+import { record, text } from "./device-data.ts";
+
+/** What the lever reads of its running services (`packages/eliza-harness/src/qa.ts`, `QaServices`). */
+export interface RunningServices {
+  readonly file: string;
+  readonly pid: number;
+  readonly control: string;
+  readonly token: string;
+  readonly model: string;
+  readonly modelLog: string;
+  readonly built: string;
+  readonly startedAt: number;
+  /** Whether this call started them, and how long that took. */
+  readonly startedMs?: number;
+}
+
+/** Where this worktree's QA services keep their state, and each run its records: outside the repository. */
+export const stateOf = (root: string) => path.join(os.homedir(), ".cache/alpha/qa", createHash("sha256").update(fs.realpathSync(root)).digest("hex").slice(0, 12));
+
+const mtime = (file: string) => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+
+/** What the services are started on: eliza's cloud build, the harness that starts them, and the model they talk to. A run that finds another restarts them. */
+function builtFrom(root: string): string {
+  const harness = path.join(root, "packages/eliza-harness/src");
+  const sources = fs.readdirSync(harness).filter((name) => name.endsWith(".ts")).map((name) => mtime(path.join(harness, name)));
+  return [mtime(path.join(fs.realpathSync(path.join(root, ".eliza")), "packages/cloud-worker/dist/src/main.js")), Math.max(0, ...sources), process.env.ALPHA_DEV_MODEL ?? ""].join("|");
+}
+
+function read(file: string): RunningServices | undefined {
+  if (!fs.existsSync(file)) return undefined;
+  const told = record(JSON.parse(fs.readFileSync(file, "utf8")));
+  const pid = typeof told.pid === "number" ? told.pid : 0;
+  return { file, pid, control: text(told.control), token: text(told.token), model: text(told.model), modelLog: text(told.modelLog), built: text(told.built), startedAt: typeof told.startedAt === "number" ? told.startedAt : 0 };
+}
+
+async function asked(services: RunningServices, method: string, route: string): Promise<boolean> {
+  try {
+    const answer = await fetch(`${services.control}${route}`, { method, headers: { authorization: `Bearer ${services.token}` }, signal: AbortSignal.timeout(5_000) });
+    return answer.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** The services of this worktree if they are running and answer. */
+export async function runningServices(root: string): Promise<RunningServices | undefined> {
+  const found = read(path.join(stateOf(root), "services.json"));
+  return found !== undefined && await asked(found, "GET", "/health") ? found : undefined;
+}
+
+/** Stop this worktree's services, and say whether any were running. */
+export async function stopServices(root: string): Promise<boolean> {
+  const found = await runningServices(root);
+  if (found === undefined) return false;
+  await asked(found, "POST", "/stop");
+  for (let waited = 0; waited < 100 && fs.existsSync(found.file); waited += 1) await scheduler.wait(200);
+  return true;
+}
+
+/**
+ * The services a run uses, started where they are not running or were started on another build: eliza's cloud with one
+ * funded owner over the real model `ALPHA_DEV_MODEL` names, or the scripted one, kept running between runs so a rerun
+ * starts in seconds. They stop by themselves after 45 idle minutes.
+ */
+export async function ensureServices(root: string, said: (line: string) => void): Promise<RunningServices> {
+  const state = stateOf(root);
+  const built = builtFrom(root);
+  const found = await runningServices(root);
+  if (found !== undefined && found.built === built) return found;
+  if (found !== undefined) {
+    said("[qa] the services were started on another build: restarting them");
+    await stopServices(root);
+  }
+  const started = Date.now();
+  said(`[qa] starting the services (eliza's cloud, model ${process.env.ALPHA_DEV_MODEL ?? "scripted"}): about a minute`);
+  fs.mkdirSync(path.dirname(state), { recursive: true });
+  const log = `${state}.log`;
+  const file = path.join(state, "services.json");
+  for (let attempt = 1; ; attempt += 1) {
+    const out = fs.openSync(log, "w");
+    const child = spawn(process.execPath, [path.join(root, "packages/eliza-harness/src/qa.ts")], {
+      cwd: root, detached: true, stdio: ["ignore", out, out], env: { ...process.env, ALPHA_QA_STATE: state, ALPHA_QA_BUILT: built },
+    });
+    child.unref();
+    fs.closeSync(out);
+    while (child.exitCode === null) {
+      await scheduler.wait(500);
+      const ready = read(file);
+      if (ready !== undefined && ready.pid === child.pid && await asked(ready, "GET", "/health")) return { ...ready, startedMs: Date.now() - started };
+      if (Date.now() - started > 420_000) throw new Error(`the QA services did not start in 7 minutes: see ${log}`);
+    }
+    const why = fs.readFileSync(log, "utf8").split("\n").filter((line) => /Error|error/u.test(line)).slice(0, 3).join(" | ").slice(0, 600);
+    if (attempt === 2) throw new Error(`the QA services stopped while starting, twice (${child.exitCode}): ${why}; see ${log}`);
+    said(`[qa] the services stopped while starting (${why.slice(0, 200)}): starting them once more`);
+  }
+}

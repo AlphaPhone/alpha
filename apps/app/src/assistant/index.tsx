@@ -6,6 +6,7 @@ import { useMachine as useComposer } from "../../gen/app__assistant__composer.re
 import { enabled as composerAllows } from "../../gen/app__assistant__composer.ts";
 import { useMachine as useInbox } from "../../gen/app__inbox.react.ts";
 import { useMachine as useDrafts } from "../../gen/app__inbox__drafts.react.ts";
+import { free as draftsFree } from "../../gen/app__inbox__drafts.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import { Machine as Voice, type Voice as VoiceState } from "../../gen/app__voice.effect.vibe";
 import { useMachine as useVoice } from "../../gen/app__voice.react.ts";
@@ -29,6 +30,7 @@ import type { MessageActions } from "./history.tsx";
 import { assistantBack, assisting, spokenScreen } from "./assistant.vibe";
 import { copyMessage, emailDestination, emailMessage } from "./message-actions.vibe";
 import { dictate } from "./dictation.vibe";
+import { openingHandedDrafts } from "../inbox/handed-drafts.vibe";
 import { aloud, readTranscript, stopMessage } from "./read-aloud.vibe";
 import { beginTalk, commsVoicePanel, overlayEvents, spokenReviewNotice, talkFromComms } from "./voice-entry.vibe";
 
@@ -37,6 +39,15 @@ const editAny = { type: "edit", blank: false, long: false } as const;
 /** Whether the owner may write in the composer now: dictation writes there too. */
 const composerFree = (writing: ReturnType<typeof useComposer>["state"]) => writing !== undefined && writing.away === "Free" && composerAllows(writing, editAny);
 const telecomOf = (phone: ReturnType<typeof usePhone>["state"]) => phone?.telecom;
+type Mailbox = ReturnType<typeof useInbox>["state"];
+type Letters = ReturnType<typeof useDrafts>["state"];
+const whole = <T,>(state: T) => state;
+/** Whether two mailboxes read the same to `emailDestination`: the fields it reads, so a read or a page of mail draws nothing here. */
+const sameMailbox = (a: Mailbox, b: Mailbox) => a === b || (a !== undefined && b !== undefined && a.signedIn === b.signedIn
+  && a.accounts.status === b.accounts.status && a.failure === b.failure && a.selected.account === b.selected.account && a.connected === b.connected);
+/** Whether two Inbox composers read the same to `emailDestination`: the fields it reads, so typing in Inbox draws nothing here. */
+const sameLetters = (a: Letters, b: Letters) => a === b || (a !== undefined && b !== undefined && a.open === b.open
+  && a.letter.account === b.letter.account && a.letter.id === b.letter.id && a.session === b.session && draftsFree(a) === draftsFree(b));
 const speakerSeen = (speaker: ReturnType<typeof useSpeaker>["state"]) => speaker === undefined ? undefined : {
   stage: speaker.stage, retiring: speaker.retiring, latched: speaker.latched, text: speaker.text, item: speaker.item, ticket: speaker.ticket, reading: reading(speaker),
 };
@@ -44,14 +55,14 @@ const speakerSeen = (speaker: ReturnType<typeof useSpeaker>["state"]) => speaker
 const ShownAssistant = memo(Assistant);
 
 const screens = together(
-  assisting, voiceArea, voiceReported("assistant"), aloud, talkFromComms, commsVoicePanel, spokenScreen, spokenReviewNotice, overlayEvents, interimLiveness,
+  assisting, voiceArea, voiceReported("assistant"), aloud, talkFromComms, commsVoicePanel, spokenScreen, spokenReviewNotice, overlayEvents, interimLiveness, openingHandedDrafts,
   following(Voice, voiceOwnsComposer, Dock, (on) => ({ type: "voicing", on, now: untimed } as const)),
   applying(Voice, voiceOwnsComposer, keyboardVoice),
 );
 
 /** The conversation with Talk, the system clipboard and Inbox's current review destination. */
 function LiveAssistant({ runtime, alpha }: Shown<Layer.Success<typeof screens> | Resident>) {
-  const destination = emailDestination(useInbox(runtime).state, useDrafts(runtime).state);
+  const destination = emailDestination(useInbox(runtime, whole, sameMailbox).state, useDrafts(runtime, whole, sameLetters).state);
   const voice = useVoice(runtime);
   const speaker = useSpeaker(runtime, speakerSeen, shallow).state;
   const writable = useComposer(runtime, composerFree).state;

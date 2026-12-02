@@ -1,5 +1,6 @@
 import { defineCommand } from "../../runner.ts";
 import { type ChannelKind, runVerifyChannel } from "./channel.ts";
+import { runOtaDevice } from "./device.ts";
 import { runOtaDoctor } from "./doctor.ts";
 import { type E2eMode, runEmulatorE2e } from "./emulator.ts";
 
@@ -15,11 +16,11 @@ function parseE2eMode(value: string | undefined): E2eMode | undefined {
   return undefined;
 }
 
-/** Operational OTA verification commands: doctor, verify-channel, and emulator-e2e. */
+/** Operational OTA verification commands: doctor, verify-channel, device, and emulator-e2e. */
 export const otaCommand = defineCommand({
   name: "ota",
-  summary: "Audit OTA config, verify live channels, and run emulator OTA E2E checks",
-  usage: "pnpm cli ota <doctor|verify-channel|emulator-e2e> [options] [--json]",
+  summary: "Audit OTA config, verify live channels, say whether a connected phone can take them, and run emulator OTA E2E checks",
+  usage: "pnpm cli ota <doctor|verify-channel|device|emulator-e2e> [options] [--json]",
   flags: {
     kind: {
       kind: "string",
@@ -43,7 +44,7 @@ export const otaCommand = defineCommand({
     },
     serial: {
       kind: "string",
-      description: "Connected adb serial for emulator-e2e",
+      description: "Connected adb serial for device and emulator-e2e",
     },
     "v1-apk": {
       kind: "string",
@@ -59,7 +60,7 @@ export const otaCommand = defineCommand({
     },
     mode: {
       kind: "string",
-      description: "Emulator E2E scenario mode: silent, background, prompt, negative, or all (default: all)",
+      description: "Emulator E2E scenario mode: silent, background, prompt (background cache, then Android's own ending in front), negative, or all (default: all)",
     },
   },
   run: async ({ flags, positionals }, ctx) => {
@@ -106,6 +107,17 @@ export const otaCommand = defineCommand({
         }
         return { ok: true, data: result, lines };
       }
+      case "device": {
+        const report = await runOtaDevice({ rootDir: ctx.rootDir, serial: flags.serial });
+        const lines = [
+          `[${report.launcher.standing.toUpperCase()}] launcher: ${report.launcher.summary}`,
+          `[${report.os.standing.toUpperCase()}] os: ${report.os.summary}`,
+        ];
+        if (!report.ok) {
+          return { ok: false, message: `${report.serial} cannot take what the update channels serve.\n${lines.join("\n")}`, data: report };
+        }
+        return { ok: true, data: report, lines };
+      }
       case "emulator-e2e": {
         const mode = parseE2eMode(flags.mode);
         if (!mode) {
@@ -129,7 +141,7 @@ export const otaCommand = defineCommand({
       default:
         return {
           ok: false,
-          message: `Unknown ota subcommand "${subcommand ?? ""}". Use doctor, verify-channel, or emulator-e2e.`,
+          message: `Unknown ota subcommand "${subcommand ?? ""}". Use doctor, verify-channel, device, or emulator-e2e.`,
           exitCode: 2,
         };
     }

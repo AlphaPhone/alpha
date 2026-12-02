@@ -71,7 +71,7 @@ export interface InboxScene {
   readonly receiptReads: string[];
   notices?: InboxNoticeScene;
   /** Google consent: the capabilities each initiate asked for, the return each named, and the pages opened. */
-  consent?: { authUrl: string; reauthRequired?: boolean; readonly requests: string[][]; readonly returns?: Array<string | undefined>; readonly opened: string[] };
+  consent?: { authUrl: string; readonly requests: string[][]; readonly returns?: Array<string | undefined>; readonly opened: string[] };
 }
 
 export interface InboxNoticeScene {
@@ -244,7 +244,7 @@ export function inboxRoutes(scene: InboxScene): Route[] {
     (request, url) => {
       const consent = scene.consent;
       if (request.method !== "POST" || url.pathname !== `${google}/connect/initiate` || consent === undefined) return;
-      if (request.headers.get("authorization") !== "Bearer signed-session") return refused(403, "session_required");
+      if (request.headers.get("authorization") !== "Bearer device-key") return refused(401, "authentication_required");
       return request.json().then(({ capabilities, redirectUrl }: { capabilities: string[]; redirectUrl?: string }) => {
         if (redirectUrl !== undefined && !connectReturn.test(redirectUrl)) return refused(400, "invalid_request");
         consent.requests.push(capabilities);

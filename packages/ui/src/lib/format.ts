@@ -21,13 +21,15 @@ const zone = (): string => `${new Date(2026, 0, 1).getTimezoneOffset()},${new Da
 
 /**
  * A date formatter for a locale and options, built the first time it is asked for: a formatter is costly to build, and
- * a list formats every row on every render. Where the options name no time zone, it shows the wall clock where the
- * phone is now, so a formatter built before the owner travelled shows the new zone's time: it formats in UTC, moved by
- * the phone's offset at that moment. @throws {never}
+ * a list formats every row on every render. Where neither the options nor their time style name a time zone, it shows
+ * the wall clock where the phone is now, so a formatter built before the owner travelled shows the new zone's time: it
+ * formats in UTC, moved by the phone's offset at that moment. A formatter that prints the zone's name, by `timeZoneName`
+ * or a long or full `timeStyle`, is built for the phone's zone instead, so it never names UTC for local time. @throws {never}
  */
 export function dateFormat(options: Intl.DateTimeFormatOptions, locale?: string): DateFormat {
   if (options.timeZone !== undefined) return cached(options, locale);
-  if (options.timeZoneName !== undefined) return cached(options, locale, zone());
+  const namesZone = options.timeZoneName !== undefined || options.timeStyle === "long" || options.timeStyle === "full";
+  if (namesZone) return cached(options, locale, zone());
   const utc = cached({ ...options, timeZone: "UTC" }, locale);
   return {
     format: (at) => {

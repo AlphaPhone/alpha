@@ -79,7 +79,7 @@ module held {
   }
 }
 import { type AppPermission, type PasswordProviderAction, filesOf, hostOf, locationOf, noticeHostOf, noticesOf, passwordsOf, photosOf, systemOf, wifiOf } from held
-export { type PasswordProviderAction, noticeHostOf, noticesOf, passwordsOf }
+export { type PasswordProviderAction, noticeHostOf, noticesOf, passwordsOf, systemOf }
 
 module web {
   /** The browser's own answer for `name`, or none where it has no such permission. */

@@ -1001,6 +1001,10 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await vi.waitFor(() => expect(visible("Morning brief")).toEqual(["Morning brief"]));
     expect(fromAreas.snapshot().flows.rows).toContainEqual({ title: "Morning brief", detail: "Enabled" });
 
+    const ticketBeforePrompt = (await readList()).list.ticket;
+    await askFlow("Summarize my day every day at 10pm", [{ action: "WORKFLOW", data: { automation: { id: "prompt-1", name: "Daily summary", kind: "scheduled prompt", on: true } } }]);
+    await until(alpha, area, Listing, (state) => state.list.ticket > ticketBeforePrompt && state.list.status === "Loaded");
+
     await drawn(() => ask.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goBack" }))));
     await until(alpha, ask, Shell, (state) => state.assistant === "Bar");
     await drawn(() => area.runPromise(Effect.flatMap(Listing, (machine) => machine.send({ type: "openAdd" }))));
@@ -1009,5 +1013,21 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await askFlow("Add hydration routine", [{ action: "OWNER_ROUTINES", data: { routineId: "routine-1" } }]);
     expect((await readList()).list.ticket).toBe(ticketInAdd);
     expect((await readList()).place.tag).toBe("ListingAdd");
+
+    await drawn(() => area.runPromise(Effect.flatMap(Listing, (machine) => machine.send({ type: "closePlace" }))));
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
+    await choose("Morning brief");
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingDetail");
+    await until(alpha, area, Definition, (state) => state.detail.status === "Loaded" && state.active);
+    await until(alpha, area, Runs, (state) => state.reading.status === "Loaded");
+
+    const detailBefore = (await area.runPromise(Effect.flatMap(Definition, (machine) => machine.get()))).detail.ticket;
+    const runsBefore = (await area.runPromise(Effect.flatMap(Runs, (machine) => machine.get()))).reading.ticket;
+    const brief = world.workflows.created.find((item) => item.id === "morning-brief")!;
+    world.workflows.created[world.workflows.created.indexOf(brief)] = { ...brief, versionId: "morning-brief-v2", name: "Morning digest", active: false };
+    await askFlow("Pause Morning brief", [{ action: "WORKFLOW", data: { workflow: { id: "morning-brief", name: "Morning digest", active: false } } }]);
+    await until(alpha, area, Definition, (state) => state.detail.ticket > detailBefore && state.detail.status === "Loaded" && !state.active);
+    await until(alpha, area, Runs, (state) => state.reading.ticket > runsBefore && state.reading.status === "Loaded");
+    expect((await readList()).place.tag).toBe("ListingDetail");
   });
 });

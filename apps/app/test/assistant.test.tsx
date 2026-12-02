@@ -12,7 +12,7 @@ import { Machine as Reply } from "../gen/app__assistant__reply.effect.vibe";
 import { Machine as Search } from "../gen/app__assistant__search.effect.vibe";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
-import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import type { Detent, Event as ShellEvent } from "../gen/app__shell.ts";
 import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
@@ -170,6 +170,7 @@ type Opened = Awaited<ReturnType<typeof openAssistant>>;
 /** Send `prompt` from the composer and wait until the agent's echo of it shows in the conversation. */
 async function sendTurn({ alpha, runtime }: Opened, prompt: string) {
   const before = (await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).turn.send.id;
+  await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
   write(prompt);
   await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text && !s.long);
   await press("Send");
@@ -346,6 +347,33 @@ it("Hear a brief acknowledgment and still get the whole answer: the replying dot
   await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete");
 });
 
+it('Let my agent see the screen in front and work its controls: a press my message asked for reaches Home\'s own control at once, with no card (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const world = { ...scene(), phone: true, image: true };
+  const review = textReview(world.notes.owner, "press-notes", { type: "screen_press", label: "Notes" });
+  world.telephony.textReview = review;
+  const { alpha } = await open(world, [...mounts, { at: "home", load: () => import("../src/home/index.tsx") }]);
+  const runtime = assistant.runtime(alpha);
+  await until(alpha, runtime, Composer, (s) => s.slot === "Open");
+  await until(alpha, runtime, Conversation, (s) => s.ready);
+  await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded");
+  await until(alpha, alpha.runtime, Shell, (s) => s.image);
+  world.ask.metadata = [];
+  world.ask.nextReplyChunks = ["Opening Notes."];
+  world.ask.nextActions = () => {
+    review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
+    return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
+  };
+  write("Press Notes");
+  await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
+  await press("Send");
+  // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": the turn named the tile the reply then pressed.
+  await vi.waitFor(() => expect((world.ask.metadata?.[0] as { screen?: { controls: ReadonlyArray<{ label: string }> } } | undefined)?.screen?.controls.map(({ label }) => label)).toContain("Notes"));
+  // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+  await vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes" })]), { timeout: 10_000 });
+  await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Notes"));
+  expect(document.querySelector("section[aria-label='Ask Alpha'] [data-screen-withheld]")).toBeNull();
+});
+
 it('Read aloud and New chat from here stay on every reply across chats (spec/app/assistant/chats.md, "Read aloud hands a message of Alpha\'s in the conversation showing to the voice area"; spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing")', async () => {
   const world = { ...scene(), phone: true };
   const opened = await openAssistant(world);
@@ -420,6 +448,9 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await until(alpha, runtime, Chats, (s) => s.page.status === "Loaded");
     // spec/app/assistant/index.md, "The agent is told the view, the time zone, the day only from Calendar, and whether something is selected"
     expect(world.ask.metadata).toMatchObject([{ observation: { view: "home", sensitive: false } }]);
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": Home's own controls are named, and the composer's Send is not.
+    const described = (world.ask.metadata[0] as { screen?: { view: string; revision: number; controls: ReadonlyArray<{ role: string; label: string }> } }).screen;
+    expect([described?.view, described?.controls.some(({ label }) => label === "Send" || label === "Message Alpha")]).toEqual(["home", false]);
     // spec/app/browser/reading.md, "Only the committed page of a normal tab in front, while Browser is the open screen and Browser page for Alpha is on, is ever handed over": a turn asked on Home takes no page.
     expect(world.ask.metadata[0]).not.toHaveProperty("browserPage");
     // spec/app/assistant/context.md, "The locator holds whether the owner allows it, the time last told, the last GPS fix and the last network answer, each read once under its ticket, and when each may be read again": a cold turn never waits for a fix, and starts one read behind it.
@@ -974,6 +1005,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect([document.body.textContent?.includes("Messages did not load"), button("Try again"), lines()]).toEqual([false, undefined, ["Dinner at eight?"]]);
 
     // spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown": Back from Agent activity keeps the current conversation and draft.
+    const showing = (await runtime.runPromise(Effect.flatMap(Chats, (machine) => machine.get()))).chosen;
+    await until(third.alpha, runtime, Composer, (s) => s.binding.conversation === showing && s.slot === "Open");
     write("Ideas for dinner");
     await until(third.alpha, runtime, Composer, (s) => s.editor.text && s.draft.sync === "Kept");
     const chosen = (await runtime.runPromise(Effect.flatMap(Chats, (machine) => machine.get()))).chosen;
@@ -1108,7 +1141,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     try {
       write("Question from here");
       await press("Send");
-      await drawn(() => vi.waitFor(() => expect(transcriptOrder().slice(-4)).toEqual(lastFour)));
+      await vi.waitFor(() => expect(transcriptOrder().slice(-4)).toEqual(lastFour));
     } finally {
       done.resolve();
     }
@@ -1150,7 +1183,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Stopped" && s.check !== "Aborting" && s.recheck.status !== "Loading");
       const settled = await runtime.runPromise(Effect.flatMap(Reply, (machine) => machine.get()));
       expect([settled.stopped, settled.shown]).toEqual([true, "I can't open the Camera for you.".length]);
-      expect([writingReply(), lines()]).toEqual(["I can't open the Camera for you.", ["Open the camera", "Open the camera now", "I can't open the Camera for you."]]);
+      await vi.waitFor(() => expect([writingReply(), lines()]).toEqual(["I can't open the Camera for you.", ["Open the camera", "Open the camera now", "I can't open the Camera for you."]]));
     } finally {
       done.resolve();
     }
@@ -1283,6 +1316,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
     expect(world.ask.metadata?.at(-1)).toMatchObject({ observation: { view: "telegram", sensitive: true } });
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a sensitive screen sends no description.
+    expect(world.ask.metadata?.at(-1)).not.toHaveProperty("screen");
     expect((world.ask.metadata?.at(-1) as Record<string, unknown> | undefined)?.messagingContext).toBeUndefined();
   });
 
@@ -1666,6 +1701,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     const runtime = assistant.runtime(third.alpha);
     await until(third.alpha, runtime, Composer, (s) => s.slot === "Damaged");
     await drawn(() => vi.waitFor(() => expect(inConversation("Discard")).toBeDefined()));
+    await until(third.alpha, runtime, Shell, (s) => s.assistant !== "Bar");
     expect([byTheField(), button("Recover"), inConversation("Keep a copy"), world.ask.drafts.get(newChat(world)), detent(third.alpha)]).toEqual([[], undefined, undefined, "not a draft", "Sheet"]);
     await drawn(() => third.alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "goBack" }))));
     expect([detent(third.alpha), inSight("Discard")]).toEqual(["Bar", false]);
@@ -1763,6 +1799,56 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await press("Send");
     await drawn(() => vi.waitFor(() => expect(world.ask.said.map((said) => said === long)).toEqual([true])));
     expect(composerText()).toBe("");
+  });
+
+  const holdSave = async (world: ReturnType<typeof scene>, alpha: Parameters<typeof until>[0], runtime: ReturnType<typeof assistant.runtime>, text: string) => {
+    const saving = Promise.withResolvers<void>();
+    world.ask.beforeDraftExchange = () => saving.promise;
+    write(text);
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Saving" && s.editor.text);
+    return async () => {
+      delete world.ask.beforeDraftExchange;
+      await drawn(() => saving.resolve());
+    };
+  };
+
+  // spec/app/assistant/composer.md, "A send holds the message: the composer clears, and the slot is marked as sending before anything is asked"; spec/app/assistant/composer.md, "Story: Send what I wrote"
+  it("Enter pressed while what I typed is still being saved sends it once that save is answered, and only once", async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await openAssistant(world);
+    const finishSave = await holdSave(world, alpha, runtime, "Book a table");
+    expect(button("Send")?.disabled).toBe(false);
+    act(() => {
+      document.querySelector("textarea[aria-label='Message Alpha']")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await finishSave();
+    await drawn(() => vi.waitFor(() => expect(world.ask.said).toEqual(["Book a table"])));
+    expect(composerText()).toBe("");
+  });
+
+  // spec/app/assistant/composer.md, "A send holds the message: the composer clears, and the slot is marked as sending before anything is asked"; spec/app/assistant/composer.md, "Story: Send what I wrote"
+  it("Send pressed twice in a conversation while what I typed is still being saved sends it whole, and only once", async () => {
+    const world = { ...scene(), phone: true };
+    const opened = await openAssistant(world);
+    const { alpha, runtime } = opened;
+    await sendTurn(opened, "First");
+    const finishSave = await holdSave(world, alpha, runtime, "Book a table");
+    act(() => {
+      button("Send")?.click();
+      button("Send")?.click();
+    });
+    await finishSave();
+    await drawn(() => vi.waitFor(() => expect(lines()).toContain("You said: Book a table")));
+    await until(alpha, runtime, Composer, (s) => s.away === "Free" && s.draft.sync === "Kept");
+    expect([world.ask.said, composerText()]).toEqual([["First", "Book a table"], ""]);
+    const finishBlocked = await holdSave(world, alpha, runtime, "Hold on");
+    act(() => { button("Send")?.click(); });
+    const before = await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()));
+    await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.send({ ...before.context, type: "look", sensitive: true })));
+    await until(alpha, runtime, Conversation, (s) => s.context.sensitive);
+    await finishBlocked();
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
+    expect([world.ask.said, composerText()]).toEqual([["First", "Book a table"], "Hold on"]);
   });
 
   // spec/app/assistant/composer.md, "A send holds the message: the composer clears, and the slot is marked as sending before anything is asked"; spec/app/assistant/composer.md, "Story: Send what I wrote"
@@ -1916,5 +2002,38 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
         delete (globalThis as { Capacitor?: { __alphaIOS?: boolean } }).Capacitor;
       }
     }
+  });
+
+  // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"
+  it("settles a provider_issue reply without Check for reply or stuck draft and restores the prompt on Retry", async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await openAssistant(world);
+    world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
+
+    write("Shaw walters");
+    await press("Send");
+    await until(alpha, runtime, Reply, (s) => s.turn === 1 && s.status === "Interrupted");
+    await until(alpha, runtime, Composer, (s) => s.away === "Free");
+
+    const conv = await runtime.runPromise(Effect.flatMap(Conversation, (m) => m.get()));
+    const logText = document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "";
+    expect([
+      conv.turn.send.outcome,
+      conv.turn.reply,
+      composerText(),
+      logText.includes("Provider error"),
+      Boolean(button("Retry")),
+      button("Check for reply"),
+      document.querySelector('[aria-label="May not have arrived"]'),
+    ]).toEqual(["Confirmed", "Complete", "", true, true, undefined, null]);
+
+    await press("Retry");
+    await until(alpha, runtime, Composer, (s) => s.editor.text);
+    expect(composerText()).toBe("Shaw walters");
+
+    world.ask.refusal = undefined;
+    await press("Send");
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
+    expect([composerText(), lines().at(-1)]).toEqual(["", "You said: Shaw walters"]);
   });
 });

@@ -1,6 +1,5 @@
 // spec/app/inbox/index.md, "Story: See my mail"
 import { CloudError } from "@elizaos/cloud"
-import type { SecondFactor } from "@elizaos/os-bridges"
 import { gmailConsentCapabilities, protocolFailure } from "@elizaos/plugin-inbox-client"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Inbox from "../../gen/app__inbox.effect.vibe"
@@ -18,15 +17,11 @@ import {
   CLOUD_ENVIRONMENT,
   Cloud,
   Device,
-  type OwnerReauthState,
-  createOwnerReauth,
   googleConnectReturn,
   mailSignIn,
   native,
-  openGoogleAuthorization,
   parseGoogleAuthUrl,
   signInAccounts,
-  tryGoogleReauth,
 } from "../platform/index.vibe"
 import { afterMailSignIn, leaseRefusalReason } from "../../gen/app__platform.effect.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
@@ -191,17 +186,6 @@ effect function signInForMail(usual: () => void): void!!(Cloud | Mail | Inbox.Ma
   else if (next === "AsAlways") usual()
 }
 
-interface PendingMailConsent {
-  readonly intent: ConsentIntent
-  readonly account: number
-  readonly capabilities: ReadonlyArray<string>
-  readonly owner: Owner
-  readonly generation: number
-  readonly email: string
-}
-
-type ConnectOutcome = "Opened" | "ReauthRequired" | "Failed"
-
 effect function consentActive(intent: ConsentIntent, account: number, generation: number): boolean!!MailConsent {
   const view = try (try Shell).get()
   const list = try (try Inbox.Machine).get()
@@ -219,21 +203,17 @@ effect function openGoogleConsent(
   owner: Owner,
   active: boolean!!MailConsent,
   popup: GmailAuthorizationWindow,
-): ConnectOutcome!!MailConsent {
+): boolean!!MailConsent {
   const client = provider(try Cloud)
-  const reply = effect {
+  const authUrl = effect {
     const back = native() ? try googleConnectReturn() : undefined
-    return { ok: true as const, authUrl: (try client.gmailConnect(capabilities, back)).authUrl }
-  } catch (cause) => ({
-    ok: false as const,
-    reauth: protocolFailure(cause)?.status === 401 && protocolFailure(cause)?.reason === "reauth_required",
-  })
-  if (!reply.ok) return reply.reauth ? "ReauthRequired" : "Failed"
+    return (try client.gmailConnect(capabilities, back)).authUrl
+  } catch () => undefined
+  if (authUrl === undefined) return false
   const current = try currentOwner()
-  if (current?.stamp !== owner.stamp || current.saved !== owner.saved || !(try active)) return "Failed"
-  const url = parseGoogleAuthUrl(reply.authUrl)
-  if (url === undefined) return "Failed"
-  return (try popup.open(url)) ? "Opened" : "Failed"
+  if (current?.stamp !== owner.stamp || current.saved !== owner.saved || !(try active)) return false
+  const url = parseGoogleAuthUrl(authUrl)
+  return url !== undefined && (try popup.open(url))
 }
 
 /** Inbox's sign-in for mail, for the list's own controls to ask. */
@@ -242,27 +222,11 @@ export service MailSignIn {
   signIn(usual: () => void): void!!
   retry(): void!!
   consent(intent: ConsentIntent, popup: GmailAuthorizationWindow | undefined): void!!
-  reauthSnapshot(): OwnerReauthState
-  subscribeReauth(listener: () => void): () => void
-  verifyReauth(typed: string, factor?: SecondFactor): void!!
-  sendReauthSms(): void!!
-  resendReauth(): void!!
-  cancelReauth(): void!!
 }
 
 const signIns = Layer.effect(MailSignIn, effect {
   const whole = try Whole
   const opening = try Semaphore.make(1)
-  const reauth = createOwnerReauth<PendingMailConsent, MailConsent>({
-    isActive: (meta) => consentActive(meta.intent, meta.account, meta.generation),
-    onConfirmed: (meta) => effect {
-      const active = consentActive(meta.intent, meta.account, meta.generation)
-      const opened = try openGoogleConsent(meta.capabilities, meta.owner, active, { open: openGoogleAuthorization, close: () => succeed(undefined) })
-      if (opened !== "Opened" && (try active)) try say("Gmail authorization could not be opened", true)
-    },
-    onFailed: () => say("Gmail authorization could not be opened", true),
-  })
-
   // spec/app/inbox/index.md, "The owner authorizes Gmail in Google and Inbox checks access on return"
   effect function authorize(intent: ConsentIntent, popup: GmailAuthorizationWindow | undefined): boolean!!MailConsent {
     const mailbox = try Inbox.Machine
@@ -292,33 +256,11 @@ const signIns = Layer.effect(MailSignIn, effect {
         ...gmailConsentCapabilities(intent.kind === "Send" ? "send" : "modify", held),
         ...held.filter((name) => name.startsWith("google.calendar.")),
       ]
-      const first = try openGoogleConsent(capabilities, owner, active, popup)
-      if (first === "Opened") return true
-      if (first !== "ReauthRequired" || !native()) return false
-      const reauthStep = try tryGoogleReauth()
-      if (reauthStep === "Confirmed") return (try openGoogleConsent(capabilities, owner, active, popup)) === "Opened"
-      if (reauthStep === "Cancelled") return true
-      if (reauthStep !== "UseEmail") return false
-      const cloud = try Cloud
-      const profile = asked((signal) => cloud.client.account({ signal })) catch () => undefined
-      const email = profile?.email?.trim()
-      if (!email || !(try active)) return false
-      const begun = try reauth.beginEmail({ intent, account, capabilities, owner, generation, email })
-      if (begun === "Waiting" || begun === "Stale") return true
-      if (begun === "Confirmed") return (try openGoogleConsent(capabilities, owner, active, popup)) === "Opened"
-      return false
+      return try openGoogleConsent(capabilities, owner, active, popup)
     } catch () => false
     if (!started && (try active)) try say("Gmail authorization could not be opened", true)
     return started
   }
-
-  try Effect.forkScoped(flatMap(whole.context, (context) => Effect.provideContext(effect {
-    const shell = try Shell
-    const left = Stream.filter(Stream.changes(Stream.map(shell.changes, (state) => showing(state, "Inbox"))), (shown) => !shown)
-    try Stream.runDrain(Stream.merge(Stream.mapEffect(left, () => reauth.clear()), Stream.mapEffect(ownerChanges, () => reauth.clear())))
-  }, context as Context.Context<Shell | Inbox.Machine | Mail>)))
-
-  try Effect.addFinalizer(() => reauth.clear())
 
   return {
     signIn: (usual: () => void) => flatMap(whole.context, (context) => Effect.provideContext(signInForMail(usual), context as Context.Context<MailSession>)),
@@ -329,12 +271,6 @@ const signIns = Layer.effect(MailSignIn, effect {
       const opened = try opening.withPermitsIfAvailable(1)(work)
       if (!Option.getOrElse(opened, () => false) && popup !== undefined) try popup.close()
     },
-    reauthSnapshot: reauth.snapshot,
-    subscribeReauth: reauth.subscribe,
-    verifyReauth: (typed: string, factor?: SecondFactor) => flatMap(whole.context, (context) => opening.withPermits(1)(Effect.provideContext(reauth.verify(typed, factor), context as Context.Context<MailConsent>))),
-    sendReauthSms: () => flatMap(whole.context, (context) => opening.withPermits(1)(Effect.provideContext(reauth.sendSms(), context as Context.Context<MailConsent>))),
-    resendReauth: () => flatMap(whole.context, (context) => opening.withPermits(1)(Effect.provideContext(reauth.resend(), context as Context.Context<MailConsent>))),
-    cancelReauth: reauth.clear,
   }
 })
 

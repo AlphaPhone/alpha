@@ -102,7 +102,7 @@ effect function recovery(noteId: string, owner: number) {
   return answered.value.attempt.outcome === "Confirmed" ? done : answered.value.attempt.outcome === "Refused" ? refused : unknown
 }
 
-/** A Notes change already reviewed through the agent's authenticated device journal. Re-check what the screen and store hold before sending. */
+/** A Notes change already reviewed through the agent's authenticated device journal. Re-check what the screen and store hold before sending. A saved note open in the editor with nothing unsaved is closed for a new folder, as for a move, so the list is free to take the change. */
 export effect function executeNotes(operation: NotesOperation) {
   const home = operation.type === "notes_folder_create"
   if (!(try allowed(home))) return refused
@@ -111,9 +111,9 @@ export effect function executeNotes(operation: NotesOperation) {
   const listing = try Notes.Machine
   const content = try NoteContent
   const owner = numberOf("owner", identity)
-  if (try covering(operation.type !== "notes_move")) return refused
+  if (try covering(operation.type === "notes_restore")) return refused
   const open = try (try Editor.Machine).get()
-  if (open.showing && operation.type !== "notes_move") return refused
+  if (open.showing && (operation.type === "notes_restore" || open.draft.sync !== "Kept" || open.deleting)) return refused
   if ((try listing.get()).owner !== owner || (try listing.get()).read.status !== "Loaded") {
     try enter()
     const fresh = Stream.runHead(Stream.filter(listing.changes, (state) => state.owner === owner && state.read.status === "Loaded"))
@@ -124,6 +124,10 @@ export effect function executeNotes(operation: NotesOperation) {
   const list = try listing.get()
   if (snapshot.owner !== identity || snapshot.version !== list.version || !(try allowed(home))) return refused
   if (operation.type === "notes_folder_create") {
+    if (open.showing) {
+      try (try NoteEditor).close()
+      if ((try (try Editor.Machine).get()).showing || (try covering(true))) return refused
+    }
     return try settled({ ...Notes.nothing, op: "AddFolder", name: operation.name, base: list.shelf })
   }
   if (operation.type === "notes_restore") return try recovery(operation.noteId, owner)

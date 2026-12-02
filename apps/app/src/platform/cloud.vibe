@@ -167,10 +167,7 @@ const heldForLease = (cause: unknown): boolean => cause instanceof CloudRefused 
 const leaseRefusal = heldAnswer("HeldForMailLease")
 
 function undelivered(cause: unknown): Failure {
-  if (heldForSignIn(cause)) {
-    const reason = cause instanceof CloudRefused && cause.failure === "reauth-required" ? "reauth_required" : undefined
-    return refusal(cloudStatusOf(true, 0), undefined, reason)
-  }
+  if (heldForSignIn(cause)) return refusal(cloudStatusOf(true, 0), undefined)
   if (heldForLease(cause)) return new Refused({ status: leaseRefusal.status, reason: leaseRefusal.reason })
   return cause instanceof BridgeUnavailable || (cause instanceof CloudRefused && kept.includes(cause.failure)) ? new Unsent({ cause }) : new Unreachable({ cause })
 }
@@ -292,6 +289,12 @@ export const openCloudInvoice = (url: string) => openStripe(url, "invoice.stripe
 /** Where the cloud sends the phone's owner once Google answers: Alpha's connect return on the App Link host of `CLOUD_ENVIRONMENT`, under a fresh state. */
 export effect function googleConnectReturn(): string!! {
   return `https://cloud.alphaphone.dev/alphaphone/connect/return?state=${try sync(returnState)}`
+}
+
+/** A Google OAuth consent URL as the cloud may answer it: Google's own HTTPS endpoint, with no embedded credentials. */
+export function parseGoogleAuthUrl(raw: string): URL | undefined {
+  const url = URL.parse(raw)
+  return url !== null && url.origin === "https://accounts.google.com" && url.pathname === "/o/oauth2/v2/auth" && url.username === "" && url.password === "" ? url : undefined
 }
 
 /** Open the Google consent page returned by the authenticated Cloud. */

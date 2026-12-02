@@ -869,16 +869,23 @@ export class AlphaAppsStore {
 
   addWorldCity(input: { readonly id?: string; readonly city: string; readonly region?: string; readonly timeZone: string }): WorldCityRecord {
     const nowMs = this.now();
-    const existing = this.clock.world.find((entry) => entry.timeZone.toLowerCase() === input.timeZone.toLowerCase());
+    const trimmedCity = input.city.trim();
+    const trimmedZone = input.timeZone.trim();
+    const existing = this.clock.world.find((entry) =>
+      entry.city.toLowerCase() === trimmedCity.toLowerCase()
+      && entry.timeZone.toLowerCase() === trimmedZone.toLowerCase());
     if (existing !== undefined) return existing;
     if (this.clock.world.length >= MAX_WORLD_CITIES) {
       throw new AlphaStoreCapacityError(`Maximum number of world cities reached (${MAX_WORLD_CITIES}).`);
     }
+    const baseId = trimmedZone.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const citySlug = trimmedCity.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    const defaultId = this.clock.world.some((entry) => entry.id === baseId) && citySlug !== "" ? `${baseId}-${citySlug}` : baseId;
     const city: WorldCityRecord = {
-      id: input.id?.trim() || input.timeZone.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
-      city: input.city.trim(),
+      id: input.id?.trim() || defaultId,
+      city: trimmedCity,
       region: (input.region ?? "").trim(),
-      timeZone: input.timeZone.trim(),
+      timeZone: trimmedZone,
       order: this.clock.world.length,
     };
     const world = [...this.clock.world, city].map((entry, idx) => ({ ...entry, order: idx }));
@@ -887,7 +894,8 @@ export class AlphaAppsStore {
   }
 
   removeWorldCity(id: string): WorldCityRecord | undefined {
-    const existing = this.clock.world.find((entry) => entry.id === id || entry.timeZone.toLowerCase() === id.toLowerCase());
+    const existing = this.clock.world.find((entry) => entry.id === id)
+      ?? this.clock.world.find((entry) => entry.timeZone.toLowerCase() === id.toLowerCase());
     if (existing === undefined) return undefined;
     const nowMs = this.now();
     const world = this.clock.world.filter((entry) => entry.id !== existing.id).map((entry, idx) => ({ ...entry, order: idx }));
@@ -1129,6 +1137,7 @@ export class AlphaAppsStore {
     readonly status: string;
     readonly trigger: { readonly kind: string; readonly atIso?: string; readonly expression?: string };
     readonly metadata: Readonly<Record<string, unknown>>;
+    readonly nextAt?: string | null;
   }[], timeZone: string): void {
     const nowMs = this.now();
     let changed = false;
@@ -1146,27 +1155,49 @@ export class AlphaAppsStore {
       }
       if (existingIdx < 0 && tombstoned.has(task.taskId)) continue;
       const completed = task.status === "Completed";
-      if (existingIdx >= 0) {
-        const current = items[existingIdx];
-        if (current !== undefined && current.completed !== completed) {
-          items[existingIdx] = { ...current, completed, completedAtMs: completed ? nowMs : null, revision: current.revision + 1, updatedAtMs: nowMs };
-          changed = true;
-        }
-        continue;
-      }
-      const dueMs = task.trigger.kind === "once" && typeof task.trigger.atIso === "string" ? Date.parse(task.trigger.atIso) : Number.NaN;
+      const dueIso = task.trigger.kind === "once" && typeof task.trigger.atIso === "string"
+        ? task.trigger.atIso
+        : typeof task.nextAt === "string" ? task.nextAt : undefined;
+      const dueMs = dueIso !== undefined ? Date.parse(dueIso) : Number.NaN;
       let dueDate: string | null = null;
       let dueMinute: number | null = null;
       if (Number.isFinite(dueMs)) {
         dueDate = todayCivilDate(dueMs, timeZone);
         try {
           const parts = new Intl.DateTimeFormat("en-US", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(dueMs));
-          dueMinute = Number(parts.find((p) => p.type === "hour")?.value ?? 9) * 60 + Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+          dueMinute = (Number(parts.find((p) => p.type === "hour")?.value ?? 9) % 24) * 60 + Number(parts.find((p) => p.type === "minute")?.value ?? 0);
         } catch {
           dueMinute = 9 * 60;
         }
       }
-      const title = (typeof task.metadata["title"] === "string" && task.metadata["title"].trim() !== "" ? task.metadata["title"] : task.promptInstructions).trim().slice(0, 240);
+      const promptTitle = task.promptInstructions.trim();
+      const metaTitle = typeof task.metadata["title"] === "string" ? task.metadata["title"].trim() : "";
+      const title = (promptTitle || metaTitle).slice(0, 240);
+      if (existingIdx >= 0) {
+        const current = items[existingIdx];
+        if (current !== undefined) {
+          const isTaskOwned = current.id.startsWith("rem-task-");
+          const nextTitle = isTaskOwned && title !== "" ? title : current.title;
+          const nextDueDate = isTaskOwned && dueDate !== null ? dueDate : current.dueDate;
+          const nextDueMinute = isTaskOwned && dueDate !== null ? dueMinute : current.dueMinute;
+          const nextAlertMinutes = nextDueDate === null ? null : (current.alertMinutes ?? (isTaskOwned ? 0 : null));
+          if (current.completed !== completed || current.title !== nextTitle || current.dueDate !== nextDueDate || current.dueMinute !== nextDueMinute || current.alertMinutes !== nextAlertMinutes) {
+            items[existingIdx] = {
+              ...current,
+              title: nextTitle,
+              dueDate: nextDueDate,
+              dueMinute: nextDueMinute,
+              alertMinutes: nextAlertMinutes,
+              completed,
+              completedAtMs: completed ? (current.completedAtMs ?? nowMs) : null,
+              revision: current.revision + 1,
+              updatedAtMs: nowMs,
+            };
+            changed = true;
+          }
+        }
+        continue;
+      }
       const notes = typeof task.metadata["body"] === "string" ? task.metadata["body"].trim().slice(0, 2000) : "";
       const priority = normalizePriority(task.metadata["priority"]);
       items.push({
@@ -1177,7 +1208,7 @@ export class AlphaAppsStore {
         dueDate,
         dueMinute,
         alertMinutes: dueDate !== null ? 0 : null,
-        recurrence: task.trigger.kind === "cron" ? "daily" : "none",
+        recurrence: task.trigger.kind === "cron" && dueDate !== null ? "daily" : "none",
         priority,
         flagged: false,
         subtasks: [],

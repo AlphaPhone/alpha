@@ -17,7 +17,7 @@ import { propose } from "../src/contacts/requests.vibe";
 import assistant from "../src/assistant/index.tsx";
 import home from "../src/home/index.tsx";
 import { phoneAction } from "../src/phone/agent.vibe";
-import { phoneContactChoices, pickPhoneContact } from "../src/phone/named-review.vibe";
+import { currentPhoneContact, phoneContactChoices, pickPhoneContact } from "../src/phone/named-review.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, closeAll, drawn, fill, filledPhoneKeypad, hardware, heard, only, open, press, underAct, until } from "./alpha.tsx";
 import { alphaImage, scene } from "./fakes/scene.ts";
@@ -836,5 +836,66 @@ describe("The call strip on an Alpha image", () => {
     const missedState = await alpha.runtime.runPromise(Phone.use((m) => m.get()));
     const queryField = document.querySelector<HTMLInputElement>('input[aria-label="Call or ask"]');
     expect([missedState.sought, missedState.rows, queryField?.value ?? ""]).toEqual([false, 1, ""]);
+  });
+
+  it('Shows Ask Alpha submit button when typing in Call or ask and drops the Recents search filter on submit (spec/app/phone/comms.md, "The bar addresses Alpha exactly while the conversation is open, and the left slot holds the other target")', async () => {
+    const { alpha } = await openRecents();
+    expect(button("Talk")).toBeDefined();
+    expect(button("Ask Alpha")).toBeUndefined();
+
+    await fill("Call or ask", "Call Shaw");
+    await vi.waitFor(() => expect(button("Ask Alpha")).toBeDefined());
+    await press("Ask Alpha");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    await until(alpha, alpha.runtime, Phone, (s) => !s.sought && s.recents.status === "Loaded" && s.rows === 2);
+  });
+
+  it('Pages past email-only contacts and falls back to existing SMS threads with live verification (spec/app/contacts/agent.md, "The owner picks the exact number or the one contact, and that one is shown")', async () => {
+    const world = image();
+    const shawNumber = "+14155550199";
+    world.telephony.contactPageLimit = 5;
+    const mailOnly = (id: number, label: string) => ({
+      id: String(id), displayName: `Shaw ${label}`, givenName: "Shaw", familyName: label,
+      phoneNumbers: [] as { number: string; type: "mobile" }[],
+      emailAddresses: [{ address: `${label.toLowerCase()}@alpha.test`, type: "work" as const }],
+      revision: 1,
+    });
+    for (let i = 0; i < 12; i += 1) world.telephony.people.push(mailOnly(100 + i, `Lead${i}`));
+    world.telephony.people.push({
+      id: "200", displayName: "Shaw Walters", givenName: "Shaw", familyName: "Walters",
+      phoneNumbers: [{ number: shawNumber, type: "mobile" }], emailAddresses: [], revision: 1,
+    });
+    for (let i = 0; i < 6; i += 1) world.telephony.people.push(mailOnly(300 + i, `Tail${i}`));
+    world.telephony.texts.push({ id: 25, thread: 5, address: shawNumber, box: "inbox", date: 1_700_000_060_000, body: "Ping", read: true });
+    const alpha = await mountedImage(world);
+
+    const fromContacts = await alpha.runtime.runPromise(phoneContactChoices("Shaw"));
+    expect(fromContacts).toEqual({
+      tag: "Choices",
+      more: false,
+      options: [{ contact: "200", lookup: "lookup-200", name: "Shaw Walters", number: shawNumber }],
+    });
+
+    world.telephony.people = world.telephony.people.filter((person) => person.id !== "200");
+    world.telephony.threadNames = { [shawNumber]: "Shaw Walters" };
+    expect(await alpha.runtime.runPromise(phoneContactChoices("Shaw"))).toEqual({
+      tag: "Unavailable",
+      reason: "No matching contact with a phone number was found.",
+      status: "not-found",
+    });
+    const fromThreads = await alpha.runtime.runPromise(phoneContactChoices("Shaw", true));
+    expect(fromThreads).toEqual({
+      tag: "Choices",
+      more: false,
+      options: [{ source: "thread", contact: "thread:5", name: "Shaw Walters", number: shawNumber }],
+    });
+    if (fromThreads.tag !== "Choices") throw new Error("expected thread fallback choice");
+    const picked = await alpha.runtime.runPromise(pickPhoneContact("Shaw", fromThreads.options[0]));
+    expect(picked.tag).toBe("Exact");
+    if (picked.tag !== "Exact") throw new Error("expected exact reviewed thread contact");
+    expect(await alpha.runtime.runPromise(currentPhoneContact(picked.selected))).toBe(true);
+
+    world.telephony.threadNames = { [shawNumber]: "Someone Else" };
+    expect(await alpha.runtime.runPromise(currentPhoneContact(picked.selected))).toBe(false);
   });
 });

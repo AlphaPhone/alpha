@@ -12,7 +12,7 @@ import { ownerAt } from "../platform/index.vibe"
 import { type Job, answer, applying, following, reacting, started, together } from "../runtime/index.vibe"
 import { WorkflowsApi } from "./api.vibe"
 import { DefinitionWords } from "./lifecycle.vibe"
-import { Rows } from "./list.vibe"
+import { Rows, onAgentSync } from "./list.vibe"
 import { statusOf } from "./history.vibe"
 
 interface Anchored {
@@ -226,4 +226,12 @@ const released = applying(Model.Machine,
     if (kept?.id === id) try ignore(store.remove(key))
   })
 
-export const runs = together(reacting(Model, { carry }), references, opened, sending, polling, ended, released)
+const syncRuns = onAgentSync(() => effect {
+  const machine = try Model.Machine
+  const state = try machine.get()
+  if (state.owner > 0 && state.workflow > 0 && !state.request.offered && Model.canReadLatest(state)) {
+    try ignore(machine.send({ type: "readLatest" }))
+  }
+}, "refreshing open workflow runs after agent change")
+
+export const runs = together(reacting(Model, { carry }), references, opened, syncRuns, sending, polling, ended, released)

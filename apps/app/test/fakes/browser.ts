@@ -41,6 +41,8 @@ export interface BrowserScene {
   reviewQuestion?: (page: BrowserPageGuard) => Promise<{ text: string }>;
   reviewReading?: BrowserTabHostPlugin["reviewReading"];
   pageContext?: (page: BrowserPageGuard) => Promise<Record<string, unknown>>;
+  /** The address a page's own search field opens for the words, or none where the page at `url` has no search field; every page has one where this is not set. */
+  siteSearch?: (url: string, query: string) => string | undefined;
   readingAvailable: boolean;
   pageTitle?: (url: string) => string | undefined;
   bookmarks: { url: string; title?: string }[];
@@ -149,10 +151,12 @@ function generic(url: URL): string {
   const name = (url.hostname.split(".")[0] ?? "").replace(/-/g, " ");
   const named = name.charAt(0).toUpperCase() + name.slice(1);
   const host = escapeHtml(url.host);
+  const words = url.searchParams.get("q") ?? url.searchParams.get("search");
+  const results = words === null ? "" : `<p style="${style({ "margin-top": "16px", "font-size": "16px" })}">Search results for “${escapeHtml(words)}” on ${escapeHtml(named)}</p>`;
   const links = [["about", "About"], ["hours", "Hours & location"], ["contact", "Contact"]].map(([path, label]) => `<a href="https://${host}/${path}" aria-label="${label}" style="${style({ display: "flex", "align-items": "center", gap: "12px", "min-height": "56px", "border-bottom": "1px solid var(--border)", "text-decoration": "none" })}"><span style="${style({ "flex-grow": "1", "font-size": "16px", "font-weight": "600", color: "var(--primary)" })}">${label}</span><span style="${style({ display: "flex", color: "var(--muted-foreground)" })}">${icon(16, `<path d="m9 18 6-6-6-6"/>`)}</span></a>`);
   return `<div style="${style({ position: "relative", height: "170px", background: "var(--secondary)", overflow: "hidden" })}"><div style="${style({ position: "absolute", left: "24px", bottom: "-40px", width: "150px", height: "150px", "border-radius": "75px", background: "var(--accent)" })}"></div><div style="${style({ position: "absolute", right: "28px", top: "34px", "font-family": "var(--font-display)", "font-size": "76px", "line-height": "1", color: "var(--muted-foreground)" })}">${escapeHtml(named.charAt(0))}</div></div>
 <div style="${style({ padding: "22px 24px 140px" })}"><h2 style="${style({ margin: "0", "font-family": "var(--font-display)", "font-size": "34px", "line-height": "1.05", "font-weight": "300" })}">${escapeHtml(named)}</h2>
-<div style="${style({ color: "var(--muted-foreground)", "margin-top": "8px", "font-size": "13px" })}">${host}</div>
+<div style="${style({ color: "var(--muted-foreground)", "margin-top": "8px", "font-size": "13px" })}">${host}</div>${results}
 <div style="${style({ "margin-top": "20px", "border-top": "1px solid var(--border)" })}">${links.join("")}</div></div>`;
 }
 
@@ -203,6 +207,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
   return plugin<BrowserTabHostPlugin & {
     openFailedPage(options: BrowserPageGuard): Promise<void>;
     pageContext(options: BrowserPageGuard): Promise<Record<string, unknown>>;
+    searchSite(options: { readonly session: string; readonly id: string; readonly query: string }): Promise<{ readonly submitted: boolean; readonly ready: boolean }>;
     setDesktopSite(options: { readonly session: string; readonly id: string; readonly enabled: boolean }): Promise<BrowserTabState>;
   }, TabEvents>((emit, onUnplug) => {
     let session = "";
@@ -442,6 +447,17 @@ export function alphaBrowser(world: BrowserScene): Faked {
         if (world.pageContext !== undefined) return world.pageContext(options);
         const text = textOf(drawn(options.url)).replace(/\s+/g, " ").trim().slice(0, 6000);
         return Promise.resolve({ url: options.url, title: titleOf(options.url), text, truncated: false });
+      },
+      /** AlphaBrowserPlugin.searchSite: the words go in the page's own search field, whose form opens the site's answer to them. */
+      searchSite: (options) => {
+        const tab = held(options);
+        world.calls.push("searchSite");
+        const url = tab.history[tab.at];
+        if (tab.private || !tab.committed || url === undefined || !url.startsWith("https://")) return Promise.reject(rejection("Browser page is not ready"));
+        const answer = world.siteSearch === undefined ? `${new URL(url).origin}/search?q=${encodeURIComponent(options.query)}` : world.siteSearch(url, options.query);
+        if (answer === undefined) return Promise.resolve({ submitted: false, ready: !tab.loading });
+        go(tab, answer);
+        return Promise.resolve({ submitted: true, ready: true });
       },
       openExternalBrowser: (request) => {
         const tab = held(request);

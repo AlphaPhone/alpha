@@ -4,7 +4,6 @@ import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { AgentNoticeTaps, Device, type NoticeLink, type NoticeLinkFor } from "../platform/index.vibe"
 import { contained, following, reacting } from "../runtime/index.vibe"
-import { currentSurface } from "../surface.ts"
 
 /** The screens that take Back before the shell does: a screen with a step of its own, such as a thread over its list. */
 export service Backs {
@@ -31,7 +30,7 @@ module previous {
     try {
       const parsed: unknown = JSON.parse(raw)
       return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-        ? { ...parsed, ...(needsDrawer ? { drawer: false } : {}), ...(needsRoute ? { route: 0 } : {}), ...(needsSpokenRoute ? { spokenRoute: 0 } : {}), textAsk: { tag: "NoTextAsk" }, textAskThrough: 0 }
+        ? { ...parsed, ...(needsDrawer ? { drawer: false } : {}), ...(needsRoute ? { route: 0 } : {}), ...(needsSpokenRoute ? { spokenRoute: 0 } : {}), textAsk: { tag: "NoTextAsk" }, textAskThrough: 0, front: { tag: "HomeFront" } }
         : undefined
     } catch {
       return undefined
@@ -46,7 +45,8 @@ function stored(key: string, start?: Shell.Shell) {
     const store = try KeyValueStore.KeyValueStore
     const current = store.get(key) catch () => undefined
     if (current !== undefined) return Shell.stored(key, start)
-    const withSpokenRoute = store.get("alpha/app/shell/index@4") catch () => undefined
+    const withFront = store.get("alpha/app/shell/index@5") catch () => undefined
+    const withSpokenRoute = withFront ?? (store.get("alpha/app/shell/index@4") catch () => undefined)
     const withRoute = withSpokenRoute ?? (store.get("alpha/app/shell/index@3") catch () => undefined)
     const withDrawer = withRoute ?? (store.get("alpha/app/shell/index@2") catch () => undefined)
     const raw = withDrawer ?? (store.get("alpha/app/shell/index@1") catch () => undefined)
@@ -55,7 +55,7 @@ function stored(key: string, start?: Shell.Shell) {
   })
 }
 
-const kept = reacting({ ...Shell, stored }, { keep: 5, open: [{ type: "reopen" }] })
+const kept = reacting({ ...Shell, stored }, { keep: 6, open: [{ type: "reopen" }] })
 
 // spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
 const layered = reacting(Layers, {})
@@ -167,17 +167,6 @@ export function stepping<IA, A>(place: string, source: Context.Key<IA, { readonl
   return following(source, fact, Layers.Machine, (has) => ({ type: has ? "offerStep" : "withdrawStep", place } as const))
 }
 
-module page {
-  /** Publish whether the shell or its layers can take Back for the native Android bridge. @throws {never} */
-  export function markCanGoBack(value: string | undefined): void {
-    if (typeof document === "undefined") return
-    const root = document.documentElement
-    if (value === undefined) delete root.dataset.alphaCanGoBack
-    else if (root.dataset.alphaCanGoBack !== value) root.dataset.alphaCanGoBack = value
-  }
-}
-import { markCanGoBack } from page
-
 /** Open a layer in the shell's layer stack if not already listed. */
 export effect function openLayer(id: string, kind: Layers.Kind, covers: boolean): void!!Layers.Machine {
   const layers = try Layers.Machine
@@ -194,19 +183,5 @@ export effect function closeLayer(id: string): void!!Layers.Machine {
   try contained(layers.send({ type: "closeLayer", id }), `closing ${id}`)
 }
 
-/** Keep `data-alpha-can-go-back` synchronized with `Shell` and `Layers` without render-time DOM writes. */
-const backFlag = Layer.effectDiscard(effect {
-  const shell = try Shell.Machine
-  const layers = try Layers.Machine
-  try Effect.addFinalizer(() => sync(() => markCanGoBack(undefined)))
-  const flags = Stream.changes(Stream.map(
-    Stream.zipLatest(shell.changes, layers.changes),
-    ([state, over]) => String(currentSurface().mode === "app"
-      ? (state.trail.length > 1 || state.assistant !== "Bar" || Layers.takesBack(over))
-      : (Shell.enabled(state, { type: "goBack" }) || state.textAsk.tag === "TextAskVisit" || Layers.takesBack(over))),
-  ))
-  try fork.scoped Stream.runForEach(flags, (flag) => sync(() => markCanGoBack(flag)))
-})
-
 /** The shell, kept across restarts, with the layers over it, told what the phone admits and which buttons it hands over. */
-export const shell = Layer.provideMerge(Layer.mergeAll(told, backFlag), Layer.mergeAll(kept, layered, backs))
+export const shell = Layer.provideMerge(told, Layer.mergeAll(kept, layered, backs))

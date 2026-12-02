@@ -37,8 +37,14 @@ export const dialogKeyboard = cn(
   "in-data-[alpha-native-keyboard=true]:bottom-4 in-data-[alpha-native-keyboard=true]:max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(8))]",
 );
 
-/** While Ask Alpha is drawn, a sheet and its dimming stop 108px above the foot, as develop's do, so Ask Alpha shows below them. */
-export const aboveDock = "in-[html:not([data-alpha-covered]):not([data-alpha-native-keyboard=true]):not([data-alpha-field-keyboard]):not([data-alpha-covers-assistant])_body:has([data-alpha-assistant-host]:not([hidden])>[data-alpha-detent])]:bottom-27";
+/**
+ * While Ask Alpha is drawn and no keyboard or full-screen panel covers it, a sheet and its dimming stop 108px above the
+ * foot, as develop's do, so Ask Alpha shows below them: while the root holds both `data-alpha-assistant-shown`, which Ask
+ * Alpha's host marks while it is not hidden, and `data-alpha-detent-drawn`, which `AssistantConversation` marks while its
+ * sheet is drawn, and none of `data-alpha-covered`, `data-alpha-native-keyboard=true`, `data-alpha-field-keyboard` or
+ * `data-alpha-covers-assistant`.
+ */
+export const aboveDock = "in-[html[data-alpha-assistant-shown][data-alpha-detent-drawn]:not([data-alpha-covered]):not([data-alpha-native-keyboard=true]):not([data-alpha-field-keyboard]):not([data-alpha-covers-assistant])]:bottom-27";
 
 /** The panel of a sheet: it rises from the foot of the dimmed page with rounded top corners; add `aboveDock` to stop it above Ask Alpha. */
 export const sheetPanel = cn(

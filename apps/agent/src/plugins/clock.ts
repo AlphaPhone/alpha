@@ -17,50 +17,136 @@ interface CityEntry {
 }
 
 const WORLD_CITIES: readonly CityEntry[] = [
-  { city: "New York", region: "United States", timeZone: "America/New_York", aliases: ["nyc", "manhattan", "est", "edt"] },
-  { city: "San Francisco", region: "United States", timeZone: "America/Los_Angeles", aliases: ["sf", "bay area", "pst", "pdt"] },
+  { city: "New York", region: "United States", timeZone: "America/New_York", aliases: ["nyc", "manhattan", "est", "edt", "dc", "washington", "washington dc"] },
   { city: "Los Angeles", region: "United States", timeZone: "America/Los_Angeles", aliases: ["la"] },
   { city: "Chicago", region: "United States", timeZone: "America/Chicago", aliases: ["cst", "cdt"] },
   { city: "Denver", region: "United States", timeZone: "America/Denver", aliases: ["mst", "mdt"] },
+  { city: "Phoenix", region: "United States", timeZone: "America/Phoenix", aliases: ["arizona"] },
+  { city: "San Francisco", region: "United States", timeZone: "America/Los_Angeles", aliases: ["sf", "bay area", "pst", "pdt"] },
   { city: "Seattle", region: "United States", timeZone: "America/Los_Angeles" },
-  { city: "Honolulu", region: "United States", timeZone: "Pacific/Honolulu", aliases: ["hawaii"] },
+  { city: "Miami", region: "United States", timeZone: "America/New_York" },
+  { city: "Boston", region: "United States", timeZone: "America/New_York" },
+  { city: "Atlanta", region: "United States", timeZone: "America/New_York" },
+  { city: "Dallas", region: "United States", timeZone: "America/Chicago" },
+  { city: "Houston", region: "United States", timeZone: "America/Chicago" },
   { city: "Anchorage", region: "United States", timeZone: "America/Anchorage", aliases: ["alaska"] },
+  { city: "Honolulu", region: "United States", timeZone: "Pacific/Honolulu", aliases: ["hawaii"] },
   { city: "Toronto", region: "Canada", timeZone: "America/Toronto" },
   { city: "Vancouver", region: "Canada", timeZone: "America/Vancouver" },
-  { city: "Mexico City", region: "Mexico", timeZone: "America/Mexico_City" },
-  { city: "Sao Paulo", region: "Brazil", timeZone: "America/Sao_Paulo", aliases: ["sao paulo", "brazil"] },
+  { city: "Montreal", region: "Canada", timeZone: "America/Toronto" },
+  { city: "Calgary", region: "Canada", timeZone: "America/Edmonton" },
+  { city: "Halifax", region: "Canada", timeZone: "America/Halifax" },
+  { city: "St. John's", region: "Canada", timeZone: "America/St_Johns", aliases: ["st johns"] },
+  { city: "Mexico City", region: "Mexico", timeZone: "America/Mexico_City", aliases: ["cdmx"] },
+  { city: "Monterrey", region: "Mexico", timeZone: "America/Monterrey" },
+  { city: "Tijuana", region: "Mexico", timeZone: "America/Tijuana" },
+  { city: "Guatemala City", region: "Guatemala", timeZone: "America/Guatemala" },
+  { city: "San Jose", region: "Costa Rica", timeZone: "America/Costa_Rica" },
+  { city: "Panama City", region: "Panama", timeZone: "America/Panama" },
+  { city: "Havana", region: "Cuba", timeZone: "America/Havana" },
+  { city: "Kingston", region: "Jamaica", timeZone: "America/Jamaica" },
+  { city: "San Juan", region: "Puerto Rico", timeZone: "America/Puerto_Rico" },
+  { city: "Bogota", region: "Colombia", timeZone: "America/Bogota" },
+  { city: "Lima", region: "Peru", timeZone: "America/Lima" },
+  { city: "Quito", region: "Ecuador", timeZone: "America/Guayaquil" },
+  { city: "Caracas", region: "Venezuela", timeZone: "America/Caracas" },
+  { city: "Santiago", region: "Chile", timeZone: "America/Santiago" },
   { city: "Buenos Aires", region: "Argentina", timeZone: "America/Argentina/Buenos_Aires" },
+  { city: "Montevideo", region: "Uruguay", timeZone: "America/Montevideo" },
+  { city: "Sao Paulo", region: "Brazil", timeZone: "America/Sao_Paulo", aliases: ["sao paulo", "brazil"] },
+  { city: "Rio de Janeiro", region: "Brazil", timeZone: "America/Sao_Paulo", aliases: ["rio"] },
+  { city: "Reykjavik", region: "Iceland", timeZone: "Atlantic/Reykjavik" },
+  { city: "Ponta Delgada", region: "Portugal", timeZone: "Atlantic/Azores", aliases: ["azores"] },
   { city: "London", region: "United Kingdom", timeZone: "Europe/London", aliases: ["uk", "gmt", "bst"] },
   { city: "Dublin", region: "Ireland", timeZone: "Europe/Dublin" },
   { city: "Lisbon", region: "Portugal", timeZone: "Europe/Lisbon" },
-  { city: "Paris", region: "France", timeZone: "Europe/Paris", aliases: ["cet", "cest"] },
-  { city: "Berlin", region: "Germany", timeZone: "Europe/Berlin" },
   { city: "Madrid", region: "Spain", timeZone: "Europe/Madrid" },
-  { city: "Rome", region: "Italy", timeZone: "Europe/Rome" },
+  { city: "Barcelona", region: "Spain", timeZone: "Europe/Madrid" },
+  { city: "Paris", region: "France", timeZone: "Europe/Paris", aliases: ["cet", "cest"] },
+  { city: "Brussels", region: "Belgium", timeZone: "Europe/Brussels" },
   { city: "Amsterdam", region: "Netherlands", timeZone: "Europe/Amsterdam" },
+  { city: "Berlin", region: "Germany", timeZone: "Europe/Berlin" },
+  { city: "Munich", region: "Germany", timeZone: "Europe/Berlin" },
+  { city: "Frankfurt", region: "Germany", timeZone: "Europe/Berlin" },
   { city: "Zurich", region: "Switzerland", timeZone: "Europe/Zurich" },
+  { city: "Geneva", region: "Switzerland", timeZone: "Europe/Zurich" },
+  { city: "Vienna", region: "Austria", timeZone: "Europe/Vienna" },
+  { city: "Rome", region: "Italy", timeZone: "Europe/Rome" },
+  { city: "Milan", region: "Italy", timeZone: "Europe/Rome" },
+  { city: "Prague", region: "Czechia", timeZone: "Europe/Prague", aliases: ["czech republic"] },
+  { city: "Warsaw", region: "Poland", timeZone: "Europe/Warsaw" },
+  { city: "Budapest", region: "Hungary", timeZone: "Europe/Budapest" },
+  { city: "Copenhagen", region: "Denmark", timeZone: "Europe/Copenhagen" },
+  { city: "Oslo", region: "Norway", timeZone: "Europe/Oslo" },
   { city: "Stockholm", region: "Sweden", timeZone: "Europe/Stockholm" },
+  { city: "Helsinki", region: "Finland", timeZone: "Europe/Helsinki" },
+  { city: "Tallinn", region: "Estonia", timeZone: "Europe/Tallinn" },
+  { city: "Riga", region: "Latvia", timeZone: "Europe/Riga" },
+  { city: "Vilnius", region: "Lithuania", timeZone: "Europe/Vilnius" },
   { city: "Athens", region: "Greece", timeZone: "Europe/Athens" },
+  { city: "Bucharest", region: "Romania", timeZone: "Europe/Bucharest" },
+  { city: "Sofia", region: "Bulgaria", timeZone: "Europe/Sofia" },
+  { city: "Kyiv", region: "Ukraine", timeZone: "Europe/Kyiv", aliases: ["kiev"] },
   { city: "Istanbul", region: "Turkey", timeZone: "Europe/Istanbul" },
+  { city: "Moscow", region: "Russia", timeZone: "Europe/Moscow" },
+  { city: "Casablanca", region: "Morocco", timeZone: "Africa/Casablanca" },
+  { city: "Algiers", region: "Algeria", timeZone: "Africa/Algiers" },
+  { city: "Tunis", region: "Tunisia", timeZone: "Africa/Tunis" },
   { city: "Cairo", region: "Egypt", timeZone: "Africa/Cairo" },
   { city: "Lagos", region: "Nigeria", timeZone: "Africa/Lagos" },
+  { city: "Accra", region: "Ghana", timeZone: "Africa/Accra" },
+  { city: "Nairobi", region: "Kenya", timeZone: "Africa/Nairobi" },
+  { city: "Addis Ababa", region: "Ethiopia", timeZone: "Africa/Addis_Ababa" },
   { city: "Johannesburg", region: "South Africa", timeZone: "Africa/Johannesburg" },
-  { city: "Dubai", region: "United Arab Emirates", timeZone: "Asia/Dubai", aliases: ["uae"] },
+  { city: "Cape Town", region: "South Africa", timeZone: "Africa/Johannesburg" },
+  { city: "Jerusalem", region: "Israel", timeZone: "Asia/Jerusalem" },
+  { city: "Tel Aviv", region: "Israel", timeZone: "Asia/Jerusalem" },
+  { city: "Beirut", region: "Lebanon", timeZone: "Asia/Beirut" },
+  { city: "Amman", region: "Jordan", timeZone: "Asia/Amman" },
   { city: "Riyadh", region: "Saudi Arabia", timeZone: "Asia/Riyadh" },
-  { city: "Mumbai", region: "India", timeZone: "Asia/Kolkata", aliases: ["india", "ist"] },
+  { city: "Doha", region: "Qatar", timeZone: "Asia/Qatar" },
+  { city: "Kuwait City", region: "Kuwait", timeZone: "Asia/Kuwait" },
+  { city: "Dubai", region: "United Arab Emirates", timeZone: "Asia/Dubai", aliases: ["uae"] },
+  { city: "Muscat", region: "Oman", timeZone: "Asia/Muscat" },
+  { city: "Tehran", region: "Iran", timeZone: "Asia/Tehran" },
+  { city: "Kabul", region: "Afghanistan", timeZone: "Asia/Kabul" },
+  { city: "Tbilisi", region: "Georgia", timeZone: "Asia/Tbilisi" },
+  { city: "Baku", region: "Azerbaijan", timeZone: "Asia/Baku" },
+  { city: "Karachi", region: "Pakistan", timeZone: "Asia/Karachi" },
+  { city: "Lahore", region: "Pakistan", timeZone: "Asia/Karachi" },
+  { city: "Tashkent", region: "Uzbekistan", timeZone: "Asia/Tashkent" },
+  { city: "Almaty", region: "Kazakhstan", timeZone: "Asia/Almaty" },
+  { city: "Mumbai", region: "India", timeZone: "Asia/Kolkata", aliases: ["india", "ist", "bombay"] },
   { city: "New Delhi", region: "India", timeZone: "Asia/Kolkata", aliases: ["delhi"] },
   { city: "Bengaluru", region: "India", timeZone: "Asia/Kolkata", aliases: ["bangalore"] },
+  { city: "Colombo", region: "Sri Lanka", timeZone: "Asia/Colombo" },
+  { city: "Kathmandu", region: "Nepal", timeZone: "Asia/Kathmandu" },
+  { city: "Dhaka", region: "Bangladesh", timeZone: "Asia/Dhaka" },
+  { city: "Yangon", region: "Myanmar", timeZone: "Asia/Yangon", aliases: ["rangoon"] },
   { city: "Bangkok", region: "Thailand", timeZone: "Asia/Bangkok" },
+  { city: "Ho Chi Minh City", region: "Vietnam", timeZone: "Asia/Ho_Chi_Minh", aliases: ["saigon", "hcmc"] },
+  { city: "Hanoi", region: "Vietnam", timeZone: "Asia/Ho_Chi_Minh" },
+  { city: "Jakarta", region: "Indonesia", timeZone: "Asia/Jakarta" },
   { city: "Singapore", region: "Singapore", timeZone: "Asia/Singapore", aliases: ["sg"] },
+  { city: "Kuala Lumpur", region: "Malaysia", timeZone: "Asia/Kuala_Lumpur", aliases: ["kl"] },
+  { city: "Manila", region: "Philippines", timeZone: "Asia/Manila" },
   { city: "Hong Kong", region: "Hong Kong", timeZone: "Asia/Hong_Kong", aliases: ["hk"] },
+  { city: "Taipei", region: "Taiwan", timeZone: "Asia/Taipei" },
   { city: "Shanghai", region: "China", timeZone: "Asia/Shanghai", aliases: ["china"] },
   { city: "Beijing", region: "China", timeZone: "Asia/Shanghai" },
-  { city: "Taipei", region: "Taiwan", timeZone: "Asia/Taipei" },
-  { city: "Tokyo", region: "Japan", timeZone: "Asia/Tokyo", aliases: ["japan", "jst"] },
+  { city: "Shenzhen", region: "China", timeZone: "Asia/Shanghai" },
   { city: "Seoul", region: "South Korea", timeZone: "Asia/Seoul", aliases: ["korea", "kst"] },
+  { city: "Tokyo", region: "Japan", timeZone: "Asia/Tokyo", aliases: ["japan", "jst"] },
+  { city: "Osaka", region: "Japan", timeZone: "Asia/Tokyo" },
+  { city: "Perth", region: "Australia", timeZone: "Australia/Perth" },
+  { city: "Adelaide", region: "Australia", timeZone: "Australia/Adelaide" },
+  { city: "Darwin", region: "Australia", timeZone: "Australia/Darwin" },
+  { city: "Brisbane", region: "Australia", timeZone: "Australia/Brisbane" },
   { city: "Sydney", region: "Australia", timeZone: "Australia/Sydney" },
   { city: "Melbourne", region: "Australia", timeZone: "Australia/Melbourne" },
   { city: "Auckland", region: "New Zealand", timeZone: "Pacific/Auckland" },
+  { city: "Wellington", region: "New Zealand", timeZone: "Pacific/Auckland" },
+  { city: "Suva", region: "Fiji", timeZone: "Pacific/Fiji" },
   { city: "UTC", region: "Coordinated Universal Time", timeZone: "UTC", aliases: ["gmt", "universal"] },
 ];
 
@@ -118,9 +204,20 @@ function formatDuration(ms: number): string {
 const dayBits = new Map(Object.entries({
   sunday: 1, monday: 2, tuesday: 4, wednesday: 8, thursday: 16, friday: 32, saturday: 64,
   sun: 1, mon: 2, tue: 4, wed: 8, thu: 16, fri: 32, sat: 64,
+  weekdays: 62, weekday: 62, weekends: 65, weekend: 65, daily: 127, everyday: 127, "every day": 127,
 }));
 
-/** The repeat days the model named, as a mask; any day it named that is not a weekday is returned for it to correct. */
+const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+/** The days a mask repeats on, as the owner reads them: every day, weekdays, weekends, or each day named. */
+function repeatDays(mask: number): string {
+  if (mask === 127) return "every day";
+  if (mask === 62) return "every weekday";
+  if (mask === 65) return "every weekend";
+  return `every ${dayNames.filter((_, day) => (mask & (1 << day)) !== 0).join(", ")}`;
+}
+
+/** The repeat days the model named, each by its name or as weekdays, weekends or daily, as a mask; any name that is no day is returned for it to correct. */
 function parseDaysMask(input: unknown): { readonly mask: number } | { readonly unknown: readonly string[] } {
   if (typeof input === "number" && Number.isFinite(input)) return { mask: Math.max(0, Math.min(127, Math.trunc(input))) };
   const values: readonly unknown[] = Array.isArray(input) ? input : input === undefined || input === null ? [] : [input];
@@ -136,7 +233,7 @@ function parseDaysMask(input: unknown): { readonly mask: number } | { readonly u
 }
 
 const unknownDays = (unknown: readonly string[]) =>
-  ({ success: false, text: `Not a day of the week: ${unknown.join(", ")}. Name each repeat day, sunday to saturday, or leave days out for an alarm that rings once.` });
+  ({ success: false, text: `Not a day of the week: ${unknown.join(", ")}. Name each repeat day, sunday to saturday, or weekdays, weekends or daily, or leave days out for an alarm that rings once.` });
 
 function parseAlarmTime(params: Record<string, unknown>): { readonly hour: number; readonly minute: number } | undefined {
   const hourParam = readNumber(params, "hour");
@@ -205,9 +302,14 @@ function inferWorldOp(params: Record<string, unknown>): string {
 }
 
 
-/** One alarm as the model reads it: its time, label, state, when it next rings, and its id. */
+/** One alarm as the model reads it: its time, label, repeat days, state, when it next rings, and its id. */
 function alarmLine(alarm: ClockAlarmRecord, timeZone: string): string {
-  return `${formatHourMinute(alarm.hour, alarm.minute)}${alarm.label ? ` "${alarm.label}"` : ""} ${alarm.enabled ? alarm.phase : "off"}${nextRing(alarm, timeZone)} [${alarm.id}]`;
+  return `${formatHourMinute(alarm.hour, alarm.minute)}${alarm.label ? ` "${alarm.label}"` : ""}${repeating(alarm)} ${alarm.enabled ? alarm.phase : "off"}${nextRing(alarm, timeZone)} [${alarm.id}]`;
+}
+
+/** The days an alarm repeats on, or nothing for one that rings once. */
+function repeating(alarm: ClockAlarmRecord): string {
+  return alarm.daysMask === 0 ? "" : `, ${repeatDays(alarm.daysMask)}`;
 }
 
 /** When an enabled alarm next rings, in the owner's zone, so a question about today or tomorrow is answered from it. */
@@ -229,6 +331,12 @@ function handleClockAlarm(store: AlphaAppsStore, timeZone: string, params: Recor
     const told = removed.length === 0 ? "There were no alarms to delete." : `Deleted ${removed.length} alarm${removed.length === 1 ? "" : "s"}: ${removed.map((alarm) => formatHourMinute(alarm.hour, alarm.minute)).join(", ")}.`;
     return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be deleted.`, data: { op, alarms: removed } };
   }
+  if (op === "disable_all") {
+    const turnedOff = snapshot.alarms.filter((alarm) => alarm.enabled).flatMap((alarm) => store.updateAlarm(alarm.id, { enabled: false, timeZone }) ?? []);
+    const left = store.getClock().alarms.filter((alarm) => alarm.enabled).length;
+    const told = turnedOff.length === 0 ? "Every alarm was already off." : `Turned off ${turnedOff.length} alarm${turnedOff.length === 1 ? "" : "s"}: ${turnedOff.map((alarm) => formatHourMinute(alarm.hour, alarm.minute)).join(", ")}. They are kept, to turn on again.`;
+    return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be turned off.`, data: { op, alarms: turnedOff } };
+  }
   if (op === "set" || op === "create") {
     const parsed = parseAlarmTime(params);
     if (parsed === undefined) return { success: false, text: "Please specify an alarm time (for example, 7:30 AM)." };
@@ -246,7 +354,7 @@ function handleClockAlarm(store: AlphaAppsStore, timeZone: string, params: Recor
         snoozeMinutes: readNumber(params, "snoozeMinutes") ?? DEFAULT_SNOOZE_MINUTES,
         timeZone,
       });
-      return { success: true, text: `Alarm set for ${formatHourMinute(created.hour, created.minute)}${created.label ? ` (${created.label})` : ""}.`, data: { op: "set", alarm: created } };
+      return { success: true, text: `Alarm set for ${formatHourMinute(created.hour, created.minute)}${created.label ? ` (${created.label})` : ""}${repeating(created)}${created.enabled ? "" : ", turned off"}${nextRing(created, timeZone)}.`, data: { op: "set", alarm: created } };
     } catch (error) {
       if (error instanceof AlphaStoreCapacityError) return { success: false, text: error.message };
       throw error;
@@ -291,7 +399,7 @@ function handleClockAlarm(store: AlphaAppsStore, timeZone: string, params: Recor
     snoozeMinutes: readNumber(params, "snoozeMinutes"),
     timeZone,
   });
-  return { success: true, text: `Updated alarm ${formatHourMinute(updated?.hour ?? target.hour, updated?.minute ?? target.minute)}.`, data: { op: "update", alarm: updated } };
+  return { success: true, text: `Updated alarm ${formatHourMinute(updated?.hour ?? target.hour, updated?.minute ?? target.minute)}${updated === undefined ? "" : `${repeating(updated)}${nextRing(updated, timeZone)}`}.`, data: { op: "update", alarm: updated } };
 }
 
 function handleClockTimer(store: AlphaAppsStore, params: Record<string, unknown>) {
@@ -306,6 +414,12 @@ function handleClockTimer(store: AlphaAppsStore, params: Record<string, unknown>
     const left = store.getClock().timers.length;
     const told = removed.length === 0 ? "There were no timers to cancel." : `Cancelled ${removed.length} timer${removed.length === 1 ? "" : "s"}.`;
     return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be cancelled.`, data: { op, timers: removed } };
+  }
+  if (op === "pause_all") {
+    const paused = snapshot.timers.filter((timer) => timer.status === "running").flatMap((timer) => store.updateTimer(timer.id, { action: "pause" }) ?? []);
+    const left = store.getClock().timers.filter((timer) => timer.status === "running").length;
+    const told = paused.length === 0 ? "No timer was running." : `Paused ${paused.length} timer${paused.length === 1 ? "" : "s"}.`;
+    return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be paused.`, data: { op, timers: paused } };
   }
   if (op === "start" || op === "create") {
     const durationMs = parseTimerDurationMs(params);
@@ -324,9 +438,26 @@ function handleClockTimer(store: AlphaAppsStore, params: Record<string, unknown>
     return { success: true, text: `Cancelled timer${target.label ? ` (${target.label})` : ""}.`, data: { op: "cancel", timer: removed } };
   }
   if (op === "add_time") {
-    const addMs = readNumber(params, "addMs") ?? parseTimerDurationMs(params) ?? 60_000;
-    const updated = store.updateTimer(target.id, { action: "add_time", addMs });
-    return { success: true, text: `Added ${formatDuration(addMs)} to timer (${formatDuration(updated?.remainingMs ?? target.remainingMs)} remaining).`, data: { op, timer: updated } };
+    const durationGiven = params.addMs !== undefined || params.durationMs !== undefined || params.durationSeconds !== undefined
+      || params.addSeconds !== undefined || params.hours !== undefined || params.minutes !== undefined || params.seconds !== undefined;
+    const rawAddMs = readNumber(params, "addMs");
+    const addMs = rawAddMs !== undefined ? (rawAddMs > 0 ? rawAddMs : undefined) : parseTimerDurationMs(params);
+    if (durationGiven && addMs === undefined) {
+      return { success: false, text: "Specify a positive duration to add to the timer." };
+    }
+    const deltaMs = addMs ?? 60_000;
+    const updated = store.updateTimer(target.id, { action: "add_time", addMs: deltaMs });
+    return { success: true, text: `Added ${formatDuration(deltaMs)} to timer (${formatDuration(updated?.remainingMs ?? target.remainingMs)} remaining).`, data: { op, timer: updated } };
+  }
+  const timerName = target.label ? `"${target.label}" timer` : "timer";
+  if (op === "dismiss" && target.status !== "ringing") {
+    return { success: false, text: `The ${timerName} is not ringing, so there is nothing to dismiss. Use cancel or reset to stop it.` };
+  }
+  if (op === "pause" && target.status !== "running") {
+    return { success: false, text: `The ${timerName} is ${target.status}, so it cannot be paused.` };
+  }
+  if (op === "resume" && target.status !== "paused" && target.status !== "ready") {
+    return { success: false, text: `The ${timerName} is ${target.status}, so it cannot be resumed.` };
   }
   const mapped: "pause" | "resume" | "reset" | "dismiss" = op === "pause" ? "pause" : op === "resume" ? "resume" : op === "reset" ? "reset" : "dismiss";
   const updated = store.updateTimer(target.id, { action: mapped });
@@ -338,15 +469,27 @@ function handleClockWorld(store: AlphaAppsStore, params: Record<string, unknown>
   const nowMs = store.now();
   const snapshot = store.getClock();
   if (op === "list") {
-    const lines = snapshot.world.map((c) => `${c.city} (${c.timeZone}): ${formatClockTime(nowMs, c.timeZone)}`);
+    const lines = snapshot.world.map((c) => `${c.city} (${c.timeZone}): ${formatClockTime(nowMs, c.timeZone)} [${c.id}]`);
     return { success: true, text: lines.length === 0 ? "No pinned world cities." : `World clock:\n${lines.join("\n")}`, data: { op, world: snapshot.world, readOnlyOperation: true } };
   }
   const query = readString(params, "city") ?? readString(params, "timeZone") ?? readString(params, "query") ?? "";
   if (op === "remove_city") {
     const id = readString(params, "id");
+    const lower = query.toLowerCase();
+    const exactCity = id === undefined ? snapshot.world.find((c) => c.city.toLowerCase() === lower) : undefined;
+    const directZone = id === undefined && exactCity === undefined && lower !== ""
+      ? snapshot.world.filter((c) => c.timeZone.toLowerCase() === lower)
+      : [];
+    if (directZone.length > 1) {
+      const choices = directZone.map((c) => `${c.city} [${c.id}]`).join(", ");
+      return { success: false, text: `Multiple pinned world cities use "${query}": ${choices}. Specify city or id.` };
+    }
+    const resolved = id === undefined && exactCity === undefined && directZone.length === 0 ? resolveWorldCity(query) : undefined;
     const match = id !== undefined
       ? snapshot.world.find((c) => c.id === id)
-      : snapshot.world.find((c) => c.city.toLowerCase() === query.toLowerCase() || c.timeZone.toLowerCase() === query.toLowerCase());
+      : exactCity
+        ?? (directZone.length === 1 ? directZone[0] : undefined)
+        ?? (resolved !== undefined ? snapshot.world.find((c) => c.city.toLowerCase() === resolved.city.toLowerCase()) : undefined);
     if (match === undefined) return { success: false, text: `World city "${query || id || ""}" is not pinned.` };
     const removed = store.removeWorldCity(match.id);
     return { success: true, text: `Removed ${match.city} from World Clock.`, data: { op, city: removed } };
@@ -442,12 +585,12 @@ export function clockActions(store: AlphaAppsStore, timeZone: string): AgentActi
     makeClockAction(
       "CLOCK_ALARM",
       ["SET_ALARM", "MANAGE_ALARM", "SNOOZE_ALARM", "DISMISS_ALARM"],
-      "Alarms in Alpha Clock, which ring at a clock time. Being woken up is an alarm, and a reminder never stands in for an alarm. list names when each alarm next rings; delete_all deletes every alarm, only when the owner asks for all of them.",
+      "Alarms in Alpha Clock, which ring at a clock time. Being woken up is an alarm, and a reminder never stands in for an alarm. set makes a new alarm at once from the time the owner gave, with no review, and answers with when it next rings: tell the owner that time, and also show the Alarms view with VIEWS. list names when each alarm next rings. disable_all turns every alarm off and keeps them: it is the op for turning off, silencing or disabling all alarms. delete_all deletes every alarm for good, only when the owner asks to delete, remove or clear all of them.",
       [
-        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["set", "update", "toggle", "snooze", "dismiss", "delete", "delete_all", "list"] } },
+        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["set", "update", "toggle", "snooze", "dismiss", "delete", "disable_all", "delete_all", "list"] } },
         { name: "hour", description: "24h hour.", required: false, schema: { type: "integer", minimum: 0, maximum: 23 } },
         { name: "minute", description: "Minute.", required: false, schema: { type: "integer", minimum: 0, maximum: 59 } },
-        { name: "days", description: "Repeat days (omit for one-time).", required: false, schema: { type: "array", items: { type: "string" } } },
+        { name: "days", description: "Repeat days, each by name (monday), or weekdays, weekends, daily. Omit for one-time.", required: false, schema: { type: "array", items: { type: "string" } } },
         labelParameter(),
         { name: "enabled", description: "On/off.", required: false, schema: { type: "boolean" } },
         { name: "snoozeMinutes", description: "Snooze min.", required: false, schema: { type: "integer", minimum: 1 } },
@@ -458,9 +601,9 @@ export function clockActions(store: AlphaAppsStore, timeZone: string): AgentActi
     makeClockAction(
       "CLOCK_TIMER",
       ["START_TIMER", "SET_TIMER", "PAUSE_TIMER", "CANCEL_TIMER"],
-      "Alpha Clock countdown timers. cancel_all cancels every timer, only when the owner asks for all of them. The stopwatch is no timer: CLOCK_STOPWATCH runs it.",
+      "Alpha Clock countdown timers. start makes a new timer of the length the owner gave and runs it at once, with no review: also show the Timers view with VIEWS. pause_all pauses every running timer, for pausing all of them. cancel_all cancels every timer for good, only when the owner asks to cancel, delete or clear all of them. The stopwatch is no timer: CLOCK_STOPWATCH runs it.",
       [
-        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "pause", "resume", "add_time", "reset", "cancel", "cancel_all", "dismiss", "list"] } },
+        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "pause", "pause_all", "resume", "add_time", "reset", "cancel", "cancel_all", "dismiss", "list"] } },
         { name: "durationSeconds", description: "Sec (start/add_time).", required: false, schema: { type: "integer", minimum: 1 } },
         labelParameter(),
         idParameter(),
@@ -527,7 +670,7 @@ export function clockProvider(store: AlphaAppsStore, timeZone: string): AgentPro
       }
       if (snapshot.world.length > 0) {
         lines.push("Pinned world cities:");
-        for (const c of snapshot.world) lines.push(`- ${c.city} (${c.timeZone}): ${formatClockTime(nowMs, c.timeZone)}`);
+        for (const c of snapshot.world) lines.push(`- ${c.city} (${c.timeZone}): ${formatClockTime(nowMs, c.timeZone)} [${c.id}]`);
       }
       return Promise.resolve({
         text: lines.join("\n"),

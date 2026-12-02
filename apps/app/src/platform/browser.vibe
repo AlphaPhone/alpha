@@ -27,6 +27,8 @@ module held {
     pageContext(options: BrowserPageGuard): Promise<unknown>
     openFailedPage(options: BrowserPageGuard): Promise<void>
     setDesktopSite(options: { readonly session: string; readonly id: string; readonly enabled: boolean }): Promise<unknown>
+    /** Puts `query` in the search field of the page tab `id` shows and submits it (`AlphaBrowserPlugin.searchSite`): whether it did, and whether the page's document had finished loading. */
+    searchSite(options: { readonly session: string; readonly id: string; readonly query: string }): Promise<unknown>
     addListener(event: "showDownloads" | "openWebLink", listener: (raw: unknown) => void): Promise<BrowserTabHostListener>
   }
 
@@ -103,10 +105,22 @@ export interface AgentPage {
   readonly atOnce: boolean
 }
 
+/** One native history command the agent's Browser tool asked the phone's Browser to run on the tab in front. */
+export interface AgentBrowserCommand {
+  readonly subaction: "back" | "forward" | "reload"
+  readonly selection?: { readonly id: string; readonly revision: string; readonly navigation?: string }
+}
+
+/** The Browser's dispatch receipt or typed refusal for one agent history command. */
+export type AgentBrowserReply =
+  | { readonly ok: true; readonly data: { readonly dispatched: true; readonly completed: false; readonly requiresReadback: false } }
+  | { readonly ok: false; readonly code: "UNAVAILABLE" | "STALE_REF" | "UNSUPPORTED"; readonly message: string }
+
 // spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
-/** Hand a page the agent asked for to the Browser, which opens it at once or shows it on its card for the owner's Open while `current` says the request that asked for it is still the owner's latest: whether the Browser took it. */
+/** Hand a page or history command the agent asked for to the Browser, which opens a page at once or shows it on its card while `current` holds, and runs back, forward or reload on the matching tab. */
 export service AgentPages {
   open(page: AgentPage, current: Effect.Effect<boolean>): boolean!!
+  history(command: AgentBrowserCommand): AgentBrowserReply!!
 }
 
 /** One call of the tab host, failing with `TabHostFailed` where it refused, broke, or there is none. */

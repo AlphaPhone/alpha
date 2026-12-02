@@ -24,8 +24,9 @@ was narrowed to. The editor also remembers whether the last save failed,
 whether the note was deleted meanwhile, whether the phone could store, or
 read back, the draft, how a deletion of the note was answered, whether
 the owner asked to share the note once the save on its way lands,
-whether the owner asked to delete it once that save lands, and whether
-the owner asked to pin or unpin it once that save lands.
+whether the owner asked to delete it once that save lands, whether
+the owner asked to pin or unpin it once that save lands, and when the phone
+keeps the draft next.
 
 ```quint
 import draft as D from "../../kit/draft"
@@ -37,13 +38,13 @@ type Editor = {
   owner: int, note: int, fresh: bool, made: int, issued: int, folder: int, kind: Kind, draft: D::Draft,
   showing: bool, ticket: int, failed: bool, gone: bool, full: bool, unreadable: bool, link: Source,
   deleting: bool, told: Told, rescued: bool, dropping: bool, asked: bool, binning: bool,
-  pinning: Pinning,
+  pinning: Pinning, keepAt: int,
 }
 
 pure val initial: Editor = {
   owner: 0, note: 0, fresh: false, made: 0, issued: 0, folder: 0, kind: Text, draft: D::blank,
   showing: false, ticket: 0, failed: false, gone: false, full: false, unreadable: false, link: unlinked,
-  deleting: false, told: NotTold, rescued: false, dropping: false, asked: false, binning: false, pinning: Unasked,
+  deleting: false, told: NotTold, rescued: false, dropping: false, asked: false, binning: false, pinning: Unasked, keepAt: 0,
 }
 
 pure def held(e: Editor): bool = e.note > 0 or e.fresh
@@ -53,19 +54,21 @@ pure def waiting(e: Editor): bool = held(e) and D::unsaved(e.draft)
 pure def letGo(owner: int, e: Editor): Editor =
   { ...e, owner: owner, note: 0, fresh: false, made: 0, folder: 0, draft: D::blank, showing: false, failed: false,
     gone: false, full: false, unreadable: false, link: unlinked, deleting: false, told: NotTold, rescued: false,
-    dropping: false, asked: false, binning: false, pinning: Unasked }
+    dropping: false, asked: false, binning: false, pinning: Unasked, keepAt: 0 }
 ```
 
 ### What the editor asks of the world
 
 To save the draft over the revision it builds on (a new note's number is 0,
-and its creation number says which new note it is), and to hand the open
-note, at the revision saved, to Recently deleted.
+and its creation number says which new note it is), to keep the draft on
+the phone for its owner, and to hand the open note, at the revision saved,
+to Recently deleted.
 
 ```quint
 type Effect =
   | Saves({ ticket: int, owner: int, note: int, made: int, base: int, kind: Kind, folder: int })
   | Deletes({ ticket: int, owner: int, note: int, revision: int })
+  | Keeps({ owner: int })
 type Moved = { state: Editor, out: List[Effect] }
 ```
 
@@ -85,6 +88,7 @@ pure val ticketValues = Set(1, 2, 3, 4, 5, 6)
 pure val weight_saved = 3
 pure val weight_edit = 3
 pure val weight_deleted = 3
+pure val nowValues = Set(0, 1000, 2500)
 ```
 
 ### The owner opens a note, or starts a new one, and the agent opens the one note the owner just named, only when no unsaved draft waits and nothing else of Notes is open; the agent's note may take the place of a saved one
@@ -147,7 +151,11 @@ pure def reopenDraft(e: Editor, covered: bool, by: Actor): Editor = { ...e, show
 Each change is counted at once. The phone stores the draft once the first
 change it does not hold yet is a second old (`keepWithin`, in
 milliseconds), so while the owner types it stores the draft at most once a
-second, and a pause stores what was typed. It stores it at once when the
+second, and a pause stores what was typed: the editor holds when that is
+(`keepAt`, by Alpha's time, 0 while no keep waits), set by the first change
+after the last keep and never put off by a later one; when that time comes
+the phone is asked to keep the draft, if it holds one it has not saved, and
+the next change sets the time again. It stores it at once when the
 note closes, when Notes is left, when Alpha goes to the background, and
 before another owner takes the phone, so only a phone that goes down
 without warning loses what was typed in its last second. The phone says
@@ -162,13 +170,20 @@ pure val keepWithin: int = 1000
 
 pure def canEdit(e: Editor, by: Actor): bool = by == Owner and e.showing and not(e.deleting)
 
-pure def edit(e: Editor, by: Actor): Editor = { ...e, draft: D::edit(e.draft) }
+pure def keepBy(e: Editor, now: int): int = if (e.keepAt > 0) e.keepAt else if (now > 0) now + keepWithin else keepWithin
+
+pure def edit(e: Editor, now: int, by: Actor): Editor = { ...e, draft: D::edit(e.draft), keepAt: keepBy(e, now) }
 
 pure def canFormatNote(e: Editor, kind: Kind, by: Actor): bool =
   canEdit(e, by) and writable(kind) and kind != e.kind
 
-pure def formatNote(e: Editor, kind: Kind, by: Actor): Editor =
-  { ...edit(e, by), kind: kind }
+pure def formatNote(e: Editor, kind: Kind, now: int, by: Actor): Editor =
+  { ...edit(e, now, by), kind: kind }
+
+pure def canKeepDue(e: Editor, now: int, by: Actor): bool = by == Phone and e.keepAt > 0 and now >= e.keepAt
+
+pure def keepDue(e: Editor, now: int, by: Actor): Moved =
+  { state: { ...e, keepAt: 0 }, out: if (canDraftKept(e, Phone)) List(Keeps({ owner: e.owner })) else List() }
 
 pure def canDraftKept(e: Editor, by: Actor): bool =
   by == Phone and held(e) and D::unsaved(e.draft) and not(e.unreadable)
@@ -176,6 +191,18 @@ pure def canDraftKept(e: Editor, by: Actor): bool =
 pure def draftKept(e: Editor, ok: bool, by: Actor): Editor = { ...e, full: not(ok) }
 
 pure def alwaysAFullStoreLeavesTheDraftUnsaved(e: Editor): bool = e.full implies D::unsaved(e.draft)
+
+pure def stepAChangeIsKeptByTheTimeItsFirstSet(before: Editor, via: str, after: Editor): bool =
+  (via == "edit" or via == "formatNote" or via == "pinNew")
+    implies (after.keepAt > 0 and (before.keepAt > 0 implies after.keepAt == before.keepAt))
+
+pure def stepTheDraftIsKeptOnlyOnceItsTimeHasCome(before: Editor, via: str, after: Editor, out: List[Effect]): bool =
+  out.every(fx => match fx {
+    | Keeps(k) => via == "keepDue" and before.keepAt > 0 and after.keepAt == 0 and D::unsaved(before.draft) and k.owner == before.owner
+    | _ => true
+  })
+
+pure def sometimesAKeepWaits(e: Editor): bool = e.keepAt > 0 and e.showing
 ```
 
 ### A save carries the revision the draft builds on, its creation number and folder, and only one save runs at a time
@@ -217,7 +244,7 @@ pure def saved(e: Editor, ticket: int, verdict: Verdict, revision: int, id: int,
   val landed = { ...D::land(e.draft), base: revision }
   if (verdict == Landed)
     { ...e, draft: landed, failed: false, note: if (e.fresh) id else e.note, fresh: false, made: 0, folder: 0,
-      full: e.full and D::unsaved(landed) }
+      full: e.full and D::unsaved(landed), keepAt: if (D::unsaved(landed)) e.keepAt else 0 }
   else if (verdict == Collided) { ...e, draft: D::collide(e.draft, revision), failed: false, asked: false, binning: false, pinning: Unasked }
   else if (verdict == Gone) { ...e, draft: D::interrupt(e.draft), gone: true, failed: false, asked: false, binning: false, pinning: Unasked }
   else { ...e, draft: D::interrupt(e.draft), failed: true, asked: false, binning: false, pinning: Unasked }
@@ -236,7 +263,7 @@ pure def keepMine(e: Editor, by: Actor): Editor = { ...e, draft: D::keepMine(e.d
 pure def canTakeSaved(e: Editor, by: Actor): bool =
   by == Owner and D::canChoose(e.draft) and not(e.unreadable) and not(e.gone) and not(e.fresh)
 
-pure def takeSaved(e: Editor, by: Actor): Editor = { ...e, draft: D::takeSaved(e.draft), full: false }
+pure def takeSaved(e: Editor, by: Actor): Editor = { ...e, draft: D::takeSaved(e.draft), full: false, keepAt: 0 }
 ```
 
 ### When the note was deleted meanwhile, only the owner keeps the draft as a new note or discards it
@@ -305,7 +332,7 @@ saved. Closing forgets a share, a deletion or a pin the owner asked for.
 ```quint
 pure def canClose(e: Editor): bool = e.showing and not(e.deleting)
 
-pure def close(e: Editor): Editor = if (D::unsaved(e.draft)) { ...e, showing: false, asked: false, binning: false, pinning: Unasked } else letGo(e.owner, e)
+pure def close(e: Editor): Editor = if (D::unsaved(e.draft)) { ...e, showing: false, asked: false, binning: false, pinning: Unasked, keepAt: 0 } else letGo(e.owner, e)
 ```
 
 ### Only the owner discards an unsaved draft, or a new note open in the editor, and never one being saved
@@ -435,8 +462,8 @@ restart or another owner taking the phone forgets the share asked for.
 pure def canPinNew(e: Editor, by: Actor): bool =
   canEdit(e, by) and e.fresh and e.draft.sync != D::Saving and not(e.unreadable)
 
-pure def pinNew(e: Editor, by: Actor): Editor =
-  edit(e, by)
+pure def pinNew(e: Editor, now: int, by: Actor): Editor =
+  edit(e, now, by)
 
 pure def stepPinningANewNoteLeavesItReadyToSave(before: Editor, via: str, after: Editor): bool =
   via == "pinNew" implies (before.fresh and before.draft.sync != D::Saving and after.fresh and canSave(after, Owner))
@@ -444,8 +471,8 @@ pure def stepPinningANewNoteLeavesItReadyToSave(before: Editor, via: str, after:
 pure def canShareNew(e: Editor, by: Actor): bool =
   by == Owner and e.showing and e.fresh and not(e.asked) and not(e.unreadable)
 
-pure def shareNew(e: Editor, by: Actor): Editor =
-  if (D::unsaved(e.draft)) { ...e, asked: true } else { ...edit(e, by), asked: true }
+pure def shareNew(e: Editor, now: int, by: Actor): Editor =
+  if (D::unsaved(e.draft)) { ...e, asked: true } else { ...edit(e, now, by), asked: true }
 
 pure def canShareShown(e: Editor, by: Actor): bool =
   by == Phone and e.asked and e.showing and not(e.fresh) and e.note > 0 and e.draft.sync == D::Kept and not(e.deleting)
@@ -661,7 +688,7 @@ pure def canRestart(e: Editor, by: Actor): bool = by == Phone
 
 pure def restart(e: Editor, readable: bool, by: Actor): Editor =
   if (D::unsaved(e.draft))
-    { ...e, showing: false, full: false, unreadable: e.unreadable or not(readable) or e.full, asked: false, binning: false, pinning: Unasked,
+    { ...e, showing: false, full: false, unreadable: e.unreadable or not(readable) or e.full, asked: false, binning: false, pinning: Unasked, keepAt: 0,
       draft: if (e.draft.sync == D::Saving) D::interrupt(e.draft) else e.draft }
   else letGo(e.owner, e)
 

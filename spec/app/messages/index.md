@@ -165,9 +165,10 @@ pure def leave(s: Messages): Messages = { ...cleared(Threads, s), front: false, 
 
 ### The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again
 
-Each key typed into the search empties the list and asks afresh, so an
-answer to what was typed before is refused, but the phone is read only once
-[typing pauses](../../kit/read.md).
+Each key typed into the search keeps the conversations shown and asks
+afresh, so an answer to what was typed before is refused, but the phone is
+read only once [typing pauses](../../kit/read.md), and the rows shown stay
+until it answers. A cleared search lists the conversations at once.
 
 ```quint
 pure def narrowed(s: Messages): bool = s.sought or s.chip != AllThreads
@@ -183,7 +184,8 @@ pure def canSearch(s: Messages, typed: bool): bool = showingPane(s, Threads) and
 
 pure def search(s: Messages, typed: bool, now: int): Moved =
   val list = R::ask(s.list)
-  { state: { ...s, sought: typed, threads: 0, moreThreads: false, list: list, listWait: R::pauseTyping(list, now) }, out: List() }
+  if (typed) { state: { ...s, sought: true, list: list, listWait: R::pauseTyping(list, now) }, out: List() }
+  else relisted(false, s.chip, { ...s, listWait: R::noTypingPause })
 
 pure def searchWaits(s: Messages): bool = showingPane(s, Threads) and R::pausedForTyping(s.listWait, s.list)
 
@@ -193,7 +195,7 @@ pure def searchDue(s: Messages, now: int): Moved =
   { state: { ...s, listWait: R::noTypingPause }, out: List(ReadThreads({ ticket: s.list.ticket, further: false })) }
 
 pure def stepTypingReadsNothingAtOnce(before: Messages, via: str, after: Messages, out: List[Effect]): bool =
-  via == "search" implies out == List()
+  (via == "search" and after.sought) implies out == List()
 
 pure def sometimesASearchWaitsForTypingToPause(s: Messages): bool = searchWaits(s) and s.sought
 
@@ -1042,8 +1044,10 @@ pure def stepASentNewMessageOpensItsConversation(before: Messages, via: str, aft
 ### A search starts the choices afresh, the one typed in To once typing pauses, and more are read only when the phone said there are more
 
 Retry and the To field's submit read at once. Each key typed into To
-empties the choices and asks afresh, so an answer to what was typed before
-is refused, but the phone is read only once [typing pauses](../../kit/read.md).
+keeps the choices shown and asks afresh, so an answer to what was typed
+before is refused, but the phone is read only once
+[typing pauses](../../kit/read.md), and the choices shown stay until it
+answers.
 
 ```quint
 pure def canFindChoices(s: Messages): bool = holdsChoices(s) and P::allows(s.book)
@@ -1054,7 +1058,7 @@ pure def canTypeChoices(s: Messages, now: int): bool = canFindChoices(s)
 
 pure def typeChoices(s: Messages, now: int): Moved =
   val picker = R::ask(s.picker)
-  { state: { ...s, choices: 0, moreChoices: false, picker: picker, pickerWait: R::pauseTyping(picker, now) }, out: List() }
+  { state: { ...s, picker: picker, pickerWait: R::pauseTyping(picker, now) }, out: List() }
 
 pure def choicesWait(s: Messages): bool = holdsChoices(s) and R::pausedForTyping(s.pickerWait, s.picker)
 
@@ -1146,4 +1150,49 @@ pure def stepOnlyThePicturePickerNamesTheReply(before: Messages, via: str, after
 ```quint
 pure def sometimesMoreChoices(s: Messages): bool = s.moreChoices and s.picker.status == R::Loaded
 pure def sometimesChosenConversation(s: Messages): bool = showingPane(s, Conversation) and s.picker.ticket > 0 and s.shown.rows > 0
+```
+
+## Story: Ask Alpha about my texts
+
+> As the owner, I want to ask Alpha who messaged me today, whether I missed
+> any messages, and for a summary of today's texts or of my texts with one
+> person, and to get the answer from the texts on my phone at once, with
+> nothing sent, changed or marked read.
+
+### The agent reads only the recent texts the owner asked about, and changes nothing
+
+When the owner's message asks about their texts, the agent's read
+(`messages_read_recent`) runs at once, with no card to approve in Ask
+Alpha, once the reply that offered it is complete: it sends, writes and
+marks nothing, and what it shares goes only to the owner's own agent, which
+answers that message from it. A read the owner asked to approve first shows
+its card as the other reads do.
+
+The read names a span (today, since the phone's local midnight; the last
+seven days; or every text), may ask for unread texts only, and may name one
+person. The phone reads its newest page of conversations and, of each one
+that falls in the span, the newest page of its texts. It shares at most
+twelve conversations and the newest twenty texts of each, oldest first: a
+text's direction, its local time, whether it is still unread and at most
+500 characters of its words. It says when a conversation, or the phone,
+holds more than it shared. An unread-only read shares received texts not
+yet read, and no conversation without one. A conversation is named as the
+list names it: its contacts' names, and readable numbers for the rest.
+
+A person the owner named is looked up as a conversation the agent opens
+is: a contact with exactly one number shares only that number's
+conversation; no matching contact, or several numbers, is told to the agent
+and shares nothing. Without SMS access, off an Alpha image, or once Alpha
+is no longer showing, nothing is read and the agent is told the read never
+ran.
+
+```quint
+pure def textShared(inSpan: bool, incoming: bool, read: bool, unreadOnly: bool): bool =
+  inSpan and (not(unreadOnly) or (incoming and not(read)))
+
+pure def lawNothingOutsideTheAskedSpanIsShared(incoming: bool, read: bool, unreadOnly: bool): bool =
+  not(textShared(false, incoming, read, unreadOnly))
+
+pure def lawAnUnreadOnlyReadSharesOnlyReceivedTextsNotYetRead(inSpan: bool, incoming: bool, read: bool): bool =
+  textShared(inSpan, incoming, read, true) implies (incoming and not(read))
 ```

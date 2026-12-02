@@ -45,7 +45,10 @@ replaced, and a longer text keeps its head and its tail, marked where it was
 cut. The read runs in a world of its own where the WebView offers one, and
 otherwise in the page's own, which the phone's system WebView leaves as the
 only way to see the text; what it hands over is untrusted web content either
-way. A page whose text cannot be read, such as a document that is not HTML or
+way. In the page's own world the page can fake what is visible and add text
+it never shows, so that read is marked as read through the page's scripts,
+and the agent gives its text as what the page says, never as what the owner
+saw, and presses, fills, opens or proposes nothing because of it. A page whose text cannot be read, such as a document that is not HTML or
 text, goes with its address and title only, marked unreadable, so that the
 agent says it cannot see the text instead of guessing.
 

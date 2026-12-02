@@ -196,9 +196,20 @@ eliza's names, and Alpha's `alpha-apps` product plugin registers
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
 model's to decide. Its list names when each alarm next rings, so a question
-about today's alarms is answered from those times, and `delete_all` deletes
-every alarm, as `CLOCK_TIMER`'s `cancel_all` cancels every timer, each
-answering with what it removed. `CLOCK_STOPWATCH` starts, stops, laps
+about today's alarms is answered from those times. Turning all alarms off
+is `disable_all`, which keeps them to turn on again, as pausing all timers
+is `CLOCK_TIMER`'s `pause_all`; only a request to delete, remove or clear
+them all is `delete_all`, which deletes every alarm, as `cancel_all`
+cancels every timer, each answering with what it changed. A new alarm repeats on the days the model
+names, each by its name or together as weekdays, weekends or daily, and its
+answer names those days and when the alarm next rings, so an alarm asked for
+today at a time already past is told as tomorrow's. A new alarm and a new
+timer are made at once with no review, and each tells the model to show its
+Clock view beside it. `REMINDERS_MANAGE` reads a new reminder's day as a
+date, today, tomorrow, a weekday or a month and day, in the owner's zone,
+dates a time given with no day at the next time it comes, and saves nothing
+from a day it cannot read or with no title; its answer names the weekday,
+date and time the reminder is due. `CLOCK_STOPWATCH` starts, stops, laps
 and resets the stopwatch Clock shows, with no review since the next
 command undoes each, tells the model to show the Stopwatch view beside
 it, and answers with the stopwatch it left: running, paused or reset, and
@@ -397,9 +408,23 @@ Clock's four tabs follow Clock as views of their own, by a path inside
 Clock: World Clock, Alarms, Timers and Stopwatch, which the phone opens as
 Clock on that tab, so asking for the stopwatch opens the Stopwatch tab and
 not Clock's first one. Reminders keeps the other names the product plugin
-gave it, at most four, as a launch allows. Home is also named the home screen and
+gave it, at most four, as a launch allows, and its New Reminder form follows
+it as a view of its own, by a path inside Reminders, which the phone opens
+as Reminders on a blank new reminder: asking for a new reminder with no
+title opens the form to fill in, where `REMINDERS_MANAGE` would have
+nothing to save. Home is also named the home screen and
 the launcher, the phone's own names for it, so that next to Maps' directions
-home it reads as a screen and not a place. The model chooses which view a request means, by one of
+home it reads as a screen and not a place. Four places of Files follow Files as views of their own, by a
+path inside Files: Downloads, All files, Documents and its Trash, which the
+phone opens as Files at that place, so asking to see the downloads shows
+them and not Files' first page. Four sections of the account follow Settings
+as views of their own, by a path inside Settings: Account, Billing, AI
+settings and Google settings, which the phone opens as Settings on its first
+page with that section of the account showing, so asking for the billing
+settings shows the plan and not the sign-in. Photos' two tabs follow Photos
+as views of their own, by a path inside Photos: Photo library and Photo
+albums, which the phone opens as Photos on that tab, so asking for the albums
+shows the album list and not the tab Photos was last left on. The model chooses which view a request means, by one of
 these names; nothing matches the owner's words. Whether a prepared view
 opens is the phone's: an app the phone does not admit, or any app over a
 sensitive screen, stays closed (`spec/app/assistant/index.md`, "Story: Let
@@ -421,14 +446,25 @@ pure val launchViews: List[LaunchView] = List(
   { id: "timers", label: "Timers", path: "/clock/timers", aliases: List("timer") },
   { id: "stopwatch", label: "Stopwatch", path: "/clock/stopwatch", aliases: List() },
   { id: "reminders", label: "Reminders", path: "/reminders", aliases: List("reminder", "to-do", "todo", "tasks") },
+  { id: "new-reminder", label: "New Reminder", path: "/reminders/new", aliases: List("reminder form", "add reminder") },
   { id: "camera", label: "Camera", path: "/camera", aliases: List() },
   { id: "photos", label: "Photos", path: "/photos", aliases: List() },
+  { id: "photo-library", label: "Photo library", path: "/photos/library", aliases: List("photo grid", "all photos") },
+  { id: "albums", label: "Photo albums", path: "/photos/albums", aliases: List("albums") },
   { id: "maps", label: "Maps", path: "/maps", aliases: List() },
   { id: "contacts", label: "Contacts", path: "/contacts", aliases: List() },
   { id: "files", label: "Files", path: "/files", aliases: List() },
+  { id: "downloads", label: "Downloads", path: "/files/downloads", aliases: List() },
+  { id: "all-files", label: "All files", path: "/files/all", aliases: List() },
+  { id: "documents", label: "Documents", path: "/files/documents", aliases: List() },
+  { id: "files-trash", label: "Files Trash", path: "/files/trash", aliases: List("trash") },
   { id: "workflows", label: "Workflows", path: "/workflows", aliases: List() },
   { id: "wallet", label: "Wallet", path: "/wallet", aliases: List() },
   { id: "settings", label: "Settings", path: "/settings", aliases: List() },
+  { id: "account", label: "Account", path: "/settings/account", aliases: List("account settings", "alpha account") },
+  { id: "billing", label: "Billing", path: "/settings/billing", aliases: List("billing settings", "plan") },
+  { id: "ai", label: "AI settings", path: "/settings/ai", aliases: List("ai provider", "language model", "ai voice") },
+  { id: "google", label: "Google settings", path: "/settings/google", aliases: List("google account") },
 )
 pure def viewsAdmitted(views: List[LaunchView]): bool = views == launchViews
 ```
@@ -483,8 +519,9 @@ deletes and reacts to the owner's own messages, searches messages, reads
 the agent's drafts and revises, approves or declines one, and asks what
 changed since the last event it saw. Telegram (`apps/app/src/telegram/desk.vibe`)
 reads the account's status and takes each sign-in step, signs out, lists
-chats by filter, folder and search, reads a chat's history, searches
-messages, sends, edits, deletes, reacts, marks read, mutes, says which chat
+chats by filter, folder and search, reads a chat's history and a current
+account or chat photo, searches messages, sends, edits, deletes, reacts,
+marks read, mutes, says which chat
 is in front, finds a person by name, and reads and approves or declines
 the agent's proposals. Before an account write reaches Telegram's module,
 the phone applies the module's request body limit in bytes. A route an area
@@ -687,6 +724,7 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Post, path: "/api/telegram/account/sign-in/back", stream: false },
   { method: Post, path: "/api/telegram/account/sign-out", stream: false },
   { method: Get, path: "/api/telegram/account/chats", stream: false },
+  { method: Get, path: "/api/telegram/account/photo", stream: false },
   { method: Get, path: "/api/telegram/account/history", stream: false },
   { method: Get, path: "/api/telegram/account/search", stream: false },
   { method: Post, path: "/api/telegram/account/send", stream: false },
@@ -889,8 +927,9 @@ thread's timestamp and their cursor; finding people and searching messages
 send their words, and a search its page from 1 to 999; asking what changed
 sends the last event's sequence, and the workspace and conversation in
 front. Telegram's chat list takes a filter, folder, search words, cursor
-and limit. History takes the chat, cursor and limit. Message search takes
-the words, a cursor and a limit, and can name a chat. Resolving a peer takes
+and limit. History takes the chat, cursor and limit. A photo read names a
+user, chat or channel key and the signed decimal revision Telegram supplied.
+Message search takes the words, a cursor and a limit, and can name a chat. Resolving a peer takes
 its name.
 
 ```quint
@@ -946,6 +985,8 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/telegram/account/chats", key: "query", kind: AnyQuery, value: "", example: "Alex" },
   { method: Get, path: "/api/telegram/account/chats", key: "cursor", kind: AnyQuery, value: "", example: "MTcwMDAwMDAwMA" },
   { method: Get, path: "/api/telegram/account/chats", key: "limit", kind: AnyQuery, value: "", example: "50" },
+  { method: Get, path: "/api/telegram/account/photo", key: "chat", kind: PatternQuery, value: "(?:user|chat|channel):[1-9][0-9]{0,15}", example: "user:2" },
+  { method: Get, path: "/api/telegram/account/photo", key: "revision", kind: PatternQuery, value: "-?[1-9][0-9]{0,19}", example: "-911" },
   { method: Get, path: "/api/telegram/account/history", key: "chat", kind: AnyQuery, value: "", example: "user:2" },
   { method: Get, path: "/api/telegram/account/history", key: "cursor", kind: AnyQuery, value: "", example: "120" },
   { method: Get, path: "/api/telegram/account/history", key: "limit", kind: AnyQuery, value: "", example: "50" },

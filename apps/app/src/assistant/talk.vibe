@@ -70,6 +70,23 @@ export interface TranscriptAttachment {
   readonly binding: Binding
 }
 
+/** A Browser page explicitly offered from Browser's "Ask" action to attach to Ask Alpha. */
+export interface BrowserPageOffer {
+  readonly url: string
+  readonly title?: string
+  readonly host: string
+  readonly label: string
+  readonly text?: string
+  readonly tabId?: string
+  readonly revision?: string
+}
+
+/** The Browser page currently attached to this Ask Alpha composer draft. */
+export interface BrowserPageAttachment {
+  readonly offered: BrowserPageOffer
+  readonly binding: Binding
+}
+
 /** A system notice the agent stored in a conversation's history, recognised from its fixed text. */
 export type StoredNotice = "model-unavailable" | "runtime-error" | "model-and-runtime-error"
 
@@ -146,6 +163,7 @@ export interface Seen {
   readonly filesAuthority: ArchiveAuthority | undefined
   readonly contactDraft: ContactAttachmentDraft | undefined
   readonly transcript: TranscriptAttachment | undefined
+  readonly page: BrowserPageAttachment | undefined
   readonly attachmentNotice: string
   readonly preview: { readonly ticket: number; readonly file: Attached } | undefined
   readonly recordingSummary: RecordingSummary | undefined
@@ -179,6 +197,8 @@ export interface PostedMessage {
 
 export interface Board {
   draftSeat: DraftSeat | undefined
+  /** Inbox's opener for an email draft the agent just handed over, set while Inbox can be asked. */
+  emailDraftHanded?: (offer: EmailDraftOffer) => void!!
   phoneDrafts: { kind: "encrypted" } | { kind: "temporary"; values: Map<string, string> } | undefined
   snapshot(this: void): Seen
   subscribe(this: void, listener: () => void): () => void
@@ -296,7 +316,7 @@ import { unkept } from pure
 function emptySeen(titles: ReadonlyMap<number, string> = new Map(), emailDrafts: ReadonlyArray<EmailDraftOffer> = []): Seen {
   return {
     pages: new Map(), reply: "", replyUntold: [], label: "", failure: undefined, typed: "", files: [],
-    filesBinding: undefined, filesAuthority: undefined, contactDraft: undefined, transcript: undefined,
+    filesBinding: undefined, filesAuthority: undefined, contactDraft: undefined, transcript: undefined, page: undefined,
     attachmentNotice: "", preview: undefined, recordingSummary: undefined, media: [], mediaNotes: [],
     emailDrafts, saved: "", hits: [], titles, mending: undefined,
   }

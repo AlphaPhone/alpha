@@ -4,11 +4,11 @@ import {
   type ChatListScreen, type ChatListView, type ConversationScreen, type ConversationView, type Person, type Proposal, type SearchPage, type Status, type TelegramAccountClient, type Told,
 } from "@elizaos/plugin-telegram-client"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { retiredTelegramSignIn, telegramChatBehind, telegramNoticeOpens, telegramOffered, telegramSearchGoesOut, telegramSearchWait, telegramShowsChats } from "../../gen/app__telegram.effect.vibe"
+import { retiredTelegramSignIn, telegramChatBehind, telegramNoticeOpens, telegramOffered, telegramPhotoIsCurrent, telegramSearchGoesOut, telegramSearchWait, telegramShowsChats } from "../../gen/app__telegram.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
-import { MessagingBridge, type MessagingContextSnapshot } from "../messaging/bridge.vibe"
+import { MessagingBridge, type MessagingContextSnapshot, contextTeller } from "../messaging/bridge.vibe"
 import { Agent, Device, type MessagingSlot, type NoticeLinkFor, type Reached, Vault, agentRoute } from "../platform/index.vibe"
-import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
+import { type Shelf, Time, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { followAgentNotices } from "../shell/index.vibe"
 
 /** A sign-in step the owner takes on the phone, as the agent's sign-in routes take it. */
@@ -33,9 +33,14 @@ export interface TelegramShown {
   readonly missing: boolean
 }
 
+type Photo = { readonly revision: string; readonly src: string | undefined }
+export type TelegramPhotos = ReadonlyMap<string, Photo>
+
 /** The owner's Telegram account as the agent holds it, and what the Telegram screen shows of it. */
 export service TelegramDesk {
   readonly shown: Shelf<TelegramShown>
+  readonly photos: Shelf<TelegramPhotos>
+  readPhotos(wanted: ReadonlyArray<readonly [string, string]>): void!!
   listCan(event: ChatListMachine.Event): boolean
   list(event: ChatListMachine.Event): void!!
   chatCan(event: ConversationMachine.Event): boolean
@@ -60,6 +65,34 @@ function clientOver(agent: Reached): TelegramAccountClient {
   })
 }
 
+function photoAccount(status: Status | undefined): string {
+  if (status?.user === undefined || !telegramShowsChats(status.auth.stage)) return ""
+  return `${status.user.id}:${status.auth.credentialRev}`
+}
+
+/** The revision Telegram currently advertises for this account or chat. */
+export function photoVersionOf(shown: TelegramShown, chat: string): string | undefined {
+  const listed = shown.list.chats.find((one) => one.chat === chat)
+  if (listed !== undefined) return listed.photoVersion
+  const owner = shown.status?.user
+  if (owner !== undefined && chat === `user:${owner.id}`) return owner.photoVersion
+  const found = shown.found?.chats.find((one) => one.chat === chat)
+  if (found !== undefined) return found.photoVersion
+  return shown.person !== undefined && chat === `user:${shown.person.id}` ? shown.person.photoVersion : undefined
+}
+
+function wantedPhotos(shown: TelegramShown): ReadonlyArray<readonly [string, string]> {
+  const owner = shown.status?.user
+  if (owner === undefined) return []
+  const chat = shown.conversation.state.chat
+  const matches = shown.list.state.selected.query === "" ? [] : shown.found?.messages.map((one) => one.chat) ?? []
+  const peers = new Set([`user:${owner.id}`, chat, ...shown.list.chats.map((one) => one.chat), ...matches])
+  return [...peers].flatMap((peer): Array<[string, string]> => {
+    const revision = photoVersionOf(shown, peer)
+    return revision === undefined ? [] : [[peer, revision]]
+  })
+}
+
 /** What Ask Alpha may be told of Telegram as it shows now: nothing secret, and only that it is sensitive while signing in. */
 function contextOf(shown: TelegramShown): MessagingContextSnapshot {
   const signedIn = shown.status !== undefined && telegramShowsChats(shown.status.auth.stage)
@@ -77,12 +110,16 @@ function contextOf(shown: TelegramShown): MessagingContextSnapshot {
 }
 
 const made = effect {
+  const time = try Time
   const client = clientOver(try Agent)
   const lists: ChatListScreen = try chatListScreen(client)
   const chats: ConversationScreen = try conversationScreen(client)
   const shown = createShelf<TelegramShown>({
     status: undefined, absent: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, person: undefined, missing: false,
   })
+  const photos = createShelf<TelegramPhotos>(new Map())
+  let photoSession = ""
+  let photoGeneration = 0
 
   let typed = 0
 
@@ -90,15 +127,48 @@ const made = effect {
     shown.set({ ...shown.get(), ...patch, list: try lists.view(), conversation: try chats.view() })
   }
 
+  function setPhotoAccount(account: string): boolean {
+    if (account === photoSession) return false
+    photoSession = account
+    photoGeneration += 1
+    photos.set(new Map())
+    return true
+  }
+
+  // spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
+  effect function readPhotos(wanted: ReadonlyArray<readonly [string, string]>): void!! {
+    if (photoSession === "" || photoAccount(shown.get().status) !== photoSession) return
+    const generation = photoGeneration
+    const versions = new Map(wanted)
+    const cached = photos.get()
+    const retained = new Map([...cached].filter(([chat, photo]) => versions.get(chat) === photo.revision))
+    if (retained.size !== cached.size) photos.set(retained)
+    const reads = wanted.filter(([chat, revision]) => retained.get(chat)?.revision !== revision)
+    try Effect.forEach(reads, effect ([chat, revision]) => {
+      if (generation !== photoGeneration) return
+      const photo = Effect.retry(client.chatPhoto(chat, revision), { times: 2, schedule: Schedule.spaced("2 seconds") }) catch () => "Failed" as const
+      if (photo === "Failed" || !telegramPhotoIsCurrent(photoSession !== "", generation, photoGeneration, revision, photoVersionOf(shown.get(), chat) ?? "")) return
+      const next = new Map(photos.get())
+      next.set(chat, { revision, src: photo === undefined ? undefined : `data:${photo.mime};base64,${photo.base64}` })
+      photos.set(next)
+    }, { concurrency: 3, discard: true })
+  }
+
   // spec/app/telegram/index.md, "The chats show only while the agent says the account is signed in, and sign-in shows otherwise"
   effect function took(status: Status): void!! {
     const signedIn = telegramShowsChats(status.auth.stage)
+    const changedAccount = setPhotoAccount(photoAccount(status))
+    const generation = photoGeneration
+    if (changedAccount) typed += 1
+    if (changedAccount && (try lists.view()).state.credentialRev > 0) try lists.send({ type: "sessionChanged", credentialRev: 0, signedIn: false })
+    if (changedAccount && (try chats.view()).state.signedIn) try chats.send({ type: "sessionChanged", signedIn: false })
     const list = (try lists.view()).state
     if (signedIn && status.auth.credentialRev > list.credentialRev) try lists.send({ type: "sessionChanged", credentialRev: status.auth.credentialRev, signedIn: true })
     if (!signedIn && list.credentialRev > 0) try lists.send({ type: "sessionChanged", credentialRev: 0, signedIn: false })
     if (signedIn !== (try chats.view()).state.signedIn) try chats.send({ type: "sessionChanged", signedIn })
     const proposals = signedIn ? (client.proposals() catch () => undefined) : undefined
-    try show({ status, absent: false, proposal: proposals === undefined ? (signedIn ? shown.get().proposal : undefined) : proposals.pending })
+    if (generation !== photoGeneration) return
+    try show({ status, absent: false, ...(changedAccount ? { found: undefined, person: undefined } : {}), proposal: proposals === undefined ? (signedIn && !changedAccount ? shown.get().proposal : undefined) : proposals.pending })
   }
 
   // spec/app/telegram/index.md, "The open chat is read again when its row in the list names a newer message than the chat shows"
@@ -116,10 +186,15 @@ const made = effect {
 
   // spec/app/telegram/index.md, "Telegram says it is not on the phone while the agent answers that it has no Telegram, instead of waiting for a sign-in"
   effect function look(): void!! {
+    const generation = photoGeneration
     const status = client.status() catch effect (failure) => {
-      if (failure instanceof TelegramAccountRefused && !telegramOffered(failure.status)) try show({ status: undefined, absent: true })
+      if (generation === photoGeneration && failure instanceof TelegramAccountRefused && !telegramOffered(failure.status)) {
+        if (setPhotoAccount("")) typed += 1
+        try show({ status: undefined, absent: true, found: undefined, person: undefined })
+      }
       return undefined
     }
+    if (generation !== photoGeneration) return
     if (status !== undefined) try took(status)
     const list = (try lists.view()).state
     if (ChatListMachine.enabled(list, { type: "refresh" })) try lists.send({ type: "refresh" })
@@ -131,6 +206,8 @@ const made = effect {
   if (retired === retiredTelegramSignIn) (try Vault).remove(retired) catch () => undefined
   const desk: TelegramDesk.Shape = {
     shown,
+    photos,
+    readPhotos,
     listCan: (event) => ChatListMachine.enabled(shown.get().list.state, event),
     effect list(event) {
       if (event.type === "search" || event.type === "chooseFilter") typed += 1
@@ -140,7 +217,7 @@ const made = effect {
     chatCan: (event) => ConversationMachine.enabled(shown.get().conversation.state, event),
     effect chat(event) {
       try chats.send(event)
-      try show({})
+      try show(event.type === "closeChat" ? { person: undefined } : {})
     },
     effect step(step) {
       if (shown.get().asking) return
@@ -169,8 +246,8 @@ const made = effect {
       const mine = typed
       const query = text.trim()
       const wait = telegramSearchWait(query)
-      if (wait > 0) try Effect.sleep(wait)
-      if (!telegramSearchGoesOut(mine, typed, query, wait)) return
+      if (wait > 0) try time.until((try time.now()) + wait)
+      if (!telegramSearchGoesOut(mine, typed)) return
       const searching = { type: "search", query } as const
       const listed = effect {
         if (ChatListMachine.enabled(shown.get().list.state, searching)) try lists.send(searching)
@@ -183,14 +260,16 @@ const made = effect {
       try Effect.all([listed, matched], { concurrency: "unbounded" })
     },
     effect findPerson(name) {
+      const generation = photoGeneration
       const person = name.trim() === "" ? undefined : client.resolve(name.trim()) catch () => undefined
+      if (generation !== photoGeneration) return
       try show({ person, missing: name.trim() !== "" && person === undefined })
       if (person === undefined) return
       const chat = `user:${person.id}`
       if (ConversationMachine.enabled(shown.get().conversation.state, { type: "openChat", chat, kind: "DirectMessage", canPost: true, front: true })) {
         try chats.send({ type: "openChat", chat, kind: "DirectMessage", canPost: true, front: true })
       }
-      try show({ person: undefined })
+      try show({})
     },
     effect approve() {
       const pending = shown.get().proposal
@@ -245,13 +324,27 @@ const watching = started(effect {
   })
 }, "watching Telegram")
 
+// spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
+const pictures = started(effect {
+  const desk = try TelegramDesk
+  const shell = try Shell
+  const device = try Device
+  const visible = Stream.concat(Stream.fromEffect(device.showing()), device.visible)
+  const wanted = Stream.changesWith(Stream.map(Stream.zipLatest(Stream.zipLatest(shell.changes, visible), shelfChanges(desk.shown)), ([[where, front], shown]) =>
+    front && where.textAsk.tag === "NoTextAsk" && showing(where, "Telegram")
+      ? { account: photoAccount(shown.status), peers: wantedPhotos(shown) } : undefined),
+    (before, after) => JSON.stringify(before) === JSON.stringify(after))
+  try Stream.runDrain(Stream.switchMap(wanted, (plan) => plan === undefined || plan.account === "" ? Stream.empty : Stream.fromEffect(desk.readPhotos(plan.peers))))
+}, "reading Telegram photos")
+
 // spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
 /** Home's Telegram card and tile, and what Ask Alpha may be told, follow what the Telegram desk shows. */
 const telling = started(effect {
   const desk = try TelegramDesk
   const bridge = try MessagingBridge
+  const tell = contextTeller(bridge, "Telegram")
   try Stream.runForEach(shelfChanges(desk.shown), (now) => sync(() => {
-    bridge.publishContext("Telegram", contextOf(now))
+    tell(contextOf(now))
     const { attention } = now.list
     const rows = now.list.chats.filter((chat) => chat.unread > 0 && !chat.archived).slice(0, 2).map((chat) => ({ title: chat.title, detail: chat.lastMessage?.text ?? "" }))
     bridge.publishHomeCard("Telegram", { connected: attention.standing !== "SignedOut", unread: attention.unread, mentions: attention.mentions, rows, current: attention.standing === "Ready" })
@@ -294,4 +387,4 @@ export const telegramBack = effect {
 }
 
 /** The Telegram desk, kept from launch: Home's card and badge read its counts, and the Telegram screen shows it. */
-export const telegramResident = together(desk, reading, watching, telling, opening)
+export const telegramResident = together(desk, reading, watching, pictures, telling, opening)

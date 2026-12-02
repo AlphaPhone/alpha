@@ -165,18 +165,18 @@ new ticket, so an answer to what was typed before is refused. The phone
 asks the agent for the conversations and messages that match only once
 no key has been typed for the [typing pause](../../kit/read.md), and only
 for the newest ticket. A cleared search, or a section or workspace chosen,
-reads the conversations at once.
+reads the conversations at once: a search waits the whole typing pause
+when something is typed, and not at all when it is cleared.
 
 ```quint
 import read as R from "../../kit/read"
 
 pure def slackSearchWait(query: str): int = if (query == "") 0 else R::typingPause
 
-pure def slackSearchGoesOut(ticket: int, newest: int, query: str, waited: int): bool =
-  ticket == newest and waited >= slackSearchWait(query)
+pure def slackSearchGoesOut(ticket: int, newest: int): bool = ticket == newest
 
-pure def lawSlackSearchesOnlyWhatTypingStoppedAt(ticket: int, newest: int, query: str, waited: int): bool =
-  slackSearchGoesOut(ticket, newest, query, waited) implies (ticket == newest and (query == "" or waited >= R::typingPause))
+pure def lawSlackSearchWaitsForTypingOnlyWhenTyped(query: str): bool =
+  (query == "" implies slackSearchWait(query) == 0) and (query != "" implies slackSearchWait(query) == R::typingPause)
 ```
 
 ## Story: Know who a message mentions

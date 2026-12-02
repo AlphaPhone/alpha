@@ -550,6 +550,49 @@ pure def lawNoPageOpensOutsideHttps(askedWhole: bool, asksFirst: bool, ownerChos
   not(pageOpens(askedWhole, asksFirst, ownerChoseOpen, false, userInfo))
 ```
 
+### The agent searches, opens, switches, lists and closes tabs and moves through a tab's pages only as the owner's own taps would
+
+The phone declares eliza's Browser controls
+(`spec/browser/control.md`): a web search, tabs, the tab list, history
+moves and an open in a tab of its own. Each runs through the events the
+owner's own taps send. A search loads in a new normal tab of the agent's, as
+a page the agent opens does. A search of a site opens that site in such a
+tab and, once its page shows, submits the words in the page's own search
+field; where the page has none, or did not show in time, the same tab
+searches the web for the words and the site. A new tab is an empty tab. A
+switch picks the one open tab whose title or address holds the words the
+owner said, leaving out filler such as "the" or "tab" and the parts every
+address shares such as "www" or "com", so "wikipedia.com" names a tab on
+en.wikipedia.org, and shows the tab switcher for the owner to pick where several
+do. The tab list is the tab switcher. A history move is the shown tab's own
+Back, Forward, Reload or Stop. Closing closes the tab shown, or the one tab
+the words name.
+
+A control the agent offered as asked by the owner's own words runs at once
+only while a page the whole message asked for would (previous rule), so
+"Ask before Alpha acts" keeps each for its card; closing a tab always waits
+for the owner's approval on its card. A control the Browser cannot carry
+out, because no tab matches, eight tabs are open, or the tab has no page to
+go back to, is refused: nothing changes and nothing is reported as done.
+
+```quint
+type AgentControl = AgentSearch | AgentNewTab | AgentSwitch | AgentClose | AgentTabList | AgentHistory
+type TabMatch = NoTabMatches | OneTabMatches | SeveralTabsMatch
+type Switched = SwitchRefused | TabPicked | SwitcherShown
+pure val agentControlCapabilities: List[str] =
+  List("browser.search.v1", "browser.tabs.v1", "browser.tabs.show.v1", "browser.history.v1", "browser.open-new-tab.v1")
+pure def controlRunsAtOnce(control: AgentControl, askedAsTyped: bool, asksFirst: bool): bool =
+  control != AgentClose and askedAsTyped and not(asksFirst)
+pure def switched(found: TabMatch): Switched =
+  if (found == OneTabMatches) TabPicked else if (found == SeveralTabsMatch) SwitcherShown else SwitchRefused
+pure def lawClosingATabAlwaysWaitsForTheOwner(askedAsTyped: bool, asksFirst: bool): bool =
+  not(controlRunsAtOnce(AgentClose, askedAsTyped, asksFirst))
+pure def lawAskingFirstKeepsEveryControlForTheOwner(control: AgentControl, askedAsTyped: bool): bool =
+  not(controlRunsAtOnce(control, askedAsTyped, true))
+pure def lawOnlyOneMatchingTabIsPicked(found: TabMatch): bool =
+  (switched(found) == TabPicked) iff (found == OneTabMatches)
+```
+
 ### The agent gives its tab up when it is done
 
 ```quint

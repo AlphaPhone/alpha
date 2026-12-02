@@ -1745,7 +1745,10 @@ pure def agentSearch(m: Maps, query: str): Stepped = { state: m, out: List(FindF
 
 ### A map card in the conversation opens its place on the phone's map once Maps is on screen, never over navigation
 
-The shell brings Maps forward first.
+The shell brings Maps forward first. A card of a place, of a route or of
+directions opens the place it names, the route's destination, on its card; a
+card of a search hands Maps its search. The agent asking to show a place
+opens it the same way.
 
 ```quint
 pure def canOpenFromChat(m: Maps, place: int): bool =
@@ -1798,7 +1801,12 @@ pure def sometimesRouteFromThePhoneShownAsItsPlace(m: Maps): bool =
 
 From the phone only with location already allowed: the agent never makes
 Android ask, and a request it cannot locate for ends as denied. The route is
-then asked from the phone's own fix.
+then asked from the phone's own fix. The agent's requests reach the screen
+while its turn runs, over eliza's Maps relay: the shell brings Maps forward,
+waits up to fifteen seconds for a provider to work, and answers each request
+with where the screen stands or why it could not. A route the phone cannot
+propose, with location not allowed, shows the place on its card instead and
+is answered as waiting for a start.
 
 ```quint
 pure def canProposeRoute(m: Maps, place: int, origin: N::Origin, lat: int, lng: int): bool =

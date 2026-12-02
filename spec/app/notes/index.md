@@ -613,7 +613,11 @@ pure def sometimesKeptFromAnotherApp(s: Notes): bool =
 ### The agent proposes a change, one at a time, and only one that makes sense
 
 A note it makes from a scan, a page or a recording carries its source; it
-never imports a file.
+never imports a file. Each turn the owner sends from a screen that is not
+sensitive tells the agent the owner's folders, by id and name, as the phone
+keeps them then, so the agent names a folder only as the phone has it: it
+moves a saved note into one, or out of its folder, by that name, and asks
+the phone to make a folder only by this proposal, which the owner approves.
 
 ```quint
 pure def canPropose(s: Notes, c: Change, by: Actor): bool =
@@ -625,6 +629,11 @@ pure def propose(s: Notes, c: Change, by: Actor): Notes =
 ```
 
 ### The owner is shown the proposal over the notes as they are now, when nothing else of Notes is open
+
+A move or a new folder the owner approved on Ask Alpha's card while a saved
+note is open with nothing unsaved closes that note first, so the list is
+free; a note with unsaved words stays open, nothing is written, and the
+agent is told nothing changed.
 
 ```quint
 pure def canShowProposal(s: Notes, covered: bool, by: Actor): bool =

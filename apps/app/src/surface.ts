@@ -1,15 +1,14 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"
-import type { View } from "../gen/app__shell.ts";
+import type { Shell, View } from "../gen/app__shell.ts";
 import { viewOrder } from "./shell/order.ts";
 
 /**
- * Runtime surface mode: the full monolith launcher, the launcher that opens each app in its own task, one such task,
- * the system-wide Ask Alpha overlay, or one standalone app view.
+ * Runtime surface mode: the full monolith launcher, the same launcher showing each app in a task of its own, the
+ * system-wide Ask Alpha overlay, or one standalone app view.
  */
 export type AlphaSurface =
   | { readonly mode: "monolith" }
   | { readonly mode: "launcher" }
-  | { readonly mode: "task"; readonly view: View }
   | { readonly mode: "overlay" }
   | { readonly mode: "app"; readonly view: View };
 
@@ -51,17 +50,12 @@ export function parseSurface({ envSurface, envView, search }: SurfaceInputs): Al
     const params = new URLSearchParams(search);
     const querySurface = params.get("surface")?.trim().toLowerCase();
     if (querySurface === "overlay") return { mode: "overlay" };
-    if (querySurface === "app" || querySurface === "task") {
+    if (querySurface === "app") {
       const view = parseView(params.get("view"));
-      if (view !== undefined) return { mode: querySurface, view };
+      if (view !== undefined) return { mode: "app", view };
     }
   }
   return home;
-}
-
-/** Whether `surface` draws the monolith's shell: Home, Ask Alpha and the apps under one page, or one app of it in its own task. @throws {never} */
-export function drawsShell(surface: AlphaSurface): boolean {
-  return surface.mode === "monolith" || surface.mode === "launcher" || surface.mode === "task";
 }
 
 function observedSurface(search?: string): AlphaSurface {
@@ -86,8 +80,6 @@ export function lockNameFor(surface: AlphaSurface): string {
     case "monolith":
     case "launcher":
       return "alpha.page";
-    case "task":
-      return `alpha.page:task:${surface.view}`;
     case "overlay":
       return "alpha.page:overlay";
     case "app":
@@ -95,7 +87,7 @@ export function lockNameFor(surface: AlphaSurface): string {
   }
 }
 
-/** Whether a page of, or a bundle built for, `surface` requires offline OCR assets (the shell's whole bundle, `Camera`, and `Files` only). @throws {never} */
+/** Whether `surface` requires offline OCR assets (`monolith`, `Camera`, and `Files` only). @throws {never} */
 export function needsLocalOcr(surface: AlphaSurface): boolean {
   switch (surface.mode) {
     case "monolith":
@@ -103,7 +95,6 @@ export function needsLocalOcr(surface: AlphaSurface): boolean {
       return true;
     case "overlay":
       return false;
-    case "task":
     case "app":
       return OCR_VIEWS.has(surface.view);
   }
@@ -113,31 +104,30 @@ export function needsLocalOcr(surface: AlphaSurface): boolean {
 export function allowsPlace(surface: AlphaSurface, place: string): boolean {
   switch (surface.mode) {
     case "monolith":
+    case "launcher":
       return true;
     case "overlay":
       return place === "assistant" || place === "assistant/calendar" || place === "overlay" || place === "notice";
-    case "launcher":
-      return !place.startsWith("view:") && place !== "phone/stage" && !place.startsWith("settings/");
-    case "task":
-      return place === "assistant" || place === "assistant/calendar" || appPlace(surface.view, place);
     case "app":
-      return appPlace(surface.view, place);
+      if (place === `view:${surface.view}` || place === "overlay" || place === "notice") return true;
+      if (place === "phone/stage") return COMMS_VIEWS.has(surface.view);
+      if (place.startsWith("settings/")) return surface.view === "Settings";
+      return false;
   }
 }
 
-function appPlace(view: View, place: string): boolean {
-  if (place === `view:${view}` || place === "overlay" || place === "notice") return true;
-  if (place === "phone/stage") return COMMS_VIEWS.has(view);
-  if (place.startsWith("settings/")) return view === "Settings";
-  return false;
+/** Filter `all` screen mounts to the subset belonging to `surface`, preserving order and reference identity in monolith mode. @throws {never} */
+export function mountsFor<T extends { readonly at: string }>(surface: AlphaSurface, all: readonly T[]): readonly T[] {
+  if (surface.mode === "monolith" || surface.mode === "launcher") return all;
+  return all.filter((mount) => allowsPlace(surface, mount.at));
 }
 
 /**
- * Filter `all` screen mounts to the subset belonging to `surface`, preserving order and reference identity in monolith
- * mode. An app's own task leaves what belongs to the page that shows Home, such as the phone's alarm rings, to the launcher.
+ * The app a page of `surface` draws for `shell`: on the launcher that shows each app in its own task, the app of the
+ * window the page is in, which the trail's top reaches once that window takes the page; otherwise the trail's top.
  * @throws {never}
  */
-export function mountsFor<T extends { readonly at: string; readonly launcherOnly?: true }>(surface: AlphaSurface, all: readonly T[]): readonly T[] {
-  if (surface.mode === "monolith") return all;
-  return all.filter((mount) => allowsPlace(surface, mount.at) && !(surface.mode === "task" && mount.launcherOnly));
+export function drawnView(surface: AlphaSurface, shell: Pick<Shell, "trail" | "front">): View | undefined {
+  if (surface.mode === "launcher") return shell.front.tag === "AppFront" ? shell.front.view : undefined;
+  return shell.trail.at(-1);
 }

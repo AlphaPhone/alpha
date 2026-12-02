@@ -48,6 +48,12 @@ pure val noDigestNotice: DigestNotice = { runId: "", workflowId: "", workflowVer
 
 ### The list is read from the agent for the owner signed in, one reading at a time
 
+A reply of Ask Alpha whose workflow action created, changed or ran a
+workflow, a scheduled prompt or a scheduled task reads the list again
+while it is idle on its rows, so what the agent saved from chat shows here
+and on Home's card without leaving and returning; a reply that only read
+or was refused reads nothing.
+
 ```quint
 pure def canReadList(l: Listing): bool = l.list.status != R::Loading and l.owner >= 1
 

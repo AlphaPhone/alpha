@@ -1,10 +1,10 @@
 {
   "key": "alpha/app/notes/editor@1",
   "spec": "spec/app/notes/editor.md",
-  "shape": "8fe4804078f9624c",
+  "shape": "7dc3a68e9db2bc2b",
   "sealed": {
-    "shape": "8fe4804078f9624c",
-    "state": "00dfb92681020e00"
+    "shape": "7dc3a68e9db2bc2b",
+    "state": "a295692dc4f475a0"
   },
   "state": {
     "owner": 1,
@@ -37,7 +37,8 @@
     "dropping": false,
     "asked": false,
     "binning": false,
-    "pinning": "Unasked"
+    "pinning": "Unasked",
+    "keepAt": 0
   },
   "kept": [
     "owner"
@@ -146,6 +147,43 @@
         "dropping": false,
         "asked": false,
         "binning": false
+      }
+    },
+    {
+      "from": "bc285dbb5",
+      "until": "af2a558ba9 (#2116)",
+      "state": {
+        "owner": 1,
+        "note": 0,
+        "fresh": false,
+        "made": 0,
+        "issued": 0,
+        "folder": 0,
+        "kind": "Text",
+        "draft": {
+          "sync": "Kept",
+          "edits": 0,
+          "carried": 0,
+          "base": 0
+        },
+        "showing": false,
+        "ticket": 0,
+        "failed": false,
+        "gone": false,
+        "full": false,
+        "unreadable": false,
+        "link": {
+          "tie": "NoLink",
+          "id": 0,
+          "mark": 0
+        },
+        "deleting": false,
+        "told": "NotTold",
+        "rescued": false,
+        "dropping": false,
+        "asked": false,
+        "binning": false,
+        "pinning": "Unasked"
       }
     }
   ]

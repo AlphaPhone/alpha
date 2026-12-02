@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
-import { environment, hostProfile } from "../scripts/android.ts";
+import { environment, hostProfile, telegramRegistrationProblem, telegramRegistrationWarning } from "../scripts/android.ts";
 
 const appDir = join(import.meta.dirname, "..");
 
@@ -86,5 +86,28 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
       cleanEnv.VITE_ALPHA_SURFACE,
       cleanEnv.VITE_ALPHA_VIEW,
     ]).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
+  });
+
+  it("rejects half-configured or malformed Telegram registration variables and warns loudly when both are unset", () => {
+    const validHash = "0123456789abcdef0123456789abcdef";
+    expect(telegramRegistrationProblem({ TELEGRAM_API_ID: "123456", TELEGRAM_API_HASH: validHash })).toBeUndefined();
+    expect(telegramRegistrationWarning({ TELEGRAM_API_ID: "123456", TELEGRAM_API_HASH: validHash })).toBeUndefined();
+
+    const idOnly = telegramRegistrationProblem({ TELEGRAM_API_ID: "123456" });
+    expect(idOnly?.input).toBe("Telegram registration");
+    expect(idOnly?.problem).toContain("TELEGRAM_API_HASH");
+
+    const hashOnly = telegramRegistrationProblem({ TELEGRAM_API_HASH: validHash });
+    expect(hashOnly?.input).toBe("Telegram registration");
+    expect(hashOnly?.problem).toContain("TELEGRAM_API_ID");
+
+    expect(telegramRegistrationProblem({ TELEGRAM_API_ID: "0", TELEGRAM_API_HASH: validHash })?.input).toBe("Telegram registration");
+    expect(telegramRegistrationProblem({ TELEGRAM_API_ID: "123456", TELEGRAM_API_HASH: "not-a-32-hex-hash" })?.input).toBe("Telegram registration");
+
+    expect(telegramRegistrationProblem({})).toBeUndefined();
+    const warning = telegramRegistrationWarning({});
+    expect(warning).toContain("TELEGRAM_API_ID");
+    expect(warning).toContain("TELEGRAM_API_HASH");
+    expect(warning).toContain("Telegram sign-in disabled");
   });
 });

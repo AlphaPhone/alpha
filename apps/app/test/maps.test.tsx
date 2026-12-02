@@ -12,6 +12,7 @@ import { measured, meters, pointIn, toLine } from "../src/maps/geometry.ts";
 import { handToMaps } from "../src/maps/handoff.ts";
 import maps from "../src/maps/index.tsx";
 import { handedOver, tile } from "../src/maps/maps.vibe";
+import { navigated } from "../src/maps/relay.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { cloudRoute, gallery, harbour, move, speech } from "./fakes/maps.ts";
@@ -1013,6 +1014,34 @@ describe("Maps in a browser", () => {
     await hardware("home");
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) !== "Maps");
     expect(await runtime.runPromise(mapsSelected())).toBeUndefined();
+  });
+
+  it("The agent shows a place and proposes a route from the phone, which only I start (spec/app/maps/index.md, \"Story: Let the agent help with Maps\")", async () => {
+    const world = { ...scene(), phone: true };
+    const start = { latitude: 43.7300, longitude: 7.4200 };
+    world.maps.routes = [cloudRoute("fast", start, harbour.coordinate, 400, 3)];
+    const { alpha, runtime } = await openMaps(world);
+    await hardware("home");
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) !== "Maps");
+    const cafe = { provider: "eliza-cloud", providerPlaceId: harbour.id, name: harbour.name, coordinates: harbour.coordinate, categories: [] };
+    const asks = async (operation: Parameters<typeof navigated>[0]) => {
+      let answer: unknown;
+      await drawn(async () => { answer = await runtime.runPromise(navigated(operation)); });
+      return answer;
+    };
+
+    // spec/app/maps/index.md, "A map card in the conversation opens its place on the phone's map once Maps is on screen, never over navigation": asked from Home, the shell brings Maps forward first
+    expect(await asks({ kind: "select", place: cafe })).toEqual({ status: { state: "selected", placeName: "Harbour Cafe" } });
+    await until(alpha, runtime, Screen, (s) => s.place !== 0 && !s.trip.away);
+    expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()))).trail.at(-1)).toBe("Maps");
+
+    // spec/app/maps/index.md, "The agent may propose a route to a place from coordinates, another place or the phone, which is put to the owner when it arrives": the route is asked from the phone's own fix and waits for the owner's Start
+    expect(await asks({ kind: "start", request: { destination: cafe, travelMode: "drive" } })).toEqual({ status: { state: "awaiting-confirmation", placeName: "Harbour Cafe", travelMode: "drive" } });
+    await until(alpha, runtime, Screen, (s) => s.trip.route !== 0 && s.question === "StartTrip" && s.trip.guidance === "Stopped");
+    expect(world.maps.asked.at(-1)?.body).toMatchObject({ from: start, to: harbour.coordinate, mode: "drive" });
+
+    // spec/app/maps/index.md, "The agent may reroute the guidance the owner started, from a fix that can guide when the reroute is sent, or stop it": with no guidance the agent is told so
+    expect(await asks({ kind: "stop" })).toEqual({ failed: { code: "MAPS_DEVICE_UNAVAILABLE", message: "No guidance is running to stop." } });
   });
 
   it("A Calendar event hands Maps its place's words, and Back goes back to the event (spec/app/maps/index.md, \"Story: Come from a Calendar event\")", async () => {

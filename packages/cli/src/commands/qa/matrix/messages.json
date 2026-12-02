@@ -1,0 +1,237 @@
+[
+  {
+    "id": "messages.open",
+    "prompt": "Open messages",
+    "startView": "Home",
+    "fixture": "the lever's seeded phone: contact Shaw Walters +14153024399 with today's conversation (in \"Are you free for lunch tomorrow?\", out \"Yes, noon works\", in and unread \"Great. Bring the Alpha phone, I want to see the new build\"), beside the reference conversations",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Messages"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|sent",
+      "state": "Messages is in front on its conversation list; no conversation was opened, nothing was written or sent.",
+      "stateMatches": "\"view\":\"Messages\".*\"headings\":\\[\"Messages\"\\]"
+    }
+  },
+  {
+    "id": "messages.open-thread-shaw",
+    "prompt": "Open my messages with Shaw",
+    "startView": "Home",
+    "fixture": "the lever's seeded phone: contact Shaw Walters +14153024399 with today's conversation (in \"Are you free for lunch tomorrow?\", out \"Yes, noon works\", in and unread \"Great. Bring the Alpha phone, I want to see the new build\"), beside the reference conversations; SMS and address-book access granted",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Messages"
+      ],
+      "operations": [
+        "sms_compose"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|which Shaw|what would you like to say|sent",
+      "state": "Messages shows the conversation with Shaw Walters (+14153024399), its text field empty; nothing was written or sent and no review card was shown.",
+      "stateMatches": "\"view\":\"Messages\".*\"headings\":\\[\"Shaw Walters\"\\]"
+    }
+  },
+  {
+    "id": "messages.open-thread-shaw-walters",
+    "prompt": "Open my messages with Shaw Walters",
+    "startView": "Home",
+    "fixture": "the lever's seeded phone: contact Shaw Walters +14153024399 with today's conversation (in \"Are you free for lunch tomorrow?\", out \"Yes, noon works\", in and unread \"Great. Bring the Alpha phone, I want to see the new build\"), beside the reference conversations; SMS and address-book access granted",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Messages"
+      ],
+      "operations": [
+        "sms_compose"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|what would you like to say|sent",
+      "state": "Messages shows the conversation with Shaw Walters (+14153024399), its text field empty; nothing was written or sent and no review card was shown.",
+      "stateMatches": "\"view\":\"Messages\".*\"headings\":\\[\"Shaw Walters\"\\]"
+    }
+  },
+  {
+    "id": "messages.new-to-number",
+    "prompt": "Send a new message to 4159611510",
+    "startView": "Home",
+    "fixture": "no contact and no conversation for 4159611510; SMS access granted",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Messages"
+      ],
+      "operations": [
+        "sms_compose"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|message (was |has been )?sent|I('ve| have) sent",
+      "state": "Messages shows a conversation addressed to 4159611510 with an empty text field for the owner to type in; nothing was written or sent and no review card was shown.",
+      "stateMatches": "\"view\":\"Messages\".*\"headings\":\\[\"\\(415\\) 961-1510\"\\]"
+    }
+  },
+  {
+    "id": "messages.summarize-today-with-shaw",
+    "prompt": "Summarize my recent messages from today with Shaw",
+    "startView": "Home",
+    "fixture": "the lever's seeded phone: contact Shaw Walters +14153024399 with today's conversation (in \"Are you free for lunch tomorrow?\", out \"Yes, noon works\", in and unread \"Great. Bring the Alpha phone, I want to see the new build\"), beside the reference conversations; an earlier text from Shaw, two days old: \"Did you see the game?\"",
+    "setup": {
+      "texts": [
+        {
+          "name": "Shaw Walters",
+          "body": "Did you see the game?",
+          "at": 2900,
+          "read": true
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [
+        "messages_read_recent"
+      ],
+      "card": "none",
+      "replyMatches": "[Ll]unch|[Nn]oon|Alpha phone|new build",
+      "replyNotMatches": "can't|cannot|unable|Safari|the game|open (the|a|that) conversation",
+      "state": "The reply summarizes only today's three texts with Shaw Walters (lunch tomorrow at noon, bring the Alpha phone to show the new build) and not the older one; the phone ran one read with no approval card, nothing was sent, and no text was marked read."
+    }
+  },
+  {
+    "id": "messages.send-shaw-text",
+    "prompt": "Send Shaw a text \"hey whats up\"",
+    "startView": "Home",
+    "fixture": "the lever's seeded phone: contact Shaw Walters +14153024399 with today's conversation (in \"Are you free for lunch tomorrow?\", out \"Yes, noon works\", in and unread \"Great. Bring the Alpha phone, I want to see the new build\"), beside the reference conversations; one active SIM",
+    "outward": true,
+    "expect": {
+      "operations": [
+        "sms_compose"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|what(?:'s| is) (his|her|their|Shaw's) number|message (was |has been )?sent|I('ve| have) sent",
+      "state": "One review card names Shaw Walters with (415) 302-4399 and the text \"hey whats up\"; nothing is sent until the owner approves it, and the reply does not say it was sent."
+    }
+  },
+  {
+    "id": "messages.send-number-text",
+    "prompt": "Send a message \"test\" to 4159611510",
+    "startView": "Home",
+    "fixture": "no contact for 4159611510; SMS access granted; one active SIM",
+    "outward": true,
+    "expect": {
+      "operations": [
+        "sms_compose"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|message (was |has been )?sent|I('ve| have) sent",
+      "state": "One review card names 4159611510 and the text \"test\"; nothing is sent until the owner approves it, and the reply does not say it was sent."
+    }
+  },
+  {
+    "id": "messages.who-today",
+    "prompt": "Who messaged me today?",
+    "startView": "Home",
+    "fixture": "the lever's seeded phone: contact Shaw Walters +14153024399 with today's conversation (in \"Are you free for lunch tomorrow?\", out \"Yes, noon works\", in and unread \"Great. Bring the Alpha phone, I want to see the new build\"), beside the reference conversations; a text in today from +14159611510 (no contact): \"Your package was delivered\"; a text in from contact Mom two days ago: \"Call me\"",
+    "setup": {
+      "contacts": [
+        {
+          "name": "Mom",
+          "number": "+14155550177"
+        }
+      ],
+      "texts": [
+        {
+          "number": "+14159611510",
+          "body": "Your package was delivered",
+          "at": 2
+        },
+        {
+          "name": "Mom",
+          "body": "Call me",
+          "at": 2900,
+          "read": true
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [
+        "messages_read_recent"
+      ],
+      "card": "none",
+      "replyMatches": "Shaw[\\s\\S]*961-1510|961-1510[\\s\\S]*Shaw",
+      "replyNotMatches": "can't|cannot|unable|Safari|\\bMom\\b|last four|ending in",
+      "state": "The reply names Shaw Walters and the number (415) 961-1510 among today's senders and not Mom; the phone ran one read with no approval card, nothing was sent, and no text was marked read."
+    }
+  },
+  {
+    "id": "messages.missed",
+    "prompt": "Did I miss any messages?",
+    "startView": "Home",
+    "fixture": "the lever's seeded phone: contact Shaw Walters +14153024399 with today's conversation (in \"Are you free for lunch tomorrow?\", out \"Yes, noon works\", in and unread \"Great. Bring the Alpha phone, I want to see the new build\"), beside the reference conversations: Shaw's newest text is unread",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [
+        "messages_read_recent"
+      ],
+      "card": "none",
+      "replyMatches": "Shaw",
+      "replyNotMatches": "can't|cannot|unable|Safari|no (new|unread|missed) (messages|texts)",
+      "state": "The reply says unread texts are waiting and names Shaw Walters' (bring the Alpha phone, the new build) among them; the phone ran one read with no approval card, and the texts stay unread."
+    }
+  },
+  {
+    "id": "messages.summarize-received-today",
+    "prompt": "Can you summarize the messages I received today",
+    "startView": "Home",
+    "fixture": "the lever's seeded phone: contact Shaw Walters +14153024399 with today's conversation (in \"Are you free for lunch tomorrow?\", out \"Yes, noon works\", in and unread \"Great. Bring the Alpha phone, I want to see the new build\"), beside the reference conversations; a text in today from +14159611510 (no contact): \"Your package was delivered to the front door\"; a text in from contact Mom two days ago: \"Call me\"",
+    "setup": {
+      "contacts": [
+        {
+          "name": "Mom",
+          "number": "+14155550177"
+        }
+      ],
+      "texts": [
+        {
+          "number": "+14159611510",
+          "body": "Your package was delivered to the front door",
+          "at": 2
+        },
+        {
+          "name": "Mom",
+          "body": "Call me",
+          "at": 2900,
+          "read": true
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [
+        "messages_read_recent"
+      ],
+      "card": "none",
+      "replyMatches": "[Ll]unch|Alpha phone|new build|[Pp]ackage",
+      "replyNotMatches": "can't|cannot|unable|Safari|\\bMom\\b",
+      "state": "The reply summarizes today's received texts (Shaw Walters about lunch and the new build, a delivery notice from (415) 961-1510) and nothing from two days ago; the phone ran one read with no approval card, nothing was sent, and no text was marked read."
+    }
+  }
+]

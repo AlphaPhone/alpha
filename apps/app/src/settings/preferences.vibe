@@ -2,10 +2,9 @@
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import type { AgentGoogle, Effect as Out, Event, Look, Sender, Theme } from "../../gen/app__settings__preferences.effect.vibe"
-import * as Pages from "../../gen/app__settings.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Device, type DeviceChoices as Choices, type SavedAppearance as Appearance, appearanceDocument, choicesDocument, newPhonePreferences as fresh, preferenceKeys as keys, subscribeSharedPreferences } from "../platform/index.vibe"
-import { type Due, type Job, answer, applying, contained, due, following, hearing, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
+import { type Due, type Job, answer, applying, contained, due, following, hearing, reacting, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { From } from "../runtime/index.vibe"
 
 module web {
@@ -113,16 +112,9 @@ effect function sizeAsked(sizeAsk: number): Event!!Device {
   return { type: "sizeReported", sizeAsk, percent: Option.getOrElse(kept, () => 100) }
 }
 
-// spec/app/settings/preferences.md, "Asked to change the appearance, the agent opens Display and changes nothing"
-const openDisplay = effect {
-  try ignore((try Shell).send({ type: "openView", view: "Settings" }))
-  try ignore((try Pages.Machine).send({ type: "openSection", page: "Display" }))
-}
-
-function carry(fx: Out): Job<Event, KeyValueStore.KeyValueStore | Device | Shell | Pages.Machine | PrefsTurn, SentBy<Sender>> {
+function carry(fx: Out): Job<Event, KeyValueStore.KeyValueStore | Device | PrefsTurn, SentBy<Sender>> {
   return match (fx) {
     when { tag: "KeepTheme", let keep, let chosen, let chosenLegible }: answer("keep", keepTheme(keep, chosen, chosenLegible), { type: "themeKept", keep, ok: false }, From.phone);
-    when { tag: "OpenDisplay" }: run("display", openDisplay, From.phone);
     when { tag: "SetTextSize", let sizeAsk, let percent }: answer("size", sizeApplied(sizeAsk, percent), { type: "sizeApplied", sizeAsk, result: "NotConfirmed", percent, at: untimed }, From.phone);
     when { tag: "ReadTextSize", let sizeRead }: answer("size", sizeAsked(sizeRead), { type: "sizeReported", sizeAsk: sizeRead, percent: 0 }, From.phone);
     when { tag: "ReadDocument", let docRead }: answer("document", documentRead(docRead), { type: "documentRead", docRead, readable: false, askFirst: true, images: false, shares: [] }, From.phone);

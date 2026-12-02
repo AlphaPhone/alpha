@@ -1,7 +1,7 @@
 // spec/app/photos/index.md, "While Photos is open, the owner can pinch the grid between three, four and five columns"
 import type { Effect, ManagedRuntime } from "effect";
 import { Check, Heart, Image, Play } from "lucide-react";
-import { memo, useCallback, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type TouchEvent, type UIEvent } from "react";
+import { memo, useCallback, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type TouchEvent, type UIEvent } from "react";
 import { Button, cn, dockClearance, focusRing } from "@repo/ui";
 import type { Density } from "../../gen/app__photos.ts";
 import { headingOf } from "../runtime/ui.tsx";
@@ -132,18 +132,33 @@ function useThumbnails(runtime: ManagedRuntime.ManagedRuntime<ThumbnailContext, 
   return { connect, observeLine, visibleLines, images: rendered?.scope === view ? rendered.images : undefined };
 }
 
-/** The row stays in flow at the same height between visible visits. */
-function ThumbnailLine({ members, observe, style, children }: {
-  members: string;
-  observe: (node: HTMLDivElement | null, members: string) => (() => void) | undefined;
-  style: string;
-  children?: ReactNode;
+type Placed = { readonly number: number; readonly row: Row; readonly captureTime?: string };
+
+/**
+ * One line of the grid, which stays in flow at the same height between visible visits. Only a present line takes the
+ * images, the selection and the time, so a line off screen is skipped whenever the window or a thumbnail batch changes.
+ */
+const ThumbnailLine = memo(function ThumbnailLine({ line, members, observe, style, present, images, selection, trashed, now, interactive, focus }: {
+  readonly line: readonly Placed[];
+  readonly members: string;
+  readonly observe: (node: HTMLDivElement | null, members: string) => (() => void) | undefined;
+  readonly style: string;
+  readonly present: boolean;
+  readonly images?: Thumbnails;
+  readonly selection?: ReadonlySet<number>;
+  readonly trashed: boolean;
+  readonly now?: number;
+  readonly interactive: boolean;
+  readonly focus: (button: HTMLButtonElement | null) => void;
 }) {
-  const mark = useCallback((line: HTMLDivElement | null) => observe(line, members), [observe, members]);
+  const mark = useCallback((node: HTMLDivElement | null) => observe(node, members), [observe, members]);
   return <div ref={mark} data-alpha-grid-line={members} className={cn("mb-0.5 grid gap-0.5 [content-visibility:auto]", style)}>
-    {children ?? <span aria-hidden className="aspect-square" />}
+    {present ? line.map(({ number, row, captureTime }) =>
+      <Tile key={number} number={number} row={row} image={images?.get(number)} selected={selection?.has(number)} trashed={trashed} captureTime={captureTime}
+        daysLeft={now !== undefined && row.kind === "phone" ? trashDaysLeft(row.item.expiresAt, now) : undefined} interactive={interactive} focus={focus} />)
+      : <span aria-hidden className="aspect-square" />}
   </div>;
-}
+});
 
 type TileProps = {
   readonly number: number;
@@ -386,9 +401,9 @@ export const MediaGrid = memo(function MediaGrid({ rows, selection, grouped, den
             const first = line[0]?.number ?? 0;
             const present = (visibleLines === undefined ? index < thumbnailBatch : visibleLines === null || visibleLines.has(first))
               || line.some(({ number }) => number === focused || number === requested);
-            return <ThumbnailLine key={first} members={members} observe={observeLine} style={size.style}>{present ? line.map(({ number, row, captureTime }) =>
-              <Tile key={number} number={number} row={row} image={images?.get(number)} selected={selection?.has(number)} trashed={trash} captureTime={captureTime}
-                daysLeft={now !== undefined && row.kind === "phone" ? trashDaysLeft(row.item.expiresAt, now) : undefined} interactive={open !== undefined} focus={focus} />) : undefined}</ThumbnailLine>;
+            return <ThumbnailLine key={first} line={line} members={members} observe={observeLine} style={size.style} present={present}
+              images={present ? images : undefined} selection={present ? selection : undefined} now={present ? now : undefined}
+              trashed={trash} interactive={open !== undefined} focus={focus} />;
           })}
         </section>
       ))}

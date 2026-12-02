@@ -79,6 +79,12 @@ describe("Camera on a phone", () => {
     expect(button("Timer off")).toBeUndefined();
     expect(document.querySelector('[data-alpha-camera="modes"]')?.className).toContain("landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(2))]");
     expect(document.querySelector('[data-alpha-camera="capture"]')?.className).toContain("landscape:bottom-(--alpha-dock-clearance,0px)");
+    // spec/app/camera/index.md, "The owner chooses the photo flash off, auto or on, each by its own control; the back lens lights video with a torch": one press reaches on, never by way of auto.
+    await press("Flash on");
+    await until(alpha, runtime, Machine, (state) => state.flash && !state.flashAuto);
+    await press("Flash off");
+    await until(alpha, runtime, Machine, (state) => !state.flash && !state.flashAuto);
+    expect([...new Set(world.camera.flashes)]).toEqual(["on", "off"]);
     await press("Take photo");
     await until(alpha, runtime, Machine, (state) => state.last > 0 && state.shot === 0);
     expect(world.camera.photos).toMatchObject([{ saveToGallery: true, thumbnailOnly: true }]);
@@ -141,7 +147,7 @@ describe("Camera on a phone", () => {
     // spec/app/camera/index.md, "Story: Open the camera": v119's header (template.html at 45f6bed30, lines 1861-1868) drew back only off the launcher and had no Scan document.
     expect(button("Back to apps")).toBeUndefined();
     expect(button("Scan document")).toBeUndefined();
-    expect(button("Switch camera")).toBeDefined();
+    expect(button("Switch to front camera")).toBeDefined();
     await hardware("back");
     await until(alpha, runtime, Machine, (state) => !state.showing);
   });
@@ -152,7 +158,7 @@ describe("Camera on a phone", () => {
     expect(button("Scan document")).toBeUndefined();
     expect(document.querySelector("[role='dialog']")).toBeNull();
     await takeCapture(session, "photo");
-    expect(button("Switch camera")).toBeDefined();
+    expect(button("Switch to front camera")).toBeDefined();
   });
 
   it('Volume stays with Android while Camera asks about the microphone (spec/app/camera/index.md, "Volume keys fire the available shutter while Camera is ready for the owner")', async () => {

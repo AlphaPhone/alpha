@@ -12,9 +12,21 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
     const { phoneAction } = await import("../phone/agent.vibe");
     return alpha.runtime.runPromise(phoneAction(operation, authority.current, authority.phone));
   }
+  if (operation.type === "screen_press" || operation.type === "screen_fill") {
+    const [{ default: assistant }, { screenAction }] = await Promise.all([import("./index.tsx"), import("./screen-control.vibe")]);
+    return assistant.runtime(alpha).runPromise(screenAction(operation, authority.current, authority.reviewed === true));
+  }
   if (operation.type === "contact_create") {
     const { draftContact } = await import("../contacts/contacts.vibe");
     return alpha.runtime.runPromise(draftContact(operation, authority.current));
+  }
+  if (operation.type === "contact_update" || operation.type === "contact_delete") {
+    const { contactAction } = await import("../contacts/requests.vibe");
+    return alpha.runtime.runPromise(contactAction(operation, authority.current));
+  }
+  if (operation.type === "calls_read_recent") {
+    const { shareRecentCalls } = await import("../phone/calls-read.vibe");
+    return alpha.runtime.runPromise(shareRecentCalls(operation, authority.current));
   }
   if (operation.type === "sms_compose") {
     const { composeDraftOnly, messageAction } = await import("../messages/agent.vibe");
@@ -35,6 +47,10 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
   if (operation.type === "messages_read_selected") {
     const { shareSelectedMessage } = await import("../messages/agent.vibe");
     return alpha.runtime.runPromise(shareSelectedMessage(authority.target, authority.current));
+  }
+  if (operation.type === "messages_read_recent") {
+    const { readRecentTexts } = await import("../messages/agent-read.vibe");
+    return alpha.runtime.runPromise(readRecentTexts(operation, authority.current));
   }
   if (operation.type === "voicemail_read_selected") {
     const { shareSelectedVoicemail } = await import("../contacts/reads.vibe");
@@ -85,6 +101,14 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
     const [{ default: calendar }, { draftEvent }] = await Promise.all([import("../calendar/index.tsx"), import("../calendar/editor.vibe")]);
     return calendar.runtime(alpha).runPromise(draftEvent(operation, authority.current));
   }
+  if (operation.type === "calendar_edit_local") {
+    const [{ default: calendar }, { draftChange }] = await Promise.all([import("../calendar/index.tsx"), import("../calendar/editor.vibe")]);
+    return calendar.runtime(alpha).runPromise(draftChange(operation, authority.current));
+  }
+  if (operation.type === "calendar_read_day") {
+    const { readDays } = await import("../calendar/day-read.vibe");
+    return alpha.runtime.runPromise(readDays(operation, authority.current));
+  }
   if (operation.type === "read_calendar_range" || operation.type.startsWith("calendar_")) {
     const [{ default: calendar }, { calendarOperation, executeCalendar }] = await Promise.all([import("../calendar/index.tsx"), import("../calendar/device-actions.vibe")]);
     const exact = calendarOperation(operation);
@@ -110,9 +134,19 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
     const { speakWorkflowStep } = await import("../workflows/presentation.vibe");
     return alpha.runtime.runPromise(speakWorkflowStep(operation.text, scope, authority.current));
   }
+  if (operation.type === "system_volume" || operation.type === "system_appearance" || operation.type === "system_text_size") {
+    const { systemAction } = await import("../settings/agent.vibe");
+    return alpha.runtime.runPromise(systemAction(operation, authority.current));
+  }
   if (operation.type === "browser_navigate") {
     const [{ default: browser }, { openApproved }] = await Promise.all([import("../browser/index.tsx"), import("../browser/agent.vibe")]);
     return (await browser.runtime(alpha).runPromise(openApproved(operation.url, authority.current))) ? { kind: "applied" } : refused;
+  }
+  if (operation.type === "browser_search" || operation.type === "browser_tab_new" || operation.type === "browser_tab_switch"
+    || operation.type === "browser_tab_close" || operation.type === "browser_tabs_show" || operation.type === "browser_find"
+    || operation.type === "browser_history") {
+    const [{ default: browser }, { runBrowserControl }] = await Promise.all([import("../browser/index.tsx"), import("../browser/agent.vibe")]);
+    return (await browser.runtime(alpha).runPromise(runBrowserControl(operation, authority.current))) ? { kind: "applied" } : refused;
   }
   if (operation.type.startsWith("files_")) {
     const [{ default: files }, { fileAction }] = await Promise.all([import("../files/index.tsx"), import("../files/agent.vibe")]);

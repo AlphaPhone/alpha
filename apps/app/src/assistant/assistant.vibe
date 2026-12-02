@@ -1,6 +1,7 @@
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"
-import { BrowserPage, type ClientMessageId, ConversationRecord, TurnController, encodeTurnContext, findStoppedUserTurn, learnPeer, notLearned, sendsOptionalFields, statusRead, type ChatHeight, type LocationObservation, type ReviewedEmail, type TurnContext, type TurnReply, type TurnResult, type TurnTransport } from "@elizaos/agent"
+import { BrowserPage, type ClientMessageId, ConversationRecord, TurnController, encodeTurnContext, findStoppedUserTurn, learnPeer, notLearned, sendsOptionalFields, statusRead, type ChatHeight, type LocationObservation, type PhoneStatus, type ReviewedEmail, type TurnContext, type TurnReply, type TurnResult, type TurnTransport } from "@elizaos/agent"
 import { systemNoticeText } from "@elizaos/core"
+import type { NoteFolder } from "@elizaos/plugin-notes-client"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Conversation from "../../gen/app__assistant.effect.vibe"
 import * as Attachments from "../../gen/app__assistant__attachments.effect.vibe"
@@ -37,7 +38,7 @@ import { CalendarReviews } from "../calendar/reviews.vibe"
 import { syncClockNow } from "../clock/sync.vibe"
 import { type AgendaSource, type CalendarObject, calendarSubjects, dateOfDay, subjectNow } from "../calendar/selection.ts"
 import type { Selected as MapsSelected } from "../maps/maps.vibe"
-import { type NoteTranscript, type NotesSelection, type RendererNote, noteSubjects, notesSelection, transcriptCurrent } from "../notes/selection.vibe"
+import { type NoteTranscript, type NotesSelection, type RendererNote, noteSubjects, notesFolders, notesSelection, transcriptCurrent } from "../notes/selection.vibe"
 import { syncNotesNow } from "../notes/notes.vibe"
 import type { NoteStore } from "../platform/index.vibe"
 import { captureSmsSelection, type MessageSmsRequest, type SmsSelection, type SmsSelectionContext } from "../messages/agent-sim.vibe"
@@ -62,14 +63,16 @@ import { type Job, answer, applying, asides, contained, fieldsOf, filledStore, f
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
-import { MapsContext } from "./maps-context.vibe"
+import { screenShown } from "./screen-control.vibe"
+import { MapsContext, relayingMaps } from "./maps-context.vibe"
 import { MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
-import { type Attached, type Board, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type StoredNotice, Talk, keepUpTo, talk } from "./talk.vibe"
+import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type StoredNotice, Talk, keepUpTo, talk } from "./talk.vibe"
 import { Views, carried, carriedAloud, delivery, handoffs, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage } from "./read-aloud.vibe"
+import { phoneStatus } from "../settings/status.vibe"
 import { withoutTurnTags } from "./words.ts"
 import { type DraftAddress, exchangePhoneDraft, readPhoneDraft } from "./draft-device.vibe"
 import { adoptEarlierDraft } from "./earlier-draft.vibe"
@@ -79,6 +82,8 @@ import { From } from "../runtime/index.vibe"
 service Turns {
   readonly controller: TurnController
   readonly streamed: (clientMessageId: string) => boolean
+  /** One request of a plugin's own protocol to the agent beside the turn, as the turn's transport sends it. */
+  readonly ask: (path: string, body: unknown) => Promise<unknown>
   /**
    * Hand `keep` the send key of the next message posted with `text`, and wait for it before the message leaves; once,
    * and never for another message. The answer stops waiting.
@@ -117,6 +122,7 @@ const turns = Layer.effect(Turns, effect {
   return {
     controller: new TurnController(transport),
     streamed: (id) => id === streamed,
+    ask: (path, body) => runtime.request(path, body),
     beforePost: (text, keep) => {
       const armed = { text, keep }
       waiting = armed
@@ -197,11 +203,9 @@ export function holds(composer: Composer.Composer): boolean {
   return composer.away !== "Free" || Composer.attached(composer.editor) || composer.draft.sync !== "Kept"
 }
 
-export function freedom(conversation: Conversation.Conversation, composer: Composer.Composer, chosen: number) {
-  return {
-    replying: Conversation.inFlight(conversation.turn),
-    holding: chosen > 0 && holds(composer),
-  }
+/** Whether the conversation showing may give way to another: no turn in flight (`replying`), and nothing `held` there by the composer. */
+export function freedom(replying: boolean, held: boolean, chosen: number) {
+  return { replying, holding: chosen > 0 && held }
 }
 
 effect function readOptionalSupport(): { readonly ok: boolean; readonly takes: boolean }!!Agent {
@@ -221,6 +225,7 @@ function ended(ticket: number, heard: boolean, result: TurnResult | undefined): 
   if (result === undefined) return { type: "lose", ticket }
   return match (result) {
     when { kind: "Replied" }: { type: "finish", ticket };
+    when { kind: "AgentFailed", let reply }: !heard && reply !== undefined ? { type: "finish", ticket } : { type: "lose", ticket };
     when { kind: "NotAccepted" }: heard ? { type: "lose", ticket } : { type: "refuse", ticket };
     when { kind: "RefusedBusy" }: heard ? { type: "lose", ticket } : { type: "refuse", ticket };
     when { kind: "RefusedStopUnconfirmed" }: heard ? { type: "lose", ticket } : { type: "refuse", ticket };
@@ -330,7 +335,7 @@ const wireChatHeight: Record<Locator.ChatHeight, ChatHeight> = {
   ChatFull: "full",
 }
 
-// spec/app/assistant/index.md, "The agent is told the view, the time zone, the day only from Calendar, and whether something is selected"; spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"; spec/app/assistant/context.md, "A turn reports the assistant overlay height from the shell detent and dock state, only when the screen is not sensitive and the peer takes optional fields"; spec/app/assistant/context.md, "A turn carries bounded Telegram or Slack context only while that app is in front, authenticated, non-sensitive, allowed by Settings' privacy share, and taken by the peer"; spec/app/assistant/context.md, "A turn carries the page Browser hands it for the tab in front, beside the observation, only to a peer that declares it"; spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"; spec/app/assistant/context.md, "The time zone told is the one the phone's interface shows, else the one the screen reported, else the one the agent was launched with, else the host's"
+// spec/app/assistant/index.md, "The agent is told the view, the time zone, the day only from Calendar, and whether something is selected"; spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"; spec/app/assistant/context.md, "A turn reports the assistant overlay height from the shell detent and dock state, only when the screen is not sensitive and the peer takes optional fields"; spec/app/assistant/context.md, "A turn carries bounded Telegram or Slack context only while that app is in front, authenticated, non-sensitive, allowed by Settings' privacy share, and taken by the peer"; spec/app/assistant/context.md, "A turn carries the page Browser hands it for the tab in front, beside the observation, only to a peer that declares it"; spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"; spec/app/assistant/context.md, "The time zone told is the one the phone's interface shows, else the one the screen reported, else the one the agent was launched with, else the host's"; spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
 function observed(
   told: boolean,
   context: Conversation.Context,
@@ -358,6 +363,7 @@ function observed(
   const carriesEmail = Locator.sendsReviewedEmail(email !== undefined, email !== undefined, told)
   const carriesTranscript = Locator.sendsVoiceNoteTranscript(useTranscript, selectedObject?.kind === "canonical-note", sensitive, told)
   const carriesChatHeight = chatHeight !== undefined && Locator.sendsChatHeight(!sensitive, told)
+  const screen = screenShown(viewOf(context.showing), context.revision, sensitive, told)
   const encoded = encodeTurnContext({
     observation: {
       view: viewOf(context.showing), revision: context.revision, sensitive, timeZone,
@@ -367,6 +373,7 @@ function observed(
       ...(carriesChatHeight ? { chatHeight } : {}),
     },
     ...(front === undefined || sensitive ? {} : { browserPage: front.page }),
+    ...(screen === undefined ? {} : { screen }),
     ...(carriesEmail && email !== undefined ? { reviewedEmail: email } : {}),
     ...(carriesTranscript ? { useSelectedVoiceNoteTranscript: true } : {}),
   }, { optionalFields: told })
@@ -454,17 +461,34 @@ effect function safariFrontOf(revision: number, now: number): (PageInFront | und
   return { selection: { kind: "browser-tab", id: "safari-active", revision: rev }, page: decoded.value }
 }
 
+function attachedFrontOf(attachedPage: BrowserPageOffer | undefined, now: number): PageInFront | undefined {
+  if (attachedPage === undefined) return undefined
+  const tabId = attachedPage.tabId ?? `attached:${attachedPage.host}`
+  const rev = attachedPage.revision ?? "1"
+  const rawText = attachedPage.text?.trim()
+  const decoded = remoteBrowserPage({
+    tabId,
+    revision: rev,
+    url: attachedPage.url,
+    title: attachedPage.title ?? attachedPage.host,
+    capturedAt: Math.trunc(now),
+    ...(rawText !== undefined && rawText !== "" ? { text: rawText.slice(0, 6000), truncated: rawText.length > 6000 } : { withheld: "unreadable" }),
+  })
+  if (Option.isNone(decoded)) return undefined
+  return { selection: { kind: "browser-tab", id: tabId, revision: rev }, page: decoded.value }
+}
+
 type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Dock.Machine | OverlayScreen
 
 interface ScreenTold {
-  readonly metadata: (TurnContext & { readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource } }) | undefined
+  readonly metadata: (TurnContext & { readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: readonly NoteFolder[]; readonly phoneStatus?: PhoneStatus }) | undefined
   readonly sms: MessageSmsRequest | undefined
   readonly attachment: Attached | undefined
 }
 
 // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"; spec/app/assistant/context.md, "A turn carries the page Browser hands it for the tab in front, beside the observation, only to a peer that declares it"; spec/app/assistant/context.md, "A turn reports the assistant overlay height from the shell detent and dock state, only when the screen is not sensitive and the peer takes optional fields"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it"
 /** What a turn sent now tells the agent of the screen, read as it is sent: a review from Messages uses the same selected SIM its observation names, the open Files document goes as the turn's attachment, the Browser page in front beside the observation, and the live assistant overlay height. */
-effect function screenTold(told: boolean, context: Conversation.Context, transcript?: NoteTranscript, email?: ReviewedEmail): ScreenTold!!ScreenContext {
+effect function screenTold(told: boolean, context: Conversation.Context, transcript?: NoteTranscript, email?: ReviewedEmail, attachedPage?: BrowserPageOffer): ScreenTold!!ScreenContext {
   const location = try whereabouts(context.sensitive, told)
   const bridge = try MessagingBridge
   const prefState = try (try Prefs.Machine).get()
@@ -492,10 +516,18 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
   const safariFront = localFront === undefined && seeSelection && view === "browser" && Prefs.allows(prefState, "BrowserPage")
     ? try safariFrontOf(context.revision, now)
     : undefined
-  const front = localFront ?? safariFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, Prefs.allows(prefState, "BrowserPage"), now) : undefined)
+  const explicitFront = seeSelection ? attachedFrontOf(attachedPage, now) : undefined
+  const front = explicitFront ?? localFront ?? safariFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, Prefs.allows(prefState, "BrowserPage"), now) : undefined)
   const turnContext = observed(told, context, location, bridge, prefState, note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight)
   const agenda = turnContext?.observation?.calendarDay === undefined || view !== "calendar" ? undefined : subjectNow().agenda
-  const metadata = turnContext === undefined || agenda === undefined ? turnContext : { ...turnContext, clientDevice: { calendarAgendaSource: agenda } }
+  const folders = seeSelection && turnContext !== undefined ? try notesFolders() : undefined
+  const foldered = turnContext === undefined ? undefined : {
+    ...turnContext,
+    ...(agenda === undefined ? {} : { clientDevice: { calendarAgendaSource: agenda } }),
+    ...(folders === undefined ? {} : { notesFolders: folders }),
+  }
+  const status = told ? try phoneStatus() : undefined
+  const metadata = foldered === undefined || status === undefined || !Locator.sendsPhoneStatus(true, { takes: told, declaresLocation: location !== undefined, declaresPage: front !== undefined }) ? foldered : { ...foldered, phoneStatus: status }
   const sms = view === "messages" ? { selection: metadata?.observation?.selectedObject?.kind === "sms-subscription" ? selection : undefined } : undefined
   return { metadata, sms, attachment }
 }
@@ -596,13 +628,15 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
 
 const maxEmailDraftOffers = 20
 
-function recordEmailDraft(board: Board, seat: DraftSeat, conversation: number, conversationId: string, message: string, draft: EmailDraftHandoff | undefined): void {
+effect function recordEmailDraft(board: Board, seat: DraftSeat, conversation: number, conversationId: string, message: string, draft: EmailDraftHandoff | undefined): void!! {
   if (draft === undefined || board.draftSeat !== seat) return
   const existing = board.snapshot().emailDrafts
   const id = draft.requestMessageId
   if (existing.some((one) => one.id === id)) return
-  const next = [...existing, { id, conversation, conversationId, message, draft, status: "pending" as const }].slice(-maxEmailDraftOffers)
-  board.change({ emailDrafts: next })
+  const offer = { id, conversation, conversationId, message, draft, status: "pending" as const }
+  board.change({ emailDrafts: [...existing, offer].slice(-maxEmailDraftOffers) })
+  const handed = board.emailDraftHanded
+  if (handed !== undefined) fork.detached handed(offer)
 }
 
 effect function settleSpoken(board: Board, seat: DraftSeat, selected: number, record: ConversationRecord, result: Extract<TurnResult, { kind: "Replied" }>, spoken: string, resent: boolean, current: boolean!!): void!!(Agent | Chats.Machine) {
@@ -616,7 +650,7 @@ effect function settleSpoken(board: Board, seat: DraftSeat, selected: number, re
   const page = live.page.ticket
   const { userMessageId, messageId, text, failureKind, cloudCode } = result.reply
   if (failureKind === undefined) {
-    recordEmailDraft(board, seat, selected, record.id, messageId, emailDraftIn(result.reply.actionResults, userMessageId))
+    try recordEmailDraft(board, seat, selected, record.id, messageId, emailDraftIn(result.reply.actionResults, userMessageId))
   }
   const lines: Line[] = []
   if (userMessageId !== undefined && userMessageId !== "") lines.push({ id: userMessageId, mine: true, text: spoken })
@@ -644,7 +678,7 @@ function mutatedWorkflows(actionResults: ReadonlyArray<Ran>): boolean {
     if (typeof record.op === "string" && readOnlyWorkflowOps.has(record.op)) return false
     if (action === "WORKFLOW") {
       if (Array.isArray(record.workflows) || Array.isArray(record.executions) || Array.isArray(record.revisions) || record.suite !== undefined) return false
-      return record.workflow !== undefined || record.receipt !== undefined || record.execution !== undefined
+      return record.workflow !== undefined || record.receipt !== undefined || record.execution !== undefined || record.automation !== undefined
     }
     if (action === "OWNER_ROUTINES") {
       return !Array.isArray(record.routines) && typeof record.routineId === "string" && record.routineId !== ""
@@ -770,7 +804,7 @@ effect function settleReplied(input: {
       conversationId, message: result.reply.messageId }, result.reply.text)
   if (board.draftSeat === seat) board.change({ recordingSummary })
   if (result.reply.failureKind === undefined) {
-    recordEmailDraft(board, seat, chosen, conversationId, result.reply.messageId, emailDraftIn(result.reply.actionResults, result.reply.userMessageId))
+    try recordEmailDraft(board, seat, chosen, conversationId, result.reply.messageId, emailDraftIn(result.reply.actionResults, result.reply.userMessageId))
   }
   fork.detached syncAlphaApps(result.reply.actionResults, { conversation: chosen, message: result.reply.messageId })
   if (enrolled !== undefined && result.reply.userMessageId !== undefined) {
@@ -808,11 +842,13 @@ effect function settleReplied(input: {
       && (try history.get()).chosen === chosen) {
       const deciding = board.snapshot().media.filter((card) => card.decision === "Deciding")
       board.change({ media: [...deciding, ...media.filter((card) => !deciding.some((held) => held.id === card.id && held.digest === card.digest))] })
+      // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
+      for (const card of media) if (card.asked === true) fork.detached review.decide(card, true)
     }
   }
   if (continueFiles !== undefined) try views.hold(ticket, { asked, continueFiles })
   else if (page !== undefined) try views.hold(ticket, { asked, page })
-  else if (openAsked !== undefined && (prepared === undefined || ["browser", "phone", "contacts", "calendar"].includes(prepared.navigationBinding.viewId.toLowerCase()))) try views.hold(ticket, { asked, openAsked })
+  else if (openAsked !== undefined && (prepared === undefined || ["browser", "phone", "contacts", "calendar", "messages"].includes(prepared.navigationBinding.viewId.toLowerCase()))) try views.hold(ticket, { asked, openAsked })
   else if (prepared !== undefined) try views.hold(ticket, { asked, handoff: prepared })
 }
 
@@ -923,7 +959,8 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     const voicemail = enrolled === undefined ? undefined : try review.voicemailTarget()
     try ignore(reply.send({ type: "begin", turn: ticket }))
     const transcript = staged?.transcript
-    const effectiveTold = try ensureOptionalFieldsSupport(told, held.mail || held.transcript)
+    const attachedPage = sameBinding(board.snapshot().page?.binding, composer.binding) ? board.snapshot().page : undefined
+    const effectiveTold = try ensureOptionalFieldsSupport(told, held.mail || held.transcript || attachedPage !== undefined)
     const mailReview = try reviewedEmailForSend(held.mail, staged?.mail, effectiveTold)
     if (!mailReview.ok) return try endRefused(queue, ticket, true)
     const authority = staged?.authority
@@ -933,7 +970,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
       return try endRefused(queue, ticket, true)
     }
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
-    const { metadata: screen, sms, attachment: openFile } = try screenTold(effectiveTold, context, transcript?.offered, mailReview.email)
+    const { metadata: screen, sms, attachment: openFile } = try screenTold(effectiveTold, context, transcript?.offered, mailReview.email, attachedPage?.offered)
     const selected = screen?.observation?.selectedObject
     const owns = try ownsSeat(board, seat)
     const checkedOwner = owns ? seat?.authority : undefined
@@ -1027,7 +1064,8 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
       const metadata = { ...screen, ...(effectiveTold ? delivery(views.clientId, try views.shown(), direct ? "direct-files-v1" : undefined) : {}), ...(quoted === undefined ? {} : { replyToMessageId: quoted.id }) }
       const headers = enrolled === undefined ? undefined : try review.turnHeaders(enrolled, false)
       const stopWaiting = marked === undefined ? undefined : (try Turns).beforePost(text, (id) => Effect.runPromise(keepSendKey(store, marked, { ...mark, id })))
-      const result = tryPromise(() => controller.send({ text, ...(images.length === 0 ? {} : { images }), ...(Object.keys(metadata).length === 0 ? {} : { metadata }) }, { stream: hooks, ...(headers === undefined ? {} : { headers }) })) catch () => undefined
+      const posting = tryPromise(() => controller.send({ text, ...(images.length === 0 ? {} : { images }), ...(Object.keys(metadata).length === 0 ? {} : { metadata }) }, { stream: hooks, ...(headers === undefined ? {} : { headers }) }))
+      const result = relayingMaps(known.record.id, (try Turns).ask, posting) catch () => undefined
       stopWaiting?.()
       return result
     }
@@ -1069,7 +1107,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"
     const stoppedAt = try reply.get()
     if (result?.kind === "StoppedByOwner" && stoppedAt.turn === ticket && stoppedAt.stopped) board.ownerStops.set(result.clientMessageId, !Reply.stoppedBeforeSettled(stoppedAt))
-    if (request !== undefined && (heard || event.type === "finish")) {
+    if (request !== undefined && (heard || event.type !== "refuse")) {
       const comms = try Comms.Machine
       const current = (try comms.get()).requests.find((one) => one.about === request.about)
       const sameDraft = contactDraft === undefined || board.snapshot().contactDraft === contactDraft
@@ -1082,6 +1120,9 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         ticket, told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, asked,
         directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, transcript, result, untold,
       })
+    } else if (result?.kind === "AgentFailed" && finishing && result.reply?.userMessageId !== undefined && result.reply.userMessageId !== "") {
+      board.messageNumber(result.reply.userMessageId)
+      board.rename(pageTicket, mine, result.reply.userMessageId)
     }
     if (event.type === "refuse") board.drop(pageTicket, mine)
     Queue.offerUnsafe(queue, event)
@@ -1229,7 +1270,7 @@ effect function settled(hold: number, sent: boolean): void!!(Talk | Composer.Mac
   const event: Composer.Event = sent ? { type: "commit", hold } : { type: "release", hold }
   if (!Composer.enabled(try composer.get(), event)) return
   const staged = board.staged
-  if (sent) board.change({ files: [], filesBinding: undefined, filesAuthority: undefined, transcript: undefined, attachmentNotice: "" })
+  if (sent) board.change({ files: [], filesBinding: undefined, filesAuthority: undefined, transcript: undefined, page: undefined, attachmentNotice: "" })
   else giveBack(board)
   try contained(composer.send(event), "settling the composer")
   if (!sent) {
@@ -1452,7 +1493,7 @@ effect function listed(ticket: number): Chats.Event!!(Agent | Talk) {
 /** The list read after the page `page` of `conversation` answered 404, with whether the turn and the composer are free when it is answered. */
 effect function newest(page: number, conversation: number): Chats.Event!!(Agent | Talk | Chats.Machine | Conversation.Machine | Composer.Machine) {
   const read = try listed(page)
-  const free = freedom(try (try Conversation.Machine).get(), try (try Composer.Machine).get(), (try (try Chats.Machine).get()).chosen)
+  const free = freedom(Conversation.inFlight((try (try Conversation.Machine).get()).turn), holds(try (try Composer.Machine).get()), (try (try Chats.Machine).get()).chosen)
   return read.type === "listed" ? { type: "latest", page, ok: read.ok, ids: read.ids, conversation, ...free } : read
 }
 
@@ -1895,7 +1936,7 @@ effect function found(words: string, from: number, ticket: number): Search.Event
 // spec/app/assistant/search.md, "Opening a hit closes search and opens its conversation around its message, and another conversation only while the turn and the composer are free"
 effect function opened(conversation: number, message: number, origin: Search.Origin): void!!(Chats.Machine | Conversation.Machine | Composer.Machine | Shell | Contacts.Machine) {
   const chats = try Chats.Machine
-  const free = freedom(try (try Conversation.Machine).get(), try (try Composer.Machine).get(), (try chats.get()).chosen)
+  const free = freedom(Conversation.inFlight((try (try Conversation.Machine).get()).turn), holds(try (try Composer.Machine).get()), (try chats.get()).chosen)
   const hit = { type: "openHit", conversation, message, ...free } as const
   if (!Chats.enabled(try chats.get(), hit)) return
   if (origin.tag === "ContactDock") {
@@ -2108,7 +2149,7 @@ function mended(kind: Mending, writing: Composer.Composer): boolean {
 }
 
 /** The one card the conversation shows about the draft: a damaged slot at once, and what Alpha `gaveUp` settling by itself while it still holds. */
-export function draftCardOf(writing: Composer.Composer, gaveUp: Mending | undefined): "Damaged" | Mending | undefined {
+export function draftCardOf(writing: Pick<Composer.Composer, "slot" | "unsettled" | "failing">, gaveUp: Mending | undefined): "Damaged" | Mending | undefined {
   if (writing.slot === "Damaged") return "Damaged"
   if (gaveUp === "Unchecked" && writing.unsettled) return "Unchecked"
   if (gaveUp === "Unkept" && writing.failing) return "Unkept"
@@ -2197,19 +2238,27 @@ const mending = started(effect {
 }, "settling the draft by itself")
 
 // spec/app/assistant/index.md, "When another conversation is shown, the last turn stays behind with its own"; spec/app/assistant/composer.md, "Another conversation showing closes the slot and opens that conversation's, once nothing waits in this one"; spec/app/assistant/composer.md, "A message written before its conversation existed moves into the new one, then its old slot is cleared on the exact revision read"; spec/app/assistant/composer.md, "A typed draft in a conversation that vanished moves into the new chat"
+/**
+ * The composer kept on the conversation showing. A change of the list, the composer or the conversation wakes it, and
+ * it decides on the three as they are then, never on a change another has since overtaken: a list read at a restart
+ * would otherwise bind the composer back to a conversation that is gone.
+ */
 const bound = started(effect {
   const chats = try Chats.Machine
   const composer = try Composer.Machine
   const conversation = try Conversation.Machine
   const { board } = try Talk
   let leftAt: number | undefined
-  try Stream.runForEach(Stream.zipLatest(Stream.zipLatest(chats.changes, composer.changes), conversation.changes), effect ([[shown, writing], talking]) => {
+  try Stream.runForEach(Stream.zipLatest(Stream.zipLatest(chats.changes, composer.changes), conversation.changes), effect () => {
+    const shown = try chats.get()
     if (shown.chosen !== leftAt) {
       if (!(try contained(conversation.send({ type: "leave" }), "leaving the previous conversation"))) return
       leftAt = shown.chosen
     }
     const live = try chats.get()
-    const turn = (try conversation.get()).turn
+    const writing = try composer.get()
+    const talking = try conversation.get()
+    const turn = talking.turn
     const stagedContact = board.staged
     if (stagedContact?.contactDraft !== undefined && (stagedContact.ticket !== turn.send.id || !Conversation.inFlight(turn))) {
       board.staged = undefined
@@ -2227,6 +2276,8 @@ const bound = started(effect {
     if (board.draftSeat === undefined || writing.binding.owner !== board.draftSeat.number) return
     const offered = board.snapshot().transcript
     if (offered !== undefined && offered.binding.owner !== writing.binding.owner) board.change({ transcript: undefined })
+    const offeredPage = board.snapshot().page
+    if (offeredPage !== undefined && offeredPage.binding.owner !== writing.binding.owner) board.change({ page: undefined })
     const staged = board.staged
     if (staged !== undefined && staged.binding.owner !== writing.binding.owner) {
       board.staged = undefined
@@ -2247,6 +2298,10 @@ const bound = started(effect {
       const transcript = board.snapshot().transcript
       if (bound && transcript !== undefined && sameBinding(transcript.binding, writing.binding)) {
         board.change({ transcript: moving ? { ...transcript, binding: { owner: writing.binding.owner, conversation: shown.chosen } } : undefined })
+      }
+      const page = board.snapshot().page
+      if (bound && page !== undefined && sameBinding(page.binding, writing.binding)) {
+        board.change({ page: moving ? { ...page, binding: { owner: writing.binding.owner, conversation: shown.chosen } } : undefined })
       }
       return
     }
@@ -2296,7 +2351,7 @@ export effect function askComms(request: CommsRequest): void!!(Chats.Machine | C
     return
   }
   const ticket = (try chats.get()).make.id + 1
-  const free = freedom(conversation, try (try Composer.Machine).get(), 0)
+  const free = freedom(Conversation.inFlight(conversation.turn), holds(try (try Composer.Machine).get()), 0)
   board.waitingRequest = { ...request, ticket }
   if (!(try contained(chats.send({ type: "start", ...free }), "opening a conversation for the request")) && board.waitingRequest?.ticket === ticket) {
     board.waitingRequest = undefined
@@ -2313,17 +2368,37 @@ export effect function startAndSend(start: Chats.Event): void!!(Chats.Machine | 
   }
 }
 
-export effect function holdAndSend(hold: Composer.Event): void!!(Composer.Machine | Talk) {
+/** The boards whose Send is waiting on the save in flight or being held: a press meanwhile adds nothing. */
+const sendsWaiting = new WeakSet<object>()
+
+// spec/app/assistant/composer.md, "A send holds the message: the composer clears, and the slot is marked as sending before anything is asked"
+/**
+ * Send what the owner wrote: once the save on its way is answered, so a save in flight never turns Send away and the
+ * mark never races it. A second press while the first waits, which Send still offered, sends nothing more: it would
+ * otherwise take the field the first had just cleared as its message, and write that empty text over the first's.
+ */
+export effect function holdAndSend(): void!!(Composer.Machine | Conversation.Machine | Talk) {
   const composer = try Composer.Machine
+  const conversation = try Conversation.Machine
   const { board } = try Talk
-  const text = board.snapshot().typed
-  board.hold(text)
-  board.type("")
-  if (!(try contained(composer.send(hold), "holding a message to send")) && board.outgoing === text) {
-    const current = board.snapshot().typed
-    board.type(current === "" ? text : `${text}\n${current}`)
-    board.outgoing = ""
-  }
+  if (sendsWaiting.has(board)) return
+  sendsWaiting.add(board)
+  try Effect.ensuring(effect {
+    const starting = (try composer.get()).binding
+    try Stream.runHead(Stream.filter(composer.changes, (writing) => writing.draft.sync !== "Saving"))
+    const current = try composer.get()
+    if (current.binding.owner !== starting.owner || current.binding.conversation !== starting.conversation) return
+    const hold: Composer.Event = { type: "hold", askable: Conversation.askable(try conversation.get()) }
+    if (!Composer.enabled(current, hold)) return
+    const text = board.snapshot().typed
+    board.hold(text)
+    board.type("")
+    if (!(try contained(composer.send(hold), "holding a message to send")) && board.outgoing === text) {
+      const current = board.snapshot().typed
+      board.type(current === "" ? text : `${text}\n${current}`)
+      board.outgoing = ""
+    }
+  }, sync(() => { sendsWaiting.delete(board) }))
 }
 
 // spec/app/files/index.md, "A change the agent proposes while Files is not on screen shows a notice to open Files, and its card is built in Files, for Files as it then shows"

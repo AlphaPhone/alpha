@@ -1,0 +1,17 @@
+// spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"; spec/app/settings/index.md, "Each page links to what another area owns there"
+import { externalStore } from "../runtime/index.vibe"
+
+/** A section of the account as Settings shows it: the sign-in, the plan, where the model and the voice run, or the Google accounts. */
+export type AccountSection = "overview" | "billing" | "provider" | "google"
+
+/** The section each of the account's views opens, by the id the launch declares it by. */
+export const accountSections: ReadonlyMap<string, AccountSection> = new Map([["account", "overview"], ["billing", "billing"], ["ai", "provider"], ["google", "google"]])
+
+/** The section of the account the owner or Ask Alpha last chose; none until one is chosen, when the account shows its first. */
+export const shownSection = externalStore<AccountSection | undefined>(undefined)
+
+/** Shows a section of the account once Settings is in front, and says whether the account shows. Where no account area is given, nothing shows. */
+export service AccountSections {
+  show(section: AccountSection): boolean!!
+  static readonly defaultValue = () => ({ show: () => succeed(false) })
+}

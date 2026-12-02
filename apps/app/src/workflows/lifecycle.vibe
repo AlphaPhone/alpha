@@ -12,7 +12,7 @@ import { ask } from "../platform/index.vibe"
 import { type Job, answer, applying, following, reacting, together } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { PromptSchema, WorkflowsApi, sendChangeWhenReady } from "./api.vibe"
-import { type WorkflowRow, Rows, refresh } from "./list.vibe"
+import { type WorkflowRow, Rows, onAgentSync, refresh } from "./list.vibe"
 
 interface Definition {
   readonly row: number
@@ -337,4 +337,12 @@ const released = applying(Model.Machine,
     if (kept?.id === id) try ignore(store.remove(key))
   })
 
-export const lifecycle = together(reacting(Model, { carry }), words, focus, sending, released)
+const syncDetail = onAgentSync(() => effect {
+  const machine = try Model.Machine
+  const state = try machine.get()
+  if (state.owner > 0 && state.target > 0 && state.open && !state.review.showing && state.renaming === 0 && canFile(state.change) && Model.canReadWorkflow(state)) {
+    try ignore(machine.send({ type: "readWorkflow" }))
+  }
+}, "refreshing open workflow detail after agent change")
+
+export const lifecycle = together(reacting(Model, { carry }), words, focus, syncDetail, sending, released)
