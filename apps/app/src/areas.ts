@@ -20,12 +20,17 @@ export interface Mount {
   readonly first?: Area;
   /** Its chunk is large enough to stall a gesture while it is read, so it is fetched on a press on its tile or when first drawn, never in an idle moment. */
   readonly heavy?: true;
+  /** It belongs to the page that shows Home, which owns the phone's alarm and reminder rings and the agent's startup, so an app's own task never draws it. */
+  readonly launcherOnly?: true;
 }
 
 export const at = (place: Place, load: Mount["load"]): Mount => ({ at: place, load });
 
 /** `mount`, fetched only when it is wanted: on a press on its tile, or when it is first drawn. */
 const heavy = (mount: Mount): Mount => ({ ...mount, heavy: true });
+
+/** `mount`, drawn only by the page that shows Home. */
+const launcherOnly = (mount: Mount): Mount => ({ ...mount, launcherOnly: true });
 
 /** `screen` at `place` in the first chunk, drawn with the first paint: for Home alone, which is what a launcher shows first. */
 export const first = (place: Place, screen: Area): Mount => ({ at: place, load: () => Promise.resolve({ default: screen }), first: screen });
@@ -53,8 +58,8 @@ export const allMounts: readonly Mount[] = [
   heavy(at("view:Workflows", () => import("./workflows/index.tsx"))),
   at("view:Notes", () => import("./notes/index.tsx")),
   at("overlay", () => import("./phone/strip.tsx")),
-  at("overlay", () => import("./clock/alertOverlay.tsx")),
-  at("overlay", () => import("./reminders/alertOverlay.tsx")),
+  launcherOnly(at("overlay", () => import("./clock/alertOverlay.tsx"))),
+  launcherOnly(at("overlay", () => import("./reminders/alertOverlay.tsx"))),
   at("phone/stage", () => import("./phone/stage.tsx")),
   at("settings/phone", () => import("./phone/settingsDetails.tsx")),
   at("settings/activity", () => import("./assistant/settingsActivity.tsx")),
@@ -65,7 +70,7 @@ export const allMounts: readonly Mount[] = [
   heavy(at("view:Browser", () => import("./browser/index.tsx"))),
   at("overlay", () => import("./approvals/index.tsx")),
   at("overlay", () => import("./passwords/index.tsx")),
-  at("overlay", () => import("./startup/index.tsx")),
+  launcherOnly(at("overlay", () => import("./startup/index.tsx"))),
   at("overlay", () => import("./notices/Shade.tsx")),
   at("notice", () => import("./notices/UndoBar.tsx")),
   at("settings/account", () => import("./account/index.tsx").then((m) => ({ default: m.accountSettingsArea }))),

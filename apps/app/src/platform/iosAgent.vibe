@@ -1,0 +1,321 @@
+// spec/app/platform/index.md, "Story: Talk to the resident agent"
+import { createRuntimeJsonClient, RuntimeRequestError, type RuntimeJsonBridge, type RuntimeRequestHeaders, type RuntimeStatus, type RuntimeStreamFrame } from "@elizaos/agent"
+import type { AgentMethod, AgentRoute, AgentStatus, AgentStreamData, AgentStreamEnd, AgentTopic, ElizaAgentPlugin } from "@elizaos/os-bridges"
+import { fresh } from "../runtime/index.vibe"
+import { Agent, type Life, type Reached, agentGatePath } from "./agent.vibe"
+import { getSharedIosElizaAgentHost, type IosElizaAgentHost } from "./iosAgentRuntime.ts"
+import { loadIosAgentHostConfig } from "./iosAgentStores.ts"
+import { type Failure, type Listening, type Opened, type Remote, Unreachable, Unsent, parsed, patience, refusal, sse } from "./remote.vibe"
+
+module web {
+  import { agentClient, type ElizaAgentPlugin } from "@elizaos/os-bridges"
+  import type { IosElizaAgentHost } from "./iosAgentRuntime.ts"
+
+  /** Decode base64 bytes emitted by the native remote `ElizaAgent` stream proxy. @throws {never} */
+  export function decodeBase64(base64: string): Uint8Array {
+    return Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0))
+  }
+
+  /** Encode a UTF-8 SSE chunk into bytes for Alpha's stream decoders. @throws {never} */
+  export function encodeUtf8(text: string): Uint8Array {
+    return new TextEncoder().encode(text)
+  }
+
+  /** Create a deferred wake signal for bridging push callbacks into an `AsyncIterable`. @throws {never} */
+  export function nextSignal(register: (wake: () => void) => void): Promise<void> {
+    return new Promise<void>((resolve) => { register(resolve) })
+  }
+
+  /** Construct an `AbortController` for cancelling in-flight iOS agent streams when a reader stops. @throws {never} */
+  export function createAbortController(): AbortController {
+    return new AbortController()
+  }
+
+  /** Subscribe to live domain refresh events emitted by an in-process `IosElizaAgentHost`. @throws {never} */
+  export function subscribeLive(host: IosElizaAgentHost, listener: (event: unknown) => void): () => void {
+    return host.subscribeLiveEvents(listener)
+  }
+
+  let cached: ElizaAgentPlugin | undefined
+  /** Read the cached native `ElizaAgent` plugin proxy once for remote host forwarding. @throws {never} */
+  export function nativeRemotePlugin(): ElizaAgentPlugin {
+    return (cached ??= agentClient())
+  }
+}
+import { createAbortController, decodeBase64, encodeUtf8, nativeRemotePlugin, nextSignal, subscribeLive } from web
+
+const waits = { startupTimeoutMs: 15_000, pollMs: 150, requestTimeoutMs: 30_000 }
+const methods: ReadonlyArray<string> = ["GET", "POST", "PUT", "PATCH", "DELETE"] satisfies ReadonlyArray<AgentMethod>
+
+function isRemoteActive(): boolean {
+  const cfg = loadIosAgentHostConfig()
+  return cfg.mode === "remote" && cfg.remoteUrl !== ""
+}
+
+function namedHeaders(request: HttpClientRequest.HttpClientRequest): RuntimeRequestHeaders {
+  return Object.fromEntries(Object.entries(request.headers).filter(([name]) => name !== "content-type" && name !== "content-length"))
+}
+
+effect function readJsonBody(request: HttpClientRequest.HttpClientRequest): (Record<string, unknown> | undefined)!Unsent {
+  if (request.body._tag === "Empty") return undefined
+  if (request.body._tag !== "Uint8Array") throw new Unsent({ cause: "only JSON object bodies are supported" })
+  const value = parsed(new TextDecoder().decode(request.body.body)) catch effect (cause) => { throw new Unsent({ cause }) }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Unsent({ cause: "body must be a JSON object" })
+  return value as Record<string, unknown>
+}
+
+effect function toRoute(request: HttpClientRequest.HttpClientRequest): AgentRoute!Unsent {
+  if (!methods.includes(request.method)) throw new Unsent({ cause: `unsupported method ${request.method}` })
+  const body = try readJsonBody(request)
+  const headers = namedHeaders(request)
+  return {
+    method: request.method as AgentMethod,
+    path: agentGatePath(request),
+    ...(Object.keys(headers).length === 0 ? {} : { headers }),
+    ...(body === undefined ? {} : { body }),
+  }
+}
+
+function remoteStreamFrames(plugin: ElizaAgentPlugin, route: AgentRoute, signal?: AbortSignal): AsyncIterable<RuntimeStreamFrame> {
+  return {
+    async *[Symbol.asyncIterator]() {
+      const id = fresh()
+      const queue: Array<AgentStreamData | AgentStreamEnd> = []
+      let wake: (() => void) | undefined
+      let done = false
+      const push = (item: AgentStreamData | AgentStreamEnd) => {
+        queue.push(item)
+        wake?.()
+        wake = undefined
+      }
+      const dataHandle = await plugin.addListener("streamData", (data) => { if (data.id === id) push(data) })
+      const endHandle = await plugin.addListener("streamEnd", (end) => { if (end.id === id) { done = true; push(end) } })
+      const onAbort = () => { void plugin.abort({ id }).catch(() => undefined); done = true; wake?.() }
+      signal?.addEventListener("abort", onAbort, { once: true })
+      try {
+        await plugin.requestStream({ ...route, id })
+        while (true) {
+          if (queue.length === 0) {
+            if (done || signal?.aborted) break
+            await nextSignal((resolve) => { wake = resolve })
+          }
+          const next = queue.shift()
+          if (next === undefined) continue
+          if (next.kind === "head") {
+            yield { kind: "head", status: next.status, headers: next.headers }
+          } else if (next.kind === "chunk") {
+            yield { kind: "chunk", data: decodeBase64(next.dataBase64) }
+          } else if (next.kind === "end") {
+            yield { kind: "end" }
+            break
+          } else {
+            yield { kind: "error" }
+            break
+          }
+        }
+      } finally {
+        signal?.removeEventListener("abort", onAbort)
+        await Promise.allSettled([dataHandle.remove(), endHandle.remove()])
+      }
+    },
+  }
+}
+
+/** Stream SSE frames from the in-process iOS ElizaOS agent host, waking and aborting promptly when `signal` fires. */
+export function localStreamFrames(host: IosElizaAgentHost, route: AgentRoute, signal?: AbortSignal): AsyncIterable<RuntimeStreamFrame> {
+  return {
+    async *[Symbol.asyncIterator]() {
+      const queue: Uint8Array[] = []
+      let wake: (() => void) | undefined
+      let finished = false
+      let failed = false
+      const notify = () => {
+        wake?.()
+        wake = undefined
+      }
+      const onAbort = () => { notify() }
+      signal?.addEventListener("abort", onAbort, { once: true })
+      try {
+        if (signal?.aborted) {
+          yield { kind: "end" }
+          return
+        }
+        yield { kind: "head", status: 200, headers: { "content-type": "text/event-stream" } }
+        const running = host.stream(
+          route,
+          (chunk) => {
+            if (signal?.aborted) return
+            queue.push(encodeUtf8(chunk))
+            notify()
+          },
+          signal,
+        ).then(() => { finished = true; notify() }, () => { failed = true; finished = true; notify() })
+        while (!finished || queue.length > 0) {
+          if (signal?.aborted) break
+          if (queue.length === 0) {
+            await nextSignal((resolve) => {
+              if (finished || queue.length > 0 || signal?.aborted) {
+                resolve()
+                return
+              }
+              wake = resolve
+            })
+            continue
+          }
+          const bytes = queue.shift()
+          if (bytes) yield { kind: "chunk", data: bytes }
+        }
+        await running
+        yield failed && !signal?.aborted ? { kind: "error" } : { kind: "end" }
+      } finally {
+        signal?.removeEventListener("abort", onAbort)
+      }
+    },
+  }
+}
+
+function routed(method: AgentRoute["method"], input: { readonly path: string; readonly body?: unknown; readonly headers?: RuntimeRequestHeaders }): AgentRoute {
+  return {
+    method,
+    path: input.path,
+    ...(input.body === undefined ? {} : { body: input.body as Record<string, unknown> }),
+    ...(input.headers && Object.keys(input.headers).length > 0 ? { headers: input.headers } : {}),
+  }
+}
+
+function unifiedBridge(host: IosElizaAgentHost): RuntimeJsonBridge {
+  const status = async (): Promise<RuntimeStatus> => {
+    await host.ensureRuntime()
+    return { available: true, state: "running", requestBodyLimit: 2_097_152 }
+  }
+  return {
+    status,
+    start: status,
+    restart: status,
+    request: async (input) => {
+      const route = routed(input.method, input)
+      if (isRemoteActive()) {
+        return nativeRemotePlugin().request({ ...route, id: fresh() })
+      }
+      return host.request(route)
+    },
+    requestStream: (input, signal) => {
+      const route = routed("POST", input)
+      return isRemoteActive()
+        ? remoteStreamFrames(nativeRemotePlugin(), route, signal)
+        : localStreamFrames(host, route, signal)
+    },
+  }
+}
+
+function unifiedDirect(host: IosElizaAgentHost): Remote {
+  return {
+    effect call(request: HttpClientRequest.HttpClientRequest): unknown!Failure {
+      const route = try toRoute(request)
+      const answered = timeout(
+        tryPromise({
+          try: () => isRemoteActive() ? nativeRemotePlugin().request({ ...route, id: fresh() }) : host.request(route),
+          catch: (cause) => new Unreachable({ cause }),
+        }),
+        patience,
+      ) catch effect (cause) => { throw cause instanceof Unreachable ? cause : new Unreachable({ cause }) }
+      if (answered.status < 200 || answered.status >= 300) {
+        throw refusal(answered.status, undefined, undefined, answered.data === undefined ? undefined : JSON.stringify(answered.data))
+      }
+      return answered.data
+    },
+    events(request: HttpClientRequest.HttpClientRequest, listening?: Listening) {
+      return Stream.unwrap(effect {
+        const route = try toRoute(request)
+        const controller = createAbortController()
+        const body = Stream.fromAsyncIterable(
+          (async function* () {
+            const source = isRemoteActive()
+              ? remoteStreamFrames(nativeRemotePlugin(), route, controller.signal)
+              : localStreamFrames(host, route, controller.signal)
+            for await (const frame of source) {
+              if (frame.kind === "chunk") yield frame.data
+            }
+          })(),
+          (cause) => new Unreachable({ cause }),
+        )
+        const opened: Opened = {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+          body: Stream.ensuring(body, sync(() => { controller.abort() })),
+          text: succeed(""),
+        }
+        return sse(opened.body, listening)
+      })
+    },
+  }
+}
+
+function unifiedLife(host: IosElizaAgentHost): Life {
+  const readyStatus = (): AgentStatus!(Unsent | Unreachable) =>
+    tryPromise({
+      try: async (): Promise<AgentStatus> => {
+        await host.ensureRuntime()
+        return { available: true, state: "running", epoch: 1, requestBodyLimit: 2_097_152 }
+      },
+      catch: (cause) => new Unreachable({ cause }),
+    })
+  return {
+    status: readyStatus,
+    changes: Stream.empty,
+    start: readyStatus,
+    stop: readyStatus,
+    review: () => succeed({ kind: "unavailable" }),
+    archive: () => succeed({ kind: "unavailable" }),
+  }
+}
+
+function liveFeed(host: IosElizaAgentHost, topic: AgentTopic): Stream.Stream<unknown, Unsent> {
+  if (topic !== "view") return Stream.empty
+  return Stream.callback<unknown, Unsent>((queue) => effect {
+    uninterruptible {
+      const unsubscribe = subscribeLive(host, (event) => {
+        Queue.offerUnsafe(queue, event)
+      })
+      try addFinalizer(() => sync(() => { unsubscribe() }))
+    }
+  })
+}
+
+function reachedFor(host: IosElizaAgentHost): Reached {
+  const bridge = unifiedBridge(host)
+  const direct = unifiedDirect(host)
+  const runtime = createRuntimeJsonClient({ bridge: () => bridge, ...waits })
+  return {
+    runtime,
+    feed: (topic: AgentTopic) => liveFeed(host, topic),
+    life: unifiedLife(host),
+    call(request: HttpClientRequest.HttpClientRequest): unknown!Failure {
+      if (request.method === "GET" || request.method === "POST") {
+        return effect {
+          const route = try toRoute(request)
+          return try tryPromise({
+            try: () => runtime.request(route.path, route.body, route.headers),
+            catch: (cause): Failure => cause instanceof RuntimeRequestError
+              ? refusal(cause.status, cause.retryAfter, cause.message)
+              : new Unreachable({ cause }),
+          })
+        }
+      }
+      return direct.call(request)
+    },
+    events: (request: HttpClientRequest.HttpClientRequest, listening?: Listening) => direct.events(request, listening),
+  }
+}
+
+/** Construct an iOS `Agent` layer backed by an explicit `IosElizaAgentHost` instance. */
+export function iosAgentFor(host: IosElizaAgentHost) {
+  return Layer.sync(Agent, (): Reached => reachedFor(host))
+}
+
+/**
+ * Unified iOS `Agent` layer: routes to the real in-process `@elizaos/core` `AgentRuntime`
+ * (with Apple `FoundationModels` registered as its `TEXT_SMALL`/`TEXT_LARGE` model provider)
+ * when on-device, or forwards transparently to a paired remote `apps/agent` host via native Swift `URLSession`.
+ */
+export const iosAgent = Layer.sync(Agent, (): Reached => reachedFor(getSharedIosElizaAgentHost()))

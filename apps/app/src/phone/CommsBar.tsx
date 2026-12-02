@@ -1,5 +1,5 @@
 // spec/app/phone/comms.md, "Story: Address the person or Alpha from one bar"; spec/app/phone/comms.md, "Story: Never lose End"
-import { Button, Input, Mark, cn } from "@repo/ui";
+import { Button, Input, Mark, cn, useAssistantBarDrag } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { ArrowUp, Mic } from "lucide-react";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
@@ -76,7 +76,6 @@ export function CommsBar({ runtime, closed, person, actions }: CommsBarProps) {
   const holdButton = useCallback((node: HTMLButtonElement | null) => {
     if (node) return release;
   }, [release]);
-  if (!shell.state || shell.state.assistant === "Sheet" || shell.state.assistant === "Full") return null;
   const standaloneApp = currentSurface().mode === "app";
   const raise = { type: "raise", detent: "Sheet" } as const;
   const opening = standaloneApp || shell.can(raise);
@@ -95,6 +94,8 @@ export function CommsBar({ runtime, closed, person, actions }: CommsBarProps) {
       await runtime.runPromise(Effect.flatMap(CommsPrompts, (prompts) => prompts.submit({ about, text })));
     }
   };
+  const pull = useAssistantBarDrag({ onRelease: ({ direction }) => { if (direction === "up") void open(); } });
+  if (!shell.state || shell.state.assistant === "Sheet" || shell.state.assistant === "Full") return null;
   const { view } = shell.state;
   const talk = () => {
     if (standaloneApp) {
@@ -109,7 +110,7 @@ export function CommsBar({ runtime, closed, person, actions }: CommsBarProps) {
   const placeholder = phone ? "Call or ask" : person ? `Ask about ${person.label.split(" ")[0]}` : "Ask Alpha";
   return (
     <div data-alpha-comms-dock="" data-host-chrome="" className={cn("sticky bottom-0 z-dock mx-[3.9%] mt-auto mb-[max(clamp(1.5rem,6.8vw,1.75rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom))_+_0.75rem))] flex min-h-[clamp(4rem,18vw,4.625rem)] shrink-0 items-center gap-1 rounded-dock bg-secondary py-1.5 pr-2 pl-2.25 shadow-dock dark:shadow-dock-dark",
-      person && !closed && "shadow-none ring-[1.5px] ring-primary ring-inset dark:shadow-none")}>
+      person && !closed && "shadow-none ring-[1.5px] ring-primary ring-inset dark:shadow-none")} {...(opening ? pull : {})}>
       <Button ref={holdButton} size="icon" aria-label="Open Alpha" className="size-11 shrink-0 touch-none overflow-hidden bg-alpha text-alpha-foreground hover:bg-alpha/90" disabled={!opening}
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0) return;
@@ -159,7 +160,9 @@ function CommsQuery({ runtime, phone, placeholder, onAsk, onTalk }: { runtime: D
     <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => {
       event.preventDefault();
       const value = new FormData(event.currentTarget).get("query");
-      if (typeof value === "string") onAsk(value.trim());
+      if (typeof value !== "string") return;
+      type("");
+      onAsk(value.trim());
     }}>
       <Input key={owned ? "search" : "ask"} name="query" data-alpha-composer="" aria-label={placeholder} placeholder={placeholder}
         value={query} maxLength={owned?.maxLength} onChange={(event) => type(event.currentTarget.value)}

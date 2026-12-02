@@ -11,7 +11,7 @@ import { Said, offer, say, withdraw } from "../notices/index.vibe"
 import { Agent } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { PhoneReminders } from "../platform/index.vibe"
-import { type Outcome, ask, attempted, attemptedWith, outcomeOf } from "../platform/index.vibe"
+import { type Outcome, ask, attempted, attemptedWith, withDomainRefreshes, isIOS, outcomeOf } from "../platform/index.vibe"
 import { Attempts, fresh } from "../runtime/index.vibe"
 import { type Job, answer, applying, contained, due, fieldsOf, filledStore, hearing, reacting, started, stop, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
@@ -1130,6 +1130,7 @@ effect function refreshIfIdle(): void!!(Reminders.Machine | Alerts.Machine) {
 const remindersAutoSync = started(effect {
   const device = try Device
   const shell = try Shell.Machine
+  const agent = try Agent
   const store = (try RemindersShelf).store
   const visibleStream = Stream.concat(Stream.succeed(try device.showing()), device.visible)
   const active = Stream.changes(
@@ -1140,13 +1141,15 @@ const remindersAutoSync = started(effect {
   )
   try Stream.runDrain(Stream.switchMap(active, (open) => {
     if (!open) return Stream.empty
-    return Stream.fromEffectDrain(effect {
+    const periodic = Stream.fromEffectDrain(effect {
       try refreshIfIdle()
       for (;;) {
         try sleep(store.snapshot().syncError !== null ? 15_000 : 30_000)
         try refreshIfIdle()
       }
     })
+    if (!isIOS()) return periodic
+    return withDomainRefreshes(periodic, agent.feed("view"), "reminders", () => refreshIfIdle())
   }))
 }, "auto-polling reminders while open")
 

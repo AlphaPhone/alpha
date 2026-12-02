@@ -11,8 +11,9 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
 import {
-  AlphaAppsStore, AlphaControlCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS, alphaAppsModule, alphaAppsPluginName,
-  createAlphaAppsPlugin, isBlockedTarget, notesTranscriptionRoutes, parseControlOp,
+  AlphaAppsStore, AlphaControlCoordinator, AlphaMemoryGraphCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS,
+  MEMORY_GRAPH_ACTION_NAME, SAFARI_COPILOT_ACTION_NAME, alphaAppsModule, alphaAppsPluginName,
+  createAlphaAppsPlugin, isBlockedTarget, isSensitiveSafariDomain, notesTranscriptionRoutes, parseControlOp,
 } from "../src/plugins/index.ts";
 import { BLOCKED_PACKAGES } from "../src/plugins/control.ts";
 import {
@@ -1138,6 +1139,67 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(scrollAgain?.success).toBe(true);
     const stateRoute = await callRoute(routes, "GET", "/api/alpha/control/state");
     expect(stateRoute.status).toBe(200);
+  });
+});
+
+describe("Unified Safari Co-Pilot and Photo Graph memory in the Alpha product plugin", () => {
+  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason"
+  // spec/app/browser/safariCopilot.md, "Sensitive domains are never passively captured or acted upon, and every executed Safari action requires owner approval"
+  it("serves unified memory routes, blocks sensitive Safari domains, injects MEMORY_GRAPH_CONTEXT, and requires owner approval for Safari actions", async () => {
+    const memory = new AlphaMemoryGraphCoordinator();
+    const { plugin } = createAlphaAppsPlugin({ memoryGraph: memory });
+    const routes = plugin.routes!;
+    const memoryAction = actionOf(plugin, MEMORY_GRAPH_ACTION_NAME);
+    const safariAction = actionOf(plugin, SAFARI_COPILOT_ACTION_NAME);
+    const provider = plugin.providers!.find((entry) => entry.name === "MEMORY_GRAPH_CONTEXT")!;
+    const { runtime } = makeFakeRuntime();
+
+    expect(isSensitiveSafariDomain("https://secure.chase.com/login")).toBe(true);
+    expect(isSensitiveSafariDomain("https://www.zillow.com/homedetails/123")).toBe(false);
+
+    const synced = await callRoute(routes, "POST", "/api/alpha/memory/records", {
+      body: {
+        records: [
+          { id: "r1", source: "screenshot", kind: "place", title: "Ramen Nagi", summary: "541 Bryant St, Palo Alto", placeName: "Ramen Nagi" },
+          { id: "r2", source: "screenshot", kind: "receipt", title: "Zara Return", summary: "$189.00", deadlineAt: "2026-12-02" },
+          { id: "r3", source: "safariPage", kind: "note", title: "Bank Balance", summary: "Secret", url: "https://secure.chase.com/balances" },
+        ],
+        activeTab: { url: "https://www.zillow.com/homedetails/123", title: "123 Main St — Zillow", text: "HOA $650/mo" },
+      },
+    });
+    expect(synced.status).toBe(200);
+    expect(synced.body.total).toBe(2);
+
+    const searchRes = await callRoute(routes, "GET", "/api/alpha/memory/search", { query: { q: "Ramen" } });
+    expect(searchRes.status).toBe(200);
+    expect((searchRes.body.records as Array<{ title: string }>).map((r) => r.title)).toEqual(["Ramen Nagi"]);
+
+    const context = await provider.get(runtime, emptyMessage("context"), emptyState);
+    expect(context.text).toContain("123 Main St — Zillow");
+    expect(context.text).toContain("Ramen Nagi");
+    expect(context.text).toContain("Zara Return");
+
+    const foundPlaces = await memoryAction.handler(runtime, emptyMessage("Where is Ramen Nagi?"), emptyState, { parameters: { mode: "places" } });
+    expect(foundPlaces?.success).toBe(true);
+    expect(foundPlaces?.text).toContain("Ramen Nagi");
+
+    const blockedProposal = await callRoute(routes, "POST", "/api/alpha/memory/safari-action", {
+      body: { kind: "click", targetDomain: "secure.chase.com", reason: "Click transfer" },
+    });
+    expect(blockedProposal.status).toBe(403);
+
+    const proposed = await safariAction.handler(runtime, emptyMessage("Extract HOA"), emptyState, {
+      parameters: { mode: "propose", kind: "extract", targetDomain: "www.zillow.com", reason: "Extract HOA fees" },
+    });
+    expect(proposed?.success).toBe(true);
+    const proposal = (proposed?.data as { proposal: { id: string; status: string } }).proposal;
+    expect(proposal.status).toBe("pending_owner_approval");
+
+    const decided = await callRoute(routes, "POST", "/api/alpha/memory/safari-action", {
+      body: { decisionId: proposal.id, approved: true },
+    });
+    expect(decided.status).toBe(200);
+    expect((decided.body.proposal as { status: string }).status).toBe("approved");
   });
 });
 

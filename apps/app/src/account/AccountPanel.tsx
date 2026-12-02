@@ -5,14 +5,14 @@ import { useRef, useState } from "react";
 import { renewOffered, type Trouble as SessionTrouble } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
-import type { AiMode } from "../platform/index.vibe";
+import { type AiMode, iosOnDeviceEngine, isIOS } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { BillingView } from "./BillingView.tsx";
 import { openBillingOffers } from "./machines.vibe";
 import { GoogleView } from "./GoogleView.tsx";
 import type { Profile } from "./profile.vibe";
-import { ProviderView } from "./ProviderView.tsx";
+import { ProviderView, useIosLiveAiSummary } from "./ProviderView.tsx";
 import { RecordsView } from "./RecordsView.tsx";
 import { SignInView } from "./SignInView.tsx";
 import { type AccountRuntime, useAccountShelf, useAccountTime } from "./useAccount.ts";
@@ -61,7 +61,9 @@ export function AccountPanel({
   const signIn = useTimed(runtime, useSignIn);
   const shelf = useAccountShelf(runtime);
   const tabsListRef = useRef<HTMLDivElement | null>(null);
-  const [tab, setTab] = useState("overview");
+  const onIOS = isIOS();
+  const iosAiSummary = useIosLiveAiSummary(shelf.aiMode === "cloud" && shelf.providerMode === "CloudAi");
+  const [tab, setTab] = useState(onIOS ? "provider" : "overview");
 
   const sesState = session.state;
   const sigState = signIn.state;
@@ -76,14 +78,16 @@ export function AccountPanel({
   const sessionDotLabel = signingOut ? "Signing out" : savingSignIn ? "Saving sign-in" : signedIn ? "Signed in" : known ? "Signed out" : "Checking sign-in";
   const chooseTab = (next: string) => {
     setTab(next);
-    tabsListRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
-      ?.scrollIntoView?.({ block: "nearest", inline: "nearest", container: "nearest" } as ScrollIntoViewOptions);
+    if (!onIOS) {
+      tabsListRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
+        ?.scrollIntoView?.({ block: "nearest", inline: "nearest", container: "nearest" } as ScrollIntoViewOptions);
+    }
     if (next === "billing") runtime.runFork(openBillingOffers());
   };
 
   return (
     <div className="min-h-[min(65dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(73)))] space-y-3 overflow-y-auto">
-      <VerifiedProfileSummary profile={profile} />
+      {!onIOS || profile.tag === "Read" ? <VerifiedProfileSummary profile={profile} /> : null}
 
       {sesState && sesState.notice === "SignedOut" ? (
         <Banner
@@ -128,15 +132,24 @@ export function AccountPanel({
       ) : (
         <Tabs
           value={tab}
-          className="space-y-3"
+          className={onIOS ? "gap-2.5" : "space-y-3"}
           onValueChange={chooseTab}
         >
-          <TabsList ref={tabsListRef} aria-label="Account sections" className="w-full flex-nowrap touch-pan-x overflow-x-auto [scrollbar-width:none]">
-            <TabsTrigger value="overview" data-tab="overview" className="flex-auto shrink-0 px-3 whitespace-nowrap">Overview</TabsTrigger>
-            <TabsTrigger value="billing" data-tab="billing" className="flex-auto shrink-0 px-3 whitespace-nowrap">Billing</TabsTrigger>
-            <TabsTrigger value="provider" data-tab="provider" className="flex-auto shrink-0 px-3 whitespace-nowrap">AI</TabsTrigger>
-            <TabsTrigger value="google" data-tab="google" className="flex-auto shrink-0 px-3 whitespace-nowrap">Google</TabsTrigger>
-          </TabsList>
+          {onIOS ? (
+            <TabsList className="grid w-full grid-cols-4">
+              <TabsTrigger value="provider" className="px-2">AI</TabsTrigger>
+              <TabsTrigger value="overview" className="px-2">Account</TabsTrigger>
+              <TabsTrigger value="billing" className="px-2">Billing</TabsTrigger>
+              <TabsTrigger value="google" className="px-2">Google</TabsTrigger>
+            </TabsList>
+          ) : (
+            <TabsList ref={tabsListRef} aria-label="Account sections" className="w-full flex-nowrap touch-pan-x overflow-x-auto [scrollbar-width:none]">
+              <TabsTrigger value="overview" data-tab="overview" className="flex-auto shrink-0 px-3 whitespace-nowrap">Overview</TabsTrigger>
+              <TabsTrigger value="billing" data-tab="billing" className="flex-auto shrink-0 px-3 whitespace-nowrap">Billing</TabsTrigger>
+              <TabsTrigger value="provider" data-tab="provider" className="flex-auto shrink-0 px-3 whitespace-nowrap">AI</TabsTrigger>
+              <TabsTrigger value="google" data-tab="google" className="flex-auto shrink-0 px-3 whitespace-nowrap">Google</TabsTrigger>
+            </TabsList>
+          )}
 
           <TabsContent value="overview" className="space-y-3">
             <Card className="space-y-2 p-4">
@@ -182,7 +195,7 @@ export function AccountPanel({
             <Card className="overflow-hidden p-0">
               <ListRow
                 title="Language model"
-                detail={shelf.aiMode === "local" ? shelf.localModel : undefined}
+                detail={shelf.aiMode === "local" ? (onIOS ? (iosAiSummary?.shortLabel ?? iosOnDeviceEngine()) : shelf.localModel) : undefined}
                 leading={<Cpu />}
                 trailing={shelf.aiMode === "cloud" && known && !signedIn ? "Sign in needed" : modelRunsOn[shelf.aiMode]}
                 onClick={() => { chooseTab("provider"); }}

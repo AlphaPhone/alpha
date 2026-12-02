@@ -129,6 +129,9 @@
 { "method": "POST", "path": "/api/alpha/local-llm/mode", "maxBodyBytes": 1024 }
 { "method": "POST", "path": "/api/alpha/local-llm/activate", "maxBodyBytes": 1024 }
 { "method": "POST", "path": "/api/alpha/local-llm/delete", "maxBodyBytes": 1024 }
+{ "method": "GET", "path": "/api/alpha/memory/search" }
+{ "method": "POST", "path": "/api/alpha/memory/records", "maxBodyBytes": 65536 }
+{ "method": "POST", "path": "/api/alpha/memory/safari-action", "maxBodyBytes": 4096 }
 { "method": "GET", "path": "/api/slack/accounts" }
 { "method": "POST", "path": "/api/slack/oauth/start" }
 { "method": "POST", "path": "/api/slack/oauth/complete" }

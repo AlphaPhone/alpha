@@ -9,6 +9,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { App } from "../src/App.tsx";
 import { type Mount, type Place, mounts as every } from "../src/areas.ts";
 import { boot } from "../src/boot.tsx";
+import type { AlphaSurface } from "../src/surface.ts";
 import type { Platform } from "../src/platform/platform.vibe";
 import type inbox from "../src/inbox/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
@@ -86,11 +87,12 @@ export async function open(world: Scene, mounts: readonly Mount[] = every) {
 export async function openOver(
   platform: Layer.Layer<Platform>,
   mounts: readonly Mount[] = every,
-  options?: Scene | boolean | { readonly world?: Scene; readonly requireNativeSignIn?: boolean },
+  options?: Scene | boolean | { readonly world?: Scene; readonly requireNativeSignIn?: boolean; readonly surface?: AlphaSurface },
 ) {
   const world: Scene | undefined = typeof options === "object" && options !== null
-    ? ("world" in options || "requireNativeSignIn" in options ? options.world : options as Scene)
+    ? ("world" in options || "requireNativeSignIn" in options || "surface" in options ? options.world : options as Scene)
     : undefined;
+  const surface = typeof options === "object" && options !== null && "surface" in options ? options.surface : undefined;
   const requireNativeSignIn = typeof options === "boolean"
     ? options
     : typeof options === "object" && options !== null && "requireNativeSignIn" in options
@@ -102,7 +104,7 @@ export async function openOver(
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   await drawn(async () => {
-    root.render(<App alpha={alpha} />);
+    root.render(<App alpha={alpha} surface={surface} />);
     await alpha.runtime.runPromise(Effect.void);
   });
   let open = true;

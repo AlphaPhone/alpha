@@ -553,6 +553,25 @@ public final class AlphaDevicePlugin extends Plugin {
   call.resolve(new JSObject().put("launched",launched));
  }
 
+ @PluginMethod public void openViewTask(PluginCall call){
+  android.app.Activity activity=getActivity();
+  String view=call.getString("view","");
+  if(activity==null||activity.isFinishing()||activity.isDestroyed()){call.resolve(new JSObject().put("opened",false));return;}
+  activity.runOnUiThread(()->call.resolve(new JSObject().put("opened",AlphaViewTaskActivity.open(activity,view))));
+ }
+
+ @PluginMethod public void revealViewTask(PluginCall call){
+  android.app.Activity activity=getActivity();
+  if(activity instanceof AlphaViewTaskActivity task)task.runOnUiThread(task::reveal);
+  call.resolve();
+ }
+
+ @PluginMethod public void settleViewTask(PluginCall call){
+  android.app.Activity activity=getActivity();
+  if(activity instanceof AlphaViewTaskActivity task)task.runOnUiThread(task::settle);
+  call.resolve();
+ }
+
  @PluginMethod public void finishTask(PluginCall call){
   android.app.Activity activity=getActivity();
   if(activity!=null&&!activity.isFinishing()&&!activity.isDestroyed()){

@@ -12,7 +12,7 @@ import { Machine as Agent } from "../gen/app__contacts__agent.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
 import { type Asking, propose, withdrawn } from "../src/contacts/requests.vibe";
-import { sheetOf } from "../src/contacts/contacts.vibe";
+import { draftContact, sheetOf } from "../src/contacts/contacts.vibe";
 import { type Reading, answerReading } from "../src/contacts/reads.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as MessageComposer } from "../gen/app__messages__composer.effect.vibe";
@@ -337,7 +337,7 @@ describe("Contacts on an Alpha image", () => {
     await until(alpha, alpha.runtime, Contacts, (s) => s.opened && s.card.status === "Loaded" && s.contact === "60");
   });
 
-  it("Approve what the agent asked: a text, a change, a new contact (spec/app/contacts/agent.md, \"Story: Let the agent ask for a call or a contact change\"; spec/app/contacts/agent.md, \"Story: Approve what the agent asked\"; spec/app/contacts/agent.md, \"Story: Learn how the request ended\")", async () => {
+  it("Approve what the agent asked: a text, a change, a new contact (spec/app/contacts/index.md, \"A new contact the agent proposed opens the form holding what the owner gave\"; spec/app/contacts/agent.md, \"Story: Let the agent ask for a call or a contact change\"; spec/app/contacts/agent.md, \"Story: Approve what the agent asked\"; spec/app/contacts/agent.md, \"Story: Learn how the request ended\")", async () => {
     const world = image();
     const { alpha } = await open(world);
     await until(alpha, alpha.runtime, Phone, (s) => s.telecom === "NoCall");
@@ -414,11 +414,13 @@ describe("Contacts on an Alpha image", () => {
     await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Ended" && s.ending === "Done");
     expect(world.telephony.people.find((one) => one.id === "8")).toMatchObject({ displayName: "Ben Ortiz", givenName: "Ben", phoneNumbers: [{ number: "+14155550122", type: "mobile" }, { number: "+14155550123", type: "mobile" }] });
 
-    // spec/app/contacts/agent.md, "Only the phone answers the newest search, and the request goes on by what it found": a new contact whose name is already in Contacts is shown with that contact.
-    await ask({ type: "contact_create", contact: { displayName: "Maya Chen", phoneNumbers: ["+14155550177"], emailAddresses: [] } });
-    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Shown" && s.ask === "AddContact" && s.twins === 1);
-    await press("Add anyway: Maya Chen is already in Contacts");
-    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Ended" && s.ending === "Done");
+    // spec/app/contacts/index.md, "A new contact the agent proposed opens the form holding what the owner gave"
+    let drafted: unknown;
+    await drawn(async () => { drafted = await alpha.runtime.runPromise(draftContact({ type: "contact_create", contact: { displayName: "Maya Chen", phoneNumbers: ["+14155550177"] } }, async () => true)); });
+    expect(drafted).toEqual({ kind: "applied", result: { kind: "contact-draft", status: "opened" } });
+    await until(alpha, alpha.runtime, Contacts, (s) => s.form === "Adding" && s.dirty && s.sheet.names === 1 && s.sheet.phones === 1);
+    await press("Save");
+    await until(alpha, alpha.runtime, Contacts, (s) => s.form === "Shut");
     expect(world.telephony.people.filter((one) => one.displayName === "Maya Chen").length).toBe(2);
 
     // spec/app/contacts/agent.md, "Nothing is done but what the owner approved, as it was shown, once": a changed native version invalidates the identified review.

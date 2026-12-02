@@ -185,12 +185,13 @@ public class MainActivity extends BridgeActivity {
 
  @Override public void onCreate(Bundle state) {
   SplashScreen.installSplashScreen(this);
+  if (!isViewTask() && AlphaViewTaskActivity.forward(this, getIntent())) setIntent(new Intent(this, MainActivity.class));
   Intent incoming = getIntent();
   BillingReturn.capture(incoming);
   if (incoming == null || !TEXT_ASK.equals(incoming.getAction())) HostedDigestDelivery.get().capture(incoming);
   InboxNoticeDelivery.get(this).capture(incoming);
   MainActivity live = livePage.get();
-  if (handoffOrRetireLive(incoming)) {
+  if (!isViewTask() && handoffOrRetireLive(incoming)) {
    handingOff = true;
    super.onCreate(null);
    endWebView();
@@ -255,7 +256,7 @@ public class MainActivity extends BridgeActivity {
   if (getBridge() == null) return;
   WebView page = getBridge().getWebView();
   if (page == null) return;
-  livePage = new WeakReference<>(this);
+  if (!isViewTask()) livePage = new WeakReference<>(this);
   WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
   page.setFilterTouchesWhenObscured(true);
   page.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -272,7 +273,7 @@ public class MainActivity extends BridgeActivity {
     var bridge = getBridge();
     WebView view = bridge == null ? null : bridge.getWebView();
     if (view == null) return;
-    boolean staysHome = holdsHomeRole();
+    boolean staysHome = !isViewTask() && holdsHomeRole();
     String script = "(() => { if (document.documentElement?.dataset.alphaCanGoBack === 'true') { "
       + BACK + "; return true; } " + (staysHome ? HOME + "; return true;" : "return false;") + " })()";
     view.evaluateJavascript(script, handled -> {
@@ -410,6 +411,7 @@ public class MainActivity extends BridgeActivity {
  }
 
  @Override protected void onNewIntent(Intent intent) {
+  if (!isViewTask() && AlphaViewTaskActivity.forward(this, intent)) return;
   AlphaAgentNoticesPlugin.opened(this, intent);
   if (receiveTextAsk(intent) || receiveSmsDraft(intent)) return;
   if (BillingReturn.capture(intent) && getBridge() != null) {
@@ -470,6 +472,9 @@ public class MainActivity extends BridgeActivity {
   }
   return true;
  }
+
+ /** Whether this page is one app held in a task of its own rather than the launcher's Home. */
+ boolean isViewTask() { return false; }
 
  private boolean holdsHomeRole() {
   try {

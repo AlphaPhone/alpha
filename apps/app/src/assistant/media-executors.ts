@@ -12,6 +12,10 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
     const { phoneAction } = await import("../phone/agent.vibe");
     return alpha.runtime.runPromise(phoneAction(operation, authority.current, authority.phone));
   }
+  if (operation.type === "contact_create") {
+    const { draftContact } = await import("../contacts/contacts.vibe");
+    return alpha.runtime.runPromise(draftContact(operation, authority.current));
+  }
   if (operation.type === "sms_compose") {
     const { composeDraftOnly, messageAction } = await import("../messages/agent.vibe");
     if (!composeDraftOnly(operation)) {
@@ -76,6 +80,10 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
   if (operation.type === "calendar_availability") {
     const [{ default: sheet }, { availabilityRead }] = await Promise.all([import("../calendar/availability.tsx"), import("../calendar/availability.vibe")]);
     return sheet.runtime(alpha).runPromise(availabilityRead(operation, authority.current));
+  }
+  if (operation.type === "calendar_create_local") {
+    const [{ default: calendar }, { draftEvent }] = await Promise.all([import("../calendar/index.tsx"), import("../calendar/editor.vibe")]);
+    return calendar.runtime(alpha).runPromise(draftEvent(operation, authority.current));
   }
   if (operation.type === "read_calendar_range" || operation.type.startsWith("calendar_")) {
     const [{ default: calendar }, { calendarOperation, executeCalendar }] = await Promise.all([import("../calendar/index.tsx"), import("../calendar/device-actions.vibe")]);

@@ -190,7 +190,8 @@ pure def logNeeded(s: Phone): bool = onRecents(s) and not(P::allows(s.log))
 Digits match numbers and letters match names, on the phone. Each search
 uses the bounded call-log page from this visit, reading from Android when
 the page is missing. Clearing the search or the agent's chip shows the
-unfiltered page again.
+unfiltered page again, and so does sending what the bar typed to Alpha: that
+text was a question, not a search.
 
 ```quint
 pure def canSearch(s: Phone, typed: bool): bool = onRecents(s) and P::allows(s.log) and (typed or s.sought)

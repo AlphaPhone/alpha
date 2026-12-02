@@ -240,7 +240,10 @@ pure def lawANoNeverDeletes(firstReply: bool, targetMatches: bool): bool =
 ### A local event is always offered; the agenda read only in a browser; every other action only when the agent offers it
 
 On the phone the agent reads the phone's own calendar through the next
-event and range reads, so the agenda read is a browser's alone.
+event and range reads, so the agenda read is a browser's alone. A new event
+the agent proposes opens Calendar's own new-event form
+(`calendar.draft.v1`), advertised whenever the agent offers it, like the
+named target a named change needs.
 
 ```quint
 type Action = LocalEvent | AgendaRead | CreateOnPhone | NextRead | AvailabilityRead | NamedRead

@@ -8,6 +8,7 @@ import * as Chats from "../../gen/app__assistant__chats.effect.vibe";
 import type { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
 import * as Composer from "../../gen/app__assistant__composer.effect.vibe";
 import type { useMachine as useSearch } from "../../gen/app__assistant__search.react.ts";
+import { isIOS } from "../platform/index.vibe";
 import type { MessageSelection } from "./message-actions.vibe";
 import { pictureOf } from "./attachments.vibe";
 import { MapsCardView, mapsCardsOf } from "./maps-cards.tsx";
@@ -153,7 +154,7 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
           <UntoldSteps untold={untold} />
           {line.failure === undefined ? null : <ReplyFailure kind={line.failure} onSettings={onSettings} />}
         </>,
-        onFork: recorded && Chats.enabled(chats, fork) ? () => chat(fork, (current) => current.chosen === chats.chosen && current.page.ticket === chats.page.ticket) : undefined,
+        onFork: !isIOS() && recorded && Chats.enabled(chats, fork) ? () => chat(fork, (current) => current.chosen === chats.chosen && current.page.ticket === chats.page.ticket) : undefined,
         onQuote: Composer.enabled(writing, quote) ? () => compose(quote) : undefined,
         onCopy: copy && Chats.copyableText(recorded, blank) ? () => copy(selection) : undefined,
         onUseInEmail: addToEmail && Chats.textForEmail(recorded, blank, line.mine) ? () => addToEmail(selection) : undefined,

@@ -28,13 +28,15 @@ import {
   type AlphaIntentResult,
   DEFAULT_CONTEXT_LEASE_MS,
   dismissOverlayHost,
-  finishThinAppTask,
+  finishAppTask,
   launchSiblingApp,
+  revealViewTask,
+  settleViewTask,
   publishForegroundContext,
   watchAppSurface,
   watchOverlaySurface,
 } from "./platform/contextBridge.vibe";
-import { native } from "./platform/device.vibe";
+import { isIOS, native } from "./platform/device.vibe";
 import type { Alpha } from "./runtime/area.tsx";
 import { shallow } from "./runtime/ui.tsx";
 import { versions } from "./settings/build.ts";
@@ -43,6 +45,7 @@ import { measureChrome, watchChrome } from "./shell/chrome.vibe";
 import { launcherHeaderTop } from "./shell/launcherFrame.ts";
 import { ShellLayerHost } from "./shell/ShellLayerHost.tsx";
 import { home } from "./shell/shell.vibe";
+import { handOffTasks } from "./shell/tasks.vibe";
 import { isCommsView, viewHasHeader, views } from "./shell/views.tsx";
 import { type AlphaSurface, currentSurface } from "./surface.ts";
 import { canLeaveSignInStep, SignIn, useFirstRun } from "./startup/SignIn.tsx";
@@ -453,7 +456,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
     }));
     const win = node.ownerDocument.defaultView;
     const onRootBack = () => {
-      if (node.ownerDocument.documentElement.dataset.alphaCanGoBack !== "true") finishThinAppTask();
+      if (node.ownerDocument.documentElement.dataset.alphaCanGoBack !== "true") finishAppTask();
     };
     win?.addEventListener("alpha-back", onRootBack);
     return () => {
@@ -517,11 +520,15 @@ export function App({ alpha, surface }: AppProps) {
     case "app":
       return <AppSurface alpha={alpha} view={resolved.view} />;
     case "monolith":
-      return <MonolithApp alpha={alpha} />;
+    case "launcher":
+    case "task":
+      return <MonolithApp alpha={alpha} surface={resolved} />;
   }
 }
 
-function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
+function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonly surface: AlphaSurface }) {
+  const [surface] = useState(given);
+  const [settled, setSettled] = useState(surface.mode !== "task");
   const { state, cause, can } = useMachine(alpha.runtime);
   const layers = useLayers(alpha.runtime, layersOf, shallow);
   const page = usePage(alpha.runtime, pageOf, shallow);
@@ -534,8 +541,14 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
   const [portalNode, setPortalNode] = useState<HTMLElement | null>(null);
   const [switchFailed, setSwitchFailed] = useState(false);
   const frame = useCallback((node: HTMLElement | null) => {
-    if (node) return watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
-  }, [alpha]);
+    if (!node) return;
+    const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
+    const tasks = alpha.runtime.runFork(handOffTasks(surface));
+    return () => {
+      tasks.interruptUnsafe();
+      stopChrome();
+    };
+  }, [alpha, surface]);
   const updating = page !== undefined && page.dialogShown;
   const { read: signedIn, flow: signInFlow } = useFirstRun(alpha, state !== undefined && cause === undefined && page !== undefined && page.editorsMounted && !updating);
   const signingIn = alpha.requiresSignIn && signedIn?.stage !== "Admitted";
@@ -558,13 +571,24 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
   const emergencyCall = useComms(alpha.runtime, emergencyOf);
   const { overHome, holdLayer, risenOver, choosing } = useAppLayer(state, canvas?.landscape === true, emergencyCall);
   const shellFailed = cause !== undefined;
-  const showing = state?.trail.at(-1);
+  const showing = surface.mode === "launcher" ? undefined : state?.trail.at(-1);
   const swipeBlocked = !state || shellFailed || signingIn || accessHolding || state.textAsk.tag === "TextAskVisit";
   const swipeOwner = state ? `${showing ?? "home"}:${state.assistant}:${launcher}:${state.textAskThrough}` : "";
   const swipeHandlers = useShellSwipe(alpha, swipeBlocked, launcher, swipeOwner, phone && !preview ? { height: canvas?.covered ? canvas.visible : undefined } : undefined);
   const pageReady = state !== undefined && cause === undefined && page !== undefined && page.editorsMounted && !updating;
   const signInWaits = signingIn && (!signedIn || signedIn.stage === "Checking" || !signInFlow);
-  const cover = !updating && cause === undefined
+  const risenNow = settled || cause !== undefined || (signingIn && !signInWaits) || accessShowing
+    || (showing !== undefined && (!overHome || (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches)));
+  const settle = useCallback((node: HTMLElement | null) => {
+    if (!node || settled || !risenNow) return;
+    setSettled(true);
+    node.ownerDocument.documentElement.removeAttribute("data-alpha-task-rising");
+    void alpha.runtime.runPromise(settleViewTask());
+  }, [alpha, settled, risenNow]);
+  const reveal = useCallback((node: HTMLElement | null) => {
+    if (node) void alpha.runtime.runPromise(revealViewTask());
+  }, [alpha]);
+  const cover = settled && !updating && cause === undefined
     && (!pageReady || signInWaits || (accessMayShow && !accessShowing) || (!signingIn && !accessHolding && !homeShown))
     ? <StartupMark key="startup" className="fixed inset-0 z-sheet" /> : null;
   const back = state !== undefined && !shellFailed && can({ type: "goBack" });
@@ -583,9 +607,9 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
     if (updating) return <>{alpha.slot("overlay")}</>;
     const asHome = launcher || launcherBeforeMount();
     return cause
-      ? <StartupFailureScreen
+      ? <><span ref={settle} hidden /><StartupFailureScreen
           kind="FailedToStart"
-          platform={phone ? "android" : "web"}
+          platform={isIOS() ? "ios" : phone ? "android" : "web"}
           version={versions().app}
           asHome={asHome}
           switchFailed={switchFailed}
@@ -593,7 +617,7 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
           onSwitchHome={asHome ? () => {
             void alpha.runtime.runPromise(openHomeSettings()).then((ok) => { if (!ok) setSwitchFailed(true); }, () => setSwitchFailed(true));
           } : undefined}
-        />
+        /></>
       : <ShellLayerHost alpha={alpha} portalContainer={portalNode}>{null}{cover}</ShellLayerHost>;
   }
   const inert = shellFailed || (layers !== undefined && layers.pageInert);
@@ -622,7 +646,7 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
         onKeyDownCapture={(event) => choosing(event, false)}
         onFocusCapture={(event) => choosing(event, true)}
         style={frameStyle}
-        className={cn("relative mx-auto flex h-dvh w-full flex-col overflow-hidden bg-background font-sans text-base text-foreground [--alpha-call-inset-top:max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))] in-data-[alpha-camera-native]:bg-transparent in-data-[alpha-browser-under]:bg-transparent in-data-[alpha-browser-under]:bg-[linear-gradient(to_bottom,var(--background)_var(--alpha-browser-under-top),transparent_0_var(--alpha-browser-under-bottom),var(--background)_0),linear-gradient(to_right,var(--background)_var(--alpha-browser-under-left),transparent_0_var(--alpha-browser-under-right),var(--background)_0)] in-data-[alpha-call-strip-over]:pt-[calc(var(--alpha-call-inset-top)_+_4rem)]", showing === "Camera" && "bg-camera-panel", !phone && "sm:pointer-fine:max-w-103 sm:pointer-fine:border-x sm:pointer-fine:border-border/60", side && "flex-row", nativeHomeSide && "gap-4 [--alpha-home-ask-width:min(400px,46%)]", preview && "absolute m-0 rounded-panel")}
+        className={cn("relative mx-auto flex h-dvh w-full flex-col overflow-hidden bg-background font-sans text-base text-foreground [--alpha-call-inset-top:max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))] in-data-[alpha-camera-native]:bg-transparent in-data-[alpha-browser-under]:bg-transparent in-data-[alpha-browser-under]:bg-[linear-gradient(to_bottom,var(--background)_var(--alpha-browser-under-top),transparent_0_var(--alpha-browser-under-bottom),var(--background)_0),linear-gradient(to_right,var(--background)_var(--alpha-browser-under-left),transparent_0_var(--alpha-browser-under-right),var(--background)_0)] in-data-[alpha-call-strip-over]:pt-[calc(var(--alpha-call-inset-top)_+_4rem)]", showing === "Camera" && "bg-camera-panel", !settled && "bg-transparent", !phone && "sm:pointer-fine:max-w-103 sm:pointer-fine:border-x sm:pointer-fine:border-border/60", side && "flex-row", nativeHomeSide && "gap-4 [--alpha-home-ask-width:min(400px,46%)]", preview && "absolute m-0 rounded-panel")}
       >
         <div
           data-alpha-shell-page=""
@@ -659,6 +683,7 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
                   onAnimationEnd={(event) => { if (event.target === event.currentTarget) risenOver(); }}
                   className={cn("relative flex min-h-0 flex-1 flex-col motion-safe:animate-rise in-data-[alpha-camera-native]:bg-transparent in-data-[alpha-browser-under]:bg-transparent", showing === "Camera" ? "bg-camera-panel" : "bg-background")}
                 >
+                  {!settled && <span ref={reveal} hidden />}
                   {!viewHasHeader(showing) && <AppHeader
                     title={views[showing].label}
                     leading={back && <AppBack alpha={alpha} />}
@@ -674,7 +699,7 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
         {accessShowing ? <AccessWalkthrough runtime={alpha.runtime} /> : null}
         <div
           data-alpha-assistant-host=""
-          hidden={signingIn || accessHolding || !askAlphaDrawn(state)}
+          hidden={signingIn || accessHolding || !askAlphaDrawn(surface.mode === "launcher" ? { ...state, trail: [] } : state) || !settled}
           className={cn(
             "in-data-[alpha-notes-trash-sheet]:invisible in-data-[alpha-photos-clip-editor]:invisible in-data-[alpha-covers-assistant]:invisible",
             comms && "shrink-0",
@@ -707,6 +732,7 @@ function MonolithApp({ alpha }: { readonly alpha: Alpha }) {
         {alpha.slot("notice")}
         {shellFailed && !updating && <Alert variant="destructive" className="absolute inset-x-4 top-[max(--spacing(3),var(--alpha-safe-top))] z-dialog">Alpha could not read where you were</Alert>}
         <div ref={setPortalNode} data-alpha-portal-root="" className="contents" />
+        <span ref={settle} hidden />
       </main>
       {cover}
     </ShellLayerHost>

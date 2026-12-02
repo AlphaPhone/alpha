@@ -230,7 +230,9 @@ closed, no stop is left unconfirmed, and Android's prompt is not showing.
 Each start is a new session and a new turn. A conversation that starts over
 while muted listens with the microphone off until the owner unmutes. Holding
 the speech engine while talking keeps models warm across turns until the
-conversation stops or fails.
+conversation stops or fails. Speaking to Alpha and hearing its reply are the
+owner's use of the phone, so the phone holds the screen on with the engine
+and lets its sleep timeout run again when the hold is released.
 
 ```quint
 pure def begin(network: bool, v: Voice): Change =
