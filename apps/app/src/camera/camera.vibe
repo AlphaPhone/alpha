@@ -11,10 +11,11 @@ import { CameraPort, ownedCaptureId, playable, type CameraMedia, type LensFacts,
 import { PhotosPort, latestBrowserCapture, saveBrowserCapture } from "../platform/index.vibe"
 import type { CapturedPhotoOffer } from "../assistant/attachments.vibe"
 import { SystemSettings } from "../platform/index.vibe"
-import { answer, applying, contained, due, reacting, run, started, stream, together, untimed, type Due, type Job } from "../runtime/index.vibe"
+import { answer, applying, contained, due, reacting, run, started, stream, together, untimed, type Due, type Job, type SentBy } from "../runtime/index.vibe"
 import { checkPreviousPendingCopy } from "./previous.ts"
+import { From } from "../runtime/index.vibe"
 
-type Phone = ["Phone"]
+type Phone = SentBy<"Phone">
 type CameraJob = Job<Camera.Event, CameraPort | Camera.Machine | CameraAssets | Shell.Machine | SystemSettings | PhotosPort, Phone>
 type Outcome = Camera.Camera["agent"]["result"]
 
@@ -110,7 +111,7 @@ const assets = Layer.effect(CameraAssets, effect {
 })
 
 effect function tell(event: Camera.Event): boolean!!Camera.Machine {
-  return try contained((try Camera.Machine).send(event, "Phone"), event.type)
+  return try contained((try Camera.Machine).send(event, From.phone), event.type)
 }
 
 effect function openView(view: "Camera" | "Photos"): boolean!!Shell.Machine {
@@ -205,50 +206,50 @@ effect function finish(): Camera.Event!!(CameraPort | CameraAssets | Camera.Mach
 
 function carry(fx: Camera.Effect): CameraJob {
   switch (fx.tag) {
-    case "AskAccess": return answer("camera permission", permission("camera"), { type: "accessIs", grant: "Unasked", now: untimed }, "Phone")
-    case "AskMicrophone": return answer("mic permission", permission("microphone"), { type: "microphoneIs", grant: "Unasked" }, "Phone")
-    case "OpenSettings": return run("camera settings", effect { try (try SystemSettings).open("AppPermissions", "") }, "Phone")
-    case "StartPreview": return run(`bind preview ${fx.ticket}`, startPreview(fx.ticket, fx.lens), "Phone")
-    case "StopPreview": return run(`release preview ${fx.ticket}`, effect { try (try CameraPort).stop(fx.ticket) }, "Phone")
+    case "AskAccess": return answer("camera permission", permission("camera"), { type: "accessIs", grant: "Unasked", now: untimed }, From.phone)
+    case "AskMicrophone": return answer("mic permission", permission("microphone"), { type: "microphoneIs", grant: "Unasked" }, From.phone)
+    case "OpenSettings": return run("camera settings", effect { try (try SystemSettings).open("AppPermissions", "") }, From.phone)
+    case "StartPreview": return run(`bind preview ${fx.ticket}`, startPreview(fx.ticket, fx.lens), From.phone)
+    case "StopPreview": return run(`release preview ${fx.ticket}`, effect { try (try CameraPort).stop(fx.ticket) }, From.phone)
     case "SetFlash": return run("flash", effect {
       try (try CameraPort).light({ kind: "flash", mode: fx.auto ? "auto" : fx.on ? (fx.video ? "torch" : "on") : "off" })
-    }, "Phone")
+    }, From.phone)
     case "SetTorch": return answer("camera light", effect {
       const applied = try (try CameraPort).light({ kind: "torch", ticket: fx.ticket, lit: fx.lit })
       return { type: "torchWritten", ticket: fx.ticket, write: fx.write, applied } as const
-    }, { type: "torchWritten", ticket: fx.ticket, write: fx.write, applied: false }, "Phone")
-    case "SetZoom": return run("zoom", effect { try (try CameraPort).zoom(fx.level) }, "Phone")
+    }, { type: "torchWritten", ticket: fx.ticket, write: fx.write, applied: false }, From.phone)
+    case "SetZoom": return run("zoom", effect { try (try CameraPort).zoom(fx.level) }, From.phone)
     case "FocusAt": return answer(`focus ${fx.tap}`, effect {
       const point = try (try CameraAssets).point(fx.tap)
       const applied = try (try CameraPort).focus(point)
       return { type: "focusWritten", tap: fx.tap, applied } as const
-    }, { type: "focusWritten", tap: fx.tap, applied: false }, "Phone")
-    case "Capture": return answer(`capture ${fx.ticket}`, take(fx.ticket), { type: "captured", ticket: fx.ticket, photo: 0 }, "Phone")
+    }, { type: "focusWritten", tap: fx.tap, applied: false }, From.phone)
+    case "Capture": return answer(`capture ${fx.ticket}`, take(fx.ticket), { type: "captured", ticket: fx.ticket, photo: 0 }, From.phone)
     case "StartRecording": return stream("start recording", Stream.unwrap(effect {
       const failures = try (try CameraPort).record(fx.sound)
       const began = Stream.succeed<Camera.Event>({ type: "recordingStarted", ok: failures !== undefined, now: untimed })
       if (failures === undefined) return began
       return Stream.concat(began, Stream.map(failures, (): Camera.Event => ({ type: "recordingFailed", now: untimed })))
-    }), { type: "recordingStarted", ok: false, now: untimed }, "Phone")
-    case "StopRecording": return answer("finish recording", finish(), { type: "recordingEnded", ok: false, video: 0, now: untimed }, "Phone")
+    }), { type: "recordingStarted", ok: false, now: untimed }, From.phone)
+    case "StopRecording": return answer("finish recording", finish(), { type: "recordingEnded", ok: false, video: 0, now: untimed }, From.phone)
     case "CheckRecording": return answer("check recording", effect {
       const asset = try (try CameraAssets).read(fx.video)
       const ok = asset !== undefined && (asset.size === undefined || asset.size > 0)
       return { type: "recordingVerified", ok, now: untimed } as const
-    }, { type: "recordingVerified", ok: false, now: untimed }, "Phone")
-    case "OpenLast": return run("open last capture", openLast(fx.photo), "Phone")
-    case "Uncover": return run("uncover Camera", uncover(), "Phone")
-    case "Answer": return run(`answered request ${fx.request}`, Effect.void, "Phone")
+    }, { type: "recordingVerified", ok: false, now: untimed }, From.phone)
+    case "OpenLast": return run("open last capture", openLast(fx.photo), From.phone)
+    case "Uncover": return run("uncover Camera", uncover(), From.phone)
+    case "Answer": return run(`answered request ${fx.request}`, Effect.void, From.phone)
   }
 }
 
 function timers(state: Camera.Camera): ReadonlyArray<Due<Camera.Event, Phone>> {
   const wakes: Array<Due<Camera.Event, Phone>> = []
   const grace = state.coveredAt + Camera.grace
-  if (Camera.canGraceOver(state, grace, "Phone")) wakes.push(due("covered preview", grace, { type: "graceOver", now: untimed }, "Phone"))
+  if (Camera.canGraceOver(state, grace, "Phone")) wakes.push(due("covered preview", grace, { type: "graceOver", now: untimed }, From.phone))
   const { film } = state
-  if (film.stage === "Running") wakes.push(due("video timer", film.since + (film.elapsed + 1) * Film.second, { type: "tick", now: untimed }, "Phone"))
-  if (film.stage === "Stopping") wakes.push(due("video deadline", film.deadline, { type: "stopTimedOut", now: untimed }, "Phone"))
+  if (film.stage === "Running") wakes.push(due("video timer", film.since + (film.elapsed + 1) * Film.second, { type: "tick", now: untimed }, From.phone))
+  if (film.stage === "Stopping") wakes.push(due("video deadline", film.deadline, { type: "stopTimedOut", now: untimed }, From.phone))
   return wakes
 }
 
@@ -457,7 +458,7 @@ export const cameraBack = effect {
   const state = try machine.get()
   if (!Camera.recordingTakesBack(state)) return false
   if (Camera.canStopRecording(state, "Owner"))
-    try contained(machine.send({ type: "stopRecording", now: untimed }, "Owner"), "stopping the recording")
+    try contained(machine.send({ type: "stopRecording", now: untimed }, From.owner), "stopping the recording")
   return true
 }
 
@@ -471,7 +472,7 @@ export effect function shutter(): void!!Camera.Machine {
     : state.film.stage === "Running"
       ? { type: "stopRecording", now: untimed }
       : { type: "startRecording", sound: allows(state.mic) }
-  if (Camera.enabled(state, event, "Owner")) try contained(machine.send(event, "Owner"), "the shutter")
+  if (Camera.enabled(state, event, "Owner")) try contained(machine.send(event, From.owner), "the shutter")
 }
 
 /** Pass a pointer position to the one outstanding focus write named by the camera's machine. */
@@ -480,13 +481,13 @@ export effect function focus(point: Point): void!!(Camera.Machine | CameraAssets
   const state = try machine.get()
   if (!Camera.canTapFocus(state, "Owner")) return
   try (try CameraAssets).setPoint(state.taps + 1, point)
-  try contained(machine.send({ type: "tapFocus" }, "Owner"), "focus")
+  try contained(machine.send({ type: "tapFocus" }, From.owner), "focus")
 }
 
 /** An approval still belongs to the visible viewfinder when the shutter is handed to the phone. */
 export effect function approveCapture(): void!!(Camera.Machine | Layers.Machine | Shell.Machine | Device) {
   const camera = try Camera.Machine
-  const approved = try contained(camera.send({ type: "agentApprove" }, "Owner"), "approving the camera request")
+  const approved = try contained(camera.send({ type: "agentApprove" }, From.owner), "approving the camera request")
   if (!approved) return
   const shell = try (try Shell.Machine).get()
   const layers = try (try Layers.Machine).get()
@@ -535,12 +536,12 @@ export effect function requestCapture(lens?: "front" | "back", offer?: CapturedP
   if (!allows(state.permission)) return { result: "Blocked", cause: "Denied" }
   if (state.phase === "Failed") return { result: "Blocked", cause: "PreviewFailed" }
   const requested = lens === "front" ? "WantsFront" : lens === "back" ? "WantsBack" : "AsShown"
-  const framed = try contained(machine.send({ type: "agentLens", requested }, "Agent"), "choosing the requested lens")
+  const framed = try contained(machine.send({ type: "agentLens", requested }, From.agent), "choosing the requested lens")
   if (!framed) return { result: "Blocked", cause: "Busy" }
-  const asked = machine.send({ type: "agentAsk" }, "Agent") catch () => undefined
+  const asked = machine.send({ type: "agentAsk" }, From.agent) catch () => undefined
   if (asked === undefined) {
     if (requested !== "AsShown") {
-      try contained(machine.send({ type: "agentLens", requested: "AsShown" }, "Agent"), "clearing the requested lens")
+      try contained(machine.send({ type: "agentLens", requested: "AsShown" }, From.agent), "clearing the requested lens")
     }
     return { result: "Blocked", cause: "Busy" }
   }
@@ -555,7 +556,7 @@ export effect function requestCapture(lens?: "front" | "back", offer?: CapturedP
         const notice = timeout(changed, waitMs) catch () => Option.none<Camera.Camera>()
         if (Option.isSome(notice)) current = notice.value
         else {
-          try Effect.ignore(machine.send({ type: "agentExpired" }, "Phone", (now) =>
+          try Effect.ignore(machine.send({ type: "agentExpired" }, From.phone, (now) =>
             now.agent.request === request && now.agent.approval.revision === approval.revision && now.agent.approval.showing === approval.showing))
           current = try machine.get()
         }
@@ -566,7 +567,7 @@ export effect function requestCapture(lens?: "front" | "back", offer?: CapturedP
       }
     }
     return current
-  }, Effect.ignore(machine.send({ type: "agentWithdraw" }, "Agent", (now) => now.agent.request === request)))
+  }, Effect.ignore(machine.send({ type: "agentWithdraw" }, From.agent, (now) => now.agent.request === request)))
   if (ended === undefined || ended.agent.request !== request) return { result: "Uncertain", cause: "NoCause" }
   const assets = try CameraAssets
   const photo = ended.agent.photo

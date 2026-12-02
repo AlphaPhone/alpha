@@ -18,11 +18,12 @@ import { downloadText } from "../platform/index.vibe"
 import type { Agent } from "../platform/index.vibe"
 import { NoteStore } from "../platform/index.vibe"
 import { launchOwnerAt, sameResidentOwner } from "../platform/index.vibe"
-import { type Job, answer, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, answer, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { type NotesSelection, savedVoiceRecord } from "./selection.vibe"
 import { NoteContent, numberOf } from "./content.vibe"
+import { From } from "../runtime/index.vibe"
 
-const phone: Actor = "Phone"
+const phone = From.phone
 
 type SharePorts = Device | Transfer | Inbox | Composer | Mail | Letters | Shell
 type Scope = Agent | NoteStore | Editor | NoteContent | Layers | SharePorts
@@ -36,7 +37,7 @@ effect function email(title: string, text: string): boolean!!(Inbox | Composer |
   if (draft <= 0) return false
   const letters = try Letters
   letters.set(draft, { ...letters.words(draft), subject: title, text })
-  const saved = composer.send({ type: "write", now: untimed }, "Owner") catch () => undefined
+  const saved = composer.send({ type: "write", now: untimed }, From.owner) catch () => undefined
   if (saved === undefined) return false
   try ignore((try Shell).send({ type: "openView", view: "Inbox" }))
   return true
@@ -51,7 +52,7 @@ effect function handText(destination: Actions.Destination, note: number, revisio
     return copied ? "Copied" : "ShareUnavailable"
   }
   if (native()) {
-    const queued = (try Transfer).send({ type: "exportNote", note, revision }, "Owner") catch () => undefined
+    const queued = (try Transfer).send({ type: "exportNote", note, revision }, From.owner) catch () => undefined
     return queued === undefined ? "ShareUnavailable" : "OpenedOrSaved"
   }
   const name = `${title.replace(/[^\p{L}\p{N} ._-]+/gu, "_").trim().slice(0, 140) || "Note"}.txt`
@@ -121,7 +122,7 @@ effect function reportShare(fx: Extract<Actions.Effect, { readonly tag: "ReportS
   try say(fx.result === "Copied" ? "Note text copied." : "Sharing unavailable", fx.result !== "Copied")
 }
 
-function carry(fx: Actions.Effect): Job<Actions.Event, Scope | Actions.Machine | Toasts | Said, [Actor]> {
+function carry(fx: Actions.Effect): Job<Actions.Event, Scope | Actions.Machine | Toasts | Said, SentBy<Actor>> {
   return match (fx) {
     when { tag: "Presents" }: answer("share the reviewed note", shareText(fx), textShared(fx.ticket, "ShareUnavailable"), phone);
     when { tag: "ReportShare" }: run("report the note share", reportShare(fx), phone);
@@ -132,8 +133,8 @@ function carry(fx: Actions.Effect): Job<Actions.Event, Scope | Actions.Machine |
 /** Share chosen in a More drawn before the note's save landed, once it has: the menu opens over the saved note as the owner's own More opens it, and its share is reviewed. */
 export effect function reviewSaved(opening: Extract<Actions.Event, { readonly type: "openMenu" }>): void!!Actions.Machine {
   const menu = try Actions.Machine
-  const opened = menu.send(opening, "Owner") catch () => undefined
-  if (opened !== undefined) try ignore(menu.send({ type: "reviewShare" }, "Owner"))
+  const opened = menu.send(opening, From.owner) catch () => undefined
+  if (opened !== undefined) try ignore(menu.send({ type: "reviewShare" }, From.owner))
 }
 
 const retire = started(effect {

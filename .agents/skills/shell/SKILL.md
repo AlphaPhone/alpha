@@ -50,8 +50,9 @@ returns. Call it in one module of the package, named `*.auth.vibe` or
 `*.auth.ts`, that says how the program knows who is asking: a session, a
 token, the service an event came through. A sender never comes from what the
 caller sent, and `decodeSender` returns no `Sender`: it reads the one a stored
-log recorded. `examples/order/src/sign-in.auth.vibe` in the vibestack
-repository is the smallest such module. What `send` returns files a receipt:
+log recorded. `vibestack/examples/order/src/sign-in.auth.vibe` is the
+smallest such module; `apps/app/src/runtime/senders.auth.vibe` names the
+phone's own senders. What `send` returns files a receipt:
 `fileReceipt("<name>", "notice", sent)`, or `fileDebt("<name>", "email")` for
 an effect the spec does not model
 ([SPEC.md, "Proofs, receipts and senders"](../../../SPEC.md#proofs-receipts-and-senders)).

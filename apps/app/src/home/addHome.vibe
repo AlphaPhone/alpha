@@ -8,6 +8,7 @@ import { Device } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { contained, started, together } from "../runtime/index.vibe"
 import { homeEditFrame, landscapeHomeInput } from "../shell/index.vibe"
+import { From } from "../runtime/index.vibe"
 
 type AddVisit = { readonly id: string; readonly route: number; readonly beside: boolean; readonly mounted: () => boolean }
 const addPrefix = (route: number, beside: boolean) => `home-add:${route}:${beside}:`
@@ -54,13 +55,13 @@ export effect function openAddHome(route: number, beside: boolean, mounted: () =
       const live = Effect.runSync(shell.get())
       return clear(Effect.runSync(layers.get())) && live.image === where.image && live.contacts === where.contacts
     }
-    if (!(try contained(home.send({ type: "showHidden", shell: where, beside }, "Owner", admitted), "opening Add to Home"))) return
+    if (!(try contained(home.send({ type: "showHidden", shell: where, beside }, From.owner, admitted), "opening Add to Home"))) return
     const id = addPrefix(route, beside) + fresh()
     if (try contained(layers.send({ type: "openLayer", id, kind: "SheetLayer", covers: !beside },
       (over) => clear(over) && Effect.runSync(home.get()).adding), "layering Add to Home")) {
       try Ref.set(owner.visit, { id, route, beside, mounted })
     } else {
-      try ignore(home.send({ type: "backOut" }, "Owner", (state) => state.adding))
+      try ignore(home.send({ type: "backOut" }, From.owner, (state) => state.adding))
     }
   })
 }
@@ -72,7 +73,7 @@ effect function retireAdd(visit: AddVisit) {
     if (!(try contained(layers.send({ type: "closeLayer", id: visit.id }), "closing Add to Home"))
       && Layers.listed(try layers.get(), visit.id)) return
   }
-  try ignore(home.send({ type: "backOut" }, "Owner", (state) => state.adding))
+  try ignore(home.send({ type: "backOut" }, From.owner, (state) => state.adding))
   try Ref.set((try HomeAdd).visit, undefined)
 }
 
@@ -109,7 +110,7 @@ export effect function actOnAddHome(id: string, tile?: Tile) {
       return
     }
     const event = { type: "addToHome", tile, shell: where, beside: visit.beside } as const
-    if (try contained(home.send(event, "Owner", admitted), "restoring a Home tile")) {
+    if (try contained(home.send(event, From.owner, admitted), "restoring a Home tile")) {
       if (!(try home.get()).adding) try retireAdd(visit)
     }
   })

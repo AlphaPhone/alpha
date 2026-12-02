@@ -12,10 +12,11 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Cloud } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import type { Install } from "../runtime/index.vibe"
-import { type Job, answer, contained, due, reacting, run, started, together, untimed, migratedStore } from "../runtime/index.vibe"
+import { type Job, answer, contained, due, reacting, run, started, together, untimed, migratedStore, type SentBy } from "../runtime/index.vibe"
 import { Mail, operationReceipt } from "./gmail.vibe"
 import { ownerChanges } from "./mailbox.vibe"
 import { provider } from "./provider.vibe"
+import { From } from "../runtime/index.vibe"
 
 module pure {
   /** A copy read from the phone or the exact part of the message being forwarded. */
@@ -334,7 +335,7 @@ effect function lookedUp(ticket: number, draft: number, account: number, gmail: 
       if (!(try letters.keepCopies()) || (try current) === undefined) return copyFailed(ticket)
       read = { ...read, found: true, held: letter.draft.base + 1, gmail: saved }
     }
-    try ignore((try Changes).send({ type: "reconciledDraft", kind, draft, attempt, done }, "World"))
+    try ignore((try Changes).send({ type: "reconciledDraft", kind, draft, attempt, done }, From.world))
     return read
   }
   if (copy?.account !== account) return copyFailed(ticket)
@@ -360,7 +361,7 @@ export effect function restoreMyEdits(): void!!(Drafts.Machine | Letters) {
   const gmail = state.letter.gmail
   if (!Drafts.canRestoreMine(state) || letters.copy(gmail)?.seen === undefined) return
   letters.keepObserved(gmail)
-  try ignore(exit(composer.send({ type: "restoreMine" }, "Owner")))
+  try ignore(exit(composer.send({ type: "restoreMine" }, From.owner)))
 }
 
 /** How the remote draft's addresses are counted by the composer. */
@@ -387,7 +388,7 @@ export effect function chooseLatestSavedDraft(): void!!(Drafts.Machine | Letters
   if (words === undefined || chosen?.type !== "useSaved" || !Drafts.canUseSaved(state, chosen.recipients, chosen.invalid, chosen.intact)) return
   letters.set(id, { ...nothing, ...words })
   letters.keepObserved(gmail)
-  try ignore(exit(composer.send(chosen, "Owner")))
+  try ignore(exit(composer.send(chosen, From.owner)))
 }
 
 // spec/app/inbox/drafts.md, "A draft from Gmail's Drafts opens only with no draft open and none set aside that holds it, and only when Alpha can open it whole; otherwise the owner is offered Open in Gmail"
@@ -406,7 +407,7 @@ export effect function openGmailDraft(account: number, id: string): boolean!!(Cl
     grant === undefined || !Drafts.free(draft) || !showing(try shell.get(), "Inbox")) return false
   const known = letters.knownCopy(account, id)
   const aside = known === 0 ? undefined : draft.shelf.shelved.find((number) => Drafts.letterNamed(draft, number).gmail === known)
-  if (aside !== undefined) return Exit.isSuccess(try exit(composer.send({ type: "resume", draft: aside }, "Owner")))
+  if (aside !== undefined) return Exit.isSuccess(try exit(composer.send({ type: "resume", draft: aside }, From.owner)))
 
   const generation = ledger.generation(account)
   const found = provider(try Cloud).gmailDraftContent(grant, id) catch () => undefined
@@ -421,7 +422,7 @@ export effect function openGmailDraft(account: number, id: string): boolean!!(Cl
   const event = { type: "editSaved", access: Inbox.accessOf(now, account), account, gmail, held: 1, intact: content !== undefined, ...addressCounts(content ?? nothing) } as const
   if (!Drafts.canEditSaved(state, event.access, account, gmail, event.held, event.recipients, event.invalid)) return false
   if (content !== undefined) letters.set(state.made + 1, { ...nothing, ...content })
-  return Exit.isSuccess(try exit(composer.send(event, "Owner"))) && content !== undefined
+  return Exit.isSuccess(try exit(composer.send(event, From.owner))) && content !== undefined
 }
 
 // spec/app/inbox/drafts.md, "An unknown send is checked once by reading its own Gmail operation receipt, while its account may be read and no new send of the draft is handed over"
@@ -439,7 +440,7 @@ effect function inSent(ticket: number, draft: number, account: number, attempt: 
   const receipt = try operationReceipt(account, attempt, "send")
   if ((receipt?.state !== "succeeded" && receipt?.state !== "rejected") || !(try current)) return unknown
   const found = receipt.state === "succeeded"
-  try ignore((try Changes).send({ type: "reconciledDraft", kind: "Send", draft, attempt, done: found }, "World"))
+  try ignore((try Changes).send({ type: "reconciledDraft", kind: "Send", draft, attempt, done: found }, From.world))
   return { ...unknown, ok: true, found }
 }
 
@@ -456,33 +457,33 @@ effect function loaded(ticket: number): Event!!Letters {
 const keptAside = (draft: number) => effect { try ignore((try Letters).keep(draft)) }
 const forgotten = (drafts: ReadonlyArray<number>) => effect { try (try Letters).forget(drafts) }
 
-function carry(fx: Out): Job<Event, Cloud | Mail | Letters | Install | KeyValueStore.KeyValueStore | Changes | Drafts.Machine | Inbox.Machine, [by: Actor]> {
+function carry(fx: Out): Job<Event, Cloud | Mail | Letters | Install | KeyValueStore.KeyValueStore | Changes | Drafts.Machine | Inbox.Machine, SentBy<Actor>> {
   return match (fx) {
     // spec/app/inbox/drafts.md, "A write goes out only when none is in flight, under the newest ticket, carrying the draft as it is"
     when { tag: "Keep", let ticket, let draft }:
-      answer("keep", written(ticket, draft), { type: "written", ticket, ok: false, full: false }, "World");
-    when { tag: "KeepAside", let draft }: run("aside", keptAside(draft), "World");
+      answer("keep", written(ticket, draft), { type: "written", ticket, ok: false, full: false }, From.world);
+    when { tag: "KeepAside", let draft }: run("aside", keptAside(draft), From.world);
     // spec/app/inbox/drafts.md, "A restart reopens the draft as last kept on the phone once the phone's drafts have loaded; a save, a send or a deletion handed over is ended by its operation"
     when { tag: "Load", let ticket }:
-      answer("load", loaded(ticket), { type: "loaded", ticket, ok: false }, "World");
+      answer("load", loaded(ticket), { type: "loaded", ticket, ok: false }, From.world);
     when { tag: "ReadCopy", let ticket, let draft, let account, let gmail, let attempt }:
-      answer("copy", lookedUp(ticket, draft, account, gmail, attempt), copyFailed(ticket), "World");
+      answer("copy", lookedUp(ticket, draft, account, gmail, attempt), copyFailed(ticket), From.world);
     when { tag: "ReadSent", let ticket, let draft, let account, let attempt }:
-      answer("sent", inSent(ticket, draft, account, attempt), { type: "checkedSent", ticket, ok: false, found: false }, "World");
-    when { tag: "Forget", let draft }: run("forget", forgotten([draft]), "World");
+      answer("sent", inSent(ticket, draft, account, attempt), { type: "checkedSent", ticket, ok: false, found: false }, From.world);
+    when { tag: "Forget", let draft }: run("forget", forgotten([draft]), From.world);
     // spec/app/inbox/drafts.md, "The owner can review and delete selected local drafts on the shelf, at the revisions shown"
-    when { tag: "ForgetSelected", let drafts }: run("forget", forgotten(drafts), "World");
+    when { tag: "ForgetSelected", let drafts }: run("forget", forgotten(drafts), From.world);
   }
 }
 
 // spec/app/inbox/drafts.md, "Edits are written to the phone once typing pauses, and no later than the longest wait after a burst began, one write at a time under its own ticket"
-const timers = (s: Composer) => (s.pending ? [due("write", s.due, { type: "writeDue", now: untimed } as Event, "World" as Actor)] : [])
+const timers = (s: Composer) => (s.pending ? [due("write", s.due, { type: "writeDue", now: untimed } as Event, From.world)] : [])
 
 // spec/app/inbox/drafts.md, "Leaving Alpha writes the waiting edits at once, or as soon as the write in flight lands"
 const leaving = started(effect {
   const device = try Device
   try Stream.runForEach(device.visible, effect (visible) => {
-    if (!visible) try contained((try Drafts.Machine).send({ type: "leave" }, "World"), "leaving Alpha")
+    if (!visible) try contained((try Drafts.Machine).send({ type: "leave" }, From.world), "leaving Alpha")
   })
 }, "leaving Alpha")
 
@@ -492,7 +493,7 @@ const sessions = started(effect {
   const words = try Letters
   try Stream.runForEach(ownerChanges, effect () => {
     try words.clear()
-    try contained(composer.send({ type: "sessionChanged" }, "World"), "a new cloud session")
+    try contained(composer.send({ type: "sessionChanged" }, From.world), "a new cloud session")
   })
 }, "a new cloud session")
 
@@ -505,7 +506,7 @@ const leavingShelf = started(effect {
     if (selection.account !== 0 && (
       !showing(visit, "Inbox") || mail.selected.folder !== "DraftsFolder" ||
       mail.selected.account !== selection.account || !Inbox.readable(mail)
-    )) try ignore(exit(composer.send({ type: "endShelfSelection" }, "World")))
+    )) try ignore(exit(composer.send({ type: "endShelfSelection" }, From.world)))
   })
 }, "leaving the local draft selection")
 
@@ -564,7 +565,7 @@ export effect function begin(beginning: Beginning): boolean!!(Drafts.Machine | L
     to: replying ? [sender] : [], cc: kind === "ReplyAll" ? others : [], files: carried,
   }
   words.set(nextId, prepared)
-  const sent = try exit(composer.send(event, "Owner"))
+  const sent = try exit(composer.send(event, From.owner))
   if (!Exit.isSuccess(sent) || !sent.value.state.open) {
     try words.forget([nextId])
     return false
@@ -583,7 +584,7 @@ export effect function begin(beginning: Beginning): boolean!!(Drafts.Machine | L
 export effect function keepOpenDraft(state: Composer): (Composer | undefined)!!Drafts.Machine {
   const composer = try Drafts.Machine
   const sameDraft = (next: Composer) => next.open && next.letter.id === state.letter.id && next.session === state.session
-  try ignore(exit(composer.send({ type: "leave" }, "World", sameDraft)))
+  try ignore(exit(composer.send({ type: "leave" }, From.world, sameDraft)))
   const settled = try Stream.runHead(Stream.filter(composer.changes, (next) =>
     !sameDraft(next) || (next.write.status !== "Loading" && !next.leaving && (!next.pending || next.unkept))))
   if (Option.isNone(settled)) return undefined
@@ -597,30 +598,30 @@ export const backFromDraft = effect {
   const composer = try Drafts.Machine
   const state = try composer.get()
   if (!state.open) {
-    if (state.shelfSelection.reviewing) return Exit.isSuccess(try exit(composer.send({ type: "closeShelfReview" }, "Owner")))
-    if (state.shelfSelection.account !== 0) return Exit.isSuccess(try exit(composer.send({ type: "endShelfSelection" }, "Owner")))
+    if (state.shelfSelection.reviewing) return Exit.isSuccess(try exit(composer.send({ type: "closeShelfReview" }, From.owner)))
+    if (state.shelfSelection.account !== 0) return Exit.isSuccess(try exit(composer.send({ type: "endShelfSelection" }, From.owner)))
     return false
   }
   const changes = try Changes
   if ((try changes.get()).review.showing) {
-    try ignore(exit(changes.send({ type: "cancel" }, "Owner")))
+    try ignore(exit(changes.send({ type: "cancel" }, From.owner)))
     return true
   }
   if (state.discarding) {
-    try ignore(exit(composer.send({ type: "keepDraft" }, "Owner")))
+    try ignore(exit(composer.send({ type: "keepDraft" }, From.owner)))
     return true
   }
 
   const aside = { type: "setAside" } as const
   if (Drafts.canSetAside(state)) {
-    try ignore(exit(composer.send(aside, "Owner")))
+    try ignore(exit(composer.send(aside, From.owner)))
     return true
   }
   if (!Drafts.ready(state) || state.letter.sending !== 0 || (!state.pending && !state.unkept && state.write.status !== "Loading")) return true
 
   const kept = try keepOpenDraft(state)
   if (kept !== undefined && Drafts.canSetAside(kept)) {
-    try ignore(exit(composer.send(aside, "Owner", (next) => next.letter.id === kept.letter.id && next.session === kept.session)))
+    try ignore(exit(composer.send(aside, From.owner, (next) => next.letter.id === kept.letter.id && next.session === kept.session)))
   }
   return true
 }
@@ -652,7 +653,7 @@ function stored(key: string, start = Drafts.initial) {
 
 /** The composer: kept on the phone as it is typed, set aside and taken back, and written to the phone before Alpha leaves. */
 export const composer = together(
-  Layer.provideMerge(reacting({ ...Drafts, stored }, { keep: 1, open: [{ type: "restart" }, "World"], carry, timers }), letters),
+  Layer.provideMerge(reacting({ ...Drafts, stored }, { keep: 1, open: [{ type: "restart" }, From.world], carry, timers }), letters),
   leaving,
   leavingShelf,
   sessions,

@@ -305,6 +305,13 @@ function ownEntry(): string | undefined {
   return fs.existsSync(entry) && manifest !== undefined && (JSON.parse(manifest) as { name?: unknown }).name === "vibestack" ? entry : undefined;
 }
 
+/** The command-line entry that the `vibestack` package installed in `root` names as its `bin`. */
+function installedEntry(root: string): string | undefined {
+  const installed = path.join(root, "node_modules/vibestack");
+  const bin = (JSON.parse(readText(path.join(installed, "package.json")) ?? "{}") as { bin?: { vibestack?: string } }).bin?.vibestack;
+  return bin === undefined ? undefined : path.join(installed, bin);
+}
+
 /** Whether the Vibestack at `entry` has the worktree hook: a `post-checkout` told of no checkout does nothing there, and fails in a Vibestack from before the hook, or one built before it. */
 const runsHook = (entry: string) => spawnSync(process.execPath, [entry, "worktrees", "hook", "post-checkout"], { stdio: "ignore", timeout: 60_000 }).status === 0;
 
@@ -315,8 +322,8 @@ const runsHook = (entry: string) => spawnSync(process.execPath, [entry, "worktre
  * not name it already.
  */
 function wantedLauncher(place: HookPlace): string | undefined {
-  const installed = path.join(path.dirname(place.common), "node_modules/vibestack/bin/spec.js");
-  if (path.basename(place.common) === ".git" && fs.existsSync(installed)) {
+  const installed = installedEntry(path.dirname(place.common));
+  if (path.basename(place.common) === ".git" && installed && fs.existsSync(installed)) {
     const text = launcherText(installed);
     if (readText(place.launcher) === text || runsHook(installed)) return text;
   }

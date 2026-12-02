@@ -40,6 +40,7 @@ import { prepared } from "./fakes/notes.ts";
 import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
 import { agentRequest } from "./fakes/calendar.ts";
 import { fakeWorld } from "./fakes/world.vibe";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 type VoiceRuntime = ManagedRuntime.ManagedRuntime<
   Voice.Machine | VoiceWords | VoiceBridge | Shell.Machine,
@@ -678,7 +679,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     await drawnUntil(alpha, area, Conversation, (state) => state.ready && state.observing);
     await drawnUntil(alpha, area, Composer, (state) => state.slot === "Open" && state.binding.owner > 0);
     await drawnUntil(alpha, alpha.runtime, Preferences, (state) => state.document.read.status === "Loaded");
-    await drawn(() => alpha.runtime.runPromise(Preferences.use((machine) => machine.send({ type: "setAskFirst", askFirst: true, at: untimed }, "Owner"))));
+    await drawn(() => alpha.runtime.runPromise(Preferences.use((machine) => machine.send({ type: "setAskFirst", askFirst: true, at: untimed }, From.owner))));
     await drawnUntil(alpha, alpha.runtime, Preferences, (state) => state.askFirst);
     await drawnUntil(alpha, area, Voice.Machine, (state) => state.warmed);
     await press("Talk");
@@ -2205,7 +2206,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect(declared[0]).toContain("browser.open-direct.v1");
     expect(declared[0]).toContain("sms.send.v1");
 
-    await drawn(() => alpha.runtime.runPromise(Preferences.use((machine) => machine.send({ type: "setAskFirst", askFirst: true, at: untimed }, "Owner"))));
+    await drawn(() => alpha.runtime.runPromise(Preferences.use((machine) => machine.send({ type: "setAskFirst", askFirst: true, at: untimed }, From.owner))));
     await drawnUntil(alpha, alpha.runtime, Preferences, (state) => state.askFirst);
     world.ask.nextReplyChunks = ["Ready again."];
     world.ask.nextActions = (_, capabilities) => {
@@ -2294,7 +2295,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/settings/preferences.md, "Ask before Alpha acts covers the agent's actions on the web, with the camera, in Photos and Files, its reading of the latest texter's number and its text drafts"
   it("with Ask before Alpha acts on, sends nothing for what I say and exactly one text for my tap on Send", async () => {
     const { world, operation, review, alpha, area } = await talkOnMessages();
-    await drawn(() => alpha.runtime.runPromise(Preferences.use((machine) => machine.send({ type: "setAskFirst", askFirst: true, at: untimed }, "Owner"))));
+    await drawn(() => alpha.runtime.runPromise(Preferences.use((machine) => machine.send({ type: "setAskFirst", askFirst: true, at: untimed }, From.owner))));
     await drawnUntil(alpha, alpha.runtime, Preferences, (state) => state.askFirst);
     const propose = () => [kept(review.proposal.id)];
     world.ask.nextReplyChunks = ["Review the text on your phone."];
@@ -2360,7 +2361,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.warmed);
     await drawnUntil(alpha, alpha.runtime, Preferences, (s) => s.document.read.status === "Loaded");
     if (askFirst) {
-      await drawn(() => alpha.runtime.runPromise(Preferences.use((machine) => machine.send({ type: "setAskFirst", askFirst: true, at: untimed }, "Owner"))));
+      await drawn(() => alpha.runtime.runPromise(Preferences.use((machine) => machine.send({ type: "setAskFirst", askFirst: true, at: untimed }, From.owner))));
       await drawnUntil(alpha, alpha.runtime, Preferences, (s) => s.askFirst);
     }
     await press("Talk");
@@ -2400,7 +2401,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
   async function openAskFirstPageCard(url: string) {
     const { world, review, alpha, area } = await openSpokenBrowserWorld(url);
     await drawnUntil(alpha, alpha.runtime, Preferences, (s) => s.document.read.status === "Loaded");
-    await drawn(() => alpha.runtime.runPromise(Preferences.use((machine) => machine.send({ type: "setAskFirst", askFirst: true, at: untimed }, "Owner"))));
+    await drawn(() => alpha.runtime.runPromise(Preferences.use((machine) => machine.send({ type: "setAskFirst", askFirst: true, at: untimed }, From.owner))));
     await drawnUntil(alpha, alpha.runtime, Preferences, (s) => s.askFirst);
     await press("Talk");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");

@@ -6,6 +6,7 @@ import type { Event } from "../../gen/app__notes__previous.ts";
 import { useMachine } from "../../gen/app__notes__previous.react.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import { EarlierNotes } from "./previous.vibe";
+import { From } from "../runtime/index.vibe";
 
 export function Previous({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   const machine = useMachine(runtime);
@@ -13,7 +14,7 @@ export function Previous({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   const byNumber = useSyncExternalStore(notes.subscribe, notes.snapshot, notes.snapshot);
   const state = machine.state;
   if (!state?.showing) return null;
-  const send = (event: Event) => void machine.send(event, "Owner");
+  const send = (event: Event) => void machine.send(event, From.owner);
   const can = (event: Event) => machine.can(event, "Owner");
   const opened = state.old > 0 ? byNumber.get(state.old) : undefined;
   const back = opened === undefined ? { type: "backToNotes" } as const : { type: "closeOld" } as const;

@@ -12,6 +12,7 @@ import { contained, started } from "../runtime/index.vibe"
 import { Mail, asked } from "./gmail.vibe"
 import { questionAbout } from "./message.vibe"
 import { InboxNotices, grantOf, owner, signals } from "./notices.vibe"
+import { From } from "../runtime/index.vibe"
 
 function sameTap(left: MailNoticeTap, right: MailNoticeTap | null | undefined): boolean {
   return right != null && left.token === right.token && left.generation === right.generation && left.grantId === right.grantId
@@ -47,7 +48,7 @@ effect function openTap(tap: MailNoticeTap) {
   const message = asked((signal) => client.gmailRead({ grantId, messageId }, { signal })) catch () => undefined
   if (!message || message.message.id !== messageId || message.message.threadId !== threadId || !(try canOpen)) return false
   const draft = try drafts.get()
-  if (draft.open && (!Drafts.canSetAside(draft) || !(try contained(drafts.send({ type: "setAside" }, "Owner"), "keeping the Inbox draft")))) return false
+  if (draft.open && (!Drafts.canSetAside(draft) || !(try contained(drafts.send({ type: "setAside" }, From.owner), "keeping the Inbox draft")))) return false
   const latest = background.pending() catch () => null
   if (!sameTap(tap, latest) || !(try canOpen)) return false
   if (tap.question !== true && !(try contained(background.consume(tap.token), "opening the Gmail notification"))) return false

@@ -13,9 +13,10 @@ import { say } from "../notices/index.vibe"
 import { Cloud } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
 import { SystemSettings } from "../platform/index.vibe"
-import { type Job, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, answer, contained, due, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { accessVersion, legacyAccessAsked, legacyAccessSteps, savedAccess } from "./accessProgress.vibe"
 import { StartupSignIn } from "./signIn.vibe"
+import { From } from "../runtime/index.vibe"
 
 const reviewed: Record<Steps.Key, { access: Permission; target: Target }> = {
   Camera: { access: "CameraAccess", target: "AppPermissions" },
@@ -27,7 +28,7 @@ const reviewed: Record<Steps.Key, { access: Permission; target: Target }> = {
   Notifications: { access: "NotificationsAccess", target: "AlphaAlerts" },
 }
 
-const alpha: Actor = "Alpha"
+const alpha = From.alpha
 
 export type AccessSurface = Device | Access.Machine | Shell | Layers.Machine | Update.Machine | StartupSignIn
 type AccessWorld = AccessStart | SystemSettings | Device | Access.Machine | Shell | Layers.Machine | Update.Machine | KeyValueStore.KeyValueStore
@@ -66,7 +67,7 @@ export effect function actOnAccess(event: AccessInput, visit: AccessVisit) {
       && Access.panel(state) === visit.panel && state.look === visit.look && Access.shownKey(state) === visit.key
       && (visit.panel === "Review" ? showing(where, "Settings") : Effect.runSync(confirmed))
   }
-  if (current(try access.get())) try ignore(access.send(event, "Owner", current))
+  if (current(try access.get())) try ignore(access.send(event, From.owner, current))
 }
 
 effect function canHandoff(key: Steps.Key, ticket: number): boolean!!(Device | Access.Machine | Shell | Layers.Machine | Update.Machine) {
@@ -92,7 +93,7 @@ effect function check(key: Steps.Key, ticket: number, work: "Check" | "OpenSetti
     : { type: "answered", ticket, key, grant: grant.value.grant, on: grant.value.on, requestable: grant.value.requestable && !asked }
 }
 
-function carry(result: Access.Effect): Job<Access.Event, AccessWorld, [Actor]> {
+function carry(result: Access.Effect): Job<Access.Event, AccessWorld, SentBy<Actor>> {
   return match (result) {
     when { tag: "AccessStarted" }: run("access started", effect { try (try AccessStart).markReady() }, alpha);
     when { tag: "Check", let key, let ticket }: answer(`access ${key}`, check(key, ticket, "Check"), { type: "failed", ticket, key } as const, alpha);
@@ -189,7 +190,7 @@ export const openReview = effect {
     return
   }
   if (!Access.setUp(try access.get())) try ignore(access.send({ type: "welcome", created: false, now: untimed }, alpha, here))
-  if (try contained(access.send({ type: "reopen", now: untimed }, "Owner", here), "opening the access review")) try refreshed()
+  if (try contained(access.send({ type: "reopen", now: untimed }, From.owner, here), "opening the access review")) try refreshed()
 }
 
 const revisiting = started(effect {
@@ -203,7 +204,7 @@ const revisiting = started(effect {
   try Stream.runForEach(visits, effect ([settings, visible]) => {
     const state = try access.get()
     if (state.look !== "NotLooking" && !settings) {
-      try ignore(access.send({ type: "leave", now: untimed }, "Owner"))
+      try ignore(access.send({ type: "leave", now: untimed }, From.owner))
     } else if (visible && (state.look !== "NotLooking" || (Access.setUp(state) && !Access.completed(state)))) try refreshed()
   })
 }, "settings access review lifecycle")
@@ -221,7 +222,7 @@ const progressing = started(effect {
 export const reviewBack = effect {
   const access = try Access.Machine
   if ((try access.get()).look === "NotLooking") return false
-  return try contained(access.send({ type: "leave", now: untimed }, "Owner"), "closing the access review")
+  return try contained(access.send({ type: "leave", now: untimed }, From.owner), "closing the access review")
 }
 
 // spec/app/startup/access.md, "Alpha starts, or starts again, with the choices last saved and every asking Android showed, and reads every access again"
@@ -241,7 +242,7 @@ export const startupReview = Layer.provideMerge(together(
     carry,
     timers: (state) => {
       const clock = state.since + 20000
-      return Access.canTick(state, clock) ? [due<Access.Event, [Actor]>("access-timeout", clock, { type: "tick", clock }, alpha)] : []
+      return Access.canTick(state, clock) ? [due<Access.Event, SentBy<Actor>>("access-timeout", clock, { type: "tick", clock }, alpha)] : []
     },
   }),
   revisiting,

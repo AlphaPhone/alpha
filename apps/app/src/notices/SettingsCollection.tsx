@@ -7,6 +7,7 @@ import { useMachine } from "../../gen/app__notices__collection.react.ts";
 import { area, type Resident, type Shown } from "../runtime/ui.tsx";
 import type { Machine } from "../../gen/app__notices__collection.effect.vibe";
 import { collectionSettings } from "./collection-settings.vibe";
+import { From } from "../runtime/index.vibe";
 
 const historyWords: Record<string, string> = {
   posted: "Arrived", updated: "Updated", removed: "Removed",
@@ -44,7 +45,7 @@ function SettingsCollection({ runtime }: Shown<Machine | Resident>) {
   const pick = (command: PolicyCommand, packageName = "") => ({ type: "policyChoose", command, packageName } as const);
   const action = (command: PolicyCommand, packageName?: string) => {
     const event = pick(command, packageName);
-    return can(event, "Owner") ? () => void send(event, "Owner") : undefined;
+    return can(event, "Owner") ? () => void send(event, From.owner) : undefined;
   };
   if (panel.phase === "PolicyAway" || panel.phase === "PolicyReading" || panel.phase === "PolicyUnavailable") {
     return (
@@ -52,7 +53,7 @@ function SettingsCollection({ runtime }: Shown<Machine | Resident>) {
         <ListRow title="Other apps" detail="Not shared with agent"
           trailing={panel.phase === "PolicyUnavailable" ? "Unavailable" : "Checking…"} />
         {access}
-        {can(refresh, "Owner") ? <ListRow title="Refresh" onClick={() => void send(refresh, "Owner")} /> : null}
+        {can(refresh, "Owner") ? <ListRow title="Refresh" onClick={() => void send(refresh, From.owner)} /> : null}
       </ListGroup>
     );
   }
@@ -61,7 +62,7 @@ function SettingsCollection({ runtime }: Shown<Machine | Resident>) {
   const saving = panel.phase === "PolicyApplying";
   const status = !policy.enabled ? "Off" : policy.paused ? "Paused" : !policy.access ? "No access" : !policy.connected ? "Waiting" : "On";
   const selected = new Set(policy.apps.map(({ packageName }) => packageName));
-  const viewHistory = can(readHistory, "Owner") ? () => void send(readHistory, "Owner") : undefined;
+  const viewHistory = can(readHistory, "Owner") ? () => void send(readHistory, From.owner) : undefined;
   const clearHistory = action("ClearPolicyHistory");
   return (
     <>
@@ -81,7 +82,7 @@ function SettingsCollection({ runtime }: Shown<Machine | Resident>) {
           </div>
         ))}
         <ListRow title="Choose apps" aria-label={panel.choosing ? "Hide app choices" : "Choose notification apps"} leading={panel.choosing ? <ChevronUp /> : <Plus />}
-          disabled={!can(apps, "Owner")} onClick={() => void send(apps, "Owner")} />
+          disabled={!can(apps, "Owner")} onClick={() => void send(apps, From.owner)} />
         {panel.choosing ? panel.choices.filter(({ packageName }) => !selected.has(packageName)).map((app) => (
           <ListRow key={app.packageName} title={app.label} aria-label={`Add ${app.label}`} trailing={<Plus />}
             onClick={action("AddApp", app.packageName)} />
@@ -95,8 +96,8 @@ function SettingsCollection({ runtime }: Shown<Machine | Resident>) {
           : <ListRow title="History" trailing="None" /> : null}
       </ListGroup>
       {review ? <ConfirmDialog open title={review.title} confirmLabel={review.label} destructive={panel.selection.command === "ClearPolicyHistory"}
-        onConfirm={() => { if (can(confirm, "Owner")) void send(confirm, "Owner"); }}
-        onCancel={() => { if (can(cancel, "Owner")) void send(cancel, "Owner"); }}>{review.detail}</ConfirmDialog> : null}
+        onConfirm={() => { if (can(confirm, "Owner")) void send(confirm, From.owner); }}
+        onCancel={() => { if (can(cancel, "Owner")) void send(cancel, From.owner); }}>{review.detail}</ConfirmDialog> : null}
     </>
   );
 }
