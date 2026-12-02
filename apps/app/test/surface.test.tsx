@@ -321,11 +321,21 @@ describe("Context bridge and system overlay touch passthrough", () => {
       const flushMicrotasks = async () => {
         for (let step = 0; step < 6; step += 1) await Promise.resolve();
       };
+      const cold = { uri: "alpha://files/", claimId: "claim-cold", ticket: 0, nonce: "n-0", payload: '{"filesPlace":"Downloads"}' };
+      Reflect.set(window, "__alphaPendingAppIntent", cold);
+      window.dispatchEvent(new CustomEvent("alpha-intent", { detail: cold }));
+      const stopCold = watchAppSurface("Files", (detail) => ({
+        switched: detail.payloadJson === cold.payload,
+        result: { filesPlace: "Downloads" },
+      }));
+      await flushMicrotasks();
+      stopCold();
+
       const received: AlphaIntentDetail[] = [];
       const stopApp = watchAppSurface("Notes", (detail) => { received.push(detail); });
       await flushMicrotasks();
       expect(published.length).toBeGreaterThanOrEqual(3);
-      expect(published[2]).toMatchObject({ view: "Notes", sensitive: false });
+      expect(published.at(-1)).toMatchObject({ view: "Notes", sensitive: false });
 
       window.dispatchEvent(new CustomEvent("alpha-intent", {
         detail: { uri: "alpha://notes/open?id=7", claimId: "claim-42", ticket: 9, nonce: "n-1", payloadJson: '{"id":"7"}' },
@@ -336,17 +346,16 @@ describe("Context bridge and system overlay touch passthrough", () => {
       expect(received).toEqual([
         { uri: "alpha://notes/open?id=7", claimId: "claim-42", ticket: 9, nonce: "n-1", payloadJson: '{"id":"7"}' },
       ]);
-      expect(replies).toContainEqual({
-        claimId: "claim-42",
-        switched: true,
-        result: JSON.stringify({ view: "Notes", uri: "alpha://notes/open?id=7" }),
-        errorCode: "",
-      });
+      expect(replies).toEqual([
+        { claimId: "claim-cold", switched: true, result: '{"filesPlace":"Downloads"}', errorCode: "" },
+        { claimId: "claim-42", switched: true, result: JSON.stringify({ view: "Notes", uri: "alpha://notes/open?id=7" }), errorCode: "" },
+      ]);
 
       stopApp();
       await flushMicrotasks();
       expect(cleared).toContainEqual({ view: "Notes" });
     } finally {
+      Reflect.deleteProperty(window, "__alphaPendingAppIntent");
       unplug();
     }
 
