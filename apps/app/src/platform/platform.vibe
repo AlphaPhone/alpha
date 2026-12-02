@@ -7,6 +7,7 @@ import { Device, browserDevice, isIOS, phoneDevice } from "./device.vibe"
 import { iosAgent } from "./iosAgent.vibe"
 import { type Plugins, browserPlugins, phonePlugins } from "./plugins.vibe"
 import { sharedStore } from "./sharedStore.vibe"
+import { currentSurface, lockNameFor } from "../surface.ts"
 import { type Vault, browserVault, relayedVault } from "./vault.vibe"
 
 module web {
@@ -30,9 +31,18 @@ export type Platform = KeyValueStore.KeyValueStore | Time | Install | Agent | Cl
 /** Alpha's time and its installation's name, which every platform has: over the store, and over the phone that says when the page woke. */
 export const grounded = Layer.merge(install, Layer.unwrap(effect { return timeOver((try Device).visible) }))
 
+/**
+ * The page's own store. An app opened in its own task keeps its states under its own name, as a standalone app keeps
+ * them in its own origin, so the launcher and each task never take up one another's attempts or kept states.
+ */
 const store = Layer.unwrap(sync(() => {
   const available = probeStorage()
-  return available === undefined ? KeyValueStore.layerMemory : KeyValueStore.layerStorage(() => available)
+  const whole = available === undefined ? KeyValueStore.layerMemory : KeyValueStore.layerStorage(() => available)
+  const surface = currentSurface()
+  if (surface.mode !== "task") return whole
+  return Layer.provide(Layer.effect(KeyValueStore.KeyValueStore, effect {
+    return KeyValueStore.prefix(try KeyValueStore.KeyValueStore, `${lockNameFor(surface)}/`)
+  }), whole)
 }))
 
 /** The phone: each service through eliza's client of its Capacitor plugin, with iOS routing through the unified `@elizaos/core` runtime + remote host proxy. */

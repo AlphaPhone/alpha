@@ -131,6 +131,9 @@ module bridge {
       readonly uri?: string
       readonly extrasJson?: string
     }): Promise<{ readonly launched?: boolean }>
+    openViewTask?(options: { readonly view: string }): Promise<{ readonly opened?: boolean }>
+    settleViewTask?(): Promise<void>
+    revealViewTask?(): Promise<void>
   }
 
   let contextCache: AlphaContextPlugin | undefined
@@ -548,6 +551,29 @@ export effect function launchSiblingApp(target: string, uri?: string, extrasJson
   return reply?.launched === true
 }
 
+/** Open `view` in its own task of this launcher, or bring its task to the front where it is open already. */
+export effect function openViewTask(view: View): boolean!! {
+  if (!registered(deviceName)) return false
+  const open = deviceBridgePlugin().openViewTask
+  if (typeof open !== "function") return false
+  const reply = tryPromise(() => open({ view })) catch () => undefined
+  return reply?.opened === true
+}
+
+/** Show an app's own task, held unseen over Home until its page starts to rise. */
+export effect function revealViewTask(): void!! {
+  if (!registered(deviceName)) return
+  const reveal = deviceBridgePlugin().revealViewTask
+  if (typeof reveal === "function") try ignore(tryPromise(() => reveal()))
+}
+
+/** Make an app's own task opaque once its page has risen over Home. */
+export effect function settleViewTask(): void!! {
+  if (!registered(deviceName)) return
+  const settle = deviceBridgePlugin().settleViewTask
+  if (typeof settle === "function") try ignore(tryPromise(() => settle()))
+}
+
 /** Wire overlay touchable regions, IME focusability, and assist-context forwarding for an overlay root element. */
 export function watchOverlaySurface(root: HTMLElement): () => void {
   const hostPresent = registered(overlayName)
@@ -636,8 +662,8 @@ export function watchAppSurface(
   }
 }
 
-/** Finish or background a standalone Alpha app task when Back is pressed at its root. */
-export function finishThinAppTask(): void {
+/** Background a standalone Alpha app's task, or an app's own task of the launcher, when its page leaves it. */
+export function finishAppTask(): void {
   if (!registered(deviceName)) return
   const task = deviceBridgePlugin().finishTask
   if (typeof task === "function") void task().catch(() => undefined)

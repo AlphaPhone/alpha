@@ -10,7 +10,9 @@ html {
 }
 
 :root[data-alpha-surface-overlay],
-:root[data-alpha-surface-overlay] body {
+:root[data-alpha-surface-overlay] body,
+:root[data-alpha-task-rising],
+:root[data-alpha-task-rising] body {
   background: transparent !important;
 }
 
