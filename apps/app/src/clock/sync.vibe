@@ -168,6 +168,9 @@ function toWireTimer(records: ClockRecordsStore, item: Timer): ClockTimerRecord 
 /** The stamp `state` goes out with: the one it was last sent or taken with, or the next one at `now` once the owner has changed it since. */
 function stopwatchStampFor(coordinator: SyncCoordinator, state: Stopwatch.Stopwatch, now: number): StopwatchStamp {
   const kept = coordinator.stopwatchStamp()
+  if (kept.shown === undefined && state.status === "Reset" && state.accumulatedMs === 0 && state.laps.length === 0) {
+    return kept
+  }
   const shown = shownOf(state)
   return kept.shown === shown ? kept : { revision: kept.revision + 1, updatedAtMs: now, shown }
 }
@@ -504,7 +507,11 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
     const currentWorld = try worldMachine.get()
     const metaSnap = records.snapshot()
     const remoteVersion = finiteNonNegative(remote.version, 0)
-    const remoteEmpty = remoteVersion === 0 && remote.alarms.length === 0 && remote.timers.length === 0 && remote.world.length === 0
+    const remoteEmpty = remoteVersion === 0
+      && remote.alarms.length === 0
+      && remote.timers.length === 0
+      && remote.world.length === 0
+      && (remote.stopwatch === undefined || (remote.stopwatch.status === "reset" && remote.stopwatch.revision === 0))
 
     if (remoteVersion < metaSnap.version) return remoteEmpty ? "Restore" : "Push"
     if (metaSnap.dirty && remoteVersion === metaSnap.version) return "Push"

@@ -506,8 +506,11 @@ with patch("subprocess.run", side_effect=github):
       expect(checked.ok ? "" : checked.said).toContain("not healthy");
     }
     // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid": the Android build reads the manifest from the very address the release publishes.
-    const host = JSON.parse(readFileSync(place("android/host.json"), "utf8")) as { buildConfigFields: { name: string; value: unknown }[] };
+    const host = JSON.parse(readFileSync(place("android/host.json"), "utf8")) as { buildConfigFields: { name: string; value: unknown }[]; osModules: { module: string }[] };
     expect(host.buildConfigFields.find((field) => field.name === "ALPHA_UPDATE_MANIFEST_URL")?.value).toBe(manifestUrl());
+    expect(host.osModules.some((entry) => entry.module === "reminders")).toBe(true);
+    expect(readFileSync(place("android/app/src/main/java/ai/alphacompute/alphaphone/MainActivity.java"), "utf8")).toContain("registerPlugin(AlphaRemindersPlugin.class)");
+    expect(readFileSync(place("android/app/manifests/main/AndroidManifest.xml"), "utf8")).toContain('android:name=".AlphaReminderReceiver"');
   });
 
   // spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"

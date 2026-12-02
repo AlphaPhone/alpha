@@ -145,6 +145,23 @@ async function notifyReminder(runtime: AgentRuntimeLike | undefined, title: stri
   }
 }
 
+function extractIsoDueMinute(raw: string, timeZone: string): number | undefined {
+  if (!/[T ]\d{1,2}:\d{2}/.test(raw)) return undefined;
+  const parsed = Date.parse(raw);
+  if (!Number.isFinite(parsed)) return undefined;
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone, hourCycle: "h23", hour: "2-digit", minute: "2-digit",
+    }).formatToParts(new Date(parsed));
+    const hour = Number(parts.find((part) => part.type === "hour")?.value);
+    const minute = Number(parts.find((part) => part.type === "minute")?.value);
+    if (!Number.isFinite(hour) || !Number.isFinite(minute)) return undefined;
+    return (hour % 24) * 60 + minute;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseDueDateParam(params: Record<string, unknown>, nowMs: number, timeZone: string): string | null | undefined {
   if (params.dueDate === null) return null;
   const raw = readString(params, "dueDate") ?? readString(params, "due");
@@ -160,21 +177,46 @@ function parseDueDateParam(params: Record<string, unknown>, nowMs: number, timeZ
   return undefined;
 }
 
-function parseDueMinuteParam(params: Record<string, unknown>): number | null | undefined {
+function parseDueMinuteParam(params: Record<string, unknown>, timeZone?: string): number | null | undefined {
   if (params.dueMinute === null) return null;
   const num = readNumber(params, "dueMinute");
   if (num !== undefined) return Math.max(0, Math.min(1439, Math.trunc(num)));
   const timeStr = readString(params, "dueTime") ?? readString(params, "time");
-  if (timeStr === undefined) return undefined;
-  const match = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i.exec(timeStr);
-  if (match === null) return undefined;
-  let hour = Number(match[1]);
-  const minute = match[2] !== undefined ? Number(match[2]) : 0;
-  const meridiem = match[3]?.toLowerCase();
-  if (meridiem === "pm" && hour < 12) hour += 12;
-  if (meridiem === "am" && hour === 12) hour = 0;
-  if (hour > 23 || minute > 59) return undefined;
-  return hour * 60 + minute;
+  if (timeStr !== undefined) {
+    const match = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i.exec(timeStr);
+    if (match === null) return undefined;
+    let hour = Number(match[1]);
+    const minute = match[2] !== undefined ? Number(match[2]) : 0;
+    const meridiem = match[3]?.toLowerCase();
+    if (meridiem === "pm" && hour < 12) hour += 12;
+    if (meridiem === "am" && hour === 12) hour = 0;
+    if (hour > 23 || minute > 59) return undefined;
+    return hour * 60 + minute;
+  }
+  const rawDate = readString(params, "dueDate") ?? readString(params, "due");
+  if (rawDate !== undefined && timeZone !== undefined) return extractIsoDueMinute(rawDate, timeZone);
+  return undefined;
+}
+
+function availableListNames(store: AlphaAppsStore): string {
+  return store.getReminders().lists.map((list) => `"${list.name}"`).join(", ");
+}
+
+function validateDueParams(params: Record<string, unknown>, dueDate: string | null | undefined, dueMinute: number | null | undefined, effectiveDueDate: string | null): string | undefined {
+  const dateProvided = (params.dueDate !== undefined && params.dueDate !== null) || (params.due !== undefined && params.due !== null);
+  if (dateProvided && dueDate === undefined) {
+    return "Could not understand dueDate. Pass YYYY-MM-DD, today, tomorrow, or an ISO date.";
+  }
+  const timeProvided = (params.dueMinute !== undefined && params.dueMinute !== null)
+    || (params.dueTime !== undefined && params.dueTime !== null)
+    || (params.time !== undefined && params.time !== null);
+  if (timeProvided && dueMinute === undefined) {
+    return "Could not understand due time. Pass dueMinute (0-1439) or HH:MM.";
+  }
+  if (dueMinute !== undefined && dueMinute !== null && effectiveDueDate === null) {
+    return "A reminder with a due time also needs a dueDate (YYYY-MM-DD, today, or tomorrow).";
+  }
+  return undefined;
 }
 
 function parseSubtasksParam(value: unknown): ReminderSubtaskRecord[] | undefined {
@@ -374,6 +416,14 @@ async function handleRemindersManage(
   const op = (readString(params, "op") ?? readString(params, "action") ?? "list").toLowerCase();
   if (op === "create_list" || op === "rename_list" || op === "delete_list") return handleListOp(store, runtime, timeZone, op, params);
   if (op === "list" || op === "query") {
+    const listFilter = readString(params, "listId") ?? readString(params, "list") ?? readString(params, "listName");
+    if (listFilter !== undefined && findListId(store, params) === undefined) {
+      return {
+        success: false,
+        text: `Reminder list "${listFilter}" not found. Available lists: ${availableListNames(store)}.`,
+        data: { op, items: [], lists: store.getReminders().lists, readOnlyOperation: true },
+      };
+    }
     const items = queryReminders(store, params, timeZone);
     const nowMs = store.now();
     const lines = items.map((item) => `- ${item.title}${formatDueSummary(item, nowMs, timeZone)}${item.flagged ? " [flagged]" : ""}${item.priority !== "none" ? ` [${item.priority}]` : ""} (${item.id})`);
@@ -382,18 +432,27 @@ async function handleRemindersManage(
   if (op === "create") {
     const title = readString(params, "title");
     if (title === undefined) return { success: false, text: "A reminder needs a title: pass it as title." };
-    const dueDate = parseDueDateParam(params, store.now(), timeZone) ?? null;
+    const hasListParam = params.listId !== undefined || params.listName !== undefined || params.list !== undefined;
+    const listId = hasListParam ? findListId(store, params) : resolveListId(store, params);
+    if (hasListParam && listId === undefined) {
+      return { success: false, text: `Reminder list not found. Available lists: ${availableListNames(store)}.` };
+    }
+    const parsedDate = parseDueDateParam(params, store.now(), timeZone);
+    const dueDate = parsedDate ?? null;
+    const parsedMinute = parseDueMinuteParam(params, timeZone);
+    const dueError = validateDueParams(params, parsedDate, parsedMinute, dueDate);
+    if (dueError !== undefined) return { success: false, text: dueError };
     const alertMinutes = dueDate === null
       ? null
       : params.alertMinutes === null
         ? null
         : (readNumber(params, "alertMinutes") ?? 0);
     const created = store.createItem({
-      listId: resolveListId(store, params),
+      listId: listId ?? DEFAULT_LIST_ID,
       title,
       notes: readRawString(params, "notes") ?? "",
       dueDate,
-      dueMinute: parseDueMinuteParam(params) ?? null,
+      dueMinute: parsedMinute ?? null,
       alertMinutes,
       recurrence: normalizeRecurrence(params.recurrence),
       priority: normalizePriority(params.priority),
@@ -449,9 +508,10 @@ async function handleRemindersManage(
   }
   if (op === "move") {
     const listId = findListId(store, params);
-    if (listId === undefined) return { success: false, text: "Reminder list not found." };
+    if (listId === undefined) return { success: false, text: `Reminder list not found. Available lists: ${availableListNames(store)}.` };
+    const destination = store.getReminders().lists.find((list) => list.id === listId);
     const updated = store.updateItem(target.id, { listId });
-    return { success: true, text: `Moved "${target.title}" to list ${listId}.`, data: { op, item: updated } };
+    return { success: true, text: `Moved "${target.title}" to "${destination?.name ?? listId}".`, data: { op, item: updated } };
   }
   if (op === "delete") {
     if (!(await followTask(store, runtime, target, undefined, timeZone)).followed) {
@@ -469,26 +529,33 @@ async function handleRemindersManage(
   }
   if (op === "toggle_subtask") {
     const subId = readString(params, "subtaskId");
-    const subTitle = readString(params, "subtaskTitle")?.toLowerCase();
+    const rawSubTitle = readString(params, "subtaskTitle") ?? readString(params, "subtask");
+    const subTitle = rawSubTitle?.toLowerCase();
     if (subId === undefined && subTitle === undefined) return { success: false, text: "Please specify a subtask to toggle." };
-    let matched = false;
-    const subtasks = target.subtasks.map((sub) => {
-      if (sub.id === subId || (subTitle !== undefined && sub.title.toLowerCase().includes(subTitle))) {
-        matched = true;
-        return { ...sub, done: !sub.done };
-      }
-      return sub;
-    });
-    if (!matched) return { success: false, text: "No matching subtask found." };
+    const matches = subId !== undefined
+      ? target.subtasks.filter((sub) => sub.id === subId)
+      : (() => {
+        const exact = target.subtasks.filter((sub) => sub.title.toLowerCase() === subTitle);
+        return exact.length > 0 ? exact : target.subtasks.filter((sub) => sub.title.toLowerCase().includes(subTitle ?? ""));
+      })();
+    if (matches.length === 0) return { success: false, text: "No matching subtask found." };
+    if (matches.length > 1) {
+      const choices = matches.slice(0, 5).map((sub) => `"${sub.title}" (${sub.id})`).join(", ");
+      return { success: false, text: `Multiple subtasks match "${rawSubTitle ?? subId ?? ""}": ${choices}. Specify subtaskId.` };
+    }
+    const chosen = matches[0];
+    const subtasks = target.subtasks.map((sub) => (sub.id === chosen.id ? { ...sub, done: !sub.done } : sub));
     const updated = store.updateItem(target.id, { subtasks });
-    return { success: true, text: `Updated subtask on "${target.title}".`, data: { op, item: updated } };
+    return { success: true, text: `Updated subtask "${chosen.title}" on "${target.title}".`, data: { op, item: updated } };
   }
   const hasListParam = params.listId !== undefined || params.listName !== undefined || params.list !== undefined;
   const targetListId = hasListParam ? findListId(store, params) : undefined;
-  if (hasListParam && targetListId === undefined) return { success: false, text: "Reminder list not found." };
+  if (hasListParam && targetListId === undefined) return { success: false, text: `Reminder list not found. Available lists: ${availableListNames(store)}.` };
   const dueDate = parseDueDateParam(params, store.now(), timeZone);
-  const dueMinute = parseDueMinuteParam(params);
+  const dueMinute = parseDueMinuteParam(params, timeZone);
   const nextDueDate = dueDate === undefined ? target.dueDate : dueDate;
+  const dueError = validateDueParams(params, dueDate, dueMinute, nextDueDate);
+  if (dueError !== undefined) return { success: false, text: dueError };
   const explicitAlertMinutes = params.alertMinutes === null ? null : readNumber(params, "alertMinutes");
   const alertMinutes = explicitAlertMinutes !== undefined
     ? explicitAlertMinutes
@@ -524,7 +591,7 @@ export function remindersAction(store: AlphaAppsStore, timeZone: string): AgentA
   const action: AgentAction = {
     name: "REMINDERS_MANAGE",
     similes: ["MANAGE_REMINDERS", "ALPHA_REMINDERS", "REMINDER_LISTS"],
-    description: "Alpha Reminders app: items (due reminders fire on time), custom lists, subtasks, flags, priorities, smart views (use OWNER_REMINDERS for scheduled nudge/escalation reminders).",
+    description: "Primary tool for all reminders, to-dos, and task lists in the Alpha Reminders app (due reminders fire on time, custom lists, subtasks, flags, priorities, smart views). Prefer REMINDERS_MANAGE over TODO or OWNER_REMINDERS unless explicitly asked for follow-up escalation nudges or quiet hours.",
     parameters: [
       {
         name: "op", description: "Op.", required: true,
@@ -541,11 +608,15 @@ export function remindersAction(store: AlphaAppsStore, timeZone: string): AgentA
       { name: "priority", description: "Priority.", required: false, schema: { type: "string", enum: ["none", "low", "medium", "high"] } },
       { name: "flagged", description: "Flagged.", required: false, schema: { type: "boolean" } },
       { name: "listName", description: "List name (create/list/move/rename_list/delete_list).", required: false, schema: { type: "string" } },
+      { name: "listId", description: "List ID from a prior list call.", required: false, schema: { type: "string" } },
       { name: "name", description: "New name (create_list/rename_list).", required: false, schema: { type: "string" } },
+      { name: "mode", description: "Delete list mode: reassign items to Reminders or cascade delete.", required: false, schema: { type: "string", enum: ["reassign", "cascade"] } },
       { name: "view", description: "Filter view.", required: false, schema: { type: "string", enum: ["all", "today", "scheduled", "flagged", "overdue", "completed"] } },
       { name: "query", description: "Search text.", required: false, schema: { type: "string" } },
       { name: "minutes", description: "Snooze min.", required: false, schema: { type: "integer", minimum: 1 } },
+      { name: "subtasks", description: "Subtask titles (create/update).", required: false, schema: { type: "array", items: { type: "string" } } },
       { name: "subtaskTitle", description: "Subtask (add/toggle).", required: false, schema: { type: "string" } },
+      { name: "subtaskId", description: "Subtask ID (toggle_subtask).", required: false, schema: { type: "string" } },
     ],
     validate: () => Promise.resolve(true),
     handler: async (runtime, _message, _state, options) => {

@@ -133,6 +133,7 @@ function sameTitle(title: string, name: string): boolean {
 
 function actOf(op: CalendarOperation): Action | undefined {
   switch (op.type) {
+    case "calendar_create": return "CreateOnPhone"
     case "calendar_read_next": return "ReadNext"
     case "calendar_read_selected": return "ReadOpen"
     case "calendar_update": return "ChangeOpen"

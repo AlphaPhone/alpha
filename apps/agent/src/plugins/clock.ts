@@ -17,50 +17,136 @@ interface CityEntry {
 }
 
 const WORLD_CITIES: readonly CityEntry[] = [
-  { city: "New York", region: "United States", timeZone: "America/New_York", aliases: ["nyc", "manhattan", "est", "edt"] },
-  { city: "San Francisco", region: "United States", timeZone: "America/Los_Angeles", aliases: ["sf", "bay area", "pst", "pdt"] },
+  { city: "New York", region: "United States", timeZone: "America/New_York", aliases: ["nyc", "manhattan", "est", "edt", "dc", "washington", "washington dc"] },
   { city: "Los Angeles", region: "United States", timeZone: "America/Los_Angeles", aliases: ["la"] },
   { city: "Chicago", region: "United States", timeZone: "America/Chicago", aliases: ["cst", "cdt"] },
   { city: "Denver", region: "United States", timeZone: "America/Denver", aliases: ["mst", "mdt"] },
+  { city: "Phoenix", region: "United States", timeZone: "America/Phoenix", aliases: ["arizona"] },
+  { city: "San Francisco", region: "United States", timeZone: "America/Los_Angeles", aliases: ["sf", "bay area", "pst", "pdt"] },
   { city: "Seattle", region: "United States", timeZone: "America/Los_Angeles" },
-  { city: "Honolulu", region: "United States", timeZone: "Pacific/Honolulu", aliases: ["hawaii"] },
+  { city: "Miami", region: "United States", timeZone: "America/New_York" },
+  { city: "Boston", region: "United States", timeZone: "America/New_York" },
+  { city: "Atlanta", region: "United States", timeZone: "America/New_York" },
+  { city: "Dallas", region: "United States", timeZone: "America/Chicago" },
+  { city: "Houston", region: "United States", timeZone: "America/Chicago" },
   { city: "Anchorage", region: "United States", timeZone: "America/Anchorage", aliases: ["alaska"] },
+  { city: "Honolulu", region: "United States", timeZone: "Pacific/Honolulu", aliases: ["hawaii"] },
   { city: "Toronto", region: "Canada", timeZone: "America/Toronto" },
   { city: "Vancouver", region: "Canada", timeZone: "America/Vancouver" },
-  { city: "Mexico City", region: "Mexico", timeZone: "America/Mexico_City" },
-  { city: "Sao Paulo", region: "Brazil", timeZone: "America/Sao_Paulo", aliases: ["sao paulo", "brazil"] },
+  { city: "Montreal", region: "Canada", timeZone: "America/Toronto" },
+  { city: "Calgary", region: "Canada", timeZone: "America/Edmonton" },
+  { city: "Halifax", region: "Canada", timeZone: "America/Halifax" },
+  { city: "St. John's", region: "Canada", timeZone: "America/St_Johns", aliases: ["st johns"] },
+  { city: "Mexico City", region: "Mexico", timeZone: "America/Mexico_City", aliases: ["cdmx"] },
+  { city: "Monterrey", region: "Mexico", timeZone: "America/Monterrey" },
+  { city: "Tijuana", region: "Mexico", timeZone: "America/Tijuana" },
+  { city: "Guatemala City", region: "Guatemala", timeZone: "America/Guatemala" },
+  { city: "San Jose", region: "Costa Rica", timeZone: "America/Costa_Rica" },
+  { city: "Panama City", region: "Panama", timeZone: "America/Panama" },
+  { city: "Havana", region: "Cuba", timeZone: "America/Havana" },
+  { city: "Kingston", region: "Jamaica", timeZone: "America/Jamaica" },
+  { city: "San Juan", region: "Puerto Rico", timeZone: "America/Puerto_Rico" },
+  { city: "Bogota", region: "Colombia", timeZone: "America/Bogota" },
+  { city: "Lima", region: "Peru", timeZone: "America/Lima" },
+  { city: "Quito", region: "Ecuador", timeZone: "America/Guayaquil" },
+  { city: "Caracas", region: "Venezuela", timeZone: "America/Caracas" },
+  { city: "Santiago", region: "Chile", timeZone: "America/Santiago" },
   { city: "Buenos Aires", region: "Argentina", timeZone: "America/Argentina/Buenos_Aires" },
+  { city: "Montevideo", region: "Uruguay", timeZone: "America/Montevideo" },
+  { city: "Sao Paulo", region: "Brazil", timeZone: "America/Sao_Paulo", aliases: ["sao paulo", "brazil"] },
+  { city: "Rio de Janeiro", region: "Brazil", timeZone: "America/Sao_Paulo", aliases: ["rio"] },
+  { city: "Reykjavik", region: "Iceland", timeZone: "Atlantic/Reykjavik" },
+  { city: "Ponta Delgada", region: "Portugal", timeZone: "Atlantic/Azores", aliases: ["azores"] },
   { city: "London", region: "United Kingdom", timeZone: "Europe/London", aliases: ["uk", "gmt", "bst"] },
   { city: "Dublin", region: "Ireland", timeZone: "Europe/Dublin" },
   { city: "Lisbon", region: "Portugal", timeZone: "Europe/Lisbon" },
-  { city: "Paris", region: "France", timeZone: "Europe/Paris", aliases: ["cet", "cest"] },
-  { city: "Berlin", region: "Germany", timeZone: "Europe/Berlin" },
   { city: "Madrid", region: "Spain", timeZone: "Europe/Madrid" },
-  { city: "Rome", region: "Italy", timeZone: "Europe/Rome" },
+  { city: "Barcelona", region: "Spain", timeZone: "Europe/Madrid" },
+  { city: "Paris", region: "France", timeZone: "Europe/Paris", aliases: ["cet", "cest"] },
+  { city: "Brussels", region: "Belgium", timeZone: "Europe/Brussels" },
   { city: "Amsterdam", region: "Netherlands", timeZone: "Europe/Amsterdam" },
+  { city: "Berlin", region: "Germany", timeZone: "Europe/Berlin" },
+  { city: "Munich", region: "Germany", timeZone: "Europe/Berlin" },
+  { city: "Frankfurt", region: "Germany", timeZone: "Europe/Berlin" },
   { city: "Zurich", region: "Switzerland", timeZone: "Europe/Zurich" },
+  { city: "Geneva", region: "Switzerland", timeZone: "Europe/Zurich" },
+  { city: "Vienna", region: "Austria", timeZone: "Europe/Vienna" },
+  { city: "Rome", region: "Italy", timeZone: "Europe/Rome" },
+  { city: "Milan", region: "Italy", timeZone: "Europe/Rome" },
+  { city: "Prague", region: "Czechia", timeZone: "Europe/Prague", aliases: ["czech republic"] },
+  { city: "Warsaw", region: "Poland", timeZone: "Europe/Warsaw" },
+  { city: "Budapest", region: "Hungary", timeZone: "Europe/Budapest" },
+  { city: "Copenhagen", region: "Denmark", timeZone: "Europe/Copenhagen" },
+  { city: "Oslo", region: "Norway", timeZone: "Europe/Oslo" },
   { city: "Stockholm", region: "Sweden", timeZone: "Europe/Stockholm" },
+  { city: "Helsinki", region: "Finland", timeZone: "Europe/Helsinki" },
+  { city: "Tallinn", region: "Estonia", timeZone: "Europe/Tallinn" },
+  { city: "Riga", region: "Latvia", timeZone: "Europe/Riga" },
+  { city: "Vilnius", region: "Lithuania", timeZone: "Europe/Vilnius" },
   { city: "Athens", region: "Greece", timeZone: "Europe/Athens" },
+  { city: "Bucharest", region: "Romania", timeZone: "Europe/Bucharest" },
+  { city: "Sofia", region: "Bulgaria", timeZone: "Europe/Sofia" },
+  { city: "Kyiv", region: "Ukraine", timeZone: "Europe/Kyiv", aliases: ["kiev"] },
   { city: "Istanbul", region: "Turkey", timeZone: "Europe/Istanbul" },
+  { city: "Moscow", region: "Russia", timeZone: "Europe/Moscow" },
+  { city: "Casablanca", region: "Morocco", timeZone: "Africa/Casablanca" },
+  { city: "Algiers", region: "Algeria", timeZone: "Africa/Algiers" },
+  { city: "Tunis", region: "Tunisia", timeZone: "Africa/Tunis" },
   { city: "Cairo", region: "Egypt", timeZone: "Africa/Cairo" },
   { city: "Lagos", region: "Nigeria", timeZone: "Africa/Lagos" },
+  { city: "Accra", region: "Ghana", timeZone: "Africa/Accra" },
+  { city: "Nairobi", region: "Kenya", timeZone: "Africa/Nairobi" },
+  { city: "Addis Ababa", region: "Ethiopia", timeZone: "Africa/Addis_Ababa" },
   { city: "Johannesburg", region: "South Africa", timeZone: "Africa/Johannesburg" },
-  { city: "Dubai", region: "United Arab Emirates", timeZone: "Asia/Dubai", aliases: ["uae"] },
+  { city: "Cape Town", region: "South Africa", timeZone: "Africa/Johannesburg" },
+  { city: "Jerusalem", region: "Israel", timeZone: "Asia/Jerusalem" },
+  { city: "Tel Aviv", region: "Israel", timeZone: "Asia/Jerusalem" },
+  { city: "Beirut", region: "Lebanon", timeZone: "Asia/Beirut" },
+  { city: "Amman", region: "Jordan", timeZone: "Asia/Amman" },
   { city: "Riyadh", region: "Saudi Arabia", timeZone: "Asia/Riyadh" },
-  { city: "Mumbai", region: "India", timeZone: "Asia/Kolkata", aliases: ["india", "ist"] },
+  { city: "Doha", region: "Qatar", timeZone: "Asia/Qatar" },
+  { city: "Kuwait City", region: "Kuwait", timeZone: "Asia/Kuwait" },
+  { city: "Dubai", region: "United Arab Emirates", timeZone: "Asia/Dubai", aliases: ["uae"] },
+  { city: "Muscat", region: "Oman", timeZone: "Asia/Muscat" },
+  { city: "Tehran", region: "Iran", timeZone: "Asia/Tehran" },
+  { city: "Kabul", region: "Afghanistan", timeZone: "Asia/Kabul" },
+  { city: "Tbilisi", region: "Georgia", timeZone: "Asia/Tbilisi" },
+  { city: "Baku", region: "Azerbaijan", timeZone: "Asia/Baku" },
+  { city: "Karachi", region: "Pakistan", timeZone: "Asia/Karachi" },
+  { city: "Lahore", region: "Pakistan", timeZone: "Asia/Karachi" },
+  { city: "Tashkent", region: "Uzbekistan", timeZone: "Asia/Tashkent" },
+  { city: "Almaty", region: "Kazakhstan", timeZone: "Asia/Almaty" },
+  { city: "Mumbai", region: "India", timeZone: "Asia/Kolkata", aliases: ["india", "ist", "bombay"] },
   { city: "New Delhi", region: "India", timeZone: "Asia/Kolkata", aliases: ["delhi"] },
   { city: "Bengaluru", region: "India", timeZone: "Asia/Kolkata", aliases: ["bangalore"] },
+  { city: "Colombo", region: "Sri Lanka", timeZone: "Asia/Colombo" },
+  { city: "Kathmandu", region: "Nepal", timeZone: "Asia/Kathmandu" },
+  { city: "Dhaka", region: "Bangladesh", timeZone: "Asia/Dhaka" },
+  { city: "Yangon", region: "Myanmar", timeZone: "Asia/Yangon", aliases: ["rangoon"] },
   { city: "Bangkok", region: "Thailand", timeZone: "Asia/Bangkok" },
+  { city: "Ho Chi Minh City", region: "Vietnam", timeZone: "Asia/Ho_Chi_Minh", aliases: ["saigon", "hcmc"] },
+  { city: "Hanoi", region: "Vietnam", timeZone: "Asia/Ho_Chi_Minh" },
+  { city: "Jakarta", region: "Indonesia", timeZone: "Asia/Jakarta" },
   { city: "Singapore", region: "Singapore", timeZone: "Asia/Singapore", aliases: ["sg"] },
+  { city: "Kuala Lumpur", region: "Malaysia", timeZone: "Asia/Kuala_Lumpur", aliases: ["kl"] },
+  { city: "Manila", region: "Philippines", timeZone: "Asia/Manila" },
   { city: "Hong Kong", region: "Hong Kong", timeZone: "Asia/Hong_Kong", aliases: ["hk"] },
+  { city: "Taipei", region: "Taiwan", timeZone: "Asia/Taipei" },
   { city: "Shanghai", region: "China", timeZone: "Asia/Shanghai", aliases: ["china"] },
   { city: "Beijing", region: "China", timeZone: "Asia/Shanghai" },
-  { city: "Taipei", region: "Taiwan", timeZone: "Asia/Taipei" },
-  { city: "Tokyo", region: "Japan", timeZone: "Asia/Tokyo", aliases: ["japan", "jst"] },
+  { city: "Shenzhen", region: "China", timeZone: "Asia/Shanghai" },
   { city: "Seoul", region: "South Korea", timeZone: "Asia/Seoul", aliases: ["korea", "kst"] },
+  { city: "Tokyo", region: "Japan", timeZone: "Asia/Tokyo", aliases: ["japan", "jst"] },
+  { city: "Osaka", region: "Japan", timeZone: "Asia/Tokyo" },
+  { city: "Perth", region: "Australia", timeZone: "Australia/Perth" },
+  { city: "Adelaide", region: "Australia", timeZone: "Australia/Adelaide" },
+  { city: "Darwin", region: "Australia", timeZone: "Australia/Darwin" },
+  { city: "Brisbane", region: "Australia", timeZone: "Australia/Brisbane" },
   { city: "Sydney", region: "Australia", timeZone: "Australia/Sydney" },
   { city: "Melbourne", region: "Australia", timeZone: "Australia/Melbourne" },
   { city: "Auckland", region: "New Zealand", timeZone: "Pacific/Auckland" },
+  { city: "Wellington", region: "New Zealand", timeZone: "Pacific/Auckland" },
+  { city: "Suva", region: "Fiji", timeZone: "Pacific/Fiji" },
   { city: "UTC", region: "Coordinated Universal Time", timeZone: "UTC", aliases: ["gmt", "universal"] },
 ];
 
@@ -324,9 +410,26 @@ function handleClockTimer(store: AlphaAppsStore, params: Record<string, unknown>
     return { success: true, text: `Cancelled timer${target.label ? ` (${target.label})` : ""}.`, data: { op: "cancel", timer: removed } };
   }
   if (op === "add_time") {
-    const addMs = readNumber(params, "addMs") ?? parseTimerDurationMs(params) ?? 60_000;
-    const updated = store.updateTimer(target.id, { action: "add_time", addMs });
-    return { success: true, text: `Added ${formatDuration(addMs)} to timer (${formatDuration(updated?.remainingMs ?? target.remainingMs)} remaining).`, data: { op, timer: updated } };
+    const durationGiven = params.addMs !== undefined || params.durationMs !== undefined || params.durationSeconds !== undefined
+      || params.addSeconds !== undefined || params.hours !== undefined || params.minutes !== undefined || params.seconds !== undefined;
+    const rawAddMs = readNumber(params, "addMs");
+    const addMs = rawAddMs !== undefined ? (rawAddMs > 0 ? rawAddMs : undefined) : parseTimerDurationMs(params);
+    if (durationGiven && addMs === undefined) {
+      return { success: false, text: "Specify a positive duration to add to the timer." };
+    }
+    const deltaMs = addMs ?? 60_000;
+    const updated = store.updateTimer(target.id, { action: "add_time", addMs: deltaMs });
+    return { success: true, text: `Added ${formatDuration(deltaMs)} to timer (${formatDuration(updated?.remainingMs ?? target.remainingMs)} remaining).`, data: { op, timer: updated } };
+  }
+  const timerName = target.label ? `"${target.label}" timer` : "timer";
+  if (op === "dismiss" && target.status !== "ringing") {
+    return { success: false, text: `The ${timerName} is not ringing, so there is nothing to dismiss. Use cancel or reset to stop it.` };
+  }
+  if (op === "pause" && target.status !== "running") {
+    return { success: false, text: `The ${timerName} is ${target.status}, so it cannot be paused.` };
+  }
+  if (op === "resume" && target.status !== "paused" && target.status !== "ready") {
+    return { success: false, text: `The ${timerName} is ${target.status}, so it cannot be resumed.` };
   }
   const mapped: "pause" | "resume" | "reset" | "dismiss" = op === "pause" ? "pause" : op === "resume" ? "resume" : op === "reset" ? "reset" : "dismiss";
   const updated = store.updateTimer(target.id, { action: mapped });
@@ -338,15 +441,27 @@ function handleClockWorld(store: AlphaAppsStore, params: Record<string, unknown>
   const nowMs = store.now();
   const snapshot = store.getClock();
   if (op === "list") {
-    const lines = snapshot.world.map((c) => `${c.city} (${c.timeZone}): ${formatClockTime(nowMs, c.timeZone)}`);
+    const lines = snapshot.world.map((c) => `${c.city} (${c.timeZone}): ${formatClockTime(nowMs, c.timeZone)} [${c.id}]`);
     return { success: true, text: lines.length === 0 ? "No pinned world cities." : `World clock:\n${lines.join("\n")}`, data: { op, world: snapshot.world, readOnlyOperation: true } };
   }
   const query = readString(params, "city") ?? readString(params, "timeZone") ?? readString(params, "query") ?? "";
   if (op === "remove_city") {
     const id = readString(params, "id");
+    const lower = query.toLowerCase();
+    const exactCity = id === undefined ? snapshot.world.find((c) => c.city.toLowerCase() === lower) : undefined;
+    const directZone = id === undefined && exactCity === undefined && lower !== ""
+      ? snapshot.world.filter((c) => c.timeZone.toLowerCase() === lower)
+      : [];
+    if (directZone.length > 1) {
+      const choices = directZone.map((c) => `${c.city} [${c.id}]`).join(", ");
+      return { success: false, text: `Multiple pinned world cities use "${query}": ${choices}. Specify city or id.` };
+    }
+    const resolved = id === undefined && exactCity === undefined && directZone.length === 0 ? resolveWorldCity(query) : undefined;
     const match = id !== undefined
       ? snapshot.world.find((c) => c.id === id)
-      : snapshot.world.find((c) => c.city.toLowerCase() === query.toLowerCase() || c.timeZone.toLowerCase() === query.toLowerCase());
+      : exactCity
+        ?? (directZone.length === 1 ? directZone[0] : undefined)
+        ?? (resolved !== undefined ? snapshot.world.find((c) => c.city.toLowerCase() === resolved.city.toLowerCase()) : undefined);
     if (match === undefined) return { success: false, text: `World city "${query || id || ""}" is not pinned.` };
     const removed = store.removeWorldCity(match.id);
     return { success: true, text: `Removed ${match.city} from World Clock.`, data: { op, city: removed } };
@@ -527,7 +642,7 @@ export function clockProvider(store: AlphaAppsStore, timeZone: string): AgentPro
       }
       if (snapshot.world.length > 0) {
         lines.push("Pinned world cities:");
-        for (const c of snapshot.world) lines.push(`- ${c.city} (${c.timeZone}): ${formatClockTime(nowMs, c.timeZone)}`);
+        for (const c of snapshot.world) lines.push(`- ${c.city} (${c.timeZone}): ${formatClockTime(nowMs, c.timeZone)} [${c.id}]`);
       }
       return Promise.resolve({
         text: lines.join("\n"),
