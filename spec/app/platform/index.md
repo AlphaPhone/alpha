@@ -485,10 +485,15 @@ pure def lawAReturnIsHeardOnlyFromHidden(wasShowing: bool): bool = news(wasShowi
 ### The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's
 
 The phone mounts eliza's projection of the agent's notices
-(`AgentNotices`) for the account signed in, under a fingerprint of that
-account. Signing out, or another account signing in, retires it: every
-notice it showed comes down, and the next account's notices are shown
-only once that is done. With no account signed in, nothing is shown.
+(`NativeNotificationProjection`) for the account signed in, under a
+fingerprint of that account. Signing out, another account signing in, or
+the account's key expiring retires it: every notice it showed comes down,
+and the next account's notices are shown only once that is done. The phone
+keeps which account's notices may be up across restarts, so a start finds
+and takes down what an account no longer signed in left. A step that fails,
+taking notices down or showing them, is tried again at the next change of
+account and each time Alpha comes to the front. With no account signed in,
+nothing is shown.
 
 ```quint
 pure def agentNoticesShownFor(shown: int, signedIn: int, retired: bool): int =
@@ -499,6 +504,23 @@ pure def lawAgentNoticesShowOnlyTheAccountSignedIn(shown: int, signedIn: int, re
 
 pure def lawAnotherAccountWaitsForTheRetirement(shown: int, signedIn: int): bool =
   signedIn != shown implies agentNoticesShownFor(shown, signedIn, false) == 0
+```
+
+### The phone shows only the agent's notices that an app here opens from a tap: Slack's and Telegram's
+
+A notice of the agent reaches the shade only when its link names a
+conversation, thread or draft in Slack or a chat or proposal in Telegram,
+since those are the apps that open what a tap is about. Any other notice,
+such as a workflow's approval or result, which Workflows already shows
+with its own notice, or a reminder, task or chat reply, is not shown, so
+no tap opens nothing and nothing is announced twice.
+
+```quint
+type NoticeApp = NoticeForSlack | NoticeForTelegram | NoticeForNoApp
+
+pure def agentNoticeShown(app: NoticeApp): bool = app == NoticeForSlack or app == NoticeForTelegram
+
+pure def lawANoticeNoAppOpensIsNeverShown(app: NoticeApp): bool = agentNoticeShown(app) iff app != NoticeForNoApp
 ```
 
 ### A tap opens what its notice is about only when the phone showed that notice for the account signed in now
