@@ -1,10 +1,11 @@
 // spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/session.md, "Story: Sign out"; spec/app/account/session.md, "Story: Renew my sign-in"; spec/app/account/session.md, "Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use"
 import { Banner, Button, Card, CardTitle, ConfirmDialog, ListRow, Spinner, StatusDot, Tabs, TabsContent, TabsList, TabsTrigger } from "@repo/ui";
 import { Cpu } from "lucide-react";
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { renewOffered, type Trouble as SessionTrouble } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
+import { type AccountPanelTab, giveAccountSection } from "../assistant/account-context.ts";
 import { type AiMode, iosOnDeviceEngine, isIOS } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
@@ -63,10 +64,21 @@ export function AccountPanel({
   const tabsListRef = useRef<HTMLDivElement | null>(null);
   const onIOS = isIOS();
   const iosAiSummary = useIosLiveAiSummary(shelf.aiMode === "cloud" && shelf.providerMode === "CloudAi");
-  const [tab, setTab] = useState(onIOS ? "provider" : "overview");
+  const [tab, setTab] = useState<AccountPanelTab>(onIOS ? "provider" : "overview");
 
   const sesState = session.state;
   const sigState = signIn.state;
+  const signingIn = Boolean(sigState && sigState.step !== "Closed");
+  // spec/app/assistant/context.md, "An open Account panel reports its fixed section and tab name, and never while signing in"
+  const reportMount = useCallback((element: HTMLDivElement | null) => {
+    if (!element) return;
+    return () => {
+      giveAccountSection(undefined);
+    };
+  }, []);
+  const reportSection = useCallback((element: HTMLDivElement | null) => {
+    if (element) giveAccountSection({ tab, signingIn });
+  }, [tab, signingIn]);
   const known = sesState?.known === true;
   const signedIn = known && sesState.account > 0;
   const signingOut = sesState?.work === "Leaving" || sesState?.work === "Removing";
@@ -76,7 +88,10 @@ export function AccountPanel({
   const beginEvent = { type: "begin", origin: "ByOwner" } as const;
   const sessionDotStatus = signingOut || savingSignIn || !known ? "busy" : signedIn ? "ok" : "off";
   const sessionDotLabel = signingOut ? "Signing out" : savingSignIn ? "Saving sign-in" : signedIn ? "Signed in" : known ? "Signed out" : "Checking sign-in";
+  const isAccountTab = (value: string): value is AccountPanelTab =>
+    value === "overview" || value === "billing" || value === "provider" || value === "google";
   const chooseTab = (next: string) => {
+    if (!isAccountTab(next)) return;
     setTab(next);
     if (!onIOS) {
       tabsListRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
@@ -86,7 +101,8 @@ export function AccountPanel({
   };
 
   return (
-    <div className="min-h-[min(65dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(73)))] space-y-3 overflow-y-auto">
+    <div ref={reportMount} className="min-h-[min(65dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(73)))] overflow-y-auto">
+      <div ref={reportSection} className="space-y-3">
       {!onIOS || profile.tag === "Read" ? <VerifiedProfileSummary profile={profile} /> : null}
 
       {sesState && sesState.notice === "SignedOut" ? (
@@ -127,7 +143,7 @@ export function AccountPanel({
         </Banner>
       ) : null}
 
-      {sigState && sigState.step !== "Closed" ? (
+      {signingIn ? (
         <SignInView runtime={runtime} />
       ) : (
         <Tabs
@@ -231,6 +247,7 @@ export function AccountPanel({
       >
         Removes saved Alpha Cloud sign-in.
       </ConfirmDialog>
+      </div>
     </div>
   );
 }

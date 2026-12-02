@@ -2,6 +2,7 @@
 import type { TurnResult } from "@elizaos/agent"
 import * as Conversation from "../../gen/app__assistant.effect.vibe"
 import * as ClockView from "../../gen/app__clock.effect.vibe"
+import * as Pages from "../../gen/app__settings.effect.vibe"
 import { screenViews } from "../../gen/app__assistant.effect.vibe"
 import { resent } from "../../gen/app__assistant__context.effect.vibe"
 import type { Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe"
@@ -75,10 +76,23 @@ const homeViewId = "home"
 /** The Clock tab each of Clock's tab views opens on, by the id the launch declares it by (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"). */
 const clockTabs: ReadonlyMap<string, ClockView.Tab> = new Map([["world", "World"], ["alarms", "Alarms"], ["timers", "Timers"], ["stopwatch", "Stopwatch"]])
 
-/** The place an agent's view id names: Home by its id, Clock for one of its tabs, else the app of the same name, compared without its case, as the shell's own events name views. */
+/** The addressable Settings section each Settings section view opens on (spec/app/settings/index.md, "A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent"). */
+const settingsSections: ReadonlyMap<string, Pages.Page> = new Map([
+  ["general", "General"],
+  ["display", "Display"],
+  ["sound", "Sound"],
+  ["notifications", "Notifications"],
+  ["battery", "Battery"],
+  ["privacy", "Privacy"],
+  ["permissions", "Permissions"],
+])
+
+/** The place an agent's view id names: Home by its id, Clock for one of its tabs, Settings for one of its addressable sections, else the app of the same name, compared without its case, as the shell's own events name views. */
 function viewPlace(viewId: string): Place | undefined {
-  if (viewId.toLowerCase() === homeViewId) return "Home"
-  if (clockTabs.has(viewId.toLowerCase())) return "Clock"
+  const lowered = viewId.toLowerCase()
+  if (lowered === homeViewId) return "Home"
+  if (clockTabs.has(lowered)) return "Clock"
+  if (settingsSections.has(lowered)) return "Settings"
   const opened = parseEvent({ type: "openView", view: `${viewId.charAt(0).toUpperCase()}${viewId.slice(1).toLowerCase()}` })
   return opened?.type === "openView" ? opened.view : undefined
 }
@@ -114,7 +128,10 @@ export service Views {
 // spec/app/assistant/index.md, "A turn tells the agent the views this screen can show, so a reply never promises one it cannot open"
 /** The ids the agent declares the views of a shell that is or is not an image, and does or does not admit Contacts, by. */
 export function screenViewIds(image: boolean, contacts: boolean): readonly string[] {
-  return [homeViewId, ...screenViews(image, contacts).flatMap((view) => view === "Clock" ? ["clock", ...clockTabs.keys()] : [view.toLowerCase()])]
+  return [homeViewId, ...screenViews(image, contacts).flatMap((view) =>
+    view === "Clock" ? ["clock", ...clockTabs.keys()]
+      : view === "Settings" ? ["settings", ...settingsSections.keys()]
+      : [view.toLowerCase()])]
 }
 
 export const handoffs = Layer.effect(Views, effect {
@@ -297,17 +314,27 @@ effect function carriedOut<R>(held: Held, front: boolean!!R) {
 }
 
 // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"; spec/app/assistant/index.md, "A complete reply may take the owner Home, once, as it may open a view"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/notes/index.md, "The agent opens the one note the owner named, as the list last read it, once for the owner's current request, and is told whether it opened"
-/** Bring `handoff`'s place to the front as `front` does and, for one of Clock's tabs, show that tab; whether the view the handoff names shows. A sheet open over Clock keeps its tab. */
+/** Bring `handoff`'s place to the front as `front` does and, for one of Clock's tabs or Settings' addressable sections, show that subview; whether the view the handoff names shows. A sheet open over Clock keeps its tab. */
 effect function inTab<R>(handoff: Handoff, front: boolean!!R) {
   if (!(try front)) return false
-  const tab = clockTabs.get(handoff.navigationBinding.viewId.toLowerCase())
-  if (tab === undefined) return true
-  const view = Context.getOption(try Effect.context<never>(), ClockView.Machine)
-  if (Option.isNone(view)) return false
-  const shown = try view.value.get()
-  if (shown.tab === tab) return true
-  if (!ClockView.canSelectTab(shown, tab)) return false
-  return try contained(view.value.send({ type: "selectTab", tab }), "showing the Clock tab a reply named")
+  const viewId = handoff.navigationBinding.viewId.toLowerCase()
+  const tab = clockTabs.get(viewId)
+  if (tab !== undefined) {
+    const view = Context.getOption(try Effect.context<never>(), ClockView.Machine)
+    if (Option.isNone(view)) return false
+    const shown = try view.value.get()
+    if (shown.tab === tab) return true
+    if (!ClockView.canSelectTab(shown, tab)) return false
+    return try contained(view.value.send({ type: "selectTab", tab }), "showing the Clock tab a reply named")
+  }
+  const section = settingsSections.get(viewId)
+  if (section === undefined) return true
+  const settings = Context.getOption(try Effect.context<never>(), Pages.Machine)
+  if (Option.isNone(settings)) return false
+  const shown = try settings.value.get()
+  if (shown.page === section) return true
+  if (!Pages.canOpenSection(shown, section)) return false
+  return try contained(settings.value.send({ type: "openSection", page: section }), "showing the Settings section a reply named")
 }
 
 /** Carry out the view the complete reply of `ticket` prepared for this screen, if Alpha has that view or it is Home. */

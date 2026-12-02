@@ -6,6 +6,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { filterLabel } from "@elizaos/plugin-files-client"
 import { PHONE_WORKFLOW_CALENDAR_ANCHOR_PROTOCOL, type PhoneDeviceTarget, type WorkflowDeviceBinding, parseWorkflowBinding } from "@elizaos/plugin-workflow-client"
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe"
+import { pageReviewChoice } from "../../gen/app__assistant__cards.effect.vibe"
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe"
 import { Machine as Messages } from "../../gen/app__messages.effect.vibe"
 import { Machine as Shell, type Detent, type View, agentOpenView, canAgentOpenFilesFrom, showing } from "../../gen/app__shell.effect.vibe"
@@ -423,6 +424,8 @@ export interface MediaCard {
   readonly notice?: string
   /** The typed reply that offered this card for review. */
   readonly offeredBy?: OfferedBy
+  /** The owner asked for this same page again while its review card was already waiting for a tap on Open. */
+  readonly reasked?: boolean
 }
 
 /** The reply that offered a review card, and whether offering that one review was all the reply did. */
@@ -582,6 +585,16 @@ function composeDetails(value: Extract<DeviceOperation, { type: "sms_compose" }>
 function pageWords(url: string): string {
   const parsed = URL.parse(url)
   return parsed === null ? url : `${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}${parsed.search}`
+}
+
+/** Whether two browser URLs name the same page, ignoring host case, a leading `www.`, and a root trailing slash. */
+export function sameBrowserPage(left: string, right: string): boolean {
+  const a = URL.parse(left)
+  const b = URL.parse(right)
+  if (a === null || b === null) return left.trim() === right.trim()
+  const host = (parsed: URL) => parsed.hostname.toLowerCase().replace(/^www\./, "")
+  const path = (parsed: URL) => parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/, "")
+  return a.protocol === b.protocol && host(a) === host(b) && a.port === b.port && path(a) === path(b) && a.search === b.search
 }
 
 const photoFields = "Shares only each item’s identity, revision, kind, date taken and size in pixels."
@@ -1182,7 +1195,31 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
     }, { concurrency: 4 })
     if (spoken !== undefined && (!(try enrollmentIsCurrent(opened)) || !isLatest(opened) ||
       !(try spoken.current) || !(try reviewContext(revision, view)))) return []
-    const visible = visibleCards(cards, currentReview && isLatest(opened) && (try reviewContext(revision, view)))
+    const rawVisible = visibleCards(cards, currentReview && isLatest(opened) && (try reviewContext(revision, view)))
+    // spec/app/assistant/cards.md, "At most one pending open-page review waits in a conversation, and asking for the same page again keeps its card"
+    const board = Option.getOrUndefined(try Effect.serviceOption(Talk))?.board
+    const visible = rawVisible.reduce<MediaCard[]>((kept, card) => {
+      if (card.operation.type !== "browser_navigate") return [...kept, card]
+      const pageUrl = card.operation.url
+      const currentMedia = board?.snapshot().media ?? []
+      const existing = currentMedia.find((held) =>
+        held.conversation === conversation && held.revision === revision && held.expiresAt > at
+        && held.operation.type === "browser_navigate" && sameBrowserPage(held.operation.url, pageUrl))
+      if (existing !== undefined && pageReviewChoice(true, existing.decision === "Deciding", true) === "ReusePageCard") {
+        const updated: MediaCard = existing.reasked ? existing : { ...existing, reasked: true }
+        if (board !== undefined && updated !== existing) {
+          board.change({ media: currentMedia.map((one) => one === existing ? updated : one) })
+        }
+        return kept.some((one) => one.id === updated.id && one.digest === updated.digest) ? kept : [...kept, updated]
+      }
+      const earlier = kept.find((one) => one.decision !== "Deciding" && one.operation.type === "browser_navigate")
+      if (earlier !== undefined && earlier.operation.type === "browser_navigate") {
+        const choice = pageReviewChoice(true, false, sameBrowserPage(earlier.operation.url, pageUrl))
+        if (choice === "ReusePageCard") return kept
+        return [...kept.filter((one) => one !== earlier), card]
+      }
+      return [...kept, card]
+    }, [])
     const owner = spoken === undefined ? reply.directFiles : undefined
     if (owner === undefined || !(try owner.current)) return visible
     const directs = visible.filter((card) => answer.some((proposal) =>

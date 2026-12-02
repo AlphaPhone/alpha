@@ -691,4 +691,42 @@ describe("Ask Alpha dock", () => {
     await expect.element(page.getByText("You said: Fresh compact check")).toBeInTheDocument();
     expect(log.scrollTop).toBe(0);
   });
+
+  // spec/app/assistant/chats.md, "The conversation keeps its newest message in view until the owner scrolls up from it"
+  it("Reopen keeps latest message or scrolled-up place", async () => {
+    const { runtime } = await openPhoneChat(
+      Array.from({ length: 14 }, (_, at) => ({
+        id: `m-${at + 1}`,
+        role: at % 2 === 0 ? "user" as const : "assistant" as const,
+        text: `Reopen scroll line ${at + 1}: long enough to wrap across two lines in a narrow mobile sheet.`,
+      })),
+    );
+    const section = page.getByRole("region", { name: "Ask Alpha" }).element();
+    const log = section.querySelector<HTMLElement>("[role='log']");
+    if (!log) throw new Error("The conversation is missing");
+    await settled(section);
+    const fromEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight;
+    await expect.poll(fromEnd).toBeLessThan(4);
+
+    await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "goBack" })));
+    await expect.poll(() => section.getAttribute("data-alpha-detent")).toBe("bar");
+    await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "raise", detent: "Sheet" })));
+    await expect.poll(() => section.getAttribute("data-alpha-detent")).toBe("sheet");
+    await settled(section);
+    await expect.poll(fromEnd).toBeLessThan(4);
+
+    const mid = Math.max(100, Math.round(log.scrollTop / 2));
+    const scrolled = new Promise<void>((done) => log.addEventListener("scroll", () => done(), { once: true }));
+    log.scrollTop = mid;
+    await scrolled;
+    await expect.poll(fromEnd).toBeGreaterThan(80);
+    const keptTop = log.scrollTop;
+
+    await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "goBack" })));
+    await expect.poll(() => section.getAttribute("data-alpha-detent")).toBe("bar");
+    await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "raise", detent: "Sheet" })));
+    await expect.poll(() => section.getAttribute("data-alpha-detent")).toBe("sheet");
+    await settled(section);
+    await expect.poll(() => Math.abs(log.scrollTop - keptTop)).toBeLessThan(4);
+  });
 });

@@ -3,6 +3,7 @@ import type { ClientMessageId, ConversationRecord } from "@elizaos/agent"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import type { Binding } from "../../gen/app__assistant__composer.effect.vibe"
 import { sameArchiveAuthority, type ArchiveAuthority } from "../../gen/app__assistant__attachments.effect.vibe"
+import { pageReviewChoice } from "../../gen/app__assistant__cards.effect.vibe"
 import * as Chats from "../../gen/app__assistant__chats.effect.vibe"
 import type { MediaCard, MediaNote } from "./media-review.vibe"
 import type { CutOff, Failure, Fix } from "../../gen/app__assistant__reply.ts"
@@ -293,6 +294,20 @@ module pure {
 }
 import { unkept } from pure
 
+// spec/app/assistant/cards.md, "At most one pending open-page review waits in a conversation, and asking for the same page again keeps its card"
+function singlePendingPagePerChat(media: ReadonlyArray<MediaCard>): ReadonlyArray<MediaCard> {
+  const latestPage = new Map<number, number>()
+  for (let at = 0; at < media.length; at += 1) {
+    const card = media[at]
+    if (card !== undefined && card.decision !== "Deciding" && card.operation.type === "browser_navigate") latestPage.set(card.conversation, at)
+  }
+  return media.filter((card, at) => {
+    if (card.decision === "Deciding" || card.operation.type !== "browser_navigate") return true
+    const newest = latestPage.get(card.conversation)
+    return newest === undefined || newest === at || pageReviewChoice(true, false, false) !== "ReplacePageCard"
+  })
+}
+
 function emptySeen(titles: ReadonlyMap<number, string> = new Map(), emailDrafts: ReadonlyArray<EmailDraftOffer> = []): Seen {
   return {
     pages: new Map(), reply: "", replyUntold: [], label: "", failure: undefined, typed: "", files: [],
@@ -385,7 +400,7 @@ export const talk = Layer.effect(Talk, effect {
     change: (patch) => {
       const previous = seen.recordingSummary
       const previousDrafts = seen.emailDrafts
-      seen = { ...seen, ...patch }
+      seen = { ...seen, ...patch, ...(patch.media === undefined ? {} : { media: singlePendingPagePerChat(patch.media) }) }
       if (previewOrigin?.preview !== seen.preview) previewOrigin = undefined
       if (previous !== undefined && previous !== seen.recordingSummary) runFork(previous.runtime.disposeEffect)
       if (patch.emailDrafts !== undefined && patch.emailDrafts !== previousDrafts && draftsStoreKey !== undefined) {
