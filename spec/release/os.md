@@ -6,7 +6,9 @@ enrolment is staged on the image and stays off until every gate passes. The
 channel is pinned to one manifest, its download hosts, one product and
 device, and one set of certificates; it never downgrades, never rotates the
 platform or AVB keys, and never wipes data. Until enrolment is on, the
-release owner updates an image by hand, and four drills prove recovery.
+release owner updates an image by hand, and four drills prove recovery. The
+drills and enrolment gate only the image's own updater: every production
+signing is published to the OS channel automatically.
 
 ## Story: Enrol the image's updater
 
@@ -397,10 +399,11 @@ pure def lawAWipingUpdateIsNeverKept(signed: OsSigned): bool = signed.wipes impl
 
 ## Story: Publish a signed OS update
 
-> As the release owner, I want a signed OS update published to the OS channel
-> only after its immutable archive verifies anonymously for size, digest,
-> enrolled release certificate, target identity and monotonic build time, so
-> that phones on the channel never see a broken, wiping or downgrading manifest.
+> As the release owner, I want every production-signed OS update published to
+> the OS channel without waiting on me, and only after its immutable archive
+> verifies anonymously for size, digest, enrolled release certificate, target
+> identity and monotonic build time, so that phones on the channel never see a
+> broken, wiping or downgrading manifest.
 
 ### The OS channel lives on Alpha's repository, AlphaPhone/alpha, under os-pilot, and keeps archives of its earlier repository names valid
 
@@ -466,8 +469,9 @@ pure def observeOsPointer(s: Os, observedTimestamp: int): Os =
 
 ### An admitted OS archive is uploaded immutably above the channel's current timestamp; an existing object of the same name is reused, never overwritten
 
-Both standalone and combined releases publish the entire signed OTA as one
-GitHub asset. At 2 GiB or larger, publication stops before uploading anything
+A production signing is uploaded as soon as it is signed: no recovery drill,
+known-good record or enrolment stands in front of it. Both standalone and
+combined releases publish the entire signed OTA as one GitHub asset. At 2 GiB or larger, publication stops before uploading anything
 or changing the public OS manifest. Factory image parts belong to the
 versioned download page. The phone still admits OS manifests up to 12 GiB.
 
