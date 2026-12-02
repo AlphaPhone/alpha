@@ -34,8 +34,8 @@ export function BrowserFrames({ alpha, preview }: { alpha: Alpha; preview?: Desk
       transform: `scale(${1 / preview.scale})`,
     } : { left: position.x, top: position.y, width: position.width, height: position.height });
     return (
-      <section key={id} hidden={position === undefined} inert={position === undefined || position.covered}
-        data-alpha-browser-frame={position?.covered ? "covered" : ""} className="fixed flex flex-col overflow-hidden bg-background"
+      <section key={id} hidden={position === undefined} inert={position === undefined || position.below}
+        data-alpha-browser-frame="" className={cn("fixed flex flex-col overflow-hidden bg-background", position?.below && "z-below")}
         style={style}>
         {privateTab
           ? <button type="button" className={linkClass} disabled={status !== undefined} onClick={() => void reviewPrivateFrame(alpha, request)}>{linkContent}</button>

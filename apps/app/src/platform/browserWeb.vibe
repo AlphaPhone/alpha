@@ -14,12 +14,13 @@ module frames {
   }
 
   export type FramePlacement = {
-    readonly covered: boolean
     readonly id: string
     readonly x: number
     readonly y: number
     readonly width: number
     readonly height: number
+    /** Whether the frame is drawn below Alpha, all of it Alpha's to touch, as while the menu covers the page. */
+    readonly below: boolean
   }
 
   export type FrameEvent = { readonly kind: "framed" | "frameBlocked"; readonly request: FrameRequest }
@@ -146,8 +147,8 @@ module frames {
     present(placement: FramePlacement | null): void {
       const previous = this.placement
       if (previous === placement || (previous !== null && placement !== null
-        && previous.id === placement.id && previous.covered === placement.covered && previous.x === placement.x && previous.y === placement.y
-        && previous.width === placement.width && previous.height === placement.height)) return
+        && previous.id === placement.id && previous.x === placement.x && previous.y === placement.y
+        && previous.width === placement.width && previous.height === placement.height && previous.below === placement.below)) return
       this.placement = placement
       this.publish()
     }
