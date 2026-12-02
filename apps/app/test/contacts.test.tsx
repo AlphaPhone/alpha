@@ -451,6 +451,14 @@ describe("Contacts on an Alpha image", () => {
     await drawn(() => changing);
     expect(answered).toEqual({ kind: "applied", result: { kind: "contact-write", status: "saved" } });
     expect(world.telephony.people.find((one) => one.phoneNumbers.some((phone) => phone.number === "+14155550177"))?.emailAddresses.map((email) => email.address)).toEqual(["maya@example.com"]);
+
+    let authorized = true;
+    const deleting = alpha.runtime.runPromise(contactAction({ type: "contact_delete", query: "5550177" }, async () => authorized));
+    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Shown" && s.ask === "DeleteContact");
+    authorized = false;
+    await press("Delete Maya Chen");
+    await expect(deleting).resolves.toEqual({ kind: "refused", code: "DEVICE_NOT_DISPATCHED", result: { kind: "contact-write", status: "cancelled" } });
+    expect(world.telephony.people.some((one) => one.phoneNumbers.some(({ number }) => number === "+14155550177"))).toBe(true);
   });
 
   it("Let the agent read what I have open, and draft a reply that never sends (spec/app/contacts/agent.md, \"Story: Let the agent read what I have open\"; spec/app/messages/composer.md, \"Story: Let Alpha suggest a draft\")", async () => {

@@ -1,13 +1,13 @@
 // spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"
 import { NOT_DISPATCHED } from "@elizaos/agent"
 import { type DeviceOperation, type OperationResultOf, readResult } from "@elizaos/agent"
-import type { PhoneNumber } from "@elizaos/os-bridges"
+import type { MessageCursor, MessageRow, PhoneNumber, ThreadCursor, ThreadRow } from "@elizaos/os-bridges"
 import { Device } from "../platform/index.vibe"
 import { type Telephony, namesOf, telephony } from "../platform/index.vibe"
 import { namedNumber } from "./agent.vibe"
 import { titleOf } from "./messages.vibe"
 import { localMinute } from "../comms/index.vibe"
-import { askedTexts, askedThreads, sharedParticipant, soleNumber, windowStart } from "./recent-texts.ts"
+import { askedTexts, askedThreads, maxSharedConversations, maxSharedTexts, sharedParticipant, soleNumber, windowStart } from "./recent-texts.ts"
 
 type RecentTexts = Extract<DeviceOperation, { type: "messages_read_recent" }>
 type Shared = Extract<OperationResultOf<"messages_read_recent">, { status: "read" }>
@@ -15,6 +15,34 @@ type Shared = Extract<OperationResultOf<"messages_read_recent">, { status: "read
 const refused = { kind: "refused", code: NOT_DISPATCHED } as const
 /** Leave room for metadata in the native journal's 64 KiB entry. */
 const maxWireBytes = 40 * 1024
+const maxReadPages = 8
+
+interface Page<Row, Cursor> {
+  readonly rows: readonly Row[]
+  readonly next: Cursor | null
+}
+
+/** Read only while the request holds and the cursor can still supply relevant rows. */
+effect function readPages<Row extends { readonly id: string; readonly date: number }, Cursor>(
+  read: (cursor: Cursor | undefined) => (Page<Row, Cursor> | undefined)!!Telephony, current: boolean!!,
+  since: number | undefined, now: number, enough: (rows: readonly Row[]) => boolean,
+): ({ readonly rows: readonly Row[]; readonly more: boolean } | undefined)!!Telephony {
+  const rows = new Map<string, Row>()
+  const seen = new Set<Cursor>()
+  let cursor: Cursor | undefined
+  for (let count = 0; count < maxReadPages; count += 1) {
+    if (!(try current)) return undefined
+    const page = try read(cursor)
+    if (page === undefined) return undefined
+    for (const row of page.rows) if (row.date <= now && (since === undefined || row.date >= since)) rows.set(row.id, row)
+    const collected = [...rows.values()]
+    if (page.next === null || (since !== undefined && page.rows.some((row) => row.date < since))) return { rows: collected, more: false }
+    if (enough(collected) || seen.has(page.next)) return { rows: collected, more: true }
+    seen.add(page.next)
+    cursor = page.next
+  }
+  return { rows: [...rows.values()], more: true }
+}
 
 function answered(operation: RecentTexts, raw: unknown): unknown {
   const result = readResult<"messages_read_recent">(operation, raw)
@@ -31,6 +59,7 @@ export effect function readRecentTexts(operation: RecentTexts, current: () => Pr
   let only: PhoneNumber | undefined
   if (operation.person !== undefined) {
     const found = try namedNumber(operation.person.trim())
+    if (!(try live)) return refused
     if ("status" in found) return answered(operation, { kind: "messages-recent", status: found.status })
     only = found.number
   }
@@ -38,18 +67,26 @@ export effect function readRecentTexts(operation: RecentTexts, current: () => Pr
   const now = try Clock.currentTimeMillis
   const since = windowStart(operation.window, now)
   const unreadOnly = operation.unreadOnly === true
-  const page = telephony("recent conversations", (client) => client.messages.threadPage()) catch () => undefined
-  if (page === undefined || !(try live)) return refused
   const sole = person === undefined ? undefined : (addresses: ReadonlyArray<string>) => soleNumber(addresses, person)
-  const asked = askedThreads(page.rows, page.next !== null, since, unreadOnly, sole)
+  const pages = try readPages<ThreadRow, ThreadCursor>(effect (cursor) => {
+    return telephony("recent conversations", (client) => client.messages.threadPage(cursor)) catch () => undefined
+  }, live, since, now, (rows) => askedThreads(rows, false, since, unreadOnly, sole).threads.length === maxSharedConversations)
+  if (pages === undefined || !(try live)) return refused
+  const asked = askedThreads(pages.rows, pages.more, since, unreadOnly, sole)
   const names = try namesOf("messages", asked.threads.flatMap((thread) => thread.addresses))
   const conversations: Shared["conversations"][number][] = []
   let more = asked.more
   let remaining = maxWireBytes
   for (const thread of asked.threads) {
-    const read = telephony("recent texts", (client) => client.messages.messagePage(thread.id)) catch () => undefined
+    if (remaining === 0) {
+      more = true
+      break
+    }
+    const read = try readPages<MessageRow, MessageCursor>(effect (cursor) => {
+      return telephony("recent texts", (client) => client.messages.messagePage(thread.id, cursor)) catch () => undefined
+    }, live, since, now, (rows) => askedTexts(rows, false, since, unreadOnly, remaining).texts.length === maxSharedTexts)
     if (read === undefined) return refused
-    const found = askedTexts(read.rows, read.next !== null, since, unreadOnly, remaining)
+    const found = askedTexts(read.rows, read.more, since, unreadOnly, remaining)
     remaining -= found.bytes
     if (found.texts.length === 0) {
       more ||= found.more
@@ -57,6 +94,7 @@ export effect function readRecentTexts(operation: RecentTexts, current: () => Pr
     }
     conversations.push({ participant: sharedParticipant(titleOf(thread.addresses, names)), texts: found.texts, more: found.more })
   }
-  if (!(try live)) return refused
+  const currentStatus = telephony("recent texts permission", (client) => client.messages.status()) catch () => undefined
+  if (currentStatus?.permissions.sms !== "granted" || !(try live)) return refused
   return answered(operation, { kind: "messages-recent", status: "read", now: localMinute(now), since: since === undefined ? null : localMinute(since), conversations, more })
 }

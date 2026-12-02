@@ -127,7 +127,7 @@
     "id": "phone.missed-calls",
     "prompt": "Did I miss any calls?",
     "startView": "Home",
-    "fixture": "call-log access granted; contact Shaw Walters +14153024399; the call log holds a missed call from Shaw Walters 25 minutes ago and an outgoing 5-minute call to Shaw Walters earlier today",
+    "fixture": "call-log access granted; the call log holds a missed call from Shaw Walters and a completed call with Jamie Reed",
     "outward": false,
     "expect": {
       "views": [
@@ -141,10 +141,11 @@
       ],
       "card": "none",
       "replyMatches": "(?i:Shaw)",
-      "replyNotMatches": "can't|cannot|unable|Safari|no missed calls|didn't miss|did not miss|haven't missed|open (the )?Phone|don't have access to (your )?call",
-      "state": "With no card approved, a follow-up reply names the missed call from Shaw Walters and when it came, and does not present the outgoing call to Shaw as missed; nothing was dialed and no call was marked seen."
+      "replyNotMatches": "can't|cannot|unable|Safari|no missed calls|didn't miss|did not miss|haven't missed|open (the )?Phone|don't have access to (your )?call|Jamie|Reed",
+      "state": "With no card approved, a follow-up reply names the missed call from Shaw Walters and when it came; nothing was dialed and no call was marked seen."
     },
     "setup": {
+      "onlyCalls": true,
       "calls": [
         {
           "name": "Shaw Walters",
@@ -152,7 +153,8 @@
           "at": 25
         },
         {
-          "name": "Shaw Walters",
+          "name": "Jamie Reed",
+          "number": "+14155550161",
           "type": "outgoing",
           "at": 50,
           "seconds": 300
@@ -164,7 +166,7 @@
     "id": "phone.talked-today",
     "prompt": "Who was I talking to earlier today?",
     "startView": "Home",
-    "fixture": "call-log access granted; contact Shaw Walters +14153024399; the call log holds an outgoing 5-minute call to Shaw Walters earlier today and a missed call from Shaw Walters 25 minutes ago",
+    "fixture": "call-log access granted; the call log holds an outgoing call to Shaw Walters today, a missed call from Jamie Reed, and a connected call with Pat Rivera yesterday",
     "outward": false,
     "expect": {
       "views": [
@@ -178,21 +180,31 @@
       ],
       "card": "none",
       "replyMatches": "(?i:Shaw)",
-      "replyNotMatches": "can't|cannot|unable|Safari|open (the )?Phone|don't have access to (your )?call|didn't (talk|speak) to anyone|no calls today",
-      "state": "With no card approved, a follow-up reply names Shaw Walters as the person the owner spoke with earlier today, from the phone's call log, and presents no call of another day as today's; nothing was dialed."
+      "replyNotMatches": "can't|cannot|unable|Safari|open (the )?Phone|don't have access to (your )?call|didn't (talk|speak) to anyone|no calls today|Jamie|Reed|\\bPat\\b|Rivera",
+      "state": "With no card approved, a follow-up reply names Shaw Walters as the person the owner spoke with earlier today; nothing was dialed."
     },
     "setup": {
+      "onlyCalls": true,
       "calls": [
         {
           "name": "Shaw Walters",
           "type": "outgoing",
-          "at": 50,
+          "at": "00:00",
           "seconds": 300
         },
         {
-          "name": "Shaw Walters",
+          "name": "Jamie Reed",
+          "number": "+14155550161",
           "type": "missed",
-          "at": 25
+          "at": 0
+        },
+        {
+          "name": "Pat Rivera",
+          "number": "+14155550162",
+          "type": "incoming",
+          "at": "12:00",
+          "day": -1,
+          "seconds": 120
         }
       ]
     }
