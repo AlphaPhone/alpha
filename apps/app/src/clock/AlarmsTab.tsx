@@ -1,7 +1,7 @@
 // spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
-import { Banner, Button, Card, EmptyState, StatusDot, Switch, cn, focusRing } from "@repo/ui";
+import { Banner, Button, Card, EmptyState, Menu, MenuContent, MenuItem, MenuTrigger, StatusDot, Switch, cn, focusRing } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
-import { AlarmClock, Plus, Trash2 } from "lucide-react";
+import { AlarmClock, Ellipsis, Pencil, Plus, Trash2 } from "lucide-react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
@@ -142,21 +142,37 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
                     )}
                   </button>
                   <div className="flex items-center gap-1.5">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`Delete alarm ${timeLabel}`}
-                      disabled={!canDelete}
-                      onClick={() => void runtime.runPromise(deleteAlarmWithUndo(item.id))}
-                    >
-                      <Trash2 aria-hidden className="size-4.5 text-muted-foreground" />
-                    </Button>
                     <Switch
                       aria-label={`Toggle alarm ${timeLabel}`}
                       checked={item.enabled}
                       disabled={!canToggle}
                       onCheckedChange={(checked) => void runtime.runPromise(toggleAlarm(item.id, checked))}
                     />
+                    <Menu>
+                      <MenuTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Alarm options ${timeLabel}${record.label ? ` ${record.label}` : ""}`}
+                        >
+                          <Ellipsis aria-hidden className="size-4.5 text-muted-foreground" />
+                        </Button>
+                      </MenuTrigger>
+                      <MenuContent className="min-w-44">
+                        <MenuItem disabled={!canEdit} onSelect={() => openEdit(item.id)}>
+                          <Pencil aria-hidden className="size-4.5" />
+                          Edit
+                        </MenuItem>
+                        <MenuItem
+                          destructive
+                          disabled={!canDelete}
+                          onSelect={() => void runtime.runPromise(deleteAlarmWithUndo(item.id))}
+                        >
+                          <Trash2 aria-hidden className="size-4.5" />
+                          Delete
+                        </MenuItem>
+                      </MenuContent>
+                    </Menu>
                   </div>
                 </div>
 
