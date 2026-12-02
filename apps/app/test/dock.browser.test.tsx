@@ -441,15 +441,38 @@ describe("Ask Alpha dock", () => {
     expect(drawn.filter(({ opacity, v119 }) => Math.abs(opacity - v119) > 0.02)).toEqual([]);
 
     const released = header();
-    finger("pointerup", y + by);
     const falling: { top: number; seen: number }[] = [];
-    for (const until = performance.now() + 700; performance.now() < until; await pause(8)) {
-      const fading = document.querySelector("[data-alpha-ghost] [data-alpha-chat-header]");
-      if (fading) falling.push({ top: Math.round(fading.getBoundingClientRect().top), seen: seen(fading) });
+    const placed = new MutationObserver(() => {
+      const ghost = document.querySelector("[data-alpha-ghost]");
+      const fading = ghost?.querySelector("[data-alpha-chat-header]");
+      if (!ghost || !fading) return;
+      placed.disconnect();
+      const motions = [...ghost.getAnimations(), ...fading.getAnimations()];
+      for (const motion of motions) motion.pause();
+      try {
+        const end = Math.max(...motions.map((motion) => Number(motion.effect?.getComputedTiming().endTime ?? 0)));
+        for (let elapsed = 0; elapsed <= Math.min(end, 700); elapsed += 8) {
+          for (const motion of motions) motion.currentTime = elapsed;
+          falling.push({ top: Math.round(fading.getBoundingClientRect().top), seen: seen(fading) });
+        }
+      } finally {
+        for (const motion of motions) {
+          motion.currentTime = 0;
+          motion.play();
+        }
+      }
+    });
+    placed.observe(document.body, { childList: true, subtree: true });
+    try {
+      finger("pointerup", y + by);
+      await shellReaches(runtime, (s) => s.assistant === "Bar");
+      await expect.poll(() => falling.length).toBeGreaterThan(0);
+    } finally {
+      placed.disconnect();
     }
-    await shellReaches(runtime, (s) => s.assistant === "Bar");
-    expect(falling.length).toBeGreaterThan(0);
     expect(falling.some(({ top, seen }) => seen > 0.1 && top >= released + 80)).toBe(true);
+    await expect.poll(() => document.querySelector("[data-alpha-ghost]")).toBeNull();
+    expect(section()?.getAttribute("data-alpha-detent")).toBe("bar");
   });
 
   // spec/app/assistant/dock.md, "A press does one thing: a tap is never also a drag, and a late click never taps"

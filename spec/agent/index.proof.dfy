@@ -186,6 +186,36 @@ lemma MessagingNotNative(route: Route)
   if i < 12 { MessagingNotNativeA(i); } else { MessagingNotNativeB(i); }
 }
 
+lemma TelegramNotNativeA(i: int)
+  requires 0 <= i < 12
+  ensures pageRoutesTelegram[i] !in nativeSpeechRoutes
+  ensures pageRoutesTelegram[i] !in nativeControlRoutes
+{
+  if i == 0 { NotNativeSpeechOrControl(pageRoutesTelegram[0]); } else if i == 1 { NotNativeSpeechOrControl(pageRoutesTelegram[1]); } else if i == 2 { NotNativeSpeechOrControl(pageRoutesTelegram[2]); } else if i == 3 { NotNativeSpeechOrControl(pageRoutesTelegram[3]); } else if i == 4 { NotNativeSpeechOrControl(pageRoutesTelegram[4]); }
+  else if i == 5 { NotNativeSpeechOrControl(pageRoutesTelegram[5]); } else if i == 6 { NotNativeSpeechOrControl(pageRoutesTelegram[6]); } else if i == 7 { NotNativeSpeechOrControl(pageRoutesTelegram[7]); } else if i == 8 { NotNativeSpeechOrControl(pageRoutesTelegram[8]); } else if i == 9 { NotNativeSpeechOrControl(pageRoutesTelegram[9]); }
+  else if i == 10 { NotNativeSpeechOrControl(pageRoutesTelegram[10]); } else { NotNativeSpeechOrControl(pageRoutesTelegram[11]); }
+}
+
+lemma TelegramNotNativeB(i: int)
+  requires 12 <= i < 22
+  ensures pageRoutesTelegram[i] !in nativeSpeechRoutes
+  ensures pageRoutesTelegram[i] !in nativeControlRoutes
+{
+  if i == 12 { NotNativeSpeechOrControl(pageRoutesTelegram[12]); } else if i == 13 { NotNativeSpeechOrControl(pageRoutesTelegram[13]); } else if i == 14 { NotNativeSpeechOrControl(pageRoutesTelegram[14]); } else if i == 15 { NotNativeSpeechOrControl(pageRoutesTelegram[15]); } else if i == 16 { NotNativeSpeechOrControl(pageRoutesTelegram[16]); }
+  else if i == 17 { NotNativeSpeechOrControl(pageRoutesTelegram[17]); } else if i == 18 { NotNativeSpeechOrControl(pageRoutesTelegram[18]); } else if i == 19 { NotNativeSpeechOrControl(pageRoutesTelegram[19]); } else if i == 20 { NotNativeSpeechOrControl(pageRoutesTelegram[20]); }
+  else { NotNativeSpeechOrControl(pageRoutesTelegram[21]); }
+}
+
+lemma TelegramNotNative(route: Route)
+  requires route in pageRoutesTelegram
+  ensures route !in nativeSpeechRoutes
+  ensures route !in nativeControlRoutes
+{
+  assert |pageRoutesTelegram| == 22;
+  var i :| 0 <= i < 22 && pageRoutesTelegram[i] == route;
+  if i < 12 { TelegramNotNativeA(i); } else { TelegramNotNativeB(i); }
+}
+
 lemma PageRouteNotNative(route: Route)
   requires route in pageRoutes
   ensures route !in nativeSpeechRoutes
@@ -195,7 +225,8 @@ lemma PageRouteNotNative(route: Route)
   else if route in pageRoutesApps { AppsNotNative(route); }
   else if route in pageRoutesWorkflows { WorkflowsNotNative(route); }
   else if route in pageRoutesTasksWallet { TasksWalletNotNative(route); }
-  else { MessagingNotNative(route); }
+  else if route in pageRoutesMessaging { MessagingNotNative(route); }
+  else { TelegramNotNative(route); }
 }
 
 lemma lawSpeechRoutesAreAbsentFromThePage_ensures(route: Route)
@@ -235,5 +266,6 @@ lemma lawBrowserNotesCleanupIsOnThePage_ensures(method_: Method)
     NotOtherCleanup(pageRoutesWorkflows, method_);
     NotOtherCleanup(pageRoutesTasksWallet, method_);
     NotOtherCleanup(pageRoutesMessaging, method_);
+    NotOtherCleanup(pageRoutesTelegram, method_);
   }
 }
