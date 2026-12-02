@@ -18,6 +18,7 @@ import {
   CLOUD_ENVIRONMENT,
   Cloud,
   Device,
+  type OwnerReauthFailure,
   type OwnerReauthState,
   createOwnerReauth,
   googleConnectReturn,
@@ -34,13 +35,13 @@ import { type Said, say } from "../notices/index.vibe"
 import { type Job, Whole, answer, contained, migratedStore, reacting, started, stream, together, untimed } from "../runtime/index.vibe"
 import { InboxAhead, aheadKey, prefetch } from "./ahead.vibe"
 import type { GmailAuthorizationWindow } from "./authorization.vibe"
-import { Mail, asked, connections, failureOf, mail, page } from "./gmail.vibe"
+import { Mail, asked, confirmedOffline, connections, failureOf, mail, page } from "./gmail.vibe"
 import { provider } from "./provider.vibe"
 import { savedBodies } from "./saved-bodies.vibe"
 import { From } from "../runtime/index.vibe"
 
 const owner = "alpha/inbox/owner"
-type Owner = { readonly stamp: string; readonly saved: string | undefined }
+type Owner = { readonly stamp: string; readonly saved: string | undefined; readonly email?: string }
 type MailSession = Cloud | Mail | Inbox.Machine | KeyValueStore.KeyValueStore
 type MailConsent = Cloud | Mail | Inbox.Machine | Drafts | Sending.Machine | Shell | Toasts | Said
 type ConsentIntent = { readonly kind: "Connect"; readonly route: number }
@@ -92,7 +93,15 @@ effect function read(ticket: number, account: number, folder: Folder, query: str
   if (!matches(before)) return undefined
   const token = cursor === 0 ? undefined : ledger.token(cursor)
   const prepared = token === undefined ? undefined : try (try InboxAhead).page.take(aheadKey(before, ledger, ticket - 1), token)
-  const result = prepared ?? (page(account, folder, query, cursor, before.searchable) catch (cause) => failed(ticket, failureOf(cause)))
+  const fetchPage = () => page(account, folder, query, cursor, before.searchable)
+  const result = prepared ?? (fetchPage() catch effect (cause) => {
+    const failure = failureOf(cause)
+    if (cursor !== 0 || (failure !== "Offline" && failure !== "Unreachable") || confirmedOffline(cause) ||
+      !matches(try list.get()) || ledger.generation(account) !== generation) {
+      return failed(ticket, failure)
+    }
+    return fetchPage() catch (retryCause) => failed(ticket, failureOf(retryCause))
+  })
   if (!matches(try list.get()) || ledger.generation(account) !== generation) return undefined
   if ("type" in result) return result
   const staged = ledger.stage(ticket, { account, folder, query }, credential, cursor === 0, result)
@@ -153,7 +162,8 @@ effect function currentOwner(): (Owner | null | undefined)!!Cloud {
   if (!organization || !user) return undefined
   const saved = device !== undefined ? JSON.stringify([organization, user, device.credentialId])
     : phone ? undefined : JSON.stringify([organization, user])
-  return { stamp: JSON.stringify([2, CLOUD_ENVIRONMENT, organization, user]), saved }
+  const email = cloud?.email?.trim() || undefined
+  return { stamp: JSON.stringify([2, CLOUD_ENVIRONMENT, organization, user]), saved, ...(email === undefined ? {} : { email }) }
 }
 
 // spec/app/inbox/index.md, "A new cloud session starts from nothing, and checks the accounts only once signed in"
@@ -200,7 +210,51 @@ interface PendingMailConsent {
   readonly email: string
 }
 
-type ConnectOutcome = "Opened" | "ReauthRequired" | "Failed"
+type ConnectFailure =
+  | "CloudUnreachable"
+  | "CloudRefused"
+  | "SignInExpired"
+  | "AccountChanged"
+  | "InvalidAuthUrl"
+  | "BrowserUnavailable"
+  | "ReauthUnavailable"
+  | "ReauthFailed"
+  | "TooManyAttempts"
+  | "WrongAccount"
+
+type ConnectOutcome =
+  | { readonly kind: "Opened" }
+  | { readonly kind: "ReauthRequired" }
+  | { readonly kind: "Failed"; readonly reason: ConnectFailure }
+
+const connectFailureMessages: Record<ConnectFailure, string> = {
+  CloudUnreachable: "Could not reach Alpha Cloud to connect Gmail. Check your connection and try again.",
+  CloudRefused: "Alpha Cloud could not start Gmail authorization. Try again.",
+  SignInExpired: "Your Alpha sign-in expired. Sign in again to connect Gmail.",
+  AccountChanged: "Your Alpha account changed. Try connecting Gmail again.",
+  InvalidAuthUrl: "Received an invalid Google sign-in link. Try again.",
+  BrowserUnavailable: "No browser could open Google sign-in on this device.",
+  ReauthUnavailable: "Could not send your Alpha confirmation code. Check your connection and try again.",
+  ReauthFailed: "Could not confirm your Alpha account. Try again.",
+  TooManyAttempts: "Too many confirmation attempts. Wait a moment and try again.",
+  WrongAccount: "Confirm with the same Alpha account signed in on this phone.",
+}
+
+function connectFailureOf(cause: unknown): ConnectFailure {
+  const protocol = protocolFailure(cause)
+  if (protocol?.status === 401) return "SignInExpired"
+  return protocol !== undefined ? "CloudRefused" : "CloudUnreachable"
+}
+
+function reauthFailureOf(reason: OwnerReauthFailure): ConnectFailure {
+  return match (reason) {
+    when "TooManyAttempts": "TooManyAttempts";
+    when "WrongAccount": "WrongAccount";
+    when "Unavailable": "ReauthUnavailable";
+    when "Expired": "ReauthFailed";
+    when "VerificationFailed": "ReauthFailed";
+  }
+}
 
 effect function consentActive(intent: ConsentIntent, account: number, generation: number): boolean!!MailConsent {
   const view = try (try Shell).get()
@@ -224,16 +278,19 @@ effect function openGoogleConsent(
   const reply = effect {
     const back = native() ? try googleConnectReturn() : undefined
     return { ok: true as const, authUrl: (try client.gmailConnect(capabilities, back)).authUrl }
-  } catch (cause) => ({
-    ok: false as const,
-    reauth: protocolFailure(cause)?.status === 401 && protocolFailure(cause)?.reason === "reauth_required",
-  })
-  if (!reply.ok) return reply.reauth ? "ReauthRequired" : "Failed"
+  } catch (cause) => {
+    const protocol = protocolFailure(cause)
+    if (protocol?.status === 401 && protocol.reason === "reauth_required") return { ok: false as const, outcome: { kind: "ReauthRequired" as const } }
+    return { ok: false as const, outcome: { kind: "Failed" as const, reason: connectFailureOf(cause) } }
+  }
+  if (!reply.ok) return reply.outcome
   const current = try currentOwner()
-  if (current?.stamp !== owner.stamp || current.saved !== owner.saved || !(try active)) return "Failed"
+  if (current === undefined) return { kind: "Failed", reason: "CloudUnreachable" }
+  if (current === null || current.stamp !== owner.stamp || current.saved !== owner.saved) return { kind: "Failed", reason: "AccountChanged" }
+  if (!(try active)) return { kind: "Failed", reason: "AccountChanged" }
   const url = parseGoogleAuthUrl(reply.authUrl)
-  if (url === undefined) return "Failed"
-  return (try popup.open(url)) ? "Opened" : "Failed"
+  if (url === undefined) return { kind: "Failed", reason: "InvalidAuthUrl" }
+  return (try popup.open(url)) ? { kind: "Opened" } : { kind: "Failed", reason: "BrowserUnavailable" }
 }
 
 /** Inbox's sign-in for mail, for the list's own controls to ask. */
@@ -258,9 +315,11 @@ const signIns = Layer.effect(MailSignIn, effect {
     onConfirmed: (meta) => effect {
       const active = consentActive(meta.intent, meta.account, meta.generation)
       const opened = try openGoogleConsent(meta.capabilities, meta.owner, active, { open: openGoogleAuthorization, close: () => succeed(undefined) })
-      if (opened !== "Opened" && (try active)) try say("Gmail authorization could not be opened", true)
+      if (opened.kind === "Opened" || !(try active)) return
+      const reason = opened.kind === "ReauthRequired" ? "ReauthFailed" : opened.reason
+      try say(connectFailureMessages[reason], true)
     },
-    onFailed: () => say("Gmail authorization could not be opened", true),
+    onFailed: (_meta, reason) => say(connectFailureMessages[reauthFailureOf(reason)], true),
   })
 
   // spec/app/inbox/index.md, "The owner authorizes Gmail in Google and Inbox checks access on return"
@@ -276,40 +335,56 @@ const signIns = Layer.effect(MailSignIn, effect {
       try say("Allow pop-ups to connect Gmail", true)
       return false
     }
-    const started = effect {
-      if (intent.kind === "Send") {
-        const access = Inbox.accessOf(try mailbox.get(), account)
-        const moved = try operations.send({ type: "turnOnSending", access, account }, From.owner)
-        if (!moved.out.some((emitted) => emitted.tag === "OpenGoogleAccess" && emitted.account === account)) return false
-      }
-      const owner = try currentOwner()
-      if (owner?.saved === undefined || !(try active)) return false
-      const client = provider(try Cloud)
-      const connection = ledger.connection(account)
-      const held = connection === undefined ? [] : (try client.gmailAccounts()).find((item) => item.connectionId === connection)?.grantedCapabilities ?? []
-      if (!(try active)) return false
-      const capabilities = [
-        ...gmailConsentCapabilities(intent.kind === "Send" ? "send" : "modify", held),
-        ...held.filter((name) => name.startsWith("google.calendar.")),
-      ]
-      const first = try openGoogleConsent(capabilities, owner, active, popup)
-      if (first === "Opened") return true
-      if (first !== "ReauthRequired" || !native()) return false
-      const reauthStep = try tryGoogleReauth()
-      if (reauthStep === "Confirmed") return (try openGoogleConsent(capabilities, owner, active, popup)) === "Opened"
-      if (reauthStep === "Cancelled") return true
-      if (reauthStep !== "UseEmail") return false
-      const cloud = try Cloud
-      const profile = asked((signal) => cloud.client.account({ signal })) catch () => undefined
-      const email = profile?.email?.trim()
-      if (!email || !(try active)) return false
-      const begun = try reauth.beginEmail({ intent, account, capabilities, owner, generation, email })
-      if (begun === "Waiting" || begun === "Stale") return true
-      if (begun === "Confirmed") return (try openGoogleConsent(capabilities, owner, active, popup)) === "Opened"
+    const failWith = (reason: ConnectFailure) => effect {
+      if (try active) try say(connectFailureMessages[reason], true)
       return false
-    } catch () => false
-    if (!started && (try active)) try say("Gmail authorization could not be opened", true)
-    return started
+    }
+    if (intent.kind === "Send") {
+      const access = Inbox.accessOf(try mailbox.get(), account)
+      const moved = operations.send({ type: "turnOnSending", access, account }, From.owner) catch () => undefined
+      if (moved === undefined || !moved.out.some((emitted) => emitted.tag === "OpenGoogleAccess" && emitted.account === account)) return false
+    }
+    const owner = try currentOwner()
+    if (owner === undefined) return try failWith("CloudUnreachable")
+    if (owner === null || owner.saved === undefined) return try failWith("SignInExpired")
+    if (!(try active)) return false
+    const client = provider(try Cloud)
+    const connection = ledger.connection(account)
+    const heldReply = connection === undefined
+      ? { ok: true as const, caps: [] as ReadonlyArray<string> }
+      : effect {
+          return { ok: true as const, caps: (try client.gmailAccounts()).find((item) => item.connectionId === connection)?.grantedCapabilities ?? [] }
+        } catch (cause) => ({ ok: false as const, reason: connectFailureOf(cause) })
+    if (!heldReply.ok) return try failWith(heldReply.reason)
+    if (!(try active)) return false
+    const capabilities = [
+      ...gmailConsentCapabilities(intent.kind === "Send" ? "send" : "modify", heldReply.caps),
+      ...heldReply.caps.filter((name) => name.startsWith("google.calendar.")),
+    ]
+    const first = try openGoogleConsent(capabilities, owner, active, popup)
+    if (first.kind === "Opened") return true
+    if (first.kind === "Failed") return try failWith(first.reason)
+    if (!native()) return try failWith("SignInExpired")
+    const reauthStep = try tryGoogleReauth()
+    if (reauthStep === "Confirmed") {
+      const reopened = try openGoogleConsent(capabilities, owner, active, popup)
+      if (reopened.kind === "Opened") return true
+      return try failWith(reopened.kind === "ReauthRequired" ? "ReauthFailed" : reopened.reason)
+    }
+    if (reauthStep === "Cancelled") return true
+    if (reauthStep !== "UseEmail") return try failWith("ReauthUnavailable")
+    const cloud = try Cloud
+    const email = owner.email ?? (asked((signal) => cloud.client.account({ signal })) catch () => undefined)?.email?.trim()
+    if (!email) return try failWith("CloudUnreachable")
+    if (!(try active)) return false
+    const begun = try reauth.beginEmail({ intent, account, capabilities, owner, generation, email })
+    if (begun === "Waiting" || begun === "Stale") return true
+    if (begun === "Confirmed") {
+      const reopened = try openGoogleConsent(capabilities, owner, active, popup)
+      if (reopened.kind === "Opened") return true
+      return try failWith(reopened.kind === "ReauthRequired" ? "ReauthFailed" : reopened.reason)
+    }
+    return try failWith("ReauthUnavailable")
   }
 
   try Effect.forkScoped(flatMap(whole.context, (context) => Effect.provideContext(effect {

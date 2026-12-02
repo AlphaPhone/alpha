@@ -1327,7 +1327,7 @@ it(`Dispatches a held Archive after restart once accounts restore its grant (spe
 
 it(`Reauthenticates via email confirmation when Connect Gmail requires a fresh phone session (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant")`, async () => {
   const world = { ...scene(), phone: true };
-  const consent = { authUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-reauth", reauthRequired: true, requests: [] as string[][], returns: [] as Array<string | undefined>, opened: [] as string[] };
+  const consent = { authUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-reauth", reauthRequired: true, status: undefined as number | undefined, requests: [] as string[][], returns: [] as Array<string | undefined>, opened: [] as string[] };
   world.inbox.consent = consent;
   world.inbox.google = undefined;
   const emailed: string[] = [];
@@ -1357,6 +1357,7 @@ it(`Reauthenticates via email confirmation when Connect Gmail requires a fresh p
   // spec/app/inbox/index.md, "The owner authorizes Gmail in Google and Inbox checks access on return"
   await press("Connect Gmail");
   await afterDraw(() => expect(document.querySelector("[role=dialog]")?.textContent).toContain("Confirm it’s you"));
+  expect(document.querySelector("[role=dialog]")?.textContent).toContain("Step 1 of 2");
   expect([emailed, consent.opened, told().includes("Gmail authorization could not be opened")]).toEqual([["owner@alpha.test"], [], false]);
 
   await confirm("Not now");
@@ -1369,18 +1370,44 @@ it(`Reauthenticates via email confirmation when Connect Gmail requires a fresh p
   await confirm("Verify code");
   await afterDraw(() => expect(document.querySelector("[role=dialog]")?.textContent).toContain("Check the code and try again."));
 
+  // spec/app/inbox/index.md, "The owner authorizes Gmail in Google and Inbox checks access on return": an expired code stays in the dialog so the owner can request a fresh email instead of seeing a generic failure.
+  await later(alpha, 65_000);
   await fill("Confirmation code", "123456");
   await confirm("Verify code");
+  await afterDraw(() => expect(document.querySelector("[role=dialog]")?.textContent).toContain("That code expired. Send another email."));
+  expect(consent.opened).toEqual([]);
+
+  await confirm("Send another email");
+  await afterDraw(() => expect(emailed.length).toBe(3));
+  consent.status = 503;
+  await fill("Confirmation code", "123456");
+  await confirm("Verify code");
+  await afterDraw(() => expect(document.querySelector("[role=dialog]")).toBeNull());
+  await vi.waitFor(() => expect(told()).toContain("Alpha Cloud could not start Gmail authorization. Try again."));
+  expect(consent.opened).toEqual([]);
+
+  consent.status = 200;
+  consent.authUrl = "https://evil.example/oauth";
+  await press("Connect Gmail");
+  await vi.waitFor(() => expect(told()).toContain("Received an invalid Google sign-in link. Try again."));
+  expect(consent.opened).toEqual([]);
+
+  consent.authUrl = "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-reauth";
+  await press("Connect Gmail");
   await afterDraw(() => expect([document.querySelector("[role=dialog]"), consent.opened]).toEqual([null, [consent.authUrl]]));
   expect(told().includes("Gmail authorization could not be opened")).toBe(false);
 
-  // spec/cloud/index.md, "Each return is on the environment's web origin, at the paths Alpha's App Links open, and a Google connection returns to Alpha's own connect return"; spec/app/inbox/index.md, "The answer names the connected accounts, their credentials and grants; the account chosen stays selected while it is connected, else the one account that may be read, else none and the owner chooses": the phone asks Google's answer back to Alpha's connect return; Google grants the mail, the return brings Alpha to the front on Inbox, and the list is read with no further tap.
-  expect(consent.returns).toEqual([expect.stringMatching(/^https:\/\/cloud\.alphaphone\.dev\/alphaphone\/connect\/return\?state=[A-Za-z0-9_-]{43}$/)]);
+  // spec/cloud/index.md, "Each return is on the environment's web origin, at the paths Alpha's App Links open, and a Google connection returns to Alpha's own connect return"; spec/app/inbox/index.md, "The answer names the connected accounts, their credentials and grants; the account chosen stays selected while it is connected, else the one account that may be read, else none and the owner chooses": the phone asks Google's answer back to Alpha's connect return; Google grants the mail, the return brings Alpha to the front on Inbox, and a single transient network failure on return retries automatically so the list loads with no further tap.
+  expect(consent.returns).toEqual([
+    expect.stringMatching(/^https:\/\/cloud\.alphaphone\.dev\/alphaphone\/connect\/return\?state=[A-Za-z0-9_-]{43}$/),
+    expect.stringMatching(/^https:\/\/cloud\.alphaphone\.dev\/alphaphone\/connect\/return\?state=[A-Za-z0-9_-]{43}$/),
+  ]);
   world.inbox.google = { email: "owner@gmail.test", connection: "grant-3", capabilities: ["google.basic_identity", "google.gmail.triage", "google.gmail.send", "google.gmail.manage"] };
+  world.inbox.failFirstPageOnce = true;
   await seen(false);
   await seen(true);
   await until(alpha, runtime, List, (s) => s.list.status === "Loaded" && s.pages >= 1);
-  expect(rows().length).toBeGreaterThan(0);
+  expect([rows().length > 0, world.inbox.pageReads.length]).toEqual([true, 2]);
 });
 
 it(`Delivers draft HandOver, Ended, and Cleanup transitions in FIFO order without cancelling earlier queued events (spec/app/inbox/drafts.md, "The draft an operation is confirmed for is handed to it, and the hand-over is written to the phone before the operation goes out"; spec/app/inbox/drafts.md, "Once its send is confirmed, a draft unchanged since the revision sent is forgotten; one edited after it, or whose write is in flight, is kept and marked as sent"; spec/app/inbox/drafts.md, "Every other end of the operation a draft was handed to: an unknown send is remembered with its revision; a save lands or leaves the draft unsure of Gmail's copy; a deletion forgets the draft; anything refused or stopped leaves it as it was")`, async () => {

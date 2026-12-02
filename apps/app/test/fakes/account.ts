@@ -57,6 +57,7 @@ export interface AccountScene {
   applyReferralStatus: number;
   googleAccounts: FakeGoogleEntry[];
   googleConnectAuthUrl: string;
+  googleConnectReturns: Array<string | undefined>;
   googleConnectReauthRequired: boolean;
   googleDisconnectReauthRequired: boolean;
   googleConnectStatus: number;
@@ -200,6 +201,7 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
       },
     ],
     googleConnectAuthUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test",
+    googleConnectReturns: [],
     googleConnectReauthRequired: false,
     googleDisconnectReauthRequired: false,
     googleConnectStatus: 200,
@@ -360,7 +362,11 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/eliza/google/connect/initiate") return undefined;
       if (scene.googleConnectStatus !== 200) return Response.json({ error: { code: "unavailable" } }, { status: scene.googleConnectStatus });
-      return Response.json({ authUrl: scene.googleConnectAuthUrl });
+      return req.json().catch(() => ({})).then((raw) => {
+        const body = raw as { redirectUrl?: string };
+        scene.googleConnectReturns.push(body.redirectUrl);
+        return Response.json({ authUrl: scene.googleConnectAuthUrl });
+      });
     },
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/eliza/google/disconnect") return undefined;

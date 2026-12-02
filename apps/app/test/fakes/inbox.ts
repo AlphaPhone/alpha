@@ -43,6 +43,8 @@ export interface InboxScene {
   history: number;
   /** Every request is lost on the way, as when the phone is offline. */
   offline: boolean;
+  /** Fails the next first-page Gmail search as a transient network error, then clears itself. */
+  failFirstPageOnce?: boolean;
   /** Google refuses every Gmail request: the owner withdrew access. */
   revoked: boolean;
   /** A reply the journey holds at the Gmail search boundary. */
@@ -71,7 +73,7 @@ export interface InboxScene {
   readonly receiptReads: string[];
   notices?: InboxNoticeScene;
   /** Google consent: the capabilities each initiate asked for, the return each named, and the pages opened. */
-  consent?: { authUrl: string; reauthRequired?: boolean; readonly requests: string[][]; readonly returns?: Array<string | undefined>; readonly opened: string[] };
+  consent?: { authUrl: string; reauthRequired?: boolean; status?: number; readonly requests: string[][]; readonly returns?: Array<string | undefined>; readonly opened: string[] };
 }
 
 export interface InboxNoticeScene {
@@ -245,6 +247,7 @@ export function inboxRoutes(scene: InboxScene): Route[] {
       const consent = scene.consent;
       if (request.method !== "POST" || url.pathname !== `${google}/connect/initiate` || consent === undefined) return;
       if (request.headers.get("authorization") !== "Bearer signed-session") return refused(403, "session_required");
+      if (consent.status !== undefined && consent.status !== 200) return refused(consent.status, "unavailable");
       return request.json().then(({ capabilities, redirectUrl }: { capabilities: string[]; redirectUrl?: string }) => {
         if (redirectUrl !== undefined && !connectReturn.test(redirectUrl)) return refused(400, "invalid_request");
         consent.requests.push(capabilities);
@@ -271,6 +274,10 @@ export function inboxRoutes(scene: InboxScene): Route[] {
       const cursor = url.searchParams.get("pageToken");
       const query = url.searchParams.get("query") ?? "";
       scene.pageReads.push({ query, cursor });
+      if (cursor === null && scene.failFirstPageOnce) {
+        scene.failFirstPageOnce = false;
+        return lost();
+      }
       const from = Number((cursor ?? "p0").slice(1));
       const found = scene.mail.filter((stored) => matches(stored, query));
       const page: MailSearch = {

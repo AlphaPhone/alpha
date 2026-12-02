@@ -8,6 +8,7 @@ import type { OwnerReauthState } from "../platform/index.vibe";
 export function OwnerReauthDialog({
   reauth,
   target,
+  purpose = "connect",
   onVerify,
   onSendSms,
   onResend,
@@ -15,6 +16,7 @@ export function OwnerReauthDialog({
 }: {
   readonly reauth: OwnerReauthState;
   readonly target: string;
+  readonly purpose?: "connect" | "disconnect";
   readonly onVerify: (code: string, factor?: SecondFactor) => void;
   readonly onSendSms: () => void;
   readonly onResend: () => void;
@@ -37,15 +39,18 @@ export function OwnerReauthDialog({
     setCode("");
     onVerify(entered, factor);
   };
+  const description = purpose === "disconnect"
+    ? reauth.kind === "UseFactor"
+      ? `Confirm your Alpha account before disconnecting ${target}.`
+      : `Confirm your Alpha account with the code sent to ${reauth.email} before disconnecting ${target}.`
+    : reauth.kind === "UseFactor"
+      ? `Step 1 of 2: confirm your Alpha account before opening ${target}.`
+      : `Step 1 of 2: confirm your Alpha account with the code sent to ${reauth.email}. Google sign-in opens next.`;
   return (
     <Dialog open onOpenChange={(open) => { if (!open) cancel(); }}>
       <DialogContent closeLabel="Cancel">
         <DialogTitle>Confirm it’s you</DialogTitle>
-        <DialogDescription>
-          {reauth.kind === "UseFactor"
-            ? `Confirm account for ${target}`
-            : `Code sent to ${reauth.email}`}
-        </DialogDescription>
+        <DialogDescription>{description}</DialogDescription>
         {reauth.kind === "Starting" ? (
           <div className="py-2"><Spinner label="Sending confirmation code" /></div>
         ) : (

@@ -177,6 +177,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
       <OwnerReauthDialog
         reauth={reauth}
         target="Google"
+        purpose={gooState.work === "Disconnecting" ? "disconnect" : "connect"}
         onVerify={(entered, factor) => { void runtime.runPromise(Effect.flatMap(GoogleConnectReauth, (service) => service.verify(entered, factor))); }}
         onSendSms={() => { void runtime.runPromise(Effect.flatMap(GoogleConnectReauth, (service) => service.sendSms())); }}
         onResend={() => { void runtime.runPromise(Effect.flatMap(GoogleConnectReauth, (service) => service.resend())); }}

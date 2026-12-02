@@ -721,6 +721,7 @@ describe("Account", () => {
     await vi.waitFor(() => {
       expect(scene.googleReauthCalls).toEqual([{ method: "google" }]);
       expect(scene.openedExternalUrls).toEqual(["https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test"]);
+      expect(scene.googleConnectReturns).toEqual([expect.stringMatching(/^https:\/\/cloud\.alphaphone\.dev\/alphaphone\/connect\/return\?state=[A-Za-z0-9_-]{43}$/)]);
     });
     expect((await runtime.runPromise(Google.Machine.use((m) => m.get()))).tab.open).toBe(true);
 

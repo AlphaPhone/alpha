@@ -43,11 +43,14 @@ export effect function tryGoogleReauth(): ("Confirmed" | "Cancelled" | "UseEmail
   return readiness?.email ? "UseEmail" : "Unavailable"
 }
 
+/** Why owner reauthentication could not complete. */
+export type OwnerReauthFailure = "Expired" | "TooManyAttempts" | "WrongAccount" | "Unavailable" | "VerificationFailed"
+
 /** Hooks supplied by a Google-connect surface to drive email OTP and second-factor owner reauthentication. */
 export interface OwnerReauthHooks<Meta extends { readonly email: string }, R> {
   readonly isActive: (meta: Meta) => boolean!!R
   readonly onConfirmed: (meta: Meta) => void!!R
-  readonly onFailed: (meta: Meta) => void!!R
+  readonly onFailed: (meta: Meta, reason: OwnerReauthFailure) => void!!R
 }
 
 /** Stateful email OTP and second-factor reauthentication controller shared by Account and Inbox. */
@@ -128,13 +131,17 @@ export function createOwnerReauth<Meta extends { readonly email: string }, R>(
     const started = epoch
     if (current === undefined) return
     const stillActive = try hooks.isActive(current.meta)
-    if (!registered("ElizaSignIn") || (try Clock.currentTimeMillis) >= current.expiresAt || !stillActive) {
+    if (!registered("ElizaSignIn") || !stillActive) {
       try clear()
-      if (stillActive) try hooks.onFailed(current.meta)
+      if (stillActive) try hooks.onFailed(current.meta, "Unavailable")
       return
     }
     const setForm = (error: string | undefined, busy: boolean) => {
       shelf.update((state) => (state.kind === "EnterCode" || state.kind === "UseFactor" ? { ...state, error, busy } : state))
+    }
+    if ((try Clock.currentTimeMillis) >= current.expiresAt) {
+      setForm("That code expired. Send another email.", false)
+      return
     }
     const code = signInCode(typed)
     if (Option.isNone(code)) {
@@ -147,8 +154,7 @@ export function createOwnerReauth<Meta extends { readonly email: string }, R>(
     })) catch () => undefined
     if (epoch !== started || pending !== current || !(try hooks.isActive(current.meta))) return
     if (receipt?.attempt !== current.attempt) {
-      try clear()
-      try hooks.onFailed(current.meta)
+      setForm("Could not verify the code. Check your connection and try again.", false)
       return
     }
     const reply = receipt.verdict
@@ -161,10 +167,20 @@ export function createOwnerReauth<Meta extends { readonly email: string }, R>(
       setForm("Check the code and try again.", false)
       return
     }
+    if (reply.kind === "Ended" && reply.problem === "Expired") {
+      pending = { ...current, expiresAt: 0 }
+      setForm("That code expired. Send another email.", false)
+      return
+    }
     pending = undefined
     shelf.set(idleOwnerReauthState)
+    if (reply.kind === "Ended" && reply.problem === "Cancelled") return
     if (reply.kind !== "AccountConfirmed") {
-      try hooks.onFailed(current.meta)
+      const reason: OwnerReauthFailure = reply.kind === "Ended" && reply.problem === "TooManyAttempts" ? "TooManyAttempts"
+        : reply.kind === "Ended" && reply.problem === "WrongAccount" ? "WrongAccount"
+        : reply.kind === "Ended" && reply.problem === "Unavailable" ? "Unavailable"
+        : "VerificationFailed"
+      try hooks.onFailed(current.meta, reason)
       return
     }
     try hooks.onConfirmed(current.meta)
@@ -174,8 +190,12 @@ export function createOwnerReauth<Meta extends { readonly email: string }, R>(
     const current = pending
     const started = epoch
     if (current === undefined || !registered("ElizaSignIn") || shelf.get().kind !== "UseFactor") return
-    if ((try Clock.currentTimeMillis) >= current.expiresAt || !(try hooks.isActive(current.meta))) {
+    if (!(try hooks.isActive(current.meta))) {
       try clear()
+      return
+    }
+    if ((try Clock.currentTimeMillis) >= current.expiresAt) {
+      shelf.update((state) => (state.kind === "UseFactor" ? { ...state, busy: false, error: "That code expired. Send another email." } : state))
       return
     }
     shelf.update((state) => (state.kind === "UseFactor" ? { ...state, busy: true, error: undefined } : state))
@@ -191,7 +211,7 @@ export function createOwnerReauth<Meta extends { readonly email: string }, R>(
     if (current === undefined) return
     const begun = try beginEmail(current.meta)
     if (begun === "Confirmed") try hooks.onConfirmed(current.meta)
-    else if (begun === "Unavailable" && (try hooks.isActive(current.meta))) try hooks.onFailed(current.meta)
+    else if (begun === "Unavailable" && (try hooks.isActive(current.meta))) try hooks.onFailed(current.meta, "Unavailable")
   }
 
   return {
