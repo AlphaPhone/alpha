@@ -1161,7 +1161,7 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
         : detail) : { ...detail, detail: `SIM ${sms.subscription.slot + 1}\n${detail.detail}` }
       const query = namedReviewQuery(op)
       if (query !== undefined && (!(try reviewContext(revision, view)) || !(try enrollmentIsCurrent(opened)) || !(try reviewContext(revision, view)))) return undefined
-      const phone = query === undefined ? undefined : try Effect.provideService(phoneContactChoices(query), Telephony, telephony)
+      const phone = query === undefined ? undefined : try Effect.provideService(phoneContactChoices(query, !sendsText(op)), Telephony, telephony)
       if (phone !== undefined && (!isLatest(opened) || !(try reviewContext(revision, view)))) return undefined
       const contactName = op.type === "sms_send" && op.recipients.length === 1 ? try recipientName(op.recipients[0] ?? "") : undefined
       const offer = offeredBy(reply, actions, proposal.id)

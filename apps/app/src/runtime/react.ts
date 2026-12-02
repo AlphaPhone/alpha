@@ -1,5 +1,5 @@
 import type { ManagedRuntime } from "effect";
-import { useState, useSyncExternalStore } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import { stamped } from "./reactor.vibe";
 import { Time } from "./time.vibe";
 
@@ -67,14 +67,15 @@ export function useStore<T, S>(store: Readable<T>, select?: (value: T) => S): T 
  * showed only the machine's text would put back the text it had before each keystroke, moving the caret and losing
  * fast keys. `send` returns nothing for an edit it does not send, such as one the rules refuse: that text never shows.
  */
-export function useTyped(value: string, send: (text: string) => Promise<unknown> | undefined): readonly [string, (text: string) => void] {
+export function useTyped(value: string, send: (text: string) => Promise<unknown> | undefined): readonly [string, (text: string) => void, () => void] {
   const [typed, setTyped] = useState({ text: value, pending: 0 });
-  const settle = () => setTyped((was) => ({ ...was, pending: was.pending - 1 }));
+  const settle = () => setTyped((was) => ({ ...was, pending: Math.max(0, was.pending - 1) }));
   const type = (text: string) => {
     const sent = send(text);
     if (sent === undefined) return;
     setTyped((was) => ({ text, pending: was.pending + 1 }));
     void sent.then(settle, settle);
   };
-  return [typed.pending > 0 ? typed.text : value, type] as const;
+  const clear = useCallback(() => setTyped((was) => ({ ...was, text: "" })), []);
+  return [typed.pending > 0 ? typed.text : value, type, clear] as const;
 }
