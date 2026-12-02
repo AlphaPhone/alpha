@@ -1,7 +1,7 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { ReminderItemRecord, ReminderSubtaskRecord } from "@repo/launcher-records";
 import { randomUUID } from "node:crypto";
-import { taskSteps } from "../../gen/agent.ts";
+import { reminderDueToday, taskSteps } from "../../gen/agent.ts";
 import { type ScheduledTasksApi, type VerbRequest, readTurnContext, scheduledTasksServiceType, showsApp } from "@elizaos/agent-host";
 import {
   type AlphaAppsStore, DEFAULT_LIST_ID, addCivilDays, civilToEpochMs, normalizeListColor,
@@ -409,7 +409,7 @@ function queryReminders(store: AlphaAppsStore, params: Record<string, unknown>, 
     if (view === "completed") return item.completed;
     if (item.completed) return false;
     if (view === "overdue") return isItemOverdue(item, nowMs, timeZone);
-    if (view === "today") return item.dueDate === today || isItemOverdue(item, nowMs, timeZone);
+    if (view === "today") return reminderDueToday(item.dueDate ?? "", today);
     if (view === "scheduled") return item.dueDate !== null;
     if (view === "flagged") return item.flagged;
     return true;
@@ -677,7 +677,7 @@ export function remindersAction(store: AlphaAppsStore, timeZone: string): AgentA
       { name: "listId", description: "List ID from a prior list call.", required: false, schema: { type: "string" } },
       { name: "name", description: "New name (create_list/rename_list).", required: false, schema: { type: "string" } },
       { name: "mode", description: "Delete list mode: reassign items to Reminders or cascade delete.", required: false, schema: { type: "string", enum: ["reassign", "cascade"] } },
-      { name: "view", description: "Filter view.", required: false, schema: { type: "string", enum: ["all", "today", "scheduled", "flagged", "overdue", "completed"] } },
+      { name: "view", description: "Filter view. Today lists open reminders dated today. Use overdue for earlier reminders whose due time passed.", required: false, schema: { type: "string", enum: ["all", "today", "scheduled", "flagged", "overdue", "completed"] } },
       { name: "query", description: "Search text.", required: false, schema: { type: "string" } },
       { name: "minutes", description: "Snooze min.", required: false, schema: { type: "integer", minimum: 1 } },
       { name: "subtasks", description: "Subtask titles (create/update).", required: false, schema: { type: "array", items: { type: "string" } } },

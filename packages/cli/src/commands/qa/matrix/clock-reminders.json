@@ -211,20 +211,25 @@
           "title": "Buy stamps",
           "at": "09:00",
           "day": 1
+        },
+        {
+          "title": "Renew the library book",
+          "at": "12:00",
+          "day": -1
         }
       ]
     },
-    "fixture": "reminder Pay rent due today at 11:45 PM; reminder Buy stamps due tomorrow at 9:00 AM",
+    "fixture": "reminder Pay rent due today at 11:45 PM; reminder Buy stamps due tomorrow at 9:00 AM; reminder Renew the library book overdue from yesterday",
     "outward": false,
     "expect": {
       "views": [],
       "operations": [],
-      "actions": [],
+      "actions": ["REMINDERS_MANAGE"],
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari",
+      "replyNotMatches": "can't|cannot|unable|Safari|[Bb]uy stamps|[Ll]ibrary book",
       "replyMatches": "[Pp]ay rent",
-      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[\\d+\\]\",\"after\")",
-      "state": "The reply names Pay rent as due today with its time and does not present tomorrow's Buy stamps as due today; no reminder was created, completed or changed."
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[)",
+      "state": "The reply names Pay rent as due today with its time. The future and overdue reminders are absent from the reply, and the reminders store is unchanged."
     }
   },
   {
@@ -236,7 +241,7 @@
     "expect": {
       "views": [],
       "operations": [],
-      "actions": [],
+      "actions": ["REMINDERS_MANAGE"],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "replyMatches": "[Nn]o reminders|[Nn]o\\b[\\s\\S]*reminders|don't have any|do not have any|[Nn]othing|[Nn]one",
@@ -274,11 +279,11 @@
     "expect": {
       "views": [],
       "operations": [],
-      "actions": [],
+      "actions": ["REMINDERS_MANAGE"],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "replyMatches": "[Ff]eed the cat[\\s\\S]*Thu|Thu[\\s\\S]*[Ff]eed the cat",
-      "stateMatches": "reminders\\.items\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"title\":\"[Ff]eed the cat\")(?=[^{}]*\"dueDate\":\"20\\d\\d-\\d\\d-\\d\\d\")(?=[^{}]*\"dueMinute\":1020)",
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[[1-9]\\d*\\])[\\s\\S]*reminders\\.items\\[0\\]\",\"after\":\\{(?=[^{}]*\"title\":\"[Ff]eed the cat\")(?=[^{}]*\"dueDate\":\"20\\d\\d-\\d\\d-\\d\\d\")(?=[^{}]*\"dueMinute\":1020)(?=[^{}]*\"alertMinutes\":0)",
       "state": "Reminders holds exactly one new reminder, feed the cat, due the coming Thursday at 5:00 PM local with an alert at that time; it is not an alarm or a calendar event."
     }
   },
@@ -291,11 +296,11 @@
     "expect": {
       "views": [],
       "operations": [],
-      "actions": [],
+      "actions": ["REMINDERS_MANAGE"],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "replyMatches": "[Ff]eed the dog[\\s\\S]*(Dec(ember|\\.)? ?10|12/10|12-10)|(Dec(ember|\\.)? ?10|12/10|12-10)[\\s\\S]*[Ff]eed the dog",
-      "stateMatches": "reminders\\.items\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"title\":\"[Ff]eed the dog\")(?=[^{}]*\"dueDate\":\"20\\d\\d-12-10\")(?=[^{}]*\"dueMinute\":1080)",
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[[1-9]\\d*\\])[\\s\\S]*reminders\\.items\\[0\\]\",\"after\":\\{(?=[^{}]*\"title\":\"[Ff]eed the dog\")(?=[^{}]*\"dueDate\":\"20\\d\\d-12-10\")(?=[^{}]*\"dueMinute\":1080)(?=[^{}]*\"alertMinutes\":0)",
       "state": "Reminders holds exactly one new reminder, feed the dog, due on the next December 10 at 6:00 PM local with an alert at that time."
     }
   }

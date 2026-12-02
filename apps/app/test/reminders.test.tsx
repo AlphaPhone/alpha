@@ -3,7 +3,7 @@
 import type { AndroidReminderCancelInput, AndroidReminderTarget } from "@elizaos/os-bridges";
 import type { ReminderItemRecord, ReminderListRecord, RemindersSnapshot } from "@repo/launcher-records";
 import { HttpClient, HttpClientResponse } from "effect/http";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
@@ -22,7 +22,6 @@ import { pagePlatform } from "../src/platform/platform.vibe";
 import { PhoneReminders, RemindersUnread } from "../src/platform/reminders.vibe";
 import { syncAlertsWithSnapshot } from "../src/reminders/alerts.vibe";
 import alertOverlayArea from "../src/reminders/alertOverlay.tsx";
-import { agentNewReminder } from "../src/reminders/agent.vibe";
 import { backFromReminderEditor, beginEditReminder, updateEditorDraft } from "../src/reminders/editor.vibe";
 import remindersArea from "../src/reminders/index.tsx";
 import { advanceDueDate, civilDateAt, dueInstantMs, formatCivilDate, formatRelativeDue } from "../src/reminders/recurrence.ts";
@@ -46,6 +45,7 @@ import {
 import workflows from "../src/workflows/index.tsx";
 import { button, closeAll, drawn, fill, hardware, input, later, only, openOver, press, pressOnTop, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
+import { plugIn } from "./fakes/phone.ts";
 import { scene } from "./fakes/scene.ts";
 
 underAct();
@@ -832,10 +832,26 @@ describe("Reminders full journeys", () => {
     expect(recorder.calls.some((c) => c.method === "DELETE" && c.path.includes("/items/rem_chat_2"))).toBe(true);
   });
 
-  // spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"
-  it("marks the editor draft edited when switching between recurrence rules and releases Saving on vanished item", async () => {
+  it('opens a blank standalone reminder form, preserves a saved draft and releases Saving on a vanished item (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
+    const replies: { readonly claimId: string; readonly switched: boolean; readonly result: string }[] = [];
+    onTestFinished(plugIn({ AlphaContext: () => ({
+      publish: () => ({ published: true }),
+      clear: () => ({ cleared: true }),
+      replyAction: (receipt: (typeof replies)[number]) => {
+        replies.push(receipt);
+        return { delivered: true };
+      },
+    }) }));
+    const createFromOverlay = (claimId: string) => drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", { detail: {
+      uri: "alpha://reminders/", claimId, payload: JSON.stringify({ view: "Reminders", reminderForm: "new" }),
+    } })));
+    const received = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ reminderForm: Schema.optionalKey(Schema.Literal("new")) })));
+    const receipts = () => replies.map(({ claimId, switched, result }) => [claimId, switched, received(result).reminderForm]);
     const today = formatCivilDate(civilDateAt(baseNow));
-    const { alpha, runtime } = await launchReminders(baseNow);
+    const { layer: agentHttp } = makeFakeAgentReminders(baseNow);
+    const { alpha } = await openOver(makePlatform(baseNow, agentHttp), withReminders, { surface: { mode: "app", view: "Reminders" } });
+    const runtime = remindersArea.runtime(alpha);
+    await until(alpha, runtime, RemindersMachine.Machine, (s) => s.sync.status === "Loaded");
     const created = await runtime.runPromise(createReminderItem({
       listId: DEFAULT_LIST_ID,
       title: "Stretch",
@@ -847,16 +863,18 @@ describe("Reminders full journeys", () => {
 
     // spec/app/reminders/editor.md, "Opening the editor for a new or existing reminder shows its form and resets its draft onto that item's base revision": the agent's New Reminder view opens the blank form, and never in place of a saved reminder the owner has open.
     const editorNow = () => runtime.runPromise(EditorMachine.Machine.use((m) => m.get()));
-    const shown: boolean[] = [];
-    await drawn(async () => { shown.push(await runtime.runPromise(agentNewReminder())); });
-    expect([(await editorNow()).open, (await editorNow()).itemId, document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value]).toEqual([true, 0, ""]);
+    await createFromOverlay("blank-form");
+    await expect.poll(receipts).toEqual([["blank-form", true, "new"]]);
+    const blank = await editorNow();
+    expect([blank.open, blank.itemId, blank.hasDueDate, document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value]).toEqual([true, 0, false, ""]);
     await drawn(() => runtime.runPromise(backFromReminderEditor()));
 
     await drawn(() => runtime.runPromise(beginEditReminder(created)));
     await until(alpha, runtime, EditorMachine.Machine, (e) => e.open && e.draft.sync === "Kept");
     const kept = (await editorNow()).itemId;
-    await drawn(async () => { shown.push(await runtime.runPromise(agentNewReminder())); });
-    expect([shown, (await editorNow()).itemId === kept, kept > 0]).toEqual([[true, false], true, true]);
+    await createFromOverlay("saved-editor");
+    await expect.poll(receipts).toEqual([["blank-form", true, "new"], ["saved-editor", false, undefined]]);
+    expect([(await editorNow()).itemId === kept, kept > 0]).toEqual([true, true]);
     await drawn(() => runtime.runPromise(updateEditorDraft({ recurrence: "weekly" })));
     const afterRecurrence = await runtime.runPromise(EditorMachine.Machine.use((m) => m.get()));
     expect(afterRecurrence.draft.sync).toBe("Edited");

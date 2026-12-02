@@ -1,6 +1,4 @@
 // @vitest-environment happy-dom
-import { request as nodeRequest } from "node:http";
-import { Readable } from "node:stream";
 import { ConversationRecord, type DeviceOperation } from "@elizaos/agent";
 import { Effect, Schema } from "effect";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -22,7 +20,6 @@ import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import { Machine as Voice } from "../gen/app__voice.effect.vibe";
 import * as Pages from "../gen/app__settings.effect.vibe";
-import type { Shell as ShellState } from "../gen/app__shell.ts";
 import { at } from "../src/areas.ts";
 import ask from "../src/ask/index.tsx";
 import assistant from "../src/assistant/index.tsx";
@@ -30,14 +27,14 @@ import home from "../src/home/index.tsx";
 import inbox from "../src/inbox/index.tsx";
 import photos from "../src/photos/index.tsx";
 import { Agent } from "../src/platform/agent.vibe";
-import type { Alpha } from "../src/runtime/area.tsx";
 import { untimed } from "../src/runtime/reactor.vibe";
 import { Cloud } from "../src/platform/cloud.vibe";
 import { askExample, askExampleLines, button, chatAction, closeAll, drawn, fill, hardware, later, only, openOver, press, pressOnTop, underAct, until } from "./alpha.tsx";
 import { owned } from "@repo/eliza-harness";
+import { onScreen, raiseConversation, sendAndHear } from "./eliza/conversation.ts";
+import { forward } from "./eliza/forward.ts";
 import { elizaWorld } from "./eliza/world.vibe";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
-import type { Answering } from "./fakes/routes.ts";
 import { scene, services } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 
@@ -50,29 +47,6 @@ beforeAll(async () => {
   // spec/app/ask/index.md, "Story: Talk to my agent": the owner signs in by the code the cloud mails, and the device is given its key.
   mine = await owned("ask");
 }, 600_000);
-
-/** Hold `check` against the drawn screen until it passes, for at most `timeout` ms. */
-const onScreen = (check: () => void | Promise<void>, timeout = 30_000) => vi.waitFor(async () => {
-  await drawn(() => undefined);
-  await check();
-}, { timeout });
-
-type Chat = ReturnType<typeof assistant.runtime>;
-
-/** Raise the conversation from Home once it is ready, until the shell shows it as `sheet` says. */
-async function raiseConversation(alpha: Alpha, chat: Chat, sheet: (state: ShellState) => boolean = (state) => state.assistant === "Sheet") {
-  await until(alpha, chat, Conversation, (state) => state.ready);
-  await press("Open conversation");
-  await until(alpha, alpha.runtime, Shell, sheet);
-}
-
-/** Send the draft as written, and wait for the finished turn's `reply` in the transcript, looking with `screen`. */
-async function sendAndHear(alpha: Alpha, chat: Chat, reply: string, screen: typeof onScreen = onScreen) {
-  await screen(() => expect(button("Send")?.disabled).toBe(false));
-  await press("Send");
-  await until(alpha, chat, Conversation, (state) => state.turn.reply === "Complete");
-  await screen(() => expect(document.querySelector("[role=log]")?.textContent).toContain(reply));
-}
 
 // spec/app/ask/index.md, "Story: Talk to my agent"
 it("Talk to my agent, through eliza's agent and cloud (spec/app/ask/index.md, \"Story: Talk to my agent\")", async () => {
@@ -218,38 +192,6 @@ it.each([
   await press("Send");
   await until(alpha, alpha.runtime, Shell, (state) => showing(state, name));
 }, 300_000);
-
-function forward(origin: string, token: string): Answering {
-  const service = new URL(origin);
-  if (service.protocol !== "http:" || service.hostname !== "127.0.0.1" || !service.port || service.username || service.password) {
-    throw new Error("The journey forwards only to its loopback service");
-  }
-  return async (request) => {
-    const { pathname, search } = new URL(request.url);
-    const target = new URL(service.origin);
-    target.pathname = pathname;
-    target.search = search;
-    const headers = new Headers(request.headers);
-    headers.set("authorization", `Bearer ${token}`);
-    headers.set("accept-encoding", "identity");
-    headers.delete("host");
-    headers.delete("transfer-encoding");
-    headers.delete("content-length");
-    const body = request.body === null ? undefined : Buffer.from(await request.arrayBuffer());
-    if (body !== undefined) headers.set("content-length", String(body.byteLength));
-    return new Promise<Response>((resolve, reject) => {
-      const outgoing = nodeRequest(target, { method: request.method, headers: Object.fromEntries(headers), signal: request.signal }, (incoming) => {
-        const status = incoming.statusCode ?? 502;
-        const received = new Headers(Object.entries(incoming.headersDistinct).flatMap(([name, values]) => values?.map((value) => [name, value]) ?? []));
-        const bodyless = request.method === "HEAD" || status === 204 || status === 205 || status === 304;
-        if (bodyless) incoming.resume();
-        const stream = bodyless ? null : Readable.toWeb(incoming) as ReadableStream<Uint8Array>;
-        resolve(new Response(stream, { status, headers: received }));
-      });
-      outgoing.once("error", reject).end(body);
-    });
-  };
-}
 
 it('Send one reviewed email as context to my resident agent (spec/app/inbox/message.md, "Story: Ask Alpha about a message")', async () => {
   const world = scene();

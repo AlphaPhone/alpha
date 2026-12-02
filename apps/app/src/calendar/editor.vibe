@@ -255,9 +255,15 @@ effect function calendarForward(current: () => Promise<boolean>): boolean!!(Devi
   return Shell.showing(try shell.get(), "Calendar")
 }
 
-/** Bring Calendar to the front, beside Ask Alpha, with the new-event form holding `fields`; whether it opened. */
-effect function openDraft(fields: Fields, current: () => Promise<boolean>): boolean!!(Device | Shell.Machine | Editor.Machine | KeyValueStore.KeyValueStore) {
-  return (try calendarForward(current)) && (try fromNote(fields, civilDay(fields.begin)))
+// spec/app/calendar/writing.md, "A new event goes to the calendar chosen in the form: the agent's own calendar, or a writable calendar on this phone"
+/** Bring Calendar to the front with the writable phone calendar selected when Android names one. */
+effect function openDraft(fields: Fields, current: () => Promise<boolean>): boolean!!(Device | Shell.Machine | Editor.Machine | KeyValueStore.KeyValueStore | PhoneCalendar) {
+  if (!(try calendarForward(current))) return false
+  const phone = try PhoneCalendar
+  const source = phone.present ? (phone.prepareSource() catch () => undefined) : undefined
+  const still = tryPromise(current) catch () => false
+  return still && (try (try Device).showing())
+    && (try fromNote(source === undefined ? fields : { ...fields, calendar: "Phone" }, civilDay(fields.begin)))
 }
 
 // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"

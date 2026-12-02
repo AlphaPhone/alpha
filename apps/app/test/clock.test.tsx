@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import type { ClockSnapshot } from "@repo/launcher-records";
-import { type Context, Effect, Layer, type Stream } from "effect";
+import { type Context, Effect, Layer, Schema, type Stream } from "effect";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it } from "vitest";
@@ -29,6 +29,7 @@ import { cloudAt } from "../src/platform/cloud.vibe";
 import { pagePlatform } from "../src/platform/platform.vibe";
 import { button, choose, closeAll, drawn, fill, only, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { installClockScheduler, syncedClock } from "./fakes/clock.ts";
+import { plugIn } from "./fakes/phone.ts";
 import { answering, fetched } from "./fakes/routes.ts";
 
 underAct();
@@ -399,6 +400,49 @@ describe("Clock journeys", () => {
       await expect.poll(() => host.pending()).toBeUndefined();
     });
     await expect.poll(() => document.querySelector("[role=alertdialog][aria-label='Ringing timer']")?.textContent ?? "").toContain("Tapped countdown");
+  });
+
+  it('Opens the requested tab on the standalone Clock and preserves an open editor (spec/app/clock/index.md, "Switching tabs happens when no sheet is open")', async () => {
+    const startMs = new Date(2026, 10, 24, 9).getTime();
+    const replies: { readonly claimId: string; readonly switched: boolean; readonly result: string }[] = [];
+    const unplug = plugIn({ AlphaContext: () => ({
+      publish: () => ({ published: true }),
+      clear: () => ({ cleared: true }),
+      replyAction: (receipt: (typeof replies)[number]) => {
+        replies.push(receipt);
+        return { delivered: true };
+      },
+    }) });
+    try {
+      const { alpha, close } = await openOver(makePlatform(startMs, emptyRemote(startMs)), withClock, { surface: { mode: "app", view: "Clock" } });
+      const selected = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
+      const openTab = (clockTab: string, claimId: string) => drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", { detail: {
+        uri: "alpha://clock/", claimId, payload: JSON.stringify({ view: "Clock", clockTab }),
+      } })));
+      await until(alpha, alpha.runtime, Shell.Machine, (state) => Shell.showing(state, "Clock"));
+      await expect.poll(selected).toBe("World");
+      await openTab("Stopwatch", "show-stopwatch");
+      await expect.poll(selected).toBe("Stopwatch");
+      await openTab("Timers", "show-timers");
+      await expect.poll(selected).toBe("Timers");
+      await openTab("Alarms", "show-alarms");
+      await expect.poll(selected).toBe("Alarms");
+      await press("Add alarm");
+      await openTab("Stopwatch", "editor-open");
+      await openTab("Alarms", "same-tab-editor-open");
+      const payload = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ clockTab: Schema.optionalKey(Schema.String) })));
+      await expect.poll(() => replies.map(({ claimId, switched, result }) => [claimId, switched, payload(result).clockTab])).toEqual([
+        ["show-stopwatch", true, "Stopwatch"],
+        ["show-timers", true, "Timers"],
+        ["show-alarms", true, "Alarms"],
+        ["editor-open", false, undefined],
+        ["same-tab-editor-open", false, undefined],
+      ]);
+      expect(selected()).toBe("Alarms");
+      await close();
+    } finally {
+      unplug();
+    }
   });
 
   it("Stopwatch laps, fastest/slowest highlight, pause, resume, reset, and visibility ticker gating (spec/app/clock/stopwatch.md, \"Story: Time laps with the stopwatch\")", async () => {

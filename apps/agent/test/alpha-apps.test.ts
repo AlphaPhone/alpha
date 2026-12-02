@@ -190,12 +190,12 @@ describe("Alpha product plugin: Clock reads the model's arguments, never the own
 });
 
 describe("Alpha product plugin: Clock acts only on what the model named", () => {
-  const clockOf = () => {
-    let nowMs = Date.UTC(2026, 10, 24, 5, 59);
+  const clockOf = (start = Date.UTC(2026, 10, 24, 5, 59)) => {
+    let nowMs = start;
     const store = new AlphaAppsStore({ now: () => nowMs });
     const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC" });
-    const run = (name: string, parameters: Record<string, string | number | boolean | readonly string[]>) =>
-      plugin.actions!.find((action) => action.name === name)!.handler(makeFakeRuntime().runtime, emptyMessage(""), emptyState, { parameters: parameters as never });
+    const run = (name: string, parameters: Record<string, string | number | boolean | readonly string[]>, message = emptyMessage("")) =>
+      plugin.actions!.find((action) => action.name === name)!.handler(makeFakeRuntime().runtime, message, emptyState, { parameters: parameters as never });
     return { store, run, at: (ms: number) => { nowMs = ms; } };
   };
 
@@ -212,6 +212,24 @@ describe("Alpha product plugin: Clock acts only on what the model named", () => 
     expect({ told: grouped?.text, kept: store.getClock().alarms.map(({ hour, daysMask, label }) => ({ hour, daysMask, label })) }).toEqual({
       told: "Alarm set for 4:00 PM (jog), every weekday, next rings Tue, Nov 24, 4:00 PM UTC.", kept: [{ hour: 16, daysMask: 62, label: "jog" }],
     });
+  });
+
+  it("uses the phone's time zone for a one-time or weekday alarm", async () => {
+    const { store, run, at } = clockOf(Date.UTC(2026, 11, 4, 19, 59));
+    const timeZone = "America/New_York";
+    const observed = { ...emptyMessage(""), content: { metadata: { observation: { view: "home", revision: 0, sensitive: false, timeZone } } } };
+    const spoken = { ...emptyMessage(""), content: { metadata: { voiceUi: { uiTimeZone: timeZone } } } };
+    const today = await run("CLOCK_ALARM", { action: "set", hour: 15 }, observed);
+    at(Date.UTC(2026, 11, 4, 22));
+    const tomorrow = await run("CLOCK_ALARM", { action: "set", hour: 15 }, spoken);
+    const weekdays = await run("CLOCK_ALARM", { action: "set", hour: 16, days: ["weekdays"], label: "jog" }, observed);
+    expect([today?.success, tomorrow?.success, weekdays?.success]).toEqual([true, true, true]);
+    expect([today?.text, tomorrow?.text]).toEqual([expect.stringContaining("Fri, Dec 4, 3:00 PM"), expect.stringContaining("Sat, Dec 5, 3:00 PM")]);
+    expect(store.getClock().alarms.map(({ daysMask, fireAtMs, label }) => ({ daysMask, fireAtMs, label }))).toEqual([
+      { daysMask: 0, fireAtMs: Date.UTC(2026, 11, 4, 20), label: "" },
+      { daysMask: 0, fireAtMs: Date.UTC(2026, 11, 5, 20), label: "" },
+      { daysMask: 62, fireAtMs: Date.UTC(2026, 11, 7, 21), label: "jog" },
+    ]);
   });
 
   it("acts on the alarm the model named even while another rings, and on a timer only when it is named or the only one", async () => {
@@ -613,11 +631,11 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
   return { store, plugin, ...fake, action: plugin.actions!.find((a) => a.name === "REMINDERS_MANAGE")!, routes: plugin.routes! };
 }
 
-  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"; spec/agent/index.md, "The page names the query values each gated route can receive"
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"; spec/agent/index.md, "Asking what reminders are due today reads only reminders dated today"; spec/agent/index.md, "The page names the query values each gated route can receive"
   it("keeps each reminder's scheduled task following it, so a delete, completion or new time made in the app or in chat holds, and says so only when it does", async () => {
     const nowMs = Date.UTC(2026, 10, 24, 15, 0, 0);
     const { runtime, tasks, refusing, action, routes } = createRemindersTestHarness(nowMs, [
-      { taskId: "plumber-task", kind: "personal-assistant.reminder", ownerVisible: true, promptInstructions: "Call the plumber", status: "Scheduled", trigger: { kind: "once", atIso: "2026-11-24T18:00:00.000Z" }, metadata: { title: "Call the plumber" } },
+      { taskId: "plumber-task", kind: "personal-assistant.reminder", ownerVisible: true, promptInstructions: "Call the plumber", status: "Scheduled", trigger: { kind: "once", atIso: "2026-11-23T18:00:00.000Z" }, metadata: { title: "Call the plumber" } },
       { taskId: "dentist-task", kind: "personal-assistant.reminder", ownerVisible: true, promptInstructions: "Call the dentist", status: "Scheduled", trigger: { kind: "once", atIso: "2026-11-24T19:00:00.000Z" }, metadata: { title: "Call the dentist" } },
     ]);
     const read = async () => (await callRoute(routes, "GET", "/api/alpha/reminders")).body as unknown as RemindersSnapshot;
@@ -627,6 +645,12 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     const walk = await action.handler(runtime, emptyMessage("remind me to walk the dog at 8pm"), emptyState, { parameters: { op: "create", title: "Walk the dog", dueDate: "2026-11-24", dueMinute: 1200 } });
     const listed = await action.handler(runtime, emptyMessage("what reminders do I have"), emptyState, { parameters: { op: "list" } });
     expect({ receipt: walk?.effectReceipts?.[0]?.outcome, listed: listed?.text?.includes("Walk the dog due Tuesday 2026-11-24 8:00 PM (UTC; pending)"), listReceipts: listed?.effectReceipts }).toEqual({ receipt: "applied", listed: true, listReceipts: undefined });
+    const today = await action.handler(runtime, emptyMessage("Do I have any reminders for today?"), emptyState, { parameters: { op: "list", view: "today" } });
+    const overdue = await action.handler(runtime, emptyMessage("Which reminders are overdue?"), emptyState, { parameters: { op: "list", view: "overdue" } });
+    expect([today?.data, overdue?.data]).toMatchObject([
+      { items: [{ title: "Call the dentist" }, { title: "Walk the dog" }] },
+      { items: [{ title: "Call the plumber" }] },
+    ]);
     const walkGone = await action.handler(runtime, emptyMessage("delete it"), emptyState, { parameters: { op: "delete", title: "Walk the dog" } });
     expect({ success: walkGone?.success, receipt: walkGone?.effectReceipts?.[0]?.operation, left: await named("Walk the dog") }).toEqual({ success: true, receipt: "alpha.reminder.delete", left: undefined });
 
