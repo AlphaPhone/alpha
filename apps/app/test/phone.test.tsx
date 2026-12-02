@@ -19,7 +19,8 @@ import home from "../src/home/index.tsx";
 import { phoneAction } from "../src/phone/agent.vibe";
 import { phoneContactChoices, pickPhoneContact } from "../src/phone/named-review.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, closeAll, drawn, fill, filledPhoneKeypad, hardware, only, open, press, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, filledPhoneKeypad, hardware, later, only, open, press, underAct, until } from "./alpha.tsx";
+import { typingPause } from "../gen/kit__read.ts";
 import { alphaImage, scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 
@@ -221,6 +222,7 @@ describe("Phone on an Alpha image", () => {
     await contactsListed();
     await press("Search contacts");
     await fill("Search contacts", "Maya");
+    await later(alpha, typingPause);
     await until(alpha, alpha.runtime, Contacts, (state) =>
       state.searching && state.sought && state.list.status === "Loaded" && state.rows === 1);
     expect(button("Maya Chen")).toBeDefined();

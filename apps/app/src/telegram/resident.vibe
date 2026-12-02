@@ -3,7 +3,7 @@ import * as ChatList from "../../gen/app__telegram.effect.vibe"
 import type { Standing } from "../../gen/app__telegram.effect.vibe"
 import * as Auth from "../../gen/app__telegram__auth.effect.vibe"
 import * as Conversation from "../../gen/app__telegram__conversation.effect.vibe"
-import { contained, together } from "../runtime/index.vibe"
+import { contained, together, untimed } from "../runtime/index.vibe"
 import {
   executeTelegramAgentRequest,
   readTelegramAmbientSnapshot,
@@ -96,7 +96,7 @@ export const telegramBack = effect {
   const list = try ChatList.Machine
   const listState = try list.get()
   if (listState.selected.query !== "" && ChatList.canSearch(listState, "")) {
-    return try contained(list.send({ type: "search", query: "" }), "telegram back from search")
+    return try contained(list.send({ type: "search", query: "", now: untimed }), "telegram back from search")
   }
   const auth = try Auth.Machine
   if (Auth.canBackToPhone(try auth.get())) {

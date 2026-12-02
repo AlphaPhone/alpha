@@ -27,24 +27,26 @@ const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 const sameDay = (a: number, b: number) => startOfDay(a) === startOfDay(b);
 /** The time today, else the day and the time. */
 const whenLabel = (at: number, now: number) => (sameDay(at, now) ? clock(at) : `${day(at)} ${clock(at)}`);
-const titleOf = (item: Cards.Item) => named.title(item.origin, item.id) || "Untitled event";
+/** The titles of the items read, by `<origin>:<id>`. */
+type Titles = { readonly map: ReadonlyMap<string, string> };
+const titleOf = (item: Cards.Item, titles: Titles) => titles.map.get(`${item.origin}:${item.id}`) || "Untitled event";
 
-function shown(item: Cards.Item, now: number): HomeAgendaItem {
+function shown(item: Cards.Item, now: number, titles: Titles): HomeAgendaItem {
   const start = clock(item.begin);
   const end = sameDay(item.begin, item.end) ? clock(item.end) : `${day(item.end)}, ${clock(item.end)}`;
   return {
-    title: titleOf(item),
+    title: titleOf(item, titles),
     when: item.overdue ? `Due ${whenLabel(item.begin, now)}` : item.allDay ? "All day" : item.end > item.begin ? `${start} – ${end}` : start,
   };
 }
 
 /** The item named under an overdue reminder: "Next:", its title and when it begins. */
-function following(item: Cards.Item, now: number): HomeAgendaNext {
+function following(item: Cards.Item, now: number, titles: Titles): HomeAgendaNext {
   const today = sameDay(item.begin, now);
   const time = item.begin <= now ? (item.allDay ? "All day" : "Now")
     : item.allDay ? (today ? "All day" : day(item.begin))
       : today ? clock(item.begin) : `${day(item.begin)} ${clock(item.begin)}`;
-  return { text: `Next: ${titleOf(item)} ${time}`, source: where[item.origin] };
+  return { text: `Next: ${titleOf(item, titles)} ${time}`, source: where[item.origin] };
 }
 
 /** Why the lead item may not be up to date: its calendar's last read failed, or it was read on an earlier day. */
@@ -99,7 +101,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
         const items = Cards.candidates(state, told);
         const first = Cards.lead(items, now)[0];
         if (first === undefined) return null;
-        const lead = shown(first, now);
+        const lead = shown(first, now, titles);
         const next = first.overdue ? Cards.following(items, now)[0] : undefined;
         const overdueCount = items.filter((item) => item.overdue).length;
         const heading = first.overdue ? (overdueCount > 1 ? `${overdueCount} overdue reminders` : "Overdue reminder") : day(first.begin);
@@ -112,7 +114,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
             aria-label={first.overdue ? `Open overdue reminder: ${lead.title}, ${lead.when}` : `Open calendar event: ${lead.title}, ${heading}, ${lead.when}`}
             aria-description={readLine}
             item={lead}
-            next={next && following(next, now)}
+            next={next && following(next, now, titles)}
             readLine={readLine}
             {...open("AgendaCard")}
           />

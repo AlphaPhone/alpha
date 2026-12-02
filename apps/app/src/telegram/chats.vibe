@@ -6,7 +6,7 @@ import * as Notices from "../../gen/app__telegram__notices.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import type { MessagingSessions } from "../platform/index.vibe"
 import { Telegram } from "../platform/index.vibe"
-import { type Job, answer, contained, following, reacting, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, answer, contained, due, following, reacting, started, together, untimed } from "../runtime/index.vibe"
 import { reportSessionRevoked, runPeerMutation } from "./auth.vibe"
 import {
   TelegramStore,
@@ -148,7 +148,12 @@ function waitingOf(att: ChatList.Attention): string | undefined {
   return att.mentions > 0 ? `${att.unread} unread · ${att.mentions} @` : `${att.unread} unread`
 }
 
-const machine = reacting(ChatList, { keep: 1, open: [{ type: "restart" }], carry })
+// spec/app/telegram/index.md, "Choosing a filter, folder or refresh reads the first page under a new ticket at once, and a search once typing pauses"
+function timers(state: ChatList.ChatList) {
+  return ChatList.searchWaits(state) ? [due<Event, []>("search", state.searchPause.at, { type: "searchDue", now: untimed })] : []
+}
+
+const machine = reacting(ChatList, { keep: 1, open: [{ type: "restart" }], carry, timers })
 
 const authSync = following(
   Auth.Machine,

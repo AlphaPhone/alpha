@@ -1,4 +1,5 @@
 import { readFileSync, readdirSync, realpathSync } from "node:fs";
+import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import vibelang from "vibelang-vite";
@@ -85,10 +86,9 @@ const shared = [
  * have none that Alpha needs from a module it imports nothing of: one Alpha imports from keeps its own top-level code,
  * such as the os-bridges plugin a module registers as it loads, and runs in the same order.
  */
-const elizaModules = readdirSync(new URL("node_modules/@elizaos/", import.meta.url)).map((name) => ({
-  test: new RegExp(`^${RegExp.escape(realpathSync(new URL(`node_modules/@elizaos/${name}`, import.meta.url)))}[\\\\/]dist[\\\\/]`),
-  sideEffects: false,
-}));
+const elizaBuilds = readdirSync(new URL("node_modules/@elizaos/", import.meta.url))
+  .map((name) => path.join(realpathSync(new URL(`node_modules/@elizaos/${name}`, import.meta.url)), "dist", path.sep));
+const elizaSideEffects = (id: string) => (elizaBuilds.some((built) => id.startsWith(built)) ? false : undefined);
 
 export default defineConfig({
   plugins: [vibelang(), react(), tailwindcss(), guarded, localOcr(), ...(faked ? [fakes(process.env.ALPHA_AGENT, process.env.ALPHA_FAKES === "phone")] : [eliza(), ...(phoned ? [fakePhone()] : [])])],
@@ -98,5 +98,5 @@ export default defineConfig({
   envPrefix: ["VITE_", "ELIZA_DEV_ALLOW_TEST_MOCKS"],
   // spec/app/settings/facts.md, "Facts hold the newest asking, which facts and accesses its answer reported, the roles, and Set as Home in flight": About names the version this build was made as where the phone names none.
   define: { "import.meta.env.VITE_ALPHA_VERSION": JSON.stringify(version) },
-  build: { rolldownOptions: { treeshake: { moduleSideEffects: elizaModules }, output: { codeSplitting: { groups: shared } } } },
+  build: { rolldownOptions: { treeshake: { moduleSideEffects: elizaSideEffects }, output: { codeSplitting: { groups: shared } } } },
 });

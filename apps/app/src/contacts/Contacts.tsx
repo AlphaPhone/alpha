@@ -79,8 +79,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const search = (typed: string) => {
     const event = { type: "search", typed: typed.trim() !== "", now: untimed } as const;
     if (!can(event)) return;
-    const { sought: wasSought, filteredBy: wasFilteredBy } = book.snapshot();
-    const before = { sought: wasSought, filteredBy: wasFilteredBy };
+    const before = { sought: book.snapshot().sought, filteredBy: book.snapshot().filteredBy };
     set({ sought: typed, filteredBy: "Owner" });
     return send(event).then((outcome) => {
       if (Exit.isFailure(outcome)) set(before);

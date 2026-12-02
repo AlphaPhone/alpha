@@ -152,8 +152,8 @@ pure def refresh(s: Contacts): Moved =
 The header search and the closed Ask Alpha bar both filter on the phone
 while the owner types. Each key empties the list and asks afresh, so an
 answer to what was typed before is refused, but the phone is read only once
-[typing pauses](../../kit/read.md). Submitting the bar passes those words to
-Ask Alpha.
+[typing pauses](../../kit/read.md). The agent's filter, which nobody types,
+reads at once. Submitting the bar passes those words to Ask Alpha.
 
 ```quint
 pure def narrowed(s: Contacts): bool = s.sought or s.chip != Everyone
@@ -174,6 +174,10 @@ pure def canSearchDue(s: Contacts, now: int): bool = readable(s) and R::typingPa
 
 pure def searchDue(s: Contacts, now: int): Moved =
   { state: { ...s, listWait: R::noTypingPause }, out: fetching(Listing, s.list.ticket, false) }
+
+pure def canApplyFilter(s: Contacts): bool = canSearch(s, true)
+
+pure def applyFilter(s: Contacts): Moved = relisted(true, s.chip, s)
 
 pure def stepTypingReadsNothingAtOnce(before: Contacts, via: str, after: Contacts, out: List[Effect]): bool =
   via == "search" implies out == List()

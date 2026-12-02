@@ -1,5 +1,4 @@
-import type { ComponentProps, CSSProperties } from "react";
-import { useState } from "react";
+import { type ComponentProps, type CSSProperties, useState } from "react";
 import * as ProgressPrimitive from "@radix-ui/react-progress";
 import { cn } from "../lib/cn.ts";
 

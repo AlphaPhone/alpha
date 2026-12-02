@@ -19,7 +19,7 @@ import { cloudAt } from "../src/platform/cloud.vibe";
 import { MessagingSessions, messagingSessions } from "../src/platform/messaging.vibe";
 import { pagePlatform } from "../src/platform/platform.vibe";
 import { type Slack, assertSlackUserToken, slackAt } from "../src/platform/slack.vibe";
-import { together, whole } from "../src/runtime/reactor.vibe";
+import { together, untimed, whole } from "../src/runtime/reactor.vibe";
 import { SlackScreen } from "../src/slack/Slack.tsx";
 import { completeSlackOAuthCallback, submitSlackTokenAttempt } from "../src/slack/auth.vibe";
 import { type PendingOAuth, SlackLedger, slackSessionKey } from "../src/slack/ledger.vibe";
@@ -256,7 +256,7 @@ describe("Slack user-account client over live HTTP+SSE provider", () => {
     expect(authAfterBot.connected.every((w) => w.tokenKind === "UserToken")).toBe(true);
   });
 
-  // spec/app/slack/index.md, "Switching workspace, choosing a section, searching or refreshing reads the first page under a new ticket"; spec/app/slack/conversation.md, "Opening a channel reads its newest history; opening a thread drawer pins its parent and reads thread replies independently"; spec/app/slack/conversation.md, "Edit, reviewed delete and emoji reactions execute one attempt at a time with honest outcomes"; spec/app/slack/composer.md, "Only the owner's tap sends; Unknown outcomes reconcile via read-back only"
+  // spec/app/slack/index.md, "Switching workspace, choosing a section or refreshing reads the first page under a new ticket at once, and searching once typing pauses"; spec/app/slack/conversation.md, "Opening a channel reads its newest history; opening a thread drawer pins its parent and reads thread replies independently"; spec/app/slack/conversation.md, "Edit, reviewed delete and emoji reactions execute one attempt at a time with honest outcomes"; spec/app/slack/composer.md, "Only the owner's tap sends; Unknown outcomes reconcile via read-back only"
   it("switches workspaces with strict isolation, searches, opens threads with broadcast send, edits, deletes with review, reacts, marks read, and mutes", async () => {
     const app = await mountSlack(provider.origin);
     const alphaWs = await connectWorkspaceViaPkce(app, "T01ALPHA");
@@ -281,13 +281,13 @@ describe("Slack user-account client over live HTTP+SSE provider", () => {
     await waitFor(app.runtime, Effect.map(WorkspacesMachine, (m) => m.changes), (s) => s.selected.workspace === alphaWs && s.list.status === "Loaded");
 
     await underAct(async () => {
-      await app.runtime.runPromise(Effect.flatMap(WorkspacesMachine, (m) => m.send({ type: "search", query: "in:#engineering backoff" })));
+      await app.runtime.runPromise(Effect.flatMap(WorkspacesMachine, (m) => m.send({ type: "search", query: "in:#engineering backoff", now: untimed })));
     });
     await waitFor(app.runtime, Effect.map(WorkspacesMachine, (m) => m.changes), (s) => s.selected.query === "in:#engineering backoff" && s.list.status === "Loaded");
     expect(app.host.textContent).toContain("retry backoff PR");
 
     await underAct(async () => {
-      await app.runtime.runPromise(Effect.flatMap(WorkspacesMachine, (m) => m.send({ type: "search", query: "from:@maya" })));
+      await app.runtime.runPromise(Effect.flatMap(WorkspacesMachine, (m) => m.send({ type: "search", query: "from:@maya", now: untimed })));
     });
     await waitFor(app.runtime, Effect.map(WorkspacesMachine, (m) => m.changes), (s) => s.selected.query === "from:@maya" && s.list.status === "Loaded");
     expect(app.host.textContent).toContain("Sprint review kicks off");

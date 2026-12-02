@@ -38,7 +38,7 @@ type WorkspaceList = {
   list: R::Read, further: bool, failure: Failure,
   pages: int, total: int, cursor: int, spent: Set[int], saved: bool,
   kept: Selection, keptPages: int, keptTotal: int, keptCredential: int,
-  muteOp: A::Attempt, mutedChannels: Set[int], count: Count,
+  muteOp: A::Attempt, mutedChannels: Set[int], count: Count, searchPause: R::TypingPause,
 }
 
 type Effect =
@@ -55,7 +55,7 @@ pure val initial: WorkspaceList = {
   list: R::unread, further: false, failure: Fine,
   pages: 0, total: 0, cursor: 0, spent: Set(), saved: false,
   kept: nowhere, keptPages: 0, keptTotal: 0, keptCredential: 0,
-  muteOp: A::plan(0), mutedChannels: Set(), count: noCount,
+  muteOp: A::plan(0), mutedChannels: Set(), count: noCount, searchPause: R::noTypingPause,
 }
 
 pure def linkOf(connected: List[WorkspaceLink], workspace: int): WorkspaceLink =
@@ -73,6 +73,7 @@ pure def readable(s: WorkspaceList): bool =
 pure val workspaceValues = Set(1, 2)
 pure val credentialRevValues = Set(1, 2)
 pure val queryValues = Set("", "design")
+pure val nowValues = Set(0, 300, 600)
 pure val ticketValues = 1.to(20)
 pure val idValues = Set(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
 pure val channelValues = Set(1, 2)
@@ -91,15 +92,15 @@ pure val weight_muteAnswered = 2
 ### Changing workspace or filter restores only cache matching the exact `(workspace, section, query, credentialRev)`
 
 ```quint
+pure def reading(cursor: int, s: WorkspaceList): Effect =
+  ReadConversations({
+    ticket: s.list.ticket, workspace: s.selected.workspace,
+    section: s.selected.section, query: s.selected.query, cursor: cursor,
+  })
+
 pure def asking(cursor: int, s: WorkspaceList): Moved =
-  val list = R::ask(s.list)
-  {
-    state: { ...s, list: list, further: cursor != 0 },
-    out: List(ReadConversations({
-      ticket: list.ticket, workspace: s.selected.workspace,
-      section: s.selected.section, query: s.selected.query, cursor: cursor,
-    })),
-  }
+  val asked = { ...s, list: R::ask(s.list), further: cursor != 0 }
+  { state: asked, out: List(reading(cursor, asked)) }
 
 pure def turned(chosen: Selection, s: WorkspaceList): WorkspaceList =
   val rev = credOf(s.connected, chosen.workspace)
@@ -165,7 +166,11 @@ pure def workspaceRemoved(s: WorkspaceList, workspace: int): Moved =
   }))
 ```
 
-### Switching workspace, choosing a section, searching or refreshing reads the first page under a new ticket
+### Switching workspace, choosing a section or refreshing reads the first page under a new ticket at once, and searching once typing pauses
+
+Each key typed into the search, clearing it included, asks for the first
+page afresh under a new ticket, so an answer to what was typed before is
+refused, but the read goes out only once [typing pauses](../../kit/read.md).
 
 ```quint
 pure def canSwitchWorkspace(s: WorkspaceList, workspace: int): bool =
@@ -183,8 +188,21 @@ pure def chooseSection(s: WorkspaceList, section: Section): Moved =
 pure def canSearch(s: WorkspaceList, query: str): bool =
   readable(s) and query != s.selected.query
 
-pure def search(s: WorkspaceList, query: str): Moved =
-  asking(0, turned({ ...s.selected, query: query }, s))
+pure def search(s: WorkspaceList, query: str, now: int): Moved =
+  val asked = asking(0, turned({ ...s.selected, query: query }, s)).state
+  { state: { ...asked, searchPause: R::pauseTyping(asked.list, now) }, out: List() }
+
+pure def searchWaits(s: WorkspaceList): bool = readable(s) and R::pausedForTyping(s.searchPause, s.list)
+
+pure def canSearchDue(s: WorkspaceList, now: int): bool = readable(s) and R::typingPaused(s.searchPause, s.list, now)
+
+pure def searchDue(s: WorkspaceList, now: int): Moved =
+  { state: { ...s, searchPause: R::noTypingPause }, out: List(reading(0, s)) }
+
+pure def stepTypingSearchesNothingAtOnce(before: WorkspaceList, via: str, after: WorkspaceList, out: List[Effect]): bool =
+  via == "search" implies out == List()
+
+pure def sometimesASearchWaitsForTypingToPause(s: WorkspaceList): bool = searchWaits(s) and s.selected.query != ""
 
 pure def canRefresh(s: WorkspaceList): bool = readable(s) and s.list.status != R::Loading
 

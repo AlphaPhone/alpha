@@ -15,13 +15,14 @@ import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { delivered, sentAll, uncertain } from "../../gen/app__messages__sending.ts";
 import { useMachine as useComposer } from "../../gen/app__messages__composer.react.ts";
+import type { Composer as ComposerState } from "../../gen/app__messages__composer.ts";
 import { Time } from "../runtime/index.vibe";
 import { callerInitials, displayNumber, sameDay, shortWhen } from "../comms/index.vibe";
 import { Drafts, type NewMessageHandoff, attachAll, discardMessageDraft, editNewMessage, messageRecipients, newDraftHeld, openMessageDraft, prepare, removeMessagePicture, retryMessageHandoff, sameSubscription, startNewMessage, supported, takeSavedMessageDraft, writeMessageDraft } from "./composer.vibe";
 import { Conversations, type CopyReport, Inbox, type Texts, titleOf } from "./messages.vibe";
 import { CommsBar, useCommsDock } from "../comms/ui.tsx";
 import { commsHeld } from "../comms/index.vibe";
-import { type Resident, useStore, useTyped } from "../runtime/ui.tsx";
+import { type Resident, shallow, useStore, useTyped } from "../runtime/ui.tsx";
 import { externalStore, untimed } from "../runtime/index.vibe";
 import { useMachine as useVoice } from "../../gen/app__voice.react.ts";
 import { dictateMessage, type voiceArea } from "./dictation.vibe";
@@ -79,6 +80,20 @@ const routeOf = (shell: Shell | undefined) => shell?.route;
 const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
 const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 
+const wholeComposer = (composer: ComposerState | undefined) => composer;
+/** What the conversation's composer shows, and its guards read, of its draft: who wrote it, whether it is kept, in conflict or to be saved again, and whether it was ever saved. */
+const draftLook = ({ slot: { author, draft }, saveFailed }: ComposerState) =>
+  `${author}:${draft.sync === "Kept" || draft.sync === "Conflicted" ? draft.sync : saveFailed && draft.sync === "Edited" ? "Retry" : "Unsaved"}:${draft.base > 0}`;
+/**
+ * Whether two states of the composer differ only in how its draft is being edited and saved, which each key moves: the
+ * conversation's composer, whose field shows the typed text itself, is drawn again only when what it shows of the
+ * draft, or the suggestion's read, changes. @throws {never}
+ */
+const besideTheEdits = (previous: ComposerState | undefined, next: ComposerState | undefined) =>
+  previous === next || previous !== undefined && next !== undefined
+    && shallow({ ...previous, slot: next.slot, suggestion: next.suggestion, carriedDraft: next.carriedDraft, saved: next.saved }, next)
+    && draftLook(previous) === draftLook(next)
+    && previous.suggestion.status === next.suggestion.status && previous.suggestion.ticket === next.suggestion.ticket;
 const threadsOf = (texts: Texts) => texts.threads;
 const soughtOf = (texts: Texts) => texts.sought;
 const namesOf = (texts: Texts) => texts.names;
@@ -518,7 +533,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
 
 /** The thread's one person-target input, or its complete draft while the Alpha sheet is up. */
 function Compose({ runtime, title, addresses, thread }: MessagesProps & { title: string; addresses: ReadonlyArray<string>; thread: number }) {
-  const composer = useComposer(runtime);
+  const composer = useComposer(runtime, wholeComposer, besideTheEdits);
   const phone = usePhone(runtime).state;
   const dock = useCommsDock(runtime);
   const voice = useVoice(runtime);

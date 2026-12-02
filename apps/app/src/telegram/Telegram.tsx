@@ -429,7 +429,7 @@ function ChatListView({
   const submitSearch = (next: string) => {
     setSearchInput(next);
     const trimmed = next.trim();
-    const event = { type: "search", query: trimmed } as const;
+    const event = { type: "search", query: trimmed, now: untimed } as const;
     if (can(event)) void send(event);
   };
 

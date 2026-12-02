@@ -43,17 +43,17 @@ export function glideBack(node: HTMLElement): void {
  * the map under it is never laid out again while it moves.
  */
 export function useGlide(at: unknown) {
-  const seen = useRef<{ readonly at: unknown; readonly rise: number } | undefined>(undefined);
+  const seenRef = useRef<{ readonly at: unknown; readonly rise: number } | undefined>(undefined);
   return useCallback((node: HTMLElement | null) => {
     if (node === null) return;
     const parent = node.offsetParent;
     const rise = () => (parent instanceof HTMLElement ? parent.clientHeight : 0) - node.offsetTop;
-    const before = seen.current;
+    const before = seenRef.current;
     const now = rise();
-    seen.current = { at, rise: now };
+    seenRef.current = { at, rise: now };
     if (before !== undefined && before.at !== at && before.rise !== now) glideFrom(node, now - before.rise + shifted(node));
     if (typeof ResizeObserver === "undefined") return;
-    const watcher = new ResizeObserver(() => { seen.current = { at, rise: rise() }; });
+    const watcher = new ResizeObserver(() => { seenRef.current = { at, rise: rise() }; });
     watcher.observe(node);
     if (parent instanceof HTMLElement) watcher.observe(parent);
     return () => watcher.disconnect();
@@ -63,10 +63,10 @@ export function useGlide(at: unknown) {
 /** The sheet that rises over the foot of the map: the search, a place or its directions. */
 export function MapsSheet({ height, grows = false, className, style, children, ...props }: MapsSheetProps) {
   const size = typeof height === "number" ? `${height}px` : height;
-  const glide = useGlide(size);
+  const glideRef = useGlide(size);
   return (
     <section
-      ref={glide}
+      ref={glideRef}
       style={{ ...style, ...(grows ? { minHeight: `min(${size}, ${highest})` } : { height }), maxHeight: highest }}
       className={cn(
         "absolute inset-x-0 bottom-0 z-20 flex flex-col rounded-t-sheet border-t border-border/60 bg-popover text-popover-foreground shadow-sheet motion-safe:animate-rise after:absolute after:inset-x-0 after:top-full after:h-dvh after:bg-popover dark:border-border dark:shadow-sheet-dark",

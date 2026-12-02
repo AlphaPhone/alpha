@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Contacts } from "../gen/app__contacts.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { answerReading } from "../src/contacts/reads.vibe";
-import { button, closeAll, drawn, fill, only, open, press, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, later, only, open, press, underAct, until } from "./alpha.tsx";
+import { typingPause } from "../gen/kit__read.ts";
 import { alphaImage } from "./fakes/scene.ts";
 
 underAct();
@@ -37,6 +38,7 @@ describe('Search contacts over a filter (spec/app/contacts/index.md, "Back from 
   it("keeps the words the owner typed in the bar and opens with them", async () => {
     const alpha = await contacts();
     await fill("Search or ask", "Maya");
+    await later(alpha, typingPause);
     await until(alpha, alpha.runtime, Contacts, (state) => state.sought && state.list.status === "Loaded" && state.rows === 1);
 
     await press("Search contacts");

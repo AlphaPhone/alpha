@@ -40,7 +40,7 @@ export type ChatTimelineMessage = {
 };
 
 /** What the timeline asks of its app, by message id. Pass stable functions so unchanged rows are not drawn again. */
-export type ChatTimelineHandlers = {
+type ChatTimelineHandlers = {
   /** Starts a reply to the message. */
   onReply: (id: number) => void;
   /** Adds (`add`) or removes the current user's `emoji` reaction. */

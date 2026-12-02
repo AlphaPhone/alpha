@@ -27,7 +27,7 @@ import { useMachine as useComms } from "../../gen/app__phone__comms.react.ts";
 import type { Machine as ContactMachine } from "../../gen/app__contacts.effect.vibe";
 import { useMachine as useContact } from "../../gen/app__contacts.react.ts";
 import { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
-import type { Machine as CanvasMachine } from "../../gen/app__shell__keyboard.effect.vibe";
+import type { Canvas, Machine as CanvasMachine } from "../../gen/app__shell__keyboard.effect.vibe";
 import { useMachineSelector as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
@@ -48,7 +48,7 @@ import { AttachmentPicker, choosePickerRow, clearPickerChoice, importPickerFiles
 import { askComms, freedom, holdAndSend, openChatSearch, restTyping, startAndSend } from "./assistant.vibe";
 import { contactChatActionsId } from "./contact-chat-id.ts";
 import { acceptedFiles, acceptedPhotos, attachmentAuthority, pictureOf, previewFile, removeContactFile, removeFile, retireTranscript, sameBinding } from "./attachments.vibe";
-import { chip, type MessageActions, useHistorySheets, useSeen } from "./history.tsx";
+import { chip, HistorySheets, type MessageActions, useSeen } from "./history.tsx";
 import { ChatScrim, DragStrip, useSheetFollow } from "./follow.tsx";
 import { type Attached, type Board, type Line, type Seen, Talk } from "./talk.vibe";
 import { back, check, LiveTranscript } from "./transcript.tsx";
@@ -388,7 +388,7 @@ const nothing = () => undefined;
 const dockSeen = (dock: ReturnType<typeof useDock>["state"]) => dock === undefined ? undefined : { tucked: dock.tucked, voice: dock.voice, placed: dock.placed, kept: dock.kept };
 const commsSeen = (comms: ReturnType<typeof useComms>["state"]) => comms === undefined ? undefined : { key: comms.key, briefed: comms.briefed, requests: comms.requests, stage: comms.stage };
 /** How far the keyboard covers the screen's foot, which the composer rises above while typing. */
-const keyboardCover = (canvas: ReturnType<typeof useCanvas>["state"]) => canvas?.covered ? Math.max(0, canvas.base.h - canvas.visible) : 0;
+const keyboardCover = (canvas: Canvas | undefined) => canvas?.covered ? Math.max(0, canvas.base.h - canvas.visible) : 0;
 const contactSeen = (contact: ReturnType<typeof useContact>["state"]) => contact === undefined ? undefined : { opened: contact.opened, form: contact.form, contact: contact.contact, card: contact.card.ticket };
 
 /** @model spec/app/assistant/index.md */
@@ -403,7 +403,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const dock = useDock(runtime, dockSeen, shallow);
   const comms = useComms(runtime, commsSeen, shallow);
   const contact = useContact(runtime, contactSeen, shallow).state;
-  const keyboard = useCanvas(runtime, keyboardCover).state;
+  const keyboard = useCanvas(runtime, keyboardCover);
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
   const seen = useSeen(board, composerSeen);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -439,7 +439,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
     if (origin?.tag !== "ContactDock") returnChatFocus();
     else if (origin.route === searchRoute) document.getElementById(contactChatActionsId(origin.route, origin.person))?.focus();
   };
-  const history = useHistorySheets(chats, search, seen, free, beginSearch, returnSearchFocus);
+  const searchHistory = beginSearch !== undefined && search.can({ type: "openSearch" }) ? beginSearch : undefined;
   const subject = onComms ? comms.state?.key : undefined;
   const priorStage = comms.state?.stage.at(-1);
   const returnTo = priorStage === undefined ? undefined : commsViewOf(priorStage.app);
@@ -614,7 +614,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
             if (next instanceof Element && (event.currentTarget.contains(next) || next.closest("[role='menu'], [role='dialog'], [role='alertdialog']"))) return;
             void runtime.runPromise(restTyping);
           } : undefined,
-          onSearch: history.search,
+          onSearch: searchHistory,
           onRemoveAttachment: onComms ? contactDraft === undefined || inFlight(talking.turn) ? undefined : (id) => {
             void runtime.runPromise(removeContactFile(contactDraft.target, id));
           } : (id) => removeAttachmentById(id, runtime, composer, mail),
@@ -623,7 +623,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
         }}
       />}
       <MailReviewDialogs open={!onComms && open} review={reviewed} attach={attachMail} dismiss={dismissMail} />
-      {history.sheets}
+      <HistorySheets chats={chats} search={search} seen={seen} free={free} returnSearchFocus={returnSearchFocus} />
     </>
   );
 }

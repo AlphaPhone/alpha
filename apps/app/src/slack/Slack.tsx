@@ -115,13 +115,14 @@ function uiKindOf(ch: SlackChannelSummary): ConversationKind {
 }
 
 function ledgerOf(runtime: SlackRuntime): SlackLedgerStore {
-  return runtime.runSync(SlackLedger.use((store) => Effect.succeed(store)));
+  return runtime.runSync(Effect.flatMap(SlackLedger, (store) => Effect.succeed(store)));
 }
 
 /** What `read` gives from the ledger now, drawn again only when that value changes: `read` returns the ledger's own stable values. */
 function useLedger<T>(ledger: SlackLedgerStore, read: (ledger: SlackLedgerStore) => T): T {
+  const subscribe = useCallback((listener: () => void) => ledger.subscribe(listener), [ledger]);
   const snapshot = () => read(ledger);
-  return useSyncExternalStore(ledger.subscribe, snapshot, snapshot);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 function messageReactions(msg: SlackMessage, ownerId: string): ReadonlyArray<MessageReaction> {
@@ -550,7 +551,7 @@ function SlackWorkspaceListView({ runtime, ledger }: { runtime: SlackRuntime; le
   const rateNotice = useLedger(ledger, (l) => l.rateLimitNotice());
   const ownerId = activeMeta?.ownerUserId ?? "";
   const [query, typeQuery] = useTyped(wsState?.selected.query ?? "", (next) => {
-    const search = { type: "search", query: next } as const;
+    const search = { type: "search", query: next, now: untimed } as const;
     return workspaces.can(search) ? workspaces.send(search) : undefined;
   });
   const connectedMetas = useMemo(

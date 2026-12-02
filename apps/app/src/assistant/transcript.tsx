@@ -6,7 +6,7 @@ import {
 import type { MapsCard } from "@elizaos/plugin-maps-client";
 import { Effect } from "effect";
 import { FileText } from "lucide-react";
-import { type FormEvent, type ReactNode, memo, useCallback, useDeferredValue, useId, useMemo } from "react";
+import { type FormEvent, type ReactNode, memo, useCallback, useId, useMemo } from "react";
 import { type Conversation as Talking, Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe";
 import { askable, inFlight, pending } from "../../gen/app__assistant.ts";
 import { useMachine as useConversation } from "../../gen/app__assistant.react.ts";
@@ -251,8 +251,7 @@ interface LiveTranscriptProps extends Pick<AssistantProps, "runtime" | "messageA
 
 /**
  * The conversation showing, with the reply being written and what stands under it. It reads only what it draws, so a
- * keystroke in the composer, which changes none of it, never draws it again. The reply grows at a lower priority than
- * typing, so a streamed token never holds up a keystroke; a reply put away, or written again from its start, shows at once.
+ * keystroke in the composer, which changes none of it, never draws it again.
  */
 export const LiveTranscript = memo(function LiveTranscript({ runtime, messageActions, calendarReview, canReadAloud, onPreview, open, interim, retry, briefing }: LiveTranscriptProps) {
   const conversation = useConversation(runtime);
@@ -262,9 +261,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const writingNow = useReply(runtime, writingLive).state;
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
   const seen = useSeen(board, shownSeen);
-  const streamed = useDeferredValue(seen.reply);
-  const reply = seen.reply.startsWith(streamed) ? streamed : seen.reply;
-  const replyWords = useMemo(() => replyBlocks(reply, true).words, [reply]);
+  const replyWords = useMemo(() => replyBlocks(seen.reply, true).words, [seen.reply]);
   const [talking, shown] = [conversation.state, chats.state];
   const free = talking && shown && writing ? freedom(talking, writing, shown.chosen) : { replying: true, holding: true };
   const calendar = useStore(asked);

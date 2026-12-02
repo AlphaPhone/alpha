@@ -410,7 +410,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
           onClick={click}
           className={cn("flex size-20 shrink-0 items-center justify-center rounded-full ring-4 ring-foreground ring-inset", focusRing)}
         >
-          <span aria-hidden className={cn("size-15.5 transition-[scale,border-radius,background-color] duration-base ease-standard motion-reduce:transition-none", inProgress ? "scale-[calc(7.5/15.5)] rounded-[calc(var(--radius-frame)*15.5/7.5)] bg-record-shutter" : cn("rounded-full", video ? "bg-record-shutter" : "bg-foreground"))} />
+          <span aria-hidden className={cn("size-15.5 transition-[clip-path,background-color] duration-base ease-standard motion-reduce:transition-none", inProgress ? "bg-record-shutter [clip-path:inset(--spacing(4)_round_var(--radius-frame))]" : cn("[clip-path:inset(0_round_50%)]", video ? "bg-record-shutter" : "bg-foreground"))} />
         </button>
         <span aria-hidden className="size-13" />
       </div>

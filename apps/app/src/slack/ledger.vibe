@@ -464,6 +464,7 @@ function buildDraftAndNoticeOps(core: LedgerCore) {
 export type SlackLedgerStore = ReturnType<typeof createSlackLedger>
 
 function createSlackLedger() {
+  let version = 0
   const listeners = new Set<() => void>()
   let oauth: PendingOAuth | undefined
   let nextTeamHint: string | undefined
@@ -478,6 +479,7 @@ function createSlackLedger() {
   const agentResults = new Map<number, unknown>()
 
   function notify() {
+    version += 1
     for (const listener of [...listeners]) listener()
   }
 
@@ -518,6 +520,7 @@ function createSlackLedger() {
     ...buildConversationOps(core),
     ...buildMessageOps(core),
     ...buildDraftAndNoticeOps(core),
+    snapshot: () => version,
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }

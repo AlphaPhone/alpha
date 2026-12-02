@@ -350,7 +350,7 @@ describe("Telegram user-account client over live HTTP+SSE provider", () => {
     expect(document.body.textContent).toContain("Alpha Core");
     expect(document.body.textContent).toContain("Alpha Release Notes");
 
-    // spec/app/telegram/index.md, "Choosing a filter, folder, search or refresh reads the first page under a new ticket"
+    // spec/app/telegram/index.md, "Choosing a filter, folder or refresh reads the first page under a new ticket at once, and a search once typing pauses"
     await rt.runPromise(ChatList.Machine.use((m) => m.send({ type: "chooseFilter", tab: "ArchivedChats", folderId: 0 })));
     await until(rt, listChanges, (s) => s.selected.tab === "ArchivedChats" && s.list.status === "Loaded");
     expect(document.body.textContent).toContain("Samira");
@@ -366,9 +366,19 @@ describe("Telegram user-account client over live HTTP+SSE provider", () => {
     await rt.runPromise(ChatList.Machine.use((m) => m.send({ type: "chooseFilter", tab: "AllChats", folderId: 0 })));
     await until(rt, listChanges, (s) => s.selected.tab === "AllChats" && s.list.status === "Loaded");
 
+    const searchCount = async () => ((await controlJson(provider.origin, "/__control/requests?path=/rpc/messages.searchGlobal")) as {
+      readonly requests: ReadonlyArray<unknown>;
+    }).requests.length;
+    const searchesBefore = await searchCount();
+    await fillField("Search Telegram", "Al");
     await fillField("Search Telegram", "Alpha");
+    await until(rt, listChanges, (s) => s.selected.query === "Alpha" && s.list.status === "Loading");
+    expect(await searchCount()).toBe(searchesBefore);
+    await tick(rt, 300);
     await until(rt, listChanges, (s) => s.selected.query === "Alpha" && s.list.status === "Loaded");
+    expect(await searchCount()).toBe(searchesBefore + 1);
     await fillField("Search Telegram", "");
+    await tick(rt, 300);
     await until(rt, listChanges, (s) => s.selected.query === "" && s.list.status === "Loaded");
 
     // spec/app/telegram/conversation.md, "Only the newest timeline read answers; MarkRead fires ONLY when the newest page is visibly shown in front"

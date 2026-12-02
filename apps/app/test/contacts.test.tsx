@@ -2,6 +2,7 @@
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { typingPause } from "../gen/kit__read.ts";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
@@ -191,6 +192,7 @@ describe("Contacts on an Alpha image", () => {
     await until(alpha, alpha.runtime, Contacts, (s) => s.list.status === "Loaded" && s.rows === 2);
 
     await fill("Search or ask", "Maya");
+    await later(alpha, typingPause);
     await until(alpha, alpha.runtime, Contacts, (s) => s.list.status === "Loaded" && s.rows === 1);
     expect(document.querySelector('[aria-label="Ben Ortiz"]')).toBeNull();
     // spec/app/contacts/index.md, "Changing the filter chip starts a new list at once, and searching once typing pauses"
@@ -200,6 +202,7 @@ describe("Contacts on an Alpha image", () => {
     await drawn(() => alpha.back());
     await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Bar");
     await fill("Search or ask", "");
+    await later(alpha, typingPause);
     await until(alpha, alpha.runtime, Contacts, (s) => s.list.status === "Loaded" && s.rows === 2);
 
     // spec/app/contacts/index.md, "Opening a contact reads it from the phone afresh"
