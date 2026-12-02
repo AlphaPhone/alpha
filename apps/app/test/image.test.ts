@@ -375,6 +375,29 @@ describe("Qualify and publish a release", () => {
     expect(await published(overtaken, overtaking)).toMatchObject({ ok: false });
     expect(overtaken.run.state).toMatchObject({ stage: "Abandoned", pointer: 140, floor: 140 });
     // spec/release/index.md, "A previously moved launcher manifest can be confirmed without writing it again once the exact public manifest and retained APK are read back"
+    const recoveredArtifacts = execFileSync("python3", ["-c", [
+      "import sys; sys.path.insert(0, 'scripts/ci'); import app_update_producer as p",
+      "from json import dumps",
+      "from unittest import TestCase",
+      "def step(number, kind, start, end):",
+      "  return dict(number=number, name=f'Run actions/{kind}-artifact@v5', conclusion='success', started_at=f'2026-12-01T10:55:{start}Z', completed_at=f'2026-12-01T10:55:{end}Z')",
+      "job = {'steps': [step(8, 'download', 17, 18), step(12, 'upload', 21, 22)]}",
+      "digest = 'a' * 64",
+      "selection = f'- release-delivery-100-2 (ID: 200, Size: 1647, Expected Digest: sha256:{digest})'",
+      "downloaded = f'SHA256 digest of downloaded artifact is {digest}'",
+      "def row(second, line): return f'2026-12-01T10:55:{second}Z {line}\\n'",
+      "download = row('17.7875093', '##[group]Run actions/download-artifact@v5')",
+      "upload = row('21.2643929', '##[group]Run actions/upload-artifact@v5')",
+      "sealed = row('22.3922005', 'Artifact release-ledger.zip successfully finalized. Artifact ID 300')",
+      "middle = row('17.7881422', '##[endgroup]') + row('18.3495452', selection) + row('18.7695445', downloaded)",
+      "next_step = row('18.7840735', '##[group]Run another action')",
+      "log = download + middle + next_step + upload + sealed",
+      "print(dumps(p.publication_artifact_pins(job, log)))",
+      "bad = [log.replace(download, ''), log.replace(download, download * 2), log.replace(downloaded, downloaded[:-1] + 'b'), download + next_step + middle + upload + sealed]",
+      "for invalid in bad:",
+      "  with TestCase().assertRaises(ValueError): p.publication_artifact_pins(job, invalid)",
+    ].join("\n")], { cwd: place("../.."), encoding: "utf8" });
+    expect(JSON.parse(recoveredArtifacts)).toEqual([["100", "2", "200", "sha256:" + "a".repeat(64)], "300"]);
     const delayed = qualified(141);
     const previous = channel.assets["alpha-update-stable.json"];
     let staleReads = 1;
