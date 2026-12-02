@@ -383,12 +383,13 @@ import app_update_producer as producer
 stamp = "2026-12-01T10:55:18.3495408Z "
 digest = "sha256:" + "a" * 64
 delivery = stamp + f"- release-delivery-42-2 (ID: 70, Size: 1647, Expected Digest: {digest})"
+downloaded = delivery + "\r\n" + stamp + "SHA256 digest of downloaded artifact is " + "a" * 64
 ledger = stamp + "Artifact release-ledger.zip successfully finalized. Artifact ID 71"
 def step(number, action, outcome):
     return {"number": number, "name": f"Run actions/{action}-artifact@v5", "status": "completed", "conclusion": outcome}
 job = {"id": 85, "steps": [step(4, "upload", "skipped"), step(6, "download", "success"), step(11, "upload", "success")]}
 prefix = "repos/AlphaPhone/alpha/actions/jobs/85/steps/"
-logs = {prefix + "6/logs": delivery, prefix + "11/logs": ledger}
+logs = {prefix + "6/logs": downloaded, prefix + "11/logs": ledger}
 def github(args, **options):
     return subprocess.CompletedProcess(args, 0, stdout=logs[args[-1]].encode("utf-8-sig"))
 with patch("subprocess.run", side_effect=github):
@@ -399,6 +400,11 @@ with patch("subprocess.run", side_effect=github):
         try: producer.published_artifact_record(job, "upload")
         except ValueError: pass
         else: raise AssertionError("Invalid original publication ledger admitted")
+    for bad_download in (delivery, downloaded[:-1] + "b"):
+        logs[prefix + "6/logs"] = bad_download
+        try: producer.published_artifact_record(job, "download")
+        except ValueError: pass
+        else: raise AssertionError("Unverified original publication delivery admitted")
 `], { cwd: place("../..") });
     const delayed = qualified(141);
     const previous = channel.assets["alpha-update-stable.json"];
