@@ -126,7 +126,7 @@ export function sharedStore(
       Layer.effect(KeyValueStore.KeyValueStore, effect {
         const localStore = try KeyValueStore.KeyValueStore
         const unresolved = new Set<string>()
-        for (const key of [preferenceKeys.choices, preferenceKeys.appearance, "alpha.install", "alpha.localModel", "alpha.aiMode"]) {
+        for (const key of [preferenceKeys.choices, preferenceKeys.appearance, "alpha.textScale", "alpha.install", "alpha.localModel", "alpha.aiMode"]) {
           const formerKey = key === preferenceKeys.choices ? preferenceKeys.previousChoices : key === preferenceKeys.appearance ? preferenceKeys.previousAppearance : undefined
           const current = localStore.get(key) catch () => null
           const earlier = current === undefined && formerKey !== undefined ? (localStore.get(formerKey) catch () => null) : undefined
