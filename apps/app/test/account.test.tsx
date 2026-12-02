@@ -180,6 +180,109 @@ async function submitInput(selector: string, value: string) {
   await drawn(() => { field.form?.requestSubmit(); });
 }
 
+interface IosPluginHeader {
+  readonly name: string;
+  readonly methods: ReadonlyArray<{ readonly name: string; readonly rtype?: string }>;
+}
+
+interface IosCapacitor {
+  __alphaIOS?: boolean;
+  PluginHeaders?: IosPluginHeader[];
+  nativePromise?: (plugin: string, method: string, args: unknown) => Promise<unknown>;
+  nativeCallback?: (plugin: string, method: string, args: { eventName?: string; callbackId?: string }, hear?: (data: unknown) => void) => string;
+}
+
+/** The `ElizaLocalLlm` plugin as an iOS host lists it for a page that reads its catalog and status. */
+const localLlmListing: IosPluginHeader = {
+  name: "ElizaLocalLlm",
+  methods: [
+    { name: "getCatalog", rtype: "promise" },
+    { name: "getStatus", rtype: "promise" },
+    { name: "addListener" },
+    { name: "removeListener" },
+  ],
+};
+
+/** `ElizaLocalLlm` with no downloadable models listed, `activeModelId` loaded or none, answering `method`. */
+function uncataloguedLocalLlm(method: string, activeModelId: string | null, activeEmbeddingModelId: string | null): Promise<unknown> {
+  if (method === "getCatalog") {
+    return Promise.resolve({
+      models: [],
+      deviceRamBytes: 8 * 1024 * 1024 * 1024,
+      freeDiskBytes: 32 * 1024 * 1024 * 1024,
+      engineAvailable: true,
+      activeModelId,
+      activeEmbeddingModelId,
+    });
+  }
+  if (method === "getStatus") {
+    return Promise.resolve({
+      engineAvailable: true,
+      activeModelId,
+      activeEmbeddingModelId,
+      state: activeModelId ? "ready" : "idle",
+      loadingProgress: activeModelId ? 1 : 0,
+      error: null,
+    });
+  }
+  return Promise.resolve({ ok: true });
+}
+
+/**
+ * Makes the page an iOS host whose `plugins` answer through `answer` and `listen`; a call either leaves unanswered reaches
+ * the plugins that were there. Returns the way back to that host.
+ */
+function attachIosPlugins(
+  plugins: readonly IosPluginHeader[],
+  answer: (pluginName: string, method: string, payload: Record<string, unknown>) => Promise<unknown> | undefined,
+  listen: (pluginName: string, args: { eventName?: string; callbackId?: string }, hear?: (data: unknown) => void) => string | undefined,
+): () => void {
+  const cap = (globalThis as { Capacitor?: IosCapacitor }).Capacitor!;
+  const prevAlphaIos = cap.__alphaIOS;
+  const prevHeaders = cap.PluginHeaders;
+  const prevPromise = cap.nativePromise;
+  const prevCallback = cap.nativeCallback;
+  const names = plugins.map((plugin) => plugin.name);
+  cap.__alphaIOS = true;
+  cap.PluginHeaders = [...(prevHeaders ?? []).filter((header) => !names.includes(header.name)), ...plugins];
+  cap.nativePromise = (pluginName, method, args) =>
+    answer(pluginName, method, (typeof args === "object" && args !== null ? args : {}) as Record<string, unknown>)
+      ?? (prevPromise ? prevPromise(pluginName, method, args) : Promise.reject(new Error(`${pluginName}.${method} unimplemented`)));
+  cap.nativeCallback = (pluginName, method, args, hear) =>
+    listen(pluginName, args, hear) ?? (prevCallback ? prevCallback(pluginName, method, args, hear) : "");
+  return () => {
+    if (prevAlphaIos === undefined) delete cap.__alphaIOS;
+    else cap.__alphaIOS = prevAlphaIos;
+    if (prevHeaders === undefined) delete cap.PluginHeaders;
+    else cap.PluginHeaders = prevHeaders;
+    if (prevPromise === undefined) delete cap.nativePromise;
+    else cap.nativePromise = prevPromise;
+    if (prevCallback === undefined) delete cap.nativeCallback;
+    else cap.nativeCallback = prevCallback;
+  };
+}
+
+/** Opens Account on an iOS host, with AccountStatus drawn beside it when `statusHost` is given, runs `check`, then takes it all down. */
+async function onIosAccount(alpha: Alpha, detach: () => void, check: (statusHost: HTMLElement) => Promise<void>, showStatus = true): Promise<void> {
+  const statusHost = document.body.appendChild(document.createElement("div"));
+  const statusRoot = createRoot(statusHost);
+  try {
+    if (showStatus) {
+      await drawn(() => {
+        statusRoot.render(<AccountStatus alpha={alpha} />);
+      });
+    }
+    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
+    await check(statusHost);
+  } finally {
+    await drawn(() => statusRoot.unmount());
+    statusHost.remove();
+    detach();
+    for (const dispose of disposers.splice(0)) await dispose();
+  }
+}
+
 describe("Account", () => {
   it("normalizes typed phone numbers to E.164 without guessing other countries (spec/app/account/signIn.md, \"The phone writes a typed number in international form, and leaves a number already in that form as it is\")", () => {
     expect(normalizePhoneNumber(" (415) 555-0100 ")).toBe("+14155550100");
@@ -949,19 +1052,6 @@ describe("Account", () => {
       readonly activeModelId: string | null;
       readonly activeEmbeddingModelId: string | null;
     }): { readonly detach: () => void; readonly unloadCalls: Array<Record<string, unknown>> } => {
-      const cap = (globalThis as {
-        Capacitor?: {
-          __alphaIOS?: boolean;
-          PluginHeaders?: { name: string; methods: { name: string; rtype?: string }[] }[];
-          nativePromise?: (plugin: string, method: string, args: unknown) => Promise<unknown>;
-          nativeCallback?: (plugin: string, method: string, args: { eventName?: string; callbackId?: string }, hear?: (data: unknown) => void) => string;
-        };
-      }).Capacitor!;
-      const prevAlphaIos = cap.__alphaIOS;
-      const prevHeaders = cap.PluginHeaders;
-      const prevPromise = cap.nativePromise;
-      const prevCallback = cap.nativeCallback;
-
       let currentActiveModelId = options.activeModelId;
       const unloadCalls: Array<Record<string, unknown>> = [];
 
@@ -1024,9 +1114,8 @@ describe("Account", () => {
         error: null,
       });
 
-      cap.__alphaIOS = true;
-      cap.PluginHeaders = [
-        ...(prevHeaders ?? []).filter((header) => header.name !== "ElizaLocalLlm"),
+      const detach = attachIosPlugins(
+        [
         {
           name: "ElizaLocalLlm",
           methods: [
@@ -1042,35 +1131,20 @@ describe("Account", () => {
             { name: "removeListener" },
           ],
         },
-      ];
-      cap.nativePromise = (pluginName, method, args) => {
-        if (pluginName === "ElizaLocalLlm") {
+        ],
+        (pluginName, method, payload) => {
+          if (pluginName !== "ElizaLocalLlm") return undefined;
           if (method === "getCatalog") return Promise.resolve(buildCatalog());
           if (method === "getStatus") return Promise.resolve(buildStatus());
           if (method === "unloadModel") {
-            unloadCalls.push((typeof args === "object" && args !== null ? args : {}) as Record<string, unknown>);
+            unloadCalls.push(payload);
             currentActiveModelId = null;
             return Promise.resolve({ ok: true });
           }
           return Promise.resolve({ ok: true });
-        }
-        return prevPromise ? prevPromise(pluginName, method, args) : Promise.reject(new Error(`${pluginName}.${method} unimplemented`));
-      };
-      cap.nativeCallback = (pluginName, method, args, hear) => {
-        if (pluginName === "ElizaLocalLlm") return "ios-local-llm-listener";
-        return prevCallback ? prevCallback(pluginName, method, args, hear) : "";
-      };
-
-      const detach = () => {
-        if (prevAlphaIos === undefined) delete cap.__alphaIOS;
-        else cap.__alphaIOS = prevAlphaIos;
-        if (prevHeaders === undefined) delete cap.PluginHeaders;
-        else cap.PluginHeaders = prevHeaders;
-        if (prevPromise === undefined) delete cap.nativePromise;
-        else cap.nativePromise = prevPromise;
-        if (prevCallback === undefined) delete cap.nativeCallback;
-        else cap.nativeCallback = prevCallback;
-      };
+        },
+        (pluginName) => (pluginName === "ElizaLocalLlm" ? "ios-local-llm-listener" : undefined),
+      );
       return { detach, unloadCalls };
     };
 
@@ -1080,15 +1154,7 @@ describe("Account", () => {
     {
       const { alpha } = await bootAccount({ signedIn: false });
       const { detach } = attachIosLocalLlm({ activeModelId: null, activeEmbeddingModelId: null });
-      const statusHost = document.body.appendChild(document.createElement("div"));
-      const statusRoot = createRoot(statusHost);
-      try {
-        await drawn(() => {
-          statusRoot.render(<AccountStatus alpha={alpha} />);
-        });
-        await drawn(() => alpha.runtime.runPromise(openAccount()));
-        await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
-
+      await onIosAccount(alpha, detach, async (statusHost) => {
         const tabLabels = Array.from(document.querySelectorAll('[role="tab"]')).map((el) => el.textContent);
         expect(tabLabels).toEqual(["AI", "Account", "Billing", "Google"]);
 
@@ -1110,12 +1176,7 @@ describe("Account", () => {
         expect(pageText).not.toContain("Unified ElizaOS Agent (iOS)");
         expect(pageText).not.toContain("Inspect runtime");
         expect(pageText).not.toContain("TEXT_SMALL & TEXT_LARGE");
-      } finally {
-        await drawn(() => statusRoot.unmount());
-        statusHost.remove();
-        detach();
-        for (const dispose of disposers.splice(0)) await dispose();
-      }
+      });
     }
 
     {
@@ -1124,15 +1185,7 @@ describe("Account", () => {
         activeModelId: "qwen3.5-4b-q4",
         activeEmbeddingModelId: "bge-small-en-v1.5-f16",
       });
-      const statusHost = document.body.appendChild(document.createElement("div"));
-      const statusRoot = createRoot(statusHost);
-      try {
-        await drawn(() => {
-          statusRoot.render(<AccountStatus alpha={alpha} />);
-        });
-        await drawn(() => alpha.runtime.runPromise(openAccount()));
-        await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
-
+      await onIosAccount(alpha, detach, async (statusHost) => {
         await vi.waitFor(() => {
           expect(statusHost.textContent).toContain("Qwen 3.5 4B");
           const banner = document.querySelector('[data-testid="ios-active-engine-banner"]');
@@ -1149,12 +1202,7 @@ describe("Account", () => {
           expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Apple Intelligence · Built-in");
           expect(statusHost.textContent).toContain("Apple Intelligence");
         });
-      } finally {
-        await drawn(() => statusRoot.unmount());
-        statusHost.remove();
-        detach();
-        for (const dispose of disposers.splice(0)) await dispose();
-      }
+      });
     }
 
     {
@@ -1163,25 +1211,12 @@ describe("Account", () => {
         activeModelId: "gemma-4-e2b-it-q4",
         activeEmbeddingModelId: null,
       });
-      const statusHost = document.body.appendChild(document.createElement("div"));
-      const statusRoot = createRoot(statusHost);
-      try {
-        await drawn(() => {
-          statusRoot.render(<AccountStatus alpha={alpha} />);
-        });
-        await drawn(() => alpha.runtime.runPromise(openAccount()));
-        await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
-
+      await onIosAccount(alpha, detach, async (statusHost) => {
         await vi.waitFor(() => {
           expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Gemma 4 E2B · Local Metal");
           expect(statusHost.textContent).toContain("Gemma 4 E2B");
         });
-      } finally {
-        await drawn(() => statusRoot.unmount());
-        statusHost.remove();
-        detach();
-        for (const dispose of disposers.splice(0)) await dispose();
-      }
+      });
     }
   });
 
@@ -1190,19 +1225,6 @@ describe("Account", () => {
     saveIosPairedMacName("");
 
     const { alpha } = await bootAccount({ signedIn: false });
-
-    const cap = (globalThis as {
-      Capacitor?: {
-        __alphaIOS?: boolean;
-        PluginHeaders?: { name: string; methods: { name: string; rtype?: string }[] }[];
-        nativePromise?: (plugin: string, method: string, args: unknown) => Promise<unknown>;
-        nativeCallback?: (plugin: string, method: string, args: { eventName?: string; callbackId?: string }, hear?: (data: unknown) => void) => string;
-      };
-    }).Capacitor!;
-    const prevAlphaIos = cap.__alphaIOS;
-    const prevHeaders = cap.PluginHeaders;
-    const prevPromise = cap.nativePromise;
-    const prevCallback = cap.nativeCallback;
 
     let llmConfig = {
       enabled: false,
@@ -1224,134 +1246,91 @@ describe("Account", () => {
     const testedLlmPayloads: Array<Record<string, unknown>> = [];
     const savedVoicePayloads: Array<Record<string, unknown>> = [];
 
-    cap.__alphaIOS = true;
-    cap.PluginHeaders = [
-      ...(prevHeaders ?? []).filter((header) => !["ElizaLocalLlm", "ElizaDirectLlm", "ElizaDirectVoice", "ElizaQrScanner"].includes(header.name)),
-      {
-        name: "ElizaLocalLlm",
-        methods: [
-          { name: "getCatalog", rtype: "promise" },
-          { name: "getStatus", rtype: "promise" },
-          { name: "addListener" },
-          { name: "removeListener" },
-        ],
+    const detach = attachIosPlugins(
+      [
+        localLlmListing,
+        {
+          name: "ElizaDirectLlm",
+          methods: [
+            { name: "getConfig", rtype: "promise" },
+            { name: "saveConfig", rtype: "promise" },
+            { name: "clearConfig", rtype: "promise" },
+            { name: "testConnection", rtype: "promise" },
+          ],
+        },
+        {
+          name: "ElizaDirectVoice",
+          methods: [
+            { name: "getVoiceConfig", rtype: "promise" },
+            { name: "saveVoiceConfig", rtype: "promise" },
+          ],
+        },
+        {
+          name: "ElizaQrScanner",
+          methods: [
+            { name: "isAvailable", rtype: "promise" },
+            { name: "scan", rtype: "promise" },
+          ],
+        },
+      ],
+      (pluginName, method, payload) => {
+        if (pluginName === "ElizaLocalLlm") return uncataloguedLocalLlm(method, "qwen3.5-4b-q4", "bge-small-en-v1.5-f16");
+        if (pluginName === "ElizaDirectLlm") {
+          if (method === "getConfig") return Promise.resolve({ ...llmConfig });
+          if (method === "saveConfig") {
+            savedLlmPayloads.push(payload);
+            const nextApiKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
+            const clearKey = payload.clearKey === true;
+            const nextConfigured = clearKey ? false : (nextApiKey !== "" ? true : llmConfig.configured);
+            const nextMasked = clearKey
+              ? ""
+              : nextApiKey !== ""
+                ? `${nextApiKey.slice(0, 4)}...${nextApiKey.slice(-4)}`
+                : llmConfig.maskedKey;
+            llmConfig = {
+              enabled: typeof payload.enabled === "boolean" ? payload.enabled : llmConfig.enabled,
+              configured: nextConfigured,
+              provider: (typeof payload.provider === "string" ? payload.provider : llmConfig.provider) as typeof llmConfig.provider,
+              baseUrl: typeof payload.baseUrl === "string" ? payload.baseUrl : llmConfig.baseUrl,
+              model: typeof payload.model === "string" ? payload.model : llmConfig.model,
+              maskedKey: nextMasked,
+            };
+            return Promise.resolve({ ok: true, config: { ...llmConfig } });
+          }
+          if (method === "clearConfig") {
+            llmConfig = { ...llmConfig, enabled: false, configured: false, maskedKey: "" };
+            return Promise.resolve({ ok: true, config: { ...llmConfig } });
+          }
+          if (method === "testConnection") {
+            testedLlmPayloads.push(payload);
+            return Promise.resolve({ ok: true, latencyMs: 64, models: ["qwen-3.8-27b", "gemma-4-31b"] });
+          }
+        }
+        if (pluginName === "ElizaDirectVoice") {
+          if (method === "getVoiceConfig") return Promise.resolve({ ...voiceConfig });
+          if (method === "saveVoiceConfig") {
+            savedVoicePayloads.push(payload);
+            const nextKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
+            const clearKey = payload.clearKey === true;
+            const nextConfigured = clearKey ? false : (nextKey !== "" ? true : voiceConfig.configured);
+            const nextEnabled = clearKey ? false : (typeof payload.enabled === "boolean" ? payload.enabled : voiceConfig.enabled);
+            voiceConfig = {
+              enabled: nextEnabled,
+              configured: nextConfigured,
+              provider: nextEnabled && nextConfigured ? "cartesia" : "apple",
+              modelId: typeof payload.modelId === "string" && payload.modelId.trim() !== "" ? payload.modelId : voiceConfig.modelId,
+              voiceId: typeof payload.voiceId === "string" && payload.voiceId.trim() !== "" ? payload.voiceId : voiceConfig.voiceId,
+              maskedKey: clearKey ? "" : (nextKey !== "" ? `${nextKey.slice(0, 6)}...${nextKey.slice(-4)}` : voiceConfig.maskedKey),
+            };
+            return Promise.resolve({ ok: true, config: { ...voiceConfig } });
+          }
+        }
+        return undefined;
       },
-      {
-        name: "ElizaDirectLlm",
-        methods: [
-          { name: "getConfig", rtype: "promise" },
-          { name: "saveConfig", rtype: "promise" },
-          { name: "clearConfig", rtype: "promise" },
-          { name: "testConnection", rtype: "promise" },
-        ],
-      },
-      {
-        name: "ElizaDirectVoice",
-        methods: [
-          { name: "getVoiceConfig", rtype: "promise" },
-          { name: "saveVoiceConfig", rtype: "promise" },
-        ],
-      },
-      {
-        name: "ElizaQrScanner",
-        methods: [
-          { name: "isAvailable", rtype: "promise" },
-          { name: "scan", rtype: "promise" },
-        ],
-      },
-    ];
-    cap.nativePromise = (pluginName, method, args) => {
-      const payload = (typeof args === "object" && args !== null ? args : {}) as Record<string, unknown>;
-      if (pluginName === "ElizaLocalLlm") {
-        if (method === "getCatalog") {
-          return Promise.resolve({
-            models: [],
-            deviceRamBytes: 8 * 1024 * 1024 * 1024,
-            freeDiskBytes: 32 * 1024 * 1024 * 1024,
-            engineAvailable: true,
-            activeModelId: "qwen3.5-4b-q4",
-            activeEmbeddingModelId: "bge-small-en-v1.5-f16",
-          });
-        }
-        if (method === "getStatus") {
-          return Promise.resolve({
-            engineAvailable: true,
-            activeModelId: "qwen3.5-4b-q4",
-            activeEmbeddingModelId: "bge-small-en-v1.5-f16",
-            state: "ready",
-            loadingProgress: 1,
-            error: null,
-          });
-        }
-        return Promise.resolve({ ok: true });
-      }
-      if (pluginName === "ElizaDirectLlm") {
-        if (method === "getConfig") return Promise.resolve({ ...llmConfig });
-        if (method === "saveConfig") {
-          savedLlmPayloads.push(payload);
-          const nextApiKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
-          const clearKey = payload.clearKey === true;
-          const nextConfigured = clearKey ? false : (nextApiKey !== "" ? true : llmConfig.configured);
-          const nextMasked = clearKey
-            ? ""
-            : nextApiKey !== ""
-              ? `${nextApiKey.slice(0, 4)}...${nextApiKey.slice(-4)}`
-              : llmConfig.maskedKey;
-          llmConfig = {
-            enabled: typeof payload.enabled === "boolean" ? payload.enabled : llmConfig.enabled,
-            configured: nextConfigured,
-            provider: (typeof payload.provider === "string" ? payload.provider : llmConfig.provider) as typeof llmConfig.provider,
-            baseUrl: typeof payload.baseUrl === "string" ? payload.baseUrl : llmConfig.baseUrl,
-            model: typeof payload.model === "string" ? payload.model : llmConfig.model,
-            maskedKey: nextMasked,
-          };
-          return Promise.resolve({ ok: true, config: { ...llmConfig } });
-        }
-        if (method === "clearConfig") {
-          llmConfig = { ...llmConfig, enabled: false, configured: false, maskedKey: "" };
-          return Promise.resolve({ ok: true, config: { ...llmConfig } });
-        }
-        if (method === "testConnection") {
-          testedLlmPayloads.push(payload);
-          return Promise.resolve({ ok: true, latencyMs: 64, models: ["qwen-3.8-27b", "gemma-4-31b"] });
-        }
-      }
-      if (pluginName === "ElizaDirectVoice") {
-        if (method === "getVoiceConfig") return Promise.resolve({ ...voiceConfig });
-        if (method === "saveVoiceConfig") {
-          savedVoicePayloads.push(payload);
-          const nextKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
-          const clearKey = payload.clearKey === true;
-          const nextConfigured = clearKey ? false : (nextKey !== "" ? true : voiceConfig.configured);
-          const nextEnabled = clearKey ? false : (typeof payload.enabled === "boolean" ? payload.enabled : voiceConfig.enabled);
-          voiceConfig = {
-            enabled: nextEnabled,
-            configured: nextConfigured,
-            provider: nextEnabled && nextConfigured ? "cartesia" : "apple",
-            modelId: typeof payload.modelId === "string" && payload.modelId.trim() !== "" ? payload.modelId : voiceConfig.modelId,
-            voiceId: typeof payload.voiceId === "string" && payload.voiceId.trim() !== "" ? payload.voiceId : voiceConfig.voiceId,
-            maskedKey: clearKey ? "" : (nextKey !== "" ? `${nextKey.slice(0, 6)}...${nextKey.slice(-4)}` : voiceConfig.maskedKey),
-          };
-          return Promise.resolve({ ok: true, config: { ...voiceConfig } });
-        }
-      }
-      return prevPromise ? prevPromise(pluginName, method, args) : Promise.reject(new Error(`${pluginName}.${method} unimplemented`));
-    };
-    cap.nativeCallback = (pluginName, method, args, hear) => {
-      if (pluginName === "ElizaLocalLlm" || pluginName === "ElizaDirectLlm") return "ios-direct-listener";
-      return prevCallback ? prevCallback(pluginName, method, args, hear) : "";
-    };
+      (pluginName) => (pluginName === "ElizaLocalLlm" || pluginName === "ElizaDirectLlm" ? "ios-direct-listener" : undefined),
+    );
 
-    const statusHost = document.body.appendChild(document.createElement("div"));
-    const statusRoot = createRoot(statusHost);
-
-    try {
-      await drawn(() => {
-        statusRoot.render(<AccountStatus alpha={alpha} />);
-      });
-      await drawn(() => alpha.runtime.runPromise(openAccount()));
-      await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
-
+    await onIosAccount(alpha, detach, async (statusHost) => {
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Qwen 3.5 4B · Local Metal");
         expect(document.querySelector('[data-testid="ios-voice-toggle"]')?.getAttribute("aria-expanded")).toBe("false");
@@ -1481,19 +1460,7 @@ describe("Account", () => {
         expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Qwen 3.5 4B · Local Metal");
         expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Apple Voice");
       });
-    } finally {
-      await drawn(() => statusRoot.unmount());
-      statusHost.remove();
-      if (prevAlphaIos === undefined) delete cap.__alphaIOS;
-      else cap.__alphaIOS = prevAlphaIos;
-      if (prevHeaders === undefined) delete cap.PluginHeaders;
-      else cap.PluginHeaders = prevHeaders;
-      if (prevPromise === undefined) delete cap.nativePromise;
-      else cap.nativePromise = prevPromise;
-      if (prevCallback === undefined) delete cap.nativeCallback;
-      else cap.nativeCallback = prevCallback;
-      for (const dispose of disposers.splice(0)) await dispose();
-    }
+    });
   });
 
   it("manages iOS 4-way Voice settings across Neural (download, progress, cancel, voice pills, preview, delete), Apple compact hint, Cartesia, and OpenAI TTS (spec/app/account/provider.md, \"Story: Use my own key\")", async () => {
@@ -1501,19 +1468,6 @@ describe("Account", () => {
     saveIosPairedMacName("");
 
     const { alpha } = await bootAccount({ signedIn: false });
-
-    const cap = (globalThis as {
-      Capacitor?: {
-        __alphaIOS?: boolean;
-        PluginHeaders?: { name: string; methods: { name: string; rtype?: string }[] }[];
-        nativePromise?: (plugin: string, method: string, args: unknown) => Promise<unknown>;
-        nativeCallback?: (plugin: string, method: string, args: { eventName?: string; callbackId?: string }, hear?: (data: unknown) => void) => string;
-      };
-    }).Capacitor!;
-    const prevAlphaIos = cap.__alphaIOS;
-    const prevHeaders = cap.PluginHeaders;
-    const prevPromise = cap.nativePromise;
-    const prevCallback = cap.nativeCallback;
 
     let localVoiceProgressListener: ((data: unknown) => void) | undefined;
     let localVoiceStatus = {
@@ -1566,233 +1520,198 @@ describe("Account", () => {
     let deleteCount = 0;
     const savedVoicePayloads: Array<Record<string, unknown>> = [];
 
-    cap.__alphaIOS = true;
-    cap.PluginHeaders = [
-      ...(prevHeaders ?? []).filter((header) => !["ElizaLocalLlm", "ElizaDirectLlm", "ElizaDirectVoice", "AlphaLocalVoice"].includes(header.name)),
-      {
-        name: "ElizaLocalLlm",
-        methods: [
-          { name: "getCatalog", rtype: "promise" },
-          { name: "getStatus", rtype: "promise" },
-          { name: "addListener" },
-          { name: "removeListener" },
-        ],
-      },
-      {
-        name: "ElizaDirectLlm",
-        methods: [
-          { name: "getConfig", rtype: "promise" },
-        ],
-      },
-      {
-        name: "ElizaDirectVoice",
-        methods: [
-          { name: "getVoiceConfig", rtype: "promise" },
-          { name: "saveVoiceConfig", rtype: "promise" },
-          { name: "getDirectVoiceConfig", rtype: "promise" },
-          { name: "setDirectVoiceConfig", rtype: "promise" },
-        ],
-      },
-      {
-        name: "AlphaLocalVoice",
-        methods: [
-          { name: "getLocalVoiceStatus", rtype: "promise" },
-          { name: "downloadLocalVoice", rtype: "promise" },
-          { name: "cancelLocalVoiceDownload", rtype: "promise" },
-          { name: "selectLocalVoice", rtype: "promise" },
-          { name: "previewLocalVoice", rtype: "promise" },
-          { name: "deleteLocalVoice", rtype: "promise" },
-          { name: "addListener" },
-          { name: "removeListener" },
-        ],
-      },
-    ];
-
-    cap.nativePromise = (pluginName, method, args) => {
-      const payload = (typeof args === "object" && args !== null ? args : {}) as Record<string, unknown>;
-      if (pluginName === "ElizaLocalLlm") {
-        if (method === "getCatalog") {
+    const detach = attachIosPlugins(
+      [
+        localLlmListing,
+        {
+          name: "ElizaDirectLlm",
+          methods: [
+            { name: "getConfig", rtype: "promise" },
+          ],
+        },
+        {
+          name: "ElizaDirectVoice",
+          methods: [
+            { name: "getVoiceConfig", rtype: "promise" },
+            { name: "saveVoiceConfig", rtype: "promise" },
+            { name: "getDirectVoiceConfig", rtype: "promise" },
+            { name: "setDirectVoiceConfig", rtype: "promise" },
+          ],
+        },
+        {
+          name: "AlphaLocalVoice",
+          methods: [
+            { name: "getLocalVoiceStatus", rtype: "promise" },
+            { name: "downloadLocalVoice", rtype: "promise" },
+            { name: "cancelLocalVoiceDownload", rtype: "promise" },
+            { name: "selectLocalVoice", rtype: "promise" },
+            { name: "previewLocalVoice", rtype: "promise" },
+            { name: "deleteLocalVoice", rtype: "promise" },
+            { name: "addListener" },
+            { name: "removeListener" },
+          ],
+        },
+      ],
+      (pluginName, method, payload) => {
+        if (pluginName === "ElizaLocalLlm") return uncataloguedLocalLlm(method, null, null);
+        if (pluginName === "ElizaDirectLlm") {
           return Promise.resolve({
-            models: [],
-            deviceRamBytes: 8 * 1024 * 1024 * 1024,
-            freeDiskBytes: 32 * 1024 * 1024 * 1024,
-            engineAvailable: true,
-            activeModelId: null,
-            activeEmbeddingModelId: null,
-          });
-        }
-        if (method === "getStatus") {
-          return Promise.resolve({
-            engineAvailable: true,
-            activeModelId: null,
-            activeEmbeddingModelId: null,
-            state: "idle",
-            loadingProgress: 0,
-            error: null,
-          });
-        }
-        return Promise.resolve({ ok: true });
-      }
-      if (pluginName === "ElizaDirectLlm") {
-        return Promise.resolve({
-          enabled: false,
-          configured: false,
-          provider: "openai",
-          baseUrl: "https://api.openai.com/v1",
-          model: "gpt-4o-mini",
-          maskedKey: "",
-        });
-      }
-      if (pluginName === "AlphaLocalVoice") {
-        if (method === "getLocalVoiceStatus") {
-          return Promise.resolve({ ...localVoiceStatus, voices: [...localVoiceStatus.voices] });
-        }
-        if (method === "downloadLocalVoice") {
-          const voiceId = typeof payload.voiceId === "string" ? payload.voiceId : "af_heart";
-          downloadedVoiceIds.push(voiceId);
-          localVoiceStatus = {
-            ...localVoiceStatus,
-            downloading: true,
-            progress: 0.12,
-            statusText: "Downloading Kokoro-82M (12%)...",
-          };
-          return Promise.resolve({ ok: true, started: true, voiceId, status: { ...localVoiceStatus } });
-        }
-        if (method === "cancelLocalVoiceDownload") {
-          cancelCount += 1;
-          localVoiceStatus = {
-            ...localVoiceStatus,
-            downloading: false,
-            progress: 0.12,
-            statusText: "Download paused",
-          };
-          return Promise.resolve({ ok: true, cancelled: true, status: { ...localVoiceStatus } });
-        }
-        if (method === "selectLocalVoice") {
-          const voiceId = typeof payload.voiceId === "string" ? payload.voiceId : "af_heart";
-          selectedVoiceIds.push(voiceId);
-          localVoiceStatus = {
-            ...localVoiceStatus,
-            installed: true,
-            downloading: false,
-            activeEngine: "kokoro",
-            activeVoiceId: voiceId,
-            voices: localVoiceStatus.voices.map((v) => (v.id === voiceId ? { ...v, downloaded: true } : v)),
-          };
-          voiceConfig = {
-            ...voiceConfig,
-            configured: true,
-            provider: "local_neural",
-            preferredProvider: "local_neural",
-            modelId: "kokoro-82m-v1.0",
-            voiceId,
-            sileroVadActive: true,
-            vadEngine: "silero-vad-v5",
-            localNeuralDownloaded: true,
-            localNeuralEngine: "kokoro-82m",
-          };
-          return Promise.resolve({ ok: true, status: { ...localVoiceStatus }, config: { ...voiceConfig } });
-        }
-        if (method === "previewLocalVoice") {
-          const voiceId = typeof payload.voiceId === "string" ? payload.voiceId : "af_heart";
-          previewedVoiceIds.push(voiceId);
-          return Promise.resolve({ ok: true, playbackId: "preview-1", status: { ...localVoiceStatus } });
-        }
-        if (method === "deleteLocalVoice") {
-          deleteCount += 1;
-          localVoiceStatus = {
-            ...localVoiceStatus,
-            installed: false,
-            downloading: false,
-            progress: 0,
-            statusText: "Not downloaded",
-            activeEngine: "none",
-            sileroVadInstalled: false,
-            totalInstalledBytes: 0,
-            voices: localVoiceStatus.voices.map((v) => ({ ...v, downloaded: false })),
-          };
-          voiceConfig = {
-            ...voiceConfig,
+            enabled: false,
             configured: false,
-            provider: "apple",
-            preferredProvider: "auto",
-            sileroVadActive: false,
-            vadEngine: "rms",
-            localNeuralDownloaded: false,
-            localNeuralEngine: "",
-          };
-          return Promise.resolve({ ok: true, status: { ...localVoiceStatus }, config: { ...voiceConfig } });
+            provider: "openai",
+            baseUrl: "https://api.openai.com/v1",
+            model: "gpt-4o-mini",
+            maskedKey: "",
+          });
         }
-      }
-      if (pluginName === "ElizaDirectVoice") {
-        if (method === "getVoiceConfig" || method === "getDirectVoiceConfig") {
-          return Promise.resolve({ ...voiceConfig });
+        if (pluginName === "AlphaLocalVoice") {
+          if (method === "getLocalVoiceStatus") {
+            return Promise.resolve({ ...localVoiceStatus, voices: [...localVoiceStatus.voices] });
+          }
+          if (method === "downloadLocalVoice") {
+            const voiceId = typeof payload.voiceId === "string" ? payload.voiceId : "af_heart";
+            downloadedVoiceIds.push(voiceId);
+            localVoiceStatus = {
+              ...localVoiceStatus,
+              downloading: true,
+              progress: 0.12,
+              statusText: "Downloading Kokoro-82M (12%)...",
+            };
+            return Promise.resolve({ ok: true, started: true, voiceId, status: { ...localVoiceStatus } });
+          }
+          if (method === "cancelLocalVoiceDownload") {
+            cancelCount += 1;
+            localVoiceStatus = {
+              ...localVoiceStatus,
+              downloading: false,
+              progress: 0.12,
+              statusText: "Download paused",
+            };
+            return Promise.resolve({ ok: true, cancelled: true, status: { ...localVoiceStatus } });
+          }
+          if (method === "selectLocalVoice") {
+            const voiceId = typeof payload.voiceId === "string" ? payload.voiceId : "af_heart";
+            selectedVoiceIds.push(voiceId);
+            localVoiceStatus = {
+              ...localVoiceStatus,
+              installed: true,
+              downloading: false,
+              activeEngine: "kokoro",
+              activeVoiceId: voiceId,
+              voices: localVoiceStatus.voices.map((v) => (v.id === voiceId ? { ...v, downloaded: true } : v)),
+            };
+            voiceConfig = {
+              ...voiceConfig,
+              configured: true,
+              provider: "local_neural",
+              preferredProvider: "local_neural",
+              modelId: "kokoro-82m-v1.0",
+              voiceId,
+              sileroVadActive: true,
+              vadEngine: "silero-vad-v5",
+              localNeuralDownloaded: true,
+              localNeuralEngine: "kokoro-82m",
+            };
+            return Promise.resolve({ ok: true, status: { ...localVoiceStatus }, config: { ...voiceConfig } });
+          }
+          if (method === "previewLocalVoice") {
+            const voiceId = typeof payload.voiceId === "string" ? payload.voiceId : "af_heart";
+            previewedVoiceIds.push(voiceId);
+            return Promise.resolve({ ok: true, playbackId: "preview-1", status: { ...localVoiceStatus } });
+          }
+          if (method === "deleteLocalVoice") {
+            deleteCount += 1;
+            localVoiceStatus = {
+              ...localVoiceStatus,
+              installed: false,
+              downloading: false,
+              progress: 0,
+              statusText: "Not downloaded",
+              activeEngine: "none",
+              sileroVadInstalled: false,
+              totalInstalledBytes: 0,
+              voices: localVoiceStatus.voices.map((v) => ({ ...v, downloaded: false })),
+            };
+            voiceConfig = {
+              ...voiceConfig,
+              configured: false,
+              provider: "apple",
+              preferredProvider: "auto",
+              sileroVadActive: false,
+              vadEngine: "rms",
+              localNeuralDownloaded: false,
+              localNeuralEngine: "",
+            };
+            return Promise.resolve({ ok: true, status: { ...localVoiceStatus }, config: { ...voiceConfig } });
+          }
         }
-        if (method === "saveVoiceConfig" || method === "setDirectVoiceConfig") {
-          savedVoicePayloads.push(payload);
-          const clearKey = payload.clearKey === true;
-          const nextKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
-          const nextPref = (typeof payload.preferredProvider === "string"
-            ? payload.preferredProvider
-            : typeof payload.provider === "string"
-              ? payload.provider
-              : voiceConfig.preferredProvider) as typeof voiceConfig.preferredProvider;
-          const nextEnabled = clearKey ? false : (typeof payload.enabled === "boolean" ? payload.enabled : voiceConfig.enabled);
-          const nextOpenAiVoice = typeof payload.openaiVoice === "string" && payload.openaiVoice.trim() !== ""
-            ? payload.openaiVoice.trim()
-            : (nextPref === "openai" && typeof payload.voiceId === "string" && payload.voiceId.trim() !== ""
-                ? payload.voiceId.trim()
-                : voiceConfig.openaiVoice);
-          const nextMasked = clearKey
-            ? ""
-            : nextKey !== ""
-              ? `${nextKey.slice(0, 4)}...${nextKey.slice(-4)}`
-              : voiceConfig.maskedKey;
-          const nextProvider: typeof voiceConfig.provider = nextPref === "apple"
-            ? "apple"
-            : nextPref === "openai" && nextEnabled && (nextKey !== "" || voiceConfig.openAiFallbackKeyAvailable || nextMasked.startsWith("sk-"))
-              ? "openai"
-              : nextPref === "cartesia" && nextEnabled && (nextKey !== "" || (nextMasked !== "" && !nextMasked.startsWith("sk-")))
-                ? "cartesia"
-                : nextPref === "local_neural" && localVoiceStatus.installed
-                  ? "local_neural"
-                  : localVoiceStatus.installed
+        if (pluginName === "ElizaDirectVoice") {
+          if (method === "getVoiceConfig" || method === "getDirectVoiceConfig") {
+            return Promise.resolve({ ...voiceConfig });
+          }
+          if (method === "saveVoiceConfig" || method === "setDirectVoiceConfig") {
+            savedVoicePayloads.push(payload);
+            const clearKey = payload.clearKey === true;
+            const nextKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
+            const nextPref = (typeof payload.preferredProvider === "string"
+              ? payload.preferredProvider
+              : typeof payload.provider === "string"
+                ? payload.provider
+                : voiceConfig.preferredProvider) as typeof voiceConfig.preferredProvider;
+            const nextEnabled = clearKey ? false : (typeof payload.enabled === "boolean" ? payload.enabled : voiceConfig.enabled);
+            const nextOpenAiVoice = typeof payload.openaiVoice === "string" && payload.openaiVoice.trim() !== ""
+              ? payload.openaiVoice.trim()
+              : (nextPref === "openai" && typeof payload.voiceId === "string" && payload.voiceId.trim() !== ""
+                  ? payload.voiceId.trim()
+                  : voiceConfig.openaiVoice);
+            const nextMasked = clearKey
+              ? ""
+              : nextKey !== ""
+                ? `${nextKey.slice(0, 4)}...${nextKey.slice(-4)}`
+                : voiceConfig.maskedKey;
+            const nextProvider: typeof voiceConfig.provider = nextPref === "apple"
+              ? "apple"
+              : nextPref === "openai" && nextEnabled && (nextKey !== "" || voiceConfig.openAiFallbackKeyAvailable || nextMasked.startsWith("sk-"))
+                ? "openai"
+                : nextPref === "cartesia" && nextEnabled && (nextKey !== "" || (nextMasked !== "" && !nextMasked.startsWith("sk-")))
+                  ? "cartesia"
+                  : nextPref === "local_neural" && localVoiceStatus.installed
                     ? "local_neural"
-                    : "apple";
-          voiceConfig = {
-            ...voiceConfig,
-            enabled: nextEnabled,
-            configured: nextProvider === "local_neural" || nextProvider === "openai" || nextProvider === "cartesia",
-            provider: nextProvider,
-            preferredProvider: nextPref,
-            modelId: typeof payload.modelId === "string" && payload.modelId.trim() !== "" ? payload.modelId : voiceConfig.modelId,
-            voiceId: nextProvider === "openai"
-              ? nextOpenAiVoice
-              : typeof payload.voiceId === "string" && payload.voiceId.trim() !== ""
-                ? payload.voiceId
-                : voiceConfig.voiceId,
-            maskedKey: nextMasked,
-            openaiVoice: nextOpenAiVoice,
-            openAiVoiceId: nextOpenAiVoice,
-          };
-          return Promise.resolve({ ok: true, config: { ...voiceConfig } });
+                    : localVoiceStatus.installed
+                      ? "local_neural"
+                      : "apple";
+            voiceConfig = {
+              ...voiceConfig,
+              enabled: nextEnabled,
+              configured: nextProvider === "local_neural" || nextProvider === "openai" || nextProvider === "cartesia",
+              provider: nextProvider,
+              preferredProvider: nextPref,
+              modelId: typeof payload.modelId === "string" && payload.modelId.trim() !== "" ? payload.modelId : voiceConfig.modelId,
+              voiceId: nextProvider === "openai"
+                ? nextOpenAiVoice
+                : typeof payload.voiceId === "string" && payload.voiceId.trim() !== ""
+                  ? payload.voiceId
+                  : voiceConfig.voiceId,
+              maskedKey: nextMasked,
+              openaiVoice: nextOpenAiVoice,
+              openAiVoiceId: nextOpenAiVoice,
+            };
+            return Promise.resolve({ ok: true, config: { ...voiceConfig } });
+          }
         }
-      }
-      return prevPromise ? prevPromise(pluginName, method, args) : Promise.reject(new Error(`${pluginName}.${method} unimplemented`));
-    };
-    cap.nativeCallback = (pluginName, method, args, hear) => {
-      if (pluginName === "AlphaLocalVoice" && args?.eventName === "localVoiceDownloadProgress") {
-        localVoiceProgressListener = hear;
-        return "ios-local-voice-progress-listener";
-      }
-      if (pluginName === "ElizaLocalLlm" || pluginName === "ElizaDirectLlm") return "ios-voice-test-listener";
-      return prevCallback ? prevCallback(pluginName, method, args, hear) : "";
-    };
+        return undefined;
+      },
+      (pluginName, args, hear) => {
+        if (pluginName === "AlphaLocalVoice" && args?.eventName === "localVoiceDownloadProgress") {
+          localVoiceProgressListener = hear;
+          return "ios-local-voice-progress-listener";
+        }
+        if (pluginName === "ElizaLocalLlm" || pluginName === "ElizaDirectLlm") return "ios-voice-test-listener";
+        return undefined;
+      },
+    );
 
-    try {
-      await drawn(() => alpha.runtime.runPromise(openAccount()));
-      await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
-
+    await onIosAccount(alpha, detach, async () => {
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="ios-voice-toggle"]')?.getAttribute("aria-expanded")).toBe("false");
         expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Apple Voice");
@@ -1962,17 +1881,7 @@ describe("Account", () => {
 
       await drawn(() => { appleTab?.click(); });
       expect(document.querySelector('[data-testid="ios-voice-apple-compact-tip"]')).not.toBeNull();
-    } finally {
-      if (prevAlphaIos === undefined) delete cap.__alphaIOS;
-      else cap.__alphaIOS = prevAlphaIos;
-      if (prevHeaders === undefined) delete cap.PluginHeaders;
-      else cap.PluginHeaders = prevHeaders;
-      if (prevPromise === undefined) delete cap.nativePromise;
-      else cap.nativePromise = prevPromise;
-      if (prevCallback === undefined) delete cap.nativeCallback;
-      else cap.nativeCallback = prevCallback;
-      for (const dispose of disposers.splice(0)) await dispose();
-    }
+    }, false);
   });
 
   it('settles Google sign-in back to Choose when the native sign-in bridge fails to open (spec/app/account/signIn.md, "Story: Sign in with Google")', async () => {
