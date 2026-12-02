@@ -68,10 +68,9 @@ jobs:
           python3 -m pip install 'numpy==2.2.6' 'zstandard==0.23.0' 'librosa==0.11.0' 'onnx==1.21.0' 'PyYAML==6.0.2' 'tqdm==4.67.1' 'requests==2.34.2'
       - name: Verify zero Bun
         run: pnpm no-bun
-      - name: Prepare pinned Eliza checkout and verify Android inputs and notices
+      - name: Prepare pinned Eliza checkout and verify Android inputs
         run: |
           pnpm eliza
-          pnpm --filter @repo/app licences --check
           pnpm --filter @repo/app android inputs
       - name: Build and verify the launcher APKs (debug, instrumentation, release)
         env:

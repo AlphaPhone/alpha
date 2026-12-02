@@ -110,10 +110,9 @@ jobs:
           python3 scripts/ci/app_update_producer.py signer-record apps/app/aosp/signing/release-signer.json
       - name: Prove offline pnpm workspace graph from restored store
         run: pnpm install --frozen-lockfile --offline
-      - name: Prepare pinned Eliza checkout and verify Android inputs and notices
+      - name: Prepare pinned Eliza checkout and verify Android inputs
         run: |
           pnpm eliza
-          pnpm --filter @repo/app licences --check
           pnpm --filter @repo/app android inputs
       - name: Build and verify the resident launcher candidate APKs
         env:

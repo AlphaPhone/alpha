@@ -29,9 +29,10 @@ to its end or stopped early.
 type View = Phone | Messages | Inbox | Telegram | Slack | Calendar | Clock | Reminders | Browser | Camera | Photos | Maps | Notes | Contacts | Files | Workflows | Wallet | Settings
 type Detent = Bar | Typing | Sheet | Full
 type TextAsk = NoTextAsk | TextAskVisit({ ticket: int, prior: Detent, closing: bool })
-type Shell = { trail: List[View], drawer: bool, assistant: Detent, image: bool, contacts: bool, route: int, spokenRoute: int, textAsk: TextAsk, textAskThrough: int }
+type Front = HomeFront | AppFront({ view: View })
+type Shell = { trail: List[View], drawer: bool, assistant: Detent, image: bool, contacts: bool, route: int, spokenRoute: int, textAsk: TextAsk, textAskThrough: int, front: Front }
 
-pure val initial: Shell = { trail: List(), drawer: false, assistant: Bar, image: false, contacts: false, route: 0, spokenRoute: 0, textAsk: NoTextAsk, textAskThrough: 0 }
+pure val initial: Shell = { trail: List(), drawer: false, assistant: Bar, image: false, contacts: false, route: 0, spokenRoute: 0, textAsk: NoTextAsk, textAskThrough: 0, front: HomeFront }
 pure val maxTrail = 6
 
 type RouteMove = { before: Shell, after: Shell }
@@ -422,8 +423,10 @@ pure def stepSpokenRouteMarksTheWriter(before: Shell, via: str, after: Shell): b
 
 ### When Alpha opens again the trail is kept, and Ask Alpha is closed
 
+The page starts in Home's own window, whatever window held it before.
+
 ```quint
-pure def reopen(s: Shell): Shell = recordRoute({ before: s, after: { ...s, drawer: false, assistant: Bar, textAsk: NoTextAsk, textAskThrough: 0 } })
+pure def reopen(s: Shell): Shell = recordRoute({ before: s, after: { ...s, drawer: false, assistant: Bar, textAsk: NoTextAsk, textAskThrough: 0, front: HomeFront } })
 ```
 
 ### The trail never holds more than six apps
@@ -482,28 +485,55 @@ pure def sometimesContactsShowing(s: Shell): bool = showing(s, Contacts)
 > app of its own on the phone, so that Android's Recents switches between
 > them and closes one with a fling, and Back steps through the app I am in.
 
-On a launcher built to open each app in its own task, Home's page stays on
-Home: an app that would rise over Home opens in a task of its own, and a
-second open of it brings that task back. The task draws its app as the
-shell always draws it, under its title with Ask Alpha over it, and shows
-only that app. An app opened from it opens in that app's own task. Where
-the shell would go Home, the task steps out of the way instead, back to
-Home or to the app it was opened from, and it still shows its own app when
-the owner comes back to it. Each task keeps its own states, apart from
-Home's and every other task's, as a standalone app does. A launcher built
+On a launcher built to open each app in its own task, one page draws Home
+and every app, and the window in front holds it: Home's own, or the task
+of the app on top of the trail. An app the shell opens brings its own task
+forward, and going Home brings Home forward; the page draws the app of the
+window it is in, so a window it leaves keeps showing what it showed. When
+Android brings a window forward itself, from Recents, the Home gesture or a
+fling that closed the one in front, the page goes to that window and draws
+what it holds. Ask Alpha, voice and every app's state are the same
+wherever the page is. A launcher built
 to show every app in its one page opens no app in a task of its own: Home,
 Ask Alpha and every app stay on that one page, and an app's task an
 earlier build left in Recents opens Home instead.
 
-### A task shows its own app again after stepping out of the way
+### Android bringing an app's window forward shows that app, with Ask Alpha where it was
 
-Going Home and opening the task's app leaves that app alone on the trail,
-with Ask Alpha resting as a bar, whatever the trail held before.
+The trail goes back to that app where it is on the trail, or holds that
+app alone, and the Apps drawer closes. Home's window in front empties the
+trail.
 
 ```quint
-pure def lawATaskShowsOnlyItsOwnApp(s: Shell, view: View): bool =
-  val held = openView(goHome(s), view)
-  held.trail == List(view) and held.assistant == Bar and not(held.drawer)
+type TrailWalk = { seen: List[View], kept: List[View] }
+
+pure val trailUnwalked: TrailWalk = { seen: List(), kept: List() }
+
+pure def walkTo(walk: TrailWalk, at: View, view: View): TrailWalk =
+  { seen: walk.seen.append(at), kept: if (at == view) walk.seen.append(at) else walk.kept }
+
+pure def keptTo(trail: List[View], view: View): List[View] =
+  val walked = trail.foldl(trailUnwalked, (walk, at) => walkTo(walk, at, view))
+  if (walked.kept.length() == 0) List(view) else walked.kept
+
+pure def canAppInFront(s: Shell, view: View): bool = available(s, view)
+
+pure def appInFront(s: Shell, view: View): Shell =
+  recordRoute({ before: s, after: { ...s, trail: keptTo(s.trail, view), drawer: false, front: AppFront({ view: view }) } })
+
+pure def homeInFront(s: Shell): Shell =
+  recordRoute({ before: s, after: { ...s, trail: List(), drawer: false, front: HomeFront } })
+
+pure def stepAWindowInFrontKeepsAskAlpha(before: Shell, via: str, after: Shell): bool =
+  (via == "appInFront" or via == "homeInFront") implies (after.assistant == before.assistant and after.textAsk == before.textAsk)
+```
+
+### The app drawn is the one whose window is in front
+
+```quint
+pure def lawTheAppInFrontIsOnTop(s: Shell, view: View): bool =
+  val shown = appInFront(s, view)
+  showing(shown, view) and shown.front == AppFront({ view: view })
 ```
 
 ## Story: Open text Ask Alpha from Android

@@ -51,9 +51,7 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     AlphaMapsTransport: alphaMapsTransport(world.maps),
     ...(world.image ? telephonyPlugins(world.telephony, () => world.now) : {}),
     AlphaDevice: (emit, onUnplug) => ({ ...alphaDevice(world.update, () => world.now)(emit, onUnplug), ...settingsHost(world.settings), ...alphaAgentConsent(world.settings), ...cameraKeys(world.camera),
-      openViewTask: ({ view }: { view: string }) => { world.launcher.tasks.push(view); return Promise.resolve({ opened: true }); },
-      finishTask: () => { world.launcher.leftTasks += 1; return Promise.resolve({}); },
-      settleViewTask: () => { world.launcher.settledTasks += 1; return Promise.resolve({}); },
+      ...windows(world.launcher, emit),
       takeBillingReturn: () => {
       const session = world.checkout?.returned ?? null;
       if (world.checkout) world.checkout.returned = null;
@@ -76,5 +74,22 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     ...(world.inbox.notices ? { AlphaInboxNotices: alphaInboxNotices(world.inbox.notices) } : {}),
     AlphaNotes: alphaNotes(world.notes, () => world.telephony.live.length > 0),
     ...(world.workflows.nativeDigests === undefined ? {} : { AlphaHostedDigestDelivery: alphaHostedDigests(world.workflows.nativeDigests) }),
+  };
+}
+
+/** Android's windows of a launcher that shows each app in its own task: the one asked for takes the page at once. */
+function windows(scene: Scene["launcher"], emit: (event: string, data: unknown) => void) {
+  let ticket = 0;
+  let front: string | undefined;
+  const take = (view: string | undefined) => {
+    front = view;
+    ticket += 1;
+    emit("frontChanged", view === undefined ? { ticket } : { view, ticket });
+  };
+  scene.bringForward = take;
+  return {
+    showFront: ({ view }: { view?: string }) => { scene.fronts.push(view); take(view); return Promise.resolve(); },
+    frontDrawn: ({ ticket: drawn }: { ticket: number }) => { scene.drawn.push(drawn); return Promise.resolve(); },
+    currentFront: () => Promise.resolve(front === undefined ? { ticket } : { view: front, ticket }),
   };
 }
