@@ -416,7 +416,7 @@ describe("Contacts on an Alpha image", () => {
 
     // spec/app/contacts/index.md, "A new contact the agent proposed opens the form holding what the owner gave"
     let drafted: unknown;
-    await drawn(async () => { drafted = await alpha.runtime.runPromise(draftContact({ type: "contact_create", contact: { displayName: "Maya Chen", phoneNumbers: ["+14155550177"] } }, async () => true)); });
+    await drawn(async () => { drafted = await alpha.runtime.runPromise(draftContact({ type: "contact_create", contact: { displayName: "Maya Chen", phoneNumbers: ["+14155550177"] } }, () => Promise.resolve(true))); });
     expect(drafted).toEqual({ kind: "applied", result: { kind: "contact-draft", status: "opened" } });
     await until(alpha, alpha.runtime, Contacts, (s) => s.form === "Adding" && s.dirty && s.sheet.names === 1 && s.sheet.phones === 1);
     await press("Save");
