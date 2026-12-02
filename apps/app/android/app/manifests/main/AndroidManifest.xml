@@ -130,6 +130,7 @@
   <activity-alias android:name=".AlphaSlackReturn" android:targetActivity=".AlphaSlackReturnActivity" android:exported="true">
    <intent-filter><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="alphaphone" android:host="slack" android:path="/oauth/callback" /></intent-filter>
    <intent-filter><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="alphaphone" android:host="slack" android:path="/open" /></intent-filter>
+   <intent-filter><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="slack" /></intent-filter>
   </activity-alias>
   <activity-alias android:name=".AlphaCloudBillingReturn" android:targetActivity=".AlphaBillingReturnActivity" android:exported="true">
    <intent-filter android:autoVerify="true"><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.DEFAULT" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="https" android:host="${appLinkHost}" android:path="/alphaphone/billing/return" /></intent-filter>
