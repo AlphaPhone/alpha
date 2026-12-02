@@ -29,6 +29,7 @@ function clock(tenths: number): string {
 /** Trim, preview, rotate and center crop the exact clip on screen. */
 export function ClipEditor({ duration, edit, position, playing, onPreview, onTrim, onRotate, onCrop, onRetry, status }: Props) {
   const timelineRef = useRef<HTMLDivElement>(null);
+  const frameRef = useRef<DOMRect | undefined>(undefined);
   const percent = (tenths: number) => `${tenths / Math.max(duration, 1) * 100}%`;
   function trim(handle: Handle, value: number) {
     const start = handle === "start" ? Math.min(edit.end - 1, Math.max(0, value)) : edit.start;
@@ -36,7 +37,7 @@ export function ClipEditor({ duration, edit, position, playing, onPreview, onTri
     if (start !== edit.start || end !== edit.end) onTrim?.(start, end);
   }
   function drag(handle: Handle, event: PointerEvent<HTMLDivElement>) {
-    const frame = timelineRef.current?.getBoundingClientRect();
+    const frame = frameRef.current;
     if (!frame || frame.width === 0 || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
     trim(handle, Math.round((event.clientX - frame.left) / frame.width * duration));
   }
@@ -72,6 +73,7 @@ export function ClipEditor({ duration, edit, position, playing, onPreview, onTri
               } catch {
                 return;
               }
+              frameRef.current = timelineRef.current?.getBoundingClientRect();
             }}
             onPointerMove={(event) => drag(handle, event)} onPointerUp={(event) => drag(handle, event)}
             onKeyDown={(event) => {

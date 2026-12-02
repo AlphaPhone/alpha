@@ -1,4 +1,4 @@
-import { type ComponentProps, type ReactNode, useState } from "react";
+import { type ComponentProps, type ReactNode, useCallback, useState } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { dockClearance } from "../../lib/styles.ts";
 
@@ -89,17 +89,25 @@ function fadeOf(el: HTMLElement): { top: number; bottom: number } {
 /** A day's hours, from the first to the last, with each timed event in its place and the time now. */
 export function CalendarTimeline({ hours, blocks = [], now, empty, columns, className, style, onScroll, ...props }: CalendarTimelineProps) {
   const [fade, setFade] = useState({ top: 0, bottom: 0 });
-  const refade = (el: HTMLElement | null) => {
-    if (!el) return;
+  const refade = useCallback((el: HTMLElement) => {
     const next = fadeOf(el);
     setFade((was) => (was.top === next.top && was.bottom === next.bottom ? was : next));
-  };
+  }, []);
+  const scroller = useCallback((el: HTMLElement | null) => {
+    if (!el) return;
+    refade(el);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => refade(el));
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+  }, [refade]);
   const mask = `linear-gradient(to bottom, transparent 0, black ${fade.top}px, black calc(100% - ${fade.bottom}px), transparent 100%)`;
   const first = hours[0]?.hour ?? 7;
   const last = hours.at(-1)?.hour ?? 23;
   const height = (last - first) * calendarHourHeight + 16;
   return (
-    <div ref={refade} role="region" aria-label="Calendar timeline" tabIndex={0} onScroll={(event) => { refade(event.currentTarget); onScroll?.(event); }}
+    <div ref={scroller} role="region" aria-label="Calendar timeline" tabIndex={0} onScroll={(event) => { refade(event.currentTarget); onScroll?.(event); }}
       style={{ maskImage: mask, WebkitMaskImage: mask, maskRepeat: "no-repeat", WebkitMaskRepeat: "no-repeat", ...style }}
       className={cn(focusRing, dockClearance, "grow touch-pan-y overflow-y-auto border-t border-border pt-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)} {...props}>
       <div className="relative" style={{ height }}>

@@ -9,11 +9,32 @@ import { useMachine as useWorld } from "../../gen/app__clock__world.react.ts";
 import { type CityClockReading, cityById, formatCityClock, hostClockReference, localTimeZone, searchCities } from "./cities.ts";
 import type { ClockResident } from "./sync.vibe";
 import { formatLocalHero } from "./time.ts";
-import { useClockMeta, useClockNow } from "./useClockStore.ts";
+import { useClockMeta, useClockMinute, useClockReading } from "./useClockStore.ts";
 
 export interface WorldClockTabProps {
   /** Clock resident machines. */
   runtime: ManagedRuntime.ManagedRuntime<ClockResident | ClockViewMachine, unknown>;
+}
+
+const secondOf = (now: number) => Math.floor(now / 1000) * 1000;
+const dayTone = { day: "bg-warn/15 text-warn", night: "bg-info/15 text-info" } as const;
+
+/** The local time with its seconds: the only part of World Clock drawn every second. */
+function LocalHero({ runtime, hour24 }: WorldClockTabProps & { hour24: boolean }) {
+  const now = useClockReading(runtime, secondOf);
+  const hostZone = localTimeZone();
+  const hero = now > 0 ? formatLocalHero(now, hour24, hostZone) : undefined;
+  return (
+    <Card className="items-center gap-1 rounded-home-card border-0 bg-secondary py-7">
+      <div className="flex items-baseline gap-2">
+        <span className="text-4xl font-light tracking-tight tabular-nums text-foreground">{hero?.time ?? "--:--:--"}</span>
+        {hero?.period && <span className="text-base font-medium text-muted-foreground">{hero.period}</span>}
+      </div>
+      <span className="text-xs font-medium text-muted-foreground">
+        {hero ? `${hero.date} · ${hero.zone}` : hostZone}
+      </span>
+    </Card>
+  );
 }
 
 /** World Clock tab with local hero clock, pinned city cards, reordering, and city picker sheet. */
@@ -21,13 +42,11 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
   const world = useWorld(runtime);
   const view = useClockView(runtime);
   const meta = useClockMeta(runtime);
-  const now = useClockNow(runtime);
+  const minuteNow = useClockMinute(runtime);
   const [query, setQuery] = useState("");
 
   const hostZone = localTimeZone();
   const cities = world.state?.cities ?? [];
-  const hero = now > 0 ? formatLocalHero(now, meta.hour24, hostZone) : undefined;
-  const minuteNow = now > 0 ? Math.floor(now / 60_000) * 60_000 : 0;
   const hostRef = useMemo(
     () => (minuteNow > 0 ? hostClockReference(minuteNow, hostZone) : undefined),
     [minuteNow, hostZone],
@@ -64,15 +83,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
 
   return (
     <section aria-label="World Clock" className="flex flex-col gap-3.5">
-      <Card className="items-center gap-1 rounded-home-card border-0 bg-secondary py-7">
-        <div className="flex items-baseline gap-2">
-          <span className="text-4xl font-light tracking-tight tabular-nums text-foreground">{hero?.time ?? "--:--:--"}</span>
-          {hero?.period && <span className="text-base font-medium text-muted-foreground">{hero.period}</span>}
-        </div>
-        <span className="text-xs font-medium text-muted-foreground">
-          {hero ? `${hero.date} · ${hero.zone}` : hostZone}
-        </span>
-      </Card>
+      <LocalHero runtime={runtime} hour24={meta.hour24} />
 
       {cities.length > 0 ? (
         <div className="flex justify-end">
@@ -108,16 +119,14 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
             const canMoveDown = nextId !== undefined && world.can({ type: "moveCity", cityId: entry.id, onto: nextId, behind: true });
             const canRemove = world.can({ type: "removeCity", cityId: entry.id });
             const daytime = reading?.isDaytime ?? true;
+            const tone = daytime ? "day" : "night";
             return (
               <Card key={entry.id} className="rounded-tile border-0 bg-secondary px-4 py-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 flex-1 items-center gap-3">
                     <span
                       aria-label={daytime ? "Daytime" : "Nighttime"}
-                      className={cn(
-                        "flex size-9 shrink-0 items-center justify-center rounded-full",
-                        daytime ? "bg-warn/15 text-warn" : "bg-info/15 text-info",
-                      )}
+                      className={cn("flex size-9 shrink-0 items-center justify-center rounded-full", dayTone[tone])}
                     >
                       {daytime ? <Sun aria-hidden className="size-4.5" /> : <Moon aria-hidden className="size-4.5" />}
                     </span>

@@ -8,13 +8,13 @@ import { useMachine as useSession } from "../../gen/app__account__session.react.
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
 import { type LocalLlmModel, nativeReadingAvailable } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
+import { useTimed } from "../runtime/ui.tsx";
 import {
   type AccountRuntime,
   type LocalLlmController,
   setAccountAiMode,
   setAccountVoiceMode,
   useAccountShelf,
-  useAccountTimed,
   useLocalLlmCatalog,
 } from "./useAccount.ts";
 
@@ -274,9 +274,9 @@ function VoiceModeCard({
 
 /** Independent Language Model and Voice provider switchers, local GGUF catalog, and API key management UI. */
 export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) {
-  const provider = useAccountTimed(runtime, useProvider);
-  const session = useAccountTimed(runtime, useSession);
-  const signIn = useAccountTimed(runtime, useSignIn);
+  const provider = useTimed(runtime, useProvider);
+  const session = useTimed(runtime, useSession);
+  const signIn = useTimed(runtime, useSignIn);
   const shelf = useAccountShelf(runtime);
   const localLlm = useLocalLlmCatalog(runtime);
   const [keyInput, setKeyInput] = useState("");

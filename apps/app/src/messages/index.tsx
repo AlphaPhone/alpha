@@ -1,4 +1,5 @@
 import { Effect, type Layer } from "effect";
+import { useCallback } from "react";
 import { say } from "../notices/index.vibe";
 import { registered } from "../platform/index.vibe";
 import { messagesBack } from "../comms/index.vibe";
@@ -11,7 +12,8 @@ import { Messages } from "./Messages.tsx";
 
 function MessagesView({ runtime, alpha }: Shown<Resident | Layer.Success<typeof voiceArea>>) {
   const firstPageBack = useFirstPageBack(alpha);
-  const openLink = registered("AlphaBrowser") ? (href: string) => {
+  const back = useCallback(() => void alpha.back(), [alpha]);
+  const openLink = useCallback((href: string) => {
     void runtime.runPromiseExit(Effect.gen(function* () {
       const opened = yield* Effect.tryPromise(async (signal) => {
         const [{ default: browser }, { openMessageLink }] = await Promise.all([import("../browser/index.tsx"), import("../browser/browser.vibe")]);
@@ -20,8 +22,8 @@ function MessagesView({ runtime, alpha }: Shown<Resident | Layer.Success<typeof 
       }).pipe(Effect.orElseSucceed(() => false));
       if (!opened) yield* say("Browser could not open that link", true);
     }));
-  } : undefined;
-  return <Messages runtime={runtime} onBack={firstPageBack ? () => void alpha.back() : undefined} onOpenLink={openLink} />;
+  }, [runtime, alpha]);
+  return <Messages runtime={runtime} onBack={firstPageBack ? back : undefined} onOpenLink={registered("AlphaBrowser") ? openLink : undefined} />;
 }
 
 /** Messages, at its view: its machine and the composer's are resident. */

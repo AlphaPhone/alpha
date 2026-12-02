@@ -2,13 +2,13 @@
 import { Banner, Button, Sheet, SheetContent } from "@repo/ui";
 import { Effect } from "effect";
 import { ExternalLink, Eye, PlusCircle, ShieldAlert } from "lucide-react";
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo } from "react";
 import { useMachine as useApprovals } from "../../gen/app__approvals.react.ts";
 import { entry } from "../../gen/app__approvals.ts";
 import type { Operation } from "../../gen/app__approvals__operation.ts";
 import { useMachine as useLayers } from "../../gen/app__shell__layers.react.ts";
-import { listed, top } from "../../gen/app__shell__layers.ts";
-import { type Resident, type Shown, useTimed } from "../runtime/ui.tsx";
+import { type Layers, listed, top } from "../../gen/app__shell__layers.ts";
+import { type Resident, type Shown, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { ApprovalDesk, approvalLayer } from "./approvals.vibe";
 import { describeProposal } from "./operation.ts";
@@ -20,19 +20,27 @@ function OperationIcon({ operation }: { readonly operation: Operation }) {
   return <ShieldAlert className="mt-0.5 size-5 shrink-0 text-destructive" aria-hidden />;
 }
 
+/** Where the approval sheet is: undefined while it is not listed, true on top, false under another layer. */
+const approvalAt = (layers: Layers | undefined) => layers === undefined || !listed(layers, approvalLayer) ? undefined : top(layers).id === approvalLayer;
+
 /** Overlay approval sheet that keeps the page behind it inert while a proposal card is open. */
 export function ApprovalsOverlay({ runtime }: Shown<Resident>) {
+  const { state: isTop } = useLayers(runtime, approvalAt);
+  return isTop === undefined ? null : <ApprovalSheet runtime={runtime} isTop={isTop} />;
+}
+
+/** The proposal card, or the notice of a call Alpha may not place, while the approval layer is listed. */
+function ApprovalSheet({ runtime, isTop }: Pick<Shown<Resident>, "runtime"> & { isTop: boolean }) {
   const { state, can, send } = useTimed(runtime, useApprovals);
-  const layers = useLayers(runtime);
+  const layers = useLayers(runtime, approvalAt);
   const desk = useMemo(() => runtime.runSync(Effect.flatMap(ApprovalDesk, (found) => Effect.succeed(found))), [runtime]);
-  const snap = useSyncExternalStore((listener) => desk.subscribe(listener), () => desk.snapshot(), () => desk.snapshot());
-  if (!state || !layers.state || !listed(layers.state, approvalLayer)) return null;
+  const snap = useStore(desk);
+  if (!state) return null;
   const openIds = state.ids.filter((id) => entry(state, id).review.showing);
   const forbiddenId = snap.forbiddenIds[0];
   const activeId = openIds[0];
   if (activeId === undefined && forbiddenId === undefined) return null;
 
-  const isTop = top(layers.state).id === approvalLayer;
   const closeLayer = { type: "closeLayer", id: approvalLayer } as const;
   const dismiss = () => {
     if (forbiddenId !== undefined) desk.dismissForbidden(forbiddenId);

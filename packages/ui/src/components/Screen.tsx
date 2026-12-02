@@ -13,6 +13,9 @@ export type ScreenProps = Omit<ComponentProps<"div">, "title"> &
     children?: ReactNode;
   };
 
+const screenFrame = "flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-base text-foreground";
+const screenRegion = cn(focusRing, dockClearance, "min-h-0 flex-1 overflow-y-auto focus-visible:-outline-offset-focus");
+
 /**
  * The frame of a screen: its header, a region that scrolls and takes keyboard focus, and room at the foot for
  * the Ask Alpha bar. It fills its parent, so the app shell sizes it: the viewport on a phone, one pane of a
@@ -21,9 +24,9 @@ export type ScreenProps = Omit<ComponentProps<"div">, "title"> &
 export function Screen({ title, leading, titleControl, detail, actions, as = "main", className, children, ...props }: ScreenProps) {
   const Region = as;
   return (
-    <div className={cn("flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-base text-foreground", className)} {...props}>
+    <div className={cn(screenFrame, className)} {...props}>
       <AppHeader title={title} leading={leading} titleControl={titleControl} detail={detail} className="mx-auto w-full max-w-(--breakpoint-md) shrink-0">{actions}</AppHeader>
-      <Region aria-label={as === "div" ? undefined : title} tabIndex={0} className={cn(focusRing, dockClearance, "min-h-0 flex-1 overflow-y-auto focus-visible:-outline-offset-focus")}>
+      <Region aria-label={as === "div" ? undefined : title} tabIndex={0} className={screenRegion}>
         <div className="mx-auto flex w-full max-w-(--breakpoint-md) flex-col gap-3 px-4 pt-1">{children}</div>
       </Region>
     </div>

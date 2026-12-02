@@ -2,7 +2,6 @@
 import { Banner, Button, Card, CardTitle, ConfirmDialog, EmptyState, ListGroup, ListRow, Switch } from "@repo/ui";
 import { Effect, Exit } from "effect";
 import { Mail, RefreshCw } from "lucide-react";
-import { useCallback, useSyncExternalStore } from "react";
 import { shown } from "../../gen/app__account__access.ts";
 import { useMachine as useAccess } from "../../gen/app__account__access.react.ts";
 import type { Note } from "../../gen/app__account__google.ts";
@@ -11,9 +10,10 @@ import { currentSignIn } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
 import { type OwnerReauthState, idleOwnerReauthState } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
+import { type Readable, useStore, useTimed } from "../runtime/ui.tsx";
 import { GoogleConnectReauth, refreshGoogleAccounts } from "./google.vibe";
 import { OwnerReauthDialog } from "./OwnerReauthDialog.tsx";
-import { type AccountRuntime, useAccountShelf, useAccountTimed } from "./useAccount.ts";
+import { type AccountRuntime, useAccountShelf } from "./useAccount.ts";
 
 const googleNotes: Partial<Record<Note, string>> = {
   Denied: "Google sign-in declined",
@@ -25,22 +25,18 @@ const googleNotes: Partial<Record<Note, string>> = {
   CutByRestart: "Rechecking Google…",
 };
 
-const noopSubscribe = () => () => undefined;
-const idleSnapshot = (): OwnerReauthState => idleOwnerReauthState;
+const idleReauth: Readable<OwnerReauthState> = { snapshot: () => idleOwnerReauthState, subscribe: () => () => undefined };
 
 function useGoogleReauth(runtime: AccountRuntime): OwnerReauthState {
-  const exit = runtime.runSyncExit(Effect.map(GoogleConnectReauth, (service) => service));
-  const service = Exit.isSuccess(exit) ? exit.value : undefined;
-  const subscribe = useCallback((listener: () => void) => (service ? service.subscribe(listener) : noopSubscribe()), [service]);
-  const snapshot = useCallback(() => (service ? service.snapshot() : idleSnapshot()), [service]);
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
+  const exit = runtime.runSyncExit(GoogleConnectReauth);
+  return useStore(Exit.isSuccess(exit) ? exit.value : idleReauth);
 }
 
 /** Connected Google accounts, OAuth connect/disconnect, and per-sign-in agent write toggles. */
 export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
-  const session = useAccountTimed(runtime, useSession);
-  const google = useAccountTimed(runtime, useGoogle);
-  const access = useAccountTimed(runtime, useAccess);
+  const session = useTimed(runtime, useSession);
+  const google = useTimed(runtime, useGoogle);
+  const access = useTimed(runtime, useAccess);
   const shelf = useAccountShelf(runtime);
   const reauth = useGoogleReauth(runtime);
 

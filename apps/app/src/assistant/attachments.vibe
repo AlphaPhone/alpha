@@ -44,6 +44,8 @@ export effect function attachToAlpha(source: AttachmentSource, current?: Effect.
 }
 
 module web {
+  import type { Attached } from "./talk.vibe"
+
   /** The file's base64 payload without the data URL wrapper. */
   export function read(file: Blob): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -56,6 +58,32 @@ module web {
       reader.addEventListener("error", () => reject(reader.error), { once: true })
       reader.readAsDataURL(file)
     })
+  }
+
+  const pictures = new WeakMap<Attached, string>()
+  const retired = typeof FinalizationRegistry === "undefined" ? undefined : new FinalizationRegistry<string>((url) => URL.revokeObjectURL(url))
+
+  /** The file's bytes as an address of this page, given up once the file is; none for a payload that is not base64. */
+  function blobOf(file: Attached): string | undefined {
+    let bytes: Uint8Array<ArrayBuffer>
+    try {
+      bytes = Uint8Array.from(atob(file.data), (value) => value.charCodeAt(0))
+    } catch {
+      return undefined
+    }
+    const url = URL.createObjectURL(new Blob([bytes], { type: file.mimeType }))
+    retired?.register(file, url)
+    return url
+  }
+
+  /**
+   * The picture of an image the owner attached, made once for each file, so every chip and preview of it shows the same
+   * short address in place of its whole payload. @throws {never}
+   */
+  export function pictureOf(file: Attached): string {
+    const picture = pictures.get(file) ?? blobOf(file) ?? `data:${file.mimeType};base64,${file.data}`
+    pictures.set(file, picture)
+    return picture
   }
 
   /** A byte-for-byte File for the normal intake path, when an app hands Alpha a reviewed document. */
@@ -105,7 +133,8 @@ module web {
     }
   }
 }
-import { read, selected, store, stored } from web
+import { pictureOf, read, selected, store, stored } from web
+export { pictureOf }
 
 /** Whether the selected file's name, type and declared size can go through Ask Alpha intake. */
 export function supportedAttachment(name: string, mime: string, bytes: number): boolean {
@@ -120,8 +149,10 @@ effect function encoded(file: File, id: string): (Attached | undefined)!! {
   if (!supportedAttachment(file.name, mimeType, file.size)) return undefined
   const convert = reencoded(image ? "Image" : "Document", file.size, images.includes(mimeType))
   return effect {
-    const data = convert ? try tryPromise(() => reencodeImage(file, [2048, 1600, 1280, 1024], [85, 72, 60], imageBase64Cap)) : try tryPromise(() => read(file))
-    if (data === undefined || data === "") return undefined
+    const fitted = convert ? try tryPromise(() => reencodeImage(file, [2048, 1600, 1280, 1024], [85, 72, 60], imageBase64Cap)) : file
+    if (fitted === undefined) return undefined
+    const data = try tryPromise(() => read(fitted))
+    if (data === "") return undefined
     return { id, data, mimeType: convert ? "image/jpeg" : mimeType, name: convert ? `${file.name.replace(/\.[^.]+$/, "").slice(0, 251)}.jpg` : file.name }
   } catch () => undefined
 }

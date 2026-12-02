@@ -3,16 +3,18 @@ import { Alert, AppHeader, AssistantChatActions, Avatar, Banner, Button, Chip, E
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { CONTACT_MAX_ADDRESS, CONTACT_MAX_NAME, CONTACT_MAX_NOTES, CONTACT_MAX_NUMBER, type ContactDetail } from "@elizaos/os-bridges";
 import { Check, ChevronDown, ChevronLeft, MessageSquare, Minus, Pencil, Plus, Trash2, Users, X, createLucideIcon } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef } from "react";
 import type { Machine as ContactsMachine } from "../../gen/app__contacts.effect.vibe";
-import { accessNeeded, listFailed, listedEmpty, maxEach, noMatches, pending, refused, shown, uncertain } from "../../gen/app__contacts.ts";
+import { type Contacts as ContactsState, accessNeeded, listFailed, listedEmpty, maxEach, noMatches, pending, refused, shown, uncertain } from "../../gen/app__contacts.ts";
 import { useMachine as useContacts } from "../../gen/app__contacts.react.ts";
 import type { Machine as PhoneMachine, Tab } from "../../gen/app__phone.effect.vibe";
 import { clear } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import type { Machine as VoicemailMachine } from "../../gen/app__phone__voicemail.effect.vibe";
+import type { Voicemail } from "../../gen/app__phone__voicemail.ts";
 import { useMachine as useVoicemail } from "../../gen/app__phone__voicemail.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
+import type { Shell } from "../../gen/app__shell.ts";
 import { contactChatActionsId } from "../assistant/contact-chat-id.ts";
 import { attachFromContact, searchFromContact } from "../assistant/contact-search.ts";
 import { returnPhoneTab } from "../comms/index.vibe";
@@ -21,7 +23,7 @@ import { callerInitials, displayNumber } from "../comms/index.vibe";
 import { type Book, type Form, Rows, blankForm, sheetOf } from "./contacts.vibe";
 import { CommsBar, type CommsServices, useCommsDock } from "../comms/ui.tsx";
 import { emailFieldLabel, emailLabel, emailRemoveLabel, phoneFieldLabel, phoneLabel, phoneRemoveLabel } from "./labels.ts";
-import type { Alpha } from "../runtime/ui.tsx";
+import { type Alpha, shallow, useStore } from "../runtime/ui.tsx";
 import { AppBack, useFirstPageBack } from "../shell/ui.tsx";
 import { Layers, Over, Under } from "../shell/ui.tsx";
 
@@ -30,42 +32,68 @@ export interface ContactsProps {
   runtime: ManagedRuntime.ManagedRuntime<ContactsMachine | PhoneMachine | VoicemailMachine | Rows | CommsServices, unknown>;
 }
 
+const whole = (state: ContactsState | undefined) => state;
+/** Whether two states differ only in the form's counts, which only the Editor shows: typing there draws nothing else again. @throws {never} */
+const outsideTheForm = (previous: ContactsState | undefined, next: ContactsState | undefined) =>
+  previous === next || previous !== undefined && next !== undefined && shallow({ ...previous, sheet: next.sheet, dirty: next.dirty }, next);
+const shellOf = (shell: Shell | undefined) => shell && { fromPhone: shell.trail.at(-2) === "Phone", route: shell.route };
+const unheardOf = (voicemail: Voicemail | undefined) => (voicemail?.unheard ?? 0) > 0;
+const rowsOf = (book: Book) => book.rows;
+const soughtOf = (book: Book) => book.sought;
+const cardOf = (book: Book) => book.card;
+
+/** What Contacts counts, as the screens read it: told of each change. */
+function useBook(runtime: ContactsProps["runtime"]) {
+  return useMemo(() => runtime.runSync(Effect.map(Rows, (rows) => rows.book)), [runtime]);
+}
+
+/** One contact in the list, drawn again only when what it shows changes. */
+const ContactRow = memo(function ContactRow({ id, name, enabled, open }: { id: string; name: string; enabled: boolean; open: (id: string) => void }) {
+  return <ListRow aria-label={name} title={<span className="block truncate font-semibold">{name}</span>}
+    className="min-h-15 gap-3 px-5 py-1.5 [contain-intrinsic-size:auto_3.75rem] [content-visibility:auto]" leading={<Avatar name={name} className="size-11 text-base font-bold" />}
+    disabled={!enabled} onClick={() => open(id)} />;
+});
+
 /**
  * Contacts: the list, one contact as the phone holds it, and the form. Call and Message
  * open Phone or Messages with the number filled in; nothing is dialled or sent here.
  * @model spec/app/contacts/index.md
  */
 export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
-  const contacts = useContacts(runtime);
+  const contacts = useContacts(runtime, whole, outsideTheForm);
   const phone = usePhone(runtime).state;
-  const voicemail = useVoicemail(runtime).state;
+  const unheard = useVoicemail(runtime, unheardOf).state;
   const returningRef = useRef<{ tab: Tab } | undefined>(undefined);
-  const shell = useShell(runtime);
+  const shell = useShell(runtime, shellOf, shallow).state;
   const firstPageBack = useFirstPageBack(alpha);
-  const held = runtime.runSync(Effect.flatMap(Rows, (rows) => rows.get()));
+  const book = useBook(runtime);
+  const listed = useStore(book, rowsOf);
+  const sought = useStore(book, soughtOf);
+  const opened = useStore(book, cardOf);
+  const { send } = contacts;
+  const open = useCallback((id: string) => {
+    runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set({ card: undefined })));
+    void send({ type: "openContact", contact: id });
+  }, [runtime, send]);
   const groups = useMemo(() => {
-    const grouped = Object.groupBy(held.rows, ({ name }) => {
+    const grouped = Object.groupBy(listed, ({ name }) => {
       const letter = name.trim().charAt(0).normalize("NFD").charAt(0).toUpperCase();
       return /^[A-Z]$/.test(letter) ? letter : "#";
     });
     return Object.entries(grouped)
       .sort(([left], [right]) => Number(left === "#") - Number(right === "#") || left.localeCompare(right))
       .map(([letter, rows]) => [letter, rows?.toSorted((left, right) => left.name.localeCompare(right.name))] as const);
-  }, [held.rows]);
+  }, [listed]);
   if (contacts.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Contacts</Alert>;
-  const { state, can, send } = contacts;
+  const { state, can } = contacts;
   if (!state || !phone) return <section aria-label="Contacts" aria-busy className="flex min-h-0 flex-1 flex-col">
     <AppHeader title="Contacts" className={telephonyHeader} leading={<AppBack alpha={alpha} firstPage label="Back to apps" />} />
   </section>;
-  const query = state.sought ? held.sought : "";
+  const query = state.sought ? sought : "";
   const set = (change: Partial<Book>) => runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set(change)));
   const safe = clear(phone);
   const editing = state.form !== "Shut";
-  const open = (id: string) => {
-    set({ card: undefined });
-    void send({ type: "openContact", contact: id });
-  };
-  const fromPhone = shell.state?.trail.at(-2) === "Phone";
+  const fromPhone = shell?.fromPhone ?? false;
   const phoneTabs = !state.opened && fromPhone;
   const back = firstPageBack ? () => void alpha.back() : undefined;
   const select = (tab: string) => {
@@ -85,15 +113,15 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
     </>
   );
   const header = phoneTabs ? (
-    <PhoneTabs title="Contacts" contacts voicemail={phone.voicemail} unheard={(voicemail?.unheard ?? 0) > 0} onBack={back} backLabel="Back">{actions}</PhoneTabs>
+    <PhoneTabs title="Contacts" contacts voicemail={phone.voicemail} unheard={unheard} onBack={back} backLabel="Back">{actions}</PhoneTabs>
   ) : (
     <AppHeader title="Contacts" className={telephonyHeader} leading={<AppBack alpha={alpha} firstPage label="Back to apps" />}>{actions}</AppHeader>
   );
   const allow = "my-6 min-h-13 rounded-full bg-foreground px-7 text-lg font-semibold text-background hover:bg-foreground/90 active:bg-foreground/80";
-  const route = shell.state?.route;
+  const route = shell?.route;
   const bar = !editing ? (
     <CommsBar runtime={runtime}
-      person={state.opened && held.card !== undefined ? { label: held.card.displayName, initials: callerInitials(held.card.displayName) } : undefined}
+      person={state.opened && opened !== undefined ? { label: opened.displayName, initials: callerInitials(opened.displayName) } : undefined}
       actions={state.opened && shown(state) && route !== undefined ? <AssistantChatActions placement="comms" triggerId={contactChatActionsId(route, state.contact)}
         onAttach={() => attachFromContact(alpha, route, state.contact)} onSearch={() => searchFromContact(alpha, route, state.contact)} /> : undefined} />
   ) : null;
@@ -130,9 +158,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
               {groups.map(([letter, rows]) => (
                 <div key={letter}>
                   {state.rows >= 20 && <h2 className="px-6 pt-3 pb-0.5 text-caption font-semibold text-muted-foreground">{letter}</h2>}
-                  {rows?.map((row) => <ListRow key={row.id} aria-label={row.name} title={<span className="block truncate font-semibold">{row.name}</span>}
-                    className="min-h-15 gap-3 px-5 py-1.5" leading={<Avatar name={row.name} className="size-11 text-base font-bold" />}
-                    disabled={!can({ type: "openContact", contact: row.id })} onClick={() => open(row.id)} />)}
+                  {rows?.map((row) => <ContactRow key={row.id} id={row.id} name={row.name} enabled={can({ type: "openContact", contact: row.id })} open={open} />)}
                 </div>
               ))}
             </ListGroup>
@@ -162,10 +188,10 @@ const NotesGlyph = createLucideIcon({ name: "NotesGlyph", node: [["path", { key:
 
 /** One contact as the phone holds it now; compact while Alpha's sheet is open over it. */
 function Card({ runtime, safe, route }: ContactsProps & { safe: boolean; route: number | undefined }) {
-  const { state, can, send } = useContacts(runtime);
+  const { state, can, send } = useContacts(runtime, whole, outsideTheForm);
   const compact = useCommsDock(runtime).open;
+  const card = useStore(useBook(runtime), cardOf);
   if (!state) return null;
-  const card = runtime.runSync(Effect.flatMap(Rows, (rows) => rows.get())).card;
   const reach = (how: "Call" | "Message", number: string) => {
     if (route === undefined) return;
     const request = { how, route, contact: state.contact, card: state.card.ticket, number };
@@ -289,16 +315,12 @@ function ContactValues({ kind, values, base, locked, change }: ContactValuesProp
 function Editor({ runtime }: ContactsProps) {
   const { state, can, send } = useContacts(runtime);
   const phone = usePhone(runtime).state;
-  const [slotVersion, setSlotVersion] = useState(0);
+  const { form, problem, editBase, refusedWrite } = useStore(useBook(runtime));
   if (!state || !phone) return null;
-  const { form, problem, editBase, refusedWrite } = runtime.runSync(Effect.flatMap(Rows, (rows) => rows.get()));
   const safe = clear(phone);
   const locked = pending(state);
   const canSave = problem !== "stale" && problem !== "not-found" && can({ type: "save", clear: safe });
-  const addBlankSlot = (next: Form) => {
-    runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set({ form: next })));
-    setSlotVersion((count) => count + 1);
-  };
+  const addBlankSlot = (next: Form) => runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set({ form: next })));
   const update = (next: Form, part: "Names" | "Phones" | "Emails" | "Notes") => {
     const sheet = sheetOf(next);
     const count = part === "Names" ? sheet.names : part === "Phones" ? sheet.phones : part === "Emails" ? sheet.emails : sheet.notes;
@@ -314,7 +336,7 @@ function Editor({ runtime }: ContactsProps) {
   const add = "h-11 flex-[1_1_140px] justify-start rounded-lg p-2 text-sm font-normal text-muted-foreground";
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <form aria-label={title} data-slot-version={slotVersion} noValidate className="flex min-h-0 flex-1 flex-col pt-[max(3.25rem,calc(var(--alpha-safe-top)+0.5rem))]" onSubmit={(event) => {
+      <form aria-label={title} noValidate className="flex min-h-0 flex-1 flex-col pt-[max(3.25rem,calc(var(--alpha-safe-top)+0.5rem))]" onSubmit={(event) => {
         event.preventDefault();
         if (canSave) void send({ type: "save", clear: safe });
       }}>

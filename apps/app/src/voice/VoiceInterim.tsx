@@ -1,10 +1,11 @@
 // spec/app/voice/index.md, "What the owner says is shown as it is heard"; spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it"
 import { AssistantMessage, AssistantTurnNote } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo } from "react";
 import type { Machine } from "../../gen/app__voice.effect.vibe";
 import { useMachine } from "../../gen/app__voice.react.ts";
 import { showsWhatWasSaid } from "../../gen/app__voice.ts";
+import { useStore } from "../runtime/ui.tsx";
 import { VoiceWords } from "./voice.vibe";
 import { replyBlocks } from "../assistant/words.ts";
 
@@ -19,17 +20,15 @@ const bubble = "max-w-4/5 self-end rounded-tile rounded-br-box bg-alpha px-4 py-
  */
 export function VoiceInterim({ runtime }: { runtime: ManagedRuntime.ManagedRuntime<Machine | VoiceWords, unknown> }) {
   const { state } = useMachine(runtime);
-  const store = useMemo(() => {
+  const { heard, told } = useMemo(() => {
     const { memory } = runtime.runSync(VoiceWords);
     return {
-      subscribeInterim: (listener: () => void) => memory.subscribeInterim(listener),
-      interimSnapshot: () => memory.interimSnapshot(),
-      subscribeSaid: (listener: () => void) => memory.subscribeSaid(listener),
-      saidSnapshot: () => memory.saidSnapshot(),
+      heard: { subscribe: (listener: () => void) => memory.subscribeInterim(listener), snapshot: () => memory.interimSnapshot() },
+      told: { subscribe: (listener: () => void) => memory.subscribeSaid(listener), snapshot: () => memory.saidSnapshot() },
     };
   }, [runtime]);
-  const interim = useSyncExternalStore(store.subscribeInterim, store.interimSnapshot);
-  const said = useSyncExternalStore(store.subscribeSaid, store.saidSnapshot);
+  const interim = useStore(heard);
+  const said = useStore(told);
   if (state !== undefined && said !== undefined && said.text !== "" && showsWhatWasSaid(state, said.session, said.turn)) {
     const reply = said.reply === undefined ? "" : replyBlocks(said.reply, true).words;
     return (

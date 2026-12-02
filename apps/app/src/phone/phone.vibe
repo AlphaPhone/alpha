@@ -10,7 +10,7 @@ import type { Grant } from "../../gen/kit__permission.ts"
 import { Calls } from "../platform/index.vibe"
 import { SystemSettings } from "../platform/index.vibe"
 import { type Telephony, TelephonyAbsent, TelephonyRefused, namesOf, readAddressBook, telephony } from "../platform/index.vibe"
-import { type Job, answer, applying, contained, hearing, reacting, run, started, together } from "../runtime/index.vibe"
+import { type Job, answer, applying, contained, externalStore, hearing, reacting, run, started, together } from "../runtime/index.vibe"
 import { on, visiting } from "./visit.vibe"
 import { judge, matches } from "./words.ts"
 
@@ -36,18 +36,21 @@ export service Dialer {
   set(change: Partial<Dialing>): void!!
   seenMissedAt(): number!!
   markMissedSeen(latest: number): void!!
+  /** The same numbers and rows as a screen reads them, told of each change. */
+  readonly dialing: { readonly snapshot: () => Dialing; readonly subscribe: (listener: () => void) => () => void }
 }
 
 const seenMissedKey = "alpha/phone/seen-missed@1"
 
 const dialer = Layer.effect(Dialer, effect {
   const store = try KeyValueStore.KeyValueStore
-  let held = none
+  const dialing = externalStore(none)
   const saved = Number(store.get(seenMissedKey) catch () => undefined)
   let seenMissed = Number.isFinite(saved) && saved > 0 ? saved : 0
   return {
-    get: () => sync(() => held),
-    set: (change: Partial<Dialing>) => sync(() => { held = { ...held, ...change } }),
+    get: () => sync(() => dialing.snapshot()),
+    set: (change: Partial<Dialing>) => sync(() => { dialing.set({ ...dialing.snapshot(), ...change }) }),
+    dialing,
     seenMissedAt: () => sync(() => seenMissed),
     effect markMissedSeen(latest: number): void!! {
       if (!Number.isFinite(latest) || latest <= seenMissed) return

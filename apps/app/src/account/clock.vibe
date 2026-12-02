@@ -1,5 +1,5 @@
 // spec/app/account/plan.md, "Time only moves on, and a member's or funded answer, or a kept record, runs out when its time comes"; spec/app/account/session.md, "The current sign-in is its number while an account is known to be signed in, and none otherwise"
-import { Time } from "../runtime/index.vibe"
+import { Time, createShelf } from "../runtime/index.vibe"
 
 module pure {
   /** Converts a timestamp in milliseconds or seconds into whole Unix milliseconds. @throws {never} */
@@ -25,3 +25,17 @@ export { accountIdNumber, toMillis }
 export effect function nowMillis(): number!!Time {
   return try (try Time).now()
 }
+
+/** Alpha's time as Account last told its screens, in milliseconds, 0 until first told: what a countdown, or an offer that waits on a time, is drawn at, since a component reads no clock. */
+export service AccountClock {
+  readonly snapshot: () => number
+  readonly subscribe: (listener: () => void) => () => void
+  tell(now: number): void!!
+}
+
+/** AccountClock for one runtime, forgotten as it closes. */
+export const accountClock = Layer.effect(AccountClock, effect {
+  const shelf = createShelf(0, { reset: () => 0 })
+  try Effect.addFinalizer(() => sync(() => { shelf.reset() }))
+  return { snapshot: shelf.snapshot, subscribe: shelf.subscribe, tell: (now: number) => sync(() => { shelf.set(now) }) }
+})

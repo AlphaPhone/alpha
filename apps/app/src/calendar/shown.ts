@@ -77,10 +77,14 @@ export function repeatText(recurrence: ReadonlyArray<string>, recurring: boolean
   return interval === 1 ? `Repeats ${unit[0]}` : `Repeats every ${interval} ${unit[1]}`;
 }
 
-/** Whether `row` falls on civil `day`: an all-day event by its dates, a timed one by its instants. @throws {never} */
+/** The first and last civil day `row` falls on: an all-day event by its dates, a timed one by its instants. @throws {never} */
+export function daysOf(row: Pick<Row, "begin" | "end">): { readonly first: number; readonly last: number } {
+  return { first: civilDay(row.begin), last: civilDay(Math.max(row.begin, row.end - 1)) };
+}
+
+/** Whether `row` falls on civil `day`. @throws {never} */
 export function onDay(row: Pick<Row, "begin" | "end">, day: number): boolean {
-  const first = civilDay(row.begin);
-  const last = civilDay(Math.max(row.begin, row.end - 1));
+  const { first, last } = daysOf(row);
   return first <= day && day <= last;
 }
 
@@ -90,10 +94,9 @@ export function searchWords(query: string): ReadonlyArray<string> {
   return query.toLocaleLowerCase().split(/\s+/).filter((word) => word !== "");
 }
 
-/** Whether `row`'s title, place or notes hold every word of a search, case-folded. @throws {never} */
-export function matchesSearch(row: Pick<Row, "title" | "place" | "notes">, words: ReadonlyArray<string>): boolean {
-  const text = `${row.title} ${row.place} ${row.notes}`.toLocaleLowerCase();
-  return words.every((word) => text.includes(word));
+/** What a search looks through in `row`: its title, place and notes, case-folded. @throws {never} */
+export function searchText(row: Pick<Row, "title" | "place" | "notes">): string {
+  return `${row.title} ${row.place} ${row.notes}`.toLocaleLowerCase();
 }
 
 /** An event of the phone as eliza's calendar review picks it. @throws {never} */
@@ -135,7 +138,7 @@ export interface ShownStore {
   readonly of: (source: Source, day: number) => ReadonlyArray<Row>;
   /** Every row the last read of `source` found, in time order. @throws {never} */
   readonly all: (source: Source) => ReadonlyArray<Row>;
-  /** The rows of both sources the owner has not hidden, in time order. @throws {never} */
+  /** The rows of both sources the owner has not hidden, in time order: the same list until a read changes them or the calendars asked for do. @throws {never} */
   readonly visible: (hidden: ReadonlyArray<number>, phone: boolean, google: boolean) => ReadonlyArray<Row>;
   /** Whether the last read of `source` said it gave only part of its window. @throws {never} */
   readonly partial: (source: Source) => boolean;
@@ -271,6 +274,7 @@ function makeShownStore(onReset?: () => void, kept?: KeptNumbers, keepNumbers?: 
   let present = false;
   let unkept = keepNumbers !== undefined;
   let open = true;
+  let shownRows: { readonly at: number; readonly hidden: ReadonlyArray<number>; readonly phone: boolean; readonly google: boolean; readonly rows: ReadonlyArray<Row> } | undefined;
 
   /** @throws {never} */
   function keepGiven(): void {
@@ -393,8 +397,13 @@ function makeShownStore(onReset?: () => void, kept?: KeptNumbers, keepNumbers?: 
       return windows.get(source) ?? [];
     },
     visible(hidden, phone, google) {
+      const at = version.snapshot();
+      if (shownRows?.at === at && shownRows.hidden === hidden && shownRows.phone === phone && shownRows.google === google) return shownRows.rows;
       const both = [...(phone ? store.all("Phone") : []), ...(google ? store.all("Google") : [])];
-      return both.filter((row) => rowShown(row.calendar, [...hidden])).sort((a, b) => a.begin - b.begin);
+      const hiding = [...hidden];
+      const rows = both.filter((row) => rowShown(row.calendar, hiding)).sort((a, b) => a.begin - b.begin);
+      shownRows = { at, hidden, phone, google, rows };
+      return rows;
     },
     partial: (source) => cut.has(source),
     drop(source) {
@@ -462,6 +471,7 @@ function makeShownStore(onReset?: () => void, kept?: KeptNumbers, keepNumbers?: 
       cut.clear();
       nextNumber = 0;
       present = false;
+      shownRows = undefined;
       version.reset();
       onReset?.();
     },

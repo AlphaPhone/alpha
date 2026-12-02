@@ -8,7 +8,7 @@ const avatarVariants = cva("inline-flex shrink-0 items-center justify-center ove
   defaultVariants: { size: "md" },
 });
 
-export type AvatarProps = Omit<ComponentProps<typeof AvatarPrimitive.Root>, "children"> &
+export type AvatarProps = Omit<ComponentProps<"span">, "children"> &
   VariantProps<typeof avatarVariants> & {
     /** Whose picture it is: the accessible name, and where the initials come from. */
     name: string;
@@ -21,11 +21,18 @@ const initials = (name: string) => {
   return [words[0], words.length > 1 ? words.at(-1) : undefined].map((word) => Array.from(word ?? "")[0] ?? "").join("").toUpperCase();
 };
 
-/** A person or a sender as a picture, or as initials on a quiet fill. */
+/** A person or a sender as a picture, or as initials on a quiet fill. Without a picture it is plain markup: a list draws one in every row. */
 export function Avatar({ name, src, size, className, ...props }: AvatarProps) {
+  if (!src) {
+    return (
+      <span role="img" aria-label={name} className={cn(avatarVariants({ size }), className)} {...props}>
+        <span aria-hidden>{initials(name)}</span>
+      </span>
+    );
+  }
   return (
     <AvatarPrimitive.Root role="img" aria-label={name} className={cn(avatarVariants({ size }), className)} {...props}>
-      {src ? <AvatarPrimitive.Image src={src} alt="" className="size-full object-cover" /> : null}
+      <AvatarPrimitive.Image src={src} alt="" decoding="async" className="size-full object-cover" />
       <AvatarPrimitive.Fallback aria-hidden>{initials(name)}</AvatarPrimitive.Fallback>
     </AvatarPrimitive.Root>
   );
