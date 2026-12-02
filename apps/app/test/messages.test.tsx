@@ -1657,4 +1657,43 @@ describe("Messages search", () => {
     );
     expect(failedRead).toEqual({ kind: "refused", code: NOT_DISPATCHED, result: { kind: "sms-compose", status: "unavailable" } });
   });
+
+  // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"
+  it("clears the Messages Ask Alpha composer on provider_issue without Check for reply and restores the prompt on Retry", async () => {
+    const world = image();
+    const { alpha } = await openImage(world);
+    const area = assistant.runtime(alpha);
+    await openMaya(alpha);
+    await ready(area, Conversation, "Ask Alpha sees Messages", (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Messages");
+    await press("Open Alpha");
+    await ready(alpha.runtime, Shell, "Ask Alpha sheet", (state) => state.assistant === "Sheet");
+
+    const commsField = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask Alpha"]');
+    await vi.waitFor(() => expect(commsField()).not.toBeNull());
+
+    world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
+    await fill("Ask Alpha", "Shaw walters");
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await ready(area, Conversation, "Provider error turn settled", (state) => state.turn.send.id === 1 && state.turn.send.outcome === "Confirmed" && state.turn.reply === "Complete");
+
+    await vi.waitFor(() => expect(commsField()?.value).toBe(""));
+    const logText = document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "";
+    expect([
+      logText.includes("Provider error"),
+      Boolean(button("Retry")),
+      button("Check for reply"),
+      document.querySelector('[aria-label="May not have arrived"]'),
+    ]).toEqual([true, true, undefined, null]);
+
+    await press("Retry");
+    await vi.waitFor(() => expect(commsField()?.value).toBe("Shaw walters"));
+
+    world.ask.refusal = undefined;
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await ready(area, Conversation, "Retried Messages turn completed", (state) => state.turn.send.id === 2 && state.turn.reply === "Complete");
+    await vi.waitFor(() => expect(commsField()?.value).toBe(""));
+    expect(world.ask.said).toEqual(["Shaw walters", "Shaw walters"]);
+  });
 });

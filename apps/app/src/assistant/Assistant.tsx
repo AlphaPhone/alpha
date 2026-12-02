@@ -468,10 +468,15 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
     void sendComposer({ type: "edit", blank: text.trim() === "", long: text.length > textLimit });
   }, [board, sendComms, sendComposer, subject]);
   const retryLastSent = useCallback(() => {
-    if (subject !== undefined || board.lastSent === "") return;
-    const current = board.snapshot().typed;
+    if (board.lastSent === "") return;
+    const current = subject === undefined
+      ? board.snapshot().typed
+      : (() => {
+        const state = runtime.runSyncExit(Effect.flatMap(CommsMachine, (machine) => machine.get()));
+        return state._tag === "Success" ? (state.value.requests.find((draft) => draft.about === subject)?.request ?? "") : "";
+      })();
     type(current.trim() === "" ? board.lastSent : `${current}\n${board.lastSent}`);
-  }, [board, subject, type]);
+  }, [board, runtime, subject, type]);
   const briefed = subject !== undefined && comms.state?.briefed === subject && currentView === "Phone";
   const briefing = useMemo(() => {
     const brief = subject !== undefined && briefed ? runtime.runSync(Effect.flatMap(CommsBriefing, (reading) => reading.forSubject(subject))) : "";
