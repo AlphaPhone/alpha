@@ -1,4 +1,4 @@
-import { Info, LayoutGrid, ShieldCheck } from "lucide-react";
+import { Info, Settings, ShieldCheck } from "lucide-react";
 import { expect, fn, userEvent, within } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
 import { inGroup } from "./samples.ts";
@@ -10,8 +10,8 @@ const onPlace = fn();
 export const meta: ComponentMeta<SettingsPageLinksProps> = {
   args: {
     links: [
+      { page: "general", title: "General", icon: <Settings /> },
       { page: "privacy", title: "Privacy", icon: <ShieldCheck /> },
-      { page: "apps", title: "Apps", icon: <LayoutGrid /> },
       { page: "about", title: "About", icon: <Info /> },
     ],
     onOpen,
@@ -23,9 +23,9 @@ export const meta: ComponentMeta<SettingsPageLinksProps> = {
     Default: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       onOpen.mockClear();
       onPlace.mockClear();
-      await userEvent.click(within(canvasElement).getByRole("button", { name: "Apps" }));
-      await expect([onOpen.mock.calls, onPlace.mock.calls.at(-1)]).toEqual([[["apps"]], [1]]);
+      await userEvent.click(within(canvasElement).getByRole("button", { name: "Privacy" }));
+      await expect([onOpen.mock.calls, onPlace.mock.calls.at(-1)]).toEqual([[["privacy"]], [1]]);
     },
-    "Returning to a row": ({ canvasElement }: { canvasElement: HTMLElement }) => expect(document.activeElement).toBe(within(canvasElement).getByRole("button", { name: "Apps" })),
+    "Returning to a row": ({ canvasElement }: { canvasElement: HTMLElement }) => expect(document.activeElement).toBe(within(canvasElement).getByRole("button", { name: "Privacy" })),
   },
 };

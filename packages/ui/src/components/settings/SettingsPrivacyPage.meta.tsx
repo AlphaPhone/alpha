@@ -46,7 +46,8 @@ export const meta: ComponentMeta<SettingsPrivacyPageProps> = {
       await userEvent.click(canvas.getByRole("button", { name: "Permissions" }));
       await userEvent.click(canvas.getByRole("button", { name: "Review access setup" }));
       await userEvent.click(canvas.getByRole("switch", { name: /Ask before Alpha acts/ }));
-      await expect([onOpen.mock.calls, onSetUpAccess.mock.calls.length, onAskFirstChange.mock.calls]).toEqual([[["permissions"]], 1, [[false]]]);
+      await userEvent.click(canvas.getByRole("button", { name: "Password manager" }));
+      await expect([onOpen.mock.calls, onSetUpAccess.mock.calls.length, onAskFirstChange.mock.calls]).toEqual([[["permissions"], ["passwords"]], 1, [[false]]]);
     },
     Browser: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       const canvas = within(canvasElement);

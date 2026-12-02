@@ -7,7 +7,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import home from "../src/home/index.tsx";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
-import { button, choose, closeAll, drawn, fill, goHome, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, goHome, hardware, input, later, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { slackChanged, slackScene, tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
 
@@ -190,5 +190,190 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await press("Connect workspace");
     await vi.waitFor(() => expect(shownText()).toContain("Acme"));
     expect(world.slack.accounts).toEqual([world.slack.joins]);
+  });
+
+  async function enterSlack(alpha: Awaited<ReturnType<typeof open>>["alpha"], ready: () => void) {
+    await press(/^Slack/);
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+    await vi.waitFor(ready);
+  }
+
+  async function openSlackOnPhone(world: ReturnType<typeof scene>, ready: () => void) {
+    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+    vi.stubEnv("VITE_ALPHA_VIEW", "");
+    const opened = await open(world, only("home", "view:Slack"));
+    await until(opened.alpha, home.runtime(opened.alpha), Home, (state) => state.tiles.load.status === "Loaded");
+    await enterSlack(opened.alpha, ready);
+    return opened;
+  }
+
+  it("switches to a newly added workspace, clears add-workspace errors and back-cancels, and falls back to the remaining workspace after sign-out", async () => {
+    const world = { ...scene(), phone: true };
+    const acme = { accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" };
+    const beta = { accountId: "T2", teamId: "T2", teamName: "Beta", userId: "U9", userName: "owner" };
+    world.slack.accounts = [acme];
+    world.slack.joins = beta;
+    world.slack.conversations.set("T1", [conversation("C1", { name: "design", title: "design", unread: 1 })]);
+    world.slack.conversations.set("T2", [conversation("C2", { name: "shipping", title: "shipping", unread: 2 })]);
+    const { alpha } = await openSlackOnPhone(world, () => expect(shownText()).toContain("#design"));
+
+    // spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
+    world.slack.consent = "denies";
+    await choose("Slack options", "Add workspace");
+    await vi.waitFor(() => expect(shownText()).toContain("Slack sign-in was canceled."));
+    await press(/^#design/);
+    await vi.waitFor(() => expect(shownText()).toContain("No messages yet"));
+    await press("Back to conversations");
+    await vi.waitFor(() => expect(shownText()).toContain("#design"));
+    expect(shownText()).not.toContain("Slack sign-in was canceled.");
+
+    // spec/app/slack/index.md, "Android brings the owner back to the Slack surface that opened consent"
+    world.slack.consent = "leaves";
+    await choose("Slack options", "Add workspace");
+    await vi.waitFor(() => expect(shownText()).toContain("Waiting for Slack"));
+    await vi.waitFor(() => expect(world.slack.resumeConsent).toBeDefined());
+    await hardware("back");
+    await vi.waitFor(() => expect(world.slack.resumeConsent).toBeUndefined());
+    await vi.waitFor(() => expect(shownText()).toContain("#design"));
+    expect(shownText()).not.toContain("Waiting for Slack");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+
+    await choose("Slack options", "Add workspace");
+    await vi.waitFor(() => expect(world.slack.resumeConsent).toBeDefined());
+    await press("Back");
+    await vi.waitFor(() => expect(world.slack.resumeConsent).toBeUndefined());
+    await vi.waitFor(() => expect(shownText()).toContain("#design"));
+
+    world.slack.consent = "approves";
+    await choose("Slack options", "Add workspace");
+    await vi.waitFor(() => expect(shownText()).toContain("Beta"));
+    await vi.waitFor(() => expect(shownText()).toContain("#shipping"));
+
+    await choose("Slack options", "Sign out Beta");
+    await pressOnTop("Sign out");
+    await vi.waitFor(() => expect(shownText()).toContain("Acme"));
+    await vi.waitFor(() => expect(shownText()).toContain("#design"));
+    expect(shownText()).not.toContain("#shipping");
+    expect(world.slack.revoked).toEqual(["T2"]);
+    expect(waiting.snapshot().get("Slack")).toBe("1 unread");
+  });
+
+  it("clears stale messages across conversations, resets thread composer state on hardware back, formats DM search results without #, and drops stale people lookups", async () => {
+    const world = { ...scene(), phone: true };
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
+    world.slack.conversations.set("T1", [
+      conversation("C1", { name: "design", title: "design" }),
+      conversation("C2", { name: "eng", title: "eng" }),
+      conversation("D1", { kind: "direct", name: "ana", title: "Ana Lima" }),
+      conversation("G1", { kind: "group", name: "mpdm-alice--bob-1", title: "mpdm-alice--bob-1" }),
+    ]);
+    world.slack.messages.set("T1/C1", [
+      message("1700000003.000100", "Thread reply 1", { threadTs: "1700000002.000100" }),
+      message("1700000002.000100", "Mockups v1", { replyCount: 1, latestReply: "1700000003.000100" }),
+      message("1700000001.500000", "Coffee mockup"),
+    ]);
+    world.slack.messages.set("T1/C2", [message("1700000004.000100", "Build green")]);
+    world.slack.messages.set("T1/D1", [message("1700000005.000100", "Coffee at noon?", { user: "U1", userName: "owner", own: true })]);
+    world.slack.messages.set("T1/G1", [message("1700000006.000100", "Coffee sync?")]);
+    world.slack.users.set("T1", [
+      { id: "U3", name: "ben", realName: "Ben Ito" },
+      { id: "U4", name: "bella", realName: "Bella Chen" },
+    ]);
+    const { alpha } = await openSlackOnPhone(world, () => expect(shownText()).toContain("#design"));
+
+    await press(/^#design/);
+    await vi.waitFor(() => expect(shownText()).toContain("Mockups v1"));
+    await press(/1 repl/);
+    await vi.waitFor(() => expect(shownText()).toContain("Thread reply 1"));
+    await fill("Reply…", "Stale thread draft");
+    await hardware("back");
+    await vi.waitFor(() => expect(shownText()).toContain("Mockups v1"));
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message #design"]')?.value).toBe("");
+
+    await press("Back to conversations");
+    await vi.waitFor(() => expect(shownText()).toContain("#eng"));
+    const pendingHistory = Promise.withResolvers<void>();
+    world.slack.holdHistory = pendingHistory.promise;
+    onTestFinished(() => pendingHistory.resolve());
+    await press(/^#eng/);
+    await vi.waitFor(() => expect(shownText()).toContain("#eng"));
+    expect(shownText()).not.toContain("Mockups v1");
+    await drawn(() => pendingHistory.resolve());
+    await vi.waitFor(() => expect(shownText()).toContain("Build green"));
+
+    await press("Back to conversations");
+    await fill("Search Slack", "coffee");
+    await later(alpha, 500);
+    await vi.waitFor(() => expect(shownText()).toContain("#design · ana"));
+    expect(shownText()).toContain("ana · owner");
+    expect(shownText()).toContain("alice, bob · ana");
+    expect(shownText()).not.toContain("#ana");
+    expect(shownText()).not.toContain("#mpdm-");
+    await hardware("back");
+    await vi.waitFor(() => expect(input("Search Slack")?.value).toBe(""));
+
+    const slowUsers = Promise.withResolvers<void>();
+    world.slack.holdUsers = new Map([["b", slowUsers.promise]]);
+    onTestFinished(() => slowUsers.resolve());
+    await choose("Slack options", "New message");
+    await fill("Find a person", "b");
+    await fill("Find a person", "ben");
+    await vi.waitFor(() => expect(button(/Ben Ito/)).toBeDefined());
+    await drawn(() => slowUsers.resolve());
+    await drawn(() => Promise.resolve());
+    expect(button(/Bella Chen/)).toBeUndefined();
+    await pressOnTop("Close new message");
+    await choose("Slack options", "New message");
+    await vi.waitFor(() => expect(input("Find a person")?.value).toBe(""));
+    expect(shownText()).toContain("Search your workspace");
+  });
+
+  it("cancels first-time sign-in on hardware back, locks draft send while in flight, and shows honest failure on a refused draft", async () => {
+    const world = { ...scene(), phone: true };
+    world.slack.consent = "leaves";
+    world.slack.conversations.set("T1", [conversation("C1", { name: "design", title: "design" })]);
+    const { alpha } = await openSlackOnPhone(world, () => expect(button("Connect workspace")).toBeDefined());
+
+    // spec/app/slack/index.md, "Android brings the owner back to the Slack surface that opened consent"
+    await press("Connect workspace");
+    await vi.waitFor(() => expect(shownText()).toContain("Waiting for Slack"));
+    await vi.waitFor(() => expect(world.slack.resumeConsent).toBeDefined());
+    await hardware("back");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
+    await vi.waitFor(() => expect(world.slack.resumeConsent).toBeUndefined());
+
+    world.slack.consent = "closes";
+    await enterSlack(alpha, () => expect(button("Connect workspace")).toBeDefined());
+    expect(shownText()).not.toContain("Waiting for Slack");
+    await press("Connect workspace");
+    await vi.waitFor(() => expect(shownText()).toContain("Browser closed before Slack returned. If you just signed in to Slack, try connecting again to approve Alpha."));
+    expect(shownText()).not.toContain("Waiting for Slack");
+    world.slack.consent = "approves";
+    await press("Connect workspace");
+    await vi.waitFor(() => expect(shownText()).toContain("Acme"));
+
+    const draftText = "Deploy now <!here>";
+    world.slack.drafts = [
+      { id: "d-fail", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: draftText, revision: 1, phase: "open" },
+    ];
+    world.slack.approvePhase = "not_sent";
+    const pendingApprove = Promise.withResolvers<void>();
+    world.slack.holdApprove = pendingApprove.promise;
+    onTestFinished(() => pendingApprove.resolve());
+    slackChanged(world.slack, { kind: "draft", accountId: "T1" });
+    await later(alpha, 4500);
+    await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to Acme · #design"]')?.value).toBe(draftText));
+
+    await press("Send");
+    await vi.waitFor(() => expect(button("Send")?.getAttribute("aria-busy")).toBe("true"));
+    await press("Send");
+    expect(world.slack.approveCalls).toBe(1);
+    await drawn(() => pendingApprove.resolve());
+
+    await vi.waitFor(() => expect(shownText()).toContain("Slack didn’t send this message."));
+    expect(shownText()).toContain(draftText);
+    expect(button("Send")).toBeUndefined();
+    await press("Decline");
+    await vi.waitFor(() => expect(shownText()).not.toContain("Slack didn’t send this message."));
   });
 });

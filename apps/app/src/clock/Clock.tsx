@@ -14,6 +14,7 @@ import { StopwatchTab } from "./StopwatchTab.tsx";
 import type { ClockResident } from "./sync.vibe";
 import { TimersTab } from "./TimersTab.tsx";
 import { configureClockDelivery } from "./device.vibe";
+import { NewTimerPage } from "./NewTimerPage.tsx";
 import { useClockDelivery } from "./useClockStore.ts";
 import { WorldClockTab } from "./WorldClockTab.tsx";
 
@@ -22,18 +23,19 @@ export interface ClockProps {
   runtime: ManagedRuntime.ManagedRuntime<ClockResident | ClockViewMachine | StopwatchMachine | ToastsMachine | Said, unknown>;
 }
 
-const TabSchema = Schema.Literals(["Alarms", "Timers", "Stopwatch", "World"]);
+const TabSchema = Schema.Literals(["World", "Alarms", "Timers", "Stopwatch"]);
 const decodeTab = Schema.decodeUnknownOption(TabSchema);
 
 const TABS: ReadonlyArray<{ readonly value: Tab; readonly label: string; readonly icon: LucideIcon }> = [
+  { value: "World", label: "World", icon: Globe },
   { value: "Alarms", label: "Alarms", icon: AlarmClock },
   { value: "Timers", label: "Timers", icon: Timer },
   { value: "Stopwatch", label: "Stopwatch", icon: Gauge },
-  { value: "World", label: "World", icon: Globe },
 ];
 
 /**
- * Alpha's Clock screen: Alarms, Timers, Stopwatch, and World Clock tabs with modal editor sheets.
+ * Alpha's Clock screen: World Clock, Alarms, Timers, and Stopwatch tabs, alarm and city sheets over them, and the
+ * New timer page in their place.
  * @model spec/app/clock/index.md
  */
 export function Clock({ runtime }: ClockProps) {
@@ -45,6 +47,8 @@ export function Clock({ runtime }: ClockProps) {
   const closeSheet = () => {
     if (view.can({ type: "closeSheet" })) void view.send({ type: "closeSheet" });
   };
+
+  if (state.sheet.tag === "NewTimer") return <NewTimerPage runtime={runtime} />;
 
   return (
     <div className={cn("flex flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden px-4 pt-2", dockClearance)}>
@@ -69,6 +73,9 @@ export function Clock({ runtime }: ClockProps) {
       >
         <ClockTabs activeTab={state.tab} isDisabled={(tab) => tab !== state.tab && !view.can({ type: "selectTab", tab })} />
 
+        <TabsContent value="World">
+          <WorldClockTab runtime={runtime} />
+        </TabsContent>
         <TabsContent value="Alarms">
           <AlarmsTab runtime={runtime} />
         </TabsContent>
@@ -77,9 +84,6 @@ export function Clock({ runtime }: ClockProps) {
         </TabsContent>
         <TabsContent value="Stopwatch">
           <StopwatchTab runtime={runtime} />
-        </TabsContent>
-        <TabsContent value="World">
-          <WorldClockTab runtime={runtime} />
         </TabsContent>
       </Tabs>
 

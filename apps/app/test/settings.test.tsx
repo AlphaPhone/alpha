@@ -19,6 +19,7 @@ import * as Layers from "../gen/app__shell__layers.effect.vibe";
 import { accountRuntime } from "../src/account/index.tsx";
 import home from "../src/home/index.tsx";
 import { reportOf } from "../src/settings/about.vibe";
+import type { Place } from "../src/areas.ts";
 import settings from "../src/settings/index.tsx";
 import { Found } from "../src/settings/phone.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open as openAlpha, press, seen, underAct, until } from "./alpha.tsx";
@@ -40,7 +41,7 @@ const fetchWithNotices: typeof fetch = (input, init) => {
 };
 vi.stubGlobal("fetch", fetchWithNotices);
 
-const open = (world: Scene) => openAlpha(world, only("home", "view:Settings", "settings/phone", "settings/activity", "settings/notification-collection", "overlay"));
+const open = (world: Scene, ...more: Place[]) => openAlpha(world, only("home", "view:Settings", "settings/phone", "settings/activity", "settings/notification-collection", "overlay", ...more));
 
 /** The row, switch or choice whose title is `title`, as a person reads it: a row's title, never its decorative icon or its value beside it, and never a row on a page covered by the one open over it. */
 const titled = (title: string) => [...document.querySelectorAll<HTMLElement>("button, label")].find((found) => !found.closest("[inert]") && found.querySelector("span:not([aria-hidden]) > span")?.textContent === title);
@@ -64,8 +65,8 @@ async function backFromAccount(alpha: Awaited<ReturnType<typeof open>>["alpha"])
 }
 
 /** Alpha on a phone, its Settings open at the first page with the phone's facts read. */
-async function settingsOpen(world = { ...scene(), phone: true }) {
-  const running = await open(world);
+async function settingsOpen(world = { ...scene(), phone: true }, ...more: Place[]) {
+  const running = await open(world, ...more);
   await until(running.alpha, home.runtime(running.alpha), Home, (state) => state.tiles.load.status === "Loaded");
   await vi.waitFor(() => expect(button("Settings")).toBeDefined(), { timeout: 15_000 });
   await press("Settings");
@@ -107,6 +108,22 @@ describe("Settings", () => {
     await press("Permissions");
     await until(alpha, machines, Pages.Machine, (s) => s.page === "Permissions");
     await vi.waitFor(() => expect(document.activeElement).toBe(button("Back to Privacy")));
+  });
+
+  it('Account opens over Settings as a page with Back, and Back returns to its row (spec/app/settings/index.md, "Each page links to what another area owns there")', async () => {
+    const { alpha } = await settingsOpen({ ...scene(), phone: true }, "settings/account");
+    for (const leave of [() => press("Back to Settings"), () => hardware("back")]) {
+      await vi.waitFor(() => expect(titled("Account")).toBeDefined());
+      await drawn(() => titled("Account")?.focus());
+      await tap("Account");
+      await until(alpha, alpha.runtime, Layers.Machine, (state) => Layers.listed(state, "account"));
+      await vi.waitFor(() => expect(document.activeElement).toBe(button("Back to Settings")));
+      expect(document.activeElement?.closest('[data-settings-page="Account"]')).not.toBeNull();
+      await leave();
+      await until(alpha, alpha.runtime, Layers.Machine, (state) => !Layers.listed(state, "account"));
+      await vi.waitFor(() => expect(document.activeElement).toBe(titled("Account")));
+      expect(await page(alpha)).toBe("Top");
+    }
   });
 
   it('Recovers an unavailable browser account only after Try again (spec/app/account/session.md, "A sign-in the phone cannot read is said so and can be read again")', async () => {
@@ -505,8 +522,8 @@ describe("Settings", () => {
 
   it('Manage saved passwords and choose Android autofill (spec/app/settings/facts.md, "Story: Manage my saved passwords"; spec/app/settings/android.md, "Story: Change what only Android can change")', async () => {
     const { alpha, machines, world } = await settingsOpen();
-    await press("Apps");
-    await press("Passwords");
+    await press("Privacy");
+    await press("Password manager");
     await until(alpha, machines, Facts.Machine, (s) => s.reported.some(({ fact, value }) => fact === "AutofillService" && value === "None"));
     world.settings.autofillDestination = "system-settings";
     await tap("Use for autofill");
@@ -573,15 +590,15 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(titled("Unlock")).toBeDefined());
     expect(titled("Updated account")).toBeUndefined();
     await hardware("back");
-    expect(await page(alpha)).toBe("Apps");
+    expect(await page(alpha)).toBe("Privacy");
   });
 
   it(`Shows and opens Proton Pass only from the owner's native Password manager (spec/app/settings/facts.md, "Story: Manage my saved passwords")`, async () => {
     const sceneWithProton = { ...scene(), phone: true };
     sceneWithProton.settings.passwordProvider = { installation: "absent", selection: "none", support: "available" };
     const { world } = await settingsOpen(sceneWithProton);
-    await press("Apps");
-    await press("Passwords");
+    await press("Privacy");
+    await press("Password manager");
     await vi.waitFor(() => expect(button(/^Proton Pass/)?.textContent).toContain("Not installed"));
     expect(world.settings.opened).toEqual([]);
     expect(button("Get Proton Pass")).toBeUndefined();

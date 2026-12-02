@@ -107,7 +107,7 @@ describe("the shell", () => {
     await until(alpha, alpha.runtime, Focus, (f) => f.restores === 1);
     expect(focused()).toBe("Back");
 
-    // spec/app/shell/focus.md, "Home's tiles and cards show a focus ring only while the owner moves by keyboard; every other control, a field above all, shows its ring whenever it has focus"
+    // spec/app/shell/focus.md, "Home's tiles and cards and a note's writing show a focus ring only while the owner moves by keyboard; every other control, a field in a box above all, shows its ring whenever it has focus"
     await drawn(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" })));
     await until(alpha, alpha.runtime, Focus, (f) => f.keyboard);
     expect(document.documentElement.hasAttribute("data-alpha-keyboard")).toBe(true);
@@ -276,6 +276,7 @@ describe("the shell", () => {
     await sized(412, 500);
     await until(alpha, alpha.runtime, Canvas, (c) => c.height === 500);
     expect([(await alpha.runtime.runPromise(Canvas.use((c) => c.get()))).base, marks()]).toEqual([{ w: 412, h: 915 }, []]);
+    expect(document.documentElement.hasAttribute("data-alpha-field-keyboard")).toBe(true);
     await sized(915, 380);
     await until(alpha, alpha.runtime, Canvas, (c) => c.width === 915);
     expect([(await alpha.runtime.runPromise(Canvas.use((c) => c.get()))).base, marks()]).toEqual([{ w: 915, h: 412 }, ["landscape"]]);
@@ -284,8 +285,10 @@ describe("the shell", () => {
     const reported = (keyboard: boolean) => drawn(() => window.dispatchEvent(new CustomEvent("alpha-insets", { detail: { keyboard } })));
     await reported(true);
     await until(alpha, alpha.runtime, Canvas, (c) => c.keyboard === "Shown");
+    expect(document.documentElement.hasAttribute("data-alpha-field-keyboard")).toBe(true);
     await reported(false);
     await until(alpha, alpha.runtime, Canvas, (c) => c.keyboard === "Hidden");
+    expect(document.documentElement.hasAttribute("data-alpha-field-keyboard")).toBe(false);
     await drawn(() => input.blur());
     input.remove();
     await sized(412, 915);

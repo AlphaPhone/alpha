@@ -40,8 +40,8 @@ const collectionOf = (titles: readonly string[], deleted: readonly string[] = []
   trash: deleted.map((title, index) => ({ note: note(`t${index}`, title, "", 0), deletedAt: new Date(0).toISOString() })),
 });
 
-describe(`A new note starts titled New note (spec/app/notes/editor.md, "The owner opens a note, or starts a new one, and the agent opens the one note the owner just named, only when no unsaved draft waits and nothing else of Notes is open; the agent's note may take the place of a saved one")`, () => {
-  it("numbers past every note and deleted note titled New note, as v119's nextDefaultNoteTitle, and leaves other titles alone", () => {
+describe(`A new note starts with a blank title (spec/app/notes/editor.md, "The owner opens a note, or starts a new one, and the agent opens the one note the owner just named, only when no unsaved draft waits and nothing else of Notes is open; the agent's note may take the place of a saved one")`, () => {
+  it("a new note pinned or shared with nothing typed is titled past every note and deleted note titled New note, as v119's nextDefaultNoteTitle, and other titles are left alone", () => {
     expect(startingTitle(collectionOf([]))).toBe("New note");
     expect(startingTitle(collectionOf(["Groceries", "New notes", "New note 0", "New note x", "Newnote 4"]))).toBe("New note");
     expect(startingTitle(collectionOf(["New note"]))).toBe("New note 2");
@@ -50,26 +50,27 @@ describe(`A new note starts titled New note (spec/app/notes/editor.md, "The owne
     expect(startingTitle(collectionOf(["New note 2"], ["New note 3"]))).toBe("New note 4");
   });
 
-  it("the editor opens titled New note, and a note written under it is saved with that title; the next starts at New note 2", async () => {
+  it("the editor opens with a blank title under the placeholder Title, a note written without one is saved as written, and the next starts blank too", async () => {
     const { world, alpha, runtime } = await startFreshNote();
     const before = world.notes.notes.length;
-    expect(editorTitle()).toBe("New note");
+    expect(editorTitle()).toBe("");
     expect(document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.placeholder).toBe("Title");
 
     await fill("Note", "Pick up the keys");
     await later(alpha, 800);
     await until(alpha, runtime, Editor, (state) => state.showing && !state.fresh && state.note > 0 && !waiting(state));
-    expect(world.notes.notes.filter((row) => row.title === "New note").map((row) => row.body.trim())).toEqual(["Pick up the keys"]);
+    expect(world.notes.notes.filter((row) => row.title === "Pick up the keys").map((row) => row.body.trim())).toEqual([""]);
+    expect(world.notes.notes.some((row) => row.title.startsWith("New note"))).toBe(false);
     await vi.waitFor(() => expect(button("More")).toBeDefined(), { timeout: 10_000 });
     await press("Done");
     await until(alpha, runtime, Editor, (state) => !state.showing);
     await until(alpha, runtime, List, (state) => state.read.status === "Loaded" && state.rows.length === before + 1);
 
     await beginNewNote(alpha, runtime);
-    expect(editorTitle()).toBe("New note 2");
+    expect(editorTitle()).toBe("");
   });
 
-  it("a title the owner types replaces New note", async () => {
+  it("a title the owner types is the note's title", async () => {
     const { world, alpha, runtime } = await startFreshNote();
     await fill("Title", "Studio invoice");
     await fill("Note", "Send by Friday");
@@ -80,7 +81,7 @@ describe(`A new note starts titled New note (spec/app/notes/editor.md, "The owne
   });
 });
 
-describe('A new note holding only its starting title is not kept (spec/app/notes/editor.md, "Closing the editor keeps an unsaved draft for later, and lets go of a saved one")', () => {
+describe('A new note with nothing typed is not kept (spec/app/notes/editor.md, "Closing the editor keeps an unsaved draft for later, and lets go of a saved one")', () => {
   async function closeUnchanged(alpha: Awaited<ReturnType<typeof open>>["alpha"], runtime: ReturnType<typeof notes.runtime>, world: ReturnType<typeof scene>, before: string[]) {
     await press("Done");
     await until(alpha, runtime, Editor, (state) => !state.showing && !waiting(state) && !state.fresh);
@@ -104,10 +105,12 @@ describe('A new note holding only its starting title is not kept (spec/app/notes
     await closeUnchanged(alpha, runtime, world, before);
   });
 
-  it("a new note emptied of its starting title as well still waits as an unsaved draft, as before", async () => {
-    const { alpha, runtime } = await startFreshNote();
+  it("a title typed and erased again leaves nothing to save, so Done lets the draft go", async () => {
+    const { world, alpha, runtime } = await startFreshNote();
+    const before = world.notes.notes.map((row) => row.id);
+    await fill("Title", "x");
     await fill("Title", "");
-    await press("Done");
-    await until(alpha, runtime, Editor, (state) => !state.showing && waiting(state));
+    await until(alpha, runtime, Editor, (state) => waiting(state) && state.draft.edits >= 2);
+    await closeUnchanged(alpha, runtime, world, before);
   });
 });
