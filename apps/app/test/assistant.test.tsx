@@ -1769,20 +1769,27 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     expect(composerText()).toBe("");
   });
 
+  const holdSave = async (world: ReturnType<typeof scene>, alpha: Parameters<typeof until>[0], runtime: ReturnType<typeof assistant.runtime>, text: string) => {
+    const saving = Promise.withResolvers<void>();
+    world.ask.beforeDraftExchange = () => saving.promise;
+    write(text);
+    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Saving" && s.editor.text);
+    return async () => {
+      delete world.ask.beforeDraftExchange;
+      await drawn(() => saving.resolve());
+    };
+  };
+
   // spec/app/assistant/composer.md, "A send holds the message: the composer clears, and the slot is marked as sending before anything is asked"; spec/app/assistant/composer.md, "Story: Send what I wrote"
   it("Enter pressed while what I typed is still being saved sends it once that save is answered, and only once", async () => {
     const world = { ...scene(), phone: true };
     const { alpha, runtime } = await openAssistant(world);
-    const saving = Promise.withResolvers<void>();
-    world.ask.beforeDraftExchange = () => saving.promise;
-    write("Book a table");
-    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Saving" && s.editor.text);
+    const finishSave = await holdSave(world, alpha, runtime, "Book a table");
     expect(button("Send")?.disabled).toBe(false);
     act(() => {
       document.querySelector("textarea[aria-label='Message Alpha']")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
-    delete world.ask.beforeDraftExchange;
-    await drawn(() => saving.resolve());
+    await finishSave();
     await drawn(() => vi.waitFor(() => expect(world.ask.said).toEqual(["Book a table"])));
     expect(composerText()).toBe("");
   });
@@ -1793,29 +1800,21 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     const opened = await openAssistant(world);
     const { alpha, runtime } = opened;
     await sendTurn(opened, "First");
-    const saving = Promise.withResolvers<void>();
-    world.ask.beforeDraftExchange = () => saving.promise;
-    write("Book a table");
-    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Saving" && s.editor.text);
+    const finishSave = await holdSave(world, alpha, runtime, "Book a table");
     act(() => {
       button("Send")?.click();
       button("Send")?.click();
     });
-    delete world.ask.beforeDraftExchange;
-    await drawn(() => saving.resolve());
+    await finishSave();
     await drawn(() => vi.waitFor(() => expect(lines()).toContain("You said: Book a table")));
     await until(alpha, runtime, Composer, (s) => s.away === "Free" && s.draft.sync === "Kept");
     expect([world.ask.said, composerText()]).toEqual([["First", "Book a table"], ""]);
-    const blocked = Promise.withResolvers<void>();
-    world.ask.beforeDraftExchange = () => blocked.promise;
-    write("Hold on");
-    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Saving" && s.editor.text);
+    const finishBlocked = await holdSave(world, alpha, runtime, "Hold on");
     act(() => { button("Send")?.click(); });
     const before = await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()));
     await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.send({ ...before.context, type: "look", sensitive: true })));
     await until(alpha, runtime, Conversation, (s) => s.context.sensitive);
-    delete world.ask.beforeDraftExchange;
-    await drawn(() => blocked.resolve());
+    await finishBlocked();
     await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
     expect([world.ask.said, composerText()]).toEqual([["First", "Book a table"], "Hold on"]);
   });
