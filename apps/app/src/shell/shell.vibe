@@ -30,7 +30,7 @@ module previous {
     try {
       const parsed: unknown = JSON.parse(raw)
       return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-        ? { ...parsed, ...(needsDrawer ? { drawer: false } : {}), ...(needsRoute ? { route: 0 } : {}), ...(needsSpokenRoute ? { spokenRoute: 0 } : {}), textAsk: { tag: "NoTextAsk" }, textAskThrough: 0 }
+        ? { ...parsed, ...(needsDrawer ? { drawer: false } : {}), ...(needsRoute ? { route: 0 } : {}), ...(needsSpokenRoute ? { spokenRoute: 0 } : {}), textAsk: { tag: "NoTextAsk" }, textAskThrough: 0, front: { tag: "HomeFront" } }
         : undefined
     } catch {
       return undefined
@@ -45,7 +45,8 @@ function stored(key: string, start?: Shell.Shell) {
     const store = try KeyValueStore.KeyValueStore
     const current = store.get(key) catch () => undefined
     if (current !== undefined) return Shell.stored(key, start)
-    const withSpokenRoute = store.get("alpha/app/shell/index@4") catch () => undefined
+    const withFront = store.get("alpha/app/shell/index@5") catch () => undefined
+    const withSpokenRoute = withFront ?? (store.get("alpha/app/shell/index@4") catch () => undefined)
     const withRoute = withSpokenRoute ?? (store.get("alpha/app/shell/index@3") catch () => undefined)
     const withDrawer = withRoute ?? (store.get("alpha/app/shell/index@2") catch () => undefined)
     const raw = withDrawer ?? (store.get("alpha/app/shell/index@1") catch () => undefined)
@@ -54,7 +55,7 @@ function stored(key: string, start?: Shell.Shell) {
   })
 }
 
-const kept = reacting({ ...Shell, stored }, { keep: 5, open: [{ type: "reopen" }] })
+const kept = reacting({ ...Shell, stored }, { keep: 6, open: [{ type: "reopen" }] })
 
 // spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
 const layered = reacting(Layers, {})

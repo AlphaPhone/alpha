@@ -3,7 +3,6 @@ import { Alert, StartupFailureScreen, StartupMark } from "@repo/ui";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { single, whenFree } from "./runtime/single.ts";
-import { currentSurface } from "./surface.ts";
 import "./main.css";
 
 if (typeof URL.parse !== "function") {
@@ -16,21 +15,25 @@ if (typeof URL.parse !== "function") {
   };
 }
 
+/**
+ * A launcher that shows each app in its own task moves its one page between windows, which hides the page for a moment.
+ * While Android says a move is under way, no screen hears of it; once it ends, they hear only a real change.
+ */
+function holdMovesBack(page: HTMLElement) {
+  document.addEventListener("visibilitychange", (event) => {
+    if (page.dataset.alphaPageMoving !== undefined) event.stopImmediatePropagation();
+    else page.dataset.alphaPageHeard = document.visibilityState;
+  }, { capture: true });
+}
+
+holdMovesBack(document.documentElement);
+
 const root = createRoot(document.getElementById("root")!);
 
-const surface = currentSurface();
-
-/** An app's own task fetches its app's screen before it draws, so the app rises over Home already drawn. */
-const ownScreen = () => surface.mode === "task"
-  ? import("./areas.ts").then(({ mounts }) => mounts.find((mount) => mount.at === `view:${surface.view}`)?.load())
-  : undefined;
-
 /** Alpha's code, fetched once the mark is drawn: what the page loads before anything else shows is only the mark. */
-const opening = () => Promise.all([import("./App.tsx"), import("./boot.tsx"), import("./platform/device.vibe"), import("./platform/platform.vibe"), ownScreen()]);
+const opening = () => Promise.all([import("./App.tsx"), import("./boot.tsx"), import("./platform/device.vibe"), import("./platform/platform.vibe")]);
 
-const rising = surface.mode === "task";
-document.documentElement.toggleAttribute("data-alpha-task-rising", rising);
-root.render(<StrictMode>{rising ? null : <StartupMark className="fixed inset-0 z-sheet" />}</StrictMode>);
+root.render(<StrictMode><StartupMark className="fixed inset-0 z-sheet" /></StrictMode>);
 if (await single()) {
   try {
     const [{ App }, { boot }, { native }, { browserPlatform, phonePlatform }] = await opening();

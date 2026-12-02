@@ -1,63 +1,64 @@
-// spec/app/shell/index.md, "Story: Open each app in its own task"
+// spec/app/shell/index.md, "Story: Open each app in its own task"; spec/app/shell/index.md, "Android bringing an app's window forward shows that app, with Ask Alpha where it was"
 import * as Shell from "../../gen/app__shell.effect.vibe"
-import type { View } from "../../gen/app__shell.ts"
-import { finishAppTask, openViewTask } from "../platform/index.vibe"
+import type { Front as Drawn, Shell as ShellState, View } from "../../gen/app__shell.ts"
+import { currentFront, frontDrawn, fronts, showFront, type Front } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import type { AlphaSurface } from "../surface.ts"
 
-/** Where the shell of a launcher that opens each app in its own task goes next: what it opens, and what it shows after. */
-type Handoff =
-  | { readonly kind: "Stay" }
-  | { readonly kind: "Home"; readonly open?: View }
-  | { readonly kind: "Leave"; readonly own: View }
-  | { readonly kind: "Return"; readonly open: View }
-  | { readonly kind: "Reopen"; readonly open: View; readonly own: View }
+/** What moves the page: a window that took it, or the shell's trail asking for another window. */
+type Turn = { readonly kind: "Taken"; readonly front: Front } | { readonly kind: "Moved" }
 
-function handoff(surface: AlphaSurface, trail: readonly View[], starting: boolean): Handoff {
-  const opened = trail.at(-1)
-  if (surface.mode === "launcher") {
-    if (opened === undefined) return { kind: "Stay" }
-    return starting ? { kind: "Home" } : { kind: "Home", open: opened }
-  }
-  if (surface.mode !== "task" || opened === surface.view) return { kind: "Stay" }
-  if (opened === undefined || starting) return { kind: "Leave", own: surface.view }
-  return trail.at(-2) === surface.view ? { kind: "Return", open: opened } : { kind: "Reopen", open: opened, own: surface.view }
+const paint = Duration.millis(48)
+
+function drawnView(drawn: Drawn): View | undefined {
+  return drawn.tag === "AppFront" ? drawn.view : undefined
+}
+
+function wanted(state: ShellState): View | undefined {
+  return state.trail.at(-1)
 }
 
 /**
- * The shell of a launcher that opens each app in its own task. The launcher's page stays on Home and opens each app that
- * would rise over it in that app's own task; at its start it shows Home, whatever trail it kept. A task's page keeps
- * its own app showing: an app opened over it opens in that app's task, and where the monolith would go Home the task
- * steps back out of the way, to Home or to the app it was opened from.
+ * The shell of a launcher that opens each app in its own task, over its one page. The page draws the app of the window
+ * it is in; when the trail wants another app, or Home, it asks for that window, and when a window takes the page,
+ * whoever brought it forward, the shell draws what that window holds and says so once it is painted. The trail asks
+ * for nothing until the page knows which window it is in, and a window it no longer wants by the time it comes is asked
+ * away again rather than drawn.
  */
-export effect function handOffTasks(surface: AlphaSurface): void!!Shell.Machine {
-  if (surface.mode !== "launcher" && surface.mode !== "task") return
+export effect function followFront(surface: AlphaSurface): void!!Shell.Machine {
+  if (surface.mode !== "launcher") return
   const shell = try Shell.Machine
-  const settle = effect (starting: boolean) => {
-    const next = handoff(surface, (try shell.get()).trail, starting)
-    switch (next.kind) {
-      case "Stay":
-        return
-      case "Home":
-        try contained(shell.send({ type: "goHome" }), "keeping the launcher on Home")
-        if (next.open !== undefined) try openViewTask(next.open)
-        return
-      case "Leave":
-        if (!starting) try sync(finishAppTask)
-        try contained(shell.send({ type: "goHome" }), "clearing the task's trail")
-        try contained(shell.send({ type: "openView", view: next.own }), "showing the task's own app")
-        return
-      case "Return":
-        try openViewTask(next.open)
-        try contained(shell.send({ type: "goBack" }), "returning to the task's own app")
-        return
-      case "Reopen":
-        try openViewTask(next.open)
-        try contained(shell.send({ type: "goHome" }), "clearing the task's trail")
-        try contained(shell.send({ type: "openView", view: next.own }), "showing the task's own app")
-        return
-    }
+  let asked: { readonly view: View | undefined } | undefined
+  let last = -1
+  const placed = try Deferred.make<void>()
+  const follow = effect () => {
+    const state = try shell.get()
+    const want = wanted(state)
+    if (asked !== undefined ? asked.view === want : want === drawnView(state.front)) return
+    asked = { view: want }
+    try showFront(want)
   }
-  try settle(true)
-  try Stream.runForEach(Stream.drop(shell.changes, 1), () => settle(false))
+  const take = effect (front: Front) => {
+    if (front.ticket <= last) return
+    last = front.ticket
+    const state = try shell.get()
+    const outrun = asked !== undefined && asked.view === front.view && wanted(state) !== front.view
+    asked = undefined
+    if (outrun) {
+      try follow()
+      return
+    }
+    if (front.view !== drawnView(state.front)) {
+      try contained(shell.send(front.view === undefined ? { type: "homeInFront" } : { type: "appInFront", view: front.view }), "drawing the window in front")
+    }
+    try Deferred.succeed(placed, undefined)
+    try Effect.sleep(paint)
+    try frontDrawn(front.ticket)
+  }
+  const current = Stream.flatMap(Stream.fromEffect(currentFront()), (front) => front === undefined ? Stream.empty : Stream.make(front))
+  const turns = Stream.mergeAll([
+    Stream.map(Stream.merge(fronts(), current), (front): Turn => ({ kind: "Taken", front })),
+    Stream.unwrap(Effect.as(Deferred.await(placed), Stream.map(shell.changes, (): Turn => ({ kind: "Moved" })))),
+  ], { concurrency: "unbounded" })
+  try Stream.runForEach(turns, (turn) => turn.kind === "Taken" ? take(turn.front) : follow())
 }

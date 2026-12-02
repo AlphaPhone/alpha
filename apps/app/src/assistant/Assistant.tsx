@@ -65,6 +65,7 @@ import { CommsBriefing, commsViewOf } from "../comms/index.vibe";
 import { wordsOf } from "./words.ts";
 import { type DictationKeyboard, useTalkKeyboard } from "../voice/useTalkKeyboard.ts";
 import { From } from "../runtime/index.vibe";
+import { currentSurface, drawnView } from "../surface.ts";
 
 export interface AssistantProps {
   runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail, unknown>;
@@ -436,7 +437,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const keyboardOwner = useCallback(() => keyboardScope(runtime), [runtime]);
   const { onDictationKeyboard, takeFocus } = useTalkKeyboard(composerRef, keyboardOwner);
   const voicePanel = renderDictation?.(onDictationKeyboard);
-  const currentView = shell.state?.trail.at(-1);
+  const currentView = shell.state === undefined ? undefined : drawnView(currentSurface(), shell.state);
   const onComms = isCommsView(currentView);
   const assistantDetent = shell.state?.assistant ?? "Bar";
   const compact = shell.state !== undefined && !onComms && dockPill(shell.state, dock.state?.tucked ?? false);
