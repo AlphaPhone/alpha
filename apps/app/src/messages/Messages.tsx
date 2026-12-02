@@ -10,6 +10,7 @@ import type { Shell } from "../../gen/app__shell.ts";
 import { clear, liveCall } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import { addsRecipient, content, continuesRun, marksSender, namesSender, noChoices, noMatches, noThreads, smsNeeded, stampsMessage, tagChangeAfter, threadsFailed, toIsFull } from "../../gen/app__messages.ts";
+import { Machine as MessagesMachine, canSearch, canSearchAsked } from "../../gen/app__messages.effect.vibe";
 import { useMachine as useMessages } from "../../gen/app__messages.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
@@ -164,17 +165,43 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const threads = useStore(texts, threadsOf);
   const sought = useStore(texts, soughtOf);
   const names = useStore(texts, namesOf);
-  const search = (typed: string) => {
-    const event = { type: "search", typed: typed.trim() !== "", now: untimed } as const;
-    if (!can(event)) return;
-    runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: typed })));
-    return send(event);
+  const pendingSearchRef = useRef<Promise<unknown>>(Promise.resolve());
+  const searchGenRef = useRef(0);
+  const trackSearch = (sent: Promise<unknown>) => {
+    const prev = pendingSearchRef.current;
+    pendingSearchRef.current = Promise.all([prev, sent.catch(() => undefined)]).then(() => undefined);
+    return sent;
   };
-  const [query, typeQuery] = useTyped(state?.sought ? sought : "", search);
-  const dropSearch = () => {
-    if (!can({ type: "searchAsked" })) return;
+  const clearAfterPending = (wait: Promise<unknown>, token: number, asked: boolean) => runtime.runPromiseExit(Effect.gen(function* () {
+    yield* Effect.promise(() => wait);
+    if (searchGenRef.current !== token) return;
+    const machine = yield* MessagesMachine;
+    const current = yield* machine.get();
+    if (asked ? !canSearchAsked(current) : !canSearch(current, false)) return;
+    yield* (yield* Inbox).set({ sought: "" });
+    yield* Effect.exit(machine.send(asked ? { type: "searchAsked" } : { type: "search", typed: false, now: untimed }));
+  }));
+  const search = (typed: string) => {
+    const nonEmpty = typed.trim() !== "";
+    const event = { type: "search", typed: nonEmpty, now: untimed } as const;
+    if (can(event)) {
+      searchGenRef.current += 1;
+      runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: typed })));
+      return trackSearch(send(event));
+    }
+    if (nonEmpty || !can({ type: "search", typed: true, now: untimed })) return;
+    const token = ++searchGenRef.current;
+    const wait = pendingSearchRef.current;
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" })));
-    void send({ type: "searchAsked" });
+    return trackSearch(clearAfterPending(wait, token, false));
+  };
+  const [query, typeQuery, clearQuery] = useTyped(state?.sought ? sought : "", search);
+  const dropSearch = () => {
+    const token = ++searchGenRef.current;
+    const wait = pendingSearchRef.current;
+    clearQuery();
+    runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" })));
+    void clearAfterPending(wait, token, true);
   };
   const open = useCallback((row: ThreadRow) => {
     clearChoice(runtime);
@@ -251,7 +278,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
           </div>
         </>
       )}
-      <CommsBar runtime={runtime} closed={smsNeeded(state) ? undefined : (ask, talk) => (
+      <CommsBar runtime={runtime} onBeforeOpen={searching ? undefined : dropSearch} closed={smsNeeded(state) ? undefined : (ask, talk) => (
         <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => { event.preventDefault(); const asked = query.trim(); dropSearch(); ask(asked); }}>
           <Input data-alpha-composer aria-label="Search or ask" placeholder="Search or ask" value={query} onChange={(event) => typeQuery(event.target.value)} className="h-11 min-w-0 flex-1 rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 shadow-none focus-visible:outline-none" />
           {query.trim() !== "" ? <Button size="icon" variant="ghost" type="submit" aria-label="Ask Alpha"><ArrowUp /></Button>
