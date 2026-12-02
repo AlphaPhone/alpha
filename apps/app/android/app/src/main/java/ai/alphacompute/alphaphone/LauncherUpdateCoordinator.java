@@ -141,27 +141,6 @@ final class LauncherUpdateCoordinator {
    || context.getPackageManager().canRequestPackageInstalls();
  }
 
- /**
-  * True only when Android can commit a self-update without prompting the user:
-  * either the privileged INSTALL_SELF_UPDATES grant is held, or canRequestPackageInstalls()
-  * holds and Alpha is its own installing package (API 31+).
-  */
- static boolean silentSelfUpdateEligible(Context context) {
-  if (Build.VERSION.SDK_INT < 31) return false;
-  if (context.checkSelfPermission("android.permission.INSTALL_SELF_UPDATES") == PackageManager.PERMISSION_GRANTED) {
-   return true;
-  }
-  PackageManager pm = context.getPackageManager();
-  if (!pm.canRequestPackageInstalls()) return false;
-  try {
-   String pkg = context.getPackageName();
-   String installer = pm.getInstallSourceInfo(pkg).getInstallingPackageName();
-   return pkg.equals(installer);
-  } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
-   return false;
-  }
- }
-
  /** Self-update capability summary reported to the renderer snapshot. */
  static String automaticUpdateStatus(Context context) {
   if (Build.VERSION.SDK_INT < 31) return "unsupported";
@@ -170,7 +149,7 @@ final class LauncherUpdateCoordinator {
  }
 
  /** Reads the 8-signal background admission environment, failing closed on any unavailable service. */
- static BackgroundEnv readBackgroundEnv(Context context) {
+ private static BackgroundEnv readBackgroundEnv(Context context, int targetSdk) {
   boolean sdk31Plus = Build.VERSION.SDK_INT >= 31;
   boolean booted30s = SystemClock.uptimeMillis() > 30_000L;
   boolean unlocked = isUserUnlocked(context);
@@ -180,7 +159,7 @@ final class LauncherUpdateCoordinator {
   boolean audioQuiet = audio != null && audio.getMode() == AudioManager.MODE_NORMAL && !audio.isMusicActive();
   boolean inCall = isCallActive(context);
   boolean capturing = AlphaNoteRecordingService.isActive() || AlphaNavigationService.activeSession() != null;
-  boolean silentEligible = silentSelfUpdateEligible(context);
+  boolean silentEligible = LauncherSelfUpdateAuthority.mayRequest(context, targetSdk);
   return new BackgroundEnv(sdk31Plus, booted30s, unlocked, screenOff, audioQuiet, inCall, capturing, silentEligible);
  }
 
@@ -746,15 +725,16 @@ final class LauncherUpdateCoordinator {
      ? BackgroundOutcome.SKIPPED_QUARANTINED : BackgroundOutcome.DEFERRED_RETRYABLE;
    }
 
+   final int targetSdk;
    try {
-    validateArchive(staged.apk(), offer.versionCode(), signer);
+    targetSdk = validateArchive(staged.apk(), offer.versionCode(), signer);
    } catch (ArchiveValidationException badArchive) {
     int count = quarantine.recordFailure(offer.versionCode(), offer.sha256());
     return LauncherUpdatePolicy.backgroundQuarantined(count)
      ? BackgroundOutcome.SKIPPED_QUARANTINED : BackgroundOutcome.DEFERRED_RETRYABLE;
    }
 
-   BackgroundOutcome gated = gateBackgroundCommit();
+   BackgroundOutcome gated = gateBackgroundCommit(targetSdk);
    if (gated != null) return gated;
 
    String binding = sessionBinding(offer.versionCode(), offer.sha256(), signer, true);
@@ -774,7 +754,7 @@ final class LauncherUpdateCoordinator {
      Files.copy(staged.apk(), out);
      session.fsync(out);
     }
-    BackgroundOutcome afterCopy = gateBackgroundCommit();
+    BackgroundOutcome afterCopy = gateBackgroundCommit(targetSdk);
     if (afterCopy != null) throw new BackgroundDeferred(afterCopy);
 
     var started = BARRIER.begin(null, true);
@@ -787,16 +767,16 @@ final class LauncherUpdateCoordinator {
     }
     BARRIER.seal(preparation);
 
-    BackgroundOutcome beforePause = gateBackgroundCommit();
+    BackgroundOutcome beforePause = gateBackgroundCommit(targetSdk);
     if (beforePause != null) throw new BackgroundDeferred(beforePause);
     UpdatePause.acquire(preparation.id, sessionId, offer.versionCode(), offer.sha256(), updateBoot());
     pauseOwned = true;
-    BackgroundOutcome beforeStop = gateBackgroundCommit();
+    BackgroundOutcome beforeStop = gateBackgroundCommit(targetSdk);
     if (beforeStop != null) throw new BackgroundDeferred(beforeStop);
     UpdatePause.stop(offer.versionCode(), offer.sha256());
 
     requireCurrentUpdateOffer(manifestSha256, offer.apkUrl(), offer.sha256(), offer.sizeBytes(), offer.versionCode(), signer);
-    BackgroundOutcome beforeCommit = gateBackgroundCommit();
+    BackgroundOutcome beforeCommit = gateBackgroundCommit(targetSdk);
     if (beforeCommit != null) throw new BackgroundDeferred(beforeCommit);
 
     UpdatePause.committing(preparation.id);
@@ -848,8 +828,8 @@ final class LauncherUpdateCoordinator {
  }
 
  /** Returns null when background silent commit is admitted; otherwise returns the non-commit outcome. */
- private BackgroundOutcome gateBackgroundCommit() {
-  BackgroundEnv env = readBackgroundEnv(context);
+ private BackgroundOutcome gateBackgroundCommit(int targetSdk) {
+  BackgroundEnv env = readBackgroundEnv(context, targetSdk);
   if (LauncherUpdatePolicy.backgroundAdmitted(env)) return null;
   if (!env.silentEligible() || !env.sdk31Plus()) {
    return BackgroundOutcome.CACHED_NEEDS_FOREGROUND;
@@ -873,7 +853,7 @@ final class LauncherUpdateCoordinator {
   BARRIER.clearActivationIf(preparation);
  }
 
- private void validateArchive(Path stagedApk, long versionCode, String signer) throws Exception {
+ private int validateArchive(Path stagedApk, long versionCode, String signer) throws Exception {
   PackageInfo archive = context.getPackageManager().getPackageArchiveInfo(
    stagedApk.toString(), PackageManager.GET_PERMISSIONS | PackageManager.GET_SIGNING_CERTIFICATES);
   if (archive == null || !context.getPackageName().equals(archive.packageName)
@@ -887,6 +867,7 @@ final class LauncherUpdateCoordinator {
    Files.deleteIfExists(stagedApk);
    throw new ArchiveValidationException("Update does not match this installation");
   }
+  return archive.applicationInfo == null ? 0 : archive.applicationInfo.targetSdkVersion;
  }
 
  private String sessionBinding(long versionCode, String sha256, String signer, boolean automatic) throws Exception {

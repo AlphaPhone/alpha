@@ -678,7 +678,12 @@ When Alpha is not on screen, Android's background updater checks and stages a
 release only on an unmetered network when the battery is not low. Once Alpha
 is ready, Android checks every commit condition, including silent self-update
 authority, before acquiring the agent pause, before stopping the agent, and
-before committing. If a check refuses the update, the package stays cached
+before committing. An owner who has allowed installs from Alpha can receive an
+unattended update of Alpha itself when the launcher holds Android’s unattended
+update permission and the incoming APK targets a version Android allows. This
+also applies when another installer originally installed Alpha. Android can
+still require the owner to finish the update in Settings. If a check refuses
+the update, the package stays cached
 and Android opens no install prompt. If Alpha has already acquired the pause,
 it releases it when it abandons the install.
 
