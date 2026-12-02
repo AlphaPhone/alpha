@@ -5,7 +5,8 @@ import type { AgentGoogle, Effect as Out, Event, Look, Sender, Theme } from "../
 import * as Pages from "../../gen/app__settings.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Device, type DeviceChoices as Choices, type SavedAppearance as Appearance, appearanceDocument, choicesDocument, newPhonePreferences as fresh, preferenceKeys as keys, subscribeSharedPreferences } from "../platform/index.vibe"
-import { type Due, type Job, answer, applying, contained, due, following, hearing, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { type Due, type Job, answer, applying, contained, due, following, hearing, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
+import { From } from "../runtime/index.vibe"
 
 module web {
   /** @throws {never} */
@@ -38,7 +39,7 @@ effect function keptAppearance(): (Appearance | undefined)!!KeyValueStore.KeyVal
 const starting = effect {
   const kept = try keptAppearance()
   const start: Event = { type: "start", at: untimed, kept: kept?.theme ?? "Light", keptLegible: kept?.legible ?? false, readable: kept !== undefined, look: look() }
-  return [start, "Phone"] as const
+  return [start, From.phone] as const
 }
 
 // spec/app/settings/preferences.md, "A choice shows at once and is kept on the phone, one at a time, with ten seconds to be kept"
@@ -118,20 +119,20 @@ const openDisplay = effect {
   try ignore((try Pages.Machine).send({ type: "openSection", page: "Display" }))
 }
 
-function carry(fx: Out): Job<Event, KeyValueStore.KeyValueStore | Device | Shell | Pages.Machine | PrefsTurn, [by: Sender]> {
+function carry(fx: Out): Job<Event, KeyValueStore.KeyValueStore | Device | Shell | Pages.Machine | PrefsTurn, SentBy<Sender>> {
   return match (fx) {
-    when { tag: "KeepTheme", let keep, let chosen, let chosenLegible }: answer("keep", keepTheme(keep, chosen, chosenLegible), { type: "themeKept", keep, ok: false }, "Phone");
-    when { tag: "OpenDisplay" }: run("display", openDisplay, "Phone");
-    when { tag: "SetTextSize", let sizeAsk, let percent }: answer("size", sizeApplied(sizeAsk, percent), { type: "sizeApplied", sizeAsk, result: "NotConfirmed", percent, at: untimed }, "Phone");
-    when { tag: "ReadTextSize", let sizeRead }: answer("size", sizeAsked(sizeRead), { type: "sizeReported", sizeAsk: sizeRead, percent: 0 }, "Phone");
-    when { tag: "ReadDocument", let docRead }: answer("document", documentRead(docRead), { type: "documentRead", docRead, readable: false, askFirst: true, images: false, shares: [] }, "Phone");
-    when { tag: "SaveDocument", let save, let saveAskFirst, let saveImages, let saveShares, let saveConsent }: answer("save", saved(save, { askFirst: saveAskFirst, images: saveImages, shares: saveShares }, saveConsent), { type: "documentSaved", save, ok: false }, "Phone");
-    when { tag: "RecoverDocument", let recovery }: answer("recover", recovered(recovery), { type: "recovered", recovery, ok: false, at: untimed }, "Phone");
+    when { tag: "KeepTheme", let keep, let chosen, let chosenLegible }: answer("keep", keepTheme(keep, chosen, chosenLegible), { type: "themeKept", keep, ok: false }, From.phone);
+    when { tag: "OpenDisplay" }: run("display", openDisplay, From.phone);
+    when { tag: "SetTextSize", let sizeAsk, let percent }: answer("size", sizeApplied(sizeAsk, percent), { type: "sizeApplied", sizeAsk, result: "NotConfirmed", percent, at: untimed }, From.phone);
+    when { tag: "ReadTextSize", let sizeRead }: answer("size", sizeAsked(sizeRead), { type: "sizeReported", sizeAsk: sizeRead, percent: 0 }, From.phone);
+    when { tag: "ReadDocument", let docRead }: answer("document", documentRead(docRead), { type: "documentRead", docRead, readable: false, askFirst: true, images: false, shares: [] }, From.phone);
+    when { tag: "SaveDocument", let save, let saveAskFirst, let saveImages, let saveShares, let saveConsent }: answer("save", saved(save, { askFirst: saveAskFirst, images: saveImages, shares: saveShares }, saveConsent), { type: "documentSaved", save, ok: false }, From.phone);
+    when { tag: "RecoverDocument", let recovery }: answer("recover", recovered(recovery), { type: "recovered", recovery, ok: false, at: untimed }, From.phone);
   }
 }
 
 // spec/app/settings/timed.md, "An asking whose time has come is given up as failed, and its answer is then refused"
-function timers(state: Prefs.Preferences): ReadonlyArray<Due<Event, [by: Sender]>> {
+function timers(state: Prefs.Preferences): ReadonlyArray<Due<Event, SentBy<Sender>>> {
   const waits: ReadonlyArray<[boolean, string, number, Event]> = [
     [state.keeping.read.status === "Loading", "keep", state.keeping.due, { type: "giveUpKeeping", now: untimed }],
     [state.sizing.read.status === "Loading", "size", state.sizing.due, { type: "giveUpOnSize", now: untimed, at: untimed }],
@@ -139,13 +140,13 @@ function timers(state: Prefs.Preferences): ReadonlyArray<Due<Event, [by: Sender]
     [state.saving.read.status === "Loading", "save", state.saving.due, { type: "giveUpOnSaving", now: untimed, at: untimed }],
     [state.recovering.read.status === "Loading", "recover", state.recovering.due, { type: "giveUpOnRecovery", now: untimed, at: untimed }],
   ]
-  return waits.flatMap(([busy, key, at, event]) => (busy ? [due<Event, [by: Sender]>(key, at, event, "Phone")] : []))
+  return waits.flatMap(([busy, key, at, event]) => (busy ? [due<Event, SentBy<Sender>>(key, at, event, From.phone)] : []))
 }
 
 const machine = reacting(Prefs, { open: starting, carry, timers })
 
 // spec/app/settings/preferences.md, "The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, and after a change the phone did not answer in time, with ten seconds to answer, never while a change or a recovery is in flight"
-const opened = following(Shell, (shell) => showing(shell, "Settings"), Prefs.Machine, (shown): Event | undefined => (shown ? { type: "opened", at: untimed } : undefined), "Phone")
+const opened = following(Shell, (shell) => showing(shell, "Settings"), Prefs.Machine, (shown): Event | undefined => (shown ? { type: "opened", at: untimed } : undefined), From.phone)
 
 const resumed = hearing(
   Stream.unwrap(effect {
@@ -155,7 +156,7 @@ const resumed = hearing(
   }),
   Prefs.Machine,
   (shown): Event | undefined => (shown ? { type: "resumed", at: untimed, showing: true } : undefined),
-  "Phone",
+  From.phone,
 )
 
 // spec/app/settings/preferences.md, "Alpha is light or dark as chosen, and follows the phone when the choice is System"
@@ -166,7 +167,7 @@ const phoneLook = hearing(
   }),
   Prefs.Machine,
   (): Event => ({ type: "phoneLookChanged", look: look() }),
-  "Phone",
+  From.phone,
 )
 
 const looked = applying(Prefs.Machine, (state) => Prefs.shown(state), effect (shown) => {

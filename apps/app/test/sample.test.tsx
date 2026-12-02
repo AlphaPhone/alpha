@@ -7,12 +7,13 @@ import * as Size from "../gen/app__sample__size.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { at, mounts } from "../src/areas.ts";
 import { area } from "../src/runtime/area.tsx";
-import { type Job, answer, due, reacting, stop, tell, untimed } from "../src/runtime/reactor.vibe";
+import { type Job, type SentBy, answer, due, reacting, stop, tell, untimed } from "../src/runtime/reactor.vibe";
 import { asleep, button, closeAll, hardware, later, open, press, seen, underAct, until } from "./alpha.tsx";
 import { push } from "./fakes/sample.ts";
 import { scene } from "./fakes/scene.ts";
 import sample from "./sample/index.tsx";
 import size from "./sample/size.tsx";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -186,11 +187,11 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
 
     // spec/app/sample/size.md, "An asking the phone has not answered after ten seconds is given up, and the size stays": a phone that never answers: the deadline is the state's, counted from the time the reactor gave the choice.
     const silent = alpha.over(reacting(Size, {
-      open: [{ type: "start", was: 115 }, "Phone"],
-      carry: (fx): Job<Size.Event, never, [by: Size.Sender]> => answer("apply", Effect.never, { type: "applied", ticket: fx.ticket, kept: false }, "Phone"),
-      timers: (state) => (state.setting.status === "Loading" ? [due<Size.Event, [by: Size.Sender]>("apply", state.due, { type: "giveUp", now: untimed }, "Phone")] : []),
+      open: [{ type: "start", was: 115 }, From.phone],
+      carry: (fx): Job<Size.Event, never, SentBy<Size.Sender>> => answer("apply", Effect.never, { type: "applied", ticket: fx.ticket, kept: false }, From.phone),
+      timers: (state) => (state.setting.status === "Loading" ? [due<Size.Event, SentBy<Size.Sender>>("apply", state.due, { type: "giveUp", now: untimed }, From.phone)] : []),
     }));
-    await silent.runPromise(Size.Machine.use((machine) => machine.send({ type: "choose", percent: 150, at: untimed }, "Owner")));
+    await silent.runPromise(Size.Machine.use((machine) => machine.send({ type: "choose", percent: 150, at: untimed }, From.owner)));
     await later(alpha, 9_999);
     expect((await silent.runPromise(Size.Machine.use((machine) => machine.get()))).setting.status).toBe("Loading");
     await later(alpha, 1);

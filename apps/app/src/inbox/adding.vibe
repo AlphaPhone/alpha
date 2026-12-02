@@ -12,6 +12,7 @@ import { type Telephony, readAddressBook, telephony } from "../platform/index.vi
 import { type Job, answer, contained, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { type Attached, Letters, acceptable, mibOf, policy } from "./composer.vibe"
 import { ownerChanges } from "./mailbox.vibe"
+import { From } from "../runtime/index.vibe"
 
 module web {
   /** Ask the owner for one file through the page's own picker: the file chosen, or none where the picker was put away. @throws {never} */
@@ -168,7 +169,7 @@ effect function addedContact(draft: number, ticket: number, address: number): vo
   const before = words.words(draft)
   const email = found.email
   if (before.to.some((one) => one.toLowerCase() === email.toLowerCase())) return
-  const sent = try exit(composer.send({ type: "addRecipient", now: untimed, draft, valid: true }, "Owner"))
+  const sent = try exit(composer.send({ type: "addRecipient", now: untimed, draft, valid: true }, From.owner))
   if (!Exit.isSuccess(sent)) return
   words.set(draft, { ...before, to: [...before.to, email], pending: { to: "", cc: before.pending?.cc ?? "", bcc: before.pending?.bcc ?? "" } })
   try ignore(exit(adding.send({ type: "closePeople" })))
@@ -207,7 +208,7 @@ effect function joined(draft: number, account: number, mib: number): void!!(Inco
   const next = { ...before, files: [...before.files, file] }
   words.set(target, next)
   const event: Drafts.Event = draft !== 0 ? { type: "attached", now: untimed, draft, mib, policy } : { type: "startedWithFile", account, mib, policy }
-  const sent = try exit(composer.send(event, "Owner"))
+  const sent = try exit(composer.send(event, From.owner))
   if (!Exit.isSuccess(sent)) {
     if (draft !== 0) words.set(target, before)
     else try words.forget([target])

@@ -1,0 +1,28 @@
+// spec/kit/actor.md, "Story: Check who sent an event"; spec/app/account/index.md, "A sign-in or key change, or an update, holds the agent: a running agent is stopped first, and the holder is told once it is down"
+import { type Sender, authenticated } from "vibestack/machine"
+
+/** The person at the unlocked phone: only they reach a control on its screen. */
+export const owner: Sender<"Owner"> = authenticated("Owner")
+/** The phone itself: its signals, timers and the answers of what the shell carried out on it. */
+export const phone: Sender<"Phone"> = authenticated("Phone")
+/** The resident agent, through its own client on the device. */
+export const agent: Sender<"Agent"> = authenticated("Agent")
+/** A service outside the phone, answering what the shell asked of it. */
+export const world: Sender<"World"> = authenticated("World")
+/** A device paired with the phone, through the bridge that reaches it. */
+export const device: Sender<"Device"> = authenticated("Device")
+/** Alpha itself, starting up and recovering. */
+export const alpha: Sender<"Alpha"> = authenticated("Alpha")
+/** The browser the page runs in, answering what the shell asked of its notifications. */
+export const browser: Sender<"Browser"> = authenticated("Browser")
+/** The account's sign-in, holding the agent while it changes. */
+export const signInChange: Sender<"SignInChange"> = authenticated("SignInChange")
+/** The AI provider's key, holding the agent while it changes. */
+export const keyChange: Sender<"KeyChange"> = authenticated("KeyChange")
+/** An update of the agent, holding it while it installs. */
+export const updatePause: Sender<"UpdatePause"> = authenticated("UpdatePause")
+
+/** Who sent an event a machine already accepted, as the effect that event led to records it: a sender this module made when the event was sent. */
+export function recorded<const By extends "Owner" | "Phone" | "Agent" | "World" | "Device" | "Alpha" | "Browser">(by: By): Sender<By> {
+  return authenticated(by)
+}

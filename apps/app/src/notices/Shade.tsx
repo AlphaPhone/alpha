@@ -27,6 +27,7 @@ import {
   setCollectionConsent,
 } from "./collection.vibe";
 import { NoticeDesk, closeNoticeQuestion, confirmNoticeQuestion } from "./notices.vibe";
+import { From } from "../runtime/index.vibe";
 
 /** Shell layer id for the notification shade overlay. */
 export const shadeLayerId = "notice-shade";
@@ -66,8 +67,8 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
       open
       title="Ask Alpha about this notice"
       confirmLabel="Ask Alpha"
-      onConfirm={() => void runtime.runPromise(confirmNoticeQuestion("Owner"))}
-      onCancel={() => void runtime.runPromise(closeNoticeQuestion("Owner"))}
+      onConfirm={() => void runtime.runPromise(confirmNoticeQuestion(From.owner))}
+      onCancel={() => void runtime.runPromise(closeNoticeQuestion(From.owner))}
     >
       <div className="flex flex-col gap-1 text-sm" data-alpha-notice-excerpt="">
         <p className="font-semibold">{tapSnap.currentExcerpt.appLabel}</p>
@@ -104,7 +105,7 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                   <Button
                     variant="secondary"
                     size="sm"
-                    onClick={() => void runtime.runPromise(pauseCollection(!colState.paused, "Owner"))}
+                    onClick={() => void runtime.runPromise(pauseCollection(!colState.paused, From.owner))}
                   >
                     {colState.paused ? <Play aria-hidden className="size-3.5" /> : <Pause aria-hidden className="size-3.5" />}
                     {colState.paused ? "Resume" : "Pause"}
@@ -114,7 +115,7 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                   <Button
                     variant="secondary"
                     size="sm"
-                    onClick={() => void runtime.runPromise(openListenerSettings("Owner"))}
+                    onClick={() => void runtime.runPromise(openListenerSettings(From.owner))}
                   >
                     Notification access
                   </Button>
@@ -140,7 +141,7 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                     checked={colState.on}
                     disabled={!canConsentOn}
                     onCheckedChange={(checked) => {
-                      void runtime.runPromise(setCollectionConsent(checked, checked && colState.preview, checked && colState.keep, owner, "Owner"));
+                      void runtime.runPromise(setCollectionConsent(checked, checked && colState.preview, checked && colState.keep, owner, From.owner));
                     }}
                   />
                 }
@@ -153,7 +154,7 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                     checked={colState.preview}
                     disabled={!canToggleExtras}
                     onCheckedChange={(checked) => {
-                      void runtime.runPromise(setCollectionConsent(colState.on, checked, colState.keep, owner, "Owner"));
+                      void runtime.runPromise(setCollectionConsent(colState.on, checked, colState.keep, owner, From.owner));
                     }}
                   />
                 }
@@ -166,7 +167,7 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                     checked={colState.keep}
                     disabled={!canToggleExtras}
                     onCheckedChange={(checked) => {
-                      void runtime.runPromise(setCollectionConsent(colState.on, colState.preview, checked, owner, "Owner"));
+                      void runtime.runPromise(setCollectionConsent(colState.on, colState.preview, checked, owner, From.owner));
                     }}
                   />
                 }
@@ -185,7 +186,7 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                         variant="ghost"
                         size="icon"
                         aria-label={`Dismiss ${row.title}`}
-                        onClick={() => void runtime.runPromise(dismissOwnRow(row.id, "Owner"))}
+                        onClick={() => void runtime.runPromise(dismissOwnRow(row.id, From.owner))}
                       >
                         <X className="size-4" />
                       </Button>
@@ -202,7 +203,7 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => void runtime.runPromise(clearAllShadeRows("Owner"))}
+                    onClick={() => void runtime.runPromise(clearAllShadeRows(From.owner))}
                   >
                     Clear all
                   </Button>
@@ -220,7 +221,7 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                               variant="ghost"
                               size="sm"
                               aria-label={`Open ${row.title}`}
-                              onClick={() => void runtime.runPromise(openShadeRow(row, "Owner"))}
+                              onClick={() => void runtime.runPromise(openShadeRow(row, From.owner))}
                             >
                               Open
                             </Button>
@@ -238,7 +239,7 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                               variant="ghost"
                               size="icon"
                               aria-label={`Dismiss ${row.title}`}
-                              onClick={() => void runtime.runPromise(dismissShadeRow(row, "Owner"))}
+                              onClick={() => void runtime.runPromise(dismissShadeRow(row, From.owner))}
                             >
                               <X className="size-4" />
                             </Button>
@@ -260,7 +261,7 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => void runtime.runPromise(clearShadeHistory("Owner"))}
+                    onClick={() => void runtime.runPromise(clearShadeHistory(From.owner))}
                   >
                     <Trash2 className="size-3.5" />
                     Clear history

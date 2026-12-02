@@ -14,6 +14,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { contained } from "../runtime/index.vibe"
 import { NoteContent, numberOf } from "./content.vibe"
 import { Opens } from "./opens.vibe"
+import { From } from "../runtime/index.vibe"
 
 /** The owner's request an open is for: its number, the number of the owner's request that is current, and whether the screen it was asked from is sensitive. */
 export interface Asked {
@@ -42,7 +43,7 @@ effect function listedWith(id: number) {
   const list = try Notes.Machine
   const first = try settledList()
   if (Notes.hasNote(first.rows, id) || !Notes.canRefresh(first)) return first
-  try ignore(list.send({ type: "refresh" }, "Phone"))
+  try ignore(list.send({ type: "refresh" }, From.phone))
   return try settledList()
 }
 
@@ -108,7 +109,7 @@ export effect function agentOpen(noteId: string, asked: Asked) {
   const opens = try Opens
   const waiting = try opens.expect(asked.turn)
   return try Effect.ensuring(effect {
-    if (!(try contained(list.send({ type: "agentOpen", id, covered, req }, "Agent"), "the agent opening a note"))) {
+    if (!(try contained(list.send({ type: "agentOpen", id, covered, req }, From.agent), "the agent opening a note"))) {
       try opens.settle(asked.turn, false)
       return false
     }
@@ -131,9 +132,9 @@ export effect function openNoteLink(noteId: string, owner: string, route: number
   if ((try covering(voice)) || Editor.waiting(try (try Editor.Machine).get()) ||
       (try (try Editor.Machine).get()).showing) return false
   if (!Notes.shown(first).some((row) => row.id === id) && Notes.canClearFilter(first)) {
-    try ignore(list.send({ type: "clearFilter" }, "Owner"))
+    try ignore(list.send({ type: "clearFilter" }, From.owner))
   }
   const again = try (try Shell).get()
   if (again.route !== route || !showing(again, "Notes") || (try covering(voice))) return false
-  return try contained(list.send({ type: "openRow", id, covered: false }, "Owner"), "opening the Calendar item’s source note")
+  return try contained(list.send({ type: "openRow", id, covered: false }, From.owner), "opening the Calendar item’s source note")
 }

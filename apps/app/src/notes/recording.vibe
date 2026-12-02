@@ -15,12 +15,13 @@ import type { Agent } from "../platform/index.vibe"
 import { NoteStore } from "../platform/index.vibe"
 import { NoteDevice, type Tape, ownerDigest, noteDevice } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
-import { Attempts } from "../runtime/index.vibe"
+import { Attempts, type SentBy } from "../runtime/index.vibe"
 import { type Job, answer, following, reacting, run, started, together } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { NoteContent, audioIdOf, numberOf } from "./content.vibe"
+import { From } from "../runtime/index.vibe"
 
-const phone: Actor = "Phone"
+const phone = From.phone
 const takesKey = "alpha/notes/takes@1"
 
 const TakeEntry = Schema.Struct({ owner: Schema.Int, take: Schema.Int, recordingId: Schema.NonEmptyString })
@@ -132,7 +133,7 @@ effect function start(folder: number): boolean!!Scope {
   const canStart = Rec.canStart(try recorder.get(), admission, readyForNew(list), folder, outside, "Owner")
   if (!canStart) return false
   return effect {
-    try recorder.send({ type: "start", room: admission, available: readyForNew(list), folder, covered: outside }, "Owner")
+    try recorder.send({ type: "start", room: admission, available: readyForNew(list), folder, covered: outside }, From.owner)
     return true
   } catch () => false
 }
@@ -156,12 +157,12 @@ export const record = effect {
   const available = readyForNew(list)
   if (device.onWeb && grant === "Denied") {
     if (!Rec.unfinished(try (try Rec.Machine).get())) {
-      try ignore(mic.send({ type: "showBrowserDenial", available, covered: try covered() }, "Owner"))
+      try ignore(mic.send({ type: "showBrowserDenial", available, covered: try covered() }, From.owner))
     }
   } else if (!device.onWeb && Mic.canOpenSettings(state, "Owner")) {
-    try ignore(mic.send({ type: "openSettings" }, "Owner"))
+    try ignore(mic.send({ type: "openSettings" }, From.owner))
   } else {
-    try ignore(mic.send({ type: "ask", available, folder: list.filter, covered: try covered(), browser: device.onWeb }, "Owner"))
+    try ignore(mic.send({ type: "ask", available, folder: list.filter, covered: try covered(), browser: device.onWeb }, From.owner))
   }
 }
 
@@ -201,8 +202,8 @@ export effect function control(kind: "pause" | "resume" | "stop", take: number):
   const current = try recorder.get()
   if (current.take !== take) return
   if (tape !== undefined) try samples(tape)
-  if (kind === "resume") try ignore(recorder.send({ type: "resume", take, room: try room() }, "Owner"))
-  else try ignore(recorder.send({ type: kind, take }, "Owner"))
+  if (kind === "resume") try ignore(recorder.send({ type: "resume", take, room: try room() }, From.owner))
+  else try ignore(recorder.send({ type: kind, take }, From.owner))
 }
 
 effect function capture(fx: Extract<Rec.Effect, { readonly tag: "Captures" }>): void!!Scope {
@@ -344,7 +345,7 @@ effect function eraseRecording(fx: Extract<Rec.Effect, { readonly tag: "Erases" 
   } catch () => ({ ...missing, known: false })
 }
 
-function carry(fx: Rec.Effect): Job<Rec.Event, Scope | KeyValueStore.KeyValueStore, [Actor]> {
+function carry(fx: Rec.Effect): Job<Rec.Event, Scope | KeyValueStore.KeyValueStore, SentBy<Actor>> {
   return match (fx) {
     when { tag: "Captures" }: run("capture", capture(fx), phone);
     when { tag: "Tells" }: run("command", command(fx), phone);
@@ -355,7 +356,7 @@ function carry(fx: Rec.Effect): Job<Rec.Event, Scope | KeyValueStore.KeyValueSto
   }
 }
 
-function microphone(fx: Mic.Effect): Job<Mic.Event, Scope, [Actor]> {
+function microphone(fx: Mic.Effect): Job<Mic.Event, Scope, SentBy<Actor>> {
   return match (fx) {
     when { tag: "AsksMicrophone" }: answer("microphone", effect {
       const device = try NoteDevice
@@ -443,7 +444,7 @@ const updates = started(effect {
     try samples(tape, owner)
     const state = try recorder.get()
     if (tape.state === "stopped" && (state.phase === "Recording" || state.phase === "Paused")) {
-      if (tape.stopReason === "user" || tape.stopReason === "done") try ignore(recorder.send({ type: "stop", take: state.take }, "Owner"))
+      if (tape.stopReason === "user" || tape.stopReason === "done") try ignore(recorder.send({ type: "stop", take: state.take }, From.owner))
       else try ignore(recorder.send({ type: "broke", capture: state.capture }, phone))
       return
     }

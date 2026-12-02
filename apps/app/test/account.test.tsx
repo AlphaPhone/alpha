@@ -29,7 +29,7 @@ import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } 
 import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_KEY } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
-import { rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
+import { From, rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
 import { SignIn as StartupSignInView, useFirstRun } from "../src/startup/SignIn.tsx";
 import { StartupSignIn, checkSignIn, signInClock, signInShelf, startupSignIn } from "../src/startup/signIn.vibe";
 import { engagements } from "../src/update/activity.vibe";
@@ -1245,7 +1245,7 @@ describe("Account", () => {
     await seen(false);
     await seen(true);
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
-    await runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, "SignInChange")));
+    await runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, From.signInChange)));
     await waitFor(runtime, Resident.Machine, (r) => r.forSignIn && r.phase === "Down");
 
     await runtime.runPromise(Effect.gen(function* () {

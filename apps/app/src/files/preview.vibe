@@ -23,8 +23,9 @@ import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vi
 import { type Said, say } from "../notices/index.vibe"
 import { earlierCleared } from "../../gen/app__platform__adoption.effect.vibe"
 import { Documents, type Files, adopt, called, keptAt, previewUrl } from "../platform/index.vibe"
-import { type Job, type Shelf, answer, createShelf, filledStore, following, reacting, run, started, together } from "../runtime/index.vibe"
+import { type Job, type Shelf, answer, createShelf, filledStore, following, reacting, run, started, together, type SentBy } from "../runtime/index.vibe"
 import { Handles, type Spot } from "./handles.vibe"
+import { From } from "../runtime/index.vibe"
 
 /** What a grant of Recent names: the selection the phone gave for the document, its number in Files, its name, type and revision. */
 export interface Grant {
@@ -292,13 +293,13 @@ export effect function view(item: Item, siblings: ReadonlyArray<string>, owner: 
       if (owner && !previews(selected.mimeType)) return true
       const recent = try Recent.Machine
       uninterruptible {
-        const moved = try recent.send({ type: "remember", key: item.id }, "Phone")
+        const moved = try recent.send({ type: "remember", key: item.id }, From.phone)
         const grant = moved.state.shown.grant
         const label = Option.getOrElse(try handles.label(item.volume), () => spot.volume === "primary" ? "Internal storage" : "Storage")
         try (try Opened).give(grant, { selection: selected.selectionId, key: item.id, name: selected.name, mimeType: selected.mimeType,
           revision: item.revision, bytes: item.bytes, storage: { volume: spot.volume, path: spot.path, label } })
         retained = true
-        try (try Shown.Machine).send({ type: "show", file: item.id, kind: kindOf(selected.mimeType), revision: item.revision, siblings: [...siblings] }, "Phone")
+        try (try Shown.Machine).send({ type: "show", file: item.id, kind: kindOf(selected.mimeType), revision: item.revision, siblings: [...siblings] }, From.phone)
       }
       return false
     }, effect (selected) => {
@@ -333,7 +334,7 @@ effect function read(ticket: number, item: number, revision: number): Shown.Even
       if (Option.isNone(first)) return { ...failed, why: "TooSlow" }
       const rendered = first.value
       if (rendered.status === "unavailable") {
-        try ignore(machine.send({ type: "lost" }, "Phone"))
+        try ignore(machine.send({ type: "lost" }, From.phone))
         return failed
       }
       if (rendered.status !== "rendered") return { ...failed, why: /encrypt|password/i.test(rendered.message) ? "Locked" : "Fine" }
@@ -347,7 +348,7 @@ effect function read(ticket: number, item: number, revision: number): Shown.Even
     if (viewer.kind === "Text") {
       const text = try tryPromise(() => client.read(selection.value))
       if (!(try current)) return failed
-      if (text.status === "unavailable") try ignore(machine.send({ type: "lost" }, "Phone"))
+      if (text.status === "unavailable") try ignore(machine.send({ type: "lost" }, From.phone))
       if (text.status !== "read") return { ...failed, why: text.status === "too-large" ? "TooLarge" : "Fine" }
       try holder.hold({ viewer: viewer.viewer, text: text.text ?? "" })
       return { type: "contentRead", ticket, ok: true, pages: 0, why: "Fine", secret: sensitiveReadingText(text.text ?? "") }
@@ -355,7 +356,7 @@ effect function read(ticket: number, item: number, revision: number): Shown.Even
     const described = try tryPromise(() => client.describe(selection.value))
     if (!(try current)) return failed
     if (described.status === "renamed-reselect" || described.status === "unavailable") {
-      try ignore(machine.send({ type: "lost" }, "Phone"))
+      try ignore(machine.send({ type: "lost" }, From.phone))
       return failed
     }
     if (described.status !== "selected" || !described.uri || viewer.kind === "Archive") return failed
@@ -387,7 +388,7 @@ effect function drew(ticket: number, item: number, revision: number, page: numbe
     const current = try machine.get()
     if (current.viewer !== viewer.viewer || current.revision !== revision || !Shown.canDrawn(current, ticket, "Phone")) return failed
     if (drawn.status === "unavailable") {
-      try ignore(machine.send({ type: "lost" }, "Phone"))
+      try ignore(machine.send({ type: "lost" }, From.phone))
       return failed
     }
     if (drawn.status !== "rendered" || !drawn.imageUri) return failed
@@ -576,7 +577,7 @@ effect function offerEmail(ticket: number, viewer: number, item: number, revisio
 
 /** Tell Recent what happened to the document it holds, where the rules still take it. */
 effect function toRecent(event: Recent.Event): void!!Recent.Machine {
-  try ignore((try Recent.Machine).send(event, "Phone"))
+  try ignore((try Recent.Machine).send(event, From.phone))
 }
 
 effect function samePreview(viewer: number, item: number, revision: number, grant: number): boolean!!(Shown.Machine | Recent.Machine) {
@@ -664,7 +665,7 @@ effect function renamePicked(viewer: number, item: number, revision: number, nam
     if (changed.status === "renamed-reselect" || changed.status === "unavailable") {
       if (changed.status === "renamed-reselect") try holder.rememberName(item, name)
       else try holder.rememberName(item, file.value.name)
-      if (try samePreview(viewer, item, revision, grant.grant)) try ignore(machine.send({ type: "lost" }, "Phone"))
+      if (try samePreview(viewer, item, revision, grant.grant)) try ignore(machine.send({ type: "lost" }, From.phone))
       else try toRecent({ type: "lapsed", key: item })
       return changed.status === "renamed-reselect"
     }
@@ -672,7 +673,7 @@ effect function renamePicked(viewer: number, item: number, revision: number, nam
     const renamed = pickedFacts(file.value, changed)
     try holder.give(grant.grant, renamed)
     if (try samePreview(viewer, item, revision, grant.grant)) {
-      try ignore(machine.send({ type: "show", file: item, revision: renamed.revision, kind: kindOf(renamed.mimeType), siblings: [] }, "Phone"))
+      try ignore(machine.send({ type: "show", file: item, revision: renamed.revision, kind: kindOf(renamed.mimeType), siblings: [] }, From.phone))
     }
     return true
   } catch () => false
@@ -711,7 +712,7 @@ effect function actOnViewed(viewer: number, item: number, revision: number, oper
     if (operation === "RenameFile") {
       const ticket = (try files.get()).change.attempt.id + 1
       const siblings = (reply.entries ?? []).map((one) => one.name)
-      try files.send({ type: "renameShown", file: exact, name, siblings }, "Owner")
+      try files.send({ type: "renameShown", file: exact, name, siblings }, From.owner)
       const settled = Stream.filter(files.changes, (next) => next.change.attempt.id >= ticket && next.change.attempt.outcome !== "Sent")
       const answered = try Effect.timeoutOption(Stream.runHead(settled), "20 seconds")
       if (Option.isNone(answered) || Option.isNone(answered.value) || answered.value.value.change.attempt.id !== ticket || answered.value.value.change.attempt.outcome !== "Confirmed") return false
@@ -724,7 +725,7 @@ effect function actOnViewed(viewer: number, item: number, revision: number, oper
         const renamedItem = { ...exact, id: key, name: renamed.name, revision: Math.max(0, Math.trunc(renamed.modified)), bytes: Math.max(0, Math.trunc(renamed.size)) }
         try view(renamedItem, (updated.entries ?? []).map((one) => one.name))
       }
-      if (stillShowing && (try shown.get()).viewer === viewer) try ignore(shown.send({ type: "gone", file: item }, "Phone"))
+      if (stillShowing && (try shown.get()).viewer === viewer) try ignore(shown.send({ type: "gone", file: item }, From.phone))
       try toRecent({ type: "gone", key: item })
       return true
     }
@@ -733,7 +734,7 @@ effect function actOnViewed(viewer: number, item: number, revision: number, oper
     const here = try files.get()
     if (here.inCategory || here.trail.length !== parentTrail.length || !here.trail.every((id, at) => id === parentTrail[at])
       || here.listing.status !== "Loaded" || !here.items.some((one) => one.id === exact.id && one.revision === exact.revision && one.bytes === exact.bytes)) {
-      try files.send({ type: "openPreviewParent", parentTrail }, "Phone")
+      try files.send({ type: "openPreviewParent", parentTrail }, From.phone)
       const ticket = here.listing.ticket + 1
       const read = Stream.filter(files.changes, (next) => next.listing.ticket >= ticket && next.listing.status !== "Loading")
       const answer = try Effect.timeoutOption(Stream.runHead(read), "15 seconds")
@@ -741,23 +742,23 @@ effect function actOnViewed(viewer: number, item: number, revision: number, oper
     }
     const now = try files.get()
     if (now.inCategory || now.trail.length !== parentTrail.length || !now.trail.every((id, at) => id === parentTrail[at]) || !(try samePreview(viewer, item, revision, grant))) return false
-    try files.send({ type: "stagePreviewFile", file: exact, ticket: now.listing.ticket, trashing: operation === "TrashFile" }, "Phone")
+    try files.send({ type: "stagePreviewFile", file: exact, ticket: now.listing.ticket, trashing: operation === "TrashFile" }, From.phone)
     return true
   } catch () => false
   if (!applied) try say("Files could not confirm the action for this file", true)
 }
 
-function carryShown(fx: Shown.Effect): Job<Shown.Event, PreviewWorkspace | MediaHandoff | MailTarget | MessageTarget | Toasts | Said, [by: Shown.Actor]> {
+function carryShown(fx: Shown.Effect): Job<Shown.Event, PreviewWorkspace | MediaHandoff | MailTarget | MessageTarget | Toasts | Said, SentBy<Shown.Actor>> {
   return match (fx) {
-    when { tag: "Read", let ticket, let item, let revision }: answer("read", read(ticket, item, revision), { type: "contentRead", ticket, ok: false, pages: 0, why: "Fine", secret: false }, "Phone");
-    when { tag: "Draw", let ticket, let item, let revision, let page }: answer("draw", drew(ticket, item, revision, page), { type: "drawn", ticket, ok: false, isolated: true, readOnly: true }, "Phone");
+    when { tag: "Read", let ticket, let item, let revision }: answer("read", read(ticket, item, revision), { type: "contentRead", ticket, ok: false, pages: 0, why: "Fine", secret: false }, From.phone);
+    when { tag: "Draw", let ticket, let item, let revision, let page }: answer("draw", drew(ticket, item, revision, page), { type: "drawn", ticket, ok: false, isolated: true, readOnly: true }, From.phone);
     // spec/app/files/preview.md, "Every viewer is closed exactly once: the step that ends it says so, and no other"
     when { tag: "Closed", let viewer, let item }: run(`closed ${viewer}`, effect {
       const holder = try Opened
       if ((try holder.content()).viewer === viewer) try holder.hold({ viewer: 0 })
       const current = try (try Shown.Machine).get()
       if (!Shown.showing(current) || current.item !== item) try toRecent({ type: "viewerClosed", key: item })
-    }, "Phone");
+    }, From.phone);
     // spec/app/files/preview.md, "Open elsewhere hands the file over to read only"
     when { tag: "OpenElsewhere", let viewer, let item, let revision }: run("elsewhere", effect {
       const grant = try grantOf(item)
@@ -766,16 +767,16 @@ function carryShown(fx: Shown.Effect): Job<Shown.Event, PreviewWorkspace | Media
       const docs = documents() catch () => undefined
       const result = docs === undefined ? undefined : tryPromise(() => docs.open(selection.value)) catch () => undefined
       if (result?.status !== "opened" && (try samePreview(viewer, item, revision, grant))) try say("Android could not open this file", true)
-    }, "Phone");
-    when { tag: "ShareFile", let viewer, let item, let revision }: run(`share ${viewer}`, shareViewed(viewer, item, revision), "Phone");
-    when { tag: "ActOnStoredFile", let viewer, let item, let revision, let operation, let name }: run(`act on file ${viewer}`, actOnViewed(viewer, item, revision, operation, name), "Phone");
-    when { tag: "RenamePicked", let viewer, let item, let revision, let name }: answer("rename picked", renamePicked(viewer, item, revision, name), { type: "pickedRenameFinished", viewer }, "Phone");
-    when { tag: "Forget", let item }: run("forget", effect { try ignore((try Recent.Machine).send({ type: "forget", key: item }, "Owner")) }, "Phone");
-    when { tag: "Lost", let item }: run("lost", toRecent({ type: "lapsed", key: item }), "Phone");
-    when { tag: "SelectAgain", let item }: run("again", effect { try ignore((try Recent.Machine).send({ type: "openPicker", replacing: item }, "Owner")) }, "Phone");
-    when { tag: "AskAlpha", let viewer, let item, let revision }: run("ask", askAbout(viewer, item, revision), "Phone");
-    when { tag: "OfferPicture", let viewer, let item, let revision }: run(`offer picture ${viewer}`, offerPicture(viewer, item, revision), "Phone");
-    when { tag: "OfferEmail", let ticket, let viewer, let item, let revision, let account }: answer("email", offerEmail(ticket, viewer, item, revision, account), { type: "answered", ticket, confirmed: false, known: false }, "Phone");
+    }, From.phone);
+    when { tag: "ShareFile", let viewer, let item, let revision }: run(`share ${viewer}`, shareViewed(viewer, item, revision), From.phone);
+    when { tag: "ActOnStoredFile", let viewer, let item, let revision, let operation, let name }: run(`act on file ${viewer}`, actOnViewed(viewer, item, revision, operation, name), From.phone);
+    when { tag: "RenamePicked", let viewer, let item, let revision, let name }: answer("rename picked", renamePicked(viewer, item, revision, name), { type: "pickedRenameFinished", viewer }, From.phone);
+    when { tag: "Forget", let item }: run("forget", effect { try ignore((try Recent.Machine).send({ type: "forget", key: item }, From.owner)) }, From.phone);
+    when { tag: "Lost", let item }: run("lost", toRecent({ type: "lapsed", key: item }), From.phone);
+    when { tag: "SelectAgain", let item }: run("again", effect { try ignore((try Recent.Machine).send({ type: "openPicker", replacing: item }, From.owner)) }, From.phone);
+    when { tag: "AskAlpha", let viewer, let item, let revision }: run("ask", askAbout(viewer, item, revision), From.phone);
+    when { tag: "OfferPicture", let viewer, let item, let revision }: run(`offer picture ${viewer}`, offerPicture(viewer, item, revision), From.phone);
+    when { tag: "OfferEmail", let ticket, let viewer, let item, let revision, let account }: answer("email", offerEmail(ticket, viewer, item, revision, account), { type: "answered", ticket, confirmed: false, known: false }, From.phone);
   }
 }
 
@@ -817,7 +818,7 @@ effect function reopened(key: number, grant: number): void!!(Files | Opened | Sh
       const reply = called("storageList", (plugin) => plugin.storageList({ volume, path: parentPath(path) })) catch () => undefined
       if (reply?.status === "ready") siblings = (reply.entries ?? []).map((one) => one.name)
     }
-    try (try Shown.Machine).send({ type: "show", file: key, kind: kindOf(given.value.mimeType), revision: given.value.revision, siblings }, "Phone")
+    try (try Shown.Machine).send({ type: "show", file: key, kind: kindOf(given.value.mimeType), revision: given.value.revision, siblings }, From.phone)
   })
 }
 
@@ -842,7 +843,7 @@ effect function picked(ticket: number): Recent.Event!!(Documents | Opened | Rece
   } catch () => canceled
 }
 
-function carryRecent(fx: Recent.Effect): Job<Recent.Event, Files | Documents | Opened | Recent.Machine | Shown.Machine, [by: Recent.Actor]> {
+function carryRecent(fx: Recent.Effect): Job<Recent.Event, Files | Documents | Opened | Recent.Machine | Shown.Machine, SentBy<Recent.Actor>> {
   return match (fx) {
     // spec/app/files/recent.md, "Access is held by a row or by the document open, and what a step leaves unheld is given up in that step"
     when { tag: "Release", let grant }: run(`release ${grant}`, ignore(effect {
@@ -851,10 +852,10 @@ function carryRecent(fx: Recent.Effect): Job<Recent.Event, Files | Documents | O
         const docs = try documents()
         try tryPromise(() => docs.forget(given.value.selection as SelectionId))
       }
-    }), "Phone");
-    when { tag: "Reach", let ticket, let key }: answer("reach", reached(ticket, key), { type: "reached", ticket, ok: false, ended: false }, "Phone");
-    when { tag: "Open", let key, let grant }: run(`open ${key}`, reopened(key, grant), "Phone");
-    when { tag: "AskPicker", let ticket }: answer(`picker ${ticket}`, picked(ticket), { type: "pickerClosed", ticket, chose: false, keep: false }, "Phone");
+    }), From.phone);
+    when { tag: "Reach", let ticket, let key }: answer("reach", reached(ticket, key), { type: "reached", ticket, ok: false, ended: false }, From.phone);
+    when { tag: "Open", let key, let grant }: run(`open ${key}`, reopened(key, grant), From.phone);
+    when { tag: "AskPicker", let ticket }: answer(`picker ${ticket}`, picked(ticket), { type: "pickerClosed", ticket, chose: false, keep: false }, From.phone);
   }
 }
 
@@ -865,16 +866,16 @@ function storedPreview(key: string, start = Shown.initial) {
   const { offered, renaming } = Shown.initial
   return Layer.provide(Shown.stored(key, start), filledStore(key, ({ inserted: _inserted, email: _email, account: _account, draft: _draft, ...kept }) => ({ offered, renaming, ...kept }), Shown.parseState))
 }
-const previewing = reacting({ ...Shown, stored: storedPreview }, { keep: 1, open: [{ type: "restart" }, "Phone"], carry: carryShown })
+const previewing = reacting({ ...Shown, stored: storedPreview }, { keep: 1, open: [{ type: "restart" }, From.phone], carry: carryShown })
 
 // spec/app/files/recent.md, "A restart ends the folder session, closes the pickers, the viewer and the opening under way, and keeps the list"
-const recenting = reacting(Recent, { keep: 1, open: [{ type: "restart" }, "Phone"], carry: carryRecent })
+const recenting = reacting(Recent, { keep: 1, open: [{ type: "restart" }, From.phone], carry: carryRecent })
 
 // spec/app/files/preview.md, "The owner closes the viewer, and so does leaving the screen or the phone locking"
-const hiding = following(Browser.Machine, (s) => s.open && Browser.allowed(s), Shown.Machine, (open): Shown.Event | undefined => (open ? undefined : { type: "hidden" }), "Phone")
+const hiding = following(Browser.Machine, (s) => s.open && Browser.allowed(s), Shown.Machine, (open): Shown.Event | undefined => (open ? undefined : { type: "hidden" }), From.phone)
 
 // spec/app/files/recent.md, "Back, or the phone locking, withdraws the picker, and its late choice is dropped"
-const hidePicker = following(Browser.Machine, (s) => s.open, Recent.Machine, (open): Recent.Event | undefined => (open ? undefined : { type: "cancelPicker" }), "Phone")
+const hidePicker = following(Browser.Machine, (s) => s.open, Recent.Machine, (open): Recent.Event | undefined => (open ? undefined : { type: "cancelPicker" }), From.phone)
 
 // spec/app/files/preview.md, "The file can change while it is shown: it is read again, its page drawn again within its new length, and an email handoff still reading the previous file is refused"
 const revisions = started(effect {
@@ -886,7 +887,7 @@ const revisions = started(effect {
     if (!Shown.usable(viewer) || (try recent.get()).shown.origin !== "InFolder") return
     const listed = shown.items.find((item) => item.id === viewer.item) ?? shown.search.hits.find((item) => item.id === viewer.item)
     if (listed !== undefined && Shown.canChanged(viewer, listed.revision, "Phone")) {
-      try ignore(machine.send({ type: "changed", revision: listed.revision }, "Phone"))
+      try ignore(machine.send({ type: "changed", revision: listed.revision }, From.phone))
     }
   })
 }, "the previewed file's revision")
@@ -901,7 +902,7 @@ const adopting = started(effect {
       return s.rows.length === 0 && s.issued === 0 ? Option.none<ReadonlyArray<ReturnType<typeof earlierOf>[number]>>() : Option.some([])
     },
     effect write(rows: ReadonlyArray<ReturnType<typeof earlierOf>[number]>) {
-      try recent.send({ type: "adopt", kept: rows.map((row) => row.selection) }, "Phone")
+      try recent.send({ type: "adopt", kept: rows.map((row) => row.selection) }, From.phone)
       for (const [at, row] of rows.entries()) try holder.give(at + 1, { selection: row.selection, key: at + 1, name: row.name, mimeType: row.mimeType, revision: row.at })
     },
     clear: () => Effect.void,
@@ -928,7 +929,7 @@ export const preview = Layer.provideMerge(together(previewing, recenting, hiding
 /** Files or the Trash took `items` away: the viewer showing one closes, and Recent forgets each. */
 export effect function taken(items: ReadonlyArray<number>): void!!(Shown.Machine | Recent.Machine) {
   for (const key of items) {
-    try ignore((try Shown.Machine).send({ type: "gone", file: key }, "Phone"))
+    try ignore((try Shown.Machine).send({ type: "gone", file: key }, From.phone))
     try toRecent({ type: "gone", key })
   }
 }

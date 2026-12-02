@@ -4,11 +4,12 @@ import type { Actor, Kind } from "../../gen/app__notes__note.effect.vibe"
 import type { Agent } from "../platform/index.vibe"
 import { NoteDevice } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
-import { type Job, answer, reacting } from "../runtime/index.vibe"
+import { type Job, answer, reacting, type SentBy } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { numberOf } from "./content.vibe"
+import { From } from "../runtime/index.vibe"
 
-const phone: Actor = "Phone"
+const phone = From.phone
 const Entry = Schema.Struct({
   id: Schema.NonEmptyString,
   kind: Schema.Literals(["text", "list", "voice", "link"]),
@@ -97,7 +98,7 @@ effect function listed(ticket: number, owner: number): Previous.Event!!(NoteDevi
   return { type: "listed", ticket, ok: true, olds: okSaved.map(({ id, kind }) => ({ id, kind })), binned: okBinned.map(({ id, kind }) => ({ id, kind })) }
 }
 
-function carry(fx: Previous.Effect): Job<Previous.Event, NoteDevice | Agent | Previous.Machine | EarlierNotes, [Actor]> {
+function carry(fx: Previous.Effect): Job<Previous.Event, NoteDevice | Agent | Previous.Machine | EarlierNotes, SentBy<Actor>> {
   return answer("read previous notes", listed(fx.ticket, fx.owner), { type: "listed", ticket: fx.ticket, ok: false, olds: [], binned: [] }, phone)
 }
 

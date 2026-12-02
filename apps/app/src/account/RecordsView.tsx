@@ -5,6 +5,7 @@ import { useMachine as useResident } from "../../gen/app__account.react.ts";
 import { phoneMustRestart } from "../../gen/app__account__records.ts";
 import { useMachine as useRecords } from "../../gen/app__account__records.react.ts";
 import { type AccountRuntime, useAccountShelf } from "./useAccount.ts";
+import { From } from "../runtime/index.vibe";
 
 const seenLabels = {
   SeenReady: { dot: "ok" as const, text: "Ready" },
@@ -41,7 +42,7 @@ export function RecordsView({ runtime }: { readonly runtime: AccountRuntime }) {
           <Button
             size="sm"
             disabled={!canStart}
-            onClick={() => { void resident.send({ type: "start", found: false, origin: "ByOwner" }, "SignInChange"); }}
+            onClick={() => { void resident.send({ type: "start", found: false, origin: "ByOwner" }, From.signInChange); }}
           >
             Start agent
           </Button>
@@ -51,7 +52,7 @@ export function RecordsView({ runtime }: { readonly runtime: AccountRuntime }) {
             size="sm"
             variant="secondary"
             disabled={!canRetryStop}
-            onClick={() => { void resident.send({ type: "retryStop" }, "SignInChange"); }}
+            onClick={() => { void resident.send({ type: "retryStop" }, From.signInChange); }}
           >
             Retry stop
           </Button>

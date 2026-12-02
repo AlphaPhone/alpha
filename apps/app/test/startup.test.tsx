@@ -39,6 +39,7 @@ import { button, closeAll, drawn, later, only, open, openOver, press, underAct, 
 import { accountPlatform, accountScene } from "./fakes/account.ts";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 const react = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 
@@ -211,10 +212,10 @@ describe("startup", () => {
     expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain("Something went wrong");
 
     // spec/app/startup/actor.md, "Each event names the owner, agent or Alpha as its sender, and only the owner answers"
-    expect(await runtime.runPromise(requestReload("HomeSide", "Agent"))).toBe(false);
+    expect(await runtime.runPromise(requestReload("HomeSide", From.agent))).toBe(false);
 
     // spec/app/startup/recovery.md, "Switch Home opens Android's choice of Home, then its default apps, then its Settings, from the failure screen or a phone without WebView, only where Alpha is Home"
-    expect(await runtime.runPromise(requestSwitchHome(true, "Owner"))).toBe(true);
+    expect(await runtime.runPromise(requestSwitchHome(true, From.owner))).toBe(true);
     await until(alpha, runtime, Recovery, (s) => s.switch.status === "Loaded" && s.route === "Chooser");
     expect(world.settings.opened).toEqual(["home"]);
 
