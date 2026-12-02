@@ -439,6 +439,61 @@ describe("single.ts lock error handling", () => {
       else delete (navigator as { locks?: unknown }).locks;
     }
   });
+
+  // spec/app/startup/instance.md, "Story: Stay one Home"
+  it("waits briefly for a retiring page lock when waitMs is given, and aborts cleanly on timeout (spec/app/startup/instance.md, \"Story: Stay one Home\")", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, "locks");
+    try {
+      let held = false;
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: {
+          request: (_name: string, opts: { signal?: AbortSignal }, cb: (lock: { name: string }) => unknown) =>
+            new Promise<unknown>((resolve, reject) => {
+              let done = false;
+              void Promise.resolve().then(() => {
+                if (done || opts.signal?.aborted) return;
+                done = true;
+                held = true;
+                resolve(cb({ name: "alpha.page" }));
+              });
+              opts.signal?.addEventListener("abort", () => {
+                if (done) return;
+                done = true;
+                reject(new DOMException("aborted", "TimeoutError"));
+              }, { once: true });
+            }),
+        },
+      });
+      expect(await single(undefined, 200)).toBe(true);
+      expect(held).toBe(true);
+
+      let aborted = false;
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: {
+          request: (_name: string, opts: { signal?: AbortSignal }) =>
+            new Promise<never>((_resolve, reject) => {
+              opts.signal?.addEventListener("abort", () => {
+                aborted = true;
+                reject(new DOMException("aborted", "TimeoutError"));
+              }, { once: true });
+            }),
+        },
+      });
+      expect(await single(undefined, 25)).toBe(false);
+      expect(aborted).toBe(true);
+
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: { request: () => Promise.reject(new DOMException("opaque origin", "SecurityError")) },
+      });
+      expect(await single(undefined, 50)).toBe(true);
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, "locks", descriptor);
+      else delete (navigator as { locks?: unknown }).locks;
+    }
+  });
 });
 
 describe("Contained recovery boundary", () => {
