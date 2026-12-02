@@ -4,7 +4,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { verifyDeviceSource } from "@elizaos/os";
-import { Cause, Effect, Exit, Schema } from "effect";
+import { Cause, Clock, Effect, Exit, Fiber, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
@@ -441,12 +442,19 @@ with patch("subprocess.run", side_effect=github):
 `], { cwd: place("../..") });
     const delayed = delivered(141);
     const previous = channel.assets["alpha-update-stable.json"];
-    let staleReads = 1;
-    const lagging = { ...channel.port, read: (url: string, bound: number) =>
-      url === manifestUrl() && channel.assets["alpha-update-stable.json"] !== previous && staleReads-- > 0
-        ? Effect.succeed({ size: previous.length, sha256: digestOf(previous), bytes: previous }) : channel.port.read(url, bound) };
+    const lagging = { ...channel.port, read: (url: string, bound: number) => Effect.gen(function* () {
+      if (url === manifestUrl() && channel.assets["alpha-update-stable.json"] !== previous && (yield* Clock.currentTimeMillis) < 180_000) {
+        return { size: previous.length, sha256: digestOf(previous), bytes: previous };
+      }
+      return yield* channel.port.read(url, bound);
+    }) };
     const writes = channel.uploads.length;
-    expect(await published(delayed, lagging, [0])).toMatchObject({ ok: true, state: { stage: "Published", pointer: 141, pointerRead: true } });
+    const settled = await Effect.runPromise(Effect.gen(function* () {
+      const publishing = yield* Effect.forkChild(publishRelease({ ...delayed, port: lagging }));
+      yield* TestClock.adjust("4 minutes");
+      return yield* Fiber.join(publishing);
+    }).pipe(Effect.provide(TestClock.layer())));
+    expect(settled).toMatchObject({ stage: "Published", pointer: 141, pointerRead: true });
     expect(channel.uploads.slice(writes)).toEqual(["alpha-phone-141.apk", "alpha-update-stable.json"]);
     const archived = delivered(142);
     const staleChannel = { ...channel.port, read: (url: string, bound: number) =>
