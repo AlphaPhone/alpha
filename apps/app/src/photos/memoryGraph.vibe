@@ -28,8 +28,7 @@ export interface PhotoGraphSnapshot {
   readonly scanProgress?: PhotoGraphScanProgress
   readonly insights?: PhotoGraphInsights
   readonly statusText: string
-  readonly pendingQuestion: string
-  readonly answer?: PhotoGraphAnswer
+  readonly answer?: { readonly ticket: number, readonly value: PhotoGraphAnswer }
 }
 
 const scanAllBatchSize = 0
@@ -47,7 +46,6 @@ const emptySnapshot: PhotoGraphSnapshot = {
   pickingPhotos: false,
   enriching: false,
   statusText: "",
-  pendingQuestion: "",
 }
 
 /** Reactive shelf holding Photo Graph rows, live progress, and answers beside the verified state machine. */
@@ -55,7 +53,6 @@ export service PhotoGraphShelf {
   readonly snapshot: () => PhotoGraphSnapshot
   readonly subscribe: (listener: () => void) => () => void
   set(next: Partial<PhotoGraphSnapshot>): void
-  setQuestion(question: string): void
 }
 
 const shelfLayer = Layer.sync(PhotoGraphShelf, () => {
@@ -65,9 +62,6 @@ const shelfLayer = Layer.sync(PhotoGraphShelf, () => {
     subscribe: shelf.subscribe,
     set: (next: Partial<PhotoGraphSnapshot>) => {
       shelf.set({ ...shelf.snapshot(), ...next })
-    },
-    setQuestion: (pendingQuestion: string) => {
-      shelf.set({ ...shelf.snapshot(), pendingQuestion })
     },
   }
 })
@@ -185,15 +179,17 @@ effect function syncGeofences(): void!!PhotoGraphWorld {
   }
 }
 
-effect function runAsk(ticket: number): Event!!PhotoGraphWorld {
+effect function runAsk(ticket: number, question: string): void!!PhotoGraphWorld {
+  const machine = try Graph.Machine
   const service = try PhotoGraph
   const shelf = try PhotoGraphShelf
-  const question = shelf.snapshot().pendingQuestion.trim()
-  if (question === "") return { type: "answerMemory", ticket, ok: false }
-  const reply = service.askMemory(question) catch () => undefined
-  if (reply === undefined) return { type: "answerMemory", ticket, ok: false }
-  shelf.set({ answer: reply })
-  return { type: "answerMemory", ticket, ok: true }
+  const result = try Effect.exit(service.askMemory(question))
+  const reply = Exit.isSuccess(result) ? result.value : undefined
+  if (!(try bindPhotoGraph())) return
+  const accepted = try contained(machine.send({ type: "answerMemory", ticket, ok: reply !== undefined }), "receiving Photo Graph answer")
+  if (accepted && reply !== undefined && (shelf.snapshot().answer?.ticket ?? 0) < ticket) {
+    shelf.set({ answer: { ticket, value: reply } })
+  }
 }
 
 function carry(fx: Out): Job<Event, PhotoGraphWorld, []> {
@@ -201,19 +197,32 @@ function carry(fx: Out): Job<Event, PhotoGraphWorld, []> {
     when { tag: "RunScan", let ticket }: answer("photo-graph-scan", runScan(ticket), { type: "finishScan", ticket, added: 0, places: 0, deadlines: 0 });
     when { tag: "CancelScan" }: run("photo-graph-scan", runCancelScan());
     when { tag: "SyncGeofences", let count }: run(`photo-graph-geofences-${count}`, syncGeofences());
-    when { tag: "AskPhotoMemory", let ticket }: answer(`photo-graph-ask-${ticket}`, runAsk(ticket), { type: "answerMemory", ticket, ok: false });
+    when { tag: "AskPhotoMemory", let ticket, let question }: run(`photo-graph-ask-${ticket}`, runAsk(ticket, question));
   }
 }
 
-const bindOnStart = started(effect {
+effect function bindPhotoGraph(): boolean!!PhotoGraphWorld {
   const service = try PhotoGraph
   const machine = try Graph.Machine
-  if (Graph.canBind(try machine.get(), service.present)) {
-    try contained(machine.send({ type: "bind", present: service.present }), "binding Photo Graph availability")
+  const present = service.present
+  if (Graph.canBind(try machine.get(), present)) {
+    try contained(machine.send({ type: "bind", present }), "binding Photo Graph availability")
   }
-  if (!service.present) return
+  if (!present) {
+    const shelf = try PhotoGraphShelf
+    shelf.set({ answer: undefined })
+  }
+  return present
+}
+
+/** Refresh the host binding and reload the current Photo Graph library. */
+export const refreshPhotoGraph = effect {
+  if (!(try bindPhotoGraph())) return false
   try refreshSnapshot()
-}, "binding Photo Graph host")
+  return true
+}
+
+const bindOnStart = started(refreshPhotoGraph, "binding Photo Graph host")
 
 const watchScanProgress = started(effect {
   const service = try PhotoGraph
@@ -379,12 +388,6 @@ export const resetSkippedPhotoGraphAssets = effect {
   return true
 }
 
-/** Reload Photo Graph records, places, deadlines, and unindexed photo counts from the host. */
-export const refreshPhotoGraph = effect {
-  try refreshSnapshot()
-  return true
-}
-
 /** Delete one indexed memory record from the on-device Photo Graph database. */
 export const deletePhotoGraphRecord = (id: string) => effect {
   const service = try PhotoGraph
@@ -430,12 +433,8 @@ export const selectPhotoGraphFilter = (category: MemoryFilter) => effect {
 /** Ask an on-device question over the indexed Photo Graph memory. */
 export const askPhotoGraphMemory = (question: string) => effect {
   const trimmed = question.trim()
-  if (trimmed === "") return false
   const machine = try Graph.Machine
-  const shelf = try PhotoGraphShelf
-  if (!Graph.canAskMemory(try machine.get())) return false
-  shelf.setQuestion(trimmed)
-  return try contained(machine.send({ type: "askMemory" }), "asking Photo Graph memory")
+  return try contained(machine.send({ type: "askMemory", question: trimmed }), "asking Photo Graph memory")
 }
 
 /** Build an Apple Maps deep link for a memory record with coordinates or a place name. */
