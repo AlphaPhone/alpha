@@ -3,9 +3,10 @@
 The agent can ask to read the next event, and read, change or delete the
 event the owner has open in [Calendar](./index.md); a new event it proposes
 only opens Calendar's own new-event form, which the owner saves
-([editor](./editor.md)). None of these runs directly: each needs the owner's
-card in the conversation, which the approvals area shows, then the phone's
-own review in Android, which the owner may cancel. What the phone offers
+([editor](./editor.md)). Opening the draft requires no approval card. A request
+to read, change, delete or create an event through Android goes first to the
+owner's card in the conversation, then to Android's review, which the owner
+may cancel. What the phone offers
 the agent and what it tells it back are the [sharing](./sharing.md) rules;
 this is Calendar's part of each action.
 

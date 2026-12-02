@@ -12,6 +12,7 @@ import {
   analyzeSafariActiveTab,
   openSafariUrl,
   proposeSafariAction,
+  refreshSafariCopilot,
   safariCopilot,
   updateSafariPolicy,
 } from "../src/browser/safariCopilot.vibe"
@@ -29,6 +30,7 @@ import {
   openPhotoGraphSettings,
   openPhotoGraphUrl,
   pickPhotoGraphImages,
+  refreshPhotoGraph,
   resetSkippedPhotoGraphAssets,
   scanPhotoGraph,
   selectMorePhotoGraphPhotos,
@@ -138,6 +140,8 @@ interface PhotoGraphCalls {
   opened: string[]
   emitProgress?: (event: PhotoGraphScanProgress) => void
   emitChange?: (event: PhotoGraphMemoryChanged) => void
+  present?: boolean
+  holdAsk?: { release: Deferred.Deferred<void>, entered: Deferred.Deferred<void>, returned: Deferred.Deferred<void> }
   holdScan?: Deferred.Deferred<void>
 }
 
@@ -156,7 +160,7 @@ function makePhotoGraphLayer(placesCount: number, calls: PhotoGraphCalls) {
     calls.emitChange = (event) => { Queue.offerUnsafe(queue, event) }
   }))
   return Layer.succeed(PhotoGraph, {
-    present: true,
+    get present() { return calls.present !== false },
     scanProgress,
     memoryChanged,
     status: (screenshotsOnly = true) => sync(() => {
@@ -247,10 +251,16 @@ function makePhotoGraphLayer(placesCount: number, calls: PhotoGraphCalls) {
       calls.geofences += 1
       return { ok: true, armedCount: Math.min(20, placesCount) }
     }),
-    askMemory: (question: string) => sync(() => {
+    askMemory: (question: string) => effect {
       calls.asks.push(question)
-      return { answer: "Ramen Nagi is at 541 Bryant St, Palo Alto.", engine: "Apple FoundationModels (On-Device)" }
-    }),
+      const held = calls.holdAsk
+      if (held !== undefined) {
+        try Deferred.succeed(held.entered, undefined)
+        try Deferred.await(held.release)
+        try Deferred.succeed(held.returned, undefined)
+      }
+      return { answer: `${question} — Ramen Nagi is at 541 Bryant St, Palo Alto.`, engine: "Apple FoundationModels (On-Device)" }
+    },
     deleteRecord: (id: string) => sync(() => {
       calls.deleted.push(id)
       rows = rows.filter((item) => item.id !== id)
@@ -264,13 +274,13 @@ function makePhotoGraphLayer(placesCount: number, calls: PhotoGraphCalls) {
 }
 
 function makeSafariLayer(
-  status: SafariExtensionStatus,
+  host: { status: SafariExtensionStatus; present: boolean; hold?: Deferred.Deferred<void>; entered?: Deferred.Deferred<void>; returned?: Deferred.Deferred<void> },
   calls: { policies: Array<{ passive?: boolean; overlay?: boolean }>; enqueued: SafariActionPayload[]; analyzed: number; opened: string[] },
 ) {
   return Layer.succeed(SafariExtension, {
-    present: true,
+    get present() { return host.present },
     memoryChanged: Stream.empty,
-    status: () => succeed(status),
+    status: () => succeed(host.status),
     capturedPages: () => succeed(sampleSafariPages),
     updatePolicy: (patch) => sync(() => {
       calls.policies.push({ passive: patch.passiveCaptureEnabled, overlay: patch.overlayPillEnabled })
@@ -280,10 +290,15 @@ function makeSafariLayer(
       calls.enqueued.push(action)
       return { ok: true, id: "safari-act-1" }
     }),
-    analyzeActiveTab: () => sync(() => {
+    analyzeActiveTab: () => effect {
       calls.analyzed += 1
-      return { ok: true, answer: "Watch out: $650/mo HOA fee plus $180 cleaning fee.", engine: "Apple FoundationModels (On-Device)" }
-    }),
+      const url = host.status.activeTabUrl
+      const returned = host.returned
+      if (host.entered !== undefined) try Deferred.succeed(host.entered, undefined)
+      if (host.hold !== undefined) try Deferred.await(host.hold)
+      if (returned !== undefined) try Deferred.succeed(returned, undefined)
+      return { ok: true, answer: `$650/mo HOA on ${url}`, engine: "Apple FoundationModels (On-Device)" }
+    },
     openUrl: (url: string) => sync(() => {
       calls.opened.push(url)
       return true
@@ -397,7 +412,29 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
       expect(try askPhotoGraphMemory("Where was that ramen spot?")).toBe(true)
       for (let step = 0; step < 4; step += 1) try Effect.yieldNow
       expect((try machine.get()).answered).toBe(true)
-      expect(shelf.snapshot().answer?.answer).toContain("Ramen Nagi")
+      expect(shelf.snapshot().answer?.value.answer).toContain("Ramen Nagi")
+
+      const held = { release: try Deferred.make<void>(), entered: try Deferred.make<void>(), returned: try Deferred.make<void>() }
+      calls.holdAsk = held
+      expect(try askPhotoGraphMemory("An earlier question")).toBe(true)
+      try Deferred.await(held.entered)
+      expect(calls.asks.at(-1)).toBe("An earlier question")
+      expect((try machine.get()).answered).toBe(false)
+      calls.present = false
+      expect(try refreshPhotoGraph).toBe(false)
+      expect(shelf.snapshot().answer).toBeUndefined()
+      calls.present = true
+      calls.holdAsk = undefined
+      expect(try refreshPhotoGraph).toBe(true)
+      expect(try askPhotoGraphMemory("The current question")).toBe(true)
+      for (let step = 0; step < 4; step += 1) try Effect.yieldNow
+      const accepted = shelf.snapshot().answer
+      expect(accepted?.ticket).toBe((try machine.get()).askTicket)
+      expect(accepted?.value.answer).toContain("The current question")
+      try Deferred.succeed(held.release, undefined)
+      try Deferred.await(held.returned)
+      for (let step = 0; step < 4; step += 1) try Effect.yieldNow
+      expect(shelf.snapshot().answer).toEqual(accepted)
 
       expect(shelf.snapshot().photoAccess).toBe("limited")
       expect(try setPhotoGraphScope(false)).toBe(true)
@@ -434,13 +471,14 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
       activeTabTitle: "123 Main St — Zillow",
       capturedCount: 1,
     }
+    const host: Parameters<typeof makeSafariLayer>[0] = { status: safariStatus, present: true }
     const base = Layer.mergeAll(
       KeyValueStore.layerMemory,
       Layer.provide(install, KeyValueStore.layerMemory),
       Layer.provide(timeOver(Stream.empty), KeyValueStore.layerMemory),
       Layer.provide(browserDevice, KeyValueStore.layerMemory),
       testAgent,
-      makeSafariLayer(safariStatus, calls),
+      makeSafariLayer(host, calls),
     )
     const runtimeLayer = Layer.provideMerge(
       whole(together(Layers.machine(), approvals, safariCopilot)),
@@ -503,6 +541,53 @@ describe("iOS Photo Graph and Safari Co-Pilot Vibestack integration", () => {
       expect(calls.enqueued).toHaveLength(1)
       expect(calls.enqueued[0]?.approvedByOwner).toBe(true)
       expect((try copilot.get()).executed).toBe(1)
+
+      const first = try Deferred.make<void>()
+      const entered = try Deferred.make<void>()
+      const returned = try Deferred.make<void>()
+      host.hold = first
+      host.entered = entered
+      host.returned = returned
+      expect(try analyzeSafariActiveTab).toBe(true)
+      try Deferred.await(entered)
+      expect(try proposeSafariAction({ kind: "extract", targetDomain: "zillow.com", reason: "Review the original page" }, From.agent)).toBe(true)
+      const previousId = (try copilot.get()).pendingAction
+      const other = "https://www.zillow.com/homedetails/456-other"
+      host.status = { ...safariStatus, activeTabUrl: other }
+      try refreshSafariCopilot
+      expect((try copilot.get()).pendingAction).toBe(0)
+      expect(Copilot.canApproveAction(try copilot.get(), previousId, "Owner")).toBe(false)
+      expect(shelf.snapshot().analysis).toBeUndefined()
+      host.hold = undefined
+      host.entered = undefined
+      host.returned = undefined
+      expect(try analyzeSafariActiveTab).toBe(true)
+      for (let step = 0; step < 8; step += 1) try Effect.yieldNow
+      expect(shelf.snapshot().analysis?.answer).toContain(other)
+      try Deferred.succeed(first, undefined)
+      try Deferred.await(returned)
+      try refreshSafariCopilot
+      expect(shelf.snapshot().analysis?.answer).toContain(other)
+      host.status = { ...safariStatus, ok: false }
+      expect(try analyzeSafariActiveTab).toBe(false)
+      expect((try copilot.get()).analyzed).toBe(false)
+      host.status = { ...safariStatus, activeTabUrl: "https://accounts.google.com/signin" }
+      try refreshSafariCopilot
+      expect(try analyzeSafariActiveTab).toBe(false)
+      host.status = safariStatus
+      try refreshSafariCopilot
+      expect(shelf.snapshot().analysis).toBeUndefined()
+      expect(try analyzeSafariActiveTab).toBe(true)
+      for (let step = 0; step < 8; step += 1) try Effect.yieldNow
+      expect(shelf.snapshot().analysis?.answer).toContain(safariStatus.activeTabUrl)
+      host.present = false
+      try refreshSafariCopilot
+      expect((try copilot.get()).analyzed).toBe(false)
+      expect(shelf.snapshot().analysis).toBeUndefined()
+      host.present = true
+      try refreshSafariCopilot
+      expect((try copilot.get()).hasActiveTab).toBe(true)
+      expect(shelf.snapshot().analysis).toBeUndefined()
     }
   })
 })
