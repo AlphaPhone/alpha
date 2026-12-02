@@ -339,6 +339,27 @@ pure def readBack(s: Channel, named: int): Channel =
   else { ...s, stage: Abandoned, pointer: named, floor: if (named > s.floor) named else s.floor }
 ```
 
+### A previously moved launcher manifest can be confirmed without writing it again once the exact public manifest and retained APK are read back
+
+A protected run whose first read saw an older release keeps its history. If the
+same manifest and APK are now served and no higher release is retained, the
+release owner can finish that run by reading the channel. A run saves its authorized move before writing the pointer, so the same
+read-only confirmation can recover an interrupted write. The recorded move
+or its authorized attempt must belong to this candidate.
+
+```quint
+pure def canBeginPointerMove(s: Channel, present: bool, unchanged: bool): bool =
+  canMovePointer(s, present, unchanged)
+
+pure def beginPointerMove(s: Channel, present: bool, unchanged: bool): Channel = s
+
+pure def canConfirmPublication(s: Channel, priorMove: bool, exact: bool): bool =
+  s.stage == Verified and priorMove and exact and s.apkVerified and s.number > s.floor and s.number > s.pointer
+
+pure def confirmPublication(s: Channel, priorMove: bool, exact: bool): Channel =
+  { ...s, stage: Published, pointer: s.number, pointerRead: true }
+```
+
 ### The manifest names a version only once its APK was verified
 
 ```quint

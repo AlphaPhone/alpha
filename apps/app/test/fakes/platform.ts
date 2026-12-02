@@ -1,9 +1,11 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"; spec/app/platform/index.md, "Story: Be told when to try again"; spec/app/platform/feed.md, "Story: Follow what my agent does on my screen"
-import { type Faked, rejection } from "./phone.ts";
+import { type Faked, type UnavailableListener, rejection } from "./phone.ts";
 import { type Route, feed } from "./routes.ts";
 
 /** What the fake agent holds for the platform's journeys: the live events it publishes, and who is listening. */
 export interface PlatformScene {
+  /** A native listener Capacitor will not register: not dispatched (null callback id) or rejected on its callback. */
+  unavailableListener?: UnavailableListener;
   /** The open feeds of the agent's events, each with the topic and screen it was opened for. */
   readonly listening: Set<{ readonly topic: string; readonly clientId: string | null; readonly send: (data: unknown) => void }>;
   /** What the earlier Alpha kept in its connection plugin's encrypted slots, by slot. */

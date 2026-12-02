@@ -11550,6 +11550,11 @@
         "a120e20051dd",
         "dc2aeb641b23"
       ],
+      "Story: Qualify and publish a release / A previously moved launcher manifest can be confirmed without writing it again once the exact public manifest and retained APK are read back": [
+        "df95086d101a",
+        "99cfc679f8c0",
+        "e6e5eb0598b9"
+      ],
       "Story: Qualify and publish a release / The manifest names a version only once its APK was verified": [
         "e3b0c44298fc",
         "1bf93f7bde81",
@@ -22644,7 +22649,7 @@
         "ab393a561b75"
       ],
       "Story: Check for updates / Alpha checks on its own only while on screen, when a check is due, and never during another check or an install": [
-        "e3b0c44298fc",
+        "8acf33a4334f",
         "08328e41e069",
         "4f63fd0e96f0"
       ],
@@ -22769,7 +22774,7 @@
         "89025b1a686e"
       ],
       "Story: Allow automatic updates / Android's install permission is unsupported, required, starting or supported": [
-        "858b81228593",
+        "c8e0b9bcbc5f",
         "b2ef1eadd10d",
         "ab393a561b75"
       ],
@@ -22854,7 +22859,7 @@
         "87746431818c"
       ],
       "Story: Open Alpha while an update is pending / While an update is pending or the page holds, Android's activation is read again every second": [
-        "b52fe33ea4a2",
+        "2ad599d54d3f",
         "29d1cd1e1e93",
         "1c959e1e964c"
       ],
