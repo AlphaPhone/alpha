@@ -30,9 +30,9 @@ import {
 } from "@repo/ui";
 import type { SlackConversationView, SlackDraftView, SlackMessageView, SlackScreenEvent, SlackSection } from "@elizaos/plugin-slack-client";
 import type { ManagedRuntime } from "effect";
-import { Bell, BellOff, Hash, LogOut, MessageSquare, Plus, SquarePen } from "lucide-react";
+import { Bell, BellOff, Ellipsis, Hash, LogOut, MessageSquare, Plus, SquarePen } from "lucide-react";
 import { useMemo, useState, useSyncExternalStore } from "react";
-import { backButton } from "../messaging/back.tsx";
+import { backButton, messagingComposerClearance } from "../messaging/back.tsx";
 import { SlackDesk, type SlackShown, sectionCounts } from "./desk.vibe";
 
 /** The runtime the Slack screen reads: the Slack desk Alpha keeps from launch. */
@@ -45,13 +45,30 @@ export interface SlackScreenProps {
 
 type Desk = SlackDesk.Shape;
 
-const SECTION_TABS: ReadonlyArray<{ readonly value: SlackSection; readonly label: string }> = [
-  { value: "SlackAllSection", label: "All" },
-  { value: "SlackUnreadSection", label: "Unread" },
-  { value: "SlackMentionsSection", label: "Mentions" },
-  { value: "SlackChannelsSection", label: "Channels" },
-  { value: "SlackDirectSection", label: "DMs" },
+const SECTION_TABS: ReadonlyArray<{ readonly value: SlackSection; readonly label: string; readonly counted: boolean }> = [
+  { value: "SlackAllSection", label: "All", counted: false },
+  { value: "SlackUnreadSection", label: "Unread", counted: true },
+  { value: "SlackMentionsSection", label: "Mentions", counted: true },
+  { value: "SlackChannelsSection", label: "Channels", counted: false },
+  { value: "SlackDirectSection", label: "DMs", counted: false },
 ];
+
+const SLACK_REACTION_CODES: Readonly<Record<string, string>> = {
+  "👍": "+1",
+  "❤️": "heart",
+  "😂": "joy",
+  "🔥": "fire",
+  "👀": "eyes",
+};
+
+const SLACK_REACTION_GLYPHS: Readonly<Record<string, string>> = {
+  "+1": "👍",
+  thumbsup: "👍",
+  heart: "❤️",
+  joy: "😂",
+  fire: "🔥",
+  eyes: "👀",
+};
 
 const kinds: Readonly<Record<SlackConversationView["kind"], ConversationKind>> = {
   channel: "channel-public", private: "channel-private", direct: "direct", group: "group",
@@ -88,7 +105,6 @@ function Connect({ runtime, shown, onBack }: { runtime: SlackRuntime; shown: Sla
       <AuthStepFrame
         platform="Slack"
         title={shown.accounts.length > 0 ? "Add workspace" : "Connect Slack"}
-        accountNotice="Your agent keeps this sign-in"
         error={unconfigured ? "Slack sign-in isn’t set up on this phone." : shown.trouble}
         primaryAction={{
           label: shown.joining ? "Waiting for Slack" : "Connect workspace",
@@ -173,7 +189,11 @@ function Timeline({ runtime, desk, messages, isThread, onEdit }: { runtime: Slac
         const previous = index > 0 ? ordered[index - 1] : undefined;
         const thread = desk.numberOf("thread", message.ts);
         const opens: SlackScreenEvent = { type: "openThread", thread };
-        const thumbs = message.reactions.find((reaction) => reaction.name === "+1" || reaction.name === "thumbsup");
+        const reactWith = (emoji: string) => {
+          const name = SLACK_REACTION_CODES[emoji] ?? emoji;
+          const existing = message.reactions.find((reaction) => reaction.name === name || (name === "+1" && reaction.name === "thumbsup"));
+          run(runtime, (d) => d.react(message.ts, existing?.name ?? name, !(existing?.mine ?? false)));
+        };
         return (
           <MessageItem
             key={message.ts}
@@ -185,7 +205,7 @@ function Timeline({ runtime, desk, messages, isThread, onEdit }: { runtime: Slac
             body={message.text}
             edited={message.edited}
             onReply={!isThread && desk.can(opens) ? () => run(runtime, (d) => d.act(opens)) : undefined}
-            onReact={() => run(runtime, (d) => d.react(message.ts, thumbs?.name ?? "+1", !(thumbs?.mine ?? false)))}
+            onReact={reactWith}
             onEdit={message.own ? () => onEdit(message) : undefined}
             onDelete={message.own ? () => setRemoving(message.ts) : undefined}
             thread={!isThread && message.replyCount > 0 && desk.can(opens)
@@ -193,12 +213,8 @@ function Timeline({ runtime, desk, messages, isThread, onEdit }: { runtime: Slac
               : undefined}
             reactions={message.reactions.length > 0 ? (
               <ReactionBar
-                reactions={message.reactions.map((reaction) => ({ emoji: reaction.name, count: reaction.count, reacted: reaction.mine, label: reaction.name }))}
-                onToggle={(emoji) => {
-                  if (typeof emoji !== "string") return;
-                  const mine = message.reactions.find((reaction) => reaction.name === emoji)?.mine ?? false;
-                  run(runtime, (d) => d.react(message.ts, emoji, !mine));
-                }}
+                reactions={message.reactions.map((reaction) => ({ emoji: SLACK_REACTION_GLYPHS[reaction.name] ?? reaction.name, count: reaction.count, reacted: reaction.mine, label: reaction.name }))}
+                onToggle={reactWith}
               />
             ) : undefined}
           />
@@ -234,20 +250,23 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
   const closing: SlackScreenEvent = isThread ? { type: "closeThread" } : { type: "closeConversation" };
   const sendable = draft.trim() !== "" && (editing !== undefined || desk.can({ type: "send" }));
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
+    <div className="flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground">
       <AppHeader
         title={isThread ? `Thread · ${title}` : title}
         leading={desk.can(closing) ? backButton(() => { setEditing(undefined); run(runtime, (d) => d.act(closing)); }, isThread ? "Back to channel" : "Back to conversations") : undefined}
       >
         {!isThread && open !== undefined ? (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={open.muted ? "Unmute conversation" : "Mute conversation"}
-            onClick={() => run(runtime, (d) => d.mute(open.id, !open.muted))}
-          >
-            {open.muted ? <BellOff /> : <Bell />}
-          </Button>
+          <Menu>
+            <MenuTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label="Conversation options"><Ellipsis /></Button>
+            </MenuTrigger>
+            <MenuContent>
+              <MenuItem onSelect={() => run(runtime, (d) => d.mute(open.id, !open.muted))}>
+                {open.muted ? <Bell aria-hidden /> : <BellOff aria-hidden />}
+                <span>{open.muted ? "Unmute conversation" : "Mute conversation"}</span>
+              </MenuItem>
+            </MenuContent>
+          </Menu>
         ) : null}
       </AppHeader>
       <main className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
@@ -270,7 +289,7 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
         )}
       </main>
       <ChatComposer
-        className="pb-24"
+        className={messagingComposerClearance}
         targetAvatar={{ name: title }}
         value={draft}
         placeholder={isThread ? "Reply…" : `Message ${title}`}
@@ -311,21 +330,19 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
       title={account?.teamName ?? "Slack"}
       leading={backButton(onBack)}
       actions={(
-        <div className="flex items-center gap-1">
-          <Button variant="ghost" size="icon" aria-label="New message" disabled={account === undefined} onClick={() => setWriting(true)}><SquarePen /></Button>
-          <Menu>
-            <MenuTrigger asChild>
-              <Button variant="ghost" size="icon" aria-label="Slack options"><Plus /></Button>
-            </MenuTrigger>
-            <MenuContent>
-              <MenuItem onSelect={() => setSwitching(true)}><Hash aria-hidden /><span>Workspaces</span></MenuItem>
-              <MenuItem disabled={shown.joining || shown.signIn !== "available"} onSelect={() => run(runtime, (d) => d.connect())}><Plus aria-hidden /><span>Add workspace</span></MenuItem>
-              {account ? (
-                <MenuItem destructive onSelect={() => setLeaving(account.accountId)}><LogOut aria-hidden /><span>Sign out {account.teamName}</span></MenuItem>
-              ) : null}
-            </MenuContent>
-          </Menu>
-        </div>
+        <Menu>
+          <MenuTrigger asChild>
+            <Button variant="ghost" size="icon" aria-label="Slack options"><Ellipsis /></Button>
+          </MenuTrigger>
+          <MenuContent>
+            <MenuItem disabled={account === undefined} onSelect={() => setWriting(true)}><SquarePen aria-hidden /><span>New message</span></MenuItem>
+            <MenuItem onSelect={() => setSwitching(true)}><Hash aria-hidden /><span>Workspaces</span></MenuItem>
+            <MenuItem disabled={shown.joining || shown.signIn !== "available"} onSelect={() => run(runtime, (d) => d.connect())}><Plus aria-hidden /><span>Add workspace</span></MenuItem>
+            {account ? (
+              <MenuItem destructive onSelect={() => setLeaving(account.accountId)}><LogOut aria-hidden /><span>Sign out {account.teamName}</span></MenuItem>
+            ) : null}
+          </MenuContent>
+        </Menu>
       )}
     >
       {shown.trouble ? <Banner variant="destructive">{shown.trouble}</Banner> : null}
@@ -350,13 +367,23 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
           if (desk.can(event)) run(runtime, (d) => d.act(event));
         }}
       >
-        <TabsList aria-label="Slack sections">
-          {SECTION_TABS.map((tab) => (
-            <TabsTrigger key={tab.value} value={tab.value}>
-              {tab.label}
-              {counts[tab.value] > 0 ? <span className="ml-1 tabular-nums text-muted-foreground">{counts[tab.value]}</span> : null}
-            </TabsTrigger>
-          ))}
+        <TabsList aria-label="Slack sections" className="max-w-full flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {SECTION_TABS.map((tab) => {
+            const showCount = tab.counted && counts[tab.value] > 0;
+            return (
+              <TabsTrigger
+                key={tab.value}
+                value={tab.value}
+                className="flex-none shrink-0 whitespace-nowrap px-3.5"
+                onClick={(event) => {
+                  event.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+                }}
+              >
+                {tab.label}
+                {showCount ? <span className="ml-1 tabular-nums opacity-75">{counts[tab.value]}</span> : null}
+              </TabsTrigger>
+            );
+          })}
         </TabsList>
       </Tabs>
       {screen.listing && shown.conversations.length === 0 ? (

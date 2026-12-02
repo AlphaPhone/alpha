@@ -156,6 +156,11 @@ export effect function deleteAlarmWithUndo(id: number): boolean!!(Alarms.Machine
   }))
   if (deleted === undefined) return false
   if (deleted.previousId > 0) try withdraw(undoArea, deleted.previousId)
+  const stillHidden = effect {
+    const state = try machine.get()
+    return state.hasHidden && state.hidden.id === id
+  }
+  if (!(try stillHidden)) return true
   const store = try KeyValueStore.KeyValueStore
   const undo = Semaphore.withPermit(alarmStateLock, Effect.uninterruptible(effect {
     const state = try machine.get()
@@ -170,6 +175,7 @@ export effect function deleteAlarmWithUndo(id: number): boolean!!(Alarms.Machine
   const label = deleted.label
   const message = label !== "" ? `Deleted “${label}”` : "Alarm deleted"
   try offer(message, undoArea, id, undo)
+  if (!(try stillHidden)) try withdraw(undoArea, id)
   return true
 }
 
@@ -310,15 +316,15 @@ const withdrawCommitted = started(effect {
   const machine = try Alarms.Machine
   let hiddenId = 0
   try Stream.runForEach(machine.changes, effect (state) => {
-    if (state.hasHidden) {
-      hiddenId = state.hidden.id
+    const nextHidden = state.hasHidden ? state.hidden.id : 0
+    if (hiddenId > 0 && hiddenId !== nextHidden) {
+      const previous = hiddenId
+      hiddenId = nextHidden
+      const live = try machine.get()
+      if (!live.hasHidden || live.hidden.id !== previous) try withdraw(undoArea, previous)
       return
     }
-    if (hiddenId > 0) {
-      const id = hiddenId
-      hiddenId = 0
-      try withdraw(undoArea, id)
-    }
+    hiddenId = nextHidden
   })
 }, "withdrawing Clock deletion Undo toast")
 

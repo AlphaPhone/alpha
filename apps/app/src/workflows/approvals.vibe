@@ -237,19 +237,28 @@ effect function checked(ticket: number, runId: number, digest: number, owner: nu
     answered, expires: found?.expiresAt ?? 0, now: untimed }
 }
 
-effect function postApprovalNotice(digest: number): void!!(Toasts.Machine | Said) {
+effect function noticeStillWanted(runId: number, digest: number): boolean!!Model.Machine {
+  const state = try (try Model.Machine).get()
+  return state.noticed && state.runId === runId && state.digest === digest
+}
+
+effect function postApprovalNotice(runId: number, digest: number): void!!(Model.Machine | Toasts.Machine | Said) {
   if (digest <= 0) return
+  if (!(try noticeStillWanted(runId, digest))) return
   try keepNotice("A workflow run is waiting for your approval.", approvalNoticeArea, digest)
+  if (!(try noticeStillWanted(runId, digest))) try dropApprovalNotice(digest)
 }
 
 effect function dropApprovalNotice(digest: number): void!!(Toasts.Machine | Said) {
   if (digest <= 0) return
   const toasts = try Toasts.Machine
   const said = try Said
-  said.kept.delete(nameOf(approvalNoticeArea, digest))
-  if (Toasts.canDismiss(try toasts.get(), approvalNoticeArea, digest)) {
-    try ignore(toasts.send({ type: "dismiss", area: approvalNoticeArea, about: digest }))
-  }
+  try said.turn.withPermits(1)(effect {
+    said.kept.delete(nameOf(approvalNoticeArea, digest))
+    if (Toasts.canDismiss(try toasts.get(), approvalNoticeArea, digest)) {
+      try ignore(toasts.send({ type: "dismiss", area: approvalNoticeArea, about: digest }))
+    }
+  })
 }
 
 effect function notice(runId: number, digest: number): void!!Needs {
@@ -279,11 +288,11 @@ function carry(fx: Out): Job<Event, DeviceNeeds, []> {
     when { tag: "ReadApproval", let ticket, let runId, let digest, let owner }: answer("approval receipt",
       checked(ticket, runId, digest, owner), { type: "approvalRead", ticket, ok: false, owner, waiting: false, answered: "Unanswered", expires: 0, now: untimed });
     when { tag: "SendDeviceDecision", let number, let runNumber, let approved }: answer("device decision", decidedDevice(number, runNumber, approved), { type: "deviceAnswered", number, acknowledged: false });
-    when { tag: "WantNotice", let runId, let digest }: run(`offer approval ${digest}`, effect {
-      try postApprovalNotice(digest)
+    when { tag: "WantNotice", let runId, let digest }: run(`approval notice ${digest}`, effect {
+      try postApprovalNotice(runId, digest)
       try notice(runId, digest)
     });
-    when { tag: "DropNotice", let digest }: run(`withdraw approval ${digest}`, effect {
+    when { tag: "DropNotice", let digest }: run(`approval notice ${digest}`, effect {
       try dropApprovalNotice(digest)
       try withdrawApprovalNotice(digest)
     });

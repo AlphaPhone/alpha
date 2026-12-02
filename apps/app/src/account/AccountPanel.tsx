@@ -1,6 +1,7 @@
 // spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/session.md, "Story: Sign out"; spec/app/account/session.md, "Story: Renew my sign-in"
 import { Banner, Button, Card, CardTitle, ConfirmDialog, Spinner, StatusDot, Tabs, TabsContent, TabsList, TabsTrigger } from "@repo/ui";
 import { Cpu } from "lucide-react";
+import { useRef } from "react";
 import { renewOffered, type Trouble as SessionTrouble } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
@@ -65,6 +66,7 @@ export function AccountPanel({
   const session = useAccountTimed(runtime, useSession);
   const signIn = useAccountTimed(runtime, useSignIn);
   const shelf = useAccountShelf(runtime);
+  const tabsListRef = useRef<HTMLDivElement | null>(null);
 
   const sesState = session.state;
   const sigState = signIn.state;
@@ -125,7 +127,13 @@ export function AccountPanel({
         <Tabs
           defaultValue={onIOS ? "provider" : "overview"}
           className={onIOS ? "gap-2.5" : "space-y-3"}
-          onValueChange={(tab) => { if (tab === "billing") runtime.runFork(openBillingOffers()); }}
+          onValueChange={(next) => {
+            if (!onIOS) {
+              tabsListRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
+                ?.scrollIntoView?.({ block: "nearest", inline: "nearest", container: "nearest" } as ScrollIntoViewOptions);
+            }
+            if (next === "billing") runtime.runFork(openBillingOffers());
+          }}
         >
           {onIOS ? (
             <TabsList className="grid w-full grid-cols-4">
@@ -135,11 +143,11 @@ export function AccountPanel({
               <TabsTrigger value="google" className="px-2">Google</TabsTrigger>
             </TabsList>
           ) : (
-            <TabsList className="grid w-full grid-cols-4">
-              <TabsTrigger value="overview">Overview</TabsTrigger>
-              <TabsTrigger value="billing">Billing</TabsTrigger>
-              <TabsTrigger value="provider">AI</TabsTrigger>
-              <TabsTrigger value="google">Google</TabsTrigger>
+            <TabsList ref={tabsListRef} aria-label="Account sections" className="w-full flex-nowrap touch-pan-x overflow-x-auto [scrollbar-width:none]">
+              <TabsTrigger value="overview" data-tab="overview" className="flex-auto shrink-0 px-3 whitespace-nowrap">Overview</TabsTrigger>
+              <TabsTrigger value="billing" data-tab="billing" className="flex-auto shrink-0 px-3 whitespace-nowrap">Billing</TabsTrigger>
+              <TabsTrigger value="provider" data-tab="provider" className="flex-auto shrink-0 px-3 whitespace-nowrap">AI</TabsTrigger>
+              <TabsTrigger value="google" data-tab="google" className="flex-auto shrink-0 px-3 whitespace-nowrap">Google</TabsTrigger>
             </TabsList>
           )}
 

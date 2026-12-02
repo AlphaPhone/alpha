@@ -33,12 +33,13 @@ cleanup() {
   exit "$result"
 }
 trap cleanup EXIT
+printf 'Bake instance %s, input disk %s, source snapshot ID %s\n' "$name" "$input" "$snapshot_id"
 gcloud compute disks create "$input" "${where[@]}" --source-snapshot="$snapshot" --type=pd-balanced \
   --labels="alpha-pixel-bake=$bake_token"
 test "$(gcloud compute disks describe "$input" "${where[@]}" --format='value(sourceSnapshotId)')" = "$snapshot_id"
 gcloud compute instances create "$name" "${where[@]}" --machine-type=n2-highmem-32 \
   --image-project=ubuntu-os-cloud --image="$ubuntu" --boot-disk-size=1500GB --boot-disk-type=pd-balanced \
-  --disk="name=$input,device-name=pixel-input,mode=ro,auto-delete=yes" \
+  --disk="name=$input,device-name=pixel-input,mode=ro,auto-delete=no" \
   --subnet="$subnet" --no-service-account --no-scopes --shielded-secure-boot \
   --no-restart-on-failure --max-run-duration=12h --instance-termination-action=DELETE \
   --labels="alpha-pixel-bake=$bake_token" \

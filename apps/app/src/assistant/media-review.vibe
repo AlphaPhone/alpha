@@ -30,7 +30,7 @@ import { Device, registered } from "../platform/index.vibe"
 import { nativeReadingAvailable } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
 import { Telephony } from "../platform/index.vibe"
-import { Talk } from "./talk.vibe"
+import { Talk, keepUpTo } from "./talk.vibe"
 import { navigateFilesForReply, opensAtOnce } from "./views.vibe"
 
 /** Area-owned equipment and approved executors. The resident protocol never receives a media bridge handle. */
@@ -1449,21 +1449,6 @@ function makeSpokenReview(deps: {
   }
 }
 
-/** Advance `chats.messages` to cover a message newly numbered and appended onto `pageTicket`. */
-effect function keepAppendedMessage(conversation: number, pageTicket: number, number: number): void!!Chats {
-  const chats = try Chats
-  for (let tries = 0; tries < 4; tries++) {
-    const live = try chats.get()
-    if (live.chosen !== conversation || live.page.ticket !== pageTicket || number <= live.messages) return
-    const kept = effect {
-      try chats.send({ type: "kept", messages: number - live.messages }, (now) =>
-        now.chosen === conversation && now.page.ticket === pageTicket && now.messages === live.messages)
-      return true
-    } catch () => false
-    if (kept) return
-  }
-}
-
 export const mediaReview = Layer.effect(MediaReview, effect {
   const {
     runtime, executors, device, telephony, shell, layers, preferences, sameSms, voicemailTarget, lock, isLatest, scopes, pinnedFiles,
@@ -1615,9 +1600,9 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         if (response === undefined || !sameReadOrigin(response.reply, origin) || response.reply.messageId === origin.inReplyTo) return undefined
         if (!(try current(session))) return read.said
         const { messageId, text } = response.reply
-        const number = board.messageNumber(messageId)
+        board.messageNumber(messageId)
         board.append(pageTicket, card.conversation, { id: messageId, mine: false, text })
-        provide Chats = chats { try keepAppendedMessage(card.conversation, pageTicket, number) }
+        provide Chats = chats { try keepUpTo(board, 0, (now) => now.chosen === card.conversation && now.page.ticket === pageTicket) }
         return read.said
       }
       effect function canStage(session: Session): boolean!! {

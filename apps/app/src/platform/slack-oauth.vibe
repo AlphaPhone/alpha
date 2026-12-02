@@ -1,15 +1,36 @@
 // spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
+// spec/app/slack/index.md, "The web return offers to reopen Alpha without carrying the sign-in"
 module host {
   import { native } from "./device.vibe"
   import { plugin } from "./capacitor.ts"
 
+  interface SlackBrowser {
+    authorize(options: { url: string }): Promise<unknown>
+    cancel(options: { state: string }): Promise<void>
+  }
+
+  function browser(): SlackBrowser {
+    return plugin<SlackBrowser>("AlphaSlackOAuth")
+  }
+
   /** Slack's consent in the phone's own browser, through `AlphaSlackOAuth`, which returns the state and code Slack sent back. A page that is no phone has none. */
   export async function authorize(url: string): Promise<unknown> {
     if (!native()) return undefined
-    return plugin<{ authorize(options: { url: string }): Promise<unknown> }>("AlphaSlackOAuth").authorize({ url })
+    return browser().authorize({ url })
+  }
+
+  export async function cancel(state: string): Promise<void> {
+    if (native()) await browser().cancel({ state })
+  }
+
+  export function clearCallbackAddress(): void {
+    window.history.replaceState(window.history.state, "", window.location.pathname)
   }
 }
-import { authorize } from host
+import { authorize, cancel, clearCallbackAddress } from host
+
+/** Removes the Slack return query and fragment from the current browser history entry. */
+export const clearSlackBrowserReturn = sync(clearCallbackAddress)
 
 /** What the phone's browser returned from Slack's consent: the state the sign-in named, and its code, or the error Slack gave. */
 schema SlackReturn { readonly state: string; readonly code: string; readonly error: string }
@@ -19,6 +40,11 @@ export effect function authorizeSlack(url: string) {
   const result = try tryPromise(() => authorize(url))
   if (result === undefined) throw new SlackConsentUnavailable()
   return try Schema.decodeUnknownEffect(SlackReturn)(result)
+}
+
+/** Retires the native browser request with the state of the canceled sign-in. */
+export effect function cancelSlackAuthorization(state: string) {
+  try tryPromise(() => cancel(state))
 }
 
 /** This page has no browser of its own to take Slack's consent in. */

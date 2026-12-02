@@ -4,11 +4,11 @@ import {
   type SlackAccountView, type SlackAgent, type SlackConversationView, type SlackDraftView, type SlackMessageView, type SlackScreen, type SlackScreenEffect,
   type SlackScreenEvent, type SlackSearchPage, type SlackSection, type SlackSectionName, type SlackSendOutcome, type SlackUserView,
 } from "@elizaos/plugin-slack-client"
-import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { retiredSlackSignIn, slackHandsBack, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
+import { Machine as Shell, canOpenView, showing } from "../../gen/app__shell.effect.vibe"
+import { retiredSlackSignIn, slackHandsBack, slackNoticeOpens, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, type MessagingHomeCardSnapshot } from "../messaging/bridge.vibe"
-import { Agent, Device, type MessagingSlot, Vault, agentHttp, agentOrigin, authorizeSlack } from "../platform/index.vibe"
+import { Agent, AgentNoticeTaps, Device, type MessagingSlot, type NoticeLink, Vault, agentHttp, agentOrigin, authorizeSlack, cancelSlackAuthorization } from "../platform/index.vibe"
 import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { builtSurface } from "../surface.ts"
 
@@ -135,14 +135,38 @@ function newestOf(messages: readonly SlackMessageView[]): string | undefined {
   return messages.reduce<string | undefined>((newest, message) => newest === undefined || Number(message.ts) > Number(newest) ? message.ts : newest, undefined)
 }
 
+interface SlackSignInOpening {
+  readonly ticket: number
+  browserState?: string
+}
+
+/** Owns the current screen ticket and the matching native browser request. */
+function signInOpenings() {
+  let latest: SlackSignInOpening = { ticket: 0 }
+  function advance() {
+    latest = { ticket: latest.ticket + 1 }
+    return latest
+  }
+  return {
+    begin: advance,
+    activeTicket: () => latest.ticket,
+    retire() {
+      const state = latest.browserState
+      advance()
+      return state
+    },
+  }
+}
+
 /** Open and hand back consent only while the phone is waiting for this ticket. */
-effect function signIn(client: SlackAgent, ticket: number, activeTicket: () => number) {
+effect function signIn(client: SlackAgent, opening: SlackSignInOpening, activeTicket: () => number) {
   const surface = builtSurface()
   const standalone = surface.mode === "app" && surface.view === "Slack"
   const started = try client.startSignIn(standalone ? { redirect: "standalone" } : undefined)
-  if (ticket !== activeTicket()) return undefined
+  if (opening.ticket !== activeTicket()) return undefined
+  opening.browserState = started.state
   const returned = try authorizeSlack(started.authorizeUrl)
-  if (!slackHandsBack(ticket, activeTicket(), started.state, returned.state, returned.code)) return undefined
+  if (!slackHandsBack(opening.ticket, activeTicket(), started.state, returned.state, returned.code)) return undefined
   return try client.finishSignIn(returned.code, returned.state)
 }
 
@@ -185,7 +209,7 @@ const made = effect {
   const threads = numbering()
   let seen = 0
   let looked = false
-  let attempt = 0
+  const signIns = signInOpenings()
 
   const accountOf = (workspace: number) => workspaces.id(workspace)
   const shownAccount = (): SlackAccountView | undefined => {
@@ -302,11 +326,10 @@ const made = effect {
   // spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
   effect function connect(): void!! {
     if (shown.get().joining) return
-    attempt += 1
-    const mine = attempt
+    const mine = signIns.begin()
     try show({ joining: true, trouble: undefined })
-    const account = signIn(client, mine, () => attempt) catch () => undefined
-    if (mine !== attempt) return
+    const account = signIn(client, mine, signIns.activeTicket) catch () => undefined
+    if (mine.ticket !== signIns.activeTicket()) return
     try show({ joining: false, trouble: account === undefined ? "Slack sign-in did not finish." : undefined })
     if (account !== undefined) try reload()
   }
@@ -321,9 +344,9 @@ const made = effect {
     const first = !looked
     looked = true
     seen = slackSeenThrough(seen, page.sequence)
-    if (first) return
     const kinds = new Set(page.events.map((event) => event.kind))
     if (kinds.has("accounts") || kinds.has("draft") || kinds.has("counts")) try reload()
+    if (first) return
     const here = account === undefined ? [] : page.events.filter((event) => event.accountId === account.accountId)
     if (here.some((event) => event.kind === "message" || event.kind === "counts") && slackScreenEnabled(shown.get().screen, { type: "refresh" })) try carry(try sent({ type: "refresh" }))
     if (here.some((event) => event.kind === "message" && event.channel === channel)) try reread()
@@ -347,8 +370,10 @@ const made = effect {
     accountShown: shownAccount,
     connect,
     effect stopJoining() {
-      attempt += 1
+      if (!shown.get().joining) return
+      const state = signIns.retire()
       try show({ joining: false })
+      if (state !== undefined) cancelSlackAuthorization(state) catch () => undefined
     },
     effect signOut(accountId) {
       client.signOut(accountId) catch () => false
@@ -482,6 +507,43 @@ const telling = started(effect {
   }))
 }, "telling what Slack shows")
 
+// spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
+/** Show what the Slack notice the owner tapped is about, as the owner would open it. */
+effect function openNotice(desk: SlackDesk.Shape, link: Extract<NoticeLink, { readonly app: "Slack" }>): void!! {
+  const holds = () => link.kind === "conversation" && desk.shown.get().accounts.some((account) => account.accountId === link.workspace)
+  if (desk.shown.get().signIn === "unknown" || link.kind === "draft" || !holds()) try desk.reload()
+  const opens = slackNoticeOpens(holds(), link.kind === "conversation", link.kind === "conversation" && link.thread !== undefined)
+  if (opens === "SlackOpensList" || link.kind === "draft") {
+    const closing = { type: "closeConversation" } as const
+    if (desk.can(closing)) try desk.act(closing)
+    return
+  }
+  const steps: readonly SlackScreenEvent[] = [
+    { type: "closeConversation" },
+    { type: "chooseWorkspace", workspace: desk.numberOf("workspace", link.workspace) },
+    { type: "openConversation", channel: desk.numberOf("channel", link.channel) },
+    ...(link.thread === undefined ? [] : [{ type: "openThread", thread: desk.numberOf("thread", link.thread) } as const]),
+  ]
+  for (const step of steps) if (desk.can(step)) try desk.act(step)
+}
+
+/** A tap on the agent's Slack notice opens Slack on what it is about, once. */
+const opening = started(effect {
+  const taps = try AgentNoticeTaps
+  const desk = try SlackDesk
+  const shell = try Shell
+  try Stream.runForEach(taps.changed, effect () => {
+    const tap = try taps.pending()
+    if (tap === undefined || tap.link.app !== "Slack") return
+    const state = try shell.get()
+    if (canOpenView(state, "Slack")) {
+      shell.send({ type: "openView", view: "Slack" }) catch () => undefined
+    } else if (!showing(state, "Slack")) return
+    try openNotice(desk, tap.link)
+    try taps.consume(tap.token)
+  })
+}, "opening Slack notices")
+
 /** Slack's own step back: a thread closes first, then a conversation, then a search. */
 export const slackBack = effect {
   const desk = try SlackDesk
@@ -494,4 +556,4 @@ export const slackBack = effect {
 }
 
 /** The Slack desk, kept from launch: Home's card and badge read its counts, and the Slack screen shows it. */
-export const slackResident = together(desk, reading, watching, telling)
+export const slackResident = together(desk, reading, watching, telling, opening)

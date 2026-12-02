@@ -119,15 +119,21 @@ export function InboxListScreen({
   const emptyState = state === "empty" ? emptyIn[folder] : state === "signedOut" && searching ? "searchPrompt" : state;
   const compose = onCompose ?? (state === "signedOut" ? onStateAction : undefined);
   const hasAccount = account !== undefined;
+  const hasOptions = hasAccount || Boolean(onStartSelection || onFinishSelection || onRefresh || loading);
   const actions = (
     <>
-      {onRefresh || loading ? <Button variant="ghost" size="icon" aria-label="Refresh" loading={loading} disabled={!onRefresh} onClick={onRefresh}><RotateCw aria-hidden className="size-5" /></Button> : null}
       <Button variant="ghost" size="icon" aria-label="Search email" disabled={!onOpenSearch} onClick={onOpenSearch} ref={attachSearchButton}><Search aria-hidden className="size-5" /></Button>
       <Button variant="ghost" size="icon" aria-label="Compose" disabled={!compose} onClick={compose}><Plus aria-hidden className="size-5" /></Button>
-      {hasAccount || onStartSelection || onFinishSelection ? (
+      {hasOptions ? (
         <Menu>
           <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Mail options"><Ellipsis aria-hidden /></Button></MenuTrigger>
           <MenuContent className="min-w-52">
+            {onRefresh || loading ? (
+              <MenuItem disabled={!onRefresh} aria-busy={loading || undefined} onSelect={onRefresh}>
+                <RotateCw aria-hidden className={cn("size-5.5", loading && "motion-safe:animate-spin")} />
+                Refresh
+              </MenuItem>
+            ) : null}
             <MenuItem disabled={!onStartSelection && !onFinishSelection} onSelect={onFinishSelection ?? onStartSelection}><Check aria-hidden className="size-5.5" />{onFinishSelection ? "Finish selection" : folder === "drafts" ? "Select drafts" : "Select emails"}</MenuItem>
             {onFinishSelection ? (
               <>

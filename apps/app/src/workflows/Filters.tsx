@@ -1,6 +1,6 @@
 // spec/app/workflows/list.md, "Filter choices are made on a sheet and take effect together, on Done"
 import { Button, RadioGroup, RadioGroupItem, Sheet, SheetContent } from "@repo/ui";
-import { Check, RotateCw, X } from "lucide-react";
+import { Check, RotateCw } from "lucide-react";
 import type { Event, KindFilter, Listing, StatusFilter } from "../../gen/app__workflows__list.ts";
 
 export const kinds = {
@@ -35,13 +35,11 @@ export function Filters({ listing, can, send, refresh, restoreFocus }: FiltersPr
   const availableStatuses = entries(statuses).filter(([status]) => status !== "Removed" || listing.owner > 0);
   return (
     <Sheet open={listing.sheet} onOpenChange={(open) => { if (!open && can(dismiss)) send(dismiss); }}>
-      <SheetContent title="Filter workflows" overlayClassName="bg-foreground/28 dark:bg-background/28"
-        className="inset-x-3 bottom-3 max-h-[calc(100dvh-2rem)] before:hidden max-w-100 rounded-panel bg-background px-6 pt-5 pb-6 text-foreground shadow-none [&>div:first-child]:min-h-11 [&>div:first-child]:items-center [&>div:last-child]:mt-1 [&_h2]:mr-14 [&_h2]:pt-0 [&_h2]:font-sans [&_h2]:text-xl [&_h2]:leading-row [&_h2]:font-semibold"
+      <SheetContent title="Filter workflows" closeLabel="Close filters" overlayClassName="bg-foreground/28 dark:bg-background/28"
+        className="inset-x-3 bottom-3 max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_2rem)] before:hidden max-w-100 rounded-panel bg-background px-6 pt-5 pb-6 text-foreground shadow-none [&>div:first-child]:min-h-11 [&>div:first-child]:items-center [&>div:last-child]:mt-1 [&>div:first-child>h2]:pt-0 [&>div:first-child>h2]:font-sans [&>div:first-child>h2]:text-xl [&>div:first-child>h2]:leading-row [&>div:first-child>h2]:font-semibold"
         onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(); }}
         actions={<Button className="h-12! rounded-full bg-foreground text-base! font-semibold text-background hover:bg-foreground/90"
           onClick={() => send({ type: "applyFilters" })} disabled={!can({ type: "applyFilters" })}>Done</Button>}>
-        <Button variant="ghost" size="icon" className="absolute top-5 right-6 rounded-full" aria-label="Close filters"
-          onClick={() => send(dismiss)}><X aria-hidden /></Button>
         <fieldset className="flex flex-col pt-2">
           <legend className="float-left mb-2 w-full text-label leading-chat font-semibold text-muted-foreground">Type</legend>
           <RadioGroup aria-label="Type" orientation="vertical" loop value={listing.pickedKind} onValueChange={(value) => {

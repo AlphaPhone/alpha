@@ -1,42 +1,10 @@
-// spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
+// spec/app/slack/index.md, "Android brings the owner back to the Slack surface that opened consent"
 package ai.alphacompute.alphaphone;
 
-import ai.alphacompute.alphaphone.slack.AlphaSlackOAuthPlugin;
+import ai.alphacompute.alphaphone.slack.AlphaSlackCallbackActivity;
 import android.app.Activity;
-import android.content.ComponentName;
-import android.content.Intent;
-import android.os.Bundle;
 
-/**
- * Translucent, no-history trampoline receiving {@code alphaphone://slack/oauth/callback},
- * delivering the validated callback to the live {@link AlphaSlackOAuthPlugin} instance,
- * and returning focus to {@link MainActivity} without relying on singleTask alias intent delivery.
- */
-public final class AlphaSlackReturnActivity extends Activity {
- @Override protected void onCreate(Bundle savedInstanceState) {
-  super.onCreate(savedInstanceState);
-  handleCallback(getIntent());
- }
-
- @Override protected void onNewIntent(Intent intent) {
-  super.onNewIntent(intent);
-  handleCallback(intent);
- }
-
- private void handleCallback(Intent intent) {
-  AlphaSlackOAuthPlugin.deliverReturn(intent);
-  if (intent != null) {
-   intent.setData(null);
-   intent.setClipData(null);
-   intent.replaceExtras((Bundle) null);
-  }
-  Intent main = Intent.makeMainActivity(new ComponentName(this, MainActivity.class))
-      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-  try {
-   startActivity(main);
-  } catch (RuntimeException ignored) {
-  }
-  finish();
-  overridePendingTransition(0, 0);
- }
+/** The launcher can also be opened with the credential-free link on the hosted Slack help page. */
+public final class AlphaSlackReturnActivity extends AlphaSlackCallbackActivity {
+ @Override protected Class<? extends Activity> homeForOpenLink() { return MainActivity.class; }
 }

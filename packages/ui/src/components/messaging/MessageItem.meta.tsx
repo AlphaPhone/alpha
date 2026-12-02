@@ -1,4 +1,4 @@
-import { expect, fn, userEvent, within } from "storybook/test";
+import { expect, fn, screen, userEvent, within } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
 import type { MessageItemProps } from "./MessageItem.tsx";
 import { ReactionBar } from "./ReactionBar.tsx";
@@ -66,9 +66,12 @@ export const meta: ComponentMeta<MessageItemProps> = {
       onReply.mockClear();
       onReact.mockClear();
       const canvas = within(canvasElement);
-      await userEvent.click(canvas.getByRole("button", { name: "Reply" }));
-      await userEvent.click(canvas.getByRole("button", { name: "React" }));
-      await expect([onReply.mock.calls.length, onReact.mock.calls.length]).toEqual([1, 1]);
+      const trigger = canvas.getByRole("button", { name: "Message actions" });
+      await userEvent.click(trigger);
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Reply" }));
+      await userEvent.click(trigger);
+      await userEvent.click(await screen.findByRole("menuitem", { name: "React with Thumbs up" }));
+      await expect([onReply.mock.calls.length, onReact.mock.calls]).toEqual([1, [["👍"]]]);
     },
     "Bubble failed": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       onRetry.mockClear();

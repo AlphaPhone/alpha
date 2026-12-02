@@ -256,6 +256,8 @@ function located(session: number, once: boolean): Stream.Stream<Ev, never, Locat
     const time = try Time
     const screen = try Screen.Machine
     const store = try Atlas
+    const currentSession = (state: Screen.Maps) => state.link.session === session && state.link.locator !== "Nobody"
+    if (!currentSession(try screen.get())) return Stream.fromEffect(Effect.interrupt)
     try ignore(location.clear())
     const began = try time.now()
     const exact = (try location.permission()) === "precise"
@@ -302,12 +304,19 @@ function located(session: number, once: boolean): Stream.Stream<Ev, never, Locat
     const active = once
       ? (Stream.merge(Stream.take(heard, 1), Stream.fromEffect(time.until(began + findTimeoutMs) |> Effect.as(%, { type: "findTimedOut", session } satisfies Ev))) |> Stream.take(%, 1))
       : heard
-    return Stream.ensuring(active, ignore(location.clear()))
+    const retired = Stream.runHead(Stream.filter(Stream.concat(Stream.fromEffect(screen.get()), screen.changes), (state) => !currentSession(state)))
+    return Stream.ensuring(
+      Stream.merge(active, Stream.fromEffect(Effect.andThen(retired, Effect.interrupt)), { haltStrategy: "either" }),
+      effect {
+        const now = try screen.get()
+        if (now.link.locator === "Nobody" || now.link.session === session) try ignore(location.clear())
+      },
+    )
   })
 }
 
-effect function stopped(): void!!Location {
-  try ignore((try Location).clear())
+effect function stopped(): void!!(Location | Screen.Machine) {
+  if ((try (try Screen.Machine).get()).link.locator === "Nobody") try ignore((try Location).clear())
 }
 
 /** The words of the notification of guidance: where it goes and the next turn. */
@@ -326,8 +335,9 @@ effect function guided(journey: number): Ev!!(Navigation | Screen.Machine | Atla
 
 // spec/app/maps/index.md, "End stops guidance and its location and goes back to the directions"
 effect function unguided(): void!!(Location | Navigation | Screen.Machine) {
-  try ignore((try Location).clear())
-  try (try Navigation).stop((try (try Screen.Machine).get()).trip.journey)
+  const state = try (try Screen.Machine).get()
+  if (state.link.locator === "Nobody") try ignore((try Location).clear())
+  try (try Navigation).stop(state.trip.journey)
 }
 
 // spec/app/maps/index.md, "Arriving with Maps away is told once on the phone"
@@ -500,7 +510,7 @@ function carry(fx: Out): Job<Ev, Cloud | Time | Location | NetworkLocation | Nav
     when { tag: "OpenLocationSettings" }: run("settings", settingsOpened());
     when { tag: "ShowMyLocation" }: run("show", Effect.flatMap(Atlas, (store) => sync(() => store.showMe())));
     when { tag: "GuideWithScreenOff", let journey }: answer("service", guided(journey), { type: "serviceReport", journey, running: false });
-    when { tag: "StopGuidance" }: run("location", unguided());
+    when { tag: "StopGuidance" }: run("service", unguided());
     when { tag: "TellArrival", let place }: run("arrival", arrivedAway(place));
     when { tag: "KeepSaved", let saved, let change }: answer("saved", keep(saved, change), { type: "savedKept", change, ok: false });
     when { tag: "HandedOn", let place, let kind }: run("handOn", handed(place, kind));

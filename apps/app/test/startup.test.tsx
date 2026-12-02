@@ -4,6 +4,8 @@ import { TestClock } from "effect/testing";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
+import { Install, attemptsOf } from "../src/runtime/attempts.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Startup } from "../gen/app__startup.effect.vibe";
 import * as AccessGen from "../gen/app__startup__access.ts";
@@ -44,6 +46,21 @@ const startupMounts = () => [
   ...only("home", "notice"),
   at("overlay", () => Promise.resolve({ default: startupArea })),
 ];
+
+function upgradedAccount(kept: Map<string, string>, canCommit = () => true) {
+  return accountScene({ signedIn: false, preferences: () => ({
+    get: ({ key, launcherValue }: { readonly key: string; readonly launcherValue?: string }) => {
+      const settled = canCommit() && launcherValue !== undefined;
+      if (settled && !kept.has(key)) kept.set(key, launcherValue);
+      return Promise.resolve({ found: kept.has(key), value: kept.get(key) ?? null, launcherValueSettled: settled });
+    },
+    set: ({ key, value }: { readonly key: string; readonly value: string }) => {
+      kept.set(key, value);
+      return Promise.resolve({ ok: true });
+    },
+    snapshot: () => Promise.resolve({ values: Object.fromEntries(kept) }),
+  }) });
+}
 
 describe("startup", () => {
   afterEach(closeAll);
@@ -270,18 +287,7 @@ describe("startup", () => {
     for (const [key, value] of before) localStorage.setItem(key, value);
     const kept = new Map<string, string>();
     let reachable = false;
-    const owner = accountScene({ signedIn: false, preferences: () => ({
-      get: ({ key, launcherValue }: { readonly key: string; readonly launcherValue?: string }) => {
-        const settled = reachable && launcherValue !== undefined;
-        if (settled && !kept.has(key)) kept.set(key, launcherValue);
-        return Promise.resolve({ found: kept.has(key), value: kept.get(key) ?? null, launcherValueSettled: settled });
-      },
-      set: ({ key, value }: { readonly key: string; readonly value: string }) => {
-        kept.set(key, value);
-        return Promise.resolve({ ok: true });
-      },
-      snapshot: () => Promise.resolve({ values: Object.fromEntries(kept) }),
-    }) });
+    const owner = upgradedAccount(kept, () => reachable);
 
     for (const opening of ["uncommitted", "upgrade", "restart"]) {
       reachable = opening !== "uncommitted";
@@ -295,6 +301,58 @@ describe("startup", () => {
       for (const [key, value] of before) {
         expect(kept.get(key)).toBe(reachable ? value : undefined);
         expect(localStorage.getItem(key)).toBe(reachable ? null : value);
+      }
+      await close();
+    }
+  });
+
+  it('Retains operation keys and sharing opt-outs through a launcher update (spec/kit/attempt.md, "A retry keeps the number of the attempt it retries"; spec/app/settings/preferences.md, "What the phone could not read is taken as asking first, loading no images and sharing nothing")', async () => {
+    underAct();
+    const earlier = crypto.randomUUID();
+    const later = crypto.randomUUID();
+    const key = "alpha.install";
+    const scope = "inbox@kept-epoch";
+    const originalOperation = await Effect.runPromise(attemptsOf({ id: earlier, launch: "before" }, scope).key(7));
+    const choices = { askFirst: true, images: false, shares: ["BrowserPage"] };
+    const kept = new Map<string, string>();
+    localStorage.setItem(key, earlier);
+    localStorage.setItem("alpha.preferences", JSON.stringify(choices));
+    localStorage.setItem("alpha.appearance.v1", "dark");
+    for (const opening of ["uncommitted", "direct", "split", "damaged"] as const) {
+      if (opening === "split") {
+        kept.set(key, later);
+        localStorage.setItem(key, earlier);
+        kept.delete("alpha.preferences");
+        localStorage.setItem("alpha.browser.device.v1", JSON.stringify({
+          askBeforeAgentActions: true, autoLoadMailImages: false, agentLocationEnabled: false,
+          agentBrowserPageEnabled: true, agentGmailChanges: false, agentCalendarEdits: false,
+        }));
+      }
+      if (opening === "damaged") {
+        kept.delete("alpha.preferences");
+        localStorage.setItem("alpha.preferences", "{");
+      }
+      const canCommit = opening !== "uncommitted";
+      const { alpha, close } = await openOver(accountPlatform(upgradedAccount(kept, () => canCommit)), startupMounts());
+      const guarded = opening === "uncommitted" || opening === "damaged";
+      await until(alpha, alpha.runtime, Preferences, (state) => state.document.read.status === (guarded ? "Failed" : "Loaded"));
+      const prefs = await alpha.runtime.runPromise(Effect.flatMap(Preferences, (service) => service.get()));
+      const shares = opening === "split" ? ["BrowserPage", "TelegramContext", "SlackContext"] : choices.shares;
+      expect([prefs.document.read.status, prefs.askFirst, prefs.images, prefs.shares], opening)
+        .toEqual([guarded ? "Failed" : "Loaded", true, false, guarded ? [] : shares]);
+      if (opening === "split") expect(localStorage.getItem("alpha.browser.device.v1")).toBeNull();
+      if (canCommit) {
+        const install = await alpha.runtime.runPromise(Install);
+        const expected = opening === "direct" ? earlier : later;
+        expect(install.id).toBe(expected);
+        const operation = await alpha.runtime.runPromise(attemptsOf(install, scope).key(7));
+        expect(operation === originalOperation).toBe(opening === "direct");
+        expect(kept.get(key)).toBe(expected);
+        expect(kept.get("alpha.appearance")).toBe(JSON.stringify({ theme: "Dark", legible: false }));
+        expect(localStorage.getItem(key)).toBe(opening === "direct" ? null : earlier);
+      } else {
+        expect(kept.has(key)).toBe(false);
+        expect(localStorage.getItem(key)).toBe(earlier);
       }
       await close();
     }

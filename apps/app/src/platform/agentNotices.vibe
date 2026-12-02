@@ -1,0 +1,72 @@
+// spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"
+import { pluginChanges, registered } from "./device.vibe"
+import { plugin } from "./capacitor.ts"
+
+/** What a tapped notice of the agent is about, as its link names it: Slack's conversation, thread or draft, or Telegram's chat or proposal. */
+export type NoticeLink =
+  | { readonly app: "Slack"; readonly kind: "conversation"; readonly workspace: string; readonly channel: string; readonly thread: string | undefined }
+  | { readonly app: "Slack"; readonly kind: "draft"; readonly draft: string }
+  | { readonly app: "Telegram"; readonly kind: "chat"; readonly chat: string }
+  | { readonly app: "Telegram"; readonly kind: "proposal"; readonly proposal: number }
+
+/** The newest tap on one of the agent's notices that no app has taken yet. */
+export interface NoticeTap {
+  readonly token: string
+  readonly link: NoticeLink
+}
+
+const slackConversation = /^[a-z][a-z0-9+.-]*:\/\/slack\/conversations\/([TE][A-Z0-9]{1,31})\/([CDG][A-Z0-9]{1,31})(?:\/([0-9]{10}\.[0-9]{6}))?$/
+const slackDraft = /^[a-z][a-z0-9+.-]*:\/\/slack\/drafts\/(slack-draft-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
+const telegramChat = /^[a-z][a-z0-9+.-]*:\/\/telegram\/chats\/((?:user|chat|channel):[1-9][0-9]{0,15})$/
+const telegramProposal = /^[a-z][a-z0-9+.-]*:\/\/telegram\/proposals\/([1-9][0-9]{0,15})$/
+
+/** The notice link the phone handed over, read as what it is about, or nothing for a link no app here opens. */
+function noticeLink(raw: string): NoticeLink | undefined {
+  const conversation = slackConversation.exec(raw)
+  if (conversation !== null) return { app: "Slack", kind: "conversation", workspace: conversation[1] ?? "", channel: conversation[2] ?? "", thread: conversation[3] }
+  const draft = slackDraft.exec(raw)?.[1]
+  if (draft !== undefined) return { app: "Slack", kind: "draft", draft }
+  const chat = telegramChat.exec(raw)?.[1]
+  if (chat !== undefined) return { app: "Telegram", kind: "chat", chat }
+  const proposal = telegramProposal.exec(raw)?.[1]
+  return proposal === undefined ? undefined : { app: "Telegram", kind: "proposal", proposal: Number(proposal) }
+}
+
+schema WaitingTap {
+  readonly token: string
+  readonly link: string
+}
+
+interface AgentNoticesPlugin {
+  pendingTap(): Promise<unknown>
+  consumeTap(input: { token: string }): Promise<void>
+  addListener(event: "noticeOpen", listener: () => void): Promise<{ remove(): Promise<void> }>
+}
+
+/** The phone's taps on the agent's notices: each app takes the newest one that is about it. */
+export service AgentNoticeTaps {
+  /** Says a tap may be waiting, once as soon as it listens and again on each tap; read it with `pending`. */
+  readonly changed: Stream.Stream<void>
+  pending(): (NoticeTap | undefined)!!
+  consume(token: string): void!!
+}
+
+export const phoneAgentNoticeTaps = Layer.effect(AgentNoticeTaps, effect {
+  const host = () => plugin<AgentNoticesPlugin>("AlphaAgentNotices")
+  if (!registered("AlphaAgentNotices")) return { changed: Stream.empty, pending: () => succeed(undefined), consume: () => Effect.void }
+  return {
+    changed: pluginChanges((notify) => host().addListener("noticeOpen", notify).then((listening) => {
+      notify()
+      return listening
+    })),
+    effect pending() {
+      const answer = tryPromise(() => host().pendingTap()) catch () => undefined
+      const tap = Option.getOrUndefined(Schema.decodeUnknownOption(WaitingTap)(answer))
+      const link = tap === undefined ? undefined : noticeLink(tap.link)
+      return tap === undefined || tap.token === "" || link === undefined ? undefined : { token: tap.token, link }
+    },
+    consume: (token: string) => ignore(tryPromise(() => host().consumeTap({ token }))),
+  }
+})
+
+export const browserAgentNoticeTaps = Layer.succeed(AgentNoticeTaps, { changed: Stream.empty, pending: () => succeed(undefined), consume: () => Effect.void })

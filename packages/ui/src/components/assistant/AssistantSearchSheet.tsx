@@ -1,6 +1,4 @@
-import { X } from "lucide-react";
-import { Button } from "../Button.tsx";
-import { Sheet, SheetClose, SheetContent, type SheetProps } from "../Sheet.tsx";
+import { Sheet, SheetContent, type SheetProps } from "../Sheet.tsx";
 import { AssistantSearch, type AssistantSearchProps } from "./AssistantSearch.tsx";
 
 export type AssistantSearchSheetProps = Pick<SheetProps, "open" | "onOpenChange"> & {
@@ -19,16 +17,14 @@ export function AssistantSearchSheet({ open, onOpenChange, search, onReturnFocus
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         title="Search chats"
+        closeLabel="Close search"
         data-alpha-own-gesture=""
         onCloseAutoFocus={onReturnFocus && ((event) => { event.preventDefault(); onReturnFocus(); })}
         aria-describedby={undefined}
         overlayClassName="bg-transparent dark:bg-transparent"
-        className="inset-0 max-h-none max-w-md gap-4 bg-background p-5 text-foreground shadow-none before:hidden [&>div:first-child]:min-h-11 [&>div:first-child]:items-center [&>div:first-child]:pr-11 [&_h2]:pt-0 [&_h2]:font-sans [&_h2]:text-panel-title [&_h2]:font-bold"
+        className="inset-0 max-h-none max-w-md gap-4 bg-background px-5 pt-[calc(var(--alpha-safe-top)+--spacing(5))] pb-[max(--spacing(5),var(--alpha-safe-bottom))] text-foreground shadow-none before:hidden [&>div:first-child]:min-h-11 [&>div:first-child]:items-center [&>div:first-child>h2]:pt-0 [&>div:first-child>h2]:font-sans [&>div:first-child>h2]:text-panel-title [&>div:first-child>h2]:font-bold"
       >
         <AssistantSearch {...search} />
-        <SheetClose asChild>
-          <Button variant="ghost" size="icon" aria-label="Close search" className="absolute top-5 right-5"><X aria-hidden /></Button>
-        </SheetClose>
       </SheetContent>
     </Sheet>
   );

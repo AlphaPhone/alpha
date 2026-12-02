@@ -255,6 +255,10 @@ function crossAreaLayers(getAlpha: () => Alpha) {
       const [{ default: calendar }, { relistRequests }] = await Promise.all([import("./calendar/index.tsx"), import("./calendar/agent.vibe")]);
       await calendar.runtime(getAlpha()).runPromise(relistRequests);
     }).pipe(Effect.orElseSucceed(() => undefined)),
+    syncNow: () => Effect.tryPromise(async () => {
+      const [{ default: calendar }, { syncCalendarNow }] = await Promise.all([import("./calendar/index.tsx"), import("./calendar/calendar.vibe")]);
+      await calendar.runtime(getAlpha()).runPromise(syncCalendarNow());
+    }).pipe(Effect.orElseSucceed(() => undefined)),
   });
   return Layer.mergeAll(media, executors, fileContext, mapsContext, downloads, agentPages, inboxLinks, inboxCard, scans, calendarReviews);
 }

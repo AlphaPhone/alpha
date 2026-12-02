@@ -200,7 +200,7 @@ export function PasswordsOverlay({ runtime }: Shown<Resident>) {
           <SheetContent
             title="Password manager"
             closeLabel="Close Password manager"
-            className="max-h-[min(84dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(31)))] max-w-105 gap-3 bg-background px-6 pt-7 pb-[max(--spacing(5),var(--alpha-safe-bottom))] text-foreground"
+            className="max-w-105 gap-3 bg-background px-6 pt-8 pb-7 text-foreground"
             actions={<Button variant="secondary" onClick={onClose}>Done</Button>}
           >
             <PasswordsBody runtime={runtime} machine={passwordsMachine} />
