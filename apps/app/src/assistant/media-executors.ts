@@ -14,10 +14,10 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
   }
   if (operation.type === "screen_press" || operation.type === "screen_fill") {
     const [{ default: assistant }, { screenAction }] = await Promise.all([import("./index.tsx"), import("./screen-control.vibe")]);
-    return assistant.runtime(alpha).runPromise(screenAction(operation, authority.current, authority.reviewed === true, async (element, press) => {
+    return assistant.runtime(alpha).runPromise(screenAction(operation, authority.current, authority.reviewed === true, async (setting, press) => {
       const [{ default: camera }, { cameraScreenPress }] = await Promise.all([import("../camera/index.tsx"), import("../camera/camera.vibe")]);
       const current = Effect.tryPromise(authority.current).pipe(Effect.orElseSucceed(() => false));
-      return camera.runtime(alpha).runPromise(cameraScreenPress(element, press, current));
+      return camera.runtime(alpha).runPromise(cameraScreenPress(setting, press, current));
     }));
   }
   if (operation.type === "contact_create") {

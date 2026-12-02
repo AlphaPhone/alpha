@@ -37,6 +37,11 @@ export function frontDocument(): Document | undefined {
   return typeof document === "undefined" ? undefined : document;
 }
 
+/** A viewfinder setting the Camera itself assigned to its visible control. @throws {never} */
+export function cameraSettingOf(element: HTMLElement): string | null {
+  return element.closest("[data-alpha-camera-root]") === null ? null : element.getAttribute("data-alpha-camera-setting");
+}
+
 /** Whether `view` is one Alpha never describes or acts on for the agent. @throws {never} */
 export function screenWithheld(view: string): boolean {
   return withheldViews.has(view.toLowerCase());

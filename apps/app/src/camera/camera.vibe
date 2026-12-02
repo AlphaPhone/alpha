@@ -480,14 +480,6 @@ const previousCopy = started(effect {
 
 export const camera = together(reacting(Camera, { carry, timers }), assets, visit, hardware, volume, mode, reapplyZoom, approval, latest, videoThumbnail, previousCopy)
 
-module screen {
-  /** @throws {never} */
-  export function cameraSetting(element: HTMLElement): string | null {
-    return element.closest("[data-alpha-camera-root]") === null ? null : element.getAttribute("data-alpha-camera-setting")
-  }
-}
-import { cameraSetting } from screen
-
 effect function confirmedSetting<T>(
   writes: SubscriptionRef.SubscriptionRef<ControlReceipt<T> | undefined>, ticket: number, setting: T, previous?: ControlReceipt<T>,
 ): boolean!! {
@@ -503,10 +495,8 @@ effect function cameraInFront(): boolean!!(Shell.Machine | Layers.Machine | Devi
     !Layers.pageInert(try (try Layers.Machine).get()) && (try (try Device).showing())
 }
 
-/** Press one of Camera's own controls once and confirm the resulting setting. Other screen controls have no Camera receipt. */
-export effect function cameraScreenPress(element: HTMLElement, press: () => boolean, current: boolean!!): (boolean | undefined)!!ScreenPressNeeds {
-  const setting = cameraSetting(element)
-  if (setting === null) return undefined
+/** Press one of Camera's own controls once and confirm the resulting setting. */
+export effect function cameraScreenPress(setting: string, press: () => boolean, current: boolean!!): boolean!!ScreenPressNeeds {
   const machine = try Camera.Machine
   const before = try machine.get()
   if (!Camera.ready(before) || !(try cameraInFront()) || !(try current)) return false
@@ -537,7 +527,7 @@ export effect function cameraScreenPress(element: HTMLElement, press: () => bool
       applied = next !== undefined && next.torch.lit === lit
     }
   } else {
-    return undefined
+    return false
   }
   const after = try machine.get()
   return Camera.confirmsControl(after, visit, preview, applied) &&
