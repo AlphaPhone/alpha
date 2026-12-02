@@ -1573,6 +1573,7 @@ describe("Messages search", () => {
     expect(button("Clear the search")).toBeUndefined();
   });
 
+  // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"
   it("clears the Messages Ask Alpha composer on provider_issue without Check for reply and restores the prompt on Retry", async () => {
     const world = image();
     const { alpha } = await openImage(world);
