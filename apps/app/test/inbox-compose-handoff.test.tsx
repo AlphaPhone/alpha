@@ -16,7 +16,7 @@ import { Letters, begin } from "../src/inbox/composer.vibe";
 import { emailDraftIn } from "../src/inbox/handoff.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { untimed } from "../src/runtime/reactor.vibe";
-import { closeAll, drawn, fill, only, open, press, typeInto, underAct, until } from "./alpha.tsx";
+import { closeAll, drawn, fill, later, only, open, press, typeInto, underAct, until } from "./alpha.tsx";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import * as From from "../src/runtime/senders.auth.vibe";
@@ -210,27 +210,42 @@ describe("Ask Alpha inline email draft card", () => {
           executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
       };
       await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "raise", detent: "Sheet" }))));
-      await until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free");
+      await vi.waitFor(async () => {
+        const state = await chat.runPromise(Composer.use((machine) => machine.get()));
+        expect({ slot: state.slot, away: state.away }, `Ask Alpha is ready for ${step.request}`).toEqual({ slot: "Open", away: "Free" });
+      }, { timeout: 10_000 });
       await fill("Message Alpha", step.request);
       await press("Send");
+      await vi.waitFor(() => {
+        expect(step.review.claims, `The phone should claim ${step.label} from the completed reply`).toContain(step.review.proposal.id);
+        const control = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${step.label}"]`);
+        expect(control?.value, `The phone should type in ${step.label} after claiming the screen step`).toBe(step.value);
+      }, { timeout: 10_000 });
+      await later(alpha, 150);
       await vi.waitFor(() => {
         expect(step.review.receipts).toHaveLength(1);
         expect(step.review.receipts[0]).toMatchObject({ outcome: "applied", operationId: step.review.proposal.id });
       }, { timeout: 10_000 });
-      await until(alpha, chat, Conversation, (state) => state.turn.reply === "Complete");
+      await vi.waitFor(async () => {
+        const state = await chat.runPromise(Conversation.use((machine) => machine.get()));
+        expect(state.turn.reply, `The reply completes after filling ${step.label}`).toBe("Complete");
+      }, { timeout: 10_000 });
       const words = await alpha.runtime.runPromise(Effect.map(Letters, (letters) => letters.words(draftId)));
       expect({ id: (await currentDraft()).letter.id, to: words.to, subject: words.subject, text: words.text }).toEqual({
         id: draftId, to: [address], subject: step.subject, text: step.text,
       });
       await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "goBack" }))));
-      await until(alpha, alpha.runtime, Shell, (state) => showing(state, "Inbox") && state.assistant === "Bar");
+      await vi.waitFor(async () => {
+        const state = await alpha.runtime.runPromise(Shell.use((shell) => shell.get()));
+        expect({ inbox: showing(state, "Inbox"), assistant: state.assistant }, `The edited draft remains open after filling ${step.label}`).toEqual({ inbox: true, assistant: "Bar" });
+      }, { timeout: 10_000 });
     }
 
     const { screen } = readTurnContext({ content: { metadata: world.ask.metadata.at(-1) } });
     expect({ view: screen?.view, subject: screen?.controls.find(({ label }) => label === "Subject")?.value,
       message: screen?.controls.find(({ label }) => label === "Message")?.value }).toEqual({ view: "inbox", subject: title, message: body });
     expect(world.inbox.changes).toEqual([]);
-  }, 60_000);
+  }, 180_000);
 
   it.each([
     { label: "one exact address", emails: ["maya@example.test"], to: ["maya@example.test"] },

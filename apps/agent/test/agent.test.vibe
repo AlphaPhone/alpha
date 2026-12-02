@@ -680,10 +680,16 @@ it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agen
   const controller = new TurnController(runtime)
   const { conversation } = try Schema.decodeUnknownEffect(Created)(try promise(() => runtime.request("/api/conversations", { title: "Ask Alpha about Inbox" })))
   try promise(() => controller.bind(conversation))
+  const uiClientId = "inbox-journey"
+  const metadata = {
+    observation: { view: "home", revision: 1, sensitive: false, timeZone: zone },
+    viewDelivery: "completed-action" as const, viewClientId: uiClientId,
+    voiceUi: { viewDelivery: "completed-action" as const, uiClientId, uiViews: ["home", "inbox"], uiTimeZone: zone },
+  }
   const ask = effect (prompt: string, tool: Reply, answer: string, keyed = true) => {
     const text: Reply = { kind: "text", parts: [`[answer] ${answer}`] }
     for (const reply of [tool, text]) try tryPromise(() => said<unknown>(`${run.cloud.provider}/operator/model`, { body: { ...(keyed ? { prompt } : {}), system, reply } }))
-    return try promise(() => controller.send({ text: prompt, metadata: { observation: { view: "home", revision: 1, sensitive: false, timeZone: zone } } }, { stream: { onPreview: () => {} } }))
+    return try promise(() => controller.send({ text: prompt, metadata }, { stream: { onPreview: () => {} } }))
   }
   const today = try ask("Who did I get emails from today?", inboxTool("INBOX_READ", { purpose: "today", limit: 25 }, "use purpose today"), "Camilla emailed you today.")
   const important = try ask("Do I need to respond to any important emails?", inboxTool("INBOX_READ", { purpose: "reply-needed", limit: 25 }, "use purpose reply-needed"), "Camilla asked you to confirm the agenda by tomorrow.")
@@ -705,13 +711,17 @@ it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agen
   for (const { prompt, input, values } of drafts) {
     const prepared = try ask(prompt, inboxTool("INBOX_COMPOSE_EMAIL", input, "Call at once, never ask for missing details"), "Your draft is ready to review.", input.to === undefined)
     if (prepared.kind !== "Replied") throw new InboxTurnRefused({ prompt, kind: prepared.kind })
+    const receipt = prepared.reply.actionResults.find(({ action }) => action === "INBOX_COMPOSE_EMAIL")
+    if (receipt === undefined) {
+      const requests = try tryPromise(() => said<readonly (readonly { role: string; name?: string; content?: unknown }[])[]>(`${run.cloud.provider}/operator/asked?system=${encodeURIComponent(system)}`))
+      const tools = requests.slice(-3).flatMap((messages) => messages.filter(({ role }) => role === "tool"))
+      throw new InboxTurnRefused({ prompt, kind: `${prepared.reply.text} ${JSON.stringify(tools).slice(-2000)}` })
+    }
     try Effect.try(() => {
-      const receipt = prepared.reply.actionResults.find(({ action }) => action === "INBOX_COMPOSE_EMAIL")
-      expect(receipt, prepared.reply.text).toBeDefined()
       const draftValues = Schema.decodeUnknownSync(Schema.Struct({ values: Schema.Struct({
         mode: Schema.String,
         emailDraft: Schema.Record(Schema.String, Schema.Unknown),
-      }) }))(receipt?.data).values
+      }) }))(receipt.data).values
       expect(draftValues, prepared.reply.text).toMatchObject(values)
       expect(draftValues.emailDraft.requestMessageId).toBe(prepared.reply.userMessageId)
     })

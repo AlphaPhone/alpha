@@ -93,6 +93,22 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(card()).toEqual({ connected: true, unread: 2, mentions: 1, rows: [{ title: "#design", detail: "1 mentioned you" }], current: true }));
     expect(waiting.snapshot().get("Slack")).toBe("2 unread");
 
+    // spec/app/slack/index.md, "While Slack is open the phone asks the agent what changed after the newest event it saw, and never goes back"
+    const headsUp = "Heads up <!here>, see <https://alpha.phone/specs|Specs>";
+    const onMyWay = "On my way <!here>, see <https://alpha.phone/specs|Specs>";
+    const draftEditor = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to Acme · Ana Lima"]');
+    expect(draftEditor()).toBeNull();
+    world.slack.drafts = [
+      { id: "d1", accountId: "T1", teamName: "Acme", channel: "D1", destination: "Ana Lima", text: onMyWay, revision: 1, phase: "open" },
+      { id: "d2", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: headsUp, revision: 1, phase: "open" },
+    ];
+    slackChanged(world.slack, { kind: "draft", accountId: "T1" });
+    await drawn(() => firstActivity.resolve());
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect(draftEditor()?.value).toBe(onMyWay);
+    });
+
     // spec/app/slack/index.md, "A search goes to the agent once typing pauses, and clearing it shows the conversations at once"
     await fill("Search Slack", "mock");
     await fill("Search Slack", "mockups");
@@ -173,15 +189,6 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await press("Back to channel");
     await press("Back to conversations");
 
-    const headsUp = "Heads up <!here>, see <https://alpha.phone/specs|Specs>";
-    const onMyWay = "On my way <!here>, see <https://alpha.phone/specs|Specs>";
-    world.slack.drafts = [
-      { id: "d1", accountId: "T1", teamName: "Acme", channel: "D1", destination: "Ana Lima", text: onMyWay, revision: 1, phase: "open" },
-      { id: "d2", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: headsUp, revision: 1, phase: "open" },
-    ];
-    slackChanged(world.slack, { kind: "draft", accountId: "T1" });
-    await drawn(() => firstActivity.resolve());
-    const draftEditor = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to Acme · Ana Lima"]');
     await vi.waitFor(() => expect(draftEditor()?.value).toBe(onMyWay));
     const editedDraft = "On my way soon <!here>, see <https://alpha.phone/specs|Specs>";
     await fill("Message to Acme · Ana Lima", editedDraft);
