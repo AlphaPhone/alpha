@@ -1,4 +1,5 @@
 // spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/index.md, "Story: Come back after a failure"; spec/app/account/index.md, "Story: Change what the agent runs on"; spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"; spec/app/account/records.md, "Story: Restart after a failure that kept records"
+import type { AgentStatus } from "@elizaos/os-bridges"
 import * as Resident from "../../gen/app__account.effect.vibe"
 import * as Binding from "../../gen/app__account__binding.effect.vibe"
 import * as Plan from "../../gen/app__account__plan.effect.vibe"
@@ -14,27 +15,35 @@ const residentBy: Resident.Changer = "SignInChange"
 
 type ResidentPorts = Agent | Session.Machine | Provider.Machine | Binding.Machine
 
+function landed(status: AgentStatus): Resident.Outcome {
+  if (status.state === "running") return "Came"
+  if (status.state === "failed" && status.failure === "storage") return "KeptRecords"
+  if (status.state === "unavailable") return "RefusedToStart"
+  return "Crashed"
+}
+
+/**
+ * Starts the agent and answers once the phone reports how the start ended. The phone only starts its service and
+ * answers with the status it had before, then reports the launch on its status feed under a newer epoch, so the start
+ * is waited for there, as long as the phone itself waits for a launch to be ready, and read once more if no report
+ * came. A start the phone was already making is joined under its own epoch.
+ */
 effect function launchAgent(ticket: number, joining: boolean): Resident.Event!!Agent {
   const life = (try Agent).life
   const before = life.status() catch () => undefined
-  if (before?.state === "failed" && before.failure === "storage") {
-    return { type: "started", ticket, result: "KeptRecords", now: untimed }
+  if (before !== undefined && landed(before) !== "Crashed" && (joining || before.state !== "running")) {
+    return { type: "started", ticket, result: landed(before), now: untimed }
   }
-  if (before?.state === "unavailable") {
-    return { type: "started", ticket, result: "RefusedToStart", now: untimed }
+  const answered = life.start() catch () => undefined
+  if (answered === undefined) {
+    return { type: "started", ticket, result: before?.state === "running" ? "Came" : "Crashed", now: untimed }
   }
-  if (joining && before?.state === "running") {
-    return { type: "started", ticket, result: "Came", now: untimed }
-  }
-  const startedStatus = life.start() catch () => undefined
-  if (startedStatus === undefined) {
-    if (before?.state === "running") return { type: "started", ticket, result: "Came", now: untimed }
-    return { type: "started", ticket, result: "Crashed", now: untimed }
-  }
-  if (startedStatus.state === "running") return { type: "started", ticket, result: "Came", now: untimed }
-  if (startedStatus.state === "failed" && startedStatus.failure === "storage") return { type: "started", ticket, result: "KeptRecords", now: untimed }
-  if (startedStatus.state === "unavailable") return { type: "started", ticket, result: "RefusedToStart", now: untimed }
-  return { type: "started", ticket, result: "Crashed", now: untimed }
+  if (landed(answered) !== "Crashed") return { type: "started", ticket, result: landed(answered), now: untimed }
+  const since = answered.state === "starting" ? answered.epoch - 1 : answered.epoch
+  const settled = (status: AgentStatus) => status.state === "unavailable" || (status.state !== "starting" && status.epoch > since)
+  const reported = timeout(Stream.runHead(Stream.filter(Stream.merge(life.changes, Stream.fromEffect(life.status())), settled)), "8 minutes") catch () => Option.none()
+  const last = Option.isSome(reported) ? reported.value : life.status() catch () => undefined
+  return { type: "started", ticket, result: last === undefined ? "Crashed" : landed(last), now: untimed }
 }
 
 /**
