@@ -1120,6 +1120,10 @@ function handleReaction(
   sendJson(res, 200, { ok: true });
 }
 
+function utcDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
 function handleSearchMessages(req: ParsedRequest, res: ServerResponse, auth: ResolvedAuth): void {
   const rawQuery = (asString(req.params.query) ?? "").trim();
   const tokens = rawQuery.split(/\s+/).filter(Boolean);
@@ -1128,6 +1132,7 @@ function handleSearchMessages(req: ParsedRequest, res: ServerResponse, auth: Res
   let received = false;
   const dateFilter: { readonly kind: "on" | "after" | "before"; readonly day: string }[] = [];
   const textTerms: string[] = [];
+  const now = Date.now();
   for (const tok of tokens) {
     const token = tok.toLowerCase();
     if (token.startsWith("in:")) {
@@ -1138,7 +1143,12 @@ function handleSearchMessages(req: ParsedRequest, res: ServerResponse, auth: Res
     } else if (token === "to:me") {
       received = true;
     } else {
-      const [kind, day] = token.split(":");
+      const [kind, rawDay] = token.split(":");
+      const day = rawDay === "today"
+        ? utcDay(now)
+        : rawDay === "yesterday"
+          ? utcDay(now - 86_400_000)
+          : rawDay;
       if ((kind === "on" || kind === "after" || kind === "before") && day && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
         dateFilter.push({ kind, day });
       } else textTerms.push(token);
@@ -1159,7 +1169,7 @@ function handleSearchMessages(req: ParsedRequest, res: ServerResponse, auth: Res
       const author = ownGet(auth.workspace.users, msg.user);
       if (received && msg.user === auth.userId) continue;
       if (dateFilter.length !== 0) {
-        const day = new Date(Number(msg.ts) * 1000).toISOString().slice(0, 10);
+        const day = utcDay(Number(msg.ts) * 1000);
         if (!dateFilter.every((filter) => filter.kind === "on" ? day === filter.day : filter.kind === "after" ? day > filter.day : day < filter.day)) continue;
       }
       if (
