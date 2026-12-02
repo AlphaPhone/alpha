@@ -242,9 +242,19 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   return {
     ...(tab === undefined ? {} : { tab }),
     ...(front === undefined ? {} : { layer: layerName(front) }),
-    controls: reading.controls,
+    controls: toldApart(reading.controls),
     text: reading.lines.join("\n"),
   };
+}
+
+function toldApart(controls: readonly SeenControl[]): SeenControl[] {
+  const seen = new Map<string, number>();
+  return controls.map((one) => {
+    const key = `${one.control.role === "field"} ${one.control.label.toLowerCase()}`;
+    const count = (seen.get(key) ?? 0) + 1;
+    seen.set(key, count);
+    return count === 1 ? one : { ...one, control: { ...one.control, label: `${one.control.label} (${count})` } };
+  });
 }
 
 function bytes(description: ScreenDescription): number {
