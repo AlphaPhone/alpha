@@ -169,9 +169,6 @@ function toWireTimer(records: ClockRecordsStore, item: Timer): ClockTimerRecord 
 /** The stamp `state` goes out with: the one it was last sent or taken with, or the next one at `now` once the owner has changed it since. */
 function stopwatchStampFor(records: ClockRecordsStore, state: Stopwatch.Stopwatch, now: number): StopwatchStamp {
   const kept = records.snapshot().stopwatchStamp
-  if (kept.shown === undefined && state.status === "Reset" && state.accumulatedMs === 0 && state.laps.length === 0) {
-    return kept
-  }
   const shown = shownOf(state)
   return kept.shown === shown ? kept : { revision: kept.revision + 1, updatedAtMs: now, shown }
 }
