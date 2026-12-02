@@ -295,7 +295,7 @@ describe("Notes", () => {
     await until(alpha, runtime, List, (state) => state.read.status === "Loaded" && state.version === world.notes.revision + 1 && world.notes.notes.some((row) => row.body.includes("Monday")));
     expect(world.notes.notes.filter((row) => row.title === "Studio invoice").map((row) => row.body.trim())).toEqual(["Send by Monday"]);
 
-    // spec/app/notes/editor.md, "The owner types, adds or ticks an item, and each change is kept on the phone at once": an item typed and not yet added is kept when the checklist turns into text and when Done closes it
+    // spec/app/notes/editor.md, "The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background": an item typed and not yet added is kept when the checklist turns into text and when Done closes it
     await control("New note");
     await press("New note");
     await until(alpha, runtime, Editor, (state) => state.showing && state.fresh);
@@ -352,7 +352,7 @@ describe("Notes", () => {
     await press("Open Enclave launch");
     await until(alpha, runtime, Editor, (s) => s.showing && s.kind === "Text");
 
-    // spec/app/notes/editor.md, "The owner types, adds or ticks an item, and each change is kept on the phone at once"
+    // spec/app/notes/editor.md, "The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background"
     await fill("Title", "Enclave launch plan");
     await until(alpha, runtime, Editor, (s) => s.draft.sync === "Edited");
 

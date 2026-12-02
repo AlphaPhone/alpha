@@ -13,11 +13,16 @@ import { ackMissedAlarm, deleteAlarmWithUndo, dismissAlarm, nextUpcomingAlarm, s
 import { alarmMetaOf, soundLabel } from "./records.ts";
 import type { ClockResident } from "./sync.vibe";
 import { describeDaysMask, formatAlarmCountdown, formatAlarmTime } from "./time.ts";
-import { useClockMeta, useClockNow } from "./useClockStore.ts";
+import { useClockMeta, useClockMinute, useClockReading } from "./useClockStore.ts";
 
 export interface AlarmsTabProps {
   /** Clock resident machines and toast service. */
   runtime: ManagedRuntime.ManagedRuntime<ClockResident | ClockViewMachine | ToastsMachine | Said, unknown>;
+}
+
+/** How long until `at` after `prefix`, drawn again only when the minutes it says change; nothing until the clock has ticked. */
+function Countdown({ runtime, at, prefix }: AlarmsTabProps & { at: number; prefix: string }) {
+  return useClockReading(runtime, (now) => (now > 0 ? `${prefix}${formatAlarmCountdown(at, now)}` : ""));
 }
 
 /** Alarms tab with next-alarm summary, missed-alarm notices, instant toggles, and editor triggers. */
@@ -26,7 +31,7 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
   const alarmsState = alarms.state;
   const view = useClockView(runtime);
   const meta = useClockMeta(runtime);
-  const now = useClockNow(runtime);
+  const minuteNow = useClockMinute(runtime);
 
   const items = alarmsState?.items ?? [];
   const sorted = [...items].sort((a, b) => a.hour * 60 + a.minute - (b.hour * 60 + b.minute) || a.id - b.id);
@@ -51,7 +56,8 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
             {upcoming !== undefined && upcomingDisplay !== undefined ? (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium tabular-nums text-foreground">
                 <AlarmClock aria-hidden className="size-3.5 text-primary" />
-                {`${upcomingDisplay.time}${upcomingDisplay.period ? ` ${upcomingDisplay.period}` : ""}${now > 0 ? ` · ${formatAlarmCountdown(upcoming.at, now)}` : ""}`}
+                {`${upcomingDisplay.time}${upcomingDisplay.period ? ` ${upcomingDisplay.period}` : ""}`}
+                <Countdown runtime={runtime} at={upcoming.at} prefix=" · " />
               </span>
             ) : null}
           </div>
@@ -107,7 +113,7 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
             const canDelete = alarms.can({ type: "requestDelete", id: item.id, now: untimed });
             const canToggle = alarms.can({ type: "toggle", id: item.id, on: !item.enabled, fireAt: !item.enabled ? 1 : 0 });
             const canSnooze = alarms.can({ type: "snooze", id: item.id, now: untimed });
-            const nextDismissFire = item.daysMask > 0 ? Math.max(now, item.fireAt, item.snoozeUntil, 1) + 31_536_000_000 : 0;
+            const nextDismissFire = item.daysMask > 0 ? Math.max(minuteNow, item.fireAt, item.snoozeUntil, 1) + 31_536_000_000 : 0;
             const canDismiss = alarms.can({ type: "dismiss", id: item.id, nextFireAt: nextDismissFire, now: untimed });
             return (
               <Card key={item.id} className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
@@ -135,9 +141,9 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
                     {detailParts.length > 0 ? (
                       <span className="truncate text-xs font-medium text-muted-foreground">{detailParts.join(" · ")}</span>
                     ) : null}
-                    {item.phase === "Snoozed" && item.snoozeUntil > 0 && now > 0 && (
+                    {item.phase === "Snoozed" && item.snoozeUntil > 0 && minuteNow > 0 && (
                       <span className="text-xs font-medium tabular-nums text-warn">
-                        {`Snoozed · ${formatAlarmCountdown(item.snoozeUntil, now)}`}
+                        <Countdown runtime={runtime} at={item.snoozeUntil} prefix="Snoozed · " />
                       </span>
                     )}
                   </button>

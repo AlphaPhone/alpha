@@ -1066,28 +1066,25 @@ const remindersNowTicker = started(effect {
     nowShelf.set(try time.now())
   }
   try publishNow
-  const active = Stream.changes(Stream.mergeAll(
+  const wanted = Stream.mergeAll(
     [
       Stream.map(device.visible, () => undefined),
       Stream.map(shell.changes, () => undefined),
       Stream.map(alerts.changes, () => undefined),
     ],
     { concurrency: "unbounded" },
-  ))
-  try Stream.runDrain(Stream.switchMap(active, () => Stream.fromEffect(effect {
-    const onReminders = Shell.showing(try shell.get(), "Reminders")
-    const hasBanner = (try alerts.get()).bannerId > 0
-    if (!onReminders && !hasBanner) return
+  )
+    |> Stream.mapEffect(%, () => effect {
+      return Shell.showing(try shell.get(), "Reminders") || (try alerts.get()).bannerId > 0
+    })
+    |> Stream.changes(%)
+  try Stream.runDrain(Stream.switchMap(wanted, (ticking) => ticking ? Stream.fromEffectDrain(effect {
     while (true) {
       try publishNow
       const now = try time.now()
-      const nextMinute = (Math.floor(now / 60_000) + 1) * 60_000
-      try time.until(nextMinute)
-      const stillOnReminders = Shell.showing(try shell.get(), "Reminders")
-      const stillBanner = (try alerts.get()).bannerId > 0
-      if (!stillOnReminders && !stillBanner) return
+      try time.until((Math.floor(now / 60_000) + 1) * 60_000)
     }
-  })))
+  }) : Stream.empty))
 }, "reminders minute clock")
 
 const hydrated = started(effect {

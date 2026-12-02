@@ -62,6 +62,11 @@ public class MainActivity extends BridgeActivity {
   return live != null && !live.isFinishing() && !live.isDestroyed();
  }
 
+ static int liveTaskId() {
+  MainActivity live = livePage.get();
+  return live != null && !live.isFinishing() && !live.isDestroyed() ? live.getTaskId() : -1;
+ }
+
  static void notifyBillingReturn() {
   MainActivity live = livePage.get();
   if (live == null || live.isFinishing() || live.isDestroyed()) return;
@@ -187,7 +192,7 @@ public class MainActivity extends BridgeActivity {
       && (!handoffUnavailable || frontStart)) {
    handingOff = true;
    super.onCreate(null);
-   discardUnusedWebView();
+   endWebView();
    handoffTo(live, frontStart);
    return;
   }
@@ -259,7 +264,7 @@ public class MainActivity extends BridgeActivity {
     return Bitmap.createBitmap(new int[] { Color.BLACK }, 1, 1, Bitmap.Config.ARGB_8888);
    }
   });
-  AlphaDevicePlugin.applyTextScale(this);
+  page.getSettings().setTextZoom(AlphaDevicePlugin.effectiveTextZoom(this, 100));
   followWindowInsets();
   getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
    @Override public void handleOnBackPressed() {
@@ -346,6 +351,7 @@ public class MainActivity extends BridgeActivity {
   SmsDraftOpenRequest.retire(this);
   if (livePage.get() == this) livePage.clear();
   super.onDestroy();
+  endWebView();
  }
 
  @Override public void onWindowFocusChanged(boolean focused) {
@@ -474,11 +480,11 @@ public class MainActivity extends BridgeActivity {
   }
  }
 
- private void discardUnusedWebView() {
-  WebView unused = findViewById(com.getcapacitor.android.R.id.webview);
-  if (unused == null) return;
-  if (unused.getParent() instanceof ViewGroup parent) parent.removeView(unused);
-  unused.destroy();
+ private void endWebView() {
+  WebView page = findViewById(com.getcapacitor.android.R.id.webview);
+  if (page == null) return;
+  if (page.getParent() instanceof ViewGroup parent) parent.removeView(page);
+  page.destroy();
  }
 
  private void handoffTo(MainActivity live, boolean frontStart) {

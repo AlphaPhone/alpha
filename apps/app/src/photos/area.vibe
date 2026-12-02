@@ -7,8 +7,13 @@ import { scanBack } from "../files/scan.vibe"
 import * as Assistant from "../../gen/app__photos__agent.effect.vibe"
 
 // spec/app/photos/viewer.md, "Back from a Camera capture returns to Camera"
-export function returnsToCamera(view: Viewer.Viewer, shell: Shell.Shell): boolean {
-  return Viewer.cameraBack(view) && Shell.showing(shell, "Photos") && shell.trail.at(-2) === "Camera"
+function returnsToCamera(view: Viewer.Viewer, shell: Shell.Shell): boolean {
+  return Viewer.cameraBack(view) && cameraBehind(shell)
+}
+
+/** Whether Photos is showing and was opened from Camera, so a Camera capture's Back returns there. */
+export function cameraBehind(shell: Shell.Shell): boolean {
+  return Shell.showing(shell, "Photos") && shell.trail.at(-2) === "Camera"
 }
 
 /** Back closes the topmost Photos surface before it leaves the app. */

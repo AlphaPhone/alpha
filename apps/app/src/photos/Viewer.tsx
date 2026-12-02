@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, Crop, Ellipsis, FolderInput, Heart, Info, Mail, MessageCircle, Pause, Pencil, Play, RotateCw, Share2, Trash2, Undo2, X } from "lucide-react";
 import { Effect, Exit, type ManagedRuntime } from "effect";
-import { Fragment, useCallback, useId, useRef, useState, useSyncExternalStore, type CSSProperties, type PointerEvent, type ReactNode, type RefCallback } from "react";
-import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, Spinner, cn, dockClearance, focusRing } from "@repo/ui";
+import { Fragment, useCallback, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefCallback, type RefObject } from "react";
+import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, Spinner, cn, dockClearance, focusRing, pageMark } from "@repo/ui";
 import { useMachine } from "../../gen/app__photos__viewer.react.ts";
 import { canPlay, cropUnits, maxZoom, panUnits, type Event, type Look, type Pan, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
 import type { Machine } from "../../gen/app__photos__viewer.effect.vibe";
@@ -11,7 +11,7 @@ import { photoLooks } from "../platform/index.vibe";
 import { ClipEditor } from "./ClipEditor.tsx";
 import { CropFrame, CropHeader, editFrame, editHeader, editTool } from "./CropFrame.tsx";
 import { trashDaysLabel, trashDaysLeft } from "./Grid.tsx";
-import { headingOf } from "../runtime/ui.tsx";
+import { headingOf, shallow, useStore } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
 import { Device } from "../platform/index.vibe";
 import { fadeIn } from "../shell/ui.tsx";
@@ -37,6 +37,7 @@ const viewerFoot = "pointer-events-none absolute inset-x-0 bottom-(--alpha-viewe
 const dragX = "--alpha-photo-drag-x";
 const dragY = "--alpha-photo-drag-y";
 const panStep = panUnits / 8;
+const swipeBack = "data-[swipe=back]:transition-[translate] data-[swipe=back]:duration-fast";
 /** Solid-black 1x1 PNG data URI preventing WebView's default play-icon video poster when a clip has no thumbnail. */
 const blackVideoPoster = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
@@ -81,6 +82,41 @@ function stillStyle(ratio: number, zoom: number, pan: Pan): CSSProperties & Reco
   return { "--alpha-photo-ratio": ratio, aspectRatio: ratio, transform: imageTransform(zoom, pan) };
 }
 
+/** Whether a clip has played to where it stops: its end, or the end of its trim in the editor. */
+function atEnd(view: ViewerState): boolean {
+  return view.position >= (view.editing ? view.edit.end : view.duration);
+}
+
+const wholeView = (view: ViewerState | undefined) => view;
+const positionOf = (view: ViewerState | undefined) => view?.position ?? 0;
+
+/** A playing clip moves its position several times a second, which only its bar, its time and the trim playhead show: the rest of the viewer stays still until anything else changes. */
+function samePlaying(previous: ViewerState | undefined, next: ViewerState | undefined): boolean {
+  if (previous === next) return true;
+  if (previous === undefined || next === undefined || !previous.playing || !next.playing || atEnd(previous) !== atEnd(next)) return false;
+  return shallow({ ...previous, position: 0 }, { ...next, position: 0 });
+}
+
+/** What shows the playing position, re-rendered on each step of it without the viewer around it. */
+function AtPosition({ runtime, children }: { readonly runtime: Props["runtime"]; readonly children: (position: number) => ReactNode }) {
+  return children(useMachine(runtime, positionOf).state);
+}
+
+/** Seeks a clip to where a trim handle is dragged once its earlier seek has landed, so seeks never queue up behind the finger. */
+function useScrub(videoRef: RefObject<HTMLVideoElement | null>) {
+  const wantedRef = useRef<number | undefined>(undefined);
+  const to = (clip: HTMLVideoElement, tenths: number) => {
+    wantedRef.current = clip.seeking ? tenths : undefined;
+    if (!clip.seeking) clip.currentTime = tenths / 10;
+  };
+  const landed = () => {
+    const clip = videoRef.current;
+    const tenths = wantedRef.current;
+    if (clip !== null && tenths !== undefined) to(clip, tenths);
+  };
+  return { to, landed, drop: () => { wantedRef.current = undefined; } };
+}
+
 function imageTransform(zoom: number, pan: Pan): string {
   const axis = (name: string, offset: number, container: string) =>
     `calc(-50% + max(0px, (${zoom * 100}% - ${container}) / 2) * var(${name}, ${offset / panUnits}))`;
@@ -103,12 +139,12 @@ interface Props {
 
 /** The photo or video shown at full size, with its metadata, owner actions and preview. */
 export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFor, onBack, backToCamera, onAddToAlbum, onRecover, onDelete }: Props) {
-  const { state, can, send } = useMachine(runtime);
+  const { state, can, send } = useMachine(runtime, wholeView, samePlaying);
   const positionId = useId();
-  const [startedClip, setStartedClip] = useState<{ readonly readTicket: number; readonly uri: string }>();
   const [decodedClip, setDecodedClip] = useState<{ readonly readTicket: number; readonly uri: string; readonly loaded: boolean }>();
   const [dismissedRefusal, setDismissedRefusal] = useState<string>();
   const videoRef = useRef<HTMLVideoElement>(null);
+  const scrub = useScrub(videoRef);
   const attachVideo = useCallback((element: HTMLVideoElement | null) => {
     if (element === null) return;
     videoRef.current = element;
@@ -130,12 +166,10 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
       returnCropFocusRef.current = 0;
     }
   }, [openPhoto, previewShowing]);
-  const mediaShelf = runtime.runSync(Effect.flatMap(OpenedPhoto, (opened) => opened.mediaShelf()));
-  const previewShelf = runtime.runSync(Effect.flatMap(OpenedPhoto, (opened) => opened.previewShelf()));
-  const current = useSyncExternalStore(mediaShelf.subscribe, mediaShelf.snapshot, mediaShelf.snapshot);
-  const preview = useSyncExternalStore(previewShelf.subscribe, previewShelf.snapshot, previewShelf.snapshot);
+  const shelves = useMemo(() => runtime.runSync(Effect.flatMap(OpenedPhoto, (opened) => Effect.all({ media: opened.mediaShelf(), preview: opened.previewShelf() }))), [runtime]);
+  const current = useStore(shelves.media);
+  const preview = useStore(shelves.preview);
   if (!state || state.open === 0) return null;
-  const clipReady = startedClip?.readTicket === state.read.ticket && startedClip.uri === current.uri;
   const decoding = decodedClip?.readTicket === state.read.ticket && decodedClip.uri === current.uri ? decodedClip : undefined;
   const clipEditor = state.kind === "Clip" && state.editing;
   const showing = state.visible && state.read.status === "Loaded" && current.photo === state.open && !state.gone;
@@ -173,13 +207,14 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
   function seek(position: number) {
     const event = { type: "seek", position } satisfies Event;
     if (!allows(event)) return;
+    scrub.drop();
     if (videoRef.current) videoRef.current.currentTime = position / 10;
     action(event);
   }
   const rewind = { type: "seek", position: clipEditor ? state.edit.start : 0 } satisfies Event;
-  const replay = state.kind === "Clip" && (clipEditor ? decoding?.loaded === true : (clipReady || decoding?.loaded === true || state.position >= state.duration)) &&
-    state.position >= (clipEditor ? state.edit.end : state.duration) && allows(rewind);
+  const replay = state.kind === "Clip" && atEnd(state) && (!clipEditor || decoding?.loaded === true) && allows(rewind);
   function playClip(clip: HTMLVideoElement, position: number) {
+    scrub.drop();
     clip.currentTime = position / 10;
     const playing = clip.play();
     void send({ type: "play" }, "Owner");
@@ -235,7 +270,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
   const control = (label: string, event: Event, icon: React.ReactNode) => allows(event) && (
     <Button variant="ghost" size="icon" aria-label={label} onClick={() => action(event)}>{icon}</Button>
   );
-  const swatchSource = current.item?.image || current.browser?.item.thumbnail || current.uri;
+  const swatchSource = current.browser?.item.thumbnail || current.swatch;
   const chrome = state.chrome || state.editing || !showing;
   const canEditClip = decoding?.loaded === true && state.save.outcome !== "Sent";
   const editStatus = state.save.outcome === "Sent" ? "Saving…" : decoding?.loaded === false ? "Couldn’t load"
@@ -270,7 +305,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
       <div className={state.editing ? "contents" : cn(viewerTop, launcherTop, !chrome && "opacity-0 focus-within:opacity-100")}>
       <header data-host-chrome="" className={cn("motion-safe:transition-opacity", clipEditor ? "flex shrink-0 items-center gap-2 bg-foreground/[0.066667] px-3 pt-3 pb-2" : state.editing ? editHeader : cn("pointer-events-auto flex min-h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:gap-1.5", launcherInnerHeader), !chrome && hiddenChrome)}>
         <Button variant="ghost" size="icon" className={clipEditor ? "size-11" : state.editing ? undefined : "size-13 rounded-tile in-data-[alpha-launcher]:size-11"} aria-label={backLabel} onClick={close}>{state.editing && !clipEditor ? <X /> : <ChevronLeft />}</Button>
-        {clipEditor ? <h1 className="flex-1 text-base font-normal">Edit video</h1> : state.editing ? <div className="flex-1"><h1 className="sr-only">Edit photo</h1></div> : <div className="min-w-0 flex-1">
+        {clipEditor ? <h1 ref={pageMark("alpha-photos-clip-editor")} className="flex-1 text-base font-normal">Edit video</h1> : state.editing ? <div className="flex-1"><h1 className="sr-only">Edit photo</h1></div> : <div className="min-w-0 flex-1">
           <h1 className="truncate text-base font-semibold">{day}</h1>
           {expiry !== undefined ? <span className="block truncate text-caption text-muted-foreground">{trashDaysLabel(expiry)}</span>
             : date && <time className="block truncate text-caption text-muted-foreground" dateTime={date.toISOString()}>{formatTime.format(date)}</time>}
@@ -287,23 +322,22 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
       </header>
       </div>
       <MediaViewport state={state} current={current} name={name} showing={showing} editedImage={edited?.image}
-        before={before} after={after} action={action} allows={allows} attachVideo={attachVideo} played={played}
-        playOverlay={playOverlay}
-        onPlaybackStarted={() => setStartedClip({ readTicket: state.read.ticket, uri: current.uri })}
+        before={before} after={after} action={action} allows={allows} attachVideo={attachVideo} played={played} scrubbed={scrub.landed}
+        playOverlay={playOverlay} runtime={runtime}
         onDecode={(loaded) => setDecodedClip({ readTicket: state.read.ticket, uri: current.uri, loaded })} />
-      {clipEditor && <ClipEditor duration={state.duration} edit={state.edit} position={state.position} playing={state.playing} status={editStatus}
+      {clipEditor && <AtPosition runtime={runtime}>{(position) => <ClipEditor duration={state.duration} edit={state.edit} position={position} playing={state.playing} status={editStatus}
         onPreview={canEditClip && (allows({ type: "play" }) || allows({ type: "pause" }) || replay) ? toggle : undefined}
         onTrim={canEditClip ? (start, end) => {
           const clip = videoRef.current;
           const event = { type: "trim", start, end } satisfies Event;
           if (!clip || !allows(event)) return;
           clip.pause();
-          clip.currentTime = (start !== state.edit.start ? start : end) / 10;
+          scrub.to(clip, start !== state.edit.start ? start : end);
           action(event);
         } : undefined}
         onRotate={canEditClip && allows({ type: "rotate" }) ? () => action({ type: "rotate" }) : undefined}
         onCrop={canEditClip && allows({ type: "crop" }) ? () => action({ type: "crop" }) : undefined}
-        onRetry={allows({ type: "retryPreview" }) ? () => action({ type: "retryPreview" }) : undefined} />}
+        onRetry={allows({ type: "retryPreview" }) ? () => action({ type: "retryPreview" }) : undefined} />}</AtPosition>}
       <div className={state.editing ? "contents" : viewerFoot}>
       {showRefusal && <div role="status" className="flex shrink-0 items-center justify-center gap-2 bg-background/80 px-4 py-2 text-center text-sm">
         <span>{messages[state.refusal]}</span>
@@ -330,14 +364,16 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
       </div>}
       {!state.editing && showing && state.kind === "Clip" && <div className={cn("pointer-events-auto mx-4 mb-2 shrink-0 rounded-xl bg-background/80 p-3 text-sm motion-safe:transition-opacity", !chrome && hiddenChrome)}>
         <label htmlFor={positionId} className="sr-only">Video position</label>
-        <Slider id={positionId} aria-label="Video position" min={0} max={Math.max(1, state.duration)} step={1} value={state.position}
-          aria-valuetext={`${clipTime(state.position)} of ${clipTime(state.duration)}`} disabled={!canSeekClip}
-          onValueChange={(value) => seek(value)} />
-        <div className="flex items-center gap-3">
-          <span aria-live="off" className="flex-1 tabular-nums">{clipTime(state.position)} / {clipTime(state.duration)}</span>
-          {allows({ type: "toggleMute" }) && <Button variant="ghost" className="h-11 rounded-full bg-foreground/15 px-4 font-normal" aria-pressed={state.muted}
-            onClick={() => action({ type: "toggleMute" })}>{state.muted ? "Unmute video" : "Mute video"}</Button>}
-        </div>
+        <AtPosition runtime={runtime}>{(position) => <>
+          <Slider id={positionId} aria-label="Video position" min={0} max={Math.max(1, state.duration)} step={1} value={position}
+            aria-valuetext={`${clipTime(position)} of ${clipTime(state.duration)}`} disabled={!canSeekClip}
+            onValueChange={(value) => seek(value)} />
+          <div className="flex items-center gap-3">
+            <span aria-live="off" className="flex-1 tabular-nums">{clipTime(position)} / {clipTime(state.duration)}</span>
+            {allows({ type: "toggleMute" }) && <Button variant="ghost" className="h-11 rounded-full bg-foreground/15 px-4 font-normal" aria-pressed={state.muted}
+              onClick={() => action({ type: "toggleMute" })}>{state.muted ? "Unmute video" : "Mute video"}</Button>}
+          </div>
+        </>}</AtPosition>
       </div>}
       {!state.editing && showing && <div role="toolbar" aria-label="Photo controls" className={cn("pointer-events-auto relative flex shrink-0 justify-around gap-0.5 px-4 pt-2 pb-3 motion-safe:transition-opacity before:pointer-events-none before:absolute before:inset-x-0 before:-top-7 before:bottom-0 before:-z-10 before:bg-linear-to-t before:from-background/80 before:from-70% before:to-transparent", !chrome && hiddenChrome)}>
         {before !== undefined && allows({ type: "swipe", neighbour: before }) && <Button className="sr-only focus:not-sr-only" variant="ghost" size="icon" aria-label="Previous photo" onClick={() => action({ type: "swipe", neighbour: before })}><ChevronLeft /></Button>}
@@ -397,19 +433,27 @@ interface ViewportProps {
   readonly allows: (event: Event) => boolean;
   readonly attachVideo: RefCallback<HTMLVideoElement>;
   readonly played: (ended?: boolean) => void;
+  readonly scrubbed: () => void;
   readonly playOverlay?: ReactNode;
-  readonly onPlaybackStarted: () => void;
+  readonly runtime: Props["runtime"];
   readonly onDecode: (loaded: boolean) => void;
 }
 
+interface PinchGesture {
+  readonly level: number;
+  readonly distance: number;
+  readonly image: HTMLImageElement | null;
+  next: number;
+}
+
 /** The media area that turns pointer and keyboard input into viewer events. */
-function MediaViewport({ state, current, name, showing, editedImage, before, after, action, allows, attachVideo, played, playOverlay, onPlaybackStarted, onDecode }: ViewportProps) {
+function MediaViewport({ state, current, name, showing, editedImage, before, after, action, allows, attachVideo, played, scrubbed, playOverlay, runtime, onDecode }: ViewportProps) {
   const imageRef = useRef<HTMLImageElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<PanGesture | undefined>(undefined);
   const pointRef = useRef<{ readonly x: number; readonly y: number } | undefined>(undefined);
   const pointersRef = useRef(new Map<number, { readonly x: number; readonly y: number }>());
-  const pinchRef = useRef<{ readonly level: number; readonly distance: number } | undefined>(undefined);
+  const pinchRef = useRef<PinchGesture | undefined>(undefined);
   const lastTapRef = useRef<{ readonly time: number; readonly x: number; readonly y: number } | undefined>(undefined);
 
   const source = current.item ?? current.browser?.item;
@@ -418,6 +462,7 @@ function MediaViewport({ state, current, name, showing, editedImage, before, aft
   const videoRatio = state.editing && state.kind === "Clip" && source && source.width > 0 && source.height > 0
     ? (sideways ? source.height / source.width : source.width / source.height) : undefined;
   const videoScale = state.edit.cropped ? 130 : 100;
+  const shownAt = (zoom: number) => state.editing ? `scale(${zoom})` : imageTransform(zoom, state.pan);
 
   function finishPan(commit: boolean) {
     const drag = dragRef.current;
@@ -426,6 +471,27 @@ function MediaViewport({ state, current, name, showing, editedImage, before, aft
     drag.image.style.removeProperty(dragX);
     drag.image.style.removeProperty(dragY);
     if (commit && state.open === drag.photo && (drag.pending.x !== drag.from.x || drag.pending.y !== drag.from.y)) action({ type: "panTo", pan: drag.pending });
+  }
+  function finishPinch() {
+    const pinch = pinchRef.current;
+    if (pinch === undefined) return;
+    pinchRef.current = undefined;
+    const event = { type: "zoomTo", level: pinch.next } satisfies Event;
+    const settled = pinch.next !== state.zoom && allows(event);
+    if (pinch.image !== null) {
+      pinch.image.style.transform = shownAt(settled ? pinch.next : state.zoom);
+      pinch.image.style.removeProperty("will-change");
+    }
+    if (settled) action(event);
+  }
+  function swipeTarget(dx: number) {
+    return dx < 0 ? after : before;
+  }
+  function finishSwipe(committed: boolean) {
+    const frame = frameRef.current;
+    if (frame === null || committed || frame.style.translate === "") return;
+    frame.dataset.swipe = "back";
+    frame.style.removeProperty("translate");
   }
   function pointerDown(event: PointerEvent<HTMLElement>) {
     if (event.button !== 0) return;
@@ -440,6 +506,7 @@ function MediaViewport({ state, current, name, showing, editedImage, before, aft
     if (pointersRef.current.size === 1) {
       finishPan(false);
       pointRef.current = point;
+      if (frameRef.current !== null) delete frameRef.current.dataset.swipe;
       const image = imageRef.current;
       const frame = frameRef.current;
       if (state.zoom > 1 && image !== null && frame !== null) {
@@ -450,8 +517,11 @@ function MediaViewport({ state, current, name, showing, editedImage, before, aft
     }
     if (pointersRef.current.size === 2) {
       finishPan(true);
+      finishSwipe(false);
       const [a, b] = [...pointersRef.current.values()];
-      if (a && b) pinchRef.current = { level: state.zoom, distance: Math.hypot(a.x - b.x, a.y - b.y) };
+      const image = imageRef.current;
+      image?.style.setProperty("will-change", "transform");
+      if (a && b) pinchRef.current = { level: state.zoom, distance: Math.hypot(a.x - b.x, a.y - b.y), image, next: state.zoom };
       pointRef.current = undefined;
     }
   }
@@ -469,22 +539,34 @@ function MediaViewport({ state, current, name, showing, editedImage, before, aft
       drag.image.style.setProperty(dragY, String(y / panUnits));
       return;
     }
+    const frame = frameRef.current;
+    if (from && frame !== null && state.zoom === 1 && pointersRef.current.size === 1) {
+      const dx = event.clientX - from.x;
+      if (Math.abs(dx) > Math.abs(event.clientY - from.y) && swipeTarget(dx) !== undefined) frame.style.translate = `${dx}px 0`;
+      else frame.style.removeProperty("translate");
+      return;
+    }
     const [a, b] = [...pointersRef.current.values()];
-    if (!a || !b || !pinchRef.current || pinchRef.current.distance <= 0) return;
-    const level = Math.max(1, Math.min(maxZoom, Math.round(pinchRef.current.level * Math.hypot(a.x - b.x, a.y - b.y) / pinchRef.current.distance)));
-    if (state.zoom !== level) action({ type: "zoomTo", level });
+    const pinch = pinchRef.current;
+    if (!a || !b || !pinch || pinch.distance <= 0) return;
+    const zoom = Math.max(1, Math.min(maxZoom, pinch.level * Math.hypot(a.x - b.x, a.y - b.y) / pinch.distance));
+    pinch.next = Math.round(zoom);
+    if (pinch.image !== null) pinch.image.style.transform = shownAt(zoom);
   }
   function pointerEnd(event: PointerEvent<HTMLElement>) {
     if (!pointersRef.current.has(event.pointerId)) return;
     pointersRef.current.delete(event.pointerId);
-    if (pointersRef.current.size === 0) pinchRef.current = undefined;
+    if (pointersRef.current.size < 2) finishPinch();
     const from = pointRef.current;
     pointRef.current = undefined;
     const cancelled = event.type !== "pointerup";
     const x = from ? event.clientX - from.x : 0, y = from ? event.clientY - from.y : 0;
     const tap = from !== undefined && Math.hypot(x, y) <= 8;
     finishPan(!cancelled && !tap);
-    if (!from || cancelled) return;
+    if (!from || cancelled) {
+      finishSwipe(false);
+      return;
+    }
     if (tap) {
       if (event.pointerType === "touch") {
         const previous = lastTapRef.current;
@@ -495,13 +577,16 @@ function MediaViewport({ state, current, name, showing, editedImage, before, aft
         }
         lastTapRef.current = { time: event.timeStamp, x: event.clientX, y: event.clientY };
       }
+      finishSwipe(false);
       action({ type: "toggleChrome" });
       return;
     }
     lastTapRef.current = undefined;
-    if (state.zoom !== 1 || Math.abs(x) <= Math.abs(y) || Math.abs(x) < 48) return;
-    const neighbour = x < 0 ? after : before;
-    if (neighbour !== undefined) action({ type: "swipe", neighbour });
+    const neighbour = state.zoom !== 1 || Math.abs(x) <= Math.abs(y) || Math.abs(x) < 48 ? undefined : swipeTarget(x);
+    const swipe = neighbour === undefined ? undefined : { type: "swipe", neighbour } satisfies Event;
+    const swiped = swipe !== undefined && allows(swipe);
+    finishSwipe(swiped);
+    if (swiped) action(swipe);
   }
   return (
     <>
@@ -536,20 +621,20 @@ function MediaViewport({ state, current, name, showing, editedImage, before, aft
                 state.editing && videoRatio === undefined && "size-full")}
                 style={videoRatio === undefined ? undefined : { width: `min(100cqw, calc(100cqh * ${videoRatio}))`, aspectRatio: videoRatio }}>
                 <video ref={attachVideo} key={state.open} src={current.uri} poster={current.item?.image || current.browser?.item.thumbnail || blackVideoPoster}
-                  muted={state.muted} playsInline preload="metadata" onPlaying={onPlaybackStarted} onLoadedData={() => onDecode(true)} onError={() => onDecode(false)} onTimeUpdate={() => played(false)} onEnded={() => played(true)}
+                  muted={state.muted} playsInline preload="metadata" onLoadedData={() => onDecode(true)} onError={() => onDecode(false)} onTimeUpdate={() => played(false)} onEnded={() => played(true)} onSeeked={scrubbed}
                   className={videoRatio === undefined ? "size-full object-contain" : "absolute top-1/2 left-1/2 max-w-none object-fill"}
                   style={videoRatio === undefined ? undefined : { width: `${sideways ? videoScale / videoRatio : videoScale}%`, height: `${sideways ? videoScale * videoRatio : videoScale}%`, transform: `translate(-50%, -50%) rotate(${state.edit.turns * 90}deg)` }} />
                 {!state.editing && state.playing && state.duration > 0 && <span aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-0.75 bg-foreground/25">
-                  <span className="block h-full bg-foreground" style={{ width: `${state.position / state.duration * 100}%` }} />
+                  <AtPosition runtime={runtime}>{(position) => <span className="block h-full bg-foreground" style={{ width: `${position / state.duration * 100}%` }} />}</AtPosition>
                 </span>}
               </div>
             </div>
           : !state.editing
-            ? <div ref={frameRef} data-alpha-photo-frame="" className={cn("absolute inset-0 m-auto overflow-hidden [container-type:size]", mediaFrame)}>
-                <img key={state.open} ref={imageRef} src={current.uri} alt={name} draggable={false} decoding="async"
-                  className={stillFrame} style={stillStyle(photoRatio ?? 1, state.zoom, state.pan)} />
+            ? <div key={state.open} ref={frameRef} data-alpha-photo-frame="" className={cn("absolute inset-0 m-auto overflow-hidden [container-type:size]", swipeBack, mediaFrame)}>
+                <img ref={imageRef} src={current.uri} alt={name} draggable={false} decoding="async"
+                  className={cn(stillFrame, state.zoom > 1 && "will-change-transform")} style={stillStyle(photoRatio ?? 1, state.zoom, state.pan)} />
               </div>
-            : <img key={state.open} src={editedImage ?? current.uri} alt={name} draggable={false} decoding="async" className="size-full object-contain" style={{ transform: `scale(${state.zoom})` }} />)}
+            : <img key={state.open} ref={imageRef} src={editedImage ?? current.uri} alt={name} draggable={false} decoding="async" className="size-full object-contain" style={{ transform: shownAt(state.zoom) }} />)}
         {playOverlay}
         {state.gone && <p role="status">Unavailable</p>}
         {state.read.status === "Loading" && <Spinner label="Loading photo" />}

@@ -9,7 +9,7 @@ import { useMachine as useCodes } from "../../gen/app__account__codes.react.ts";
 import { useMachine as useBilling } from "../../gen/app__account__billing.react.ts";
 import { useMachine as useSettings } from "../../gen/app__settings.react.ts";
 import { useMachine } from "../../gen/app__shell__layers.react.ts";
-import { listed, top } from "../../gen/app__shell__layers.ts";
+import { type Layers, listed, top } from "../../gen/app__shell__layers.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { showing } from "../../gen/app__shell.ts";
 import {
@@ -21,7 +21,7 @@ import {
   readStoredLlmMode,
   subscribeSharedPreferences,
 } from "../platform/index.vibe";
-import { area, type Alpha, type Area, type Resident, type Shown } from "../runtime/ui.tsx";
+import { area, type Alpha, type Area, type Resident, type Shown, useStore } from "../runtime/ui.tsx";
 import { AccountPanel } from "./AccountPanel.tsx";
 import { useIosLiveAiSummary } from "./ProviderView.tsx";
 import { accountMachines, sheetMachines, usesSheetCommerce } from "./account.vibe";
@@ -31,6 +31,7 @@ import type { managePlan } from "./change.vibe";
 import { ManagePlan } from "./ManagePlan.tsx";
 import { formatUsdAmount } from "./phone.ts";
 import { type AccountWrites, accountLayer, closeCatalog, openCatalog, type Catalog, type Profile, type ProfileShelf, profileLive, profileShelf, settingsIsInFront } from "./profile.vibe";
+import type { AccountRuntime } from "./useAccount.ts";
 
 const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
 const planDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
@@ -321,8 +322,8 @@ function aiModeStoreFor(alpha: Alpha): AiModeStore {
 export function AccountStatus({ alpha }: { alpha: Alpha }) {
   const shelf = profileStoreFor(alpha);
   const modeStore = aiModeStoreFor(alpha);
-  const current = useSyncExternalStore(shelf.subscribe, shelf.snapshot, shelf.snapshot);
-  const aiMode = useSyncExternalStore(modeStore.subscribe, modeStore.snapshot, modeStore.snapshot);
+  const current = useStore(shelf);
+  const aiMode = useStore(modeStore);
   const iosSummary = useIosLiveAiSummary(false);
   const onIOS = isIOS();
 
@@ -340,7 +341,6 @@ export function AccountStatus({ alpha }: { alpha: Alpha }) {
     return <StatusDot status="off" label={label} showLabel
       className="flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-current" />;
   }
-
   if (current.tag === "Reading") return null;
   const localActive = current.tag === "SignInRequired" && aiMode === "local";
   const ok = current.tag === "Read" || localActive;
@@ -464,6 +464,9 @@ function AccountCodes({ runtime }: Pick<Shown<Resident | CheckoutRuntime | CodeR
   );
 }
 
+/** Where the account sheet is: undefined while it is not listed, true on top, false under another layer. */
+const accountAt = (layers: Layers | undefined) => layers === undefined || !listed(layers, accountLayer) ? undefined : top(layers).id === accountLayer;
+
 /** Styled bottom sheet container hosting the Account area above Settings or Inbox. */
 export function AccountSheetFrame({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
   return (
@@ -487,16 +490,11 @@ export function AccountSheetFrame({ open, onClose, children }: { open: boolean; 
 
 type SheetCommerce = Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>["runtime"];
 
-function AccountSheet({ runtime, alpha, commerce }: Shown<Resident> & { commerce?: SheetCommerce }) {
+function AccountSheetBody({ runtime, alpha, commerce, open, onClose }: Shown<Resident> & { commerce?: SheetCommerce; open: boolean; onClose: () => void }) {
   const profile = profileStoreFor(alpha);
-  const { state, can, send } = useMachine(runtime);
   const { state: settings } = useSettings(runtime);
   const { state: shell } = useShell(runtime);
-  const shown = useSyncExternalStore(profile.subscribe, profile.snapshot, profile.snapshot);
-  if (!state || !listed(state, accountLayer)) return null;
-  const close = { type: "closeLayer", id: accountLayer } as const;
-  const onClose = () => { if (can(close)) void send(close); };
-  const open = top(state).id === accountLayer;
+  const shown = useStore(profile);
   const settingsAccount = shell !== undefined && settings !== undefined && settingsIsInFront(shell, settings);
   if (settingsAccount && alpha.slot("settings/account") != null) return null;
   if (settings?.told && !settings.phone && shown.tag !== "Read") {
@@ -517,6 +515,13 @@ function AccountSheet({ runtime, alpha, commerce }: Shown<Resident> & { commerce
   );
 }
 
+function AccountSheet({ runtime, alpha, commerce }: Shown<Resident> & { commerce?: SheetCommerce }) {
+  const { state: open, can, send } = useMachine(runtime, accountAt);
+  if (open === undefined) return null;
+  const close = { type: "closeLayer", id: accountLayer } as const;
+  return <AccountSheetBody runtime={runtime} alpha={alpha} commerce={commerce} open={open} onClose={() => { if (can(close)) void send(close); }} />;
+}
+
 const sheetAccount = area(sheetMachines, ({ alpha, runtime }) => <AccountSheet alpha={alpha} runtime={runtime} commerce={runtime} />);
 
 const profileAccount = area(Layer.unwrap(Effect.map(profileShelf, (shelf) => profileLive(shelf))), AccountSheet);
@@ -532,6 +537,12 @@ export default {
   },
 } satisfies Area;
 
+/** The full Account panel, over the profile the store holds now. */
+function ShelvedPanel({ runtime, shelf }: { runtime: AccountRuntime; shelf: ProfileStore }) {
+  const profile = useStore(shelf);
+  return <AccountPanel runtime={runtime} profile={profile} onRefresh={shelf.refresh} />;
+}
+
 const accountAreaMap = new WeakMap<Alpha, ReturnType<typeof area<Layer.Success<typeof accountMachines>, never>>>();
 
 function accountAreaFor(alpha: Alpha) {
@@ -539,13 +550,12 @@ function accountAreaFor(alpha: Alpha) {
   if (!held) {
     const profile = profileStoreFor(alpha);
     held = area(accountMachines, ({ runtime }) => {
-      const layers = useMachine(runtime);
-      const shown = useSyncExternalStore(profile.subscribe, profile.snapshot, profile.snapshot);
-      if (!layers.state || !listed(layers.state, accountLayer)) return null;
+      const { state: open, can, send } = useMachine(runtime, accountAt);
+      if (open === undefined) return null;
       const close = { type: "closeLayer", id: accountLayer } as const;
       return (
-        <AccountSheetFrame open={top(layers.state).id === accountLayer} onClose={() => { if (layers.can(close)) void layers.send(close); }}>
-          <AccountPanel runtime={runtime} profile={shown} onRefresh={profile.refresh} />
+        <AccountSheetFrame open={open} onClose={() => { if (can(close)) void send(close); }}>
+          <ShelvedPanel runtime={runtime} shelf={profile} />
         </AccountSheetFrame>
       );
     });
@@ -572,8 +582,7 @@ export const accountSettingsArea: Area = {
     const profile = profileStoreFor(alpha);
     const runtime = accountRuntime(alpha);
     return function AccountEmbedded() {
-      const shown = useSyncExternalStore(profile.subscribe, profile.snapshot, profile.snapshot);
-      return <AccountPanel runtime={runtime} profile={shown} onRefresh={profile.refresh} />;
+      return <ShelvedPanel runtime={runtime} shelf={profile} />;
     };
   },
 };

@@ -13,7 +13,7 @@ import { Cloud, Device } from "../platform/index.vibe"
 import { type Job, Time, answer, contained, due, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { type AccountIdentity, AccountShelf, type NativeVerdict, identityFromSignInAccount, productionEnvironment, readSignInReadiness, readSignInStatus, signInBridge, verdictFromNative } from "./bridge.vibe"
 import { resetBillingFor } from "./billing.vibe"
-import { nowMillis } from "./clock.vibe"
+import { AccountClock, nowMillis } from "./clock.vibe"
 import { normalizePhoneNumber } from "./phone.ts"
 
 SignIn.opaque.international = normalizePhoneNumber
@@ -384,16 +384,31 @@ const watchSignInSettled = started(effect {
   })
 }, "sign-in settled watcher")
 
-const tickResendCountdown = started(effect {
-  const shelf = try AccountShelf
-  const signIn = try SignIn.Machine
+// spec/app/account/signIn.md, "Story: Sign in with a code"; spec/app/account/session.md, "Story: Renew my sign-in"
+/**
+ * Tells Account's screens the time while what they show waits on it: each whole second until another code may be
+ * sent, and once when Renew is offered, from Alpha's Time.
+ */
+const tellAccountTime = started(effect {
+  const clock = try AccountClock
   const time = try Time
-  const deadlines = Stream.changes(Stream.map(signIn.changes, (state) => (state.step === "Code" ? state.resendAt : 0)))
-  const ticks = Stream.switchMap(deadlines, (deadline) => deadline <= 0
-    ? Stream.empty
-    : Stream.takeUntil(Stream.concat(Stream.fromEffect(time.now()), Stream.fromEffectSchedule(time.now(), Schedule.spaced("1 second"))), (now) => now >= deadline))
-  try Stream.runForEach(ticks, (now) => shelf.update((current) => ({ ...current, signInClock: now })))
-}, "sign-in resend countdown")
+  const signIn = try SignIn.Machine
+  const session = try Session.Machine
+  effect function tellUntil(at: number, every: number): void!! {
+    for (let now = try time.now(); ; now = try time.now()) {
+      try clock.tell(now)
+      if (now >= at) return
+      const left = at - now
+      try time.until(now + (every > 0 ? left % every || every : left))
+    }
+  }
+  const resendAt = Stream.changes(Stream.map(signIn.changes, (state) => (state.step === "Code" ? state.resendAt : 0)))
+  const renewAt = Stream.changes(Stream.map(session.changes, (state) => (state.account > 0 ? state.endsAt - Session.renewWindow : 0)))
+  try Stream.runDrain(Stream.merge(
+    Stream.switchMap(resendAt, (at) => (at > 0 ? Stream.fromEffect(tellUntil(at, 1000)) : Stream.empty)),
+    Stream.switchMap(renewAt, (at) => (at > 0 ? Stream.fromEffect(tellUntil(at, 0)) : Stream.empty)),
+  ))
+}, "tell Account's screens the time")
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
 /** Restart a retired Passkey second step with the request and browser visit counters it already had. */
@@ -406,5 +421,5 @@ function stored(key: string, start = SignIn.initial) {
 export const signInMachine = together(
   reacting({ ...SignIn, stored }, { keep: 1, open: [{ type: "restart" }], carry: carrySignIn, timers: signInTimers }),
   watchSignInSettled,
-  tickResendCountdown,
+  tellAccountTime,
 )

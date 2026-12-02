@@ -1,6 +1,7 @@
 // spec/app/phone/index.md, "Each digit, or each digit taken back, is judged by the phone and looked up among the contacts on the phone"; spec/app/messages/index.md, "The filter chip and the search start a new list, and Retry reads it again"
 // spec/app/messages/index.md, "Two numbers are one recipient when all their digits agree, or their last ten where at most one names its country"; spec/app/messages/index.md, "The title of a conversation with one person opens them in Contacts, and a group's lists its people"
 import { normalizePhoneNumber } from "@elizaos/os-bridges";
+import { dateFormat } from "@repo/ui";
 import { isShortCode, numbersMatch } from "../../gen/app__messages.ts";
 import type { Typed } from "../../gen/app__phone.ts";
 
@@ -48,9 +49,14 @@ export function shortWhen(at: number, now: number): string {
   const today = new Date(now);
   if (age >= 0 && age < minute) return "now";
   if (age >= 0 && age < 60 * minute) return `${Math.floor(age / minute)}m`;
-  if (date.toDateString() === today.toDateString()) return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  if (age >= 0 && age < 6 * 24 * 60 * minute) return date.toLocaleDateString([], { weekday: "short" });
-  return date.toLocaleDateString([], { month: "short", day: "numeric", year: date.getFullYear() === today.getFullYear() ? undefined : "numeric" });
+  if (sameDay(date, today)) return dateFormat({ hour: "numeric", minute: "2-digit" }).format(date);
+  if (age >= 0 && age < 6 * 24 * 60 * minute) return dateFormat({ weekday: "short" }).format(date);
+  return dateFormat({ month: "short", day: "numeric", year: date.getFullYear() === today.getFullYear() ? undefined : "numeric" }).format(date);
+}
+
+/** Whether two moments fall on the same local day. @throws {never} */
+export function sameDay(one: Date, other: Date): boolean {
+  return one.getDate() === other.getDate() && one.getMonth() === other.getMonth() && one.getFullYear() === other.getFullYear();
 }
 
 /** Minutes and seconds, rounded down to the current full second. */

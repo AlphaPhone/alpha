@@ -28,6 +28,9 @@ export type ConfirmDialogProps = {
   container?: HTMLElement;
 };
 
+const confirmOverlay = cn(overlay, "z-alert", aboveDock);
+const confirmPanel = cn(sheetPanel, aboveDock, sheetHandle, "z-alert overflow-y-auto border-t border-border/60 bg-popover px-6 pt-7.5 pb-[max(--spacing(11),var(--alpha-safe-bottom))] text-popover-foreground before:bg-muted-foreground/45 dark:border-border");
+
 /** A question asked before something that matters is done, as an alert dialog in a bottom sheet: one button goes ahead, the other, focused first, backs out. */
 export function ConfirmDialog({ open, title, children, confirmLabel, cancelLabel = "Cancel", destructive = false, loading = false, onConfirm, onCancel, container }: ConfirmDialogProps) {
   const defaultContainer = usePortalContainer();
@@ -35,8 +38,8 @@ export function ConfirmDialog({ open, title, children, confirmLabel, cancelLabel
   return (
     <AlertDialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next && !loading) onCancel(); }}>
       <AlertDialogPrimitive.Portal container={container ?? defaultContainer}>
-        <AlertDialogPrimitive.Overlay className={cn(overlay, "z-alert", aboveDock)} />
-        <AlertDialogPrimitive.Content ref={layerRef} className={cn(sheetPanel, aboveDock, sheetHandle, "z-alert overflow-y-auto border-t border-border/60 bg-popover px-6 pt-7.5 pb-[max(--spacing(11),var(--alpha-safe-bottom))] text-popover-foreground before:bg-muted-foreground/45 dark:border-border")} {...(children ? {} : { "aria-describedby": undefined })}>
+        <AlertDialogPrimitive.Overlay className={confirmOverlay} />
+        <AlertDialogPrimitive.Content ref={layerRef} className={confirmPanel} {...(children ? {} : { "aria-describedby": undefined })}>
           <AlertDialogPrimitive.Title className={surfaceTitle}>{title}</AlertDialogPrimitive.Title>
           {children ? <AlertDialogPrimitive.Description className="mt-1.5 text-sm text-muted-foreground wrap-anywhere">{children}</AlertDialogPrimitive.Description> : null}
           <div className="mt-6 flex gap-2.5 *:h-13 *:flex-1">

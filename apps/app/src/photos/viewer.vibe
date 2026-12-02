@@ -6,7 +6,7 @@ import * as Library from "../../gen/app__photos.effect.vibe"
 import type { Actor } from "../../gen/app__photos__actor.effect.vibe"
 import * as Viewer from "../../gen/app__photos__viewer.effect.vibe"
 import { PhotosPort, canReplaceBrowserEdit, isBrowserEdit, photoEmailMaxBytes, type BrowserSource, type PhotoAttachmentUse } from "../platform/index.vibe"
-import { photoRefusal, renderBrowserPhoto, type BrowserEditFrame, type PhotoLook } from "../platform/index.vibe"
+import { browserPhotoThumbnail, forgetEditedPhoto, photoRefusal, renderEditedPhoto, type BrowserEditFrame, type PhotoLook } from "../platform/index.vibe"
 import { clipRefusal, renderBrowserClip } from "../platform/index.vibe"
 import { Catalog } from "./catalog.vibe"
 import { answer, applying, reacting, run, started, together, type Job, migratedStore } from "../runtime/index.vibe"
@@ -59,6 +59,8 @@ export interface MediaView {
   readonly local: boolean
   readonly item?: MediaItem
   readonly browser?: BrowserSource
+  /** The small picture the editor's looks are shown on, made once editing starts, when the item has none of its own. */
+  readonly swatch?: string
 }
 
 export interface EditView {
@@ -95,6 +97,7 @@ const opened = Layer.effect(OpenedPhoto, effect {
     if (preview?.frame !== undefined) releaseUri(preview.image)
     mediaStore.reset()
     previewStore.reset()
+    forgetEditedPhoto()
   }))
   return {
     rendering,
@@ -238,7 +241,7 @@ effect function browserPreview(current: MediaView, revision: number, edit: Viewe
         ? { type: "editRefused", why: refusal } : { type: "previewed", revision, ok: false }
     }
   }
-  const frame = tryPromise(() => renderBrowserPhoto(source.file, { turns: edit.turns, look: looks[edit.look], crop: cropSource ? undefined : cropRect(edit.bounds) })) catch () => undefined
+  const frame = tryPromise(() => renderEditedPhoto(source.file, { turns: edit.turns, look: looks[edit.look], crop: cropSource ? undefined : cropRect(edit.bounds) })) catch () => undefined
   const pending = try model.get()
   const valid = frame !== undefined && pending.open === current.photo && Viewer.canPreviewed(pending, revision, "Phone")
   if (valid) {
@@ -333,6 +336,7 @@ effect function closeEditor() {
   if (session === undefined) return
   try open.holdSession(undefined)
   try open.holdPreview(undefined)
+  try sync(() => forgetEditedPhoto())
   const { phone } = try PhotosPort
   if (session.kind !== "browser" && Option.isSome(phone)) {
     const { sessionId } = session.value
@@ -475,6 +479,25 @@ const releasing = applying(Viewer.Machine, (s) => ({ photo: s.open, editing: s.e
   if (photo === 0) try (try OpenedPhoto).hold(emptyMedia)
 })
 
+effect function swatchOf(current: MediaView): string!!(PhotosPort) {
+  const browser = current.browser
+  if (browser !== undefined) return (tryPromise(() => browserPhotoThumbnail(browser.file)) catch () => undefined) ?? current.uri
+  const { phone } = try PhotosPort
+  const item = current.item
+  if (item === undefined || Option.isNone(phone)) return current.uri
+  const found = tryPromise(() => phone.value.thumbnails([item.id])) catch () => []
+  return found.find((one) => one.id === item.id)?.image ?? current.uri
+}
+
+// spec/app/photos/viewer.md, "Story: Edit a photo or trim a video"
+const swatching = applying(Viewer.Machine, (s) => ({ photo: s.open, still: s.editing && s.kind === "Still", revision: s.revision }), ({ photo, still }) => effect {
+  const open = try OpenedPhoto
+  const current = try open.current()
+  if (!still || current.photo !== photo || current.swatch !== undefined || current.browser?.item.thumbnail !== undefined) return
+  const swatch = try swatchOf(current)
+  if ((try open.current()) === current) try open.hold({ ...current, swatch })
+})
+
 const nativeUpdates = started(effect {
   const library = try Library.Machine
   const viewer = try Viewer.Machine
@@ -554,4 +577,4 @@ function storedViewer(key: string, start = Viewer.initial) {
 }
 
 /** The viewer's hands, over its rule-owned playback and edit state. */
-export const viewer = together(opened, reacting({ ...Viewer, stored: storedViewer }, { keep: 1, open: [{ type: "restart" }, "Phone"], carry }), releasing, nativeUpdates, browserUpdates)
+export const viewer = together(opened, reacting({ ...Viewer, stored: storedViewer }, { keep: 1, open: [{ type: "restart" }, "Phone"], carry }), releasing, swatching, nativeUpdates, browserUpdates)

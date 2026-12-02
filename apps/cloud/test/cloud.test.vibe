@@ -733,8 +733,8 @@ describe(`Alpha's app is registered with each cloud it talks to (spec/cloud/inde
       try holds(() => assert.ok(profileFits(row, { api: settings.api, webHost: settings.web.replace(/^https:\/\//, "") }), `${name}: the profile answers at its deployment's cloud`))
       const registration = registrationAt(environment, row.appLinkHost)
       try holds(() => assert.deepStrictEqual(
-        [registration.clientId, registration.androidPackage, registration.displayName, registration.certFingerprints[0], registration.signInReturn, registration.billingReturn],
-        [alphaPackage, alphaPackage, alphaName, releaseSigner, { origin: `https://${row.appLinkHost}`, path: "/alphaphone/auth/callback" }, { origin: `https://${row.appLinkHost}`, path: "/alphaphone/billing/return" }]))
+        [registration.clientId, registration.androidPackage, registration.displayName, registration.certFingerprints[0], registration.signInReturn, registration.billingReturn, registration.connectReturn],
+        [alphaPackage, alphaPackage, alphaName, releaseSigner, { origin: `https://${row.appLinkHost}`, path: "/alphaphone/auth/callback" }, { origin: `https://${row.appLinkHost}`, path: "/alphaphone/billing/return" }, { origin: `https://${row.appLinkHost}`, path: "/alphaphone/connect/return" }]))
       try holds(() => assert.ok(returnsOffApi(registration, settings.api)))
       const links = try assetLinks(registration, settings.api)
       try holds(() => assert.ok(assetLinksNameAlpha(links, environment)))

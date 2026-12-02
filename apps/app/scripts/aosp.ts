@@ -2,7 +2,7 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Keep the phone and messages on Alpha's phone"; spec/app/image/index.md, "Story: Let a handed-over phone update its launcher on its own"; spec/app/image/index.md, "Story: Update an Alpha Pixel by cable, and get back"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"; spec/release/os.md, "Story: Update an image by hand"; spec/release/os.md, "Story: Recover an image"; spec/release/os.md, "Story: Run the drills"; spec/release/os.md, "Enrolment is staged only with exactly the pinned profile, and staged disabled"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A drill's result is recorded by the release owner only once that drill has been run, and a failed drill takes back physical recovery and turns the updater off"
 // spec/release/os.md, "A private Pixel qualification image requires every disabled-device drill and an applied published release"
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -302,6 +302,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     yield* writeSecureCameraOverlay(output, (yield* verifySecureCameraSource(source)).source);
     if (imageTelephony(stage)) {
       if (!provisionsHome(stage)) yield* writeRoleOverrides(output, launcher.packageName, (yield* provisioningComponents(tree, launcher.packageName, provisioning)).overrides);
+      yield* attempt(() => writeTelephonyDefaults(output, launcher.packageName));
       const hostValues = yield* attempt(() => readFileSync(place(CAPABILITY_VALUES), "utf8"));
       yield* writeImageProvisioningOverlay(output, launcher.packageName, { mode: production ? "StageProduction" : "StageDevelopment", hostValues, ...IMAGE_PROVISIONING });
     }
@@ -320,6 +321,23 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     return { staged: staged.evidence, product, imageTelephony: imageTelephony(stage), claims: "staging only: not an image build, a boot, an update or acceptance" };
   }), Effect.sync(() => rmSync(scratch, { recursive: true, force: true })));
 });
+
+/** Names the launcher Android's default dialer and SMS app, which Android gives a role only while no app holds it, as on a freshly flashed phone. */
+export function writeTelephonyDefaults(output: string, packageName: string): string {
+  const config = "telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml";
+  mkdirSync(dirname(join(output, config)), { recursive: true });
+  writeFileSync(join(output, config), [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    "<resources>",
+    `    <string name="config_defaultDialer" translatable="false">${packageName}</string>`,
+    `    <string name="config_defaultSms" translatable="false">${packageName}</string>`,
+    "</resources>",
+    "",
+  ].join("\n"), { flag: "wx" });
+  appendFileSync(join(output, "product.mk"),
+    "\nalpha_telephony_defaults_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/telephony-defaults\nPRODUCT_PACKAGE_OVERLAYS += $(alpha_telephony_defaults_dir)/overlay\n");
+  return config;
+}
 
 /** The operator's arguments, with Alpha's channel and the stallion stock source lock where the command reads one and none was given. */
 export function otaArguments(argv: readonly string[]): string[] {

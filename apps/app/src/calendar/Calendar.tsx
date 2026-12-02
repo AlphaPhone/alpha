@@ -11,10 +11,10 @@ import { Effect, type ManagedRuntime } from "effect";
 import {
   Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, MapPin, Plus, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
 } from "lucide-react";
-import { type ReactNode, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, memo, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
 import * as View from "../../gen/app__calendar.ts";
 import { useMachine as useView } from "../../gen/app__calendar.react.ts";
-import { daysFor } from "../../gen/app__shell__keyboard.ts";
+import { type Canvas, daysFor } from "../../gen/app__shell__keyboard.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import type * as Changes from "../../gen/app__calendar__agent.ts";
 import { useMachine as useChanges } from "../../gen/app__calendar__agent.react.ts";
@@ -23,7 +23,7 @@ import * as Link from "../../gen/app__calendar__link.ts";
 import { useMachine as useLink } from "../../gen/app__calendar__link.react.ts";
 import { setUp } from "./link.vibe";
 import { isIOS } from "../platform/index.vibe";
-import { useTimed } from "../runtime/ui.tsx";
+import { shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import type { Alpha, Resident } from "../runtime/ui.tsx";
 import { AppBack, launcherTop } from "../shell/ui.tsx";
@@ -43,9 +43,9 @@ import { type Request, type RequestFields, type RequestsStore, reviewedTimes } f
 import { type Calendared, openColumn } from "./calendar.vibe";
 import { confirmDelete } from "./deletions.vibe";
 import { type Fields, confirmCalendarReschedule, kept, rowFields, saveCalendarReminder, saveEvent, startForm, takeSaved, typed } from "./editor.vibe";
-import { type Row, type ShownStore, matchesSearch, onDay, searchWords } from "./shown.ts";
+import { type Row, type ShownStore, daysOf, onDay, searchText, searchWords } from "./shown.ts";
 import { Requests, Shown } from "./stores.vibe";
-import { type CalendarRow, type DatedReminder, calendarRowKey, datedReminders } from "./reminders.ts";
+import { type CalendarRow, calendarRowKey, datedReminders } from "./reminders.ts";
 import { RemindersShelf } from "../reminders/shelf.vibe";
 import { ReminderPage } from "./ReminderPage.tsx";
 import { SourceNote } from "./SourceNote.tsx";
@@ -73,6 +73,7 @@ const longDate = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "l
 const fullDate = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
 const monthOnly = new Intl.DateTimeFormat(undefined, { month: "long" });
 const monthYear = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
+const monthChoices = Array.from({ length: 12 }, (_, at) => ({ value: at, label: monthOnly.format(new Date(2000, at, 1)) }));
 const narrowDay = new Intl.DateTimeFormat(undefined, { weekday: "narrow" });
 const shortDay = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 const columnDate = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric" });
@@ -135,33 +136,88 @@ const insetFocus = cn(focusRing, "focus-visible:-outline-offset-focus");
 
 /** Subscribe to the runtime-scoped `Shown` shelf. */
 function useShown(runtime: CalendarProps["runtime"]): ShownStore {
-  const store = useMemo(() => runtime.runSync(Effect.flatMap(Shown, (found) => Effect.succeed(found))), [runtime]);
-  useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
+  const store = useMemo(() => runtime.runSync(Shown), [runtime]);
+  useStore(store);
   return store;
 }
 
 /** Subscribe to the runtime-scoped `Requests` shelf. */
 function useRequests(runtime: CalendarProps["runtime"]): RequestsStore {
-  const store = useMemo(() => runtime.runSync(Effect.flatMap(Requests, (found) => Effect.succeed(found))), [runtime]);
-  useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
+  const store = useMemo(() => runtime.runSync(Requests), [runtime]);
+  useStore(store);
   return store;
 }
 
+/** The deletions under way that hide rows: each one's event and reach while it waits, is sent, or awaits its read. */
+type Hiding = Pick<Deletions, "waiting" | "reach" | "sending" | "sendingReach" | "hiding" | "hidingReach">;
+
+const selectHiding = (d: Deletions | undefined): Hiding | undefined => (d === undefined ? undefined
+  : { waiting: d.waiting, reach: d.reach, sending: d.sending, sendingReach: d.sendingReach, hiding: d.hiding, hidingReach: d.hidingReach });
+
+/** What the days read of the canvas: whether the agenda replaces the timeline, and the width and text size that set how many days fit. */
+const selectLayout = (c: Canvas | undefined) => (c === undefined ? undefined : { agenda: c.agenda, canvasWidth: c.canvasWidth, textScale: c.textScale });
+
+/** What the days read of the editor: whether its form covers them, whether a change waits for approval, and whether a new event can start on `day`. */
+const coveringOn = (day: number) => (e: Editor.Editor | undefined) => (e === undefined ? undefined
+  : { shown: e.shown, filed: e.filed, starts: Editor.enabled(e, { type: "newEvent", day }) });
+
 // spec/app/calendar/deletions.md, "A deletion hides its event, the series from this occurrence on, or the whole series, and only rows of the same source"
-/** Whether a deletion waiting, being sent or awaiting its read hides `row`, preserving its phase-specific reach. */
-function deletedNow(d: Deletions | undefined, row: Row, shown: ShownStore): boolean {
-  if (!d) return false;
-  const active: ReadonlyArray<readonly [number, Reach]> = [
-    [d.waiting, d.reach],
-    [d.sending, d.sendingReach],
-    [d.hiding, d.hidingReach],
-  ];
-  return active.some(([id, reach]) => {
-    if (id === 0) return false;
-    const held = shown.lastSeen(id);
-    if (!held) return row.id === id;
-    return rowHidden(reach, row.id === id, held.series !== "" && row.series === held.series, row.begin >= held.begin, row.source === held.source);
-  });
+/** Whether a deletion waiting, being sent or awaiting its read hides a row, preserving its phase-specific reach. */
+function hiddenBy(d: Hiding | undefined, shown: ShownStore): (row: Row) => boolean {
+  const active = d === undefined ? [] : ([[d.waiting, d.reach], [d.sending, d.sendingReach], [d.hiding, d.hidingReach]] as const)
+    .filter(([id]) => id !== 0).map(([id, reach]) => ({ id, reach, held: shown.lastSeen(id) }));
+  return (row) => active.some(({ id, reach, held }) => (held
+    ? rowHidden(reach, row.id === id, held.series !== "" && row.series === held.series, row.begin >= held.begin, row.source === held.source)
+    : row.id === id));
+}
+
+/** A row with the first and last civil day it falls on, worked out once for every day that asks. */
+interface OnDays {
+  readonly row: CalendarRow;
+  readonly first: number;
+  readonly last: number;
+}
+
+const onDays = (row: CalendarRow): OnDays => ({ row, ...daysOf(row) });
+
+/** The rows of `schedule` that fall on civil `day`. */
+function rowsOn(schedule: ReadonlyArray<OnDays>, day: number): ReadonlyArray<CalendarRow> {
+  return schedule.filter((one) => one.first <= day && day <= one.last).map((one) => one.row);
+}
+
+/** Whether anything of `schedule` falls on civil `day`. */
+function busyOn(schedule: ReadonlyArray<OnDays>, day: number): boolean {
+  return schedule.some((one) => one.first <= day && day <= one.last);
+}
+
+/** The window the schedule and search list: from the read window's start to the end of the month after next. */
+function listWindowOf(anchor: number): { begin: number; end: number } {
+  return { begin: readWindow(anchor).begin, end: dayStart(monthStart(anchor, 2)) };
+}
+
+const noRows: ReadonlyArray<Row> = [];
+
+/** How a row of the days, the schedule or a search opens, as the view `s` allows it now. */
+function openers(s: View.Calendar, send: (event: View.Event) => Promise<unknown>, runtime: CalendarProps["runtime"]) {
+  const opening = (row: Row) => ({ type: "openEvent", id: row.id, place: row.place !== "", video: row.video !== "", local: row.source === "Phone", web: row.link !== "" } as const);
+  const openRow = (row: CalendarRow): (() => void) | undefined => {
+    if ("record" in row) {
+      const event = { type: "openReminder", id: row.id } as const;
+      return View.enabled(s, event) ? () => void send(event) : undefined;
+    }
+    const day = civilDay(row.begin);
+    if (View.enabled(s, opening(row))) return () => void send(opening(row));
+    if (View.enabled(s, { type: "pickDay", day })) return () => void send({ type: "pickDay", day }).then(() => send(opening(row)));
+    return undefined;
+  };
+  const openFound = (row: CalendarRow) => ("record" in row ? openRow(row)
+    : (View.enabled(s, { type: "closeOverlay" }) ? () => void send({ type: "closeOverlay" }).then(() => send(opening(row))) : undefined));
+  const openColumnRow = (row: CalendarRow, day: number, columns: number) => {
+    if ("record" in row || day === s.anchor) return openRow(row);
+    const event = { ...opening(row), type: "openColumnEvent", day, columns } as const;
+    return View.enabled(s, event) ? () => void runtime.runPromise(openColumn(row.id, day, columns)) : undefined;
+  };
+  return { openRow, openFound, openColumnRow };
 }
 
 /** A time as the timeline's blocks give it: "9:30", without the part of the day. */
@@ -283,10 +339,13 @@ function axisHours(first: number, last: number): ReadonlyArray<{ hour: number; l
 /** Calendar: the anchored day from the phone's calendar and the agent's, an event, its form, and the agent's card. */
 export function Calendar({ runtime, alpha }: CalendarProps) {
   const view = useView(runtime);
-  const editor = useEditor(runtime);
-  const deleting = useHeld(runtime).state;
+  const s = view.state;
+  const anchor = s?.anchor ?? 0;
+  const today = s?.today ?? 0;
+  const editor = useEditor(runtime, useMemo(() => coveringOn(anchor), [anchor]), shallow).state;
+  const hiding = useHeld(runtime, selectHiding, shallow).state;
   const shown = useShown(runtime);
-  const canvas = useCanvas(runtime).state;
+  const layout = useCanvas(runtime, selectLayout, shallow).state;
   const [width, setWidth] = useState(0);
   const dateButtonRef = useRef<HTMLButtonElement>(null);
   const surface = useCallback((element: HTMLDivElement | null) => {
@@ -297,40 +356,24 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  const [query, setQuery] = useState("");
+  const restoreFocus = useCallback(() => dateButtonRef.current?.focus({ preventScroll: true }), []);
   const [searchRound, setSearchRound] = useState(0);
   const reminderRecords = useMemo(() => runtime.runSync(Effect.map(RemindersShelf, (found) => found.store)), [runtime]);
-  const local = useSyncExternalStore(reminderRecords.subscribe, reminderRecords.snapshot, reminderRecords.snapshot);
-  const s = view.state;
-  const reminders = datedReminders(local);
+  const local = useStore(reminderRecords);
+  const reminders = useMemo(() => datedReminders(local), [local]);
+  const listed = s === undefined ? noRows : shown.visible(s.hidden, allows(s.access), s.connected);
+  const visible = useMemo(() => {
+    const deleted = hiddenBy(hiding, shown);
+    return listed.filter((row) => !deleted(row));
+  }, [listed, hiding, shown]);
+  const schedule = useMemo(() => [...visible, ...reminders].map(onDays), [visible, reminders]);
+  const invites = useMemo(() => visible.filter((row) => row.answer === "AnswerAwaited" && row.end > dayStart(today)), [visible, today]);
   const openedReminder = reminders.find((row) => row.id === s?.reminder);
-  const dayReminders = reminders.filter((row) => onDay(row, s?.anchor ?? 0)).length;
+  const dayReminders = reminders.filter((row) => onDay(row, anchor)).length;
   if (!s) return <section aria-label="Calendar" aria-busy className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
     <CalendarHeader title="" className="pr-2 pl-2" leading={alpha ? <AppBack alpha={alpha} firstPage className="size-13 [&_svg]:size-5.5" /> : null} />
   </section>;
   const send = (event: View.Event) => () => void view.send(event);
-  const visible = shown.visible(s.hidden, allows(s.access), s.connected).filter((row) => !deletedNow(deleting, row, shown));
-  const schedule = [...visible, ...reminders];
-  const dayRows = (day: number) => schedule.filter((row) => onDay(row, day));
-  const opening = (row: Row) => ({ type: "openEvent", id: row.id, place: row.place !== "", video: row.video !== "", local: row.source === "Phone", web: row.link !== "" } as const);
-  const openRow = (row: CalendarRow) => {
-    if ("record" in row) {
-      const event = { type: "openReminder", id: row.id } as const;
-      return view.can(event) ? send(event) : undefined;
-    }
-    const day = civilDay(row.begin);
-    if (view.can(opening(row))) return () => void view.send(opening(row));
-    if (view.can({ type: "pickDay", day })) return () => void view.send({ type: "pickDay", day }).then(() => view.send(opening(row)));
-    return undefined;
-  };
-  const openFound = (row: CalendarRow) => "record" in row ? openRow(row)
-    : (view.can({ type: "closeOverlay" }) ? () => void view.send({ type: "closeOverlay" }).then(() => view.send(opening(row))) : undefined);
-  const openColumnRow = (row: CalendarRow, day: number, columns: number) => {
-    if ("record" in row || day === s.anchor) return openRow(row);
-    const event = { ...opening(row), type: "openColumnEvent", day, columns } as const;
-    return view.can(event) ? () => void runtime.runPromise(openColumn(row.id, day, columns)) : undefined;
-  };
-  const newEvent: Editor.Event = { type: "newEvent", day: s.anchor };
   const open = s.open === 0 ? undefined : shown.find(s.open);
   const cut = s.connected && (s.googleLimited || shown.partial("Google"));
   const free = dayEmptiness(!cut, allows(s.access) && s.phoneLimited, View.empty(s)) === "DayFree";
@@ -338,52 +381,14 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
     && visible.length === 0 && dayReminders === 0;
   const searching = s.overlay === "Search";
   const listing = searching || s.layout === "Agenda";
-  const agendaFrom = dayStart(s.today);
-  const listWindow = { begin: readWindow(s.anchor).begin, end: dayStart(monthStart(s.anchor, 2)) };
-  const largeAgenda = canvas?.agenda ?? false;
+  const listWindow = listWindowOf(s.anchor);
+  const largeAgenda = layout?.agenda ?? false;
   const month = s.overlay === "MonthDialog" || s.overlay === "LayoutMenu";
   const anchorDate = dateOf(s.anchor);
   const title = anchorDate.getFullYear() === dateOf(s.today).getFullYear() ? monthOnly.format(anchorDate) : monthYear.format(anchorDate);
-  const now = s.readAt > 0 ? hoursInto(s.readAt, s.today) : undefined;
-  const invites = visible.filter((row) => row.answer === "AnswerAwaited" && row.end > dayStart(s.today));
-  const week = Array.from({ length: 7 }, (_, at) => weekStart(s.anchor) + at).map((day) => ({
-    key: day, letter: narrowDay.format(dateOf(day)), date: dateOf(day).getDate(), label: longDate.format(dateOf(day)),
-    today: day === s.today, selected: day === s.anchor, busy: dayRows(day).length > 0,
-    onPick: view.can({ type: "pickDay", day }) ? send({ type: "pickDay", day }) : undefined,
-  }));
-  const block = (row: CalendarRow, day: number, placed: { start: number; length: number; lane: number; lanes: number }, columns = 1): CalendarBlock => ({
-    key: calendarRowKey(row), title: row.title || "Untitled event", sub: "record" in row ? undefined : row.place || (row.video ? "Video call" : ""), time: clock(Math.max(row.begin, dayStart(day))),
-    label: `${row.title || "Untitled event"}, ${clock(row.begin)}`, ...placed,
-    tone: !("record" in row) && row.answer === "AnswerAwaited" ? "invite" : "plain", stripe: "record" in row ? "primary" : stripe(row), onOpen: openColumnRow(row, day, columns),
-  });
-  const dayEmpty = (text: string, offerSettings = false) => (
-    <>
-      <CalendarIcon aria-hidden className="size-7" />
-      {text}
-      {offerSettings && view.can({ type: "openAccountSettings" }) ? (
-        <button type="button" aria-label="Open Calendar settings" onClick={send({ type: "openAccountSettings" })}
-          className={cn(insetFocus, "mt-1.5 flex min-h-11 items-center gap-1.5 rounded-full bg-secondary px-4 text-sm leading-plain font-semibold text-foreground")}>
-          <Settings aria-hidden className="size-4.5" />Settings
-        </button>
-      ) : null}
-    </>
-  );
-  const rows = dayRows(s.anchor);
-  const room = Math.min(width, canvas?.canvasWidth ?? width);
-  const count = !listing && !largeAgenda && s.wide ? daysFor(room, canvas?.textScale ?? 100) : 1;
-  const columns = count > 1 ? Array.from({ length: count }, (_, at) => {
-    const day = firstColumnDay(s.anchor, count) + at;
-    return { day, rows: dayRows(day) };
-  }) : [];
-  const allDay = (columns.length > 0 ? columns : [{ day: s.anchor, rows }]).flatMap(({ day, rows: listed }) =>
-    listed.filter((row) => row.allDay).map((row) => ({ day, row })));
-  const spans = columns.length > 0 ? columns.map(({ day, rows: listed }) => span(listed, day)) : [span(rows, s.anchor)];
-  const range = { first: Math.min(...spans.map((one) => one.first)), last: Math.max(...spans.map((one) => one.last)) };
-  const hours = axisHours(range.first, range.last);
-  const firstHour = hours[0]?.hour ?? 7;
-  const lastHour = hours.at(-1)?.hour ?? 23;
-  const empty = s.anchor === s.today ? "Nothing scheduled today" : "Free all day";
-  const pageCovered = open !== undefined || openedReminder !== undefined || editor.state?.shown === true;
+  const room = Math.min(width, layout?.canvasWidth ?? width);
+  const count = !listing && !largeAgenda && s.wide ? daysFor(room, layout?.textScale ?? 100) : 1;
+  const pageCovered = open !== undefined || openedReminder !== undefined || editor?.shown === true;
   return (
     <div ref={surface} className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
       <div className="relative shrink-0">
@@ -391,14 +396,13 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
           className="pr-2 pl-2" leading={alpha ? <AppBack alpha={alpha} firstPage className="size-13 [&_svg]:size-5.5" /> : null}>
           {month ? null : view.can({ type: "goToday" }) ? <CalendarHeaderAction aria-label="Today" onClick={send({ type: "goToday" })}><CalendarDays aria-hidden /></CalendarHeaderAction> : null}
           {!month && s.wide && (searching || view.can({ type: "openSearch" })) ? (
-            <CalendarHeaderAction aria-label="Search events" onClick={() => { setQuery(""); setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}><Search aria-hidden /></CalendarHeaderAction>
+            <CalendarHeaderAction aria-label="Search events" onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}><Search aria-hidden /></CalendarHeaderAction>
           ) : null}
-          {!month && editor.can(newEvent) ? <CalendarHeaderAction aria-label="New event" onClick={() => void runtime.runPromise(startForm(newEvent, s.anchor))}><Plus aria-hidden /></CalendarHeaderAction> : null}
+          {!month && editor?.starts ? <CalendarHeaderAction aria-label="New event" onClick={() => void runtime.runPromise(startForm({ type: "newEvent", day: s.anchor }, s.anchor))}><Plus aria-hidden /></CalendarHeaderAction> : null}
         </CalendarHeader>
       </div>
       <div data-alpha-subview="calendar-list" inert={month || pageCovered} className="relative flex min-h-0 flex-1 flex-col">
-        {searching ? <Searching key={searchRound} runtime={runtime} rows={schedule} today={s.today} query={query} onQuery={setQuery} open={openFound}
-          range={listWindow} disconnected={disconnected} /> : null}
+        {searching ? <Searching key={searchRound} runtime={runtime} rows={schedule} from={listWindow.begin} until={listWindow.end} disconnected={disconnected} /> : null}
         <Access runtime={runtime} />
         {dayReminders > 0 && s.owner === 0 && !shown.present() && view.can({ type: "openAccountSettings" }) ? (
           <button type="button" aria-label="Open Calendar settings" onClick={send({ type: "openAccountSettings" })}
@@ -413,87 +417,150 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
             Couldn't load day
           </CalendarNotice>
         ) : null}
-        {editor.state?.filed ? <CalendarNotice>Awaiting approval</CalendarNotice> : null}
+        {editor?.filed ? <CalendarNotice>Awaiting approval</CalendarNotice> : null}
         <PausedDeletion runtime={runtime} />
         <Drafts runtime={runtime} day={s.anchor} />
         <Proposal runtime={runtime} />
-        {listing ? null : (
-          <>
-            <CalendarWeekStrip days={week} />
-            {invites.length > 0 && !month ? (
-              <div data-alpha-calendar-invites="" className="flex shrink-0 flex-col gap-2 px-4 pb-2">
-                {invites.map((row) => <Invite key={row.id} runtime={runtime} row={row} today={s.today} onOpen={openRow(row)} />)}
-              </div>
-            ) : null}
-            {allDay.length > 0 && !largeAgenda ? (
-              <div data-alpha-calendar-all-day="" className="flex max-h-33 shrink-0 gap-2.5 overflow-y-auto overscroll-contain pr-4 pb-2 pl-3">
-                <span className="w-9.5 shrink-0 pt-3 text-right text-2xs leading-plain text-muted-foreground">All day</span>
-                <div className="flex min-w-0 grow flex-col gap-1.5">
-                  {allDay.map(({ day, row }) => {
-                    const rowTitle = row.title || "Untitled event";
-                    const label = columns.length > 0 ? `${columnDate.format(dateOf(day))} · ${rowTitle}` : rowTitle;
-                    const openAllDay = openColumnRow(row, day, count);
-                    return <button key={`${calendarRowKey(row)}:${day}`} type="button" aria-label={`${label}, All day`} disabled={!openAllDay} onClick={openAllDay}
-                      className={cn(insetFocus, "min-h-11 rounded-md bg-secondary px-4 py-2.5 text-left text-sm font-semibold")}>{label}</button>;
-                  })}
-                </div>
-              </div>
-            ) : null}
-            {columns.length > 0 ? (
-              <div aria-hidden className="grid shrink-0 pr-4 pb-1.5 pl-15 text-meta font-semibold text-muted-foreground" style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}>
-                {columns.map(({ day }) => <span key={day} className={day === s.anchor ? "truncate pl-2 text-foreground" : "truncate pl-2"}>{columnDate.format(dateOf(day))}</span>)}
-              </div>
-            ) : null}
-            {largeAgenda ? (
-              <CalendarList aria-label="Calendar agenda" className={dockClearance}>
-                <CalendarListHeading>{dayName(s.anchor, s.today)}</CalendarListHeading>
-                {disconnected ? <div className="flex flex-col items-center gap-1.5 text-center text-sm text-muted-foreground">{dayEmpty("Not connected", true)}</div> : null}
-                {rows.length === 0 && !disconnected && free ? <p className="flex items-center gap-2 text-sm text-muted-foreground"><CalendarIcon aria-hidden className="size-4.5 shrink-0" />{empty}</p> : null}
-                {[...rows].sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.begin - b.begin).map((row) => {
-                  const time = row.allDay ? "All day" : hourMinute.format(Math.max(row.begin, dayStart(s.anchor)));
-                  const rowTitle = row.title || "Untitled event";
-                  const openAgenda = openRow(row);
-                  return <CalendarAgendaRow key={calendarRowKey(row)} aria-label={`${rowTitle}, ${time}`} time={time} title={rowTitle} where={"record" in row ? undefined : row.place} disabled={!openAgenda} onClick={openAgenda} />;
-                })}
-              </CalendarList>
-            ) : <CalendarTimeline hours={hours}
-              className={cn("pt-2", dockClearance)}
-              blocks={columns.length > 0 ? [] : lanes(rows, s.anchor).map((placed) => block(placed.row, s.anchor, placed))}
-              now={s.anchor === s.today && columns.length === 0 ? now : undefined}
-              empty={disconnected ? dayEmpty("Not connected", true)
-                : columns.length > 0 ? (columns.every((one) => one.rows.length === 0) && free ? dayEmpty("Free on these days") : undefined)
-                : free && dayReminders === 0 ? dayEmpty(empty) : undefined}
-              columns={columns.length > 0 ? (
-                <div data-alpha-calendar-days="" className="absolute inset-y-0 right-4 left-15 grid" style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}>
-                  {columns.map(({ day, rows: listed }) => (
-                    <div key={day} data-alpha-calendar-day="" role="group" aria-label={longDate.format(dateOf(day))} aria-current={day === s.anchor ? "date" : undefined} className="relative border-l border-border">
-                      {lanes(listed, day).map((placed) => {
-                        const one = block(placed.row, day, placed, columns.length);
-                        return <ColumnBlock key={one.key} block={one} first={firstHour} />;
-                      })}
-                      {day === s.today && now !== undefined && now >= firstHour && now <= lastHour && <div aria-hidden className="pointer-events-none absolute inset-x-0 h-0.5 bg-primary" style={{ top: (now - firstHour) * calendarHourHeight + 8 }} />}
-                    </div>
-                  ))}
-                </div>
-              ) : null} />}
-          </>
-        )}
-        {s.layout === "Agenda" && !searching ? (
-          <CalendarList aria-label="Schedule" className={dockClearance} range={`Through ${monthDayYear.format(listWindow.end - 1)}`}>
-            <Days rows={schedule.filter((row) => row.end > agendaFrom && row.begin < listWindow.end)} today={s.today} from={agendaFrom} open={openRow}
-              empty={disconnected ? "Not connected" : "No upcoming events"} />
-          </CalendarList>
-        ) : null}
+        <ShownDays runtime={runtime} schedule={schedule} invites={invites} count={count} largeAgenda={largeAgenda} disconnected={disconnected} free={free}
+          dayReminders={dayReminders} month={month} />
       </div>
-      {month ? <Month runtime={runtime} reminders={reminders} restoreFocus={() => dateButtonRef.current?.focus({ preventScroll: true })} /> : null}
+      {month ? <Month runtime={runtime} schedule={schedule} restoreFocus={restoreFocus} /> : null}
       <Calendars runtime={runtime} />
-      {open === undefined ? null : <EventPage runtime={runtime} row={open} today={s.today} inert={editor.state?.shown === true} />}
+      {open === undefined ? null : <EventPage runtime={runtime} row={open} today={s.today} inert={editor?.shown === true} />}
       {openedReminder && alpha ? <ReminderPage alpha={alpha} runtime={runtime} row={openedReminder} onBack={send({ type: "closeReminder" })} /> : null}
-      {editor.state?.shown ? <Form runtime={runtime} day={s.anchor} today={s.today} connected={s.connected} viewOwner={s.owner} /> : null}
+      {editor?.shown ? <Form runtime={runtime} day={s.anchor} today={s.today} connected={s.connected} viewOwner={s.owner} /> : null}
       <DeleteReview runtime={runtime} />
     </div>
   );
 }
+
+// spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"
+/** The days under the header: the week strip, invitations, all-day events, and the timeline, the day's agenda or the schedule. Drawn again only when what they show changes, never for the form or a page over them. */
+const ShownDays = memo(function ShownDays({ runtime, schedule, invites, count, largeAgenda, disconnected, free, dayReminders, month }: CalendarProps & {
+  schedule: ReadonlyArray<OnDays>;
+  invites: ReadonlyArray<Row>;
+  count: number;
+  largeAgenda: boolean;
+  disconnected: boolean;
+  free: boolean;
+  dayReminders: number;
+  month: boolean;
+}) {
+  const { state: s, send: sendView } = useView(runtime);
+  if (!s) return null;
+  if (s.overlay === "Search") return null;
+  const send = (event: View.Event) => () => void sendView(event);
+  const { openRow, openColumnRow } = openers(s, sendView, runtime);
+  if (s.layout === "Agenda") {
+    const agendaFrom = dayStart(s.today);
+    const listWindow = listWindowOf(s.anchor);
+    return (
+      <CalendarList aria-label="Schedule" className={dockClearance} range={`Through ${monthDayYear.format(listWindow.end - 1)}`}>
+        <Days rows={schedule.filter(({ row }) => row.end > agendaFrom && row.begin < listWindow.end)} today={s.today} from={agendaFrom} open={openRow}
+          empty={disconnected ? "Not connected" : "No upcoming events"} />
+      </CalendarList>
+    );
+  }
+  const now = s.readAt > 0 ? hoursInto(s.readAt, s.today) : undefined;
+  const week = Array.from({ length: 7 }, (_, at) => weekStart(s.anchor) + at).map((day) => ({
+    key: day, letter: narrowDay.format(dateOf(day)), date: dateOf(day).getDate(), label: longDate.format(dateOf(day)),
+    today: day === s.today, selected: day === s.anchor, busy: busyOn(schedule, day),
+    onPick: View.enabled(s, { type: "pickDay", day }) ? send({ type: "pickDay", day }) : undefined,
+  }));
+  const block = (row: CalendarRow, day: number, placed: { start: number; length: number; lane: number; lanes: number }, columns = 1): CalendarBlock => ({
+    key: calendarRowKey(row), title: row.title || "Untitled event", sub: "record" in row ? undefined : row.place || (row.video ? "Video call" : ""), time: clock(Math.max(row.begin, dayStart(day))),
+    label: `${row.title || "Untitled event"}, ${clock(row.begin)}`, ...placed,
+    tone: !("record" in row) && row.answer === "AnswerAwaited" ? "invite" : "plain", stripe: "record" in row ? "primary" : stripe(row), onOpen: openColumnRow(row, day, columns),
+  });
+  const dayEmpty = (text: string, offerSettings = false) => (
+    <>
+      <CalendarIcon aria-hidden className="size-7" />
+      {text}
+      {offerSettings && View.enabled(s, { type: "openAccountSettings" }) ? (
+        <button type="button" aria-label="Open Calendar settings" onClick={send({ type: "openAccountSettings" })}
+          className={cn(insetFocus, "mt-1.5 flex min-h-11 items-center gap-1.5 rounded-full bg-secondary px-4 text-sm leading-plain font-semibold text-foreground")}>
+          <Settings aria-hidden className="size-4.5" />Settings
+        </button>
+      ) : null}
+    </>
+  );
+  const rows = rowsOn(schedule, s.anchor);
+  const columns = count > 1 ? Array.from({ length: count }, (_, at) => {
+    const day = firstColumnDay(s.anchor, count) + at;
+    return { day, rows: rowsOn(schedule, day) };
+  }) : [];
+  const allDay = (columns.length > 0 ? columns : [{ day: s.anchor, rows }]).flatMap(({ day, rows: listed }) =>
+    listed.filter((row) => row.allDay).map((row) => ({ day, row })));
+  const empty = s.anchor === s.today ? "Nothing scheduled today" : "Free all day";
+  const timeline = () => {
+    const spans = columns.length > 0 ? columns.map(({ day, rows: listed }) => span(listed, day)) : [span(rows, s.anchor)];
+    const hours = axisHours(Math.min(...spans.map((one) => one.first)), Math.max(...spans.map((one) => one.last)));
+    const firstHour = hours[0]?.hour ?? 7;
+    const lastHour = hours.at(-1)?.hour ?? 23;
+    return <CalendarTimeline hours={hours}
+      className={cn("pt-2", dockClearance)}
+      blocks={columns.length > 0 ? [] : lanes(rows, s.anchor).map((placed) => block(placed.row, s.anchor, placed))}
+      now={s.anchor === s.today && columns.length === 0 ? now : undefined}
+      empty={disconnected ? dayEmpty("Not connected", true)
+        : columns.length > 0 ? (columns.every((one) => one.rows.length === 0) && free ? dayEmpty("Free on these days") : undefined)
+        : free && dayReminders === 0 ? dayEmpty(empty) : undefined}
+      columns={columns.length > 0 ? (
+        <div data-alpha-calendar-days="" className="absolute inset-y-0 right-4 left-15 grid" style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}>
+          {columns.map(({ day, rows: listed }) => (
+            <div key={day} data-alpha-calendar-day="" role="group" aria-label={longDate.format(dateOf(day))} aria-current={day === s.anchor ? "date" : undefined} className="relative border-l border-border">
+              {lanes(listed, day).map((placed) => {
+                const one = block(placed.row, day, placed, columns.length);
+                return <ColumnBlock key={one.key} block={one} first={firstHour} />;
+              })}
+              {day === s.today && now !== undefined && now >= firstHour && now <= lastHour && <div aria-hidden className="pointer-events-none absolute inset-x-0 h-0.5 bg-primary" style={{ top: (now - firstHour) * calendarHourHeight + 8 }} />}
+            </div>
+          ))}
+        </div>
+      ) : null} />;
+  };
+  return (
+    <>
+      <CalendarWeekStrip days={week} />
+      {invites.length > 0 && !month ? (
+        <div data-alpha-calendar-invites="" className="flex shrink-0 flex-col gap-2 px-4 pb-2">
+          {invites.map((row) => <Invite key={row.id} runtime={runtime} row={row} today={s.today} onOpen={openRow(row)} />)}
+        </div>
+      ) : null}
+      {allDay.length > 0 && !largeAgenda ? (
+        <div data-alpha-calendar-all-day="" className="flex max-h-33 shrink-0 gap-2.5 overflow-y-auto overscroll-contain pr-4 pb-2 pl-3">
+          <span className="w-9.5 shrink-0 pt-3 text-right text-2xs leading-plain text-muted-foreground">All day</span>
+          <div className="flex min-w-0 grow flex-col gap-1.5">
+            {allDay.map(({ day, row }) => {
+              const rowTitle = row.title || "Untitled event";
+              const label = columns.length > 0 ? `${columnDate.format(dateOf(day))} · ${rowTitle}` : rowTitle;
+              const openAllDay = openColumnRow(row, day, count);
+              return <button key={`${calendarRowKey(row)}:${day}`} type="button" aria-label={`${label}, All day`} disabled={!openAllDay} onClick={openAllDay}
+                className={cn(insetFocus, "min-h-11 rounded-md bg-secondary px-4 py-2.5 text-left text-sm font-semibold")}>{label}</button>;
+            })}
+          </div>
+        </div>
+      ) : null}
+      {columns.length > 0 ? (
+        <div aria-hidden className="grid shrink-0 pr-4 pb-1.5 pl-15 text-meta font-semibold text-muted-foreground" style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}>
+          {columns.map(({ day }) => <span key={day} className={day === s.anchor ? "truncate pl-2 text-foreground" : "truncate pl-2"}>{columnDate.format(dateOf(day))}</span>)}
+        </div>
+      ) : null}
+      {largeAgenda ? (
+        <CalendarList aria-label="Calendar agenda" className={dockClearance}>
+          <CalendarListHeading>{dayName(s.anchor, s.today)}</CalendarListHeading>
+          {disconnected ? <div className="flex flex-col items-center gap-1.5 text-center text-sm text-muted-foreground">{dayEmpty("Not connected", true)}</div> : null}
+          {rows.length === 0 && !disconnected && free ? <p className="flex items-center gap-2 text-sm text-muted-foreground"><CalendarIcon aria-hidden className="size-4.5 shrink-0" />{empty}</p> : null}
+          {[...rows].sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.begin - b.begin).map((row) => {
+            const time = row.allDay ? "All day" : hourMinute.format(Math.max(row.begin, dayStart(s.anchor)));
+            const rowTitle = row.title || "Untitled event";
+            const openAgenda = openRow(row);
+            return <CalendarAgendaRow key={calendarRowKey(row)} aria-label={`${rowTitle}, ${time}`} time={time} title={rowTitle} where={"record" in row ? undefined : row.place} disabled={!openAgenda} onClick={openAgenda} />;
+          })}
+        </CalendarList>
+      ) : timeline()}
+    </>
+  );
+});
 
 /** A block of one of several days side by side, without its start time. */
 function ColumnBlock({ block, first }: { block: CalendarBlock; first: number }) {
@@ -502,22 +569,28 @@ function ColumnBlock({ block, first }: { block: CalendarBlock; first: number }) 
 }
 
 /** Each day's heading and its events, from `from` on; `empty` where there are none. */
-function Days({ rows, today, from, open, empty }: { rows: ReadonlyArray<CalendarRow>; today: number; from: number; open: (row: CalendarRow) => (() => void) | undefined; empty: string }) {
+const Days = memo(function Days({ rows, today, from, open, empty }: { rows: ReadonlyArray<OnDays>; today: number; from: number; open: (row: CalendarRow) => (() => void) | undefined; empty: string }) {
+  const fromDay = civilDay(from);
   const days = new Map<number, CalendarRow[]>();
-  for (const row of [...rows].sort((a, b) => a.begin - b.begin)) {
-    const day = civilDay(Math.max(row.begin, from));
-    days.set(day, [...(days.get(day) ?? []), row]);
+  for (const { row, first } of [...rows].sort((a, b) => a.row.begin - b.row.begin)) {
+    const day = Math.max(first, fromDay);
+    const bucket = days.get(day);
+    if (bucket) bucket.push(row);
+    else days.set(day, [row]);
   }
   if (days.size === 0) {
     return <p className="flex items-center gap-2 text-sm leading-normal text-muted-foreground"><CalendarIcon aria-hidden className="size-4.5 shrink-0" />{empty}</p>;
   }
   return [...days].map(([day, listed]) => (
-    <section key={day}>
+    <section key={day} className="[contain-intrinsic-size:auto_10rem] [content-visibility:auto] focus-within:[content-visibility:visible]">
       <CalendarListHeading>{day === today ? `Today · ${longDate.format(dateOf(day))}` : day === today + 1 ? `Tomorrow · ${longDate.format(dateOf(day))}` : longDate.format(dateOf(day))}</CalendarListHeading>
-      {listed.map((row) => <CalendarAgendaRow key={calendarRowKey(row)} time={listTime(row)} title={row.title || "Untitled event"} where={"record" in row ? undefined : row.place} disabled={!open(row)} onClick={open(row)} />)}
+      {listed.map((row) => {
+        const onOpen = open(row);
+        return <CalendarAgendaRow key={calendarRowKey(row)} time={listTime(row)} title={row.title || "Untitled event"} where={"record" in row ? undefined : row.place} disabled={!onOpen} onClick={onOpen} />;
+      })}
     </section>
   ));
-}
+});
 
 // spec/app/calendar/writing.md, "An invitee answers Going or Maybe from the invitation; Decline stays the deletion's decline"
 /** An invitation waiting over the days: decline it, or answer Going. */
@@ -540,10 +613,8 @@ function Invite({ runtime, row, today, onOpen }: CalendarProps & { row: Row; tod
 
 // spec/app/calendar/index.md, "The layout menu and the month dialog open over the days, never over an open event, a form or a delete review"; spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"
 /** The month dialog: a month's days to pick from, the layouts, and the calendars shown. */
-function Month({ runtime, reminders, restoreFocus }: CalendarProps & { reminders: ReadonlyArray<DatedReminder>; restoreFocus: () => void }) {
+const Month = memo(function Month({ runtime, schedule, restoreFocus }: CalendarProps & { schedule: ReadonlyArray<OnDays>; restoreFocus: () => void }) {
   const view = useView(runtime);
-  const deleting = useHeld(runtime).state;
-  const shown = useShown(runtime);
   const [shift, setShift] = useState(0);
   const s = view.state;
   if (!s) return null;
@@ -554,7 +625,6 @@ function Month({ runtime, reminders, restoreFocus }: CalendarProps & { reminders
   const lastYear = Math.min(9999, year + 50);
   const lead = (firstDate.getDay() + 6) % 7;
   const cells = monthCells(monthStart(s.anchor, shift + 1) - first, lead);
-  const visible = [...shown.visible(s.hidden, allows(s.access), s.connected).filter((row) => !deletedNow(deleting, row, shown)), ...reminders];
   const anchorDate = dateOf(s.anchor);
   const toMonth = (year: number, month: number) => setShift((year - anchorDate.getFullYear()) * 12 + month - anchorDate.getMonth());
   const canClose = view.can({ type: "closeOverlay" });
@@ -574,15 +644,18 @@ function Month({ runtime, reminders, restoreFocus }: CalendarProps & { reminders
   const selected = s.layout === "Columns" ? "Timeline" : s.layout;
   return (
     <CalendarMonthPanel wide={s.wide} month={firstDate.getMonth()} year={year}
-      months={Array.from({ length: 12 }, (_, at) => ({ value: at, label: monthOnly.format(new Date(2000, at, 1)) }))}
+      months={monthChoices}
       years={Array.from({ length: lastYear - firstYear + 1 }, (_, at) => firstYear + at).map((option) => ({ value: option, label: String(option) }))}
       onMonth={(month) => toMonth(year, month)} onYear={(nextYear) => toMonth(nextYear, firstDate.getMonth())}
       onPrevious={() => setShift(shift - 1)} onNext={() => setShift(shift + 1)} onClose={close} onRestoreFocus={restoreFocus}
-      days={Array.from({ length: cells }, (_, at) => first - lead + at).map((day) => ({
-        key: day, date: dateOf(day).getDate(), label: cellLabel.format(dateOf(day)).replace(",", ""), outside: dateOf(day).getMonth() !== firstDate.getMonth(),
-        today: day === s.today, selected: day === s.anchor, busy: visible.some((row) => onDay(row, day)),
-        onPick: view.can({ type: "pickDay", day }) ? () => void view.send({ type: "pickDay", day }) : day === s.anchor && canClose ? close : undefined,
-      }))}>
+      days={Array.from({ length: cells }, (_, at) => first - lead + at).map((day) => {
+        const date = dateOf(day);
+        return {
+          key: day, date: date.getDate(), label: cellLabel.format(date).replace(",", ""), outside: date.getMonth() !== firstDate.getMonth(),
+          today: day === s.today, selected: day === s.anchor, busy: busyOn(schedule, day),
+          onPick: view.can({ type: "pickDay", day }) ? () => void view.send({ type: "pickDay", day }) : day === s.anchor && canClose ? close : undefined,
+        };
+      })}>
       {s.wide ? (
         <div role="group" aria-label="Calendar view" className="mt-3 flex flex-wrap gap-2">
           {views.map(({ layout, label }) => (
@@ -594,29 +667,37 @@ function Month({ runtime, reminders, restoreFocus }: CalendarProps & { reminders
       ) : null}
     </CalendarMonthPanel>
   );
-}
+});
 
 // spec/app/calendar/index.md, "A switch of the Calendars sheet hides or shows one calendar"
 /** The Calendars sheet: each calendar with its switch, and the Google row. */
 function Calendars({ runtime }: CalendarProps) {
   const view = useView(runtime);
-  const shown = useShown(runtime);
   const s = view.state;
   if (!s) return null;
   return (
     <Sheet open={s.overlay === "CalendarsSheet"} onOpenChange={(opened) => (opened ? undefined : void view.send({ type: "closeOverlay" }))}>
       <SheetContent title="Calendars">
-        {[...new Map([...shown.all("Google"), ...(allows(s.access) ? shown.all("Phone") : [])].map((row) => [row.calendar, row])).values()].map((row) => (
-          <Label key={row.calendar} className="flex items-center justify-between">
-            {row.source === "Google" ? calendarName(shown.listedName(row.calendarId)) : `Phone calendar ${row.calendarId}`}
-            <Switch checked={rowShown(row.calendar, [...s.hidden])} disabled={!view.can({ type: "toggleCalendar", calendar: row.calendar })}
-              onCheckedChange={() => void view.send({ type: "toggleCalendar", calendar: row.calendar })} />
-          </Label>
-        ))}
+        <CalendarSwitches runtime={runtime} />
         <GoogleRow runtime={runtime} />
       </SheetContent>
     </Sheet>
   );
+}
+
+/** Each calendar read, with the switch that hides or shows it: worked out only while the sheet is open. */
+function CalendarSwitches({ runtime }: CalendarProps) {
+  const view = useView(runtime);
+  const shown = useShown(runtime);
+  const s = view.state;
+  if (!s) return null;
+  return [...new Map([...shown.all("Google"), ...(allows(s.access) ? shown.all("Phone") : [])].map((row) => [row.calendar, row])).values()].map((row) => (
+    <Label key={row.calendar} className="flex items-center justify-between">
+      {row.source === "Google" ? calendarName(shown.listedName(row.calendarId)) : `Phone calendar ${row.calendarId}`}
+      <Switch checked={rowShown(row.calendar, s.hidden)} disabled={!view.can({ type: "toggleCalendar", calendar: row.calendar })}
+        onCheckedChange={() => void view.send({ type: "toggleCalendar", calendar: row.calendar })} />
+    </Label>
+  ));
 }
 
 // spec/app/calendar/index.md, "Story: Let Calendar read my phone's calendar"
@@ -778,26 +859,27 @@ function PausedDeletion({ runtime }: CalendarProps) {
 
 // spec/app/calendar/index.md, "Search and the Calendars sheet open over the days, never over an open event"
 /** Search over the days: a field under the header, and the events read whose title, place or notes hold every word typed. */
-function Searching({ runtime, rows, today, query, onQuery, open, range, disconnected }: CalendarProps & {
-  rows: ReadonlyArray<CalendarRow>;
-  today: number;
-  query: string;
-  onQuery: (query: string) => void;
-  open: (row: CalendarRow) => (() => void) | undefined;
-  range: ReturnType<typeof readWindow>;
+function Searching({ runtime, rows, from, until, disconnected }: CalendarProps & {
+  rows: ReadonlyArray<OnDays>;
+  from: number;
+  until: number;
   disconnected: boolean;
 }) {
-  const view = useView(runtime);
-  const typed = searchWords(query);
-  const found = rows
-    .filter((row) => row.end > range.begin && row.begin < range.end)
-    .filter((row) => ("record" in row ? typed.every((word) => `${row.title} ${row.record.notes}`.toLocaleLowerCase().includes(word)) : matchesSearch(row, typed)));
+  const { state: s, send } = useView(runtime);
+  const [query, setQuery] = useState("");
+  const asked = useDeferredValue(query);
+  const typed = useMemo(() => searchWords(asked), [asked]);
+  const texts = useMemo(() => rows.filter(({ row }) => row.end > from && row.begin < until)
+    .map((one) => ({ one, text: "record" in one.row ? `${one.row.title} ${one.row.record.notes}`.toLocaleLowerCase() : searchText(one.row) })), [rows, from, until]);
+  const found = useMemo(() => texts.filter(({ text }) => typed.every((word) => text.includes(word))).map(({ one }) => one), [texts, typed]);
+  const open = useMemo(() => (s === undefined ? undefined : openers(s, send, runtime).openFound), [s, send, runtime]);
+  if (s === undefined || open === undefined) return null;
   return (
     <>
-      <CalendarSearchBar aria-label="Search events" placeholder="Search events" autoFocus value={query} onChange={(event) => onQuery(event.target.value)}
-        onClose={() => void view.send({ type: "closeOverlay" })} />
-      <CalendarList aria-label="Search results" className={dockClearance} range={`Searching ${monthDayYear.format(range.begin)} – ${monthDayYear.format(range.end - 1)}`}>
-        <Days rows={found} today={today} from={range.begin} open={open} empty={disconnected ? "Not connected" : typed.length > 0 ? "No matching events" : "No events"} />
+      <CalendarSearchBar aria-label="Search events" placeholder="Search events" autoFocus value={query} onChange={(event) => setQuery(event.target.value)}
+        onClose={() => void send({ type: "closeOverlay" })} />
+      <CalendarList aria-label="Search results" className={dockClearance} range={`Searching ${monthDayYear.format(from)} – ${monthDayYear.format(until - 1)}`}>
+        <Days rows={found} today={s.today} from={from} open={open} empty={disconnected ? "Not connected" : typed.length > 0 ? "No matching events" : "No events"} />
       </CalendarList>
     </>
   );
@@ -1007,6 +1089,21 @@ function FormPeopleCard({ people, picking, canEdit, typedEmail, addable, setPick
   );
 }
 
+/** The days the form offers to start on, today and three weeks around the event's own day, each with the start and end the event would move to there. */
+function dayChips(begin: number, end: number, wholeDays: boolean, today: number) {
+  const startDay = civilDay(begin);
+  const inclusiveEndDay = Math.max(startDay, civilDay(Math.max(begin, end - 1)));
+  const off = startDay - today;
+  const firstChip = off === 0 ? 1 : off > 0 ? Math.max(1, off - 3) : off - 3;
+  return [0, ...Array.from({ length: 21 }, (_, at) => firstChip + at).filter((at) => at !== 0)].map((at) => {
+    const target = today + at;
+    const date = dateOf(target);
+    const nextBegin = wholeDays ? dayStart(target) : shiftDays(begin, target - startDay).ms;
+    const nextEnd = wholeDays ? dayStart(target + Math.max(0, inclusiveEndDay - startDay) + 1) : nextBegin + end - begin;
+    return { key: target, top: at === 0 ? "Today" : shortDay.format(date), date: date.getDate(), label: dayName(target, today), chosen: target === startDay, nextBegin, nextEnd };
+  });
+}
+
 const toDay = (value: string) => (/^\d{4}-\d{2}-\d{2}$/.test(value) ? civilDay(new Date(`${value}T12:00`).getTime()) : NaN);
 
 function FormTimingCard({
@@ -1061,9 +1158,11 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const [picking, setPicking] = useState<string | undefined>(undefined);
   const [wallError, setWallError] = useState("");
   const saveButtonRef = useRef<HTMLElement | null>(null);
+  const reminder = fields.calendar === "Reminders";
+  const chipDays = useMemo(() => dayChips(fields.begin, fields.end, fields.allDay && !reminder, today), [fields.begin, fields.end, fields.allDay, reminder, today]);
+  const people = useMemo(() => fields.people.split(",").map((one) => one.trim()).filter((one) => one !== ""), [fields.people]);
   const e = editor.state;
   if (!e) return null;
-  const reminder = fields.calendar === "Reminders";
   const saving = e.draft.sync === "Saving";
   const reviewingReschedule = e.confirming === "ConfirmReschedule";
   const discard = reminder && e.form === "NewEvent" && (e.confirming === "ConfirmDiscard" || editor.can({ type: "askDiscard" }));
@@ -1119,19 +1218,9 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
     };
   };
   const lasting = (minutes: number) => retimer(fields.begin, fields.begin + minutes * 60_000);
-  const off = startDay - today;
-  const firstChip = off === 0 ? 1 : off > 0 ? Math.max(1, off - 3) : off - 3;
-  const chips = [0, ...Array.from({ length: 21 }, (_, at) => firstChip + at).filter((at) => at !== 0)].map((at) => {
-    const target = today + at;
-    const moved = fields.allDay && !reminder ? undefined : shiftDays(fields.begin, target - startDay);
-    const nextBegin = fields.allDay && !reminder ? dayStart(target) : moved?.ms ?? fields.begin;
-    const nextEnd = fields.allDay && !reminder ? dayStart(target + Math.max(0, inclusiveEndDay - startDay) + 1) : nextBegin + length;
-    return {
-      key: target, top: at === 0 ? "Today" : shortDay.format(dateOf(target)), date: dateOf(target).getDate(), label: dayName(target, today), chosen: target === startDay,
-      onPick: !locked && canEdit && editor.can(timing(nextBegin, nextEnd)) ? () => moveStartTo(target) : undefined,
-    };
-  });
-  const people = fields.people.split(",").map((one) => one.trim()).filter((one) => one !== "");
+  const chips = chipDays.map(({ nextBegin, nextEnd, ...chip }) => ({
+    ...chip, onPick: !locked && canEdit && editor.can(timing(nextBegin, nextEnd)) ? () => moveStartTo(chip.key) : undefined,
+  }));
   const withExtras = (next: Fields, fallback: Editor.Event = plain) => {
     const extras = next.people.trim() !== "" || next.video === true || next.alert !== undefined;
     change(next, extras === e.extras ? fallback : { type: "setExtras", extras });

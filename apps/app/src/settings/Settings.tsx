@@ -44,7 +44,7 @@ import {
 import type { ManagedRuntime } from "effect";
 import { ExternalLink, Smartphone } from "lucide-react";
 import type { MailBackgroundStatus } from "@elizaos/plugin-inbox-client";
-import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
 import * as Records from "../../gen/app__account__records.ts";
 import { useMachine as useRecords } from "../../gen/app__account__records.react.ts";
 import type { Machine as RecordsMachine } from "../../gen/app__account__records.effect.vibe";
@@ -63,19 +63,19 @@ import type { Machine as PrefsMachine } from "../../gen/app__settings__preferenc
 import type * as ResetGen from "../../gen/app__settings__reset.ts";
 import { useMachine as useReset } from "../../gen/app__settings__reset.react.ts";
 import type { Machine as ResetMachine } from "../../gen/app__settings__reset.effect.vibe";
-import { type Neighbour, type Page, parent, passwordPage, row as placeOn } from "../../gen/app__settings.ts";
-import { useMachine as usePages } from "../../gen/app__settings.react.ts";
+import { type Neighbour, type Page, type Settings as Pages, enabled as pagesAllow, parent, passwordPage, row as placeOn } from "../../gen/app__settings.ts";
+import { useMachine as usePages, useMachineSelector as usePagesValue } from "../../gen/app__settings.react.ts";
 import type { Machine as PagesMachine } from "../../gen/app__settings.effect.vibe";
 import { useMachine as useDeveloper } from "../../gen/app__settings__developer.react.ts";
 import type { Machine as DeveloperMachine } from "../../gen/app__settings__developer.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
-import { useMachine as useLayers } from "../../gen/app__shell__layers.react.ts";
+import { useMachine as useLayers, useMachineSelector as useLayersValue } from "../../gen/app__shell__layers.react.ts";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
-import { listed, pageInert, top } from "../../gen/app__shell__layers.ts";
+import { type Layers as LayersState, listed, pageInert, top } from "../../gen/app__shell__layers.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import { isIOS, type Device, type SystemSettings } from "../platform/index.vibe";
-import { useTimed } from "../runtime/ui.tsx";
+import { type Readable, shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import type { Time } from "../runtime/index.vibe";
 import { useMachine as useListener } from "../../gen/app__voice__listener.react.ts";
@@ -176,6 +176,35 @@ const saidNames: Record<ResetGen.Said, SettingsResetNoticeProps["said"] | undefi
 
 const loading = (timed: { readonly read: { readonly status: string } }) => timed.read.status === "Loading";
 
+const phoneOf = (pages: Pages | undefined) => pages?.phone;
+const developmentOf = (pages: Pages | undefined) => pages?.development ?? false;
+const imageOf = (pages: Pages | undefined) => pages?.image ?? false;
+const pageOf = (pages: Pages | undefined) => pages?.page;
+const reviewAll = { type: "reviewAllAccess" } as const;
+const openNotifications = { type: "openPrivacyNotifications" } as const;
+const mayReviewAll = (pages: Pages | undefined) => pages !== undefined && pagesAllow(pages, reviewAll);
+const mayOpenNotifications = (pages: Pages | undefined) => pages !== undefined && pagesAllow(pages, openNotifications);
+const heldUnder = (layers: LayersState | undefined) => layers === undefined ? undefined : pageInert(layers);
+
+/** Where the account sheet is: undefined while it is not listed, true on top, false under another layer. */
+const accountAt = (layers: LayersState | undefined) => layers === undefined || !listed(layers, accountLayer) ? undefined : top(layers).id === accountLayer;
+
+/** What the frame of Settings draws from the pages: the page, its depth, the row focused there, which a list drawn again gives focus back to, and what the build and phone are. */
+const sameFrame = (before: Pages | undefined, after: Pages | undefined) => before === after || (before !== undefined && after !== undefined
+  && before.page === after.page && before.places.length === after.places.length && before.places.at(-1) === after.places.at(-1) && before.phone === after.phone && before.development === after.development);
+const whole = (pages: Pages | undefined) => pages;
+
+/** What the frame of Settings draws from the facts: whether the microphone may be on and whether the last read failed. */
+const frameFacts = (facts: FactsGen.Facts | undefined) => facts && {
+  micMayBeOn: facts.grants.some((grant) => grant.access === "MicrophoneAccess" && (grant.grant === "Granted" || grant.grant === "Limited")),
+  failed: facts.read.read.status === "Failed",
+};
+
+/** What the frame of Settings draws from Android's pages: the start in flight and what Android last said. */
+const frameAndroid = (android: AndroidGen.Android | undefined) => android && { starting: loading(android.start), target: android.target, channel: android.channel, told: android.told };
+const useFrameAndroid = (runtime: SettingsRuntime) => useAndroid(runtime, frameAndroid, shallow);
+const useFrameFacts = (runtime: SettingsRuntime) => useFacts(runtime, frameFacts, shallow);
+
 const collectionWords = { paused: "Paused", "no access": "No access", waiting: "Waiting" } as const;
 
 const sounds: Record<string, string> = { all: "Off", priority: "Priority only", alarms: "Alarms only", none: "On" };
@@ -210,14 +239,12 @@ function deviceRead(prefs: PrefsGen.Preferences): SettingsDeviceRead {
 
 /** Manage a Settings ConfirmDialog's open state, shell DialogLayer registration, and Back handler. */
 export function useConfirmDialogLayer(alpha: Alpha, layerId: string) {
-  const [asking, setAsking] = useState(false);
+  const asking = useLayersValue(alpha.runtime, useCallback((layers: LayersState | undefined) => layers !== undefined && listed(layers, layerId), [layerId]));
   const closeDialog = () => {
-    setAsking(false);
     alpha.taking(`layer:${layerId}`, () => Promise.resolve(false));
     void alpha.runtime.runPromiseExit(closeLayer(layerId));
   };
   const openDialog = () => {
-    setAsking(true);
     alpha.taking(`layer:${layerId}`, () => {
       closeDialog();
       return Promise.resolve(true);
@@ -268,11 +295,12 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
 
 /** Settings' first page; on the launcher it has no Back, as v119 drew it (prototype/model.js:6415, template.html:4159; spec/app/shell/index.md). */
 function Top({ runtime, alpha, common }: PageProps) {
-  const pages = usePages(runtime).state;
+  const phone = usePagesValue(runtime, phoneOf) ?? false;
+  const development = usePagesValue(runtime, developmentOf);
   const listener = useListener(runtime).state;
   return (
-    <SettingsTopPage {...common} leading={<AppBack alpha={alpha} firstPage />} onPhone={pages?.phone ?? false}
-      developer={pages?.development ?? false} accountDetail={<AccountStatus alpha={alpha} />} micMayBeOn={listener?.mayBeOn}
+    <SettingsTopPage {...common} leading={<AppBack alpha={alpha} firstPage />} onPhone={phone}
+      developer={development} accountDetail={<AccountStatus alpha={alpha} />} micMayBeOn={listener?.mayBeOn}
       onHandOver={(neighbour) => neighbour === "listener" ? common.onAndroid({ target: "android-home" }) : common.onHandOver(neighbour)} />
   );
 }
@@ -285,19 +313,19 @@ function browserAlertReading(state: BrowserAlerts.Alerts | undefined): SettingsF
 
 // spec/app/settings/reset.md, "Erase all data, on the phone, asks the phone to show its disclosure and check the device credential, one review at a time"; spec/app/settings/facts.md, "Set as Home is offered when the newest answer reported a Home role that Alpha can take and does not hold, one request at a time"; spec/app/settings/android.md, "Each Android page is offered on the Settings page it belongs to"
 function General({ runtime, alpha, common }: PageProps) {
-  const pages = usePages(runtime).state;
+  const onPhone = usePagesValue(runtime, phoneOf) ?? false;
+  const image = usePagesValue(runtime, imageOf);
   const { state: facts, can, send } = useTimed(runtime, useFacts);
-  const android = useTimed(runtime, useAndroid);
+  const android = useTimed(runtime, useFrameAndroid);
   const reset = useTimed(runtime, useReset);
   const browserAlerts = useBrowserAlerts(runtime).state;
   const prefs = useTimed(runtime, usePrefs).state;
   const updaterShelf = useMemo(() => alpha.runtime.runSync(systemUpdaterShelf), [alpha.runtime]);
-  const systemUpdaterAvailable = useSyncExternalStore(updaterShelf.subscribe, updaterShelf.snapshot, updaterShelf.snapshot);
+  const systemUpdaterAvailable = useStore(updaterShelf);
   const request = { type: "requestHome", at: untimed } as const;
-  const onPhone = pages?.phone ?? false;
   const erase = { type: "erase", at: untimed, onPhone } as const;
   const systemUpdate = { type: "handOff", page: "General", target: "SystemUpdate", channel: "", at: untimed } as const;
-  const androidBusy = android.state !== undefined && loading(android.state.start);
+  const androidBusy = android.state?.starting ?? false;
   const startingSystemUpdate = androidBusy && android.state?.target === "SystemUpdate";
   const updateSlot = alpha.slot("settings/update");
   const updates = onPhone && systemUpdaterAvailable ? (
@@ -322,7 +350,7 @@ function General({ runtime, alpha, common }: PageProps) {
       mobileData={reading(facts, "MobileData")}
       theme={prefs && themeNames[prefs.theme]}
       alerts={onPhone ? reading(facts, "Alerts") : browserAlertReading(browserAlerts)}
-      image={pages?.image ?? false}
+      image={image}
       onPhone={onPhone}
       showCarrier={!isIOS()}
       reviewing={reset.state !== undefined && loading(reset.state.review)}
@@ -339,7 +367,7 @@ function General({ runtime, alpha, common }: PageProps) {
 
 // spec/app/settings/preferences.md, "Story: Choose how Alpha looks"; spec/app/settings/preferences.md, "Story: Make the text larger or smaller"
 function Display({ runtime, common }: PageProps) {
-  const onPhone = usePages(runtime).state?.phone ?? false;
+  const onPhone = usePagesValue(runtime, phoneOf) ?? false;
   const { state, can, send } = useTimed(runtime, usePrefs);
   if (!state) return null;
   const size = ([75, 100, 115, 130, 150] as const).find((percent) => percent === state.size) ?? 0;
@@ -366,14 +394,14 @@ function Display({ runtime, common }: PageProps) {
 // spec/app/settings/preferences.md, "Story: Decide whether Alpha asks before it acts"; spec/app/settings/preferences.md, "When the device preferences cannot be read, the owner can recover them: the phone resets them to its defaults, and they are read again"; spec/app/settings/index.md, "Set up Alpha access opens all permissions in review"; spec/app/settings/index.md, "Each page links to what another area owns there"
 function Privacy({ runtime, alpha, common }: PageProps) {
   const device = useDevice(runtime, alpha);
-  const { state: pages, can, send } = usePages(runtime);
+  const phone = usePagesValue(runtime, phoneOf) ?? false;
+  const { state: reviewable, send } = usePages(runtime, mayReviewAll);
   if (!device) return null;
   const { recovery, ...shown } = device;
-  const review = { type: "reviewAllAccess" } as const;
   return (
     <>
       {recovery}
-      <SettingsPrivacyPage {...common} {...shown} onPhone={pages?.phone ?? false} showAccessSetup={!isIOS()} onSetUpAccess={can(review) ? () => void send(review) : undefined}>
+      <SettingsPrivacyPage {...common} {...shown} onPhone={phone} showAccessSetup={!isIOS()} onSetUpAccess={reviewable ? () => void send(reviewAll) : undefined}>
         {alpha.slot("settings/voice")}
         <ListenerControls runtime={runtime} common={common} />
       </SettingsPrivacyPage>
@@ -383,11 +411,11 @@ function Privacy({ runtime, alpha, common }: PageProps) {
 
 function Permissions({ runtime, common }: PageProps) {
   const facts = useFacts(runtime).state;
-  const { state: pages, can, send } = usePages(runtime);
+  const phone = usePagesValue(runtime, phoneOf);
+  const { state: openable, send } = usePages(runtime, mayOpenNotifications);
   const { state: alerts } = useBrowserAlerts(runtime);
-  const open = { type: "openPrivacyNotifications" } as const;
-  const onNotifications = can(open) ? () => void send(open) : undefined;
-  if (!pages?.phone) {
+  const onNotifications = openable ? () => void send(openNotifications) : undefined;
+  if (!phone) {
     const observe = (access: FactsGen.Access): SettingsFactReading => {
       if (!facts) return { word: "waiting" };
       if (FactsGen.grantIs(facts, access, "Unasked")) return { word: "reported", value: "Ask", status: "warn" };
@@ -419,11 +447,12 @@ function Phone({ alpha, common }: PageProps) {
 // spec/app/settings/android.md, "Each Android page is offered on the Settings page it belongs to"
 function Passwords({ runtime, common, alpha }: PageProps) {
   const service = reading(useFacts(runtime).state, "AutofillService");
-  const settings = usePages(runtime).state;
+  const phone = usePagesValue(runtime, phoneOf);
+  const page = usePagesValue(runtime, pageOf);
   const canChoose = service.word === "reported" && (service.value === "None" || service.value === "Other");
   return (
-    <SettingsPage title="Password manager" onBack={common.onBack} backLabel={settings?.page === "BrowserPasswordsPage" ? "Back to Settings" : "Back to Apps"} told={common.told} actions={common.actions}>
-      {settings?.phone ? (
+    <SettingsPage title="Password manager" onBack={common.onBack} backLabel={page === "BrowserPasswordsPage" ? "Back to Settings" : "Back to Apps"} told={common.told} actions={common.actions}>
+      {phone ? (
         <>
           <PasswordEntries runtime={runtime} />
           {service.word === "reported" ? <ListGroup heading="Autofill">
@@ -443,12 +472,12 @@ function Passwords({ runtime, common, alpha }: PageProps) {
 
 function Apps({ runtime, common }: PageProps) {
   const shell = useShell(runtime);
-  const pages = usePages(runtime).state;
+  const image = usePagesValue(runtime, imageOf);
   const appViews = { browser: "Browser", files: "Files", messages: "Messages" } as const;
   return (
     <SettingsAppsPage
       {...common}
-      image={pages?.image ?? false}
+      image={image}
       onOpenApp={(app) => {
         const open = { type: "openView", view: appViews[app] } as const;
         if (shell.can(open)) void shell.send(open);
@@ -467,21 +496,16 @@ const inboxWatchPhases: Record<MailBackgroundStatus["status"], NonNullable<Setti
   unsupported: "stopped", retrying: "retrying", "grant-unavailable": "noLongerAllowed", "capacity-reached": "stopped",
 };
 const inboxCheckedAt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-const noInboxWatch = () => undefined;
-const noInboxChanges = () => noInboxWatch;
+const noInboxWatch: Readable<undefined> = { snapshot: () => undefined, subscribe: () => () => undefined };
 
 function App({ runtime, alpha, common, app }: PageProps & { app: "inbox" | "workflows" | "calendar" | "camera" | "photos" | "maps" | "notes" }) {
   const facts = useFacts(runtime).state;
-  const phone = usePages(runtime).state?.phone;
+  const phone = usePagesValue(runtime, phoneOf);
   const device = useDevice(runtime, alpha);
-  const calendar = runtime.runSync(CalendarAccount);
-  const status = useSyncExternalStore((listener) => calendar.subscribe(listener), () => calendar.snapshot(), () => calendar.snapshot());
-  const notices = app === "inbox" ? runtime.runSync(InboxNotices) : undefined;
-  const watching = useSyncExternalStore(
-    (listener) => (notices ? notices.subscribe(listener) : noInboxChanges()),
-    () => (notices ? notices.snapshot() : noInboxWatch()),
-    noInboxWatch,
-  );
+  const calendar = useMemo(() => runtime.runSync(CalendarAccount), [runtime]);
+  const status = useStore(calendar);
+  const notices = useMemo(() => app === "inbox" ? runtime.runSync(InboxNotices) : undefined, [runtime, app]);
+  const watching = useStore(notices ?? noInboxWatch);
   const delivery = watching?.delivery;
   return (
     <>
@@ -512,9 +536,9 @@ function App({ runtime, alpha, common, app }: PageProps & { app: "inbox" | "work
 
 function About({ runtime, alpha, common }: PageProps) {
   const facts = useFacts(runtime).state;
-  const pages = usePages(runtime).state;
+  const phone = usePagesValue(runtime, phoneOf) ?? false;
   return (
-    <SettingsAboutPage {...common} onPhone={pages?.phone ?? false} alphaVersion={reading(facts, "Versions")} androidVersion={reading(facts, "AndroidVersion")}>
+    <SettingsAboutPage {...common} onPhone={phone} alphaVersion={reading(facts, "Versions")} androidVersion={reading(facts, "AndroidVersion")}>
       {alpha.slot("settings/about")}
     </SettingsAboutPage>
   );
@@ -543,11 +567,11 @@ const connections: Record<ActivityGen.Connection, SettingsActivityPageProps["con
 function Activity({ runtime, alpha, common }: PageProps) {
   const { state, can, send } = useTimed(runtime, useActivity);
   const records = useRecords(runtime);
-  const layers = useLayers(runtime).state;
-  if (!state || !records.state || !layers) return null;
+  const held = useLayersValue(runtime, heldUnder);
+  if (!state || !records.state || held === undefined) return null;
   const recovery = { type: "recover", how: state.connection === "NeedsRestart" ? "Restart" : "Retry", connection: state.connection } as const;
   const review = records.state;
-  const archive = { type: "archive", review: review.review.ticket, reviewing: state.connection === "NeedsRestart", held: pageInert(layers) } as const;
+  const archive = { type: "archive", review: review.review.ticket, reviewing: state.connection === "NeedsRestart", held } as const;
   const close = { type: "closeReview" } as const;
   const canConfirm = records.can(archive);
   const archiving = review.attempt.outcome === "Sent";
@@ -599,19 +623,20 @@ export type Drawn = (props: PageProps) => ReactNode;
 
 function Notifications({ runtime, alpha, common }: PageProps) {
   const facts = useFacts(runtime).state;
-  const pages = usePages(runtime).state;
+  const phone = usePagesValue(runtime, phoneOf);
+  const page = usePagesValue(runtime, pageOf);
   const { state: web, can, send } = useBrowserAlerts(runtime);
   const change = { type: "choose", desired: web?.status !== "Enabled" } as const;
-  const browserAlerts = pages?.phone ? undefined : {
+  const browserAlerts = phone ? undefined : {
     enabled: !web || web.status === "Unavailable" ? undefined : web.status === "Enabled",
     reading: !web || web.phase === "Reading",
     saving: web?.phase === "Writing",
     saveFailed: web?.saveFailed,
     onChoose: can(change, "Owner") ? (enabled: boolean) => void send({ type: "choose", desired: enabled }, "Owner") : undefined,
   };
-  return <SettingsNotificationsPage {...common} onPhone={pages?.phone} browserAlerts={browserAlerts}
-    backLabel={pages?.page === "PrivacyNotifications" ? "Back to Privacy" : "Back to General"}
-    alerts={reading(facts, "Alerts")} doNotDisturb={reading(facts, "Sound")} collectionPolicy={pages?.phone ? alpha.slot("settings/notification-collection") : undefined} channels={facts?.alerts ?? []} />;
+  return <SettingsNotificationsPage {...common} onPhone={phone} browserAlerts={browserAlerts}
+    backLabel={page === "PrivacyNotifications" ? "Back to Privacy" : "Back to General"}
+    alerts={reading(facts, "Alerts")} doNotDisturb={reading(facts, "Sound")} collectionPolicy={phone ? alpha.slot("settings/notification-collection") : undefined} channels={facts?.alerts ?? []} />;
 }
 
 const drawn: Partial<Record<Page, Drawn>> = {
@@ -668,10 +693,10 @@ function pagesTo(page: Page): Page[] {
  * @model spec/app/settings/index.md
  */
 export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime; alpha: Alpha; further: Partial<Record<Page, Drawn>> }) {
-  const { state, cause, can, send } = usePages(runtime);
-  const android = useTimed(runtime, useAndroid);
-  const facts = useTimed(runtime, useFacts);
-  const layers = useLayers(runtime);
+  const { state, cause, can, send } = usePages(runtime, whole, sameFrame);
+  const android = useTimed(runtime, useFrameAndroid);
+  const facts = useTimed(runtime, useFrameFacts);
+  const account = useLayers(runtime, accountAt);
   const [entered, setEntered] = useState<{ page?: Page; depth: number; opened: boolean; mounts: number; layers: Partial<Record<Page, Layer>> }>({ depth: 0, opened: false, mounts: 0, layers: {} });
   if (state && entered.page !== state.page) {
     const opened = state.places.length > entered.depth;
@@ -691,11 +716,11 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   const goBack = { type: "goBack" } as const;
   const closeAccount = { type: "closeLayer", id: accountLayer } as const;
   const accountPanel = alpha.slot("settings/account");
-  const start = android.state && loading(android.state.start) && android.state.target !== "SystemUpdate"
+  const start = android.state?.starting && android.state.target !== "SystemUpdate"
     ? { target: targetNames[android.state.target], channel: android.state.channel || undefined }
     : undefined;
   const refresh = { type: "refresh", at: untimed } as const;
-  const micMayBeOn = facts.state?.grants.some((grant) => grant.access === "MicrophoneAccess" && (grant.grant === "Granted" || grant.grant === "Limited")) ?? false;
+  const micMayBeOn = facts.state?.micMayBeOn ?? false;
   const common: Common = {
     actions: state.development && state.phone && (page === "Top" || page === "General" || passwordPage(page)) && facts.can(refresh)
       ? <Button variant="ghost" size="sm" className="min-h-11" onClick={() => void facts.send(refresh)}>Refresh</Button>
@@ -717,9 +742,7 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
     },
     told: android.state && toldWords[android.state.told],
     place: entered.opened && (state.places[state.places.length - 1] ?? 0) === 0 ? -1 : state.places[state.places.length - 1] ?? 0,
-    onPlace: (focused) => {
-      if (focused !== (state.places[state.places.length - 1] ?? 0)) void send({ type: "focus", focused });
-    },
+    onPlace: (focused) => void send({ type: "focus", focused }),
   };
   const layer = (shown: Page) => {
     const Shown = further[shown] ?? drawn[shown];
@@ -732,13 +755,13 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   };
   return (
     <section aria-label="Settings" className="relative flex h-full min-h-0 flex-col">
-      {state.phone && facts.state?.read.read.status === "Failed" && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">Phone didn’t respond</Banner> : null}
+      {state.phone && facts.state?.failed && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">Phone didn’t respond</Banner> : null}
       <Layers>{pagesTo(page).map(layer)}</Layers>
       <AccessReview runtime={runtime} />
-      {accountPanel && layers.state && listed(layers.state, accountLayer) ? (
+      {accountPanel && account.state !== undefined ? (
         <AccountSheetFrame
-          open={top(layers.state).id === accountLayer}
-          onClose={() => { if (layers.can(closeAccount)) void layers.send(closeAccount); }}
+          open={account.state}
+          onClose={() => { if (account.can(closeAccount)) void account.send(closeAccount); }}
         >
           {accountPanel}
         </AccountSheetFrame>

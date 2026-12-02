@@ -70,7 +70,8 @@ export interface InboxScene {
   readonly receipts: Map<string, MailOperation["receipt"]["state"]>;
   readonly receiptReads: string[];
   notices?: InboxNoticeScene;
-  consent?: { authUrl: string; reauthRequired?: boolean; readonly requests: string[][]; readonly opened: string[] };
+  /** Google consent: the capabilities each initiate asked for, the return each named, and the pages opened. */
+  consent?: { authUrl: string; reauthRequired?: boolean; readonly requests: string[][]; readonly returns?: Array<string | undefined>; readonly opened: string[] };
 }
 
 export interface InboxNoticeScene {
@@ -194,6 +195,7 @@ function matches(stored: Stored, query: string): boolean {
 
 const refused = (status: number, error: string) => Response.json({ error }, { status });
 const google = "/api/v1/eliza/google";
+const connectReturn = /^https:\/\/cloud\.alphaphone\.dev\/alphaphone\/connect\/return\?state=[A-Za-z0-9_-]{43}$/;
 const operations = `${google}/gmail/inbox-v1/operations`;
 const sha = (bytes: Uint8Array<ArrayBuffer>) => crypto.subtle.digest("SHA-256", bytes)
   .then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(""));
@@ -243,8 +245,10 @@ export function inboxRoutes(scene: InboxScene): Route[] {
       const consent = scene.consent;
       if (request.method !== "POST" || url.pathname !== `${google}/connect/initiate` || consent === undefined) return;
       if (request.headers.get("authorization") !== "Bearer signed-session") return refused(403, "session_required");
-      return request.json().then(({ capabilities }: { capabilities: string[] }) => {
+      return request.json().then(({ capabilities, redirectUrl }: { capabilities: string[]; redirectUrl?: string }) => {
+        if (redirectUrl !== undefined && !connectReturn.test(redirectUrl)) return refused(400, "invalid_request");
         consent.requests.push(capabilities);
+        consent.returns?.push(redirectUrl);
         return Response.json({ authUrl: consent.authUrl });
       });
     },

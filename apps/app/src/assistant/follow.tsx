@@ -10,11 +10,12 @@ import type { useMachine as useDock } from "../../gen/app__assistant__dock.react
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { untimed } from "../runtime/index.vibe";
 
-type Dock = ReturnType<typeof useDock>;
 type Detent = Parameters<typeof isOpen>[0];
 type Form = "open" | "bar" | "pill";
+/** What a drag paints besides the sheet, read once from the sheet as drawn for the drag: its header and the height above which the header shows, and the bar or pill under it. */
+type Painting = { header: HTMLElement | null; fit: number; underlay: HTMLElement | null };
 /** A press on Ask Alpha: where the finger went down, from which form, and v119's drag geometry (45f6bed30 chat-overlay-motion-adapter.ts:235-259). */
-type Held = { y: number; form: Form; start: Detent; drag: ChatDrag };
+type Held = { y: number; form: Form; start: Detent; drag: ChatDrag; painting?: Painting };
 /** What a drag draws: the sheet under the finger, then, once released, the sheet settling until Ask Alpha reaches where it landed. */
 type Painted = ReturnType<typeof dragPaint>;
 type Live = { form: Form; start: Detent; drawn: boolean; painted: Painted; landed?: { detent: Detent; kept: number } };
@@ -24,8 +25,8 @@ type Leaving = { tap: boolean; height?: number; opacity?: number };
 type Growing = { from?: number | "shown" };
 type Seen = { detent: Detent; growing?: Growing; leaving?: Leaving };
 
-/** v119's RESIZE_TRANSITION for a tap that opens the sheet, less its corners: the bar's square corners are not the sheet's, which v119 drew rounded from the start. */
-const openingTransition = RESIZE_TRANSITION.split(", ").filter((part) => !part.startsWith("border-radius")).join(", ");
+/** v119's RESIZE_TRANSITION for a tap that opens the sheet, less its corners, which v119 drew rounded from the start, and its height, which the sheet's slide carries. */
+const openingTransition = RESIZE_TRANSITION.split(", ").filter((part) => !part.startsWith("border-radius") && !part.startsWith("height")).join(", ");
 
 /** v119's PANEL_TRANSITION while a drag's height is carried by a Web Animation to a height the page lays out, such as the fitted sheet or the full screen. */
 const settlingTransition = PANEL_TRANSITION.split(", ").filter((part) => !part.startsWith("height")).join(", ");
@@ -46,21 +47,34 @@ function headerFit(section: HTMLElement, block: number) {
 }
 
 /**
+ * What a drag of `section` paints besides it, read once as the sheet is drawn for the drag: the header shows once the
+ * sheet is taller than its top edge, the header and the composer under the conversation, which a hidden composer takes
+ * no room in.
+ * @throws {never}
+ */
+function paintingOf(section: HTMLElement): Painting {
+  const header = section.querySelector<HTMLElement>("[data-alpha-chat-header]");
+  const composer = section.lastElementChild instanceof HTMLElement ? section.lastElementChild.offsetHeight : 0;
+  const border = section.offsetHeight - section.clientHeight;
+  return { header, fit: border + (header?.offsetTop ?? 0) + (header?.offsetHeight ?? 0) + composer, underlay: document.querySelector<HTMLElement>("[data-alpha-underlay]") };
+}
+
+/**
  * v119's direct paint of a drag (paintChatMotion, :793-836): the sheet's height, opacity and corners, the header hidden
  * until it fits (revealRows, :281-295), and the bar or pill under an open sheet showing as the sheet hands over to it.
+ * It only writes styles: what it needs of the layout was read once for the drag.
  */
-function paint(section: HTMLElement | null, d: ChatDrag) {
+function paint(section: HTMLElement | null, held: Held) {
   if (!section) return;
-  const { height, opacity, radius } = dragPaint(d);
+  const { height, opacity, radius } = dragPaint(held.drag);
+  const painting = held.painting ?? paintingOf(section);
+  held.painting = painting;
   section.style.transition = "none";
   section.style.height = `${height}px`;
   section.style.opacity = String(opacity);
   section.style.borderRadius = radius;
-  const header = section.querySelector<HTMLElement>("[data-alpha-chat-header]");
-  const room = header?.parentElement ? header.parentElement.getBoundingClientRect().bottom - header.getBoundingClientRect().bottom : 0;
-  if (header) header.style.opacity = String(rowReveal(room));
-  const underlay = document.querySelector<HTMLElement>("[data-alpha-underlay]");
-  if (underlay) underlay.style.opacity = String(dockOpacity(d));
+  if (painting.header) painting.header.style.opacity = String(rowReveal(height - painting.fit));
+  if (painting.underlay) painting.underlay.style.opacity = String(dockOpacity(held.drag));
 }
 
 /**
@@ -70,10 +84,20 @@ function paint(section: HTMLElement | null, d: ChatDrag) {
  * released drag moved to the bar at once (retire clears the drag before the state, :864-877; the one editor, :1346), so a
  * sheet a tap put away shrinks with its field empty over the bar's own words, and one a drag put away falls with no
  * composer at all, as v119's panel lost its composer once the drag let go (retire, :613-651; panelComposer, :969-986, model.js:6444).
+ * A message out of the conversation's view is copied as an empty row of its height, so a long conversation is not drawn twice.
  * It is marked with the detent the sheet was drawn at, so its host places it where it places the sheet.
  */
 function ghostOf(section: HTMLElement, composer: boolean) {
   const ghost = section.cloneNode(true) as HTMLElement;
+  const log = section.querySelector<HTMLElement>('[role="log"]');
+  const view = log?.getBoundingClientRect();
+  const rows = [...section.querySelectorAll<HTMLElement>("[data-alpha-message-id]")].map((row) => row.getBoundingClientRect());
+  ghost.querySelectorAll<HTMLElement>("[data-alpha-message-id]").forEach((row, at) => {
+    const box = rows[at];
+    if (!view || !box || (box.bottom >= view.top && box.top <= view.bottom)) return;
+    row.replaceChildren();
+    row.style.height = `${box.height}px`;
+  });
   for (const named of [ghost, ...ghost.querySelectorAll("[id], [aria-label]")]) {
     named.removeAttribute("id");
     named.removeAttribute("aria-label");
@@ -83,18 +107,50 @@ function ghostOf(section: HTMLElement, composer: boolean) {
   ghost.setAttribute("aria-hidden", "true");
   ghost.inert = true;
   ghost.style.pointerEvents = "none";
-  section.after(ghost);
-  const drawn = [section, ...section.querySelectorAll<HTMLElement>("*")];
-  const copied = [ghost, ...ghost.querySelectorAll<HTMLElement>("*")];
-  drawn.forEach((element, at) => {
-    const copy = copied[at];
-    if (!copy) return;
-    if (element.scrollTop) copy.scrollTop = element.scrollTop;
-    if (element instanceof HTMLTextAreaElement && copy instanceof HTMLTextAreaElement) copy.value = "";
-  });
-  for (const field of ghost.querySelectorAll("textarea")) field.placeholder = "";
+  for (const field of ghost.querySelectorAll("textarea")) {
+    field.value = "";
+    field.placeholder = "";
+  }
   if (!composer) ghost.lastElementChild?.remove();
+  section.after(ghost);
+  const scrolled = [section.firstElementChild, log];
+  const copies = [ghost.firstElementChild, ghost.querySelector('[role="log"]')];
+  scrolled.forEach((element, at) => {
+    const copy = copies[at];
+    if (element && copy && element.scrollTop) copy.scrollTop = element.scrollTop;
+  });
   return ghost;
+}
+
+/** Ends a sheet's motions where they stand. */
+function stop(motions: readonly Animation[]) {
+  for (const motion of motions) {
+    motion.finished.catch(() => undefined);
+    motion.cancel();
+  }
+}
+
+/**
+ * v119's 420 ms change of a sheet's height (resizeForTap, :507-548; retire, :613-651), drawn on the compositor: `sheet`
+ * stays laid out at the taller of the two heights, held there while it shrinks, and moves, while its column and its
+ * composer keep where they rest and its header rides its top edge, so the conversation shows as the edge passes over it
+ * and the sheet is never laid out or painted again on the way.
+ */
+function slide(sheet: HTMLElement, from: number, to: number, timing: KeyframeAnimationOptions): Animation[] {
+  const laid = sheet.getBoundingClientRect().height;
+  const held = Math.max(laid, from);
+  const moved = (sign: number): Keyframe[] => [from, to].map((height) => ({ transform: `translateY(${sign * (held - height)}px)` }));
+  const column = sheet.firstElementChild;
+  const composer = sheet.lastElementChild === column ? null : sheet.lastElementChild;
+  const header = sheet.querySelector("[data-alpha-chat-header]");
+  const hold = { height: `${held}px`, minHeight: "0px", maxHeight: "none" };
+  sheet.setAttribute("data-alpha-sliding", "");
+  return [
+    ...(held > laid ? [sheet.animate([hold, hold], timing)] : []),
+    sheet.animate(moved(1), timing),
+    ...[column, composer].flatMap((part) => (part ? [part.animate(moved(-1), timing)] : [])),
+    ...(header ? [header.animate(moved(1), timing)] : []),
+  ];
 }
 
 /** Whether the owner asked for reduced motion, matching AssistantComposer's dock entrance check. */
@@ -162,16 +218,18 @@ function unpaint(section: HTMLElement | null, paintedBar: RefObject<HTMLElement 
  * without a render; the release settles on v119's 420 ms curve, a short slow pull from the bar or the pill goes
  * nowhere, and a sheet put away by a drag or a tap shrinks onto the bar under it before the bar takes its place.
  */
-export function useSheetFollow({ dock, canvas, detent, pill, comms, voice, canLand }: {
-  dock: Dock;
-  canvas: Canvas | undefined;
+export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice, canLand }: {
+  send: ReturnType<typeof useDock>["send"];
+  /** The share of the screen a sheet was left at. */
+  kept: number;
+  /** Whether the keyboard covers the composer, and the height it leaves visible. */
+  canvas: Pick<Canvas, "covered" | "visible"> | undefined;
   detent: Detent;
   pill: boolean;
   comms: boolean;
   voice: boolean;
   canLand: (detent: Detent) => boolean;
 }) {
-  const kept = dock.state?.kept ?? 0;
   const [live, setLive] = useState<Live | undefined>(undefined);
   const [seen, setSeen] = useState<Seen>({ detent });
   const heldRef = useRef<Held | undefined>(undefined);
@@ -218,7 +276,7 @@ export function useSheetFollow({ dock, canvas, detent, pill, comms, voice, canLa
   const drop = () => {
     stopTucking();
     done(true);
-    void dock.send({ type: "shift", now: untimed });
+    void send({ type: "shift", now: untimed });
   };
   /** v119's floor (chat-overlay-motion-adapter.ts:1037-1039): the input bar's height where one is drawn at the press, else 62, plus 28. */
   const floorOf = () => (document.querySelector<HTMLElement>("[data-alpha-input-bar]")?.clientHeight || FALLBACK_BAR) + FLOOR_GAP;
@@ -231,7 +289,7 @@ export function useSheetFollow({ dock, canvas, detent, pill, comms, voice, canLa
       shownRef.current = shown;
       heldRef.current = { y, form, start: detent, drag: pressDrag(form, shown, floor, viewport) };
       setLive(undefined);
-      void dock.send({ type: "press", detent, now: untimed });
+      void send({ type: "press", detent, now: untimed });
     },
     onDrag: ({ y }) => {
       const held = heldRef.current;
@@ -239,20 +297,23 @@ export function useSheetFollow({ dock, canvas, detent, pill, comms, voice, canLa
       const first = !held.drag.moved;
       if (first && voice) return;
       if (!moveDrag(held.drag, y - held.y)) return;
-      if (first) void dock.send({ type: "drag" });
+      if (first) void send({ type: "drag" });
       const drawn = held.form === "open" || held.drag.height > 0;
-      // eslint-disable-next-line @eslint-react/dom-no-flush-sync -- v119 drew the sheet for the first move before the next frame (chat-overlay-motion-adapter.ts:836), so the bar never shows under the finger's first paint
-      if (first || drawn !== live?.drawn) flushSync(() => setLive({ form: held.form, start: held.start, drawn, painted: dragPaint(held.drag) }));
+      if (first || drawn !== live?.drawn) {
+        // eslint-disable-next-line @eslint-react/dom-no-flush-sync -- v119 drew the sheet for the first move before the next frame (chat-overlay-motion-adapter.ts:836), so the bar never shows under the finger's first paint
+        flushSync(() => setLive({ form: held.form, start: held.start, drawn, painted: dragPaint(held.drag) }));
+        held.painting = undefined;
+      }
       if (drawn) {
         unpaintBar(paintedBarRef, false);
-        paint(sectionRef.current, held.drag);
+        paint(sectionRef.current, held);
       } else if (held.form === "bar") {
         paintBarDismiss(paintedBarRef, held.drag);
       }
     },
     onRelease: ({ direction, flick, quick, travel, y }: AssistantRelease) => {
       const held = heldRef.current;
-      if (held && !held.drag.moved && !voice && moveDrag(held.drag, y - held.y)) void dock.send({ type: "drag" });
+      if (held && !held.drag.moved && !voice && moveDrag(held.drag, y - held.y)) void send({ type: "drag" });
       if (!held || !held.drag.moved || stays(held.start, held.form === "pill", Math.round(travel), quick)) return drop();
       const d = held.drag;
       const full = d.full;
@@ -260,7 +321,7 @@ export function useSheetFollow({ dock, canvas, detent, pill, comms, voice, canLa
       const landed = landing(held.start, direction === "up" ? "Up" : "Down", flick, height, d.floor, full);
       if (landed.detent !== held.start && !canLand(landed.detent)) return drop();
       heldRef.current = undefined;
-      void dock.send({ type: "release", direction: direction === "up" ? "Up" : "Down", flick, height, floor: d.floor, full, now: untimed }).then((sent) => {
+      void send({ type: "release", direction: direction === "up" ? "Up" : "Down", flick, height, floor: d.floor, full, now: untimed }).then((sent) => {
         if (sent._tag === "Success" || heldRef.current !== undefined) return;
         setSeen((s) => ({ ...s, leaving: undefined }));
         drop();
@@ -303,34 +364,37 @@ export function useSheetFollow({ dock, canvas, detent, pill, comms, voice, canLa
   const animate = useCallback((element: HTMLElement | null) => {
     sectionRef.current = element;
     if (!element || !animates()) return;
+    stop(motionsRef.current.splice(0));
+    element.removeAttribute("data-alpha-sliding");
     const drawnHeight = element.getBoundingClientRect().height;
-    for (const motion of motionsRef.current.splice(0)) {
-      motion.finished.catch(() => undefined);
-      motion.cancel();
-    }
     if (!growing && !handing) {
-      shownRef.current = element.getBoundingClientRect().height;
+      shownRef.current = drawnHeight;
       return;
     }
     const header = element.querySelector<HTMLElement>("[data-alpha-chat-header]");
     const block = composerBlock(element);
     const fit = headerFit(element, block);
-    const resize = { duration: 420, easing: SHEET_EASE };
-    const motions = motionsRef.current;
+    const resize: KeyframeAnimationOptions = { duration: 420, easing: SHEET_EASE, fill: "forwards" };
     const finish = () => setSeen((s) => ({ ...s, growing: undefined, leaving: undefined }));
     if (growing) {
       ghostRef.current?.remove();
-      const target = element.getBoundingClientRect().height;
       const from = growing.from === "shown" ? shownRef.current : growing.from ?? block;
-      if (Math.abs(target - from) < 2) {
-        shownRef.current = target;
+      if (Math.abs(drawnHeight - from) < 2) {
+        shownRef.current = drawnHeight;
         finish();
         return;
       }
-      const grow = element.animate([{ height: `${from}px`, minHeight: "0px", maxHeight: "none" }, { height: `${target}px`, minHeight: "0px", maxHeight: "none" }], resize);
-      motions.push(grow);
-      grow.finished.then(finish, finish);
-      if (header) motions.push(header.animate(revealFrames(from, target, fit), { duration: resize.duration, easing: "linear" }));
+      const [grow, ...rest] = slide(element, from, drawnHeight, resize);
+      const motions = [grow, ...rest, ...(header ? [header.animate(revealFrames(from, drawnHeight, fit), { duration: resize.duration, easing: "linear" })] : [])];
+      motionsRef.current = motions;
+      const settled = () => {
+        if (motionsRef.current === motions) {
+          stop(motionsRef.current.splice(0));
+          element.removeAttribute("data-alpha-sliding");
+        }
+        finish();
+      };
+      grow?.finished.then(settled, settled);
       return;
     }
     if (!handing) return;
@@ -340,7 +404,7 @@ export function useSheetFollow({ dock, canvas, detent, pill, comms, voice, canLa
     ghostRef.current?.remove();
     ghostRef.current = ghost;
     const ghostHeader = ghost.querySelector<HTMLElement>("[data-alpha-chat-header]");
-    ghost.animate([{ height: `${from}px`, minHeight: "0px", maxHeight: "none" }, { height: `${to}px`, minHeight: "0px", maxHeight: "none" }], { ...resize, fill: "forwards" });
+    slide(ghost, from, to, resize);
     ghostHeader?.animate(revealFrames(from, to, handing.tap ? fit : headerFit(element, 0)), { duration: resize.duration, easing: "linear", fill: "forwards" });
     const fade = handing.tap
       ? ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: CLOSE_FADE_MS, delay: CLOSE_MS - CLOSE_FADE_MS, easing: "linear", fill: "forwards" })

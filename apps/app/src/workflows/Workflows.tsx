@@ -1,10 +1,14 @@
 // spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/index.md, "Story: Open a workflow"; spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it"
 import { Button, EmptyState, ListRow, Screen, Spinner, StatusDot, Switch, WorkflowChoice, WorkflowRow as WorkflowRowView, cn, focusRing } from "@repo/ui";
 import { Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Phone, Plus, Repeat, Sparkles, Sun, Workflow } from "lucide-react";
-import { type MouseEvent, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type MouseEvent, memo, useCallback, useMemo, useRef, useState } from "react";
 import { useMachine } from "../../gen/app__workflows__list.react.ts";
 import { type Event, badge, passes } from "../../gen/app__workflows__list.ts";
 import { canFile } from "../../gen/app__workflows__request.ts";
+import type { Workflows as WorkflowState } from "../../gen/app__workflows.ts";
+import type { Automations } from "../../gen/app__workflows__automations.ts";
+import type { Builder } from "../../gen/app__workflows__builder.ts";
+import type { Approvals } from "../../gen/app__workflows__approvals.ts";
 import type { Machine } from "../../gen/app__workflows__list.effect.vibe";
 import type { Machine as RunSheet } from "../../gen/app__workflows__sheet.effect.vibe";
 import type { Machine as WorkflowMachine } from "../../gen/app__workflows.effect.vibe";
@@ -30,7 +34,7 @@ import type { Machine as DigestMachine } from "../../gen/app__digests__schedules
 import { Digests } from "./Digests.tsx";
 import type { DigestWords } from "./digests.vibe";
 import { ApprovalWords } from "./approvals.vibe";
-import type { Resident, Shown } from "../runtime/ui.tsx";
+import { type Resident, type Shown, shallow, useStore } from "../runtime/ui.tsx";
 import { AppBack } from "../shell/ui.tsx";
 import { Filters, kinds, statuses } from "./Filters.tsx";
 import { History, WorkflowPower } from "./History.tsx";
@@ -93,13 +97,28 @@ function detailWhen(row: WorkflowRow): string {
   return Number.isFinite(due) ? fullDate.format(due) : row.line;
 }
 
-function WorkflowListRow({ row, waiting, canToggle, open, onToggle }: {
+type WorkflowsProps = Shown<Resident | Rows | Machine | RunSheet | HistoryWordsPort | WorkflowMachine | DefinitionWords | RunsMachine | ApprovalsMachine | ApprovalWords | BuilderMachine | GenerateMachine | DraftWords | AutomationsMachine | AutomationWords | ClockMachine | AlarmLabel | DigestMachine | DigestWords>;
+
+/** What the list reads of the automations: whether one is being edited, and whether a prompt's switch may file a change. */
+const selectAutomations = (a: Automations | undefined) => (a === undefined ? undefined : { editing: a.editing, files: canFile(a.change) });
+/** Whether a routine's switch may file a change. */
+const selectWorkflowFiles = (w: WorkflowState | undefined) => w !== undefined && canFile(w.change);
+/** Whether the builder is open. */
+const selectBuilding = (b: Builder | undefined) => b?.open === true;
+/** What the list reads of the approvals: which digest of whose run waits for an answer. */
+const selectApproval = (a: Approvals | undefined) => (a === undefined ? undefined : { approval: a.approval, owner: a.owner, digest: a.digest });
+
+/** One row of the list: drawn again only when the row, its waiting approval or its switch change. */
+const WorkflowListRow = memo(function WorkflowListRow({ runtime, owner, row, waiting, canToggle, dispatch }: {
+  runtime: WorkflowsProps["runtime"];
+  owner: number;
   row: WorkflowRow;
   waiting: boolean;
   canToggle: boolean;
-  open: () => void;
-  onToggle: () => void;
+  dispatch: (event: Event) => void;
 }) {
+  const open = () => dispatch({ type: "openRow", row: row.number });
+  const onToggle = () => void runtime.runPromiseExit(toggleListRow(owner, row));
   const Icon = icons[row.kind];
   const canManage = !row.removed && (row.kind === "Routine" || row.kind === "Prompt");
   const failed = (row.kind === "Reminder" || row.kind === "Schedule") && row.record.state.status === "failed";
@@ -122,25 +141,22 @@ function WorkflowListRow({ row, waiting, canToggle, open, onToggle }: {
       ) : undefined}
     />
   );
-}
+});
 
 /** The owner's workflows, prompts, reminders and schedules, with the last filter choices kept while looking at a row. */
-export function Workflows({ runtime, alpha }: Shown<Resident | Rows | Machine | RunSheet | HistoryWordsPort | WorkflowMachine | DefinitionWords | RunsMachine | ApprovalsMachine | ApprovalWords | BuilderMachine | GenerateMachine | DraftWords | AutomationsMachine | AutomationWords | ClockMachine | AlarmLabel | DigestMachine | DigestWords>) {
+export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const { state, can, send } = useMachine(runtime);
-  const rowsService = runtime.runSync(Rows);
-  const rowsSnapshot = useSyncExternalStore(rowsService.subscribe, rowsService.snapshot, rowsService.snapshot);
-  const approvalWords = runtime.runSync(ApprovalWords);
-  const pendingApproval = useSyncExternalStore(approvalWords.subscribe, approvalWords.snapshot, approvalWords.snapshot);
-  const definitionWords = runtime.runSync(DefinitionWords);
-  const definitionSnapshot = useSyncExternalStore(definitionWords.subscribe, definitionWords.snapshot, definitionWords.snapshot);
+  const rowsSnapshot = useStore(runtime.runSync(Rows));
+  const pendingApproval = useStore(runtime.runSync(ApprovalWords));
+  const definitionSnapshot = useStore(runtime.runSync(DefinitionWords));
   const [clockSurface, setClockSurface] = useState<HTMLDivElement | null>(null);
   const clockOpenerRef = useRef<HTMLButtonElement>(null);
   const filterOpenerRef = useRef<HTMLButtonElement>(null);
-  const automations = useAutomations(runtime);
-  const workflowModel = useWorkflow(runtime);
-  const approvals = useApprovals(runtime);
-  const editingAutomation = automations.state?.editing;
-  const editingWorkflow = useBuilder(runtime).state?.open;
+  const automations = useAutomations(runtime, selectAutomations, shallow).state;
+  const workflowFiles = useWorkflow(runtime, selectWorkflowFiles).state;
+  const approval = useApprovals(runtime, selectApproval, shallow).state;
+  const editingAutomation = automations?.editing;
+  const editingWorkflow = useBuilder(runtime, selectBuilding).state;
   const clock = useClock(runtime);
   const hasClock = clockAvailable();
   const openClock = { type: "openClock", available: hasClock } as const;
@@ -169,22 +185,18 @@ export function Workflows({ runtime, alpha }: Shown<Resident | Rows | Machine | 
   );
   const isWaiting = (row: WorkflowRow) =>
     state !== undefined &&
-    approvals.state?.approval === "Waiting" &&
-    approvals.state.owner === state.owner &&
+    approval?.approval === "Waiting" &&
+    approval.owner === state.owner &&
     pendingApproval?.owner === state.owner &&
-    pendingApproval.number === approvals.state.digest &&
+    pendingApproval.number === approval.digest &&
     pendingApproval.run.workflowId === row.id;
   const canToggleRow = (row: WorkflowRow) =>
     state !== undefined &&
     state.list.status === "Loaded" &&
     !row.removed &&
     !definitionSnapshot.toggling.has(row.number) &&
-    (row.kind === "Routine"
-      ? workflowModel.state !== undefined && canFile(workflowModel.state.change)
-      : row.kind === "Prompt"
-        ? automations.state !== undefined && canFile(automations.state.change)
-        : false);
-  const dispatch = (event: Event) => { if (can(event)) void send(event); };
+    (row.kind === "Routine" ? workflowFiles : row.kind === "Prompt" ? automations?.files === true : false);
+  const dispatch = useCallback((event: Event) => { if (can(event)) void send(event); }, [can, send]);
   const place = state?.place;
   const selected = place?.tag === "ListingDetail" ? snapshot?.rows.find((row) => row.number === place.row) : undefined;
   const title = selected?.title ?? (place?.tag === "ListingAdd" ? "Add to Workflows" : place?.tag === "ListingDigests"
@@ -234,11 +246,12 @@ export function Workflows({ runtime, alpha }: Shown<Resident | Rows | Machine | 
         {rows.length > 0 && <ul aria-label="Workflows" className="mx-2">
           {rows.map((row) => <WorkflowListRow
             key={row.number}
+            runtime={runtime}
+            owner={state.owner}
             row={row}
             waiting={isWaiting(row)}
             canToggle={canToggleRow(row)}
-            open={() => dispatch({ type: "openRow", row: row.number })}
-            onToggle={() => void runtime.runPromiseExit(toggleListRow(state.owner, row))}
+            dispatch={dispatch}
           />)}
         </ul>}
         <Filters listing={state} can={can} send={dispatch} refresh={read} restoreFocus={() => filterOpenerRef.current?.focus()} />

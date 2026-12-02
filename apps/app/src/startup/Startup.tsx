@@ -2,9 +2,10 @@
 import { Banner, Button, StartupFailureScreen, StartupJournal, StartupMark } from "@repo/ui";
 import { Effect, Exit, Option, type ManagedRuntime } from "effect";
 import { RefreshCw, X } from "lucide-react";
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo } from "react";
 import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
-import { useMachine as useShell } from "../../gen/app__shell.react.ts";
+import type { Shell } from "../../gen/app__shell.ts";
+import { useMachineSelector as useShellSelector } from "../../gen/app__shell.react.ts";
 import type { Machine as StartupMachine } from "../../gen/app__startup.effect.vibe";
 import { useMachine as useStartup } from "../../gen/app__startup.react.ts";
 import { type Outcome, presentation, shows } from "../../gen/app__startup.ts";
@@ -15,11 +16,13 @@ import type { Machine as RecoveryMachine } from "../../gen/app__startup__recover
 import { useMachine as useRecovery } from "../../gen/app__startup__recovery.react.ts";
 import { sideOf } from "../../gen/app__startup__recovery.ts";
 import { type Agent, isIOS, native, testMocks } from "../platform/index.vibe";
-import { useTimed } from "../runtime/ui.tsx";
+import { useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed, type Time } from "../runtime/index.vibe";
 import { StartupDesk, retryAgentConnection } from "./boot.vibe";
 import { pageSide } from "./recovery.vibe";
 import { StartupSignIn, type FirstRun } from "./signIn.vibe";
+
+const onHomeOf = (shell: Shell | undefined) => shell !== undefined && shell.trail.length === 0;
 
 interface SignInShelfRead {
   readonly subscribe: (listener: () => void) => () => void;
@@ -35,6 +38,8 @@ const optionalSignInShelf: Effect.Effect<SignInShelfRead> = Effect.flatMap(
   Effect.serviceOption(StartupSignIn),
   (found): Effect.Effect<SignInShelfRead> => (Option.isSome(found) ? found.value.shelf() : Effect.succeed(noFirstRunShelf)),
 );
+
+const signingIn = (firstRun: FirstRun | undefined) => firstRun !== undefined && firstRun.stage !== "Disabled" && firstRun.stage !== "Admitted";
 
 const connectionMessages: Partial<Record<Outcome, string>> = {
   Unreachable: "Alpha could not reach your assistant",
@@ -108,17 +113,16 @@ export function StartupOverlay({
   runtime: StartupRuntime;
   version?: string;
 }) {
-  const shell = useShell(runtime);
+  const onHome = useShellSelector(runtime, onHomeOf);
   const boot = useTimed(runtime, useStartup);
   const recovery = useTimed(runtime, useRecovery);
   const desk = useMemo(() => runtime.runSync(Effect.flatMap(StartupDesk, (found) => Effect.succeed(found))), [runtime]);
-  const host = useSyncExternalStore((listener) => desk.subscribe(listener), () => desk.snapshot(), () => desk.snapshot());
+  const host = useStore(desk);
   const firstRunShelf = useMemo(() => {
     const result = runtime.runSyncExit(optionalSignInShelf);
     return Exit.isSuccess(result) ? result.value : noFirstRunShelf;
   }, [runtime]);
-  const firstRun = useSyncExternalStore(firstRunShelf.subscribe, firstRunShelf.snapshot, firstRunShelf.snapshot);
-  const signInActive = firstRun !== undefined && firstRun.stage !== "Disabled" && firstRun.stage !== "Admitted";
+  const signInActive = useStore(firstRunShelf, signingIn);
 
   const bootState = boot.state;
   const recoveryState = recovery.state;
@@ -184,7 +188,6 @@ export function StartupOverlay({
   }
 
   const showMark = !signInActive && bootState !== undefined && shows(bootState, "Mark");
-  const onHome = shell.state !== undefined && shell.state.trail.length === 0;
   const connectionMessage = !signInActive && !host.probingAfterSignIn && onHome && bootState && shows(bootState, "Home") && bootState.connection !== "Pending" && bootState.connection !== "Connected" && !host.agentHealthy
     ? connectionMessages[bootState.connection]
     : undefined;

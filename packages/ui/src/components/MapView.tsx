@@ -1,4 +1,5 @@
 import * as maplibregl from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
 import type { GeoJSONSource, Map as MapLibre, StyleSpecification } from "maplibre-gl";
 import mapWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import { Minus, Plus } from "lucide-react";
@@ -203,12 +204,17 @@ interface Painted {
   here: maplibregl.Marker | undefined;
   pins: string;
   spot: string;
+  line: MapViewProps["line"] | null;
   route: string;
   camera: string;
+  from?: MapViewProps;
 }
+
+const unpainted = (): Painted => ({ markers: new Map(), here: undefined, pins: "", spot: "", line: null, route: "", camera: "" });
 
 /** Bring `map` to what `props` shows: only the pins, position, route or camera that changed. */
 function paint(map: MapLibre, painted: Painted, props: MapViewProps, onPin: (key: string) => void): void {
+  painted.from = props;
   const pins = JSON.stringify(props.pins.map((pin) => [pin.key, pin.at, pin.label, pin.chosen === true]));
   if (pins !== painted.pins) {
     const keep = new Set(props.pins.map((pin) => pin.key));
@@ -250,10 +256,13 @@ function paint(map: MapLibre, painted: Painted, props: MapViewProps, onPin: (key
       : new maplibregl.Marker({ element: puck() }).setLngLat([props.here.lng, props.here.lat]).addTo(map);
     painted.spot = spot;
   }
-  const route = JSON.stringify(props.line ?? []);
-  if (route !== painted.route) {
-    void map.getSource<GeoJSONSource>("route")?.setData(lineOf(props.line));
-    painted.route = route;
+  if (props.line !== painted.line) {
+    painted.line = props.line;
+    const route = JSON.stringify(props.line ?? []);
+    if (route !== painted.route) {
+      void map.getSource<GeoJSONSource>("route")?.setData(lineOf(props.line));
+      painted.route = route;
+    }
   }
   const camera = props.camera;
   if (camera.kind === "keep" || camera.key === painted.camera) return;
@@ -288,7 +297,7 @@ export function MapView(props: MapViewProps) {
   const latestRef = useRef(props);
   const [map, setMap] = useState<MapLibre>();
   const [turn, setTurn] = useState({ bearing: 0, pitch: 0 });
-  const paintedRef = useRef<Painted>({ markers: new Map(), here: undefined, pins: "", spot: "", route: "", camera: "" });
+  const paintedRef = useRef<Painted>(unpainted());
   const styleKey = style.kind === "raster" ? `${style.tileSize}/${style.minZoom}/${style.maxZoom}` : style.url;
 
   const mount = useCallback((node: HTMLDivElement | null) => {
@@ -333,9 +342,9 @@ export function MapView(props: MapViewProps) {
           if (instance.getLayer("route-line")) instance.setPaintProperty("route-line", "line-color", mapAccent(node));
           if (instance.getLayer("land")) instance.setPaintProperty("land", "background-color", mapLand(node));
         });
-        themeObserver.observe(node.ownerDocument.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
+        themeObserver.observe(node.ownerDocument.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
       }
-      paintedRef.current = { markers: new Map(), here: undefined, pins: "", spot: "", route: "", camera: "" };
+      paintedRef.current = unpainted();
       paint(instance, paintedRef.current, latestRef.current, pin);
       setMap(instance);
       latestRef.current.onReady(surface);
@@ -400,7 +409,7 @@ export function MapView(props: MapViewProps) {
 
   const repaint = (node: HTMLSpanElement | null) => {
     latestRef.current = props;
-    if (node && map) paint(map, paintedRef.current, props, (key) => latestRef.current.onPin(key));
+    if (node && map && paintedRef.current.from !== props) paint(map, paintedRef.current, props, (key) => latestRef.current.onPin(key));
   };
 
   const northUp = () => {

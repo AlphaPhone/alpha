@@ -27,6 +27,11 @@ export type SheetContentProps = Omit<ComponentProps<typeof DialogPrimitive.Conte
   closeLabel?: string;
 };
 
+const panelLook = "gap-3 border-t border-border/60 bg-popover px-5 pt-8.5 pb-[max(--spacing(9.5),var(--alpha-safe-bottom))] text-popover-foreground shadow-lift dark:border-border dark:shadow-lift-dark";
+const sheetOverlay = { placed: cn("z-sheet"), aboveDock: cn("z-sheet", aboveDock) };
+const sheetContent = { placed: cn(sheetPanel, sheetHandle, panelLook), aboveDock: cn(sheetPanel, aboveDock, sheetHandle, panelLook) };
+const sheetTitle = cn(surfaceTitle, "min-w-0 flex-1 pt-1.5");
+
 /** A task that rises from the foot of the screen: holds a `SheetTrigger` and a `SheetContent`. */
 export function Sheet(props: SheetProps) {
   return <DialogPrimitive.Root {...props} />;
@@ -42,23 +47,18 @@ export const SheetClose = DialogPrimitive.Close;
 export function SheetContent({ title, description, actions, container, overlayClassName, closeLabel, frame, className, children, ref, onPointerDownOutside, onInteractOutside, ...props }: SheetContentProps) {
   const placed = /(?:^|\s)(?:inset-0|inset-y-|bottom-)/.test(className ?? "");
   const surface = useLayerSurface("SheetLayer", { container: frame?.container ?? container, ref, onPointerDownOutside, onInteractOutside });
+  const where = placed ? "placed" : "aboveDock";
   return (
     <DialogPrimitive.Portal container={surface.container}>
-      {frame ? frame.backdrop : <DialogOverlay className={cn("z-sheet", !placed && aboveDock, overlayClassName)} />}
+      {frame ? frame.backdrop : <DialogOverlay className={cn(sheetOverlay[where], overlayClassName)} />}
       <DialogPrimitive.Content
         {...(description ? {} : { "aria-describedby": undefined })}
-        className={cn(
-          sheetPanel,
-          !placed && aboveDock,
-          sheetHandle,
-          "gap-3 border-t border-border/60 bg-popover px-5 pt-8.5 pb-[max(--spacing(9.5),var(--alpha-safe-bottom))] text-popover-foreground shadow-lift dark:border-border dark:shadow-lift-dark",
-          className,
-        )}
+        className={cn(sheetContent[where], className)}
         {...surface.contentProps}
         {...props}
       >
         <div className="flex items-start gap-2">
-          <DialogPrimitive.Title className={cn(surfaceTitle, "min-w-0 flex-1 pt-1.5")}>{title}</DialogPrimitive.Title>
+          <DialogPrimitive.Title className={sheetTitle}>{title}</DialogPrimitive.Title>
           {closeLabel ? (
             <DialogPrimitive.Close asChild>
               <Button variant="ghost" size="icon" aria-label={closeLabel} className="-mt-0.5 -mr-2 rounded-tile [&_svg:not([class*='size-'])]:size-5">

@@ -8,7 +8,7 @@ import { Cause, Effect, Exit } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
-import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification } from "../scripts/aosp.ts";
+import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
@@ -121,6 +121,19 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     const production = join(directory, "production.json");
     expect(await run("descriptor", "--apk-sha256", digest("launcher"), "--certificate-sha256", digest("signer"), "--output", production)).toMatchObject({ ok: true });
     expect(JSON.parse(readFileSync(production, "utf8"))).toEqual(descriptor({ defaultPermissions: grants, privilegedPermissions: alphaPrivileged }));
+  });
+});
+
+describe("Keep the phone and messages on Alpha's phone (spec/app/image/index.md, \"Story: Keep the phone and messages on Alpha's phone\")", () => {
+  it('names Alpha the default dialer and SMS app of an image with telephony (spec/app/image/index.md, "Image telephony is staged for a production stage, a listener image and an owner telephony stage, and for no other")', () => {
+    const output = scratch();
+    writeFileSync(join(output, "product.mk"), "PRODUCT_PACKAGES += AlphaPhone\n");
+    const config = writeTelephonyDefaults(output, "ai.alphacompute.alphaphone");
+    const defaults = [...readFileSync(join(output, config), "utf8").matchAll(/<string name="(\w+)" translatable="false">([^<]+)<\/string>/g)].map(([, name, value]) => [name, value]);
+    expect(defaults).toEqual([["config_defaultDialer", "ai.alphacompute.alphaphone"], ["config_defaultSms", "ai.alphacompute.alphaphone"]]);
+    expect(config).toBe("telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml");
+    expect(readFileSync(join(output, "product.mk"), "utf8")).toContain("PRODUCT_PACKAGE_OVERLAYS += $(alpha_telephony_defaults_dir)/overlay\n");
+    expect(() => writeTelephonyDefaults(output, "ai.alphacompute.alphaphone")).toThrow("EEXIST");
   });
 });
 

@@ -39,6 +39,10 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     world.slack.messages.set("T1/C1", [
       message("1700000003.000100", "Reply in the thread", { threadTs: "1700000002.000100" }),
       message("1700000002.000100", "Can you review the mockups?", { replyCount: 1, latestReply: "1700000003.000100" }),
+      message("1700000001.600000", "Thanks <@U2>, see <https://alpha.phone/specs|Specs>", { user: "U1", userName: "owner", own: true }),
+      message("1700000001.300000", "See <https://alpha.phone/specs|Specs> &amp; ping <!here>", {
+        reactions: [{ name: "white_check_mark", count: 2, mine: false }, { name: "+1::skin-tone-3", count: 1, mine: true }],
+      }),
       message("1700000001.000100", "Morning all"),
     ]);
     world.slack.users.set("T1", [{ id: "U3", name: "ben", realName: "Ben Ito" }]);
@@ -83,7 +87,22 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
 
     await press(/^#design/);
     await vi.waitFor(() => expect(shownText()).toContain("Can you review the mockups?"));
+    expect(shownText()).toContain("Specs (https://alpha.phone/specs) & ping @here");
     expect(world.slack.marked).toEqual(["C1@1700000002.000100"]);
+    const slackScroller = document.querySelector<HTMLElement>('[role="region"][aria-label="#design messages"]');
+    expect(slackScroller).not.toBeNull();
+    if (slackScroller) {
+      Object.defineProperty(slackScroller, "scrollHeight", { configurable: true, value: 1000 });
+      Object.defineProperty(slackScroller, "clientHeight", { configurable: true, value: 400 });
+      slackScroller.scrollTop = 0;
+      await drawn(() => slackScroller.dispatchEvent(new Event("scroll")));
+      expect(slackScroller.getAttribute("data-away-from-bottom")).toBe("true");
+      await press("Jump to latest");
+      await drawn(() => slackScroller.dispatchEvent(new Event("scrollend")));
+      await vi.waitFor(() => expect(slackScroller.scrollTop).toBe(1000));
+      expect(slackScroller.getAttribute("data-away-from-bottom")).toBeNull();
+      expect(document.activeElement).toBe(slackScroller);
+    }
     const muted = () => world.slack.conversations.get("T1")?.find((one) => one.id === "C1")?.muted;
     await choose("Conversation options", "Mute conversation");
     await vi.waitFor(() => expect(muted()).toBe(true));
@@ -91,6 +110,15 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(muted()).toBe(false));
     await choose("Message actions", "🔥");
     await vi.waitFor(() => expect(world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.000100")?.reactions).toEqual([{ name: "fire", count: 1, mine: true }]));
+    const reactionsOn = () => world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.300000")?.reactions;
+    await press("white check mark, 2");
+    await vi.waitFor(() => expect(reactionsOn()?.find((one) => one.name === "white_check_mark")?.mine).toBe(true));
+    await press("thumbs up, 1");
+    await vi.waitFor(() => expect(reactionsOn()?.some((one) => one.name === "+1::skin-tone-3")).toBe(false));
+    await drawn(() => document.querySelector('article[aria-label^="owner at "] button[aria-label="Message actions"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    await drawn(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => one.textContent === "Edit")?.click());
+    await press("Save edit");
+    await vi.waitFor(() => expect(world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.600000")).toMatchObject({ text: "Thanks <@U2>, see <https://alpha.phone/specs|Specs>", edited: true }));
     await fill("Message #design", "Looking now");
     await press("Send");
     await vi.waitFor(() => expect(world.slack.posted).toEqual([{ channel: "C1", text: "Looking now" }]));
@@ -104,14 +132,27 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await press("Back to channel");
     await press("Back to conversations");
 
-    world.slack.drafts = [{ id: "d1", accountId: "T1", teamName: "Acme", channel: "D1", destination: "Ana Lima", text: "On my way", revision: 1, phase: "open" }];
+    const headsUp = "Heads up <!here>, see <https://alpha.phone/specs|Specs>";
+    const onMyWay = "On my way <!here>, see <https://alpha.phone/specs|Specs>";
+    world.slack.drafts = [
+      { id: "d1", accountId: "T1", teamName: "Acme", channel: "D1", destination: "Ana Lima", text: onMyWay, revision: 1, phase: "open" },
+      { id: "d2", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: headsUp, revision: 1, phase: "open" },
+    ];
     slackChanged(world.slack, { kind: "draft", accountId: "T1" });
     await drawn(() => firstActivity.resolve());
-    await vi.waitFor(() => expect(shownText()).toContain("On my way"));
-    await fill("Message to Acme · Ana Lima", "On my way, 5 min");
+    const draftEditor = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to Acme · Ana Lima"]');
+    await vi.waitFor(() => expect(draftEditor()?.value).toBe(onMyWay));
+    const editedDraft = "On my way soon <!here>, see <https://alpha.phone/specs|Specs>";
+    await fill("Message to Acme · Ana Lima", editedDraft);
     await press("Send");
     await vi.waitFor(() => expect(world.slack.drafts[0]?.phase).toBe("sent"));
-    expect(world.slack.posted.at(-1)).toEqual({ channel: "D1", text: "On my way, 5 min" });
+    expect(world.slack.posted.at(-1)).toEqual({ channel: "D1", text: editedDraft });
+    await vi.waitFor(() => expect(document.querySelector('textarea[aria-label="Message to Acme · Ana Lima"]')).toBeNull());
+    const uneditedDraft = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to Acme · #design"]');
+    expect(uneditedDraft?.value).toBe(headsUp);
+    await press("Send");
+    await vi.waitFor(() => expect(world.slack.drafts.find((one) => one.id === "d2")?.phase).toBe("sent"));
+    expect(world.slack.posted.at(-1)).toEqual({ channel: "C1", text: headsUp });
 
     await choose("Slack options", "New message");
     await fill("Find a person", "ben");

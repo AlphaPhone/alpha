@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { InboxMessageRow, type InboxMessageRowProps } from "./InboxMessageRow.tsx";
 
@@ -5,6 +6,9 @@ export type InboxListRow = InboxMessageRowProps & {
   /** Names the message among the others. */
   id: string;
 };
+
+/** A row drawn again only when what it shows, or what pressing it does, changes. */
+const Row = memo(InboxMessageRow);
 
 export type InboxListProps = {
   /** The messages of the page or pages read, newest first; those an operation holds are left out by the parent. */
@@ -29,7 +33,7 @@ export function InboxList({ rows, searching = false, loading = false, onLoadMore
     <div className={cn("-mx-4 flex flex-col @min-[760px]:mx-1", searching && "pt-1.5")}>
       <ul aria-label="Email messages" aria-busy={loading || undefined} className="flex flex-col">
         {rows.map(({ id, ...row }) => (
-          <li key={id} data-inbox-row={id} className="[contain-intrinsic-size:auto_5rem] [content-visibility:auto]"><InboxMessageRow {...row} /></li>
+          <li key={id} data-inbox-row={id} className="[contain-intrinsic-size:auto_5rem] [content-visibility:auto]"><Row {...row} /></li>
         ))}
       </ul>
       {onLoadMore ? (

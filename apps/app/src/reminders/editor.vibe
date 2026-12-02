@@ -92,12 +92,13 @@ export effect function takeSavedReminderDraft(): boolean!!(Editor.Machine | KeyV
   return try resolveConflictDraft("takeSaved", (_current, latest) => fieldsFromItem(latest))
 }
 
-/** Apply field edits to the active draft, advancing the verified Editor machine and persisting the draft. */
+/** Apply field edits to the active draft: shown at once, then the verified Editor machine advanced and the draft persisted. */
 export effect function updateEditorDraft(patch: Partial<ReminderEditorFields>): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersShelf) {
   const draftShelf = (try EditorDraftShelf).shelf
   const store = (try RemindersShelf).store
   const prev = draftShelf.snapshot()
   const next: ReminderEditorFields = { ...prev, ...patch }
+  draftShelf.set(next)
   const editor = try Editor.Machine
   if (patch.title !== undefined && patch.title !== prev.title) {
     const state = try editor.get()

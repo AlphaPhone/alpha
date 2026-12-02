@@ -9,6 +9,7 @@ export const cnFor = (groups: Record<string, unknown>) => {
   const eases = Object.keys(motion.ease ?? {});
   const focus = "focus" in groups ? ["focus"] : [];
   const twMerge = extendTailwindMerge({
+    cacheSize: 4096,
     extend: {
       theme: {
         text: names("text"), radius: names("rounded"), shadow: names("shadow"), blur: names("blur"), animate: names("animate"),

@@ -13,11 +13,12 @@ import { useMachine as usePlan } from "../../gen/app__account__plan.react.ts";
 import { currentSignIn } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
 import { untimed } from "../runtime/index.vibe";
+import { useTimed } from "../runtime/ui.tsx";
 import type { PlanOffer } from "@elizaos/cloud";
 import type { InvoiceEntry } from "./bridge.vibe";
 import { formatDate, formatUsdAmount, formatUsdCents, formatUsdMicros } from "./phone.ts";
 import { openInvoiceLink } from "./machines.vibe";
-import { type AccountRuntime, useAccountShelf, useAccountTimed } from "./useAccount.ts";
+import { type AccountRuntime, useAccountShelf } from "./useAccount.ts";
 
 const standingLabels: Record<Standing, string> = {
   Checking: "Checking…",
@@ -65,7 +66,7 @@ const codesNotices: Partial<Record<CodesNotice, string>> = {
 
 /** Gift/promo code redemption and referral sharing/application card. */
 function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRuntime; readonly signIn: number; readonly elsewhere: boolean }) {
-  const codes = useAccountTimed(runtime, useCodes);
+  const codes = useTimed(runtime, useCodes);
   const shelf = useAccountShelf(runtime);
   const [redeemInput, setRedeemInput] = useState("");
   const [referralInput, setReferralInput] = useState("");
@@ -237,11 +238,11 @@ function OffersAndInvoices({
 
 /** Plan standing, checkout, invoices, plan changes, gift/promo code redemption, and referrals view. */
 export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
-  const session = useAccountTimed(runtime, useSession);
-  const plan = useAccountTimed(runtime, usePlan);
-  const billing = useAccountTimed(runtime, useBilling);
-  const change = useAccountTimed(runtime, useChange);
-  const codes = useAccountTimed(runtime, useCodes);
+  const session = useTimed(runtime, useSession);
+  const plan = useTimed(runtime, usePlan);
+  const billing = useTimed(runtime, useBilling);
+  const change = useTimed(runtime, useChange);
+  const codes = useTimed(runtime, useCodes);
   const shelf = useAccountShelf(runtime);
   const [fundsAmount, setFundsAmount] = useState("20");
 

@@ -190,10 +190,15 @@ effect function ownsSeat(board: Board, seat: Board["draftSeat"]): boolean!!Agent
   return observed !== undefined && seat === board.draftSeat && Attachments.sameArchiveAuthority(seat.authority, observed)
 }
 
+/** Whether the composer holds the conversation showing: a send in hand, something attached, or edits not yet kept. */
+export function holds(composer: Composer.Composer): boolean {
+  return composer.away !== "Free" || Composer.attached(composer.editor) || composer.draft.sync !== "Kept"
+}
+
 export function freedom(conversation: Conversation.Conversation, composer: Composer.Composer, chosen: number) {
   return {
     replying: Conversation.inFlight(conversation.turn),
-    holding: chosen > 0 && (composer.away !== "Free" || Composer.attached(composer.editor) || composer.draft.sync !== "Kept"),
+    holding: chosen > 0 && holds(composer),
   }
 }
 
@@ -2576,9 +2581,9 @@ function storedConversation(key: string, start = Conversation.initial) {
 }
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
-/** Chats kept before a fresh chat was remembered: read as none being fresh. */
+/** Chats kept before a fresh chat, the map cards that opened Maps and the questions answered were remembered: read as none. */
 function storedChats(key: string, start = Chats.initial) {
-  return Layer.provide(Chats.stored(key, start), filledStore(key, (kept) => ({ fresh: Chats.initial.fresh, ...kept }), Chats.parseState))
+  return Layer.provide(Chats.stored(key, start), filledStore(key, (kept) => ({ fresh: Chats.initial.fresh, mapped: Chats.initial.mapped, answered: Chats.initial.answered, ...kept }), Chats.parseState))
 }
 
 // spec/app/assistant/composer.md, "A restart or an app update keeps only what the slot holds, and the hold numbers"

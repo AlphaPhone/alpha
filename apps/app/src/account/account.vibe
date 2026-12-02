@@ -10,6 +10,7 @@ import { managePlan } from "./change.vibe"
 import { accountAccess, codes } from "./codes.vibe"
 import { accountProfile, accountWrites, closeCatalog, profileLive, profileShelf } from "./profile.vibe"
 import { accountShelfLive } from "./bridge.vibe"
+import { accountClock } from "./clock.vibe"
 import { accessMachine, googleMachine } from "./google.vibe"
 import { providerMachine } from "./provider.vibe"
 import { bindingMachine, recordsMachine, residentMachine } from "./resident.vibe"
@@ -37,6 +38,7 @@ const accountConnecting = started(effect {
 /** The agent, sign-in and Cloud account machines that act from launch, before a screen opens. */
 export const accountResident = together(
   accountShelfLive,
+  accountClock,
   residentMachine,
   sessionMachine,
   signInMachine,

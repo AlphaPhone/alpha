@@ -133,11 +133,14 @@ pure def lawAnAdmittedListenerImageIsAQualifiedPixel(s: Stage): bool =
 ### Image telephony is staged for a production stage, a listener image and an owner telephony stage, and for no other
 
 Image telephony is the overlay that tells Alpha it runs on its own image,
-which it needs before it offers Phone, Contacts and Messages, and the role
+which it needs before it offers Phone, Contacts and Messages, the role
 overrides that enable its call and message handlers at package scan, so
 that Android still finds Alpha eligible for the dialer and SMS roles after
-an image update. Neither assigns a role. A development stage without owner
-telephony is a launcher only.
+an image update, and Android's default dialer and SMS app named as Alpha.
+Android gives a default only to a role that no app holds, so a freshly
+flashed phone starts with Alpha as its phone and messages app, and an
+update never moves a role from the app that holds it. A development stage
+without owner telephony is a launcher only.
 
 ```quint
 pure def imageTelephony(s: Stage): bool = s.mode == Production or listenerImage(s) or s.ownerTelephony

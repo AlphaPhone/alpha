@@ -262,6 +262,7 @@ export effect function enter() {
   const identity = ownerAt() catch () => ""
   const owner = identity === "" ? 0 : numberOf("owner", identity)
   if ((try list.get()).owner !== owner) {
+    try (try NoteEditor).keep()
     try content.clear()
     try (try VoiceReview).put(undefined)
   }
@@ -347,6 +348,7 @@ const opening = started(effect {
         if (state.selection !== "NoSelection" || state.selectionResult !== "NotReported") try ignore(list.send({ type: "left" }, phone))
       }
     } else {
+      try (try NoteEditor).keep()
       const menu = try Actions.Machine
       const actions = try menu.get()
       if (actions.open || actions.awaiting) try ignore(menu.send({ type: "left" }, phone))

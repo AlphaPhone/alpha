@@ -1,12 +1,13 @@
 // spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/signIn.md, "Story: Sign in with a code"; spec/app/account/signIn.md, "Story: Sign in with Google"; spec/app/account/signIn.md, "Story: Pass a second check"; spec/app/account/signIn.md, "Story: Change my mind"
 import { Banner, Button, Card, CardTitle, Input, Label, Spinner } from "@repo/ui";
 import { useState } from "react";
-import { offered, type Trouble } from "../../gen/app__account__signIn.ts";
+import { cooldown, offered, type Trouble } from "../../gen/app__account__signIn.ts";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
 import type { Method } from "../../gen/app__account__session.ts";
 import { untimed } from "../runtime/index.vibe";
+import { useTimed } from "../runtime/ui.tsx";
 import { normalizePhoneNumber } from "./phone.ts";
-import { type AccountRuntime, useAccountShelf, useAccountTimed } from "./useAccount.ts";
+import { type AccountRuntime, useAccountShelf, useAccountTime } from "./useAccount.ts";
 
 const troubleMessages: Partial<Record<Trouble, string>> = {
   WrongCode: "Wrong code",
@@ -23,12 +24,14 @@ const troubleMessages: Partial<Record<Trouble, string>> = {
 
 /** Interactive email/phone/Google sign-in, OTP verification, 2FA, and Back interruption UI. */
 export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
-  const signIn = useAccountTimed(runtime, useSignIn);
+  const signIn = useTimed(runtime, useSignIn);
   const shelf = useAccountShelf(runtime);
   const [method, setMethod] = useState<Method>("Email");
   const [address, setAddress] = useState("");
   const [code, setCode] = useState("");
   const state = signIn.state;
+  const resendAt = state?.resendAt ?? 0;
+  const waitSeconds = useAccountTime(runtime, (now) => Math.ceil(Math.min(cooldown, Math.max(0, resendAt - now)) / 1000));
   if (!state || state.step === "Closed") return null;
 
   const online = shelf.online;
@@ -37,7 +40,6 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
   const troubleText = troubleMessages[state.trouble];
   const smsOffered = offered(state, "Phone");
   const googleOffered = offered(state, "Google");
-  const waitSeconds = Math.ceil(Math.max(0, state.resendAt - shelf.signInClock) / 1000);
   const sendEvent = { type: "sendCode", method, address: displayedAddress, now: untimed, online } as const;
   const googleEvent = { type: "chooseGoogle", now: untimed, online } as const;
   const resendEvent = { type: "resend", now: untimed, online } as const;

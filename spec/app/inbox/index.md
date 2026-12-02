@@ -525,8 +525,11 @@ pure def sometimesTheListMayBeOutOfDate(s: Mailbox): bool = s.doubtful and s.pag
 Connect Gmail, Give access and Reconnect open Google's authorization for
 the same signed-in Cloud owner. The request covers reading, sending,
 saving drafts and organizing mail. Reconnecting keeps the selected
-account's existing Calendar access. Inbox checks the grants again on
-return and only uses the access Google actually granted.
+account's existing Calendar access. On the phone the request names Alpha's
+connect return ([cloud](../../cloud/index.md)), so once Google answers the
+owner is brought back to Alpha on the Inbox they left, with no page to
+close. Inbox checks the grants again on return and only uses the access
+Google actually granted.
 
 ```quint
 pure val fullGmailRequest: Grant = { read: true, send: true, modify: true }
