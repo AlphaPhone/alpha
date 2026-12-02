@@ -19,7 +19,7 @@ import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
-import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import { Machine as Voice } from "../gen/app__voice.effect.vibe";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import type { Shell as ShellState } from "../gen/app__shell.ts";
@@ -202,6 +202,23 @@ it('Ask and stop a reply from Home through the real resident and cloud (spec/app
   expect(matching.map((text) => text.split("\n", 1)[0])).toEqual([prompt, next]);
 }, 300_000);
 
+it.each([
+  { prompt: "Open my inbox", name: "Inbox", view: "inbox" },
+  { prompt: "Open Telegram", name: "Telegram", view: "telegram" },
+  { prompt: "Open Slack", name: "Slack", view: "slack" },
+] as const)('Open $name through Ask Alpha (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it")', async ({ prompt, name, view }) => {
+  const { alpha } = await openOver(elizaWorld(mine), only("home", "assistant", "notice", `view:${name}`));
+  const chat = assistant.runtime(alpha);
+  await raiseConversation(alpha, chat);
+  await until(alpha, chat, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+  await mine.script({ kind: "tool", name: "VIEWS", input: { view } }, prompt);
+  await mine.script({ kind: "text", parts: [`[answer] Opening ${name}.`] }, prompt);
+  await fill("Message Alpha", prompt);
+  await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+  await press("Send");
+  await until(alpha, alpha.runtime, Shell, (state) => showing(state, name));
+}, 300_000);
+
 function forward(origin: string, token: string): Answering {
   const service = new URL(origin);
   if (service.protocol !== "http:" || service.hostname !== "127.0.0.1" || !service.port || service.username || service.password) {
@@ -270,8 +287,8 @@ it('Send one reviewed email as context to my resident agent (spec/app/inbox/mess
   });
   const review = () => document.querySelector("[role=alertdialog]")?.textContent ?? "";
   await waitForScreen(() => expect(review()).toContain(source.body));
-  const prompt = "Who owns the onboarding copy?";
-  const reply = "Maya owns the onboarding copy.";
+  const prompt = "Can you summarize this email?";
+  const reply = "The standup notes say Maya owns the onboarding copy.";
   // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
   const hostLead = `${prompt}\n\nNote from the agent host, not the person:\n`;
   const carrying = async () => (await mine.asked()).map((request) => request.findLast((message) => message.role === "user")?.content)

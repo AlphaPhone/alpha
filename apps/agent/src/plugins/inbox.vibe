@@ -1,0 +1,36 @@
+// spec/agent/index.md, "Inbox reads today's incoming mail or important reply candidates through the connected account"
+import type { AgentPlugin } from "@elizaos/agent-host"
+import { Option, Schema } from "effect"
+import { inboxIncomingQuery, inboxReadGuide, inboxReplyCandidatesQuery } from "../../gen/agent.effect.vibe"
+import { turnDay } from "./turn-day.vibe"
+import type { AgentAction } from "./types.ts"
+
+const configuredActions = new WeakSet<AgentAction>()
+const decodeRead = Schema.decodeUnknownOption(Schema.Struct({
+  purpose: Schema.Literals(["today", "reply-needed"]),
+  limit: Schema.Union([Schema.Number, Schema.String]),
+  account: Schema.optionalKey(Schema.String),
+  missedOnly: Schema.optionalKey(Schema.Boolean),
+}))
+
+/** Add the phone's civil-day and reply-candidate searches to Eliza's existing owner-gated Inbox read. */
+export function withInboxReads(plugin: AgentPlugin): AgentPlugin {
+  const action = plugin.actions?.find(({ name }) => name === "INBOX_READ")
+  if (action === undefined || configuredActions.has(action)) return plugin
+  configuredActions.add(action)
+  const read = action.handler
+  action.description = inboxReadGuide
+  action.parameters = [...(action.parameters ?? []),
+    { name: "purpose", description: "today for incoming mail since local midnight, or reply-needed for important reply candidates. Omit to run a Gmail query.", required: false, schema: { type: "string", enum: ["today", "reply-needed"] } }]
+  action.handler = async (runtime, message, state, options, callback, responses) => {
+    const input = Option.getOrUndefined(decodeRead(options?.parameters))
+    if (input === undefined) return read(runtime, message, state, options, callback, responses)
+    const day = input.purpose === "today" ? turnDay(message, Date.now()) : undefined
+    const query = day === undefined ? inboxReplyCandidatesQuery : `${inboxIncomingQuery} after:${day.startMs / 1000} before:${day.endMs / 1000}`
+    const answer = await read(runtime, message, state, { ...options, parameters: { ...input, query } }, callback, responses)
+    if (!answer.success) return answer
+    const scope = day === undefined ? "important Inbox reply candidates" : `incoming mail for ${day.date} (${day.zone})`
+    return { ...answer, text: `Up to ${input.limit} results for ${scope}.\n${answer.text ?? ""}` }
+  }
+  return plugin
+}

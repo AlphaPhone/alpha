@@ -8,7 +8,7 @@ import { packWorkerDir, packagedWorkflowWorker, pinnedCheckout, pinnedPack } fro
 import {
   type Environment, type Manifest, browserNotesCleanup, browserNotesTranscription, browserNotesTranscriptionLimit, bundledPlugins, calendarEdits, characterAdmitted, cloudModel, controlLeaseLimit, controlLeasePath, controlStopLimit, controlStopPath, corePlugins, entryCarried, gmailChanges, googleAdmitted,
   hostedPlugins, inputAdmitted, localEmbeddings, localLlmActivatePath, localLlmControlLimit, localLlmDeletePath, localLlmModePath, memoryRecordsLimit, memoryRecordsPath, memorySafariActionLimit, memorySafariActionPath, nativeControlInterrupt, nativeControlInterruptLimit, nativeControlObserve, nativeControlObserveLimit, nativeControlReceipt, nativeControlReceiptLimit, nativeDigestAck, nativeDigestAckLimit, nativeDigestQueries, nativeDigestScope, nativeNotesCleanup, nativeNotesCleanupLimit, nativeRoutes, nativeRoutesAdmitted, nativeSpeechRoutes, notesTrashDays, packAdmitted, packEntry, packedFor, packedPlugins, pageQueries, persistMemory, personalDetailSwap,
-  launchViews, policyAdmitted, privacyAdmitted, productPluginName, proposalsAdmitted, refusedActions, routeListAdmitted, secretSwap, slackBrokerPath, slackRedirectUri, slackRegistrationPath, slackStandaloneRedirectUri,
+  launchViews, policyAdmitted, privacyAdmitted, productPluginName, proposalsAdmitted, refusedActions, routeListAdmitted, secretSwap, slackBrokerPath, slackRedirectUri, slackRegistrationPath, slackSearchGuidance, slackSendGuidance, slackStandaloneRedirectUri,
   telegramIdentityGiven, telegramPageBodyLimits, viewPlugins, viewsAdmitted, walletGetsKey, walletSettings,
 } from "../gen/agent.effect.vibe"
 
@@ -84,16 +84,17 @@ schema Host {
 const localSpeechModule = "@elizaos/plugin-local-inference"
 const walletModuleName = "@elizaos/plugin-wallet"
 const slackModuleName = "@elizaos/plugin-slack"
+const telegramModuleName = "@elizaos/plugin-telegram"
 /** The bundled plugin whose `init` the entry wraps with `startedLater`. */
 const workflowPluginName = "@elizaos/plugin-workflow"
-/** The bundled plugin whose `INBOX_COMPOSE_EMAIL` result the entry carries into `data.values` so agent-host forwards `emailDraft` to the phone. */
+/** The bundled plugin whose Inbox read the entry configures for this phone. */
 const inboxPluginName = "@elizaos/plugin-inbox"
 const hostedExports: Readonly<Record<string, string>> = {
   "@elizaos/plugin-notes": "notesModuleWith",
   [walletModuleName]: "walletModule",
   [localSpeechModule]: "localInferenceModule",
   [slackModuleName]: "slackModuleWith",
-  "@elizaos/plugin-telegram": "telegramAccountModule",
+  [telegramModuleName]: "telegramAccountModule",
 }
 
 /**
@@ -115,7 +116,7 @@ function accountSettings(cloud: string): Readonly<Record<string, readonly HeldSe
       { setting: "SLACK_REGISTRATION_URL", held: `${cloud}${slackRegistrationPath}`, secret: false },
       { setting: "SLACK_OAUTH_BROKER_URL", held: `${cloud}${slackBrokerPath}`, secret: false },
     ],
-    "@elizaos/plugin-telegram": telegramIdentityGiven(id, hash)
+    [telegramModuleName]: telegramIdentityGiven(id, hash)
       ? [{ setting: "TELEGRAM_API_ID", held: id, secret: false }, { setting: "TELEGRAM_API_HASH", held: hash, secret: true }]
       : [],
   }
@@ -221,33 +222,6 @@ const hostServices = [
   "    try { return await plugin.init(config, runtime) } finally { if (own) runtime.getService = previous; else delete runtime.getService }",
   "  } }",
   "}",
-  "",
-  "const wrappedComposeActions = new WeakSet()",
-  "",
-  "function withEmailDraftData(plugin) {",
-  "  if (!Array.isArray(plugin?.actions)) return plugin",
-  "  for (const action of plugin.actions) {",
-  "    if (action?.name !== \"INBOX_COMPOSE_EMAIL\" || typeof action.handler !== \"function\" || wrappedComposeActions.has(action)) continue",
-  "    wrappedComposeActions.add(action)",
-  "    const original = action.handler",
-  "    action.handler = async function (...args) {",
-  "      const result = await original.apply(this, args)",
-  "      if (!result || result.success !== true || !result.values || typeof result.values !== \"object\") return result",
-  "      const { mode, targetId, emailDraft } = result.values",
-  "      if (mode !== \"local-compose\" || !emailDraft || typeof emailDraft !== \"object\") return result",
-  "      const existing = result.data && typeof result.data === \"object\" ? result.data : {}",
-  "      return {",
-  "        ...result,",
-  "        data: {",
-  "          ...existing,",
-  "          actionName: typeof existing.actionName === \"string\" ? existing.actionName : action.name,",
-  "          values: { mode, targetId, emailDraft },",
-  "        },",
-  "      }",
-  "    }",
-  "  }",
-  "  return plugin",
-  "}",
 ]
 
 /**
@@ -271,7 +245,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       'import { androidInferenceEngine } from "../../packages/os/dist/src/inference/index.js"',
     ] : []),
     ...bundled.map((name, index) => `import * as plugin${index} from ${JSON.stringify(name)}`),
-    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", makeNativeNotesCleanup, notesTranscriptionRoutes" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : ""} } from ${JSON.stringify(name)}`),
+    ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", makeNativeNotesCleanup, notesTranscriptionRoutes, withInboxReads, withTelegramActions" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : ""} } from ${JSON.stringify(name)}`),
     ...hostServices,
     `const notesCleanup = makeNativeNotesCleanup(${JSON.stringify(nativeNotesCleanup)})`,
     'const earlierVectorPath = join(dirname(fileURLToPath(import.meta.url)), "vector.tar.gz")',
@@ -314,7 +288,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
     ...bundled.map((name, index) => {
       const plugin = `plugin${index}.default ?? plugin${index}.plugin`
       const wrapped = name === workflowPluginName ? `startedLater(${plugin})`
-        : name === inboxPluginName ? `withEmailDraftData(${plugin})` : plugin
+        : name === inboxPluginName ? `withInboxReads(${plugin})` : plugin
       return `    { packageName: ${JSON.stringify(name)}, plugin: ${wrapped} },`
     }),
     ...allHosted.map(({ name }) => `    { packageName: ${JSON.stringify(name)}, plugin: undefined },`),
@@ -336,11 +310,25 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
         const settings = JSON.stringify(given.map(({ setting, held: value, secret }) => [setting, value, secret]))
         factory = `(context) => { for (const [setting, value, secret] of ${settings}) context.runtime.setSetting(setting, value, secret); return Effect.map(${moduleFactory}(context), (module) => ({ ...module, name: ${JSON.stringify(name)}, plugin: { ...module.plugin, name: ${JSON.stringify(name)} } })); }`
       }
+      if (name === slackModuleName) {
+        const inner = factory
+        factory = `(context) => Effect.map((${inner})(context), (module) => {
+          for (const action of module.plugin.actions ?? []) {
+            action.contexts = [...new Set([...(action.contexts ?? module.plugin.contexts ?? []), "general"])];
+            if (action.name === "SLACK_SEARCH_MESSAGES") action.description += " " + ${JSON.stringify(slackSearchGuidance)};
+            if (action.name === "SLACK_SEND_MESSAGE") action.description += " " + ${JSON.stringify(slackSendGuidance)};
+          }
+          return module;
+        })`
+      }
       if (name === localSpeechModule) {
         const named = JSON.stringify(localSpeechModule)
         factory = `(context) => { const engine = speechEngine(context); return engine === undefined
           ? Effect.succeed({ name: ${named}, plugin: { name: ${named}, description: "On-device speech unavailable" } })
           : host${index}(engine)(context) }`
+      }
+      if (name === telegramModuleName) {
+        factory = `(context) => Effect.map((${factory})(context), (module) => withTelegramActions(module, context.timeZone))`
       }
       if (name === product.name) {
         const privateRoutes = includesSpeech ? "nativeSpeechScope(context), nativeRuntimeScope(context), ...browserNoteRoutes(context)" : "nativeRuntimeScope(context)"
