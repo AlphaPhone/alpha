@@ -12,6 +12,8 @@ export type MessageReaction = {
   reacted?: boolean;
   /** Accessible name of the emoji when clearer than the raw glyph. */
   label?: string;
+  /** Stable identifier for keys and toggling when it differs from the glyph. */
+  value?: string;
 };
 
 export type ReactionBarProps = Omit<ComponentProps<"div">, "children" | "onToggle"> & {
@@ -32,12 +34,12 @@ export function ReactionBar({ reactions, onToggle, onAdd, disabled = false, clas
     <div role="group" aria-label="Reactions" className={cn("flex flex-wrap items-center gap-2", className)} {...props}>
       {reactions.map((reaction) => (
         <button
-          key={reaction.emoji}
+          key={reaction.value ?? reaction.emoji}
           type="button"
           aria-pressed={Boolean(reaction.reacted)}
           aria-label={`${reaction.label ?? reaction.emoji}, ${reaction.count}`}
           disabled={disabled || !onToggle}
-          onClick={() => onToggle?.(reaction.emoji)}
+          onClick={() => onToggle?.(reaction.value ?? reaction.emoji)}
           className={cn(
             focusRing,
             "relative inline-flex h-9 min-w-11 items-center justify-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors duration-fast ease-standard motion-reduce:transition-none before:absolute before:-inset-y-1 before:inset-x-0 disabled:pointer-events-none disabled:opacity-50",

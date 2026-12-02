@@ -1,4 +1,4 @@
-import { expect, fn, screen, userEvent, within } from "storybook/test";
+import { expect, fn, screen, userEvent, waitFor, within } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
 import type { MessageItemProps } from "./MessageItem.tsx";
 import { ReactionBar } from "./ReactionBar.tsx";
@@ -71,6 +71,9 @@ export const meta: ComponentMeta<MessageItemProps> = {
       await userEvent.click(await screen.findByRole("menuitem", { name: "Reply" }));
       await userEvent.click(trigger);
       await userEvent.click(await screen.findByRole("menuitem", { name: "React with Thumbs up" }));
+      await waitFor(async () => {
+        await expect(screen.queryByRole("menu")).toBeNull();
+      });
       await expect([onReply.mock.calls.length, onReact.mock.calls]).toEqual([1, [["👍"]]]);
     },
     "Bubble failed": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
